@@ -2,7 +2,9 @@
 
 Both are the same, unless a design rounds in its own way and says in nums.py how far off that may be: the ``conversions`` of the integer
 format then name a ``tolerance``. The placed function computes what the hardware does, so that a compiler can be right to the last
-bit. Its attribute ``program = {ties = "even", scale = 0.3 : f32}`` keeps what the program says, for a check of everything else:
+bit. Its attribute ``program = {ties = "even", scale = 0.3 : f32}`` keeps what the program says, for a check of everything else.
+Several factors in a row are ``scale = ["mul", 0.3 : f32, "div", 1.7 : f32]``, since each step rounds to FP32. A sum of two tensors with a
+scale each has one entry for either tensor and, if the program also scales the sum, one for that: ``scale = [0.43 : f32, 0.71 : f32]``.
 
 * A module in which every placed function computes that (:func:`merlin.compiler.placement.outlined.as_written`) has to equal the program.
 * Each operation by itself has to be within its tolerance on the same inputs (:func:`differences`). If it takes a scale for each
@@ -14,45 +16,84 @@ How far the outputs of a whole program are apart is no error, since later operat
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
+from math import prod
 
-from xdsl.dialects.builtin import DictionaryAttr, FloatAttr, StringAttr, f32
+from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, FloatAttr, StringAttr, f32
 
-from merlin.contracts.isa.realize import holds, nearest
+from merlin.contracts.isa.realize import holds, is_number, nearest
+from merlin.contracts.numerics.data_format import F32
 
 
 @dataclass(frozen=True)
 class Rounding:
-    """Where halves go, "even" or "away", and the scale, if there is one."""
+    """Where halves go, "even" or "away", and ``steps``, which scale the number in FP32: a row of ("mul", number) and ("div", number) in the
+    order of the program. There is no row without a scale, usually one, and two or three for a sum of two tensors with a scale each: for
+    the first tensor, for the second one, and for the sum."""
     ties: str = "even"
-    scale: float | None = None
+    steps: tuple = ()
 
 
-def accepted(offer, ties, scale=None):
-    """The scale and the fields ``ties`` and ``program`` of a step that does an operation of the ISA for a program that rounds like
-    this, or None if the results would differ and the design does not accept that. ``scale`` is a number, or None if there is none."""
-    kind = offer.scales_in
-    if ties == offer.ties and (scale is None or kind is None or holds(kind, scale)):
+def accepted(offer, ties, steps=()):
+    """The scale and the fields ``ties`` and ``program`` of a step that does an operation of the ISA for a program that rounds and scales like
+    this (:class:`Rounding`), or None if the results would differ and the design does not accept that. For a sum with several rows, the
+    scale is a pair: the ratio and the scale of the operation. ``steps`` can also be the only factor."""
+    steps = ((("mul", steps),),) if is_number(steps) else steps
+    kind, scale = offer.scales_in, float(product(steps[0])) if len(steps) == 1 else None
+    if ties == offer.ties and (not steps or [name for name, _ in steps[0]] == ["mul"] and scale and (kind is None or holds(kind, scale))):
         return scale, {"ties": ties, "program": None}
-    found = scale if scale is None or kind is None else nearest(kind, scale)
-    if offer.rounding is None or found is None and scale is not None:
+    if len(steps) > 1:
+        _, scale = shared(offer, steps) or (None, None)
+    elif steps:
+        scale = nearest(F32 if kind is None else kind, scale)
+    if offer.rounding is None or scale is None and steps:
         return None
-    return found, {"ties": offer.ties, "program": Rounding(ties, scale)}
+    return scale, {"ties": offer.ties, "program": Rounding(ties, steps)}
+
+
+def product(steps):
+    """All factors of a row as one exact number."""
+    return prod((Fraction(number) if name == "mul" else 1 / Fraction(number) for name, number in steps), start=Fraction(1))
+
+
+def shared(offer, steps):
+    """(error, (ratio, scale)) for an operation that adds two tensors with a scale each, or None if the design does not accept what is
+    different for a program with these rows. The error is how far the sum can be off before the last rounding, with the steps of the
+    program, which each round to FP32. The rounded numbers differ by at most 1 as long as it is below 1."""
+    first, second = (product(row) * product(sum(steps[2:], ())) for row in steps[:2])
+    if offer.ratio is None or offer.rounding is None or not first or second <= 0 or (
+            scale := nearest(offer.scales_in, float(second))) is None or first < 0 and not offer.ratio[1].signed:
+        return None
+    kind, largest = offer.ratio[1], 1 << int(offer.elements[0][1:]) - 1
+    ratio = kind.decode(kind.encode(first / Fraction(scale)))
+    off = abs(Fraction(ratio) * Fraction(scale) - first) + abs(Fraction(scale) - second)
+    error = largest * (off + (abs(first) + second) * (1 + sum(map(len, steps))) / (1 << 23))
+    accepts = error < offer.design.numerics["tolerances"][offer.rounding]["absolute"] and offer.holds(scale, ratio)
+    return (error, (ratio, scale)) if accepts else None
 
 
 def rounding_attributes(step):
     """The attributes of a step that does not round halves to the even integer, or not like its program."""
     found = {} if step.ties == "even" else {"ties": StringAttr(step.ties)}
     if step.program is not None:
-        scale = {} if step.program.scale is None else {"scale": FloatAttr(step.program.scale, f32)}
+        rows = [FloatAttr(row[0][1], f32) if [name for name, _ in row] == ["mul"] else ArrayAttr(
+            [part for name, number in row for part in (StringAttr(name), FloatAttr(number, f32))]) for row in step.program.steps]
+        scale = {"scale": rows[0] if len(rows) == 1 else ArrayAttr(rows)} if rows else {}
         found["program"] = DictionaryAttr({"ties": StringAttr(step.program.ties), **scale})
     return found
 
 
 def rounding_of(placed):
     """The fields of a step that these attributes describe."""
-    program = placed["program"].data if "program" in placed else None
-    return {"ties": placed["ties"].data if "ties" in placed else "even", "program": None if program is None else Rounding(
-        program["ties"].data, program["scale"].value.data if "scale" in program else None)}
+    def row(value):
+        parts = [StringAttr("mul"), value] if isinstance(value, FloatAttr) else value.data
+        return tuple((name.data, number.value.data) for name, number in zip(parts[::2], parts[1::2], strict=True))
+
+    program, rows = placed["program"].data if "program" in placed else {}, []
+    if (scale := program.get("scale")) is not None:
+        rows = scale.data if isinstance(scale, ArrayAttr) and scale.data and not isinstance(scale.data[0], StringAttr) else [scale]
+    return {"ties": placed["ties"].data if "ties" in placed else "even",
+            "program": Rounding(program["ties"].data, tuple(map(row, rows))) if program else None}
 
 
 def differences(module, arguments, designs, evaluate_bound=None):
@@ -101,4 +142,4 @@ def differences(module, arguments, designs, evaluate_bound=None):
     return outputs, max(largest), [*beyond]
 
 
-__all__ = ["Rounding", "accepted", "differences", "rounding_attributes", "rounding_of"]
+__all__ = ["Rounding", "accepted", "differences", "product", "rounding_attributes", "rounding_of", "shared"]

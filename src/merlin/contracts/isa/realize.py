@@ -16,9 +16,10 @@ from the exact one than the parts are is no rule: ``exp2(x * 1.4427)`` is not ``
 and ``tanh`` made of ``exp`` is wrong around zero.
 
 The rules are for floating point. An integer device has to give equal numbers, so nothing is made of other computations, and
-its operations are only used as they are, such as the scale and the rounding to int8 that a store does. Two operations also
-count as one, named ``first_then_second``, if the second reads the result of the first where it is on the device: a sum in the
-accumulator, and the store that scales it. The compiler looks for the longest of these ``chains`` in a program.
+its operations are only used as they are, such as the scale and the rounding to int8 that a store does. One that adds two tensors
+with a scale each has the steps ``mul``, ``add``, ``mul`` and ``quantize``: (x * ratio + b) * scale. Two operations also count as
+one, named ``first_then_second``, if the second reads the result of the first where it is on the device: a sum in the accumulator,
+and the store that scales it. The compiler looks for the longest of these ``chains`` in a program.
 
 A conversion between two float formats can have a scale, such as a power of two. Then a multiplication by a number in front of
 ``quantize`` or behind ``dequantize`` is a part of the conversion::
@@ -120,7 +121,7 @@ def is_number(argument):
 
 def holds(kind, scale):
     """Is this number one that a scale of this type can be?"""
-    return is_number(scale) and scale > 0 and kind.decode(kind.encode(scale)) == scale
+    return is_number(scale) and (kind.signed or scale > 0) and kind.decode(kind.encode(scale)) == scale
 
 
 def nearest(kind, scale):
@@ -141,7 +142,8 @@ def nodes(term):
 class Offer:
     """One operation that computes on tensors of numbers without block scales. ``scale`` is the place and the type of the operand that
     only is a scale, if not every FP32 number is one. ``ties`` says where halves go if it rounds to integers: "even" or "away".
-    ``rounding`` is the entry of ``tolerances`` in nums.py that a program may be off by if it rounds in another way."""
+    ``rounding`` is the entry of ``tolerances`` in nums.py that a program may be off by if it rounds in another way. ``ratio`` is like
+    ``scale``, for an operation that adds two tensors with a scale each: the scale of the first one divided by that of the second."""
     operation: str
     kinds: tuple[str, ...]
     operands: tuple[tuple[str, tuple[str, ...]], ...]       # what it reads, in order: name and indices
@@ -155,15 +157,21 @@ class Offer:
     scale: tuple[int, FloatType] | None = None
     ties: str = "even"
     rounding: str | None = None
+    ratio: tuple[int, FloatType] | None = None
+    design: object = field(default=None, compare=False, repr=False)
 
     @property
     def scales_in(self):
         """The type of the scale, or None if every FP32 number is one."""
         return self.scale and self.scale[1]
 
-    def holds(self, scale):
-        """Is this number one that the operation can scale by?"""
-        return holds(self.scale[1], scale)
+    def holds(self, scale, ratio=None):
+        """Is this number one that the operation can scale by? Its settings may not have room for every pair of a scale and a ratio."""
+        if ratio is None:
+            return holds(self.scale[1], scale)
+        numbers = {self.operands[place][0]: (kind, number) for (place, kind), number in ((self.ratio, ratio), (self.scale, scale))}
+        return all(holds(*one) for one in numbers.values()) and refusal(self.design, Use(self.operation, dict(self.formats), {
+            name: kind.encode(number) for name, (kind, number) in numbers.items()})) is None
 
     @property
     def scale_is_optional(self):
@@ -230,9 +238,9 @@ def _offers(design):
                 yield found
             elif not any(isinstance(kind.element, FloatType) for kind in kinds):
                 if "quantize" in found.kinds:
-                    found = replace(found, **_rounds(design, used[record["results"][0]]), scale=next(
-                        ((place, formats[used[key]].element) for place, key in enumerate(read)
-                         if isinstance(formats[used[key]].element, FloatType) and formats[used[key]].element != F32), None))
+                    ratio, scale = [None, None, *((place, formats[used[key]].element) for place, key in enumerate(read) if isinstance(
+                        formats[used[key]].element, FloatType) and formats[used[key]].element != F32)][-2:]
+                    found = replace(found, **_rounds(design, used[record["results"][0]]), ratio=ratio, scale=scale, design=design)
                 yield from (replace(found, elements=(kind, after.mlir)) for kind in _loaded(design, formats, name, used))
             break
 

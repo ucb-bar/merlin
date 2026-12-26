@@ -16,10 +16,10 @@
     "design_input": "DESIGN",
     "accepts": ["dispatch_operation"],
     "isa_operations": [
-      "scale", "scale_relu", "relu", "clamp", "add", "add_relu", "maximum", "minimum", "multiply", "max_pool", "min_pool",
-      "average_pool", "matmul", "matmul_relu", "matmul_bias", "matmul_bias_relu", "convolution", "convolution_relu",
-      "convolution_bias", "convolution_bias_relu", "matmul_per_channel", "matmul_per_channel_relu", "convolution_per_channel",
-      "convolution_per_channel_relu"
+      "scale", "scale_relu", "relu", "clamp", "add", "add_relu", "maximum", "minimum", "multiply", "scaled_add",
+      "scaled_add_relu", "max_pool", "min_pool", "average_pool", "matmul", "matmul_relu", "matmul_bias", "matmul_bias_relu",
+      "convolution", "convolution_relu", "convolution_bias", "convolution_bias_relu", "matmul_per_channel", "matmul_per_channel_relu",
+      "convolution_per_channel", "convolution_per_channel_relu"
     ],
     "author_lowering": true,
     "levels": ["layer", "isa"]

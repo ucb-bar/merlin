@@ -219,7 +219,7 @@ class _Sums(Factors):
             if scales is not None and not offer.spans(known := read.numbers(scales[0]) or ()):
                 reason = f"its scales are from {min(known):g} to {max(known):g}, and the design has scales from 0 to {offer.scale.max:g}"
                 continue
-            if (rounding := accepted(offer, "even", None if scales else scale)) is None:
+            if (rounding := accepted(offer, "even", () if scales else scale)) is None:
                 reason = "the design does not accept this rounding" if scales else (
                     f"the design does not accept the scale {scale:g} with this rounding")
                 continue

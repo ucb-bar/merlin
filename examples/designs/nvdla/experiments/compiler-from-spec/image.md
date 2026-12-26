@@ -139,7 +139,7 @@ A result can go to any later calls and can be an output as well. A later call re
 
 **Arithmetic.** Sums and products are exact integers, and a sum with its bias fits into INT32. A scaled result is `clamp(round(x * scale), -128, 127)`, computed exactly, with halves rounded away from zero. A scale is always a number that the format `scale` of `$DESIGN/nums.py` holds, and any of its numbers can come. Every result has to be equal to the expected one, except for averages and for operations with a scale for each kernel.
 
-**Elementwise operations** (`scale`, `scale_relu`, `relu`, `clamp`, `add`, `add_relu`, `maximum`, `minimum`, `multiply`). The result has `group` rows of `element` numbers, both of any size. The numbers of a row are the channels, and each row is one pixel.
+**Elementwise operations** (`scale`, `scale_relu`, `relu`, `clamp`, `add`, `add_relu`, `maximum`, `minimum`, `multiply`, `scaled_add`, `scaled_add_relu`). The result has `group` rows of `element` numbers, both of any size. The numbers of a row are the channels, and each row is one pixel.
 
 ```mlir
 func.func private @__merlin_dispatch_1(%x: tensor<20x22xi8>, %b: tensor<22xi8>) -> tensor<20x22xi8>
@@ -150,10 +150,21 @@ func.func private @__merlin_dispatch_1(%x: tensor<20x22xi8>, %b: tensor<22xi8>) 
 
 The forms are `whole` (the full matrix), `group` (one number for each row), `element` (one row, the same for every group), or a number. Either operand of a binary operation can have any of them, also when the other one is not `whole`. In the operands of the row, `zero` is always 0, and `scale` is the last number. A number in place of `x`, `b`, `low` or `high` is an integer in the range of INT8. Only `b` of `add`, `add_relu` and `multiply` can be larger, up to the range of INT16.
 
+`scaled_add` and `scaled_add_relu` add two tensors with a scale each. Their operands are `x`, `ratio`, `b`, for relu `zero`, and `scale`:
+
+```mlir
+func.func private @__merlin_dispatch_2(%x: tensor<20x22xi8>, %b: tensor<20x22xi8>) -> tensor<20x22xi8>
+    attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "scaled_add", ties = "away",
+                                    computation = ["mul", "add", "mul", "quantize"],
+                                    operands = ["whole", 1.65118408 : f32, "whole", 0.429992676 : f32], ...}}
+```
+
+The result is `clamp(round((x * ratio + b) * scale), -128, 127)`, with `max(x * ratio + b, 0)` in place of the sum for relu. It is computed exactly and rounded once, with halves away from zero. `ratio` is a number that the format `ratio` of `$DESIGN/nums.py` holds. It can be negative or 0. Not every pair of a ratio and a scale fits into the registers, and only pairs that fit come. Both `x` and `b` are always INT8 tensors, `whole`, `group` or `element`, and never a number.
+
 **Pooling** (`max_pool`, `min_pool`, `average_pool`). The tensors are `[image, line, column, channel]`.
 
 ```mlir
-func.func private @__merlin_dispatch_2(%x: tensor<2x14x11x22xi8>) -> tensor<2x5x9x22xi8>
+func.func private @__merlin_dispatch_3(%x: tensor<2x14x11x22xi8>) -> tensor<2x5x9x22xi8>
     attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "average_pool", ties = "away",
                                     computation = ["pooling_nhwc_mean", "quantize"], operands = ["whole"],
                                     window = array<i64: 3, 5>, strides = array<i64: 3, 1>,
@@ -165,7 +176,7 @@ func.func private @__merlin_dispatch_2(%x: tensor<2x14x11x22xi8>) -> tensor<2x5x
 **Matrix products** (`matmul`, `matmul_relu`, `matmul_bias`, `matmul_bias_relu`). The factors are `[m, k]` and `[k, n]`, the bias has n numbers, and the result is `[m, n]`.
 
 ```mlir
-func.func private @__merlin_dispatch_3(%a: tensor<20x22xi8>, %b: tensor<22x17xi8>, %bias: tensor<17xi32>) -> tensor<20x17xi8>
+func.func private @__merlin_dispatch_4(%a: tensor<20x22xi8>, %b: tensor<22x17xi8>, %bias: tensor<17xi32>) -> tensor<20x17xi8>
     attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "matmul_bias_relu", ties = "away",
                                     computation = ["matmul", "add", "max", "mul", "quantize"],
                                     operands = ["whole", "whole", "element", 0.0 : f32, 0.00184696913 : f32], ...}}
@@ -174,7 +185,7 @@ func.func private @__merlin_dispatch_3(%a: tensor<20x22xi8>, %b: tensor<22x17xi8
 **Convolutions** (`convolution`, `convolution_relu`, `convolution_bias`, `convolution_bias_relu`). The image is `[image, line, column, channel]`, the kernels are `[kernel line, kernel column, channel, kernel]`, the bias has one number for each kernel, and the result is `[image, line, column, kernel]`.
 
 ```mlir
-func.func private @__merlin_dispatch_4(%x: tensor<2x14x11x22xi8>, %w: tensor<3x3x22x17xi8>, %bias: tensor<17xi32>) -> tensor<2x13x2x17xi8>
+func.func private @__merlin_dispatch_5(%x: tensor<2x14x11x22xi8>, %w: tensor<3x3x22x17xi8>, %bias: tensor<17xi32>) -> tensor<2x13x2x17xi8>
     attributes {merlin.placement = {kind = "operation", unit = "nvdla", mapping = "convolution_bias", ties = "away",
                                     computation = ["conv_2d_nhwc_hwcf", "add", "mul", "quantize"],
                                     operands = ["whole", "whole", "element", 0.000573992729 : f32],

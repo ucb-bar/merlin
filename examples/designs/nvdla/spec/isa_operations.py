@@ -68,6 +68,7 @@ def operation(csrs, blocks, operands, *, steps, formats, unit, constants=None, l
 SCALE = {"cvt_scale": "16384 + scale % 16384", "cvt_shift": "63 - (scale >> 14)"}
 UNSCALED = {"cvt_scale": 1, "cvt_shift": 0}
 SCALED_BEFORE = {"cvt_scale": 1, "cvt_shift": 16}
+RATIO_EXPONENT = "(ratio >> 14) % 32"
 SCALED = ["mul", "quantize"]
 ONE_PIXEL = ("The surfaces of a cube with one line and one column have to follow each other: a pitch of 8 bytes, or 16 for int16. In the last "
              "group of y, the bytes of the channels that do not exist can have any value.")
@@ -82,8 +83,8 @@ def surface(prefix, address, line, pitch):
 
 
 def stage(name, *, alu=None, factor=None, relu=False, shift=0, right=0):
-    """The settings of the stage BS or BN. ``alu`` is (algorithm, source), and a source is "memory" or an expression. It is shifted left
-    by ``shift`` bits first. The product with ``factor`` is shifted right by ``right`` bits."""
+    """The settings of the stage BS or BN. ``alu`` is (algorithm, source), and ``factor`` is the source of the second factor. A source is
+    "memory" or an expression. That of ``alu`` is shifted left by ``shift`` bits first, and the product right by ``right`` bits."""
     if alu is None and factor is None and not relu:
         return {f"{name}_bypass": 1}
     found = {"bypass": 0, "alu_bypass": int(alu is None), "mul_bypass": int(factor is None), "mul_prelu": 0,
@@ -95,6 +96,8 @@ def stage(name, *, alu=None, factor=None, relu=False, shift=0, right=0):
             found["alu_operand"] = alu[1]
     if factor is not None:
         found |= {"mul_src": int(factor == "memory")}
+        if factor != "memory":
+            found["mul_operand"] = factor
     return {f"{name}_{key}": value for key, value in found.items()}
 
 
@@ -144,6 +147,23 @@ def element_wise():
             note=ONE_PIXEL, constants={"zero": 0} if relu else None, layout={"x": CUBE, "y": CUBE, **({"b": CUBE} if b == [*AXES] else {})},
             **({"storage": {"low": ["sdp[0].bs_alu_operand"], "high": ["sdp[0].bn_alu_operand"]}} if scalars else {}))
 
+    def scaled_add(name, *limit):
+        """BS multiplies x by the factor of ``ratio``, and BN adds b, shifted left. The output conversion takes this shift back, and only
+        it rounds."""
+        operands = {"x": [*AXES], "ratio": [], "b": [*AXES], **({"zero": []} if limit else {}), "scale": [], "y": [*AXES]}
+        shift = f"24 - max({RATIO_EXPONENT}, 1)"
+        rows[name] = operation(
+            {**output(AXES, "y_line", flying=False, scale={**SCALE, "cvt_shift": f"63 - (scale >> 14) + {shift}"},
+                      bs={"factor": f"(16384 * ({RATIO_EXPONENT} > 0) + ratio % 16384) * (1 - 2 * (ratio >> 19)) % 65536"},
+                      bn={"alu": ("add", "memory"), "shift": shift, "relu": bool(limit)}),
+             **reader(AXES, flying=False, bn=("alu", 1, "element", "b", "b_line", "b.pitch"))}, blocks, operands,
+            steps=["mul", "add", *limit, *SCALED], unit="sdp", constants={"zero": 0} if limit else None, layout=dict.fromkeys("xby", CUBE),
+            formats=[{"x": "int8", "ratio": "ratio", "b": "int8", **({"zero": "int8"} if limit else {}), "scale": "scale", "y": "int8"}],
+            note="A sum of two tensors with a scale each: ``scale`` is that of b, and ``ratio`` is that of x divided by it. A negative ratio "
+                 "subtracts x. A ratio is factor / 2**k with k from 0 to 23. BS computes x * factor and BN adds b * 2**k, both exactly, so the "
+                 "output conversion scales by scale / 2**k. Its shift ends at 63: a scale below 2**(k - 49) does not go with such a ratio. "
+                 + ONE_PIXEL)
+
     add("scale", [])
     add("scale_relu", ["max"], relu=True, bs={"relu": True})
     add("relu", ["max"], relu=True, scaled=False, bs={"relu": True})
@@ -156,6 +176,8 @@ def element_wise():
     add("multiply", ["mul"], b=[*AXES], use="mul", bs={"factor": "memory"})
     add("add_per_channel", ["add"], b=["channel"], use="alu", bs={"alu": ("add", "memory")})
     add("multiply_per_channel", ["mul"], b=["channel"], use="mul", bs={"factor": "memory"})
+    scaled_add("scaled_add")
+    scaled_add("scaled_add_relu", "max")
     return rows
 
 

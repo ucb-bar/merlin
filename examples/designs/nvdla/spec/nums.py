@@ -5,9 +5,11 @@ from merlin.contracts.numerics.data_format import DataFormat, FloatType
 
 SCALE = FloatType(6, 14, bias=49, signed=False, specials="finite", zero=False)
 CHANNEL_SCALE = FloatType(4, 14, bias=18, signed=False, specials="finite")
+RATIO = FloatType(5, 14, bias=10, signed=True, specials="finite")
 FORMATS = {
     "int8": signed(8), "int16": signed(16), "int32": signed(32),
     "scale": DataFormat("scale", SCALE).record(), "channel_scale": DataFormat("channel_scale", CHANNEL_SCALE).record(),
+    "ratio": DataFormat("ratio", RATIO).record(),
 }
 
 
@@ -28,6 +30,8 @@ def numerics():
                              "far apart as they want.",
             "per_channel": "A layer with such scales rounds twice, and it adds the bias in two parts, one of which is rounded. Its result "
                            "is at most 1 away from int8(round((sum + bias) * scale)).",
+            "ratio": "A signed number with 5 exponent bits and 14 fraction bits: factor / 2**k, with a factor of 15 bits and k from 0 to 23. "
+                     "It says how much larger the scale of one tensor is than that of another one that is added to it.",
             "output_conversion": "int8(round(sum * scale)), computed without any rounding before the last one. Halves are rounded away "
                                  "from zero, and larger numbers saturate.",
             "rounding": "A program may round halves to the even integer and scale by any FP32 number, as PyTorch does. Its result can then "

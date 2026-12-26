@@ -19,6 +19,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.interface.operation import WHOLE, Step, loop
 from merlin.compiler.interface.product import Product
 from merlin.compiler.interface.rounding import accepted
+from merlin.compiler.normalize.weights import WeightLayout
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile
@@ -29,6 +30,7 @@ from merlin.oot.repository.image_receipt import publish
 from merlin.oot.repository.manifest import PLACED
 from merlin.oot.repository.scaffold import create
 from merlin.runtime.artifact import llvm_tool
+from merlin.verification.numerical import load_program
 from merlin.verification.reference import evaluate
 
 SPEC = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
@@ -175,6 +177,23 @@ def test_images_round_like_the_design_and_the_capture_like_its_program(tmp_path,
     assert found["passed"] and "up to 3 away from the capture" in found["summary"] and wanted[-1] == on_device
     found = run("wrong", on_device)
     assert not found["passed"] and image_panel.DIFFERS in found["summary"]
+
+
+def test_a_captured_weight_comes_in_the_layout_that_lowering_gave_it(tmp_path, monkeypatch):
+    repo, seen = tmp_path / "repo", []
+    create(repo, target="atlas", flavor="xdsl", levels=None, design=SPEC, input=PLACED, output="device_image")
+    for name in ("checker.py", "program.mlir"):
+        (tmp_path / name).write_text("")
+    monkeypatch.setattr(image_panel.Evaluator, "run", lambda self, name, source, recipe, arguments, goldens: (
+        seen.append(arguments), {"passed": True, "summary": "right", "cycles": 1})[1])
+    monkeypatch.setattr(image_panel, "_each", lambda run, names: {name: run(name) for name in names})
+    bundle = Path(__file__).resolve().parents[2] / "fixtures/frontend/int8"
+    captured = load_program(bundle, "forward").arguments
+    layout = WeightLayout(10, "b__frozen_param2", (1, 0), (2, 4), (4, 2))
+    image_panel.create_panel(SPEC, __file__, [("layer", tmp_path / "program.mlir", bundle, "forward")], tmp_path / "panel.json",
+                             weight_layouts={"layer": [layout.record()]})
+    image_panel.grade(repo, tmp_path / "panel.json", SPEC, tmp_path / "checker.py", __file__, tmp_path / "out", sandbox=False)
+    assert seen == [[(value.T if place == 10 else value).tobytes() for place, value in enumerate(captured)]]
 
 
 def test_a_dead_process_ends_the_grading(monkeypatch):

@@ -71,7 +71,7 @@ def test_a_program_that_differs_in_more_than_the_rounding_fails(tmp_path, change
 
 def test_a_scale_that_an_operation_gets_when_it_runs_has_to_be_in_the_range_of_the_design():
     offer = next(offer for offer in Device(DESIGN).scaled if offer.operation == "matmul_per_channel")
-    scale, rounding = accepted(offer, "even", None)
+    scale, rounding = accepted(offer, "even")
     step = Scaled(offer.operation, offer.kinds, (2, 3), (3, 2), scale, offer.elements, offer.bias, **rounding)
     module = parse(program(DESIGN, [step]))
     ones = [np.ones(shape, np.int8) for shape in ((2, 3), (3, 2))]

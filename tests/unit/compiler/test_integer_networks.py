@@ -200,7 +200,7 @@ def test_one_scale_does_what_several_factors_of_a_program_do():
       {PRODUCT}
       {loop("%q", [("%c", "tensor<5x6xi32>")], "tensor<5x6xi8>", whole, ["parallel"] * 2, factors)}
       return %q : tensor<5x6xi8> }}""", (5, 7), (6, 7))
-    assert step.operation == "matmul" and step.program.scale == pytest.approx(0.0078125 * 0.3)
+    assert step.operation == "matmul" and step.program.steps[0][0][1] == pytest.approx(0.0078125 * 0.3)
 
 
 def scaled_by(scales, axis, size, before="%c", given=""):

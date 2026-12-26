@@ -120,11 +120,11 @@ def evaluator(module, design):
 
     offers = {(offer.element, offer.result): replace(offer, arrays=offer.arrays[-1:]) for offer in Device(design).products}
     kinds = {one.element.mlir: one.element for one in formats_of(design).values() if isinstance(one.element, FloatType)}
-    steps = {row.call: row.step() for row in dispatches(module) if row.is_operation and row.unit == design.name}
+    steps = {row.call: row.step() for row in dispatches(module) if "transposed" in row.attributes and row.unit == design.name}
 
     def evaluate(op, env):
         step = steps.get(op)
-        if not isinstance(step, Product):
+        if step is None:
             return None
         (many, m, n, k), kind, offer = step.sizes, np.dtype(storage_dtype(step.elements[1])), offers[step.elements]
         taken = operand_codes(design.numerics["products"][offer.arrays[0][0]], kinds[offer.element])
