@@ -329,11 +329,18 @@ def _step_of(block, placed):
                 **rounding_of(placed))
 
 
+def tolerance_of(step, device):
+    """How far a step with a ``program`` may be off from it: the entry of ``tolerances`` in nums.py, or None if the design does not
+    accept how the step scales and rounds."""
+    taken = scale_of(step), {"ties": step.ties, "program": step.program}
+    names = [offer.rounding for offer in (*device.chains, *device.windows, *device.scaled) if offer.operation == step.operation
+             and accepted(offer, step.program.ties, step.program.scale) == taken]
+    return device.design.numerics["tolerances"][names[0]] if names else None
+
+
 def check(step, device):
     """Does an operation of this device (:class:`merlin.contracts.isa.realize.Device`) do this step?"""
-    if getattr(step, "program", None) is not None and (scale_of(step), {"ties": step.ties, "program": step.program}) not in [
-            accepted(offer, step.program.ties, step.program.scale) for offer in (*device.chains, *device.windows, *device.scaled)
-            if offer.operation == step.operation]:
+    if getattr(step, "program", None) is not None and tolerance_of(step, device) is None:
         raise InterfaceError(f"the design does not accept how {step.operation} rounds the numbers of this program")
     if isinstance(step, Pool):
         if not any((offer.operation, offer.kinds, offer.element, offer.ties) == (step.operation, step.computation, step.element, step.ties)

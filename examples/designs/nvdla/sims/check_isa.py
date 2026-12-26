@@ -68,12 +68,14 @@ def check_registers(design, hw):
 @dataclass(frozen=True)
 class Layer:
     """One use of an operation. ``sizes`` has its indices and its arguments besides addresses, banks and register groups. ``gap`` is the
-    number of unused bytes after every line, ``form`` the number of the format row, and ``bound`` limits the operands."""
+    number of unused bytes after every line, ``form`` the number of the format row, and ``bound`` limits the operands. With ``cancels``
+    the bias also takes away the sums of the first pixel, so that a scale of 1 shows every bit of the rest."""
     operation: str
     sizes: dict
     form: int = 0
     gap: int = 0
-    bound: int = 1 << 15
+    bound: int = 1 << 18
+    cancels: bool = False
     scale: float | None = None
     banks: tuple = ()
     seed: int = 0
@@ -132,6 +134,10 @@ def place(design, layer, memory, groups):
         after = [32 * max(sizes["stride_rows"], sizes["stride_columns"])] * 2
         numbers["x"] = np.pad(numbers["x"], ((sizes["pad_top"], after[0]), (sizes["pad_left"], after[1]), (0, 0)))
         inside |= {"pad_top": 0, "pad_left": 0}
+    if layer.cancels:
+        sums = meaning(record, {**numbers, "bias": 0 * numbers["bias"], "scale": 1.0}, inside)["y"]
+        values["bias"] -= sums.reshape(-1, len(values["bias"]))[0].astype(np.int32)
+        numbers["bias"] = values["bias"].astype(float)
     if "scale" in record["operands"]:
         exact = meaning(record, {**numbers, "scale": 1.0}, inside)["y"]
         element = formats["scale"].element
@@ -147,7 +153,12 @@ def place(design, layer, memory, groups):
         if not index:
             given[name] = int(value)
             continue
-        if name == "w" or (name == "b" and "k" in index):
+        if name == "bias":
+            low, size = value.astype(np.int16), -(-value.size // ATOM) * ATOM * 2
+            image, high = (half.astype(np.int16).tobytes().ljust(size, b"\0") for half in (low, (value - low) >> 16))
+            given["bias_high"] = memory.place(len(high))
+            placed.images[given["bias_high"]] = high
+        elif name == "w" or (name == "b" and "k" in index):
             image = kernels(value if value.ndim == 4 else value[None, None])
         elif len(index) == 1:
             image = value.tobytes().ljust(-(-value.size // ATOM) * ATOM * value.itemsize, b"\0")
@@ -299,6 +310,10 @@ def cases(design):
         "unused edge": [convolution(12, 13, 8, 8, (2, 2), (3, 4))],
         "dilation": [convolution(15, 14, 9, 7, (3, 3), dilation=(2, 3), pad=(2, 3, 2, 3))],
         "line gaps": [convolution(6, 7, 16, 8, (2, 2), gap=24)],
+        "large biases": [matmul(6, 13, 20, "matmul_bias", bound=1 << 30),
+                         convolution(5, 6, 9, 19, (2, 3), kind="convolution_bias_relu", bound=1 << 24)],
+        "every bit of a bias": [matmul(1, 1024, 20, "matmul_bias", bound=100, scale=1.0, cancels=True),
+                                convolution(6, 6, 128, 20, (6, 6), kind="convolution_bias", bound=100, scale=1.0, cancels=True)],
         "one pixel": [matmul(1, 8, 12, "matmul_bias"), elements("add_per_channel", 1, 1, 20), elements("multiply_per_channel", 1, 1, 20)],
         "halves": [matmul(32, 8, 16, bound=4, scale=0.5), elements("scale", 4, 8, 16, scale=0.5), elements("scale", 4, 8, 16, scale=1.5)],
         "large scale": [elements("scale", 4, 4, 8, scale=300.0), elements("multiply", 4, 4, 8, scale=2.0**-20)],

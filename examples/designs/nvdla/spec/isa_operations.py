@@ -30,6 +30,10 @@ ARGUMENTS = {
     "window_rows": "Lines of a window.", "window_columns": "Columns of a window.",
     "pad_top": "Lines added above x.", "pad_left": "Columns added left of x.", "pad_bottom": "Lines added below x.",
     "pad_right": "Columns added right of x.",
+    "bias": "Address of the low halves of the bias, one INT16 for each kernel: (bias + 32768) % 65536 - 32768. BRDMA reads them for the "
+            "BS stage.",
+    "bias_high": "Address of the high halves of the bias, one INT16 for each kernel: (bias + 32768) // 65536. NRDMA reads them for the BN "
+                 "stage, which shifts them left by 16 bits.",
 }
 
 
@@ -75,14 +79,16 @@ def surface(prefix, address, line, pitch):
     return {f"{prefix}_base_addr_low": address, f"{prefix}_line_stride": line, f"{prefix}_surface_stride": pitch}
 
 
-def stage(name, *, alu=None, factor=None, relu=False):
-    """The settings of the stage BS or BN. ``alu`` is (algorithm, source), and a source is "memory" or an expression."""
+def stage(name, *, alu=None, factor=None, relu=False, shift=0):
+    """The settings of the stage BS or BN. ``alu`` is (algorithm, source), and a source is "memory" or an expression. It is shifted left
+    by ``shift`` bits first."""
     if alu is None and factor is None and not relu:
         return {f"{name}_bypass": 1}
     found = {"bypass": 0, "alu_bypass": int(alu is None), "mul_bypass": int(factor is None), "mul_prelu": 0,
              "relu_bypass": int(not relu), "mul_shift_value": 0}
     if alu is not None:
-        found |= {"alu_algo": {"max": 0, "min": 1, "add": 2}[alu[0]], "alu_src": int(alu[1] == "memory"), "alu_shift_value": 0}
+        found |= {"alu_algo": {"max": 0, "min": 1, "add": 2}[alu[0]], "alu_src": int(alu[1] == "memory"),
+                  "alu_shift_value": shift}
         if alu[1] != "memory":
             found["alu_operand"] = alu[1]
     if factor is not None:
@@ -97,19 +103,20 @@ def output(size, line, *, flying, scale=SCALE, bs=None, bn=None):
                     cvt_offset=0, **scale)
 
 
-def reader(size, *, flying, operand=None):
-    """SDP_RDMA reads x, unless it comes from CACC, and the ``operand`` of the BS stage: (use, bytes of an element, one for each
+def reader(size, *, flying, bs=None, bn=None):
+    """SDP_RDMA reads x, unless it comes from CACC, and the operands of the stages BS and BN: (use, bytes of an element, one for each
     element or channel, address, line stride, surface stride). One for each channel is read in one piece, and the strides of its cube
     only have to be those of a packed pixel."""
     found = {**cube(*size), "flying_mode": int(flying), "winograd": 0, "in_precision": 0, "proc_precision": 0, "out_precision": 0,
-             "brdma_disable": int(operand is None), "nrdma_disable": 1}
+             "brdma_disable": int(bs is None), "nrdma_disable": int(bn is None)}
     if not flying:
         found |= {**surface("src", "x", "x_line", "x.pitch"), "src_ram_type": 1}
-    if operand is not None:
-        use, size, mode, *place = operand
-        found |= {"brdma_data_use": {"mul": 0, "alu": 1}[use], "brdma_data_mode": {"channel": 0, "element": 1}[mode],
-                  "brdma_ram_type": 1, **surface("bs", *place)}
-        found |= {} if size is None else {"brdma_data_size": size - 1}
+    for part, dma, operand in (("bs", "brdma", bs), ("bn", "nrdma", bn)):
+        if operand is not None:
+            use, width, mode, *place = operand
+            found |= {f"{dma}_data_use": {"mul": 0, "alu": 1}[use], f"{dma}_data_mode": {"channel": 0, "element": 1}[mode],
+                      f"{dma}_ram_type": 1, **surface(part, *place)}
+            found |= {} if width is None else {f"{dma}_data_size": width - 1}
     return settings("sdp_rdma", **found)
 
 
@@ -131,7 +138,7 @@ def element_wise():
             for kind, size in sizes.items()]
         rows[name] = operation(
             {**output(AXES, "y_line", flying=False, scale=SCALE if scaled else UNSCALED, **stages),
-             **reader(AXES, flying=False, operand=place)}, blocks, operands, steps=steps + SCALED * scaled, formats=formats, unit="sdp",
+             **reader(AXES, flying=False, bs=place)}, blocks, operands, steps=steps + SCALED * scaled, formats=formats, unit="sdp",
             note=ONE_PIXEL, constants={"zero": 0} if relu else None, layout={"x": CUBE, "y": CUBE, **({"b": CUBE} if b == [*AXES] else {})},
             **({"storage": {"low": ["sdp[0].bs_alu_operand"], "high": ["sdp[0].bn_alu_operand"]}} if scalars else {}))
 
@@ -181,23 +188,33 @@ def convolution_settings(size, out, kernel, count, *, x, w, stride=(1, 1), dilat
         f"({bytes_each} * min({count}, 8) + 8 * weight_banks - 1) // (8 * weight_banks)"]}
 
 
+HALVES = (" A stage of SDP adds 16 bits, so the bias is in memory as two arrays of INT16, both in the order of the kernels: bias = low + "
+          "65536 * high, and low has a sign. Each array is read in one piece and in whole groups of eight. A layer that begins with the "
+          "kernel i, a multiple of 8, reads from bias + 2 * i and bias_high + 2 * i. BS adds the low halves before BN adds the high ones. "
+          "In this order the result is exact whenever sum + bias fits into int32: the features and the kernel of a sum share 32 banks, so "
+          "it is at most 2**30 and has room for a low half. A bias above 2147450879 has no such halves.")
+
+
 def with_bias_and_relu(name, kind, operands, base, limits, out, count, line, layout, note):
-    """The four rows of a product: SDP can add a bias to each channel and apply relu before it scales the sum."""
+    """The four rows of a product: SDP can add a bias to each channel and apply relu before it scales the sum. BS adds the low half of
+    the bias and BN the high one."""
+    halves = {stage: ("alu", 2, "channel", address, 16, 16) for stage, address in (("bs", "bias"), ("bn", "bias_high"))}
     for bias in (False, True):
         for relu in (False, True):
             blocks = ("SDP", *(["SDP_RDMA"] if bias else []), "CACC", "CMAC_B", "CMAC_A", "CSC", "CDMA")
-            read = reader((*out, count), flying=True, operand=("alu", 2, "channel", "bias", 16, 16)) if bias else {}
-            stages = {"alu": ("add", "memory") if bias else None, "relu": relu}
+            read = reader((*out, count), flying=True, **halves) if bias else {}
+            stages = {"bs": {"alu": ("add", "memory")}, "bn": {"alu": ("add", "memory"), "shift": 16, "relu": relu}} if bias else {
+                "bs": {"relu": relu}}
             *factors, result = operands.items()
             yield f"{name}{'_bias' * bias}{'_relu' * relu}", operation(
-                {**output((*out, count), line, flying=True, bs=stages), **read, **base}, blocks,
+                {**output((*out, count), line, flying=True, **stages), **read, **base}, blocks,
                 {**dict(factors), **({"bias": [count]} if bias else {}), **({"zero": []} if relu else {}), "scale": [],
                  **dict([result])},
                 steps=[kind, *(["add"] if bias else []), *(["max"] if relu else []), *SCALED], unit="convolution", limits=limits,
                 formats=[{**dict.fromkeys([key for key, _ in factors], "int8"), "y": "int8", "scale": "scale",
-                          **({"bias": "int16"} if bias else {}), **({"zero": "int32"} if relu else {})}],
+                          **({"bias": "int32"} if bias else {}), **({"zero": "int32"} if relu else {})}],
                 constants={"zero": 0} if relu else None, layout=layout,
-                note=note + (" The bias is read in whole groups of eight." if bias else ""))
+                note=note + (HALVES if bias else ""))
 
 
 def products():

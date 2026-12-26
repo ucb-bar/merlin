@@ -96,9 +96,14 @@ class Tensor(Buffer):
 
     def _strided(self, row, output):
         """``places`` gets the offset of every element, and ``copies`` the distances at which it is repeated."""
-        stored = number(row, "bits", self.where, default=self.bits)
+        self.half = row.get("half")
+        if self.half not in (None, "low", "high") or self.half and (output or self.bits != 32):
+            raise ValueError(f"{self.where}: half is {self.half!r}. Only an INT32 input has it, and it is low or high")
+        stored = number(row, "bits", self.where, default=16 if self.half else self.bits)
         if stored != self.bits and (output or stored != 16):
             raise ValueError(f"{self.where}: {stored} bits for int{self.bits}. Only an input can have others than its tensor, namely 16")
+        if self.bits == 32 and (stored == 16) != bool(self.half):
+            raise ValueError(f"{self.where}: 16 bits are one half of an INT32 number, and half has to say which one, low or high")
         if output and "repeat" in row:
             raise ValueError(f"{self.where}: an output has no repeat")
         self.stored, self.places, self.copies = np.dtype(f"<i{stored // 8}"), np.zeros(self.shape, np.int64), np.zeros(1, np.int64)
@@ -150,6 +155,9 @@ class Tensor(Buffer):
             packed = cmod.kernels(value.reshape([1 if axis is None else self.shape[axis] for axis in self.axes]))
             memory[:len(packed)] = np.frombuffer(packed, np.uint8)
             return memory
+        if self.half:
+            low = value.astype(np.int16)
+            value = low if self.half == "low" else (value - low) >> 16
         stored = value.astype(self.stored).reshape(-1, 1).view(np.uint8)
         for byte in range(self.stored.itemsize):
             memory[self._bytes(byte)] = stored[:, byte:byte + 1]

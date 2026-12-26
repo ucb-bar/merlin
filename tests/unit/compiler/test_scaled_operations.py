@@ -47,15 +47,15 @@ def numbers(*shape, most=9, kind=np.int8):
 
 
 def test_a_product_with_bias_and_relu_is_scaled_once():
-    a, b, bias = numbers(7, 11), numbers(11, 5), numbers(5, most=300, kind=np.int16)
-    step = Scaled("matmul_bias_relu", ("matmul", "add", "max", "mul", "quantize"), a.shape, b.shape, 0.5, ("i8", "i8"), "i16", ties="away")
+    a, b, bias = numbers(7, 11), numbers(11, 5), numbers(5, most=300, kind=np.int32)
+    step = Scaled("matmul_bias_relu", ("matmul", "add", "max", "mul", "quantize"), a.shape, b.shape, 0.5, ("i8", "i8"), "i32", ties="away")
     assert np.array_equal(run(step, a, b, bias), wanted(
         step.operation, {"a": a, "b": b, "bias": bias, "scale": 0.5}, {"m": 7, "k": 11, "n": 5}))
 
 
 def test_a_convolution_moves_its_kernels_over_a_padded_image():
-    image, kernels, bias = numbers(2, 7, 6, 3), numbers(3, 2, 3, 5), numbers(5, most=300, kind=np.int16)
-    step = Scaled("convolution_bias_relu", CONVOLUTION, image.shape, kernels.shape, 0.5, ("i8", "i8"), "i16",
+    image, kernels, bias = numbers(2, 7, 6, 3), numbers(3, 2, 3, 5), numbers(5, most=300, kind=np.int32)
+    step = Scaled("convolution_bias_relu", CONVOLUTION, image.shape, kernels.shape, 0.5, ("i8", "i8"), "i32",
                   (2, 1), (1, 3), (1, 0, 2, 3), "away")
     assert step.result == (2, 4, 6, 5)
     sizes = dict(zip(("row", "column", "kernel"), step.result[1:]), channel=3, kernel_row=3, kernel_column=2, stride_rows=2,
@@ -85,9 +85,9 @@ def test_elementwise_rows_of_an_image_take_a_matrix(step, compute):
     assert np.array_equal(run(step, *arguments), np.trunc(exact + np.copysign(0.5, exact)))
 
 
-@pytest.mark.parametrize("change", [{"scale": 0.3}, {"ties": "even"}, {"strides": (9, 1)}, {"bias": "i32"}])
+@pytest.mark.parametrize("change", [{"scale": 0.3}, {"ties": "even"}, {"strides": (9, 1)}, {"bias": "i16"}])
 def test_a_step_that_the_design_cannot_do_is_refused(change):
-    step = {"scale": 0.5, "bias": "i16", "strides": (1, 1), "ties": "away"} | change
+    step = {"scale": 0.5, "bias": "i32", "strides": (1, 1), "ties": "away"} | change
     with pytest.raises(InterfaceError, match="no operation convolution_bias_relu"):
         check(Scaled("convolution_bias_relu", CONVOLUTION, (1, 20, 20, 8), (3, 3, 8, 8), elements=("i8", "i8"), **step), Device(DESIGN))
 

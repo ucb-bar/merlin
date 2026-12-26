@@ -22,7 +22,7 @@ The phases always run, in this order. A plan cannot add a phase, skip one, or re
 | place | legal alternatives for each contraction site, on each unit | Merlin decides legality; **the plan** chooses among the legal alternatives | `compiler/placement` |
 | materialize | each placed region becomes a `dispatch`; residency intent is recorded | Merlin | `compiler/interface/materialize.py` |
 | emit | verify placed MLIR and derive the host/device program schedule | Merlin | `compiler/placement/outlined.py`, `compiler/schedule/program.py` |
-| check | the independent interpreter must match the prepared program bit for bit | Merlin | `compiler/pipeline.check`, `verification/interface.py` |
+| check | the independent interpreter must match the prepared program bit for bit, apart from an accepted rounding | Merlin | `compiler/pipeline.check`, `verification/interface.py` |
 
 The split follows one rule. **Anything that decides what the program computes, or what a unit can run exactly, is fixed. Choices that only trade cost among exact alternatives are open to a plan.**
 
@@ -64,6 +64,7 @@ A placed program uses a host entry and private computation functions. The host c
 | --- | --- |
 | Module `merlin.units` | Design names and their content digests |
 | Function `merlin.placement` | Unit, mapping, source sites, and any verified window or numerical contract |
+| `program` in `merlin.placement` | The scale and the rounding that the program has, if the design accepts that its operation differs in them. The body computes what the device does. |
 | Function signature and call site | Operand order, tensor types, and all live results |
 | Function body | Standard MLIR for the selected computation |
 | Residency metadata | Values the target may retain and any selected reuse edges |
@@ -125,5 +126,7 @@ The final check runs two programs under the independent numpy interpreter (`merl
 - the interface program, on the same arguments bound through the weight layouts.
 
 Dispatches run through `verification/interface.py`, which implements the semantics above from the definition. Every output must agree bit for bit. So must every recorded int8 conversion an output depends on, including those committed inside a dispatch. `--check each` also compares after every transform. `--check none` skips the comparison, for exploration loops that grade elsewhere.
+
+A design can accept that its operations scale and round integers a little differently ([`tolerance` in `conversions`](design-format.md)). The check then has two parts. The interface program runs with what `program` says in each of these functions, and has to match bit for bit. This finds every mistake except in the rounding. Then it runs as the device computes it, and each of these operations is compared with its `program` on the inputs that it gets there. It has to be within the tolerance. `rounding` in the check of `lowering.json` has the number of these operations, the largest difference of a single one, and the largest difference of the outputs of the whole program. The last number is information and has no limit.
 
 See [the PyTorch-to-interface notebook](../examples/tutorials/01-pytorch-to-merlin-iface.ipynb) for executed artifacts and [the OOT format](oot-repository-format.md) for target compilation.
