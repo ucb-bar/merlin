@@ -48,10 +48,14 @@ def test_public_author_guidance_is_frozen_and_cannot_expand_authority(monkeypatc
     assert text in rendered and record["sha256"] in rendered
     assert "does not change" in rendered and "numerical checks" in rendered
     monkeypatch.setattr(SP, "render_capsule_development_prompt", lambda inputs: "canonical capsule prompt")
-    inputs = SimpleNamespace(capsule_development={}, author_guidance=record, continue_queued_author=False)
+    inputs = SimpleNamespace(
+        capsule_development={}, author_guidance=record, continue_queued_author=False, speed_warnings=()
+    )
     assert SP.render_stage_prompt(inputs) == "canonical capsule prompt" + rendered
     inputs.author_guidance = None
     assert SP.render_stage_prompt(inputs) == "canonical capsule prompt"
+    inputs.speed_warnings = ("conv_a: 6 array tiles computed where 4 suffice",)
+    assert "- conv_a: 6 array tiles computed where 4 suffice\n" in SP.render_stage_prompt(inputs)
     with pytest.raises(StageGateError, match="frozen text identity"):
         SP.render_author_guidance({**record, "text": "changed"})
     with pytest.raises(StageGateError):

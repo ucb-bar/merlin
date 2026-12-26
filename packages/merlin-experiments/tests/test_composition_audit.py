@@ -388,6 +388,17 @@ def test_extra_k_tiles_are_required_per_output_not_as_a_global_count():
     assert _check(_case(rows, case[1]["stage_scoped_modes"]["readout"], case[1]["mode_parameters"]))["status"] == "fail"
 
 
+def test_extra_work_passes_and_is_reported_once_for_a_chain_of_stages():
+    modes = {"k_extension": True}
+    rows = [*_compute(5), _row("MVOUT", acc_addr=32)]
+    trace, expected = _case(rows, modes, {"k_extension": {"source_k": 6, "extension_k": 3}})
+    expected["composition"]["stages"]["mac0"] = [0]
+    expected["stage_scoped_modes"]["mac0"] = modes
+    result = _check((trace, expected))
+    assert result["status"] == "pass"
+    assert result["speed_warnings"] == ["k_extension: 5 array tiles computed where 3 suffice"]
+
+
 def test_k_tile_counts_cannot_borrow_work_for_another_accumulator():
     rows = [*_compute(3), _row("MVOUT", acc_addr=48)]
     case = _case(rows, {"k_extension": True}, {"k_extension": {"source_k": 6, "extension_k": 3}})

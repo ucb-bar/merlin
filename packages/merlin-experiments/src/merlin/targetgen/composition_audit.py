@@ -1093,7 +1093,9 @@ def check_composition(trace, expected, *, target):
             parameters = expected.get("stage_scoped_mode_parameters", {}).get(
                 stage, expected.get("mode_parameters", {})
             )
-            slow += check_modes(instructions, modes, parameters, target=target, runtime_scale_loads=scale_loads)
+            found = check_modes(instructions, modes, parameters, target=target, runtime_scale_loads=scale_loads)
+            # Stages of one chain share its instructions, so they repeat what the whole chain wasted.
+            slow += [finding for finding in found if finding not in slow]
         return {
             "status": "pass",
             "violations": [],

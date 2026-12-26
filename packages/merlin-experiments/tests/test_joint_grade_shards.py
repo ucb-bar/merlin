@@ -71,11 +71,14 @@ def test_merge_is_deterministic_and_sums_counters():
     caps = _caps(9)
     shards = S.partition(caps, 3)
     scores = [(a, _shard_score(a), None) for a in shards]
+    for assigned, score, _ in scores:
+        score["speed_warnings"] = [f"{cap['name']}: loads its input twice" for cap in assigned]
     m1 = S.merge_scores(scores, caps=caps, admission=_admission(caps))
     m2 = S.merge_scores(list(scores), caps=caps, admission=_admission(caps))
     assert json.dumps(m1, sort_keys=True) == json.dumps(m2, sort_keys=True)
     assert [r["capsule"] for r in m1["per_capsule"]] == sorted(c["name"] for c in caps)
     assert m1["n_capsules"] == 9 and m1["n_passed"] == 9
+    assert m1["speed_warnings"] == [f"c{i:03d}: loads its input twice" for i in range(9)]
     group = F._capsule_group(caps)
     F._apply_score(group, m1)
     assert group["passed"] is True and all(r["status"] == "pass" for r in group["obligations"].values())

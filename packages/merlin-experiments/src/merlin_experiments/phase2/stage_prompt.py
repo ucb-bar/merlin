@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -118,6 +118,7 @@ class StagePromptInputs:
     author_guidance: Mapping[str, str] | None = None
     continue_queued_author: bool = False
     search_session: Mapping[str, Any] | None = None
+    speed_warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -341,7 +342,8 @@ def bounded_search_text(author_agents: int | None) -> str:
 def render_stage_prompt(inputs: StagePromptInputs) -> str:
     """Render through the current shared prompt, then bind richer stage facts."""
     if inputs.capsule_development is not None:
-        return (render_capsule_development_prompt(inputs) + render_author_guidance(inputs.author_guidance)
+        return (render_capsule_development_prompt(inputs) + render_speed_warnings(inputs.speed_warnings)
+                + render_author_guidance(inputs.author_guidance)
                 + render_queued_author_continuation(inputs.continue_queued_author))
     for name, value in (
         ("replicates", inputs.replicates),
@@ -553,6 +555,7 @@ def render_stage_prompt(inputs: StagePromptInputs) -> str:
             "is immutable launch data; do not retune its acceptance rules after observing results.\n\n"
             "```json\n" + json.dumps(supplement, sort_keys=True, indent=2) + "\n```\n"
         )
+        + render_speed_warnings(inputs.speed_warnings)
         + render_author_guidance(inputs.author_guidance)
         + render_queued_author_continuation(inputs.continue_queued_author)
     )
@@ -585,6 +588,18 @@ def render_queued_author_continuation(enabled: bool) -> str:
     if not enabled:
         return ""
     return "\n\n## Continuous queued author session\n\n" + QUEUED_AUTHOR_CONTINUATION + "\n"
+
+
+def render_speed_warnings(warnings: Sequence[str]) -> str:
+    """What the public functional grade saw the correct compiler do without need."""
+    if not warnings:
+        return ""
+    return (
+        "\n\n## Avoidable work in the functional compiler\n\n"
+        "The public functional grade passed these programs and found work in them that a correct "
+        "program does not need. Fix the compiler rule behind a finding, not the named program.\n\n"
+        + "".join(f"- {warning}\n" for warning in warnings)
+    )
 
 
 def render_author_guidance(record: Mapping[str, str] | None) -> str:

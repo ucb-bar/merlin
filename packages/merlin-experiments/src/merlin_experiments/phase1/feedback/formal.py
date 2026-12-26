@@ -391,7 +391,6 @@ def _phase_manifest(score: Mapping, *, required_tier: str, functional_hidden: bo
         "provided_host_execution_all_pass": score.get("provided_host_execution_all_pass"),
         "structural_evidence_scope": score.get("structural_evidence_scope"),
         "trace_requirement_summary": score.get("trace_requirement_summary"),
-        "speed_warnings": score.get("speed_warnings"),
         **({"expected_refusal_scope": score["expected_refusal_scope"]} if "expected_refusal_scope" in score else {}),
         "unmeasured_counts": {
             field: score.get(field)

@@ -443,6 +443,7 @@ def prepare_prompt_inputs(
         execution_broker_command=f"python3 {BROKER_NAME}",
         broker_receipt_path=str(BROKER_RECEIPT_MOUNT),
         compiler_tool_profile=profile,
+        speed_warnings=tuple(functional.public_score.get("speed_warnings") or ()),
     )
 
 
