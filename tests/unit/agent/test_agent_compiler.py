@@ -83,6 +83,57 @@ class Author:
         pass
 
 
+def test_an_author_with_the_library_reads_the_offered_entries_and_not_the_planner(tmp_path):
+    from dataclasses import replace
+
+    from merlin import library
+    from merlin.agent.architect import hidden_paths, merlin_source
+
+    config = replace(_config(tmp_path, "author"), compiler_profile="optimized")
+    root, lowering = library.catalog_path().parent, merlin_source() / "compiler" / "lower"
+    withheld = [root / "catalog.json", lowering / "machine_level.py",
+                *(root / "target/systolic/dense" / name for name in ("products.py", "windows.py", "compact.py"))]
+
+    def readable(path, author):
+        hidden = set(hidden_paths(replace(config, oot=replace(config.oot, author_lowering=author))))
+        return not hidden & {path, *path.parents}
+
+    offered = library.offered_sources()
+    assert offered and all(readable(path, True) for path in (*offered, lowering / "device_commands.py"))
+    assert not any(readable(path, True) for path in withheld)
+    assert all(readable(path, False) for path in withheld)  # a run that starts from the generated compiler reads it
+
+
+def test_an_author_reads_its_design_and_its_run_and_nothing_else_around_them(tmp_path, monkeypatch):
+    import tempfile
+    from dataclasses import replace
+
+    from merlin.agent.architect import hidden_paths
+
+    project = tmp_path.resolve() / "project"
+    task = project / "tasks/mine"
+    root = task / "scratch/copy/merlin"  # a study runs from a copy below its task
+    spec, run = root / "examples/designs/a/spec", root / "out/runs/mine"
+    others = [root / "examples/designs/a/experiments", root / "examples/designs/b/spec", root / "examples/experiments",
+              root / "out/runs/theirs", root / "out/notes", project / "tasks/other", task / "reference-compiler"]
+    for folder in (spec, run, *others, project / "repos"):
+        folder.mkdir(parents=True)
+    (project / "paper.pdf").write_text("")
+    monkeypatch.setenv("MERLIN_REPO_ROOT", str(root))
+    (root / ".env").write_text("MERLIN_AGENT_DENY=/vendor/kernels\n")
+    monkeypatch.setenv("MERLIN_AGENT_DENY", "/launcher/list")
+    monkeypatch.setattr(tempfile, "tempdir", str(task / "scratch"))
+    config = replace(_config(tmp_path, "author"), compiler_profile="dispatch", run_dir=run, inputs={"DESIGN": spec})
+    hidden = set(hidden_paths(config))
+
+    def readable(path):
+        return not hidden & {path, *path.parents}
+
+    assert all(readable(path) for path in (spec, run, task / "scratch"))
+    assert not any(readable(path) for path in (*others, project / "paper.pdf"))
+    assert {Path("/vendor/kernels"), Path("/launcher/list")} <= hidden  # the checkout's list and the launcher's
+
+
 def test_a_compiler_run_is_versioned_with_its_records(tmp_path):
     config = _config(tmp_path, "first")
     arch = Architect(config, runners={"author": Author(config.workspace)})

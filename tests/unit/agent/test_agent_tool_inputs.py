@@ -27,7 +27,7 @@ from merlin.oot.repository import provenance
 
 REPO = Path(__file__).resolve().parents[3]
 CIRCT_FIXTURES = REPO / "tests" / "fixtures" / "circt"
-COMPILER = REPO / "examples" / "designs" / "gemmini" / "experiments" / "compiler"
+COMPILER = REPO / "tests/fixtures/agent/gemmini/compiler"
 
 
 @pytest.fixture(autouse=True)
@@ -114,25 +114,27 @@ def test_private_expert_bank_is_hidden_in_every_arm(tmp_path):
 
 
 def test_the_gemmini_compiler_experiment_binds_the_cca_target_and_the_facts():
-    config = load_config(COMPILER / "run.json")
+    config = load_config(COMPILER / "run.yaml")
     specs = {b.name: b.spec for b in config.tool_inputs}
-    assert specs == {"cca.target": "../../cca.json", "cca.facts": "$MERLIN_GEMMINI_FACTS",
+    assert config.bound("cca")["target"] == REPO / "examples/designs/gemmini/spec"
+    assert specs == {"cca.target": "../../../../../examples/designs/gemmini/spec", "cca.facts": "$MERLIN_GEMMINI_FACTS",
                      "circt.facts": "$MERLIN_GEMMINI_FACTS"}  # fmt: skip
 
 
-def test_dense_studies_can_query_transformations_without_naming_private_spec(tmp_path):
-    for name in ("seed", "continuation"):
-        config = load_config(COMPILER / f"cca-dense-{name}.yaml", run_dir=tmp_path / name)
-        spec = config.bound("design")["spec"]
-        assert config.bound("transformations") == {"spec": spec}
-        broker = Broker([TOOLS["transformations"]], tmp_path, [spec], None,
-                        {"transformations": config.bound("transformations")})
-        assert "spec" not in _listing(broker)["transformations_list"]["properties"]
-        answer, error = broker.call("transformations_list", {"strategies": "dense"})
-        assert not error and str(spec) not in answer
-        assert json.loads(answer)["schema"] == "merlin.lib.schedule_strategies"
-    target = next(b for b in config.tool_inputs if b.name == "cca.target")
-    assert target.path == REPO / "examples" / "designs" / "gemmini" / "cca.json" and target.path.is_file()
+def test_library_study_can_query_transformations_without_naming_private_spec(tmp_path, monkeypatch):
+    monkeypatch.setenv("MERLIN_LIBRARY_SEED", str(tmp_path))
+    config = load_config(REPO / "examples/experiments/pilots/transformation-library.yaml", run_dir=REPO / "out/tests/library")
+    spec = config.bound("design")["spec"]
+    hidden = hidden_paths(config)
+    for module in REPO.glob("examples/designs/*/spec/publication/__init__.py"):
+        assert any(root in module.parents for root in hidden)
+    assert config.bound("transformations") == {"spec": spec}
+    broker = Broker([TOOLS["transformations"]], tmp_path, [spec], None,
+                    {"transformations": config.bound("transformations")})
+    assert "spec" not in _listing(broker)["transformations_list"]["properties"]
+    answer, error = broker.call("transformations_list", {"strategies": "dense"})
+    assert not error and str(spec) not in answer
+    assert json.loads(answer)["schema"] == "merlin.lib.schedule_strategies"
 
 
 # ---- broker ----------------------------------------------------------------------------------
@@ -320,6 +322,17 @@ def test_bound_inputs_are_hidden_in_every_arm_and_supplied_only_to_granted_tools
     assert el4.merlin_tools["circt"] == ("circt_show",) and "cca_lift" in el4.merlin_tools["cca"]
 
 
+def test_an_input_the_task_hands_the_author_stays_readable_when_a_tool_takes_it_too(tmp_path):
+    hidden, bound = _bound(tmp_path)
+    config = load_config(EXAMPLE, run_dir=tmp_path / "run")
+    public = tmp_path / "spec"
+    public.mkdir()
+    shared = (BoundInput("cca", "target", "spec", public), *bound[1:])
+    config = dataclasses.replace(config, inputs={**config.inputs, "design": public}, tool_inputs=shared)
+    deny = hidden_paths(config)
+    assert public not in deny and hidden / "facts" in deny
+
+
 def test_the_grant_and_the_experiment_record_carry_each_inputs_digest(tmp_path):
     hidden, bound = _bound(tmp_path)
     arch = _architect(tmp_path, 3, bound, [(RIGHT, TurnStatus.COMPLETED, report("done"))])
@@ -505,6 +518,6 @@ def test_snapshot_marker_does_not_hide_public_design(tmp_path):
     entry.write_text("gitdir: ../metadata\n")
     (metadata / "commondir").write_text("../shared\n")
     assert _git_metadata(root) == [metadata, tmp_path / "shared"]
-    design = COMPILER.parents[1] / "spec"
+    design = REPO / "examples/designs/gemmini/spec"
     assert doctor._probe_design(design, (design.parent,)).status == "fail"
     assert doctor._probe_design(design, (design.parent / "experiments",)).status == "ok"

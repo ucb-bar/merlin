@@ -110,6 +110,7 @@ def test_waiters_in_other_processes_are_served_by_priority_then_arrival(tmp_path
 
 def test_a_nested_request_reuses_the_held_slot_in_the_thread_its_workers_and_its_children(tmp_path, monkeypatch):
     monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)  # exercise the default in child_env
     with cpu_pool.slot(label="outer"):
         assert cpu_pool.held() == 1
         with cpu_pool.slot(timeout=0.5):  # would never be served: the outer block holds the only slot
@@ -218,3 +219,13 @@ def test_parallel_tiers_share_each_wave_before_the_next_batch():
     waiters = [((level, index, f"{pid}-token"), 1, str(pid))
                for index, (level, pid) in enumerate([(1, 10), (1, 10), (1, 10), (1, 22), (1, 22), (0, 99)])]
     assert [pid for _, _, pid in cpu_pool._interleave(waiters)] == ["99", "10", "22", "10", "22", "10"]
+
+
+def test_shared_pool_interleaves_candidates_before_tiers():
+    # Candidate A has two tier processes, candidate B has only one.
+    requests = [(1, 10, "a"), (1, 10, "a"), (1, 22, "a"), (1, 31, "b"), (1, 31, "b"), (0, 41, "c")]
+    rows = []
+    for index, (level, pid, owner) in enumerate(requests):
+        name = f"w-{level}-{index}-1-{pid}-t.{owner}"
+        rows.append((cpu_pool._key(name), 1, pid))
+    assert [pid for _, _, pid in cpu_pool._interleave(rows)] == [41, 10, 31, 22, 31, 10]

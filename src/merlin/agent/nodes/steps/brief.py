@@ -333,12 +333,12 @@ def unused_tools(state: RunState, tools: Mapping[str, tuple[str, ...]]) -> str |
 
 
 def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Objective | None = None,
-                    ablation: bool = False, passes: bool = False) -> str | None:
+                    ablation: bool = False, passes: bool = False, author: bool = False) -> str | None:
     """The last timed grade's programs by what their time goes to, with the library ``passes`` that
     relieve it, or None when no engine that names its units timed a correct program. Before any round is
     timed, that grade is the seed's. With an ``objective``, only the tiers it scores count: correctness tiers
     also report cycles, of programs nobody asked to make faster. ``ablation``: the author has the tool that
-    times one pass."""
+    times one pass. ``author``: the run's author writes the lowering, and is named only the offered passes."""
     from merlin import library
     from merlin.contracts import load_design
     from merlin.oot.engines import ToolsMissing, declarations
@@ -384,7 +384,7 @@ def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Obj
         if not passes:
             continue
         lines.append("")
-        found = library.suggest(spec, work, used=used)
+        found = library.suggest(spec, work, used=used, entries=library.offered() if author else None)
         for row in found["applicable"][:library.SUGGESTED]:
             how = "" if row["family"] == "global" else f" Call `{row['call']}`."
             lines.append(f"- `{row['id']}` ({row['proof']}): {row['when']}{how}")
@@ -575,7 +575,9 @@ def _performance_lines(graded) -> list[str]:
     for m in measures:
         lines += ["", f"### {m.name}", ""]
         by_program = m.metrics.get("cycles_by_program") or {}
-        if m.cycles is None:
+        if m.cycles is None and (m.metrics.get("untimed") or m.metrics.get("lost_timing")):
+            lines.append(f"- no complete cycle estimate ({m.label})")
+        elif m.cycles is None:
             lines.append(f"- no correct program, so no cycles ({m.label})")
         else:
             n = len(by_program)
@@ -600,20 +602,31 @@ def _performance_lines(graded) -> list[str]:
             if shares:
                 lines.append("- share of peak: the cycles the program's multiplications take on a matrix unit that "
                              "never waits, over the cycles measured")
-        lines += _untimed_lines(m.metrics)
+        lines += timing_gaps(m.metrics)
     return lines
 
 
-def _untimed_lines(metrics: dict[str, Any]) -> list[str]:
-    """The correct programs the engine gave no cycle estimate: out of the geomean and speedup, not failed."""
+def timing_gaps(metrics: dict[str, Any], tier: str = "") -> list[str]:
+    """Keep numerical correctness separate from missing evidence for a paired speedup."""
+    prefix = f"- `{tier}` " if tier else "- "
+    lines = []
     untimed = metrics.get("untimed")
-    if not isinstance(untimed, list) or not untimed:
-        return []
-    shown = ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
-    more = f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else ""
-    return [f"- no cycle estimate for {len(untimed)} correct program(s): {shown}{more}. The engine could not time "
-            "them (for example code it does not model), so they count as correct but are left out of the geomean "
-            "and the speedup, which covers only the programs both versions were timed on."]
+    if isinstance(untimed, list) and untimed:
+        shown = ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
+        more = f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else ""
+        lines.append(f"{prefix}no cycle estimate for {len(untimed)} correct program(s): {shown}{more}. "
+                     "The engine could not time them. Their outputs still passed.")
+        profiles = metrics.get("profile_by_program") or {}
+        if any((profiles.get(name) or {}).get("timing_refusal") == "write_epoch_shared_cache"
+               for name in untimed):
+            lines.append(f"{prefix}shared-cache service during outstanding writes is outside the timing model. "
+                         "Inspect store ranges, host layout conversions and completion on a public witness. "
+                         "Check small RTL before changing synchronization.")
+    lost = metrics.get("lost_timing")
+    if isinstance(lost, list) and lost:
+        lines.append(f"{prefix}paired speedup unavailable. Restore {len(lost)} missing baseline pair(s) "
+                     "before comparing schedules.")
+    return lines
 
 
 def _previous(graded, m: Measure) -> list[str]:
@@ -757,7 +770,7 @@ class Brief:
         if treatments := {"diagnosis", "library"} & set(ctx.config.experiment.feedback):
             parts.append(diagnosis_brief(ctx.state, ctx.config.inputs[ctx.config.oot.design_input], ctx.config.workspace,
                                          objective=ctx.config.objective, ablation="ablation" in ctx.merlin_tools,
-                                         passes="library" in treatments))
+                                         passes="library" in treatments, author=ctx.config.oot.author_lowering))
         parts.append(take_notice(ctx.run_dir, ctx.round_dir))
         ctx.brief = "\n".join(p for p in parts if p) or None
         if ctx.brief:

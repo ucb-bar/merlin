@@ -1,0 +1,10 @@
+# Build a compiler without expert kernels.
+experiment: compiler
+start: fresh
+exclude_hw_ctrl: true
+arms:
+  - {level: 3, without: [cca]}
+cpu_budget: 15
+authoring_seconds: 14400
+repeats: 1
+output: {version: 2}

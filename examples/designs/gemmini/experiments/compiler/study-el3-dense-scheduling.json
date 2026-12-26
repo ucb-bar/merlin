@@ -1,7 +1,0 @@
-{
-  "extends": "study-el3-scheduling.json",
-  "name": "gemmini-el3-dense-scheduling",
-  "run": "run-el3-dense-scheduling.json",
-  "authoring_seconds": 1800,
-  "balance_arms": true
-}

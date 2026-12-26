@@ -42,6 +42,7 @@ TOOLS = (
                    bound_only=("panel", "bundle", "timing")),
             Action("development_checkpoint", "Queue unseen public witnesses on one frozen tree, optionally varying one declared knob.",
                    (), (Param("family", "str", "assigned family, omitted to interleave families"),
+                        Param("explore", "bool", "automatically select a declared knob for a complete comparison"),
                         Param("knob", "str", "compare selected value to alternatives in its declared domain"),
                         Param("limit", "int", "total replays, 1 to 12, default 4")),
                    job="checkpoint", requires_bound=REPLAY_INPUTS),

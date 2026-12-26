@@ -1,4 +1,0 @@
-extends: coordination-solo.yaml
-name: gemmini-coordination-delegated
-run:
-  codex: {helpers: 2}

@@ -2,6 +2,65 @@
 
 [Tutorial 07](../examples/tutorials/07-cca.ipynb) builds an OOT compiler, lifts two emitted routines, checks a counted command plan and queries a pinned reference. Expert inputs can be linked or relocatable RISC-V code, assembled words or a raw Atlas image. No expert source frontend is required.
 
+## The design boundary
+
+All accelerator-specific implementation lives under `examples/designs/<accelerator>/spec/`.
+The host interpreter follows a supported instruction stream. The design describes how
+to interpret a device instruction, including instructions that launch a controller.
+The field names and configuration paths below refer to files in this repository.
+
+| Source | What the compiler and CCA need |
+| --- | --- |
+| `isa.py` and the encoding declarations | Match bits, fields, forms, operands, configuration selectors, register definitions and uses |
+| `sw.py` and configuration | Mapping stages, tensor indices, tile shape, address units, memory capacities, explicit bank functions, engine resources |
+| `nums.py` and reduction policies | Formats, packing, accumulation, scales, rounding, clipping, readout and domains of validity |
+| `config.py` and extracted facts | Independent storage and command evidence and any disagreements |
+| The ISA and its controller declarations | Host machine and reset assumptions, instruction-to-RTL joins, ranges read or written, controller state and launch effects |
+| Optional `spec/publication/` readers | Verify an external compiler's files, image map, ABI and trace against the emitted program |
+| Optional `spec/tiles/`, `references/` and `provenance/` | Special ABI admission, numerical providers and archived measurement identities |
+
+Pass the spec directory as the target. The command `merlin design export`
+also writes a portable `command-binding.json` under the chosen output directory.
+Merlin reads that export as data. Only bundled designs can run Python builders.
+
+The [binding loader](../src/merlin/contracts/isa/command_binding.py)
+joins decoded RTL commands to ISA instructions by mask and value. The
+[controller resolver](../src/merlin/contracts/isa/controller.py) reads
+configuration selectors, host reads and writes, mapping stages, operation
+templates and loop declarations. A transfer referencing the last configuration
+of a particular bank selects that bank's stride. An ambiguous bank fails binding.
+
+Gemmini binds physical arrays in [config.py](../examples/designs/gemmini/spec/config.py) and declares operand roles in [isa.py](../examples/designs/gemmini/spec/isa.py). The loader checks the banks, row count and width against RTL. It recognizes loop commands but records an unresolved effect when the internal transfers cannot be proved. [Controller evidence](../examples/designs/gemmini/controller-effects.md)
+
+The [shared analysis tests](../tests/integration/tools/cca/test_shared_analysis.py)
+deny access to publication readers. Register histories and block-scaled storage
+dependencies still come from the decoded stream. Inspect `register_dependencies`
+for reaching writers and bypassed readers. Inspect `block_scaled.witnesses` for
+paired codes and scales. Missing fences, an unknown operation, or an incomplete
+path can invalidate a witness. A host-writable scale register needs a complete
+physical stream to rule out intervening scalar writes.
+
+A new design must map operands to address units, dimensions, state selectors,
+bank and slot lifetimes, completion rules and numerical modes. Existing protocols
+can reuse the [shared block-scaled graph](../src/merlin/tools/cca/block_scaled.py)
+and [register history](../src/merlin/tools/cca/registers.py) with different names.
+A new storage protocol needs corresponding shared semantics or independent RTL
+evidence. Encoding bits alone cannot distinguish an enqueue from a completion.
+
+For external compiler evidence, the [provider loader](../src/merlin/contracts/providers.py)
+pins the bundled reader separately from the design and facts. The saved path
+cannot select executable code. The [reader interface](../src/merlin/tools/cca/ports.py)
+is limited to image binding, timing, connected publication binding and trace replay.
+It has no operation, dependency, comparison or optimization callbacks.
+The author sandbox hides evaluator services even when the library is available.
+
+Run `python -m pytest -q tests/unit/test_no_target_names.py tests/unit/tools/cca/test_stage_boundary.py`.
+The first check covers shared code, catalogs, agent prompts and tutorial helpers. It
+also checks that design executables resolve inside their spec. The check detects
+names and ISA literals. Review numerical constants and memory or protocol assumptions
+separately. A test fixture, a historical label and an experiment selecting a design
+can identify that design. None supplies implementation knowledge to a shared pass.
+
 ## What an observation means
 
 ```text
@@ -31,7 +90,7 @@ The `schedule` section in `analysis.json` uses issue order. Inspect `compute` fo
 For the following commands, set `case_dir` to a dense grade's case directory containing `forward.elf` and `compile/`. Use the directory for the promoted Figure 10 workload or the wide variant from the local replay. Set `bank` to its evaluator-prepared catalog and `work` to a fresh output directory. The arguments below describe one signed INT8 [16,2048] by [2048,2048] product.
 
 ```bash
-target=examples/designs/gemmini/cca.json
+target=examples/designs/gemmini/spec
 facts=out/tools/circt/gemmini
 merlin cca query --expert-catalog "$bank" --expert-id paper --facet dependencies --limit 2
 merlin cca schedule --commands "$case_dir/compile/ir/2-commands.mlir" \
@@ -72,11 +131,11 @@ The emitted check uses a previously bound lift. It requires exact schedule, rout
 
 ```bash
 merlin cca graph --source "$placed" --out "$work/placement"
-merlin cca graph --source "$placed" --compile-dir "$mixed" --replay "$mixed_lift" --out "$work/bound"
-merlin cca graph --source "$placed" --compile-dir "$mixed" --facts "$facts" \
+merlin cca graph --source "$placed" --design gemmini --compile-dir "$mixed" --replay "$mixed_lift" --out "$work/bound"
+merlin cca graph --source "$placed" --design gemmini --compile-dir "$mixed" --facts "$facts" \
   --probe-steps 48000 --out "$work/direct"
 merlin cca lift --image "$compiled/program.bin" --compile-dir "$compiled" \
-  --atlas-emit "$ATLAS_EMIT" --atlas-run "$run_dir" --target examples/designs/atlas/cca.json \
+  --image-emitter "$ATLAS_EMIT" --image-run "$run_dir" --target examples/designs/atlas/spec \
   --facts "$MERLIN_ATLAS_FACTS" --out "$work/atlas"
 ```
 
@@ -84,7 +143,7 @@ The first graph uses the shared placed-program verifier. Branch and loop scopes 
 
 The third command checks the direct convolution contract against the placed body, including geometry, bias, the pointwise view, scale groups and ReLU. With `--facts`, CCA also follows each direct entry in the verified device object. This follows jumps into shared routines. The instruction budget applies per entry. `evidence.probe` counts commands and unknown operands across the observed path, even when the lifter retains only 128 detailed events. Addresses come from synthetic ABI buffers. A `direct_contract` stays in `uncovered_symbols` until its physical schedule has independent verification. Rolling schedules require raw output or unit scaling without ReLU.
 
-The Atlas run directory is a Penguin `run-0` or `run-1` beside `compiled/` with a common parent experiment's `results.json`. The [timeline reader](../src/merlin/tools/cca/timeline.py) checks the image, dynamic PCs, delay slots, DMA addresses, waits and cycle totals. For this two-product harness, it regenerates the selected input, checks the index maps and numerical policies, evaluates both products with ordered BF16 rounding and checks the unity-scale normal FP8 pack. The entire DRAM image must match, including the intermediates, gaps and 4 KiB guard. A pair also requires identical output image digests. The count of half-open DMA and compute interval intersections measures neither stall cycles nor speed. Timing reports rely on the evaluator's simulator identity.
+The Atlas run directory is a Penguin `run-0` or `run-1` beside `compiled/` with a common parent experiment's `results.json`. The [timeline reader](../examples/designs/atlas/spec/publication/timeline.py) checks the image, dynamic PCs, delay slots, DMA addresses, waits and cycle totals. For this two-product harness, it regenerates the selected input, checks the index maps and numerical policies, evaluates both products with ordered BF16 rounding and checks the unity-scale normal FP8 pack. The entire DRAM image must match, including the intermediates, gaps and 4 KiB guard. A pair also requires identical output image digests. The count of half-open DMA and compute interval intersections measures neither stall cycles nor speed. Timing reports rely on the evaluator's simulator identity.
 
 ### Workload identity
 
@@ -98,8 +157,8 @@ A catalog entry contains a relative `analysis` path, `analysis_sha256`, `program
 ### Target checks
 
 * For a mixed Gemmini invocation, put the trusted gemmini-mlir checkout on `PYTHONPATH`. Pass `--compile-dir` containing `mixed.json`, `--compile-input` with placed MLIR and the selected device symbol with its ordered buffers. `--compile-timing` selects a pinned report and replays its call window. Nested matrix paths use `--compile-inputs` with the exact input NPZ. [Runnable examples](../tests/integration/tools/cca/test_gemmini_mixed.py) cover the matrix and rolling convolution routes. Rolling comparison reports fence changes and the added ring storage.
-* For Atlas use `--image program.bin` with Atlas facts. Supply `--compile-dir` and a trusted local `--atlas-emit` for the checked native map. The [image replay](../tests/integration/tools/cca/test_atlas_native.py) checks delay slots, control transfers and DMA order. The broker does not accept an arbitrary emitter executable.
-* For the [connected MX publication](../tests/integration/tools/cca/test_mx_connected.py) lift `declared-layout.elf` from `main` and use its containing directory as `--compile-dir`. The caller constructs register and stack arguments. Inspect `mx.capacity`, `mx.dependencies` and `mx.witnesses`. The direct E4M3 profile requires explicit completion and aligned scratchpad ranges. The observed port record lacks an ELF digest. Keep it separate from timing qualification.
+* For Atlas use `--image program.bin` with Atlas facts. Supply `--compile-dir` and a trusted local `--image-emitter` for the checked native map. The [image replay](../tests/integration/tools/cca/test_atlas_native.py) checks delay slots, control transfers and DMA order. The broker does not accept an arbitrary emitter executable.
+* For the [connected MX publication](../tests/integration/tools/cca/test_mx_connected.py) lift `declared-layout.elf` from `main` and use its containing directory as `--compile-dir`. The caller constructs register and stack arguments. Inspect `block_scaled.capacity`, `block_scaled.dependencies` and `block_scaled.witnesses`. The direct E4M3 profile requires explicit completion and aligned scratchpad ranges. The observed port record lacks an ELF digest. Keep it separate from timing qualification.
   The connected binding checks every traced DMA address and requires one write per output byte. `compiler.trace_outputs` records five buffer sizes and hashes. The first BF16 reference uses tile order. CCA restores logical order for the two FP8 code buffers and transposes each group-major scale buffer before comparison with its pinned reference. A trace without byte values cannot supply this evidence.
 
 ## Qualify a broker citation
@@ -184,37 +243,19 @@ merlin cca oracle --elf "$elf" --trace "$commits" --target "$target" --facts "$f
 
 ### Measure the incremental benefit to a compiler author
 
-The [four-hour seed study](../examples/designs/gemmini/experiments/compiler/cca-dense-seed.yaml) starts a fresh author from a qualified functional commands/ISA compiler. Freeze its promoted compiler before starting the [paired continuation study](../examples/designs/gemmini/experiments/compiler/cca-dense-continuation.yaml). Both configurations use the same six development and six held-out dense cases. Both require executed command replay. The continuations share a prompt, grader, schedule tools and transformation library. The treatment adds CCA with an operator-bound expert catalog. This measures the combined benefit of the tool and the supplied evidence.
-
-After preparing the study inputs, check each plan with its own new output directory. The second command uses the first study's promoted performance commit from the individual run directory containing `oot.git`. Use a fresh, qualified development-only catalog and keep previous author transcripts, replay outputs and hidden inputs outside the author grants.
-
-Put `MERLIN_EXPERT_CATALOG` and its relative analysis files in a dedicated private directory outside all author workspaces. Bind the catalog in the shared run so both grants hide the directory. The CCA broker checks the analysis and program digests and lists only the allowed IDs in the `expert_id` field of `cca_query`, `cca_schedule` and `cca_analyze`. With a bound catalog, `cca_query` and `cca_analyze` require an ID. Omit it from `cca_schedule` to check the candidate alone. Supplying an ID requests an exact comparison and a mismatched workload is refused. Before allocating author time, check that the expert has a complete path, matching target identities and nonempty records for the facets being studied. A valid digest alone can identify an older analysis with no schedule evidence.
-
-```bash
-studies=examples/designs/gemmini/experiments/compiler
-merlin agent study "$studies/cca-dense-seed.yaml" --plan --out "$work/base" --prepared-inputs "$seed_prep" \
-    --continue-from "$functional_run" "$functional_ref"
-merlin agent study "$studies/cca-dense-continuation.yaml" --plan --out "$work/pairs" --prepared-inputs "$pair_prep" \
-    --continue-from "$seed_run" "$promoted_ref"
-```
-
-The plan checks configuration and resolves the seed. Live broker access, current toolchain pins, the seed grade and isolation still require preflight. Run the seed without `--plan` and verify that its `performance^{commit}` equals the commit in `stages.json`. Run the second study without `--plan` and with `--parallel 2 --repeat "$i"` for each of 0, 1 and 2. Each continuation gets one author hour plus a separate grading drain. Evaluate both studies with `--evaluate-frozen` and the same respective output directories and prepared inputs only after all authors stop.
-
-Compare each promoted compiler with both its paired control and the shared starting compiler. Record non-promotions, rejected candidates, time to first improvement and actual tool use. Three pairs on one seed are a pilot. Repeat with independently trained starting compilers to measure sensitivity to the seed.
-
-When a measured command replay diverges, the next objective brief at the checks level or above reports the first differing operation or operand names and the zero-based command index. The replay still fails. Inspect the selected command stage and emitted ISA for the same invocation. An ISA-only rearrangement can preserve the numerical output while violating the checked order.
+The [expert access pilot](../examples/experiments/pilots/cca-on-vs-off.yaml) compares two authors on the same frozen compiler. Prepare a verified expert catalog and pass it as MERLIN_EXPERT_CATALOG. Start both arms with the same run and commit. The broker exposes the catalog only to the arm granted CCA. Compare verified performance and time spent after the initial grade. This pilot measures access to the tool. It does not establish that a particular finding caused a speedup.
 
 ### Give the author a checked proposal
 
 Use a trusted, passing dense development verdict from `grade-panel` with `--verify-command-schedule --keep-artifacts`, the pinned Spike timing engine, and one executed counted matrix invocation per selected case. Keep its output tree in place. The verdict references the actual ELF, command schedules and timing records. The expert catalog needs an analysis with a workload contract.
 
 ```bash
-merlin cca advise --grade "$grade" --target examples/designs/gemmini/cca.json \
+merlin cca advise --grade "$grade" --target examples/designs/gemmini/spec \
     --facts "$MERLIN_RTL_FACTS" --expert-catalog "$MERLIN_EXPERT_CATALOG" \
     --expert-id paper --out "$work/advice"
 ```
 
-The default first looks for a single-tile row panel eligible for weight staging and selects the slowest such public case. Otherwise it selects the matrix case with the largest input prefix before the first compute. Use `--case matmul:1x2048x47` to pin a case. The output directory holds `lifted.json` and `advice.json`. The latter contains a digest of the advice payload, including the lift digest. Use `--observations-only` to omit pass decisions and proposal checks. Advice and broker analysis have separate citations.
+The default orders public cases by measured cycles, checks the chosen invocation and skips matrix schedules above the issue budget. A direct convolution requires a verifier from the selected spec. This saves projecting every schedule before choosing one. The order estimates exposure only. It gives no estimate of the improvement from a rewrite. Use `--case matmul:1x2048x47` to pin a case. The output directory holds `lifted.json` and `advice.json`. The latter contains a digest of the advice payload, including the lift digest. Use `--observations-only` to omit pass decisions and proposal checks. Advice and broker analysis have separate citations.
 
 Read the records in order.
 
@@ -223,19 +264,6 @@ Read the records in order.
 3. Inspect each pass. A compiler-reported decision explains its own heuristic. The command change flag and the before and after summaries show what changed on this routine.
 4. Inspect each library probe. Eligibility comes from the target catalog. An eligible transformation can refuse a premise, or return the unchanged program. The checker can accept a proposal that leaves the measured property unchanged. Check for added traffic when the prefix shrinks.
 5. Emit a new compiler candidate. Repeat the numerical check, executed command comparison and matched timing. Starting compute earlier in issue order cannot establish physical overlap or speedup.
-
-The [feedback study](../examples/designs/gemmini/experiments/compiler/cca-dense-feedback.yaml) retains development artifacts in all four arms. Use the same frozen seed and one designated catalog expert. Arm A withholds CCA. B grants interactive queries. C also sets `cca-brief`. D adds `cca-admission`. The focus stays fixed to the seed's case. Each brief uses the last clean, finished, passing development measurement, falling back to the seed. Inspect `broker/cca-advice/*/advice.json` and `rounds/*/brief.md` in the author arm to confirm delivery. New advice takes time within the author budget. Count unavailable briefs and unsuccessful attempts in the treatment.
-
-```bash
-study="$studies/cca-dense-feedback.yaml"
-for i in 0 1 2; do
-    merlin agent study "$study" --out "$work/feedback" --prepared-inputs "$feedback_prep" \
-        --continue-from "$seed_run" "$promoted_ref" --parallel 4 --repeat "$i" || exit 1
-done
-# Check all twelve promoted commits and audit records before this step.
-merlin agent study "$study" --out "$work/feedback" --prepared-inputs "$feedback_prep" \
-    --parallel 4 --evaluate-frozen
-```
 
 ### Verify what reached the next binary
 
@@ -246,7 +274,7 @@ For an automatic brief, keep its evaluator-owned advice directory, brief, case g
 ```bash
 merlin cca reconcile --directory "$advice_dir" --brief "$brief" --citation "$citation" \
     --before-grade "$initial_verdict" --after-grade "$candidate_verdict" \
-    --target examples/designs/gemmini/cca.json --facts "$MERLIN_RTL_FACTS" \
+    --target examples/designs/gemmini/spec --facts "$MERLIN_RTL_FACTS" \
     --expert-catalog "$MERLIN_EXPERT_CATALOG" --out "$work/review"
 ```
 
@@ -254,14 +282,55 @@ The CLI verifies the original lift, proposal checks and rendered evidence. It re
 
 ## Inspect the analysis phase
 
-Both `merlin cca analyze` and `merlin cca advise` write `phase.json` and a local
-`phase.html`. The sidecar records the source report digest, target evidence,
+Both `merlin cca analyze` and `merlin cca advise` write `cca.mlir`, `phase.json` and a local
+`phase.html`. The MLIR module is an analysis view. It uses generic operation syntax
+and requires unregistered dialects enabled. A static site is an SSA value. Multiple
+dynamic issues at one PC share that value. The module records coverage, observed
+compute groups, layouts, host loops, communication and sampled dependence edges
+with issue numbers. A missing completion attribute leaves completion unknown.
+The module has no executable lowering. The sidecar records the source report digest, target evidence,
 program identity, available workload contract, mapping and layout examples,
 dependencies, communication, numerical policy, passes and coverage. Open the
 full report for intervals beyond the samples. An analysis also writes
 `opportunities.json`. Follow each observation's JSON pointer into the exact
 `analysis.json` identified by its digest. The citation names the observation.
 The authoring broker's issue log provides separate evidence of delivery.
+
+The index includes a `review_order` of citations with a checker or a library route.
+Paired evidence precedes hypotheses. A known increase in ring storage breaks a tie
+against a candidate. This ordering and the choice of which workload to inspect
+serve different purposes. Neither licenses a rewrite. Each [catalog entry](../lib/transformations/catalog.json)
+owns its preconditions, storage, observable change, costs, checker and test. A
+metric comparison can declare quantities to preserve and overheads to watch.
+
+### Follow the retained files
+
+For a counted command compilation, use the phase output and exact lift from the
+same invocation. Supply only trusted local directories. The tool never follows
+a program directory from an input report.
+
+```bash
+merlin cca stages --phase "$work/analysis" --lift "$work/candidate/lifted.json" \
+  --compile-dir "$case_dir/compile" --binary "$case_dir/forward.elf" \
+  --program-dir "$program_dir" --lower-dir "$lower_dir" --out "$work/stages.json"
+```
+
+| Producer | Retained artifacts |
+| --- | --- |
+| PyTorch and model2MLIR capture | `program.py`, `source.pt2`, `pytorch.fx.py`, `torchao.fx.py`, `deployed.fx.py`, `program.pt2`, `model.mlir` |
+| Frontend inspection | Received, validated and prepared MLIR, available through `merlin frontend inspect` |
+| Global optimization | `normalized.mlir`, `transform-NN-<pass>.mlir`, `transformed.mlir`, optional `placement-input.mlir` |
+| Dispatch grouping and placement | Placement and search JSON, `input.interface.mlir`, `input.program-schedule.mlir`, `host.graph.mlir` |
+| OOT lowering and scheduling | Recorded before and after MLIR for each retained pass, commands, generated ISA and LLVM stages |
+| Code generation | Object and linked executable. The executable is the source of the lift |
+| CCA | `cca.mlir`, `phase.json`, `phase.html`, analysis and opportunity index |
+
+Enable FX and export retention at capture and `--stages --check each` at lowering.
+No pass snapshot is invented when stages were combined. The inventory distinguishes
+`matched` (equal to a recorded digest), `inventory_only` (hashed now), `not_retained`
+(absent under a supplied root) and `not_supplied` (root omitted). Hash agreement is
+relative to the supplied records. A new analysis of a historical lift neither
+re-executes the program nor qualifies it against a new spec.
 
 A route in the index is a lead. Inspect the library contract, then run the
 checker on the candidate. Check the next binary independently. Report the
@@ -336,7 +405,7 @@ can still be slower. Use a matched whole-call measurement before promotion.
 
 ### Automatic reviews
 
-Use [the dense optimization study](../examples/designs/gemmini/experiments/compiler/cca-dense-optimization.yaml)
+Use the [expert access pilot](../examples/experiments/pilots/cca-on-vs-off.yaml) to vary access. A separate treatment is needed
 to opt into checked evidence in a single-arm study. Explicit study arms
 control their own treatment. A direct compiler configuration without a
 `feedback` field selects automatic evidence when it grants CCA, has checks
@@ -346,19 +415,59 @@ public dense panel with executed schedule verification. An explicit
 checked proposals. A valid grade, target binding and verified expert are
 still required to produce evidence.
 
-The first review selects a public case from the seed. Subsequent reviews
-use the latest clean, completed, passing measurement for the same case.
-Identical ELF and command or lowering identities are skipped. Each session
-stops after three distinct reviews or once 45 cumulative seconds have been
-spent. This is a soft stop checked between calls. Failures count against
-the budget. New sessions also stop automatic matrix reviews if every
-proposal ran to completion and none demonstrated its expected effect on
-the selected case. An empty set, refusal, coverage change or traffic
-trade-off cannot trigger this rule. Resumed sessions retain their original
-stopping policy. Interactive tools remain available. The ledger in
-`broker/cca-advice` records attempts and duration. Never use a final tier
-as a feedback source. Record the delivery policy with any experiment.
-The initial four-arm experiment used repeated briefs without this cap.
+The initial review considers public cases in descending order of measured runtime.
+With admission enabled, CCA moves to the next case only if every matrix probe
+completed and none demonstrated its expected effect. An empty menu, refusal,
+coverage change or traffic trade-off cannot justify skipping the case. Once
+CCA returns a brief it keeps that case fixed for subsequent clean, passing
+measurements. Unchanged binaries are skipped. The budget counts every
+diagnosis, including skipped cases and failures. It allows three attempts
+and checks a soft 45 second limit between calls. Interactive tools remain
+available. Final tiers never supply feedback.
+
+Each JSON session in `broker/cca-advice` records the time, attempted cases,
+probe results, selected ELF, citation and the text returned to the broker.
+An unavailable review is recorded separately. Check author logs separately
+for receipt and use of the brief. A checked proposal can be tested without
+starting an author session. Grade the same public panel with the original
+compiler and a copy with the proposed pass, retaining both sets of artifacts.
+For a matching weight staging proposal, run
+
+```sh
+merlin cca qualify-review --session "$session" --round 0 --proposal dense.stage_weights \
+    --before-grade "$initial_verdict" --after-grade "$candidate_verdict" \
+    --target examples/designs/gemmini/spec --facts "$MERLIN_RTL_FACTS" \
+    --expert-catalog "$MERLIN_EXPERT_CATALOG" --out "$work/qualification" \
+    --before-rtl "$before_replay" --after-rtl "$after_replay"
+```
+
+The check reproduces the citation, requires a distinct emitted ELF and an
+exact match with the proposed command IR, and checks the decoded effect.
+Use a fresh output directory for each comparison. Supplying both RTL receipts
+adds a measured delta. Omitting both leaves the RTL delta null. A positive
+delta is a regression. The receipt records the expert's workload scope.
+A different workload supplies a hypothesis only. Use `cca reconcile` for
+alternative implementations and source-only proposals.
+
+### Before spending an author budget
+
+1. Freeze a compiler commit and the public and held-out rosters. Prepare the
+   study and inspect the doctor log for the control's hidden catalog and the
+   treatment's bound target. A successful `study --plan` checks configuration
+   only. Run the seed gates, including the functional panel for convolution.
+2. Grade the public objective with retained binaries. Reproduce a brief and
+   check the actual case, workload scope and cost in the session. For a
+   matched convolution, compare the requested bytes for each tensor over
+   identical unique ranges. A reference compiler can serve as a controlled
+   comparison. Record its origin separately from hand-written expert kernels.
+3. Require a positive replay and a negative control. For dense command passes,
+   replay the checked change and verify that resubmitting the unchanged
+   binary fails. For convolution, ordered execution and a traffic improvement
+   alone leave grouping unestablished. Use the independent rolling verifier
+   on a pair with a published row schedule to test that mechanism.
+4. Use the same compiler revision and timing baseline in every arm. Keep final
+   cases out of feedback. Report the measured pass effect separately from the
+   effect of giving authors access to CCA.
 
 ### Target qualification
 
@@ -376,16 +485,19 @@ The initial four-arm experiment used repeated briefs without this cap.
 For Gemmini follow `spec/isa.py` into `spec/isa_encoding.py`. For example,
 a move-in's declared host read references the last load configuration in a
 particular bank. The verifier reads that reference directly. Use `config.py`,
-`sw.py`, `nums.py`, `cca.json` and the extracted hardware facts for the
+`sw.py`, `nums.py`, `isa.py` and the extracted hardware facts for the
 rest of the contract. A new target can reuse existing semantics only where
 the decoder and effect handlers represent its behavior. Qualify each novel
 effect with a known positive, a missing optimization and a rejected trace.
 
 ### Recheck convolution, Atlas and MX pairs
 
-[The convolution study](../examples/designs/gemmini/experiments/compiler/cca-convolution-feedback.yaml)
-retains the direct-dispatch evidence. Install the trusted Gemmini backend on
-the evaluator Python path for the rolling proposal. With a retained public
+For a separate convolution comparison, use a prepared convolution panel. The experiment
+continues both arms from the same frozen dispatch compiler using
+`--continue-from RUN REF`. Qualify the compiler on the full functional panel
+and the selected direct convolution before authoring. Only the treatment
+receives CCA. The [rolling verifier](../src/merlin/verification/rolling.py) checks
+the declared row-transfer ABI against decoded commands. With a retained public
 grade, use `advise` and `reconcile` as above. The direct path verifies one
 unconditional call, its placed interface, schedule, ABI, executable, ordered
 commands and operands. It compares tensor traffic only over identical
@@ -404,12 +516,45 @@ digests independently. The MX check establishes the missing transfer and
 output bytes. It leaves timing unmeasured.
 
 ```bash
-merlin cca rolling --root "$forward" --target examples/designs/gemmini/cca.json \
+merlin cca rolling --root "$forward" --target examples/designs/gemmini/spec \
   --facts "$MERLIN_GEMMINI_FACTS" --out "$work/rolling"
-merlin cca atlas-dma --target examples/designs/atlas/cca.json --facts "$MERLIN_ATLAS_FACTS" \
+merlin cca image-dma --target examples/designs/atlas/spec --facts "$MERLIN_ATLAS_FACTS" \
   --before "$MERLIN_ATLAS_CONNECTED/width-64-mandatory" --after "$MERLIN_ATLAS_CONNECTED/width-64-optimized" \
   --emitter "$ATLAS_EMIT" --out "$work/atlas"
-merlin cca mx-residency --target examples/designs/mx_gemmini/cca.json --facts "$MERLIN_GEMMINI_MX_FACTS" \
+merlin cca scale-residency --target examples/designs/mx_gemmini/spec --facts "$MERLIN_GEMMINI_MX_FACTS" \
   --publication "$MERLIN_MX_CONNECTED/narrow" --before "$MERLIN_MX_PAIR/reload" --after "$MERLIN_MX_PAIR/resident" \
   --before-trace "$reload_digest" --after-trace "$resident_digest" --out "$work/mx"
+```
+
+## Rebuilding integration evidence after a design change
+
+Keep the original publications intact. Use trusted inputs and new output directories.
+The mixed replay requires a compatible sibling backend on the Python path and both
+functional and timing simulators. It verifies the placed matrix program, rebuilds its
+command pipeline, lowers the received convolution again and links new executables.
+
+```sh
+export PYTHONPATH="$PWD/src:$PWD/../gemmini-mlir:$PWD"
+export MERLIN_GEMMINI_REPLAYS="$work/mixed"
+python tests/integration/designs/gemmini/replay_mixed.py \
+  "$captures" "$MERLIN_GEMMINI_REPLAYS"
+pytest -q tests/integration/tools/cca/test_gemmini_mixed.py \
+  tests/integration/tools/cca/test_paired.py::test_rolling_group_pair
+```
+
+Here `captures` contains the original `oot-commands-integration` and
+`rolling-command-replay` harnesses. Set `MERLIN_GEMMINI_FACTS` to the matching CIRCT facts.
+
+For the connected publication, set `original` to the trusted directory containing
+`profiles`, `narrow` and `square`. The command re-executes both linked binaries
+and checks the new command stream against the published invocation, physical
+program and five output buffers. It records separate digests for Spike, its
+extension and the parameter file. The retained RTL port projection has no ELF
+digest and cannot establish timing.
+
+```sh
+export MERLIN_MX_CONNECTED="$work/connected"
+python tests/integration/designs/mx_gemmini/replay_connected.py \
+  "$original" "$MERLIN_MX_CONNECTED" "$MERLIN_GEMMINI_MX_FACTS"
+pytest -q tests/integration/tools/cca/test_mx_connected.py
 ```

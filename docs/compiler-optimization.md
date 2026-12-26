@@ -51,7 +51,7 @@ SCF bridge. Numerical and command checks run on the linked program.
 The registered scheduling operations have compiler consumers. SCF supplies
 branches and loops in program schedules. Use the Gemmini
 standalone experiments to compare one scheduling decision, a frozen rule on
-fresh inputs, and agent authoring as distinct results. [Gemmini experiments](../examples/designs/gemmini/experiments/compiler/scheduling.md) · [Notebook 05](../examples/tutorials/05-scheduling-dialect.ipynb)
+fresh inputs, and agent authoring as distinct results. [Gemmini experiments](../examples/experiments/pilots/scheduling-multi-shape.yaml) · [Notebook 05](../examples/tutorials/05-scheduling-dialect.ipynb)
 
 A generated xDSL compiler can declare `commands,isa` as its device levels.
 The `commands` level contains one SCF routine per outlined raw matrix
@@ -350,7 +350,8 @@ Gemmini's opt-in convolution tuning compiles admissible choices for the current 
 
 ## Run a focused comparison
 
-The optimization pilot compares the compiler tools with the existing dispatch workflow and withholds expert inputs. The scheduling smoke gives both arms the transformation library and varies the schedule and lowering broker grants. The transformation discovery smoke shares the library source, schedule and lowering tools, and varies access to the catalog action. The CCA pilot holds the compiler tools and licensed expert sources fixed and varies the lifting and analysis grant. Each pair uses one functional seed and identical timing cases in both arms. Repeat the experiments before estimating an average effect. [Optimization study](../examples/designs/gemmini/experiments/compiler/optimization-pilot.yaml) · [Scheduling smoke](../examples/designs/gemmini/experiments/compiler/schedule-smoke.yaml) · [Transformation discovery smoke](../examples/designs/gemmini/experiments/compiler/study-transformations-smoke.json) · [CCA smoke](../examples/designs/gemmini/experiments/compiler/study-cca-smoke.json)
+The [scheduling](../examples/experiments/pilots/scheduling-multi-shape.yaml), [transformations](../examples/experiments/pilots/transformation-library.yaml) and [expert access](../examples/experiments/pilots/cca-on-vs-off.yaml) pilots isolate different tools. Keep the seed and grading inputs fixed within each comparison.
+
 
 Prepare each study with `merlin agent prepare STUDY --out PREPARATION` and its declared inputs. Use the same captured tests, qualified timing baselines, pinned engine and CPU limit in all arms. If the compiler uses CMake, configure `MLIR_DIR` or `MERLIN_MLIR_INSTALL` to an installation readable by the author. Preflight runs CMake under the author profile. The grader opens each generated compiler case in its own scratch directory while keeping the surrounding archive hidden.
 
@@ -374,11 +375,7 @@ The shared-projection development panel derives a three-tile reduction with a ta
 
 The spatial development panel also retains an application's convolution reduction while reducing its spatial extent. A separate witness crosses the number of full-filter weight tiles that fit after reserving the live activation tile. A compiler can exercise both the streaming and bounded-residency paths with independent input bytes before grading the larger application case.
 
-The matched direct-convolution study varies the schedule broker grant and
-withholds CCA from both arms. It checks the assigned convolution against the
-same qualified timing baseline and requires executed direct-convolution
-evidence. The shared-projection study answers a separate performance question
-under the same functional seed. [Direct-convolution study](../examples/designs/gemmini/experiments/compiler/schedule-convolution.yaml) · [Shared-projection study](../examples/designs/gemmini/experiments/compiler/schedule-shared-projections.yaml)
+For separate convolution or shared-projection comparisons, use a common functional seed and qualified timing baseline. Check the realized schedule and its command evidence. The [scheduling pilot](../examples/experiments/pilots/scheduling-multi-shape.yaml) covers dense products only.
 
 If a compiler passes every numerical and execution check and misses only the per-case speed floor, the run retains its paired ratio for ranking the review snapshot. Promotion still requires every floor to pass.
 
@@ -404,7 +401,7 @@ total, and an RTL or FPGA run supplies hardware-calibration evidence for its
 own scope. Keep the launched engine pin and scope in each published result.
 [Whole-model walkthrough](../examples/tutorials/09-full-model-compilation.ipynb) · [Runtime evidence](../examples/tutorials/10-runtime-and-execution.ipynb)
 
-[Gemmini paper and full-model protocol](../examples/designs/gemmini/experiments/compiler/paper-comparison.md)
+[Gemmini paper and full-model protocol](../examples/experiments/README.md)
 
 ## Reuse evidence and measured schedule preferences
 

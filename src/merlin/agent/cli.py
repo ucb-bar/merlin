@@ -59,12 +59,36 @@ def _command(func):
     @functools.wraps(func)
     def wrapper(args: argparse.Namespace) -> int:
         try:
+            design = getattr(args, "design", None)
+            study = getattr(args, "study", None)
+            if isinstance(study, Path) and study.is_dir() and study.name == "spec":
+                if design and design != study.parent.name:
+                    raise ConfigError("--design conflicts with the given spec")
+                design = study.parent.name
+            if design:
+                with patch.dict(os.environ, {"MERLIN_EXPERIMENT_DESIGN": design}):
+                    return func(args)
             return func(args)
         except (ConfigError, RunError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
     return wrapper
+
+
+@_command
+def _describe(args):
+    from merlin.agent.config import read_settings
+
+    from merlin.agent.experiments.recipes import preview
+
+    settings = read_settings(args.study)
+    if "start" in settings:
+        load_study(args.study)
+    if "start" in settings and not args.expanded:
+        settings = preview(settings)
+    print(json.dumps(settings, indent=2))
+    return 0
 
 
 def _positive(text: str) -> int:
@@ -170,7 +194,20 @@ def _study(args: argparse.Namespace) -> int:
         from merlin.agent.workflow import protocol
 
         args.study = protocol(args.study)
+        from merlin.agent.config import read_settings
+
+        settings = read_settings(args.study)
+        start = settings.get("start")
+        if start and start != "frozen" and args.continue_from:
+            raise ConfigError(f"start: {start} cannot use --continue-from")
+        if start == "frozen" and not (args.plan or args.report or args.evaluate_frozen or args.continue_from):
+            raise ConfigError("start: frozen requires --continue-from RUN COMMIT")
         roles = declared_inputs(args.study)
+        if args.out is None and "output" in settings:
+            if args.prepared_inputs:
+                args.out = args.prepared_inputs.resolve().parent
+            elif args.report or args.evaluate_frozen:
+                raise ConfigError("select a prepared launch with --prepared-inputs or --out")
         if args.prepared_inputs is None and roles is not None:
             if "dense_cases" in roles or (not args.report and not args.plan):
                 raise ConfigError("this study requires --prepared-inputs from agent prepare")
@@ -191,7 +228,7 @@ def _prepare(args: argparse.Namespace) -> int:
     import shutil
     import subprocess
 
-    from merlin.agent.preflight import declared_inputs, prepare_receipt, resolve_inputs
+    from merlin.agent.preflight import declared_inputs, prepare_receipt, resolve_inputs, reusable_inputs
     from merlin.common import disk
     from merlin.common.digest import write_pretty_json
 
@@ -204,11 +241,17 @@ def _prepare(args: argparse.Namespace) -> int:
     try:
         from merlin.agent.workflow import protocol
 
+        from merlin.agent.config import read_settings
+        from merlin.agent.study import launch_output
+
         study = protocol(args.study.resolve(strict=True))
+        settings = read_settings(study)
+        if args.out is None:
+            if "output" not in settings:
+                raise ConfigError("specify --out or declare output in the study YAML")
+            args.out = launch_output(study, settings, reserve=True)
         if args.reuse_inputs:
-            previous = json.loads(args.reuse_inputs.read_text())
-            bindings = {name: str(args.reuse_inputs.parent / value) for name, value in previous["environment"].items()}
-            supplied = bindings | supplied
+            supplied = reusable_inputs(study, args.reuse_inputs) | supplied
         generated = {}
         if dense := (declared_inputs(study) or {}).get("dense_cases"):
             from merlin.agent.dense_inputs import generated_files, materialize
@@ -230,6 +273,19 @@ def _prepare(args: argparse.Namespace) -> int:
             record["environment"][name] = path.relative_to(args.out.resolve()).as_posix()
         if "derived_workflows" in record:
             write_pretty_json(args.out / "workflow.json", record["derived_workflows"])
+        if "output" in settings:
+            from merlin.agent.config import settings_digest
+            from merlin.common.experiment import git_state
+            from datetime import datetime, timezone
+
+            write_pretty_json(args.out / "settings.json", settings)
+            write_pretty_json(args.out / "launch.json", {
+                "design": settings.get("design"), "start": settings.get("start"),
+                "name": settings.get("name", study.stem), "version": settings["output"].get("version", 1),
+                "prepared": datetime.now(timezone.utc).isoformat(), "study_sha256": settings_digest(study),
+                "git": git_state(), "cpu_budget": settings.get("cpu_budget"),
+                "authoring_seconds": settings.get("authoring_seconds"), "repeats": settings.get("repeats", 1),
+            })
         write_pretty_json(args.out / "prep.json", record)
     except (OSError, TypeError, ValueError, KeyError, RuntimeError) as exc:
         raise ConfigError(str(exc)) from exc
@@ -363,7 +419,7 @@ def _tools(args: argparse.Namespace) -> int:
         print(f"  ! {problem}")
     deny = (*config.codex.deny_read, merlin_source(), *(b.path for b in config.tool_inputs if b.path))
     broker = BrokerLaunch(config.workspace, deny, config.run_dir / "broker" / "<role>.jsonl", bindings=bound,
-                          compiler_profile=config.compiler_profile)
+                          compiler_profile=config.compiler_profile, exclude_hw_ctrl=config.exclude_hw_ctrl)
     entries = config_entries(toolset(grant.tools, broker))
     print("\ncodex config:")
     for key, value in entries:
@@ -467,7 +523,7 @@ def register(commands) -> None:
     prepare.add_argument("study", type=Path)
     prepare.add_argument("--reuse-inputs", type=Path, help="reuse paths from prep.json and recheck every input")
     prepare.add_argument("--input", action="append", default=[], metavar="NAME=PATH")
-    prepare.add_argument("--out", type=Path, required=True)
+    prepare.add_argument("--out", type=Path, help="exact directory, overriding the study output policy")
     prepare.set_defaults(func=_prepare)
     qualify = commands.add_parser("qualify", help="screen recipes and verify selected captures on pinned inputs")
     checks = qualify.add_subparsers(dest="mode", required=True)
@@ -498,6 +554,12 @@ def register(commands) -> None:
         "--level", type=int, action="append", default=[], help="check the tool inputs at this level (repeatable)"
     )
     doctor.set_defaults(func=_doctor)
+    describe = commands.add_parser("describe", help="print resolved study settings without launching agents")
+    describe.add_argument("study", type=Path)
+    describe.add_argument("--expanded", action="store_true", help="include all evaluator commands and input roles")
+    describe.set_defaults(func=_describe)
+    for cmd in (describe, study, prepare, doctor, tools):
+        cmd.add_argument("--design", help="select a design under examples/designs")
     final = commands.add_parser("final", help="grade a stopped run's final tiers again, without agent turns")
     final.add_argument("config", type=Path)
     final.add_argument("--variant", help="select a named run overlay from an inline study")

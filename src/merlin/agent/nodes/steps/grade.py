@@ -378,6 +378,8 @@ class Ladder:
         directory.mkdir(parents=True, exist_ok=True)
         siblings = [str(directory.with_name(other.tier.name)) for other in peers if other is not grader]
         env = dict(grader.env)
+        # All isolated tiers of one grade share a queue identity, including across processes.
+        env[cpu_pool.CANDIDATE_ENV] = str(directory.parent.resolve())
         env["MERLIN_LOOP_DENY"] = os.pathsep.join(filter(None, [env.get("MERLIN_LOOP_DENY"), *siblings]))
         with tempfile.TemporaryDirectory(dir=directory, prefix="tree-") as tmp:
             candidate = shutil.copytree(workspace, Path(tmp) / "candidate", ignore=SNAPSHOT_IGNORE, symlinks=True)

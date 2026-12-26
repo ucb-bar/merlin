@@ -53,9 +53,12 @@ def alternatives(compiler, name):
 
 def submit(broker, tool, arguments):
     """Snapshot once, then let the existing job pool replay isolated copies."""
-    if set(arguments) - {"family", "knob", "limit"}:
-        raise ValueError("checkpoint accepts only family, knob and limit")
+    if set(arguments) - {"family", "knob", "limit", "explore"}:
+        raise ValueError("checkpoint accepts only family, knob, explore and limit")
     family, knob = arguments.get("family"), arguments.get("knob")
+    explore = arguments.get("explore", False)
+    if type(explore) is not bool or (explore and knob is not None):
+        raise ValueError("choose either explore=true or one explicit knob")
     limit = arguments.get("limit", min(4, MAX_REPLAYS))
     if type(limit) is not int or not 1 <= limit <= MAX_REPLAYS:
         raise ValueError(f"choose a replay limit between 1 and {MAX_REPLAYS}")
@@ -82,7 +85,7 @@ def submit(broker, tool, arguments):
         tree = cache.copy_tree(broker.workspace, Path(tmp) / "base", ignore=IGNORE)
         fingerprint = digest(tree)
         values = [None]
-        if knob is not None:
+        if knob is not None or explore:
             path = tree / hooks.KNOBS
             if not path.is_file() or path.resolve() != path.absolute():
                 raise ValueError(
@@ -96,6 +99,24 @@ def submit(broker, tool, arguments):
                 raise ValueError(
                     "resolve compiler hook errors before exploring knob variants"
                 )
+            if explore:
+                # Cover one independent axis at a time. Prefer the least sampled axis.
+                options = []
+                for declaration in compiler.knobs:
+                    try:
+                        domain = alternatives(compiler, declaration.name)
+                    except ValueError:
+                        continue
+                    if len(domain) > limit:
+                        continue
+                    done = sum(all((fingerprint, case, declaration.name, value) in jobs.checkpoints
+                                   for value in domain) for case in cases)
+                    if done < len(cases):
+                        options.append((done, declaration.name))
+                if not options:
+                    return {"snapshot": fingerprint, "jobs": [],
+                            "note": "No unseen complete knob comparison fits this budget."}
+                _, knob = min(options)
             values = alternatives(compiler, knob)
             if len(values) > limit:
                 raise ValueError("the full knob comparison exceeds the replay limit")

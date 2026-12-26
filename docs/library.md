@@ -43,7 +43,7 @@ schedule decisions ──► schedule dialect ──► kernel IR checks and cos
 - **Machine** is the schedule core's model of units, memories, synchronization, the array edge and the instructions the RTL decodes. `from_design(design, facts, commands)` builds it from the software view and checks it against RTL facts wherever both speak. `facts` is a `FactSet` or a `merlin circt` output directory (`load_facts`), and `merlin design inspect SPEC --facts DIR` prints the checked machine.
   - A declared memory joins the one authored RTL memory of equal capacity. An RTL word is what one write addresses, so memories written together at one address are one word. When one RTL word is one declared row, the word fixes the row's element width and the RTL arrays are the banks: a declared bank count must match, and an undeclared one is taken from the RTL. When a row spans several words, the facts do not say which arrays it spans.
   - The square stationary tile must be the edge of a square two-dimensional RTL compute array when one exists. Other shapes are recorded, not compared.
-  - A [target command binding](../src/merlin/contracts/isa/command_binding.py) joins each instruction to the RTL command with the same mask and match. The binding also carries authored effect equations whose storage and operand references are checked against the spec and RTL facts. `Machine.decodes` answers whether the RTL accepts an instruction. Instructions named by a mapping, readout or wait must be decoded. Existing `cca.json` files remain valid bindings. Scheduling loads the contract independently of expert kernel analysis.
+  - A [target command binding](../src/merlin/contracts/isa/command_binding.py) joins each instruction to the RTL command with the same mask and match. The binding also carries authored effect equations whose storage and operand references are checked against the spec and RTL facts. `Machine.decodes` answers whether the RTL accepts an instruction. Instructions named by a mapping, readout or wait must be decoded. Pass the spec directory or an exported `command-binding.json`. Scheduling loads the contract independently of expert kernel analysis.
 
   - A design's ISA may forbid instructions to every compiler (`compiler_use` on an `isa.py` row, `merlin.contracts.isa.policy`; Gemmini forbids its hardware loops, MX-Gemmini allows them). `from_design` refuses a design whose mapping, readout or wait names one, and the machine carries them in `forbidden`: `check_forbidden(kernel, machine)` reports a call of one, an `InstructionSet` built with them refuses it in `check_kernel` and `emit_c_function`, and `merlin lower` refuses a dispatch whose mapping or exit issues one.
 
@@ -96,6 +96,25 @@ operand and accumulator formats, and `merlin oot check` reports the same
 reason. The mechanisms in `lib/prompts/mechanisms/catalog.json` name the
 entries that implement them. `tests/unit/test_library.py` resolves every call
 and checker and runs every entry's test.
+
+An entry reaches an author who writes the lowering only when it names a
+`transfer` test, which runs it unchanged on more than one design. Under
+`compiler_profile: optimized` such an author can read those entries and what
+they import. The other entries, the planner and the generated lowering stay
+hidden and serve reference builds. A generated `commands` compiler is such a
+build: a labelled reference line. Its planner was developed on one design and
+on the programs that score that design's studies.
+
+Today 5 of the 31 entries name a `transfer` test, and 22 apply to one design
+only. Three of the five remove repeated settings; they share one test, which
+runs them on the real load settings of two designs and judges the result
+from the designs' descriptions alone. Each architecture class has one design so far, so "general within a
+class" is a claim that a second design of the class still has to confirm.
+
+Nine older study files still start their agents from the generated compiler,
+with the whole library readable. `SEEDED` in `tests/unit/test_library.py`
+lists them, and the list may only shrink. Their numbers measure a change to
+that compiler and are not comparable with a compiler an agent builds.
 
 Pass `--strategies NAME` to narrow the answer to a family, a subpackage or
 module (`shared_operands`, `shared_rhs`), or one entry by catalog id or

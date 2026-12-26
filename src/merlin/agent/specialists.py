@@ -66,3 +66,27 @@ def resolve(roles, design=None):
         focus.append(f"{name} — {goal.strip()}")
         measures.append(tiers)
     return tuple(names), focus, measures
+
+
+def ownership(names):
+    """Use one allocation for author instructions, receipts and integration."""
+    paths = {}
+    for name in names:
+        module = name.replace("-", "_")
+        paths[name] = [f"dialect/transforms/passes/{module}/", f"tests/{module}/", f"notes/{module}.md"]
+    return paths
+
+
+def conflicts(owners, author, changed, removed):
+    """Pass cross-owner patches and shared module moves to the integration lead."""
+    def owns(name, path):
+        return any(path.startswith(root) if root.endswith("/") else path == root for root in owners[name])
+
+    for path in changed:
+        for name in owners:
+            if name != author and owns(name, path):
+                return f"{path} belongs to {name}"
+    for path in removed:
+        if not owns(author, path):
+            return f"shared path {path} removed or moved"
+    return None

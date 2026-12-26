@@ -6,7 +6,7 @@ so an example folder can be run from anywhere::
     {"name": "requantize",
      "task": {"prompt_file": "task.md", "instructions_file": "instructions.md",
               "skills": ["skills/public-check"], "paths": {"DESIGN": "../spec"},
-              "tool_inputs": {"cca": {"target": "../cca.json", "facts": "$MERLIN_RTL_FACTS"}}},
+              "tool_inputs": {"cca": {"target": "../spec", "facts": "$MERLIN_RTL_FACTS"}}},
      "workspace_template": "starter",
      "loop": "improve",
      "experiment": {"level": 3, "with": [], "without": [], "feedback_level": "checks"},
@@ -290,6 +290,7 @@ class RunConfig:
     private_inputs: tuple[Path, ...] = ()
     public_tests: Path | None = None
     compiler_profile: str | None = None
+    exclude_hw_ctrl: bool = False
     native_target: str | None = None
     authoring_deadline: float | None = None
     grading_deadline: float | None = None
@@ -332,6 +333,19 @@ class RunConfig:
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
         return {b.param: b.path for b in self.tool_inputs if b.tool == tool and b.path is not None}
+
+    @property
+    def starts_from(self) -> str:
+        """What the author's compiler is before its first turn.
+
+        ``empty`` or a ``scaffold`` whose lowering the author writes; or one that already compiles
+        programs: a ``seed`` version, a ``template`` or one Merlin ``generated``.
+        """
+        if self.seed is not None or self.workspace_template is not None:
+            return "seed" if self.seed is not None else "template"
+        if self.oot is None:
+            return "empty"
+        return "scaffold" if self.oot.author_lowering else "generated"
 
     def validate(self) -> None:
         c = self.codex
@@ -604,7 +618,7 @@ def default_run_dir(path: Path, name: str, *, design: str | None = None, latest:
     """Where a run of the config at ``path`` goes when neither the caller nor the file names a directory.
 
     ``<out>/experiments/<design>/<experiment>/runs/<UTC time>-<config stem>`` (docs/out-layout.md): the
-    design and experiment come from the config's folder ``examples/designs/<design>/experiments/<name>/``,
+    catalog studies use the selected design and the filename,
     else ``misc/<name>``. A new path is proposed, not created. With ``latest`` (``--resume``, ``final``)
     it is the newest run of this config instead, or, for a run started before ``experiments/``,
     ``<out>/agent/<name>``; a new path when neither exists.
@@ -737,11 +751,20 @@ def _settings_stack(path: Path, seen=frozenset()):
     if path in seen:
         raise ConfigError(f"{path}: cycle in run configuration overlays")
     raw = _read_settings(path)
+    if "experiment" in raw and isinstance(raw["experiment"], str):
+        from merlin.agent.experiments.recipes import expand
+
+        return expand(path, raw)
     parent = _parent_settings(path, raw)
     if parent is None:
         return raw, (path,)
     base, inputs = _settings_stack(parent, seen | {path})
     return _merge_settings(base, {k: v for k, v in raw.items() if k != "extends"}), (*inputs, path)
+
+
+def settings_base(path: Path) -> Path:
+    """Resolve study inputs relative to the public YAML and inline run files relative to their base."""
+    return _settings_stack(path)[1][0].parent
 
 
 def settings_digest(path: Path, *, variant: str | None = None) -> str:
@@ -766,7 +789,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
     ``variant`` selects a named inline overlay in a study.
     """
     path = path.resolve()
-    base = path.parent
+    base = settings_base(path)
     raw = read_run_settings(path, variant=variant)
     if "tools" in raw:
         raise ConfigError("the 'tools' section is gone: grant tools with experiment.level, 'with' and 'without'")
@@ -823,9 +846,18 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
                 binding = argv[argv.index(option) + 1]
                 if value := config_env(binding):
                     private_inputs.append(rel(value))
+    prompt = text(task, "prompt")
+    if raw.get("loop") == "compiler" and not prompt:
+        from .prompts import text as template
+
+        prompt = template("turns/compiler")
+    exclude_hw_ctrl = raw.get("exclude_hw_ctrl", False)
+    if type(exclude_hw_ctrl) is not bool:
+        raise ConfigError("exclude_hw_ctrl must be true or false")
     config = RunConfig(
+        exclude_hw_ctrl=exclude_hw_ctrl,
         name=name,
-        task=text(task, "prompt"),
+        task=prompt,
         instructions=text(task, "instructions"),
         workspace=rel(raw.get("workspace")) or resolved_run_dir / "workspace",
         run_dir=resolved_run_dir,

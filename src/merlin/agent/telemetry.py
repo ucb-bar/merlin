@@ -136,6 +136,14 @@ def phase_totals(root: Path) -> dict:
                     try:
                         row = json.loads(line)
                         phase = row["phase"]
+                        if phase == "slot":
+                            wait, held = float(row["wait_s"]), float(row["held_s"]) * int(row["cpus"])
+                            group = totals.setdefault(phase, dict(count=0, wait_s=0., max_wait_s=0., held_cpu_s=0.))
+                            group["count"] += 1
+                            group["wait_s"] += wait
+                            group["max_wait_s"] = max(group["max_wait_s"], wait)
+                            group["held_cpu_s"] += held
+                            continue
                         if phase not in ("compile", "link", "simulate"):
                             continue
                         cpu = float(row["user_s"]) + float(row["system_s"])

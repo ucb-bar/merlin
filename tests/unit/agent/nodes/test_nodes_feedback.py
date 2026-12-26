@@ -279,3 +279,13 @@ def test_the_library_treatment_names_what_the_time_goes_to_and_the_passes_that_f
     # Another engine's units mean nothing here, and an untimed round suggests nothing.
     other = {**timed, "engine": "gsim"}
     assert library_brief(_state(_verdict(by_tier={"rtl": other})), designs / "gemmini" / "spec", tmp_path) is None
+
+
+def test_refused_timing_keeps_correctness_and_does_not_leak_simulator_text():
+    metrics = dict(PROBE, cycles=None, cycles_by_program={}, untimed=["conv"], lost_timing=["conv"],
+                   profile_by_program={"conv": {"timing_refusal": "write_epoch_shared_cache",
+                                                "unresolved": ["/private/simulator/input"]}})
+    text = build(_state(_verdict(by_tier={"probe": metrics})), "performance")
+    assert "1 correct program" in text and "no correct program" not in text
+    assert "paired speedup unavailable" in text and "store ranges" in text
+    assert "/private" not in text

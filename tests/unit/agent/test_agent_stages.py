@@ -1034,3 +1034,52 @@ def test_coordination_refuses_missing_secondary_seed_metric(tmp_path):
     assert "authoring_deadline" not in d.record
     assert "estimate lacks a valid seed measurement" in d.record["stages"][0]["seed_qualification_error"]
     assert not (root / "stages/performance/gen-0").exists()
+
+
+def test_application_reservation_is_absolute_and_survives_resume(tmp_path, monkeypatch):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE, FULL_MODEL | {"reserve_fraction": 0.25}])
+    run = driver(p)
+    run.top.mkdir(parents=True)
+    monkeypatch.setattr(stages.time, "time", lambda: 1000.0)
+    run._start_clock(14400, 900)
+    _, tune, model = p.stages
+    assert run._limits(tune) == (11080, 11800)
+    assert run._limits(model) is None
+    monkeypatch.setattr(stages.time, "time", lambda: 11500.0)
+    run._start_clock(14400, 900)
+    run._stage_limits = run._limits(tune)
+    assert run._remaining_authoring() == 0
+    assert not run._grading_expired()
+    assert run._with_deadlines(p.base).grading_deadline == 11800
+    run._stage_limits = None
+    assert run._remaining_authoring() == 3900
+    assert run._with_deadlines(p.base).grading_deadline == 16300
+
+
+@pytest.mark.parametrize("fraction", [-1, True, 1, "0.3", float("nan")])
+def test_invalid_application_reservation(tmp_path, fraction):
+    with pytest.raises(ConfigError, match="reserve_fraction"):
+        plan(tmp_path, [FUNCTIONAL, PERFORMANCE | {"reserve_fraction": fraction}])
+
+
+def test_reserved_model_window_carries_only_a_verified_compiler(tmp_path):
+    tune = PERFORMANCE | {
+        "team": True, "assign_cases": True, "case_tiers": [["perf"]],
+        "focus": ["Improve compute."], "repair": False, "integration": False,
+        "grade_seed": False, "keep_verified_improvements": True,
+    }
+    p = plan(tmp_path, [FUNCTIONAL | {"tiers": ["public", "strict"]}, tune,
+                        FULL_MODEL | {"reserve_fraction": 0.25}])
+    script(tmp_path, {"functional/gen-0/arm-0": [scored(1.0)]})
+    run = driver(p)
+    assert run.run(only="functional", defer_final=True) == "done"
+    # The verified functional stage used three quarters of the budget.
+    now = time()
+    run.record.update(authoring_seconds=400, authoring_deadline=now + 95, grading_deadline=now + 115)
+    run._save()
+    assert run.run(resume=True, only="performance", defer_final=True) == "done"
+    first, second, _ = record(p)["stages"]
+    assert second["carried_verified_seed"]
+    assert second["commit"] == first["commit"]
+    assert second["score"] is None and not second["performance_qualified"]
+    assert run._remaining_authoring() > 0

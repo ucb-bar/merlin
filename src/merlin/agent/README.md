@@ -4,32 +4,18 @@ Merlin runs an author against an independent grader, snapshots each candidate, a
 
 ## Run an experiment
 
-From the repository root:
+Choose one [experiment](../../../examples/experiments/README.md) and select the design at launch.
 
 ```sh
-CONFIG=examples/designs/gemmini/experiments/raw-matmul/run.json
-merlin agent tools "$CONFIG" --level 1
-merlin agent doctor "$CONFIG"
-merlin agent run "$CONFIG" --level 1
+study=examples/experiments/pilots/compiler-smoke.yaml
+merlin agent describe "$study" --design gemmini
 ```
 
-Use `merlin agent study STUDY --plan` to inspect arms and repeats. For a prepared compiler study, add `--prepared-inputs PREP/prep.json` to validate the captures and configuration used to produce the receipt. `merlin agent status RUN_DIR` summarizes a run; `run --resume --run-dir RUN_DIR` continues it. [Agentic-loop notebook](../../../examples/tutorials/03-agentic-loop-experiment.ipynb) · [Gemmini study](../../../examples/designs/gemmini/experiments/)
+The preview lists the effective tools and grading tiers for each arm. Add --expanded for the exact task inputs and commands. The [agentic-loop notebook](../../../examples/tutorials/03-agentic-loop-experiment.ipynb) traces a compiler through the stages.
 
 ## Configure the task and grading
 
-The study and run commands read JSON and YAML. A study can embed the run settings
-under `run` alongside `arms` and `repeats`. The
-[Gemmini scheduling study](../../../examples/experiments/gemmini-scheduling.yaml)
-also declares its test shapes and compiler seed generation in the same file.
-
-An inline study can add named overlays under `runs`. Set an arm's `run`
-to the overlay name to inherit the base run and apply the same mapping, list
-and named-tier or stage merge rules as a sibling configuration. Inside
-`runs`, `extends` can name another overlay as its parent. Merlin pins
-each selected overlay in the preparation receipt. Use `--variant NAME` to
-inspect or run one overlay directly. [Gemmini optimization pilot](../../../examples/designs/gemmini/experiments/compiler/optimization-pilot.yaml)
-
-Paths in the run configuration resolve relative to that file. The `task` declares the prompt, instructions, optional skills, named paths, and broker-supplied inputs. The `experiment` selects the grant level and optional tool additions or removals. Use `merlin agent levels` and `merlin agent tools CONFIG` to inspect the tools available to each arm.
+The compact YAML specifies the treatment and resource limits. The shared compiler prompt and grading commands come from Merlin. The selected simulator manifest determines which evaluator is available. The [level comparison](../../../examples/experiments/README.md#compare-compiler-levels) uses a common grader across its four standalone studies.
 
 A grader tier declares its command, working directory and timeout. Keep its working directory outside the candidate workspace. The command can read `MERLIN_LOOP_WORKSPACE` and returns a JSON verdict with `passed`, a summary, and per-check results. Measurements may add metrics and artifacts.
 
@@ -72,7 +58,7 @@ Passing it covers those traces only. Small RTL replays remain separate.
 
 ### Repair and provisional tuning
 
-The [development study](../../../examples/designs/gemmini/experiments/compiler/development-el3.yaml)
+The [development study](../../../examples/experiments/full/el3-team-no-cca.yaml)
 maps each early specialist to required correctness tiers. The first partial grade that
 satisfies a complete set of prerequisites requests a handoff. Pending grades settle first. The driver independently grades the release and at most one distinct audited
 runner-up. Each eligible specialist gets the same frozen source as the repair worker,
@@ -88,7 +74,7 @@ ordinary performance stage still checks the wider objective. Inspect the generat
 
 ### Derive the team from the design and public tests
 
-Use the [Gemmini workflow](../../../examples/designs/gemmini/experiments/README.md#derive-a-development-team)
+Use the [Gemmini workflow](../../../examples/experiments/README.md)
 to inspect the design, check the prepared inputs and print a plan. The packaged protocol
 supplies the budget, tools, grading commands and release criteria. The author supplies
 the accelerator spec. The planner reads the public PyTorch and IR census, checks the
@@ -122,8 +108,8 @@ phase repeats. Geometry matches for readout and connected probes indicate potent
 use, not proven applicability. Scores are queue hints and may overlap. They do not
 predict additive model savings. Each running author keeps its assignment.
 
-The [fixed](../../../examples/designs/gemmini/experiments/compiler/coordination-fixed.yaml)
-and [adaptive](../../../examples/designs/gemmini/experiments/compiler/coordination-adaptive.yaml)
+The [fixed](../../../examples/experiments/full/el3-fixed-allocation.yaml)
+and [adaptive](../../../examples/experiments/full/el3-adaptive-allocation.yaml)
 studies compare initial order against reranking. Both derive the same responsibilities,
 with three slots, identical gates and a four-hour authoring budget. With more authors
 than slots the stage cap is divided by the number of waves, rounded up to whole waves.
@@ -229,7 +215,7 @@ progress trigger a checkpoint. Pending grades settle before the handoff.
 
 A compiler experiment uses an OOT workspace and records versions of the graded changes. For `merlin.placed` input, the shared plan in `global-opt/plan.json` controls transformations and placement. The target driver lowers the placed functions, runs the target passes, and generates executable code. [OOT format and grading](../../../docs/oot-repository-format.md)
 
-The `oot` configuration selects the target, compiler flavor, dialect levels and input boundary. `oot.design_input` names the spec from `task.paths`. `oot.accepts` can supply starting interface dispatch forms. The design generator selects typed tile mappings. See the [compiler run configuration](../../../examples/designs/gemmini/experiments/compiler/run.json) for a complete example.
+The `oot` configuration selects the target, compiler flavor, dialect levels and input boundary. `oot.design_input` names the spec from `task.paths`. `oot.accepts` can supply starting interface dispatch forms. The design generator selects typed tile mappings. See the [compiler run configuration](../../../examples/experiments/full/el3-no-cca.yaml) for a complete example.
 
 `compiler_profile` sets how much of Merlin the author can read and call.
 
@@ -239,11 +225,13 @@ The `oot` configuration selects the target, compiler flavor, dialect levels and 
 | `planner` | readable | hidden, and refused by name or as an edited copy |
 | `optimized` | readable | readable and callable |
 
-Compare `planner` with `optimized` to measure the library: both compile the same generated seed. [Library study](../../../examples/experiments/gemmini-library.yaml)
+An author who writes the lowering (`oot.author_lowering`) under `optimized` reads the library entries that a test runs on more than one design, and neither the planner nor the generated lowering. [Library catalog](../../../docs/library.md)
+
+Compare `planner` with `optimized` to measure the library: both compile the same generated seed. [Library study](../../../examples/experiments/pilots/transformation-library.yaml)
 
 ## Stages
 
-A staged experiment can establish correctness, optimize an objective, and qualify whole captured phases. Every stage uses its declared tiers and can seed its starting workspace from a selected version. Use the same inputs, engine and toolchain for each pair of performance measurements. The [Gemmini grader](../../../examples/designs/gemmini/experiments/compiler/grader/README.md) shows how offload and numerical checks accompany the performance tiers.
+A staged experiment can establish correctness, optimize an objective, and qualify whole captured phases. Every stage uses its declared tiers and can seed its starting workspace from a selected version. Use the same inputs, engine and toolchain for each pair of performance measurements. The [Gemmini grader](../../../examples/experiments/README.md) shows how offload and numerical checks accompany the performance tiers.
 
 ### Background grading
 
@@ -262,7 +250,7 @@ Each role names a goal, measured tiers and optional required mappings, readouts,
 formats or reductions from the design. The first role coordinates shared interfaces.
 Use one module per responsibility. Ownership is guidance and the merge still
 checks all edits. A new engine needs a real measured tier before a specialist
-can optimize it. See the [Gemmini study](../../../examples/designs/gemmini/experiments/compiler/development-el3.yaml).
+can optimize it. See the [Gemmini study](../../../examples/experiments/full/el3-team-no-cca.yaml).
 
 ```text
 accepted tree + worker diff ──> isolated candidate ──> correctness and timing
@@ -308,9 +296,9 @@ summary weights each process by its own sampled CPU allowance and duration.
 
 ### Compare coordination strategies on one compiler
 
-The [solo](../../../examples/designs/gemmini/experiments/compiler/coordination-solo.yaml),
-[delegated](../../../examples/designs/gemmini/experiments/compiler/coordination-delegated.yaml)
-and [specialist](../../../examples/designs/gemmini/experiments/compiler/coordination-specialists.yaml)
+The [solo](../../../examples/experiments/pilots/coordination-solo.yaml),
+[delegated](../../../examples/experiments/pilots/coordination-delegated.yaml)
+and [specialist](../../../examples/experiments/pilots/coordination-specialists.yaml)
 pilots continue the same compiler commit. Solo has one writer. The delegated
 writer can choose up to two helpers. The two specialist writers own separate
 dense and readout objectives. Each pilot independently checks the seed before
@@ -323,7 +311,7 @@ compiler revision, and `INPUTS` to the same array of `--input NAME=PATH`
 arguments used for the development study. Choose a fresh `OUT` directory.
 
 ```bash
-configs=examples/designs/gemmini/experiments/compiler
+configs=examples/experiments/pilots
 for mode in solo delegated specialists; do
     study="$configs/coordination-$mode.yaml"
     dir="$OUT/$mode"

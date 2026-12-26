@@ -6,7 +6,7 @@ from pathlib import Path
 from string import ascii_uppercase
 from unittest.mock import patch
 
-from merlin.agent.config import ConfigError, read_run_settings, read_settings, settings_digest
+from merlin.agent.config import ConfigError, read_run_settings, read_settings, settings_base, settings_digest
 from merlin.agent.study import load_study
 from merlin.api import load_bundle
 from merlin.common import paths
@@ -67,6 +67,20 @@ def declared_inputs(study):
 
 def _bundle_roles(roles):
     return tuple(roles[key] for key in ("development", "qualification") if key in roles)
+
+
+def reusable_inputs(study, receipt):
+    """Reuse only declared paths. Regenerate any derived panels of the new study."""
+    roles = declared_inputs(study)
+    if roles is None:
+        raise ValueError("study does not declare preparation inputs")
+    names = set(_bundle_roles(roles)) | roles["files"].keys()
+    if dense := roles.get("dense_cases"):
+        from merlin.agent.dense_inputs import generated_files
+
+        names -= generated_files(dense).keys()
+    saved = json.loads(receipt.read_text())["environment"]
+    return {name: str(receipt.parent / value) for name, value in saved.items() if name in names}
 
 
 def resolve_inputs(study, supplied):
@@ -212,10 +226,16 @@ def _distinct_inputs(phase_inputs, names=BUNDLE_VARIABLES):
 
 def _prompt_digests(path, *, variant=None):
     """Pin the authored task, instructions and guide library used by the broker."""
+    from .prompts import text
+
     raw = read_run_settings(path, variant=variant)
     settings = raw.get("task", {})
-    files = {key: sha256_file(path.parent / settings[key])
+    files = {key: sha256_file(settings_base(path) / settings[key])
              for key in ("prompt_file", "instructions_file") if key in settings}
+    if raw.get("loop") == "compiler" and not (settings.get("prompt") or settings.get("prompt_file")):
+        files["compiler"] = sha256_bytes(text("turns/compiler").encode())
+    if raw.get("exclude_hw_ctrl"):
+        files["controller_policy"] = sha256_bytes(text("developer/controller-policy").encode())
     if "development" in settings.get("tools", ()):
         from merlin.agent.nodes.tools.development import guides_for
 
@@ -223,7 +243,7 @@ def _prompt_digests(path, *, variant=None):
         spec = settings.get("paths", {}).get(name)
         if spec is None:
             raise ConfigError("development guides require an OOT design input")
-        files.update({name: sha256_file(guide.path) for name, guide in guides_for(path.parent / spec).items()})
+        files.update({name: sha256_file(guide.path) for name, guide in guides_for(settings_base(path) / spec).items()})
     return files
 
 
@@ -346,7 +366,7 @@ def require_timing_baselines(run_config, environment, *, variant=None):
         name = option(argv, "--qualified-baseline-env")
         if name not in environment:
             raise ConfigError(f"prepare and pin {name} before starting this study")
-        cwd = run_config.parent / tier.get("cwd", ".")
+        cwd = settings_base(run_config) / tier.get("cwd", ".")
         design = cwd / option(argv, "--design") if "--design" in argv else None
         target = settings.get("oot", {}).get("target") or settings["design"]
         if "grade-panel" in argv:

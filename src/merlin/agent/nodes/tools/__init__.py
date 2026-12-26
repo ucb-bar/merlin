@@ -125,6 +125,7 @@ class BrokerLaunch:
     jobs: int = 2
     author_lowering: bool = False
     compiler_profile: str | None = None
+    exclude_hw_ctrl: bool = False
     prioritize_checks: bool = False
     progress: Path | None = None
 
@@ -151,6 +152,9 @@ class BrokerLaunch:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
         if self.author_lowering:
             env["MERLIN_AGENT_AUTHORS_LOWERING"] = "1"
+        from merlin.contracts.isa.policy import EXCLUDE_HW_CTRL
+
+        env[EXCLUDE_HW_CTRL] = str(int(self.exclude_hw_ctrl))
         if self.compiler_profile:
             env["MERLIN_COMPILER_PROFILE"] = self.compiler_profile
         return McpServer(

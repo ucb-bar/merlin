@@ -2,7 +2,7 @@ Use `development_guides()` to list guides whose hardware requirements match the 
 
 Use `development_choices()` when it is listed to inspect the prepared development model's legal dispatches. Pass a site ID, such as `matmul_0`, for its alternatives and covers. For a capture with multiple phases, include `program`, such as `prefill`. Rewrites that change the graph require a fresh search. Compare candidates through numerical execution and timing before selecting a policy.
 
-The Gemmini study also supplies public dispatch examples through this tool. Use their program names to inspect native INT8 readout, shared weights, and direct convolution. `requires_backend_support` lists discovered regions whose lowering still needs to be implemented.
+Study configurations may supply public dispatch examples through this tool. Use their program names to inspect native INT8 readout, shared weights, and direct convolution. `requires_backend_support` lists discovered regions whose lowering still needs to be implemented.
 
 For an isolated replay, set `placement.automatic.covers[program_key][component_first_site]` to a returned `option` ID in the trial snapshot. Record which arithmetic, layouts, and storage conditions make it legal, and which workload shapes benefit.
 
@@ -13,6 +13,9 @@ When replay is listed, call `development_replay(case=..., wait=false)` with an I
 When available, call `development_checkpoint()` as soon as a coherent compiler change is ready.
 Keep working while public cases from different assigned families run. Repeat to cover unseen
 cases from the same snapshot. Use `family=...` for a focused pass or `knob=...` to compare
-one declared parameter on identical inputs. The default limit is four replays, at most twelve.
+one declared parameter on identical inputs. With `explore=true` the broker chooses
+the least explored declared parameter that fits the budget. It compares the selected
+value with each discrete alternative or the endpoints of a numeric range. It uses
+spare CPU slots and never changes the workspace or promotes a result. The default limit is four replays, at most twelve.
 Collect each job with `development_result(job=...)` before ending the turn. Implement a
 winning policy in the compiler and submit the source for independent grading.

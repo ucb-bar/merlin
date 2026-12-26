@@ -39,7 +39,7 @@ def _configs(folder):
 
 
 def test_a_run_goes_to_its_experiment_and_resume_finds_it(root, tmp_path):
-    config_path, _ = _configs(tmp_path / "examples/designs/gemmini/experiments/compiler")
+    config_path, _ = _configs(tmp_path / "examples/experiments/gemmini/compiler")
     config = load_config(config_path)
     assert config.run_dir.parent == root / "experiments/gemmini/compiler/runs" and config.run_dir.name.endswith("-run")
     assert not config.run_dir.exists() and config.workspace == config.run_dir / "workspace"
@@ -59,7 +59,7 @@ def test_a_config_elsewhere_is_misc_and_an_old_run_still_resumes(root, tmp_path)
 
 
 def test_a_study_is_one_run_resumed_until_done_then_a_new_one(root, tmp_path):
-    _, study_path = _configs(tmp_path / "examples/designs/gemmini/experiments/raw-matmul")
+    _, study_path = _configs(tmp_path / "examples/experiments/gemmini/raw-matmul")
     study = load_study(study_path)
     assert study.out.parent == root / "experiments/gemmini/raw-matmul/runs" and study.out.name.endswith("-study")
     run_study(study, architect=lambda config, **kw: FakeArchitect(config, reason="quota_exhausted", **kw))

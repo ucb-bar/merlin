@@ -126,7 +126,10 @@ def test_checkpoint_comparisons_are_isolated_and_deduplicated(tmp_path):
             {"knob": "slots", "limit": 2},
         ):
             assert broker.call("development_checkpoint", args)[1]
-        first = submit(knob="slots", limit=3)
+        assert not submit(explore=True, limit=2)["jobs"]
+        assert broker.call("development_checkpoint", {"explore": True, "knob": "slots"})[1]
+        first = submit(explore=True, limit=3)
+        assert first["knob"] == "slots"
         second = submit(knob="slots", limit=3)
         assert {r["case"] for r in first["jobs"]} == {"a"}
         assert {r["case"] for r in second["jobs"]} == {"b"}
@@ -205,3 +208,18 @@ def test_author_limit_caps_current_workers_without_dropping_future_roles():
     assert author_width(driver, stage, 9) == 4
     driver.parallel = 3
     assert author_width(driver, stage, 9) == 3
+
+
+def test_order_uses_observed_costs_only_for_complete_valid_history(tmp_path):
+    from merlin.common.digest import sha256_text
+
+    names = ["a", "b"]
+    record = {"full_cases": {"a": {"cost": 10}, "b": {"cost": False}}}
+    assert panel._functional_costs(record, names, None) == ([10, 1], "input")
+    (tmp_path / sha256_text("a")).write_text('{"seconds": 0.1}')
+    for invalid in (None, "bad", '{"seconds": 0}', '{"seconds": true}'):
+        if invalid:
+            (tmp_path / sha256_text("b")).write_text(invalid)
+        assert panel._functional_costs(record, names, tmp_path) == ([10, 1], "input")
+    (tmp_path / sha256_text("b")).write_text('{"seconds": 2}')
+    assert panel._functional_costs(record, names, tmp_path) == ([0.1, 2], "measured")

@@ -127,3 +127,18 @@ The final check runs two programs under the independent numpy interpreter (`merl
 Dispatches run through `verification/interface.py`, which implements the semantics above from the definition. Every output must agree bit for bit. So must every recorded int8 conversion an output depends on, including those committed inside a dispatch. `--check each` also compares after every transform. `--check none` skips the comparison, for exploration loops that grade elsewhere.
 
 See [the PyTorch-to-interface notebook](../examples/tutorials/01-pytorch-to-merlin-iface.ipynb) for executed artifacts and [the OOT format](oot-repository-format.md) for target compilation.
+
+## Mixed-format captures
+
+The pinned model2MLIR frontend supports `--format policy`. Merlin checks the
+recorded recipe digest and each site's operand and result format names against
+its choice. It checks the integer contraction count against the capture census
+before and after preparation. The native CPU verifier uses the same LLVM
+installation's `libmlir_apfloat_wrappers.so` for reduced-precision operations.
+This checks the captured computation on the host. Accelerator placement still
+requires a compatible mapping and numerical contract.
+
+```sh
+m2m capture "$workload" --format policy --recipe "$recipe" --out "$work/bundle"
+merlin frontend inspect "$work/bundle" --verify --native --out "$work/inspection"
+```

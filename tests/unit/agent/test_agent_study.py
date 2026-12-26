@@ -380,6 +380,7 @@ class FakeArchitect:
         rounds = [RoundRecord(0, "completed", "T", verdict, {}, None, usage, 3.0, grade_s=1.5, tool_calls={"shell": 2})]
         final = {"passed": True, "fraction": 1.0, "seed": self.config.eval_seed}
         RunState("s", stop_reason=self.reason, rounds=rounds, usage=usage, final=final).save(run_dir)
+        (run_dir / "summary.json").write_text(json.dumps({"starts_from": self.config.starts_from}))
 
 
 def test_plan_lists_every_run_by_grant_and_repeat(tmp_path):
@@ -584,6 +585,9 @@ def test_the_report_notes_feedback_levels_and_warns_when_tools_differ_too(tmp_pa
     md = (study.out / "results.md").read_text()
     assert "Feedback levels differ between arms (EL1: checks; EL1@verdict: verdict)." in md
     assert "**Warning:** Feed" not in md
+    # Both arms were handed a starter that compiles: the table says so wherever it is read.
+    assert results["arms"][0]["runs"][0]["settings"]["starts_from"] == "template"
+    assert "**Reference arms:** these started from a compiler that already compiled programs (EL1: template; " in md
     (tmp_path / "b").mkdir()
     arms = [{"level": 1}, {"level": 1, "without": ["public-check"], "feedback_level": "verdict"}]
     both = _study(tmp_path / "b", arms)
@@ -634,3 +638,24 @@ def test_a_tool_whose_actions_have_other_names_counts_as_called():
     from merlin.agent.study import _names
 
     assert "oot_compare" in _names("ablation") and _names("custom") == ("custom",)
+
+
+def test_frozen_console_reports_final_grade_instead_of_missing_state(tmp_path):
+    from merlin.agent.study import _stopped
+
+    receipt = {"commit": "0123456789abcdef", "passed": False, "checks": "2/3"}
+    (tmp_path / "stages.json").write_text(json.dumps({"status": "done", "final": receipt}))
+    assert _stopped(tmp_path / "final") == "frozen 0123456789ab failed (2/3)"
+
+
+def test_smaller_study_reuses_only_its_declared_inputs(tmp_path):
+    from merlin.agent.preflight import resolve_inputs, reusable_inputs
+
+    config = tmp_path / "child.yaml"
+    config.write_text("preparation:\n  files: {PUBLIC: null, PRIVATE: false}\n")
+    receipt = tmp_path / "prep.json"
+    receipt.write_text(json.dumps({"environment": {"PUBLIC": "visible", "PRIVATE": "grader"}}))
+    (tmp_path / "visible").touch()
+    assert reusable_inputs(config, receipt) == {"PUBLIC": str(tmp_path / "visible")}
+    with pytest.raises(ValueError, match="undeclared"):
+        resolve_inputs(config, {"PRIVATE": "grader"})

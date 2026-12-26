@@ -30,9 +30,9 @@ Set `LEAN_MLIR` to a checkout of opencompl/lean-mlir at the revision in `sources
 ```sh
 python -m merlin.cli design eqsat examples/designs/gemmini/spec --rule readout \
   --lean-project "$LEAN_MLIR" --lake "$LAKE" --out out/readout
-python examples/designs/atlas/experiments/row_packing.py out/atlas-row-packing \
+python tests/integration/designs/atlas/row_packing.py out/atlas-row-packing \
   --lean-project "$LEAN_MLIR" --lake "$LAKE"
-python examples/designs/gemmini/experiments/replay/validation/eqsat_convolution.py out/conv \
+python tests/integration/designs/gemmini/replay/validation/eqsat_convolution.py out/conv \
   --lean-project "$LEAN_MLIR" --lake "$LAKE"
 ```
 

@@ -18,7 +18,7 @@ out/
   tools/<tool>/<design>/          tool outputs reused across experiments
                                   (circt facts: tools/circt/<design>/facts.json; cca lifts: tools/cca/<design>/<program>/)
   experiments/<design>/<name>/    one folder per experiment, named like
-                                  examples/designs/<design>/experiments/<name>/
+                                  examples/experiments/{full,pilots}/<name>.yaml
       experiment.json             what the experiment is (see below)
       runs/<run id>/              one folder per launch; the run id is the UTC start time plus a label,
           run.json                e.g. 20261130T142233Z-run or 20261130T150102Z-study
@@ -49,15 +49,14 @@ In code, the places come from `merlin.common.paths`: `models_dir()`, `model_dir(
 | a CCA lift or comparison | `tools/cca/<design>/<program>/` | (pass it as `--out` to `merlin cca lift`) |
 | a one-off demo, a quick look | `scratch/<anything>/` | |
 
-`<design>` and `<name>` come from where the config file sits:
-`examples/designs/gemmini/experiments/compiler/run.json` runs in
-`out/experiments/gemmini/compiler/`. A config outside the design experiment directories
-goes to `out/experiments/misc/<config name>/`, unless the config says `"design": "<design>"`.
-A `run_dir` in the config, `--run-dir` on the command line, or a study's `"out"` / `--out` still wins.
+A study uses the design selected at launch and the YAML filename. For example,
+choosing gemmini with examples/experiments/full/el3-no-cca.yaml creates a versioned run in
+out/experiments/gemmini/el3-no-cca/runs/. The output mapping can override the root and version.
+See the [launch guide](../examples/experiments/README.md).
 
 ## Start or resume a run
 
-Run configurations under `examples/designs/<design>/experiments/<name>/` produce an output directory for that design and experiment. `merlin agent run CONFIG --resume` continues the latest run for the configuration. `merlin agent study STUDY --plan` previews the resolved study runs. Use `--run-dir` or the study's `--out` to select a different directory.
+Run configurations under `examples/experiments/{full,pilots}/<name>.yaml` produce an output directory for that design and experiment. `merlin agent run CONFIG --resume` continues the latest run for the configuration. `merlin agent study STUDY --plan` previews the resolved study runs. Use `--run-dir` or the study's `--out` to select a different directory.
 
 ### experiment.json and run.json
 

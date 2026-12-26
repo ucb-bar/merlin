@@ -1,0 +1,10 @@
+# Two authors with disjoint assignments and equal total tokens.
+experiment: coordination
+start: frozen
+authors: specialists
+arms:
+  - {level: 3, without: [cca]}
+cpu_budget: 15
+authoring_seconds: 180
+repeats: 1
+output: {version: 2}

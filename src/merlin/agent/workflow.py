@@ -371,8 +371,15 @@ def protocol(path):
     """A packaged campaign supplies runner and release obligations for a spec."""
     if not path.is_dir():
         return path
-    study = path.parent / "experiments" / "compiler" / "development-el3.yaml"
-    if path.name != "spec" or not study.is_file():
+    if path.name != "spec" or len(path.parents) < 3:
+        raise ConfigError("expected a design spec directory or a study file")
+    from merlin.agent.experiments.recipes import _evaluator
+
+    directory = path.parents[2] / "experiments"
+    _, _, evaluation = _evaluator("smoke")
+    study = directory / ("full/el3-team-no-cca.yaml" if evaluation["suite"] == "compiler-panels"
+                         else "pilots/compiler-smoke.yaml")
+    if not study.is_file():
         raise ConfigError(
             "no packaged compiler campaign for this spec. Inspect it with agent workflow"
         )
@@ -437,11 +444,15 @@ def pin(config, environment):
 
 
 def priority(workflow, metrics):
-    """Use measured slack on dedicated public probes as a queue hint only."""
+    """Prefer measured family timings and fall back to dedicated probes for queue hints."""
     result = {}
     for name, details in workflow["families"].items():
         gaps = []
-        for tier in details["evidence_tiers"]:
+        tiers = details["evidence_tiers"]
+        timed = details.get("measure")
+        if timed and metrics.get(timed, {}).get("profile_by_program"):
+            tiers = [timed]
+        for tier in tiers:
             for profile in metrics.get(tier, {}).get("profile_by_program", {}).values():
                 row = profile.get("activity") or {}
                 roof = row.get("roofline")

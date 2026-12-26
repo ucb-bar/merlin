@@ -215,9 +215,13 @@ def test_slot_reassignment_uses_latest_public_probes():
 
     driver = SimpleNamespace(
         plan=SimpleNamespace(workflow=workflow),
-        _stored=lambda *_: SimpleNamespace(error=None, metrics_by_tier=metrics(70, 30)),
+        _stored=lambda *_: SimpleNamespace(
+            error=None, metrics_by_tier=metrics(110, 30),
+            measured={"timed": {"passed": True, "metrics": metrics(70, 30)["cold"]}},
+        ),
         _save=lambda: None,
     )
+    families["cold"]["measure"] = "timed"
     state = {"public_priority": priority(workflow, metrics(110, 30))}
     team = SimpleNamespace(
         driver=driver,
@@ -233,3 +237,25 @@ def test_slot_reassignment_uses_latest_public_probes():
     team.incumbent.commit = "next"
     assert Team.select_author(team, waiting).run_dir == "hot"
     assert state["allocation"][-1]["priority"]["hot"]["weighted_slack_cycles"] == 80
+
+
+def test_specialists_leave_moves_and_cross_owner_edits_to_lead():
+    from merlin.agent.specialists import conflicts, ownership
+
+    roles = ownership(["lead", "foo-bar", "bar"])
+    assert roles["foo-bar"][0] == "dialect/transforms/passes/foo_bar/"
+    wiring = ["pipeline.py", "tests/foo_bar/example.py", "tests/barrier.py"]
+    assert not conflicts(roles, "foo-bar", wiring, ["notes/foo_bar.md"])
+    for path in ("tests/bar/other.py", "notes/bar.md", "dialect/transforms/passes/bar/x.py"):
+        assert "belongs to bar" in conflicts(roles, "foo-bar", [path], [])
+    assert "shared path" in conflicts(roles, "foo-bar", wiring, ["pipeline.py"])
+
+
+def test_integration_waste_includes_regraded_work_only_once():
+    from merlin.agent.team import integration_costs
+
+    assert integration_costs([
+        dict(status="accepted", grade_seconds=8, attempts=[dict(seconds=4, superseded=True), dict(seconds=8)]),
+        dict(status="discarded", grade_seconds=5),
+        dict(status="overlap"),
+    ]) == dict(retained_grade_seconds=8, unretained_grade_seconds=9, superseded_grade_seconds=4)

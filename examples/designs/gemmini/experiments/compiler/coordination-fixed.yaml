@@ -1,7 +1,0 @@
-extends: development-el3.yaml
-name: gemmini-coordination-fixed
-run:
-  stages:
-    performance:
-      specialists: auto-fixed
-      max_concurrent_authors: 3

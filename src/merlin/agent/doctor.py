@@ -279,7 +279,7 @@ for p in sys.argv[1:]:
 
 def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     """Exercise sandbox denial for bound inputs and declared private artifacts."""
-    from merlin.agent.architect import grader_inputs
+    from merlin.agent.architect import grader_inputs, private_tool_inputs
 
     protected = grader_inputs(config)
     name = ("sandbox hides broker and grader inputs" if config.private_inputs or protected
@@ -287,7 +287,7 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     unset = [b.problem for b in config.tool_inputs if b.problem]
     if unset:
         return Check(name, "fail", "; ".join(unset) + ": cannot hide it from any arm")
-    supplied = [b.path for b in config.tool_inputs if b.path is not None]
+    supplied = private_tool_inputs(config)
     declared = (*supplied, *config.private_inputs, *config.codex.deny_read, *protected)
     paths = list(dict.fromkeys(str(path.resolve()) for path in declared if path.exists()))
     if not paths:
@@ -366,7 +366,7 @@ def _tool_inputs(config, experiments) -> list[Check]:
             checks.append(dataclasses.replace(check, name=f"{grant.id} {check.name}"))
     checks.append(_sandbox_hides_inputs(config, deny))
     if config.compiler_profile:
-        checks.append(_compiler_imports(config.compiler_profile, deny))
+        checks.append(_compiler_imports(config.compiler_profile, deny, bool(config.oot and config.oot.author_lowering)))
     return checks
 
 
@@ -396,14 +396,19 @@ raise SystemExit(subprocess.run(['cmake', '-S', '.', '-B', 'build', f'-DMLIR_DIR
                                 f"\n{proc.stderr.strip()[-900:]}")
 
 
-def _compiler_imports(profile: str, deny: tuple[Path, ...]) -> Check:
-    """Run the actual Python imports the author and the compiled snapshot can access."""
+def _compiler_imports(profile: str, deny: tuple[Path, ...], author: bool = False) -> Check:
+    """Run the actual Python imports the author and the compiled snapshot can access. An author who writes the
+    lowering imports the library entries shown on a second design, and neither the planner nor the other entries."""
     name = f"{profile} compiler sandbox imports"
     if shutil.which("codex") is None:
         return Check(name, "skip", "codex CLI missing")
     modules = {"typing_extensions": True, "xdsl.dialects.builtin": profile != "native",
-               "merlin.compiler.target.systolic.dense.products": profile in ("optimized", "planner"),
-               "merlin.compiler.target.systolic.dense.passes": profile == "optimized"}
+               "merlin.compiler.target.systolic.dense.products": profile in ("optimized", "planner") and not author,
+               "merlin.compiler.target.systolic.dense.passes": profile == "optimized" and not author}
+    if author and profile == "optimized":
+        from merlin.library import offered
+
+        modules.update({row["call"].partition(":")[0]: True for row in offered().values()})
     code = """import importlib
 import sys
 for module in sys.argv[1:]:

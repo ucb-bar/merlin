@@ -11,7 +11,7 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from merlin.agent import stages
+from merlin.agent import specialists, stages
 from merlin.agent.codex.transcript import write_json
 from merlin.agent.nodes.steps.brief import TEAM_FEEDBACK
 from merlin.agent.nodes.steps.grade import Verdict
@@ -49,6 +49,7 @@ class Team:
         self.root = driver._dir(stage) / f"gen-{generation['index']}"
         self.team = generation.setdefault("team", {"incumbent": seed.to_dict(), "proposals": {}})
         self.incumbent = stages.Candidate.from_dict(self.team["incumbent"])
+        self.team["ownership"] = specialists.ownership(stage.specialists)
         self.bases = self.team.setdefault("accepted_worker_bases", {})
         self.pending = deque()
         self.known = set()
@@ -93,7 +94,9 @@ class Team:
         if self.incumbent.commit != self.seed.commit:
             grade = self.driver._stored(self.stage, self.incumbent.commit)
             if grade and not grade.error:
-                updated = priority(self.driver.plan.workflow, grade.metrics_by_tier)
+                measured = {name: result["metrics"] for name, result in grade.measured.items()
+                            if result.get("passed") and result.get("metrics")}
+                updated = priority(self.driver.plan.workflow, grade.metrics_by_tier | measured)
                 scores = {k: v if v["witnesses"] else scores[k] for k, v in updated.items()}
         owners = {self.arms[i]["specialty"]: i for i in queued}
         ranking = order(owners, scores)
@@ -151,7 +154,7 @@ class Team:
         grade = self.driver._stored(self.stage, self.incumbent.commit)
         active_authoring = self.driver._remaining_authoring() != 0
         interrupted = any(arm["status"] != "done" for arm in self.arms)
-        if not self.driver._grading_expired() and (grade is None or (active_authoring and interrupted)):
+        if not self.driver._grading_expired() and active_authoring and (grade is None or interrupted):
             self.driver._save()
             return "interrupted"
         if grade and not interrupted and self.stage.reconcile_rounds:
@@ -186,8 +189,11 @@ class Team:
             width = self.team.get("author_lanes", stage.arms)
             if driver.plan.workflow and width < stage.arms:
                 waves = (stage.arms + width - 1) // width
+                available = config.budget.max_wall_s
+                if deadline.authoring_deadline is not None:
+                    available = min(available, deadline.authoring_deadline - self.started_at)
                 config = dataclasses.replace(config, budget=dataclasses.replace(
-                    config.budget, max_wall_s=max(1, int(config.budget.max_wall_s // waves))))
+                    config.budget, max_wall_s=max(1, int(available // waves))))
                 deadline = driver._with_deadlines(config)
             cutoff = min(production_deadline, deadline.authoring_deadline or production_deadline)
             deadline = dataclasses.replace(deadline, authoring_deadline=cutoff)
@@ -257,6 +263,19 @@ class Team:
                 combined, reason = proposal["combined"], ""
             else:
                 base = self.bases.get(str(proposal["arm"]), self.seed.commit)
+                proposal["base"] = base
+                if proposal["arm"] != 0 and self.team["ownership"]:
+                    owner = self.arms[proposal["arm"]]["specialty"]
+
+                    def paths(*options):
+                        names = versions.git(history, "diff", "--name-only", "-z", "--no-renames",
+                                             *options, base, commit, preserve_whitespace=True)
+                        return names.split("\0")[:-1]
+
+                    conflict = specialists.conflicts(self.team["ownership"], owner, paths(), paths("--diff-filter=D"))
+                    if conflict:
+                        self.finish(proposal, "overlap", f"lead review required: {conflict}")
+                        continue
                 combined, reason = versions.combine(history, base, incumbent, commit)
             if combined is None:
                 status = "overlap" if reason.startswith("overlapping") else "discarded"
@@ -287,6 +306,7 @@ class Team:
                 "finished": finished, "seconds": round(finished - submitted, 3),
             })
             if proposal["against"] != self.incumbent.commit:
+                proposal["attempts"][-1]["superseded"] = True
                 proposal["rebases"] = proposal.get("rebases", 0) + 1
                 self.pending.appendleft(proposal)
                 self.driver._save()
@@ -415,8 +435,7 @@ class Team:
             self.team.setdefault("first_verified_improvement_seconds", proposal["decided_at"] - self.started_at)
         waits = [p["queued_seconds"] for p in self.proposals.values() if "queued_seconds" in p]
         self.team["median_grade_queue_seconds"] = statistics.median(waits) if waits else None
-        self.team["unretained_grade_seconds"] = sum(p.get("grade_seconds", 0) for p in self.proposals.values()
-                                                    if p["status"] != "accepted")
+        self.team.update(integration_costs(self.proposals.values()))
         self.feedback()
         write_json(self.root / "team.json", self.team)
         self.driver._save()
@@ -451,6 +470,19 @@ class Team:
         return versions.git(self.driver.history, "diff", "--binary", "--no-ext-diff", "--no-textconv",
                             base, commit, preserve_whitespace=True)
 
+
+def integration_costs(proposals):
+    """Elapsed service time, including grades superseded by an intervening promotion."""
+    totals = {"retained_grade_seconds": 0., "unretained_grade_seconds": 0., "superseded_grade_seconds": 0.}
+    for row in proposals:
+        for attempt in row.get("attempts") or [{"seconds": row.get("grade_seconds", 0)}]:
+            if attempt.get("superseded"):
+                totals["superseded_grade_seconds"] += attempt["seconds"]
+            elif row["status"] == "accepted":
+                totals["retained_grade_seconds"] += attempt["seconds"]
+                continue
+            totals["unretained_grade_seconds"] += attempt["seconds"]
+    return totals
 
 
 def lost_cases(previous: Verdict, grade: Verdict) -> str | None:

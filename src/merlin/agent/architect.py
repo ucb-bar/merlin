@@ -40,6 +40,7 @@ import os
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -75,6 +76,7 @@ from merlin.agent.subagents import ROLES, Session
 from merlin.common import cache, disk
 from merlin.common import experiment as experiment_record
 from merlin.common.digest import sha256_file
+from merlin.common.paths import read_dotenv, repo_root
 from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
@@ -116,11 +118,8 @@ def merlin_source() -> Path:
     return Path(importlib.import_module("merlin").__file__).resolve().parent
 
 
-def planner_hidden(library: Path) -> list[Path]:
-    """Everything under ``library`` that a generated ``commands`` compiler does not read, as few paths as possible."""
-    from merlin.oot.repository.scaffold import PLANNER_SOURCES
-
-    readable = {library / name for name in PLANNER_SOURCES}
+def library_hidden(library: Path, readable: set[Path]) -> list[Path]:
+    """Everything under ``library`` outside ``readable``, as few paths as possible."""
     folders = {parent for path in readable for parent in path.parents}
 
     def walk(folder):
@@ -141,9 +140,9 @@ def grader_inputs(config: RunConfig) -> tuple[Path, ...]:
     protected = [path for path in (config.baseline_receipts, config.comparison_baseline, config.execution_receipts) if path is not None]
     target = config.native_target or (config.oot.target if config.oot and config.oot.author_lowering else None)
     if target:
-        from merlin.oot.designs import backend_source
+        from merlin.oot.designs import publication_paths
 
-        protected.append(backend_source(target))
+        protected.extend(publication_paths(target))
     return tuple(Path(path).resolve() for path in protected)
 
 
@@ -163,17 +162,29 @@ def _git_metadata(root: Path) -> list[Path]:
     return paths
 
 
+def private_tool_inputs(config: RunConfig) -> list[Path]:
+    """The tool inputs to hide: all but what the task hands the author too, such as the design's public spec."""
+    handed = {path.resolve() for path in config.inputs.values()}
+    return [p for b in config.tool_inputs if (p := b.private_path) is not None and p.resolve() not in handed]
+
+
 def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, ...]:
     """Everything the agent may not read, beyond what Codex hides itself.
 
     - the config's ``codex.deny_read`` (the grader and other task-private files);
     - Merlin's own source, except the generic compiler modules under the ``optimized`` and ``planner`` profiles;
-      ``planner`` also hides every library file that a generated ``commands`` compiler does not read;
+      ``planner`` also hides every library file that a generated ``commands`` compiler does not read, and an
+      author who writes the lowering under ``optimized`` reads the library entries shown on a second design
+      (:func:`merlin.library.offered`), not the planner or the generated lowering;
     - this run's records: graded snapshots and verdicts, the compiler history, the state, the final grade,
       the baseline graders compare against;
     - other runs: sibling run directories, and ``extra`` (a study passes every other arm's run
       directory, which may not exist yet; the sandbox masks it all the same);
-    - ``$MERLIN_AGENT_DENY``: a machine-wide list, e.g. reference compilers that would answer the task;
+    - of the checkout's examples and outputs, everything but the design's spec, what the task hands the
+      author and its own run;
+    - in a task folder: the other tasks, the project's folders and loose files, and the checkout's neighbours;
+    - ``$MERLIN_AGENT_DENY``, from the environment and from ``.env``: what only this machine holds, such as the
+      hardware vendor's own kernels or notes that would answer the task;
     - the inputs the run supplies to tools (``task.tool_inputs``), in every arm: an arm without the tool
       must not read what the tool would have been given.
     """
@@ -184,8 +195,10 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     siblings = []
     if run.parent.is_dir():
         siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
-    machine = [Path(p) for p in os.environ.get("MERLIN_AGENT_DENY", "").split(os.pathsep) if p]
-    bound = [b.private_path for b in config.tool_inputs if b.private_path is not None]
+    # Both lists apply: a launcher's own list must not switch off what the checkout says this machine holds.
+    listed = (os.environ.get("MERLIN_AGENT_DENY", ""), read_dotenv(repo_root() / ".env").get("MERLIN_AGENT_DENY", ""))
+    machine = [Path(p) for paths in listed for p in paths.split(os.pathsep) if p]
+    bound = private_tool_inputs(config)
     references = list(grader_inputs(config))
     source = merlin_source()
     if config.compiler_profile in ("optimized", "planner"):
@@ -195,38 +208,65 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     else:
         references.append(source)
     if config.compiler_profile:
-        from merlin.common.paths import repo_root
-
         root = repo_root()
-        references.extend(root / "out" / name for name in (
-            "archive", "artifacts", "experts", "tools/cca", "preflight", "gemmini-experiment", "qualification",
-        ))
         references.extend((root / "docs", root / ".git", root / "tests", root / "tmp", root / "lib/prompts"))
+        # Of the examples and the outputs, an author reads its design's spec, what the task hands it and its own run.
+        target = config.native_target if config.oot is None else config.oot.target
+        spec = root / "examples" / "designs" / target / "spec"
+        given = {form for path in (spec, *config.inputs.values(), run, config.workspace)
+                 for form in (path.absolute(), path.resolve())}
+        for folder in (root / "examples", root / "out"):
+            if folder.is_dir():
+                references.extend(library_hidden(folder, given))
+        # Keep evaluator services and expert inputs private even when a design path is granted.
+        private = ("publication", "cca", "study", "references", "experiments", "sims", "provenance", "kernels")
+        references.extend(spec.parent / name for name in private if (spec.parent / name).is_dir())
+        references.extend(spec / name for name in private if (spec / name).is_dir())
+        library = root / "lib/transformations"
         if config.compiler_profile == "planner":
-            references.extend(planner_hidden(root / "lib/transformations"))
+            from merlin.oot.repository.scaffold import PLANNER_SOURCES
+
+            references.extend(library_hidden(library, {library / name for name in PLANNER_SOURCES}))
         elif config.compiler_profile != "optimized":
-            references.append(root / "lib/transformations")
+            references.append(library)
+        elif config.oot and config.oot.author_lowering:
+            from merlin.library import offered_sources
+
+            lowering = source / "compiler" / "lower"
+            references.extend(library_hidden(library, offered_sources()))
+            references.extend((lowering / "machine_level.py", *lowering.glob("__pycache__/machine_level.*")))
         references.extend(_git_metadata(root))
         references.append(root / ".env")
-        target = config.native_target if config.oot is None else config.oot.target
-        design = root / "examples" / "designs" / target
-        references.extend((design / "experiments", design / "sims"))
-        experiments = root / "out" / "experiments" / target / "compiler" / "runs"
-        references.extend(experiments.glob("*"))
         # Readable .pth files can supply third-party dependencies. Hide the package paths themselves.
         references.extend(path for path in root.glob(".venv/**/site-packages/merlin*") if path.suffix != ".pth")
-        project = root.parent.parent.parent
-        if (project / "tasks").is_dir() and root.parent.parent.name == "tasks":
+        # A checkout in a task folder, or in a copy below one: the other tasks, the project's own folders,
+        # the files beside them (papers, archives) and the checkout's neighbours in its task.
+        tasks = next((path for path in root.parents if path.name == "tasks" and (path.parent / "repos").is_dir()), None)
+        if tasks:
+            project, task = tasks.parent, tasks / root.relative_to(tasks).parts[0]
             references.extend(project / name for name in (
                 "main", "repos", "private", "experiments", "paper", "examples", "venvs",
             ))
-            references.extend(path for path in (project / "tasks").iterdir() if path != root.parent)
+            references.extend(path for path in project.iterdir() if path.is_file())
+            references.extend(path for path in tasks.iterdir() if path != task)
+            keep = {root, Path(tempfile.gettempdir()).resolve(), *given}
+            # The sandbox helper is a link to the selected CLI. Keep its
+            # installation reachable even when it lives beside this checkout.
+            cli = shutil.which("codex")
+            install = Path(cli).resolve().parent if cli else None
+            for path in task.iterdir():
+                if any(path in (kept, *kept.parents) for kept in keep):
+                    continue
+                if install and path in install.parents:
+                    references.extend(library_hidden(path, {install}))
+                elif path != install:
+                    references.append(path)
         if config.compiler_profile == "native":
             locations = dict.fromkeys([*map(Path, filter(None, sys.path)), *root.glob(".venv/**/site-packages")])
             for location in locations:
                 references.extend(location.glob("xdsl*"))
     if config.oot and config.oot.author_lowering:
-        from merlin.common.paths import experiment_dir, repo_root
+        from merlin.common.paths import experiment_dir
 
         archived = repo_root() / "out/tutorials/experiment-prep"
         references.extend(sorted(archived.glob(f"*/oot/{config.oot.target}-native")))
@@ -383,6 +423,10 @@ class Architect:
                 tier.env["MERLIN_COMPILER_PROFILE"] = config.compiler_profile
                 if config.native_target:
                     tier.env["MERLIN_NATIVE_TARGET"] = config.native_target
+        from merlin.contracts.isa.policy import EXCLUDE_HW_CTRL
+
+        for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
+            tier.env[EXCLUDE_HW_CTRL] = str(int(config.exclude_hw_ctrl))
         if self.oot_design:
             for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
                 tier.env["MERLIN_OOT_DESIGN"] = str(self.oot_design)
@@ -418,7 +462,7 @@ class Architect:
     def _start(self, resume: bool) -> RunState:
         cfg = self.config
         try:
-            disk.guard(self.run_dir, what=f"run {cfg.name}")
+            disk.guard(self.run_dir, what=f"run {cfg.name}", suggest_archives=False)
         except disk.DiskFull as exc:
             raise RunError(str(exc)) from None
         if resume:
@@ -483,7 +527,7 @@ class Architect:
                 dispatch_schedules=o.dispatch_schedules,
                 author_lowering=o.author_lowering, host_compilation=o.host_compilation,
                 outlined_dispatches=o.outlined_dispatches, split_pipeline=o.split_pipeline, output=o.output,
-                library_passes=cfg.compiler_profile == "optimized",
+                library_passes=cfg.compiler_profile == "optimized" and not o.author_lowering,
             )
             if cfg.compiler_profile == "framework":
                 from merlin.oot.repository.hooks import PLACEMENT_POLICY, PLAN
@@ -522,7 +566,6 @@ class Architect:
 
     def _base(self, state: RunState) -> tuple[Path, str]:
         """Extract the base an SoC run extends (a run's version, or a git repository's ref) for vendoring."""
-        import tempfile
 
         from merlin.oot.repository.manifest import load as load_manifest
 
@@ -560,7 +603,9 @@ class Architect:
 
     def _sessions(self, state: RunState) -> dict[str, Session]:
         cfg = self.config
-        base = replace(cfg.codex, deny_read=self.deny)
+        scratch = self.run_dir / "scratch"
+        scratch.mkdir(exist_ok=True)
+        base = replace(cfg.codex, deny_read=self.deny, read=(self.run_dir, *cfg.inputs.values()), temp=scratch)
         author_lowering = bool(cfg.oot and cfg.oot.author_lowering)
         guide_instructions, guide_records = self._optimization_guides()
         prompt_dir = self.run_dir / "prompts"
@@ -573,7 +618,7 @@ class Architect:
             broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
                                   design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs,
                                   author_lowering=author_lowering, compiler_profile=cfg.compiler_profile,
-                                  prioritize_checks=cfg.prioritize_checks,
+                                  exclude_hw_ctrl=cfg.exclude_hw_ctrl, prioritize_checks=cfg.prioritize_checks,
                                   progress=self.run_dir / "rounds" if cfg.early_tuning else None)
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
@@ -586,6 +631,11 @@ class Architect:
                 record.update(thread_id=None, thread_usage=None)
             record["fingerprint"] = fingerprint
             instructions = subagent.instructions(cfg.instructions, self.grant.tools, self.bindings)
+            if cfg.exclude_hw_ctrl:
+                from merlin.agent.prompts import text
+
+                instructions += "\n" + text("developer/controller-policy")
+
             if role == "author":
                 instructions += guide_instructions
             (prompt_dir / f"{role}.md").write_text(instructions)
@@ -1108,6 +1158,7 @@ class Architect:
             "name": state.name,
             "loop": self.loop.name,
             "grant": self.grant.id,
+            "starts_from": self.config.starts_from,
             "stop_reason": reason.value,
             "converged": reason.converged,
             "resumable": reason.resumable,

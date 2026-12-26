@@ -176,12 +176,12 @@ def test_coordination_pilots_share_evaluator_and_aggregate_budget():
 
     directory = (
         Path(__file__).resolve().parents[3]
-        / "examples/designs/gemmini/experiments/compiler"
+        / "examples/experiments"
     )
     modes = {"solo": (1, 0), "delegated": (1, 2), "specialists": (2, 0)}
     controls = []
     for name, (authors, helpers) in modes.items():
-        config = read_settings(directory / f"coordination-{name}.yaml")
+        config = read_settings(directory / f"pilots/coordination-{name}.yaml")
         run = config["run"]
         (stage,) = run["stages"]
         assert config["qualify_seed_before_authoring"] and stage["grade_seed"]
@@ -202,3 +202,24 @@ def test_coordination_pilots_share_evaluator_and_aggregate_budget():
             )
         )
     assert controls[0] == controls[1] == controls[2]
+
+
+def test_fresh_el3_controls_share_the_qualified_block_roster_and_budget():
+    from pathlib import Path
+
+    from merlin.agent.config import read_settings
+
+    directory = Path(__file__).resolve().parents[3] / "examples/experiments"
+    panels = []
+    controls = [read_settings(directory / f"full/el3-{mode}.yaml")
+                for mode in ("no-cca", "team-no-cca", "fixed-allocation", "adaptive-allocation")]
+    for study in controls:
+        assert (study["cpu_budget"], study["authoring_seconds"]) == (15, 14400)
+        run = study["run"]
+        assert run["grader"] == controls[0]["run"]["grader"]
+        tiers = {tier["name"]: tier for tier in run["grader"]["tiers"]}
+        panels.append(tiers["model-development"]["argv"])
+        assert all("layer-forms" in stage["tiers"] for stage in run["stages"])
+        assert "cycle-approx" in tiers["layer-forms"]["argv"]
+    assert all(panel == panels[0] for panel in panels)
+    assert panels[0][panels[0].index("--sites") + 1] == "4"

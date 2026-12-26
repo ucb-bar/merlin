@@ -24,6 +24,8 @@ def config_entries(settings: CodexSettings) -> list[tuple[str, Any]]:
         # Agent commands get only core variables (PATH, HOME, ...), not the launcher's
         # environment: no API keys, cloud credentials or PYTHONPATH into Merlin.
         ("shell_environment_policy.inherit", "core"),
+        # Their temporary files go to the run's own folder: the launcher's holds other work.
+        *([("shell_environment_policy.set", {"TMPDIR": str(settings.temp)})] if settings.temp else []),
         *helper_entries(settings.helpers),
         *tool_entries(settings.tools),
     ]

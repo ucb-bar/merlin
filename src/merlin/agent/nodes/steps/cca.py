@@ -5,6 +5,8 @@ import logging
 from subprocess import SubprocessError
 from time import monotonic
 
+from xdsl.utils.exceptions import ParseError
+
 from merlin.common.digest import canonical_sha256, sha256_file
 
 log = logging.getLogger(__name__)
@@ -26,11 +28,38 @@ def _fingerprint(grade, case):
     selected = profiles.get(case, {}) if case else None
     if isinstance(selected, dict):
         for key in ("executed_command_schedule", "dispatch_commands"):
-            proof = selected.get(key, {})
-            if proof.get("elf_sha256"):
+            proof = selected.get(key)
+            if isinstance(proof, dict) and proof.get("elf_sha256"):
                 return canonical_sha256({k: proof.get(k) for k in (
                     "elf_sha256", "commands_sha256", "lowering_sha256", "interface_sha256")})
     return canonical_sha256(profiles)
+
+
+def _schedule_key(grade, case):
+    """Suppress relinks. A genuinely new schedule may justify another diagnosis."""
+    profile = grade["metrics"]["profile_by_program"].get(case, {})
+    if not isinstance(profile, dict):
+        return None
+    direct = profile.get("dispatch_commands")
+    if isinstance(direct, dict) and direct.get("lowering_sha256") and direct.get("interface_sha256"):
+        return canonical_sha256([direct["interface_sha256"], direct["lowering_sha256"]])
+    executed = profile.get("executed_command_schedule")
+    return executed.get("commands_sha256") if isinstance(executed, dict) else None
+
+
+def _timing(grade, case, record):
+    """Use only matched public calls. Failure to establish identity leaves the budget unchanged."""
+    from pathlib import Path
+    from merlin.tools.cca import feedback
+
+    try:
+        metrics = grade["metrics"]
+        folder = Path(metrics["profile_by_program"][case]["report"]).parent
+        timing = feedback._timing(folder, metrics, {"name": case}, grade["panel_sha256"], record["elf"])
+        return {"domain": canonical_sha256([timing["domain"], record["contract"]]),
+                "cycles": timing["modeled_cycles"]}
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError):
+        return None
 
 
 def _no_checked_gain(record):
@@ -73,24 +102,52 @@ def automatic(ctx):
         index = getattr(ctx, "index", len(state.rounds))
         if reviews and reviews[-1]["round"] == index:
             return reviews[-1]["text"]
+        schedule = _schedule_key(grade, session.get("case"))
         if session.get("stopped"):
+            if session["stopped"] != "no_observed_probe_effect" or not schedule or not reviews[-1].get("schedule"):
+                return None
+        if schedule and any(row.get("schedule") == schedule for row in reviews):
             return None
-        if len(reviews) >= MAX_REVIEWS or sum(row["seconds"] for row in reviews) >= MAX_SECONDS:
+        remaining = MAX_REVIEWS - sum(max(1, len(row.get("attempts", ()))) for row in reviews)
+        spent = sum(row["seconds"] for row in reviews)
+        if remaining <= 0 or spent >= MAX_SECONDS:
             return None
         fingerprint = _fingerprint(grade, session.get("case"))
         if any(row["fingerprint"] == fingerprint for row in reviews):
             return None
-        folder = root / canonical_sha256([key, fingerprint])
+        attempts = []
+        delivery = {"status": "unavailable"}
         try:
-            if "case" not in session:
+            first = "case" not in session
+            if first:
                 ids = api.expert_ids(catalog)
                 if len(ids) != 1:
                     raise ValueError("automatic feedback needs one designated expert")
                 session["expert_id"] = ids[0]
-                session["case"] = advice.focus(seed, inputs["target"], inputs["facts"])
-                fingerprint = _fingerprint(grade, session["case"])
-            record = advice.diagnose(grade=grade, case=session["case"], expert_id=session["expert_id"], out=folder,
-                                     admission=admission, **inputs)
+                case = advice.focus(seed, inputs["target"], inputs["facts"])
+            else:
+                case = session["case"]
+            # Only the initial selection may advance. Later reviews must compare
+            # the same workload. Charge every diagnosis to the original budget.
+            profiles = seed["metrics"]["profile_by_program"]
+            alternatives = iter(())
+            if first and admission and len(profiles) > 1:
+                alternatives = advice.review_cases(seed, inputs["target"], inputs["facts"], exclude={case})
+            while True:
+                fingerprint = _fingerprint(grade, case)
+                folder = root / canonical_sha256([key, case, fingerprint])
+                attempts.append({"case": case, "status": "unavailable"})
+                folder.mkdir(exist_ok=True)
+                record = advice.diagnose(grade=grade, case=case, expert_id=session["expert_id"], out=folder,
+                                         admission=admission, **inputs)
+                attempts[-1] = advice.review_evidence(record, folder)
+                if (not _no_checked_gain(record) or len(attempts) >= remaining
+                        or spent + monotonic() - start >= MAX_SECONDS):
+                    break
+                other = next(alternatives, None)
+                if other is None:
+                    break
+                case = other
             text = f"## CCA evidence for {label} on the seed's selected development case\n\n{advice.render(record)}\n"
             if (folder / "phase.json").is_file():
                 costs = json.loads((folder / "phase.json").read_bytes())["costs"]
@@ -99,16 +156,35 @@ def automatic(ctx):
                     text += "Issue counts relative to the first review " + json.dumps(
                         phase.difference(session["initial"], costs), sort_keys=True) + "\n"
                 session.setdefault("initial", costs)
-            if session.get("stop_on_no_gain") and _no_checked_gain(record):
+            schedule = _schedule_key(grade, case)
+            measured = _timing(grade, case, record)
+            session.pop("stopped", None)
+            initial = reviews[0].get("measurement") if reviews else None
+            delta = None
+            if initial and measured and measured["domain"] == initial["domain"]:
+                delta = measured["cycles"] - initial["cycles"]
+                text += f"Matched public call changed by {delta:+d} modeled cycles since the first review.\n"
+            if delta is not None and delta >= 0:
+                session["stopped"] = "no_measured_gain"
+                text += ("Automatic reviews have stopped because the revised schedule did not improve "
+                         "the matched public call. Interactive CCA remains available.\n")
+            elif session.get("stop_on_no_gain") and _no_checked_gain(record):
                 session["stopped"] = "no_observed_probe_effect"
                 text += ("No checked probe demonstrated its expected effect on this case. "
-                         "Automatic reviews have stopped. Interactive CCA remains available.\n")
+                         "Automatic reviews have stopped for this schedule. Interactive CCA remains available.\n")
+            elif len(attempts) == remaining:
+                session["stopped"] = "review_budget"
+                text += "Automatic review budget reached. Interactive CCA remains available.\n"
             else:
-                text += "Automatic feedback is limited to three distinct reviews. Interactive CCA remains available.\n"
-        except (OSError, SubprocessError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as exc:
+                text += "Automatic feedback is limited to three diagnoses. Interactive CCA remains available.\n"
+            (folder / "brief.md").write_text(text)
+            session["case"] = case
+            delivery = {"status": "delivered", "schedule": schedule, "measurement": measured, **attempts[-1]}
+        except (OSError, SubprocessError, ParseError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as exc:
             log.warning("CCA feedback unavailable on %s (%s)", label, exc)
             text = f"## CCA evidence for {label}\n\nNo verified compiler comparison was available for this grade.\n"
-        reviews.append(dict(round=index, fingerprint=fingerprint, text=text, seconds=monotonic() - start))
+        reviews.append(dict(round=index, fingerprint=fingerprint, text=text, seconds=monotonic() - start,
+                            attempts=attempts, **delivery))
         pending = path.with_suffix(".pending")
         pending.write_text(json.dumps(session, indent=2))
         pending.replace(path)
@@ -119,7 +195,7 @@ def automatic(ctx):
 
 
 def qualified_feedback(config):
-    """Select the automatic default only for a checked, public, retained dense grade."""
+    """Select the automatic default only for a checked, public, retained dense or convolution grade."""
     experiment = config.experiment
     if ("cca" in experiment.drop or (experiment.level != 3 and "cca" not in experiment.add)
             or experiment.feedback_level == "verdict"):
@@ -131,8 +207,11 @@ def qualified_feedback(config):
         if tier.name != config.objective.tier or not tier.measure or tier.final or tier.advisory:
             continue
         args = tier.argv
-        if (any(args[i:i+2] == ("--kind", "dense") for i in range(len(args)))
-                and {"grade-panel", "--verify-command-schedule", "--keep-artifacts"} <= set(args)):
+        pairs = set(zip(args, args[1:]))
+        matrix = ("--kind", "dense") in pairs and "--verify-command-schedule" in args
+        window = {("--kind", "performance"), ("--family", "convolution"),
+                  ("--require-dispatch", "direct_convolution")} <= pairs
+        if (matrix or window) and {"grade-panel", "--keep-artifacts"} <= set(args):
             try:
                 experts = json.loads(inputs["expert_catalog"].read_bytes())["experts"]
             except (KeyError, ValueError, OSError, TypeError):

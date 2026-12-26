@@ -1,0 +1,10 @@
+# Test expert access against the same frozen compiler and grading panel.
+experiment: coordination
+start: frozen
+arms:
+  - {level: 3, without: [cca]}
+  - {level: 3}
+cpu_budget: 15
+authoring_seconds: 600
+repeats: 1
+output: {version: 2}

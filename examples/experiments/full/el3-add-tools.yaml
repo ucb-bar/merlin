@@ -1,0 +1,13 @@
+# Add one tool at a time under the same team policy.
+experiment: team
+start: fresh
+exclude_hw_ctrl: true
+arms:
+  - {level: 3, without: [cca]}
+  - {level: 3, without: [cca], with: [schedule]}
+  - {level: 3, without: [cca], with: [schedule, transformations]}
+  - {level: 3, with: [schedule, transformations]}
+cpu_budget: 15
+authoring_seconds: 14400
+repeats: 1
+output: {version: 2}

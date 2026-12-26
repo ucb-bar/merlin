@@ -1,6 +1,21 @@
 # Out-of-tree compiler repositories
 
-A Merlin OOT repository implements a compiler for a target. It accepts whole programs and lowers the operations and dependencies in the input IR. The [Gemmini study](../examples/designs/gemmini/experiments/) tests new shapes, offload, and complete captured phases.
+A Merlin OOT repository implements a compiler for a target. It accepts whole programs and lowers the operations and dependencies in the input IR. The [Gemmini study](../examples/experiments/) tests new shapes, offload, and complete captured phases.
+
+## From experiment to publication
+
+A fresh construction study generates its own repository from the selected
+spec, AOT analyses and test inputs. The agent implements lowering in that
+repository. Later stages may continue from the same run's promoted commits.
+A publication repository such as `gemmini-mlir` stores successful frozen
+compilers. Keep it out of preparation, grading and authoring.
+
+```text
+spec + RTL evidence + workload captures
+  -> AOT dialects, legal candidates, tests and empty lowering hooks
+  -> per-run oot.git -> graded compiler -> freeze -> independent evaluation
+  -> publish the selected compiler and its provenance
+```
 
 ## Create a starter
 
@@ -99,11 +114,18 @@ and numerical correctness require execution evidence.
 
 [Notebook 02](../examples/tutorials/02-experiment-prep.ipynb) generates design-backed repositories for Gemmini, Atlas and MX-Gemmini. After preparation, `merlin oot index-preparation` writes `PREPARED.md` and `experiment/repository-tree.txt`. Keep the run directory together so its relative links resolve.
 
-`merlin oot index-study-tests` links a functional gate, measured performance gate, Lean certificates and native application receipts from `tests/study/`. Operator and layer indexes link the editable PyTorch sources, CPU goldens, and cached interfaces. Native entries identify the compiler input, compiled object and simulator receipt by digest. [Generate the gates](../examples/designs/gemmini/experiments/compiler/grader/README.md)
+`merlin oot index-study-tests` links a functional gate, measured performance gate, Lean certificates and native application receipts from `tests/study/`. Operator and layer indexes link the editable PyTorch sources, CPU goldens, and cached interfaces. Native entries identify the compiler input, compiled object and simulator receipt by digest. [Generate the gates](../examples/experiments/README.md)
 
-A reference replay repository can bind an existing target backend through `compiler-provider.json`. Merlin resolves that checkout through `MERLIN_<TARGET>_OOT_SOURCE` or the sibling backend checkout. Keep reference replay artifacts separate from agent inputs and grades.
+The optional raw tile check requires `references.translation`.
+The shared rolling verifier uses `programming.row_transfer` and the declared matrix and readout
+bindings. A missing binding fails the physical check. A structural row transport proof alone establishes neither
+physical fence counts nor an executed speedup.
 
-For Gemmini's raw tile path, validate the compiler output with the selected spec and matching RTL facts. The grader resolves `verification/translation.py` in the maintained backend checkout using `MERLIN_GEMMINI_OOT_SOURCE` or the sibling `gemmini-mlir` repository. The candidate compiler runs separately. Generated scaffolds need no verifier code.
+### Standalone historical replay
+
+Outside experiments, `compiler-provider.json` can select a published compiler
+through `MERLIN_<TARGET>_OOT_SOURCE` or the sibling checkout. This mode can
+use the archive's `verification/translation.py` to reproduce a past proof.
 
 ```sh
 merlin oot compile "$OOT" "$INTERFACE" --out "$BUILD"

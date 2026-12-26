@@ -1,0 +1,10 @@
+# One author with two helpers.
+experiment: coordination
+start: frozen
+authors: delegated
+arms:
+  - {level: 3, without: [cca]}
+cpu_budget: 15
+authoring_seconds: 180
+repeats: 1
+output: {version: 2}

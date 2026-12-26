@@ -178,6 +178,41 @@ def default_study_dir(path: Path, name: str, *, design: str | None = None, lates
     return paths.run_dir(exp_design, exp_name, path.stem, create=False)
 
 
+def launch_output(path: Path, raw: dict, *, reserve=False) -> Path:
+    """Select a UTC launch directory. Only prepare reserves it, using atomic mkdir."""
+    output = raw.get("output")
+    if not isinstance(output, dict) or output.keys() - {"root", "version"} or "out" in raw:
+        raise ConfigError("output accepts root and version only, and cannot be combined with out")
+    version = output.get("version", 1)
+    if type(version) is not int or version < 1:
+        raise ConfigError("output.version must be a positive integer")
+    root = output.get("root")
+    if root is None:
+        design = raw.get("design")
+        root = paths.experiment_dir(design, path.stem) if design else paths.experiment_dir(
+            *experiment_record.identify(path, path.stem)
+        )
+    elif not isinstance(root, str) or not root.strip():
+        raise ConfigError("output.root must be a directory")
+    else:
+        root = paths.repo_root() / root
+    runs = root / "runs"
+    stamp = paths.run_id()
+    for index in range(1, 1001):
+        suffix = "" if index == 1 else f"-{index}"
+        folder = runs / f"{stamp}-{path.stem}-v{version}{suffix}"
+        if not reserve:
+            if not folder.exists():
+                return folder
+            continue
+        try:
+            folder.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return folder
+    raise ConfigError(f"too many simultaneous launches in {runs}")
+
+
 def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> Study:
     """Read a study file. ``out`` overrides the file's ``"out"``; without either, :func:`default_study_dir`."""
     path = path.resolve()
@@ -220,6 +255,9 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     repeats = int(raw.get("repeats", 1))
     if repeats < 1:
         raise ConfigError(f"{path}: repeats must be at least 1")
+    if "output" in raw:
+        proposal = launch_output(path, raw)
+        out = out or proposal
     resolved_out = out or (
         path.parent / raw["out"] if raw.get("out") else
         default_study_dir(path, name, design=raw.get("design"), latest=latest)
@@ -357,7 +395,7 @@ def run_study(
     if blocking(problems):
         raise RunError("; ".join(blocking(problems)))
     try:
-        disk.guard(study.out, what=f"study {study.out.name}")
+        disk.guard(study.out, what=f"study {study.out.name}", suggest_archives=False)
     except disk.DiskFull as exc:
         raise RunError(str(exc)) from None
     todo = [(r, r.status) for r in runs if (not only or r.grant == only) and (repeat is None or r.repeat == repeat)]
@@ -543,6 +581,11 @@ def _stage_driver(config, others, *, architect=Architect, continuation=None):
 
 
 def _stopped(run_dir: Path) -> str:
+    if run_dir.name == "final":
+        final = _read(run_dir.parent / "stages.json").get("final") or {}
+        if final.get("commit"):
+            result = "passed" if final.get("passed") else "failed"
+            return f"frozen {final['commit'][:12]} {result} ({final.get('checks', 'unknown')})"
     if staged := _read(run_dir / "stages.json"):
         return staged.get("status") or "no stop reason"
     try:
@@ -671,7 +714,8 @@ def write_results(study: Study, runs: list[PlannedRun]) -> list[dict[str, Any]]:
         results["paired_objective"] = pairs
     study.out.mkdir(parents=True, exist_ok=True)
     (study.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-    (study.out / "results.md").write_text(_table(study, rows, differs, _feedback_note(runs), pairs=pairs))
+    notes = "\n\n".join(filter(None, (_feedback_note(runs), _start_note(rows))))
+    (study.out / "results.md").write_text(_table(study, rows, differs, notes, pairs=pairs))
     if not study.full_stages:
         (study.out / "progress.svg").write_text(progress_svg(progress))
     with (study.out / "results.csv").open("w", newline="") as f:
@@ -744,6 +788,16 @@ def _feedback_note(runs: list[PlannedRun]) -> str | None:
             "that differ in both cannot be attributed to either."
         )
     return note
+
+
+def _start_note(rows: list[dict[str, Any]]) -> str | None:
+    """A warning when an arm's compiler already compiled programs before its author's first turn."""
+    given = {row["grant"]: {r["settings"]["starts_from"] for r in row["runs"]} - {None, "empty", "scaffold"} for row in rows}
+    listed = "; ".join(f"{grant}: {', '.join(sorted(kinds))}" for grant, kinds in given.items() if kinds)
+    if not listed:
+        return None
+    return (f"**Reference arms:** these started from a compiler that already compiled programs ({listed}). Their results "
+            "are not their authors' work alone: do not report them beside arms that started from nothing.")
 
 
 def _build_id(build: Any) -> str | None:
@@ -844,6 +898,7 @@ def _run(planned: PlannedRun, state: RunState, price: Price | None, *, stages=No
             or (reproduce.get("environment") or {}).get("codex_cli"),
             "eval_seed": final.get("seed"),
             "feedback_level": planned.experiment.feedback_level,
+            "starts_from": summary.get("starts_from"),
         },
         "measurements": _measurements(state, stages),
     }

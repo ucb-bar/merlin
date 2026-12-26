@@ -18,9 +18,9 @@ TOOLS = (
                 (
                     Param("elf", "path", "linked RISC-V executable, or relocatable object such as forward.o"),
                     Param("words", "path", "one hexadecimal instruction word per line"),
-                    Param("image", "path", "raw little-endian Atlas program image"),
+                    Param("image", "path", "raw little-endian native program image"),
                     Param("source", "path", "assembly the words were assembled from"),
-                    Param("target", "path", "design description (cca.json)", required=True),
+                    Param("target", "path", "spec directory or command binding", required=True),
                     Param("facts", "path", "directory written by circt_extract", required=True),
                     Param("entry", "str", "entry symbol (default main; an object's function, e.g. forward)"),
                     Param("set", "list", "initial register values as REG=VALUE"),
@@ -39,7 +39,7 @@ TOOLS = (
                 (
                     Param("elf", "path", "linked RISC-V executable or relocatable object"),
                     Param("words", "path", "one hexadecimal instruction word per line"),
-                    Param("target", "path", "design description (cca.json)", required=True),
+                    Param("target", "path", "spec directory or command binding", required=True),
                     Param("facts", "path", "directory written by circt_extract", required=True),
                     Param("entry", "str", "entry symbol"),
                     Param("set", "list", "initial register values as REG=VALUE"),
@@ -80,14 +80,14 @@ TOOLS = (
                 ("schedule",),
                 (
                     Param("commands", "path", "counted command MLIR", required=True),
-                    Param("emitted", "path", "optional compiler-bound lift for product order verification"),
-                    Param("target", "path", "design description (cca.json)", required=True),
+                    Param("emitted", "path", "optional lift to audit order, dependencies and placement"),
+                    Param("target", "path", "spec directory or command binding", required=True),
                     Param("facts", "path", "directory written by circt_extract", required=True),
                     Param("entry", "str", "scheduled device symbol", required=True),
                     Param("max_events", "int", "maximum counted commands"),
                     Param("expert_catalog", "path", "operator-prepared expert catalog"),
                     Param("expert_id", "str", "optional exact-workload expert ID, omit for a candidate-only check"),
-                    Param("out", "out", "directory for schedule.json", required=True),
+                    Param("out", "out", "directory for schedule.json, cca.mlir and opportunities.json", required=True),
                 ),
             ),
             Action(
