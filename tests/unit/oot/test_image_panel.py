@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 
 from merlin.agent.nodes.tools import oot
-from merlin.compiler.interface.tiles import tile_program
+from merlin.compiler.interface.product import Product
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile
 from merlin.infra.toolchains import ToolNotFound
-from merlin.oot.grading import image_panel
+from merlin.oot.grading import image_panel, operation_programs
 from merlin.oot.repository.image_receipt import publish
 from merlin.oot.repository.manifest import PLACED
 from merlin.oot.repository.scaffold import create
@@ -43,7 +43,7 @@ def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
     (evaluator / "checker.py").write_text(CHECKER)
     (evaluator / "runner").write_bytes(b"simulator")
     program = tmp_path / "program.mlir"
-    program.write_text(tile_program(design, MAPPING, seeded=True, outlined=True))
+    program.write_text(operation_programs.program(design, [Product((1, 32, 32, 32), True, ("f8E4M3FN", "bf16"))]))
 
     def compiled(repo, source, out, *, context, **options):
         assert options["sandbox"] and evaluator in options["deny"]
@@ -75,7 +75,7 @@ def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatc
     create(repo, target="atlas", flavor="xdsl", levels=None, design=SPEC, input=PLACED, output="device_image")
     path = repo / "merlin-oot.json"
     path.write_text(json.dumps(json.loads(path.read_text()) | {
-        "accepts": ["dispatch_tile", "dispatch_operation"], "isa_operations": ["add", "matmul"]}))
+        "accepts": ["dispatch_operation"], "isa_operations": ["add", "matmul"]}))
     evaluator.mkdir()
     (evaluator / "checker.py").write_text("")
     (evaluator / "runner").write_bytes(b"simulator")

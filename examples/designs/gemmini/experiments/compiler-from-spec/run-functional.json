@@ -199,9 +199,27 @@
           "merlin.oot",
           "offload",
           "--families",
-          "dispatch_operation,dispatch,dispatch_bias,dispatch_scale,dispatch_bias_scale,dispatch_relu_scale,dispatch_bias_relu_scale,dispatch_batched,dispatch_batched_bias,dispatch_batched_scale,dispatch_batched_bias_scale,dispatch_batched_relu_scale,dispatch_batched_bias_relu_scale",
+          "dispatch_operation",
           "--count",
           "24",
+          "--timeout",
+          "240",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "offload-products",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "offload",
+          "--families",
+          "dispatch,dispatch_bias,dispatch_scale,dispatch_bias_scale,dispatch_relu_scale,dispatch_bias_relu_scale,dispatch_batched,dispatch_batched_bias,dispatch_batched_scale,dispatch_batched_bias_scale,dispatch_batched_relu_scale,dispatch_batched_bias_relu_scale",
+          "--count",
+          "12",
           "--timeout",
           "240",
           "--sandbox",

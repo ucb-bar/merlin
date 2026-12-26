@@ -4,6 +4,6 @@ Make the compiler for Gemmini in your workspace faster. It is complete: it takes
 
 The timing model gives no estimate for some commands: scaling moves, pooling, and stores of int8 numbers from the scratchpad, which movements use. Programs with them count for correctness only and are named as not timed. Do not use such a command where a timed one does the work.
 
-**Grading.** `format`, `operations`, `products`, `large-products`, `modules`, `commands` and `offload` check correctness on Spike's functional model, `speed` measures. Other programs run once after the last round.
+**Grading.** `format`, `operations`, `products`, `large-products`, `modules`, `commands`, `offload` and `offload-products` check correctness on Spike's functional model, `speed` measures. Other programs run once after the last round.
 
 Measure before you change something: `oot_run` with `fidelity: "cycle-approx"` gives the estimated cycles of each program and, in `metrics.profile_by_program`, the busy cycles of each unit. The array does 256 multiplications in a cycle, so `m * n * k / 256` is the least that a product can take. Look for loads that wait for each other, for the order of the loops and what stays in the scratchpad, for repeated configuration, for moves of a single tile where four fit, and for fences that nothing needs. Keep what you tried and what it brought in `NOTES.md`.

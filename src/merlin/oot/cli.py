@@ -14,6 +14,7 @@ together on the same programs (sites, phases) and compare them (:mod:`merlin.oot
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -128,8 +129,13 @@ def _only(args) -> tuple[str, ...]:
 
 
 def _part(args) -> str:
-    """What names the programs of ``--only`` and ``--max-dim`` in the folder of a run."""
-    return "-".join((*_only(args), str(args.max_dim))) if args.only else ""
+    """What names the programs of ``--only`` and ``--max-dim`` in the folder of a run. A long list is shortened to a digest."""
+    if not args.only:
+        return ""
+    names = "-".join(_only(args))
+    if len(names) > 64:
+        names = f"{len(_only(args))}-operations-{hashlib.sha256(names.encode()).hexdigest()[:12]}"
+    return f"{names}-{args.max_dim}"
 
 
 def _probe(args) -> int:
@@ -1190,7 +1196,7 @@ def register(commands) -> None:
     ex.add_argument("--keep", action="store_true",
                     help="keep every program's ELF, objects and harness (default: passing programs keep only records)")
     ex.set_defaults(func=_run)
-    several = commands.add_parser("tiles", help="run programs of one to six tiles, check every bit and measure the cycles")
+    several = commands.add_parser("tiles", help="run programs of one to six block-scaled tiles, check every bit and measure the cycles")
     several.add_argument("repo", type=Path, nargs="?")
     _simulator_options(several, execution.DEFAULT_FIDELITY)
     several.add_argument("--mappings", metavar="A,B", help="the tile mappings that the compiler has to support (default: "

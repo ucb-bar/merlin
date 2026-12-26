@@ -9,7 +9,7 @@ The binary matrix screen handles two-tensor calls. Additional contraction probes
 Use the environment containing Merlin, model2MLIR, PyTorch, TorchAO and the floating reference dependency `ml_dtypes`. The design examples use the same commands. Set `SPEC` to the design directory ending in `spec`, `TARGET` to its declared name, and `OOT` to a new repository directory.
 
 ```sh
-merlin oot new "$OOT" --target "$TARGET" --flavor xdsl --levels tile,isa --design "$SPEC"
+merlin oot new "$OOT" --target "$TARGET" --flavor xdsl --levels auto --design "$SPEC"
 merlin design capsules "$SPEC" --oot "$OOT" --lean-project "$LEAN_MLIR" --lake "$LAKE" --z3 "$Z3"
 MERLIN_DESIGN_SPEC="$SPEC" python -m pytest -q "$OOT/tests/capsules"
 ```

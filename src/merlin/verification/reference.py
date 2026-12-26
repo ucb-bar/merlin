@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 from collections import ChainMap
 from collections.abc import Callable, Mapping, Sequence
+from functools import cache
 from typing import Any
 
 import numpy as np
@@ -76,8 +77,13 @@ def _contiguous(x, dtype=None) -> np.ndarray:
     return array if array.ndim == 0 else np.ascontiguousarray(array)
 
 
+@cache
+def _printed(t) -> str:
+    return str(t)
+
+
 def _elem(t) -> str:
-    return str(getattr(t, "element_type", t))
+    return _printed(getattr(t, "element_type", t))
 
 
 def storage_dtype(element: str):
