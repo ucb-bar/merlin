@@ -11,6 +11,7 @@ import pytest
 from xdsl.dialects.builtin import TensorType, i8
 
 from merlin.agent.nodes.tools import oot
+from merlin.compiler.frontend import ir
 from merlin.compiler.interface.product import Product
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile
@@ -103,7 +104,16 @@ def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatc
 def test_integers_may_be_as_far_off_as_the_design_says():
     tolerance = {"relative": 0.0, "absolute": 1.0}
     assert image_panel.difference(bytes([128, 2]), np.array([-128.6, 2.9]), TensorType(i8, [2]), tolerance) is None
+    assert image_panel.difference(bytes([128, 2]), bytes([129, 1]), TensorType(i8, [2]), tolerance) is None
     assert "at [1]: 2 (02) instead of 3.1" in image_panel.difference(bytes([128, 2]), np.array([-128.6, 3.1]), TensorType(i8, [2]), tolerance)
+
+
+@pytest.mark.parametrize("operation,tolerance", (("average_pool", {"relative": 0.0, "absolute": 1.0}), ("max_pool", None)))
+def test_an_own_program_has_the_tolerance_of_its_operations(operation, tolerance):
+    evaluator = image_panel.Evaluator.__new__(image_panel.Evaluator)
+    evaluator.design = load_design(SPEC.parents[1] / "nvdla/spec")
+    _, text, *_ = operation_programs.draw(evaluator.design, (operation,), 0, 1)
+    assert evaluator.expected(ir.parse(text))[1] == tolerance
 
 
 def test_a_dead_process_ends_the_grading(monkeypatch):

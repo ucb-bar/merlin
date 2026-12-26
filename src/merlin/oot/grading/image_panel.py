@@ -19,6 +19,7 @@ from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode
 from merlin.contracts.isa.encoding import word_bits
+from merlin.contracts.isa.operations import operations
 from merlin.contracts.isa.policy import forbidden
 from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
@@ -178,10 +179,10 @@ def write_panel(schema, design_path, cases, destination, **metadata):
 def difference(found, wanted, kind, tolerance=None):
     """What is wrong with an output of this tensor type, or None. ``found`` holds its bytes, row by row.
 
-    ``wanted`` holds the exact bytes, or the numbers for a ``tolerance`` of each element, where NaN accepts anything. The
-    tolerance ``{"l2": t}`` is for the whole tensor (:class:`merlin.oot.grading.probe.Program`), without its infinite numbers and
-    NaN, which have to be at the same places. The largest number counts as an infinite one. ``wanted`` can also be a tuple of
-    exact bytes, and then every element has to be equal to that of one of them."""
+    ``wanted`` holds the exact bytes, or the numbers for a ``tolerance`` of each element, where NaN accepts anything. Bytes can have
+    such a tolerance as well. The tolerance ``{"l2": t}`` is for the whole tensor (:class:`merlin.oot.grading.probe.Program`),
+    without its infinite numbers and NaN, which have to be at the same places. The largest number counts as an infinite one.
+    ``wanted`` can also be a tuple of exact bytes, and then every element has to be equal to that of one of them."""
     import numpy as np
 
     from merlin.verification.reference import storage_dtype
@@ -200,8 +201,8 @@ def difference(found, wanted, kind, tolerance=None):
         largest = float(ml_dtypes.finfo(dtype).max)
         return np.clip(values.astype(float), -largest, largest)
 
-    got, exact = np.frombuffer(found, dtype), isinstance(wanted, bytes)
-    want = np.frombuffer(wanted, dtype) if exact else np.asarray(wanted).ravel()
+    got, exact = np.frombuffer(found, dtype), isinstance(wanted, bytes) and "absolute" not in (tolerance or {})
+    want = np.frombuffer(wanted, dtype) if isinstance(wanted, bytes) else np.asarray(wanted).ravel()
     if exact:
         wrong = np.frombuffer(found, f"V{got.itemsize}") != np.frombuffer(wanted, f"V{got.itemsize}")
     if exact and tolerance and got.dtype.kind in "fV":
@@ -340,7 +341,6 @@ class Evaluator:
         import numpy as np
 
         from merlin.compiler.interface.product import evaluator
-        from merlin.contracts.isa.realize import TOLERANCE
         from merlin.verification.reference import evaluate, storage_dtype
 
         types, on_arrays = ir.entry_function(module).function_type.inputs, evaluator(module, self.design)
@@ -350,8 +350,20 @@ class Evaluator:
                       for value, kind in zip(arguments, types, strict=True)]
             return [value.tobytes() for value in evaluate(module, values, evaluate_bound=on_arrays)]
 
-        approximate = any(row.is_operation for row in outlined.dispatches(module))
-        return results, {"l2": TOLERANCE} if approximate else None
+        return results, self._tolerance(module)
+
+    def _tolerance(self, module):
+        """How far the results of a placed program may be off. Integers are exact, unless the design has a tolerance for an operation."""
+        from xdsl.dialects.builtin import IntegerType
+
+        from merlin.contracts.isa.realize import TOLERANCE
+
+        rows = [row for row in outlined.dispatches(module) if row.is_operation]
+        if not all(isinstance(kind.element_type, IntegerType) for kind in ir.entry_function(module).function_type.outputs):
+            return {"l2": TOLERANCE} if rows else None
+        records = operations(self.design.isa) if rows else {}
+        names = [records[row.mapping]["tolerance"] for row in rows if "tolerance" in records.get(row.mapping, {})]
+        return self.design.numerics["tolerances"][names[0]] if names else None
 
 
 def _each(run, names):
