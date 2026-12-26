@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 from merlin.common import cpu_pool, disk, paths
+from merlin.common.digest import sha256_file
 from merlin.oot.engines import FIDELITIES
 from merlin.oot.grading import probe
 from merlin.oot.grading import run as execution
@@ -516,8 +517,9 @@ def _grade_images(args) -> int:
             raise ValueError(f"set {args.baseline_env} to a checked baseline receipt")
         mode = "interlocked" if args.interlocked else "strict"
         tier = "speed" if baseline else "correctness"
-        out = args.out or execution.default_out(f"device-images-{mode}-{tier}", 0) / "panel"
-        result = image_panel.grade(_repo(args), evaluator_path("panel"), args.design, evaluator_path("checker"),
+        panel = evaluator_path("panel")         # one round can grade several panels
+        out = args.out or execution.default_out(f"device-images-{mode}-{tier}", 0) / f"panel-{sha256_file(panel)[:8]}"
+        result = image_panel.grade(_repo(args), panel, args.design, evaluator_path("checker"),
                                    evaluator_path("runner"), out,
                                    baseline=baseline, interlocked=args.interlocked, timeout=args.timeout,
                                    sandbox=not args.no_sandbox)
