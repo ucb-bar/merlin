@@ -12,7 +12,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from merlin.contracts.numerics.arrays import convert, decode, decoded, groups, value
+from merlin.contracts.numerics.arrays import convert, decode, decoded, encode, groups, value
 from merlin.contracts.numerics.data_format import FloatType, IntegerType
 from merlin.contracts.numerics.product import operand_codes, sum_types
 
@@ -169,6 +169,13 @@ def contraction(record, fmts, shapes, rng, *, profile, turn=0, rules=(None, None
     return operands
 
 
+def start(kind, shape, rng):
+    """The numbers that a sum starts from, from far below its terms to as large as they are."""
+    if isinstance(kind, IntegerType):
+        return rng.integers(max(kind.min, -1 << 20), min(kind.max, 1 << 20), size=shape, endpoint=True) & ((1 << kind.bits) - 1)
+    return encode(rng.choice([-1, 0, 1], size=shape) * 2.0 ** rng.uniform(-8, 16, size=shape), kind)
+
+
 def ordinary(fmt, axes, x, rule, codes):
     """Data as a program has it, converted by the scale rule of the application. A format without scales gets the data as it
     is, or an integer the largest range. A codebook gets entries that lie evenly among the sorted elements it serves."""
@@ -260,4 +267,4 @@ def elementwise(kind, shape, rng, profile, *, turn=0, side=0):
     sign = rng.choice(signs, size=shape)
     if profile == "one sign" and shape:      # nine of ten in a row, so that the terms of a sum do not cancel
         sign = np.where(rng.random(shape) < 0.9, rng.choice(signs, size=(shape[0], *[1] * (len(shape) - 1))), sign)
-    return np.vectorize(kind.encode)(sign * 2.0 ** rng.uniform(low, high, size=shape))
+    return encode(sign * 2.0 ** rng.uniform(low, high, size=shape), kind)

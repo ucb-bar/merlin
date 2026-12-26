@@ -8,6 +8,7 @@ everything target-specific: binaries, arguments, memory map, platform identifier
 ``gsim``             a gsim-emitted emulator, checked against its build receipt
 ``annotated-spike``  Spike with a timing model that estimates the timed window's cycles
 ``firesim``          FireSim through the host's ``fpga-run-elf`` wrapper (final tiers only)
+``device-image``     a simulator of a device that fetches its own instructions
 """
 
 # isort: off
@@ -16,4 +17,5 @@ from merlin.oot.engines.drivers import verilator  # noqa: F401
 from merlin.oot.engines.drivers import gsim  # noqa: F401
 from merlin.oot.engines.drivers import annotated_spike  # noqa: F401
 from merlin.oot.engines.drivers import firesim  # noqa: F401
+from merlin.oot.engines.drivers import image  # noqa: F401
 # isort: on
