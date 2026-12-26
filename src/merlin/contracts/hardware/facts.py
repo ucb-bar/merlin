@@ -314,8 +314,8 @@ def _stationary_array(computes, k: int, n: int):
     """The compute fact of ``k`` rows and ``n`` columns that a stationary block maps onto, or None.
 
     The leading two dimensions of a compute array are its rows and columns. Further dimensions
-    are units inside one processing element: MX-Gemmini's mesh is 16 x 16 PEs of 2 x 2
-    multipliers, shape [16, 16, 2, 2]. An array of exactly ``k`` x ``n`` units comes first, then
+    are units inside one processing element: a mesh of 16 x 16 PEs of 2 x 2 multipliers has
+    shape [16, 16, 2, 2]. An array of exactly ``k`` x ``n`` units comes first, then
     the first array of ``k`` x ``n`` PEs (``merlin circt`` lists the most units first). Compute
     units arranged otherwise, such as a vector unit's multipliers, are not the array.
     """

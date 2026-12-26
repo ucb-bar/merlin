@@ -239,8 +239,8 @@ class MxGemminiEncoding:
             self.compute = SourceRegisters(prefixed("a", mesh), prefixed("b", mesh))
             self.preload = SourceRegisters(prefixed("preload", preloaded), prefixed("destination", destination))
             # Bit 63 of rs2 marks a BF16 store. The destination is a scratchpad row, never the accumulator.
-            local = limit(prefixed("destination", address), "destination_is_accumulator", maximum=0)
-            self.store_scratchpad = SourceRegisters((*local, bits("stride", 63, 32)),
+            scratchpad = limit(prefixed("destination", address), "destination_is_accumulator", maximum=0)
+            self.store_scratchpad = SourceRegisters((*scratchpad, bits("stride", 63, 32)),
                                                     (*source, bits("source_bf16", 63)))
 
     class MatrixLoop:
