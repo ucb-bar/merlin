@@ -16,7 +16,7 @@ dependencies = ["xdsl==0.80.0", "numpy>=1.26", "pyyaml>=6"]
 
 [project.optional-dependencies]
 float-reference = ["ml-dtypes>=0.5"]
-test = ["pytest>=8", "z3-solver"]
+test = ["pytest>=8", "z3-solver", "ml-dtypes>=0.5"]
 
 [project.scripts]
 merlin = "merlin.cli:main"
