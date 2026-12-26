@@ -82,7 +82,7 @@ def register(subparsers):
     aten.add_argument("--out", required=True, type=Path)
     aten.add_argument("--processes", type=int, default=4)
     aten.set_defaults(func=_checked(_aten))
-    isa_tests = subparsers.add_parser("isa-tests", help="generate tests from the operations of the ISA, check and run them")
+    isa_tests = subparsers.add_parser("isa-tests", help="optional: check the ISA description itself with tests of its operations")
     isa_tests.add_argument("spec", type=Path)
     isa_tests.add_argument("--out", required=True, type=Path)
     isa_tests.add_argument("--operation", action="append", help="only this operation (repeatable)")
