@@ -5,7 +5,7 @@
     "prompt_file": "task.md",
     "instructions_file": "instructions.md",
     "tools": ["oot"],
-    "paths": {"DESIGN": "../../spec", "IMAGE": "$MERLIN_IMAGE_INTERFACE"},
+    "paths": {"DESIGN": "../../spec", "IMAGE": "$MERLIN_IMAGE_INTERFACE", "EXAMPLES": "$MERLIN_NVDLA_EXAMPLES"},
     "tool_inputs": {"oot": {"checker": "evaluator/image_checker.py", "runner": "$MERLIN_IMAGE_RUNNER"}}
   },
   "oot": {
@@ -36,7 +36,9 @@
   "grader": {
     "snapshot": true,
     "group_failures": true,
-    "private_inputs": ["$MERLIN_IMAGE_RUNNER", "$MERLIN_REFERENCE_COMPILER"],
+    "private_inputs": [
+      "$MERLIN_IMAGE_PANEL", "$MERLIN_IMAGE_QUALIFICATION_PANEL", "$MERLIN_IMAGE_RUNNER", "$MERLIN_REFERENCE_COMPILER"
+    ],
     "tiers": [
       {"name": "format", "argv": ["{python}", "-m", "merlin.oot", "check", "--input", "merlin.placed", "--verdict"]},
       {
@@ -56,6 +58,12 @@
         ]
       },
       {
+        "name": "modules",
+        "timeout_s": 3600,
+        "gate_group": "programs",
+        "argv": ["{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--timeout", "300"]
+      },
+      {
         "name": "operations-final",
         "timeout_s": 3600,
         "final": true,
@@ -70,6 +78,15 @@
           "matmul,matmul_relu,matmul_bias,matmul_bias_relu,convolution,convolution_relu,convolution_bias,convolution_bias_relu",
           "--max-dim", "1024", "--timeout", "900"
         ]
+      },
+      {
+        "name": "modules-final",
+        "timeout_s": 3600,
+        "final": true,
+        "argv": [
+          "{python}", "-m", "merlin.oot", "grade-images", "--design", "../../spec", "--verdict", "--timeout", "300",
+          "--panel-env", "MERLIN_IMAGE_QUALIFICATION_PANEL"
+        ]
       }
     ]
   },
@@ -77,7 +94,7 @@
   "stages": [
     {
       "name": "functional",
-      "tiers": ["format", "operations", "large"],
+      "tiers": ["format", "operations", "large", "modules"],
       "repair": false,
       "goal": "Goal: a compiler that is right for every program. Your workspace holds an empty scaffold. Speed does not count. The run ends when every gate passes."
     }
