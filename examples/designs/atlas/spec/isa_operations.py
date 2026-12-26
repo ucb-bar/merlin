@@ -22,14 +22,19 @@ TOLERANCES = {"sin": "sine", "cos": "sine", "tanh": "tanh"}
 # The operands for which the tables of the RTL are right. exp(-400) is inf, exp(-1e9) is 1 and exp2(100) is inf.
 DOMAINS = {"exp": [-334.0, None], "exp2": [-256.0, 88.5], "sin": [-28.0, 28.0], "cos": [-28.0, 28.0],
            "reciprocal": [-2.0**127, 2.0**127]}
-SPREAD = {"row": "Every column of a row gets its number.", "column": "Every row of a column gets its number."}
+LANES = SIZE // 2      # BF16 numbers in a row of one register
+SPREAD = {"row": "Every column of a row gets its number.",
+          "column": "The rows of both registers of the pair are the rows, so a tile whose halves are in two registers needs two "
+                    "reductions. Every row gets the number of its column."}
+# Where the numbers of a BF16 tile are in its pair of registers. Most vector operations do not depend on it.
+HALVES = "The first register of the pair has columns 0 to 15 of the tile, the second one columns 16 to 31."
+ROW_BY_ROW = "The pair has the tile row by row: rows 2r and 2r + 1 of its 64 rows are row r of the tile."
 
 
 def operation(unit, mnemonics, operands, results, formats, named, **more):
-    """``named`` says which instruction field holds which operand. All tiles have one size."""
-    sizes = dict.fromkeys((index for row in operands.values() for index in row), SIZE)
+    """``named`` says which instruction field holds which operand. Tiles are square unless ``more`` has other sizes."""
     return {"unit": unit, "instructions": list(mnemonics), "operands": operands, "results": results,
-            "formats": formats, "sizes": sizes,
+            "formats": formats, "sizes": dict.fromkeys((index for row in operands.values() for index in row), SIZE),
             "fields": {f"{mnemonics[0]}.{field}": operand for field, operand in named.items()}, **more}
 
 
@@ -57,9 +62,9 @@ def matmuls():
                                                    kind="matmul", init="c", product=name, storage=where),
             f"{name}_load_weights": move("VMATPUSH_W", ["mreg"], ["mxu_weight_slot"], "fp8", "fp8",
                                          {"source": "x", "weight_slot": "y"}),
-            f"{name}_seed": move("VMATPUSH_ABF16", ["mreg"], accumulator, "bf16", "bf16", push),
+            f"{name}_seed": move("VMATPUSH_ABF16", ["mreg"], accumulator, "bf16", "bf16", push, note=HALVES),
             f"{name}_seed_fp8": move("VMATPUSH_AFP8", ["mreg"], accumulator, "fp8", "bf16", push),
-            f"{name}_read": move("VMATPOP_BF16", accumulator, ["mreg"], "bf16", "bf16", pop),
+            f"{name}_read": move("VMATPOP_BF16", accumulator, ["mreg"], "bf16", "bf16", pop, note=HALVES),
             f"{name}_read_fp8": move("VMATPOP_FP8", accumulator, ["mreg"], None, None,
                                      {**pop, "scale_register": "scale"}, kind="quantize",
                                      operands={**tile, "scale": []}, storage={"scale": ["e8m0_scale_register"]}, tolerance="fp8",
@@ -82,7 +87,9 @@ def vector_operations(named):
             operands, more = {"a": TILE, "b": [], "y": TILE}, {"constants": {"b": constant}}
         elif axis in ("row", "column"):
             kind = f"reduce_{reduction}"
-            operands, more = {"x": TILE, "y": [axis]}, {"note": SPREAD[axis]}
+            operands, more = {"x": TILE, "y": [axis]}, {"note": SPREAD[axis] if axis == "column" else f"{HALVES} {SPREAD[axis]}"}
+            if axis == "column":
+                more["sizes"] = {"row": 2 * SIZE, "column": LANES}
         else:
             continue
         files = {key: ["mreg"] for key, index in operands.items() if index}
@@ -100,9 +107,11 @@ def vector_operations(named):
         "move": operation("vpu", ["VMOV"], **pair, formats=[{"x": "bytes", "y": "bytes"}], named=unary, kind="copy",
                           storage=files),
         "pack": operation("vpu", ["VFP8PACK"], scaled, ["y"], [{"x": "bf16", "scale": "e8m0", "y": "fp8"}],
-                          {**unary, "scale_register": "scale"}, kind="quantize", storage=where, tolerance="fp8"),
+                          {**unary, "scale_register": "scale"}, kind="quantize", storage=where, tolerance="fp8",
+                          note=ROW_BY_ROW),
         "unpack": operation("vpu", ["VFP8UNPACK"], scaled, ["y"], [{"x": "fp8", "scale": "e8m0", "y": "bf16"}],
-                            {**unary, "scale_register": "scale"}, kind="dequantize", storage=where, tolerance="fp8"),
+                            {**unary, "scale_register": "scale"}, kind="dequantize", storage=where, tolerance="fp8",
+                            note=ROW_BY_ROW),
         "transpose": operation("vpu", ["VTRPOSE_XLU"], {"x": TILE, "y": TILE[::-1]}, ["y"],
                                [{"x": "fp8", "y": "fp8"}], unary, kind="transpose", storage=files),
         **{name: operation("vpu", [mnemonic], {"x": [], "y": index}, ["y"], [{"x": "bf16", "y": "bf16"}],
