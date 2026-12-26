@@ -76,6 +76,8 @@ For product, bias and ReLU, the four covers had 3, 1, 2 and 2 logical dispatches
 
 #### Matched Shuttle and Atlas calls
 
+The [automatic placement plan](atlas-dispatch-design.md#automatic-placement-and-host-timing) describes how to repeat this comparison from a live graph.
+
 For each pair of projections, we compared the grouped call with two slices of its exported PyTorch graph, one per output column group or sibling product. Both used the same compiler, [host driver](../examples/designs/atlas/experiments/compiler/grader/host.c), numerical policy, input bytes, resident operand policy and expected outputs. The split control preserved the full reduction and every output, including tails. We chose the cuts for this diagnostic. Automatic dispatch search did not choose them.
 
 | Sample | Separate warm cycles | Grouped warm cycles | Speedup |
