@@ -5,14 +5,16 @@
 2. Take all others. What the device has no operation for is no reason to leave a module out: the operations of a design change,
    and the tests should not change with them. The report says what each module leaves to the host. If that is too much, split the
    module in the library.
-3. Mix the operators that the device can run at random (:mod:`.mixes`), each one once.
+3. Mix the operators that the device can run at random (:mod:`.mixes`), each one once. Put each movement of the design between
+   compute steps (:mod:`.moves`), and make matrix products that its memories cannot hold (:mod:`.strain`).
 4. Write these as an m2m workload, with a bundle: PyTorch's inputs and results, and the lowered programs.
 5. Check each lowered program against PyTorch's results with Merlin's own evaluator.
 
 All programs start in the formats of the design (:mod:`.formats`), so the host converts no inputs.
 
 The report lists what every module tests, the operators in scope that nothing calls, and why. Of every module and mix it also
-says how often data goes from the array to the vector unit, to the host, and so on.
+says how often data goes from the array to the vector unit, to the host, and so on. It also has the tests in which each movement
+stands between two compute steps, and the largest share of each memory that a program needs (:mod:`.dependencies`).
 """
 
 from __future__ import annotations
@@ -32,14 +34,20 @@ from merlin.common.digest import write_pretty_json
 from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, CONVOLUTION
 from merlin.contracts.isa.realize import TOLERANCE
 
-from . import known
+from . import known, moves, strain
+from .dependencies import dependencies, shares
 from .scope import MOVING, Emitted, emitted, hand_offs, on_host, scope, untested
 from .sizes import tile_of, usual
 
 STORED = frozenset({"f8E4M3FN", "f8E5M2", "f16", "bf16"})       # element types that Merlin only admits if they are named
 
 
-def write_workload(out, names, files, tile, formats, sweep, mixes):
+def _toml(value):
+    return json.dumps(value) if not isinstance(value, dict) else (
+        "{" + ", ".join(f"{key} = {_toml(one)}" for key, one in value.items()) + "}")
+
+
+def write_workload(out, names, files, tile, formats, sweep, recipes):
     """A directory that ``m2m capture`` takes, also with another format or recipe."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "model.py").write_text("from merlin.testgen.modules.library import build  # noqa: F401\n")
@@ -47,8 +55,9 @@ def write_workload(out, names, files, tile, formats, sweep, mixes):
         'schema = "m2m.workload"\nname = "module_tests"\nentry = "model:build"\nseed = 0\n\n[params]\n'
         f"names = {json.dumps(names)}\ntile = {tile}\nsweep = {json.dumps(sweep)}\n"
         f"files = {json.dumps([str(Path(file).resolve()) for file in files])}\n\n[params.formats]\n"
-        f"operand = {json.dumps(formats.operand)}\nvector = {json.dumps(formats.vector)}\n\n[params.mixes]\n"
-        + "".join(f"{name} = {json.dumps(recipe)}\n" for name, recipe in mixes.items()))
+        f"operand = {json.dumps(formats.operand)}\nvector = {json.dumps(formats.vector)}\n"
+        + "".join(f"\n[params.{kind}]\n" + "".join(f"{name} = {_toml(recipe)}\n" for name, recipe in made.items())
+                  for kind, made in recipes.items()))
 
 
 def capture(workload, bundle, convolutions):
@@ -84,19 +93,19 @@ def verify(bundle, formats):
     return {program.name: agrees(program) for program in prepare(open_bundle(bundle), elements=STORED)}
 
 
-def measure(out, names, files, table, *, tile, formats, whole, sweep, mixes=None):
-    """Capture modules and ``mixes`` to ``out``. Returns {module or mix: what its programs emit together}. The steps are those
-    of its first shape, because another shape does not add any."""
+def measure(out, names, recipes, files, table, *, tile, formats, whole, sweep):
+    """Capture modules and the programs of ``recipes`` ({kind: {name: recipe}}) to ``out``. Returns {name: what its programs emit
+    together}. The steps are those of its first shape, because another shape does not add any."""
     from .library import cases
 
-    write_workload(out, names, files, tile, formats, sweep, mixes or {})
+    write_workload(out, names, files, tile, formats, sweep, recipes)
     rows = {row["name"]: emitted(row, (out / "bundle" / row["dir"] / "model.mlir").read_text(), table, formats)
             for row in capture(out, out / "bundle", whole)}
     found = {name: [rows[program] for program in cases(name, tile, sweep)] for name in names} | {
-        name: [rows[name]] for name in mixes or ()}
+        name: [rows[name]] for made in recipes.values() for name in made}
     return {name: Emitted(*(frozenset().union(*(getattr(one, part) for one in each)) for part in ("operators", "computations")),
                           each[0].steps, frozenset().union(*(one.ends for one in each)), each[0].flow,
-                          frozenset().union(*(one.factors for one in each)))
+                          frozenset().union(*(one.factors for one in each)), each[0].nodes)
             for name, each in found.items()}
 
 
@@ -136,34 +145,35 @@ def _refused(bundle):
     return found
 
 
-def _measure_all(out, names, mixes, **options):
-    """``measure`` for modules or for mixes, and why it fails for some. One that model2MLIR refuses stops its whole batch, so
+def _measure_all(out, names, recipes, **options):
+    """``measure`` for modules or for recipes, and why it fails for some. One that model2MLIR refuses stops its whole batch, so
     each half of the batch is tried again."""
     out.mkdir()
     try:
-        found, failed = measure(out / "all", names, mixes=mixes, sweep=False, **options), _refused(out / "all/bundle")
+        found, failed = measure(out / "all", names, recipes, sweep=False, **options), _refused(out / "all/bundle")
         return {name: one for name, one in found.items() if name not in failed}, failed
     except ValueError as error:
-        if len(names) + len(mixes) == 1:
-            return {}, {next(iter((*names, *mixes))): f"model2MLIR does not lower it: {error}"}
+        if len(tried := [*names, *(name for made in recipes.values() for name in made)]) == 1:
+            return {}, {tried[0]: f"model2MLIR does not lower it: {error}"}
     found, failed = {}, {}
     for i in range(2):
-        half = _measure_all(out / str(i), names[i::2], dict(list(mixes.items())[i::2]), **options)
+        half = _measure_all(out / str(i), names[i::2], {kind: dict(list(made.items())[i::2]) for kind, made in recipes.items()}, **options)
         found, failed = found | half[0], failed | half[1]
     return found, failed
 
 
-def measure_each(files, table, *, tile, formats, whole, processes, leave_out=()):
-    """What each module of the library emits, what each operator of the pool emits in a program of its own, and why some cannot
-    be captured. Those in ``leave_out`` are not tried."""
+def measure_each(files, table, recipes, *, tile, formats, whole, processes, leave_out=()):
+    """What each module of the library emits, what each operator of the pool emits in a program of its own, and why some of these
+    or of the ``recipes`` cannot be captured. Those in ``leave_out`` are not tried."""
     from .library import EXAMPLES
     from .mixes import alone
     from .pool import OPERATORS
 
     modules = [name for name in EXAMPLES if name not in leave_out]
     pool = {"only_" + re.sub(r"\W", "_", name): name for name in OPERATORS if name not in leave_out}
-    jobs = [(modules, {})] + [([], {program: alone(pool[program], usual(tile), formats) for program in list(pool)[i::processes]})
-                                     for i in range(processes)]
+    jobs = [(modules, recipes)] + [
+        ([], {"mixes": {program: alone(pool[program], usual(tile), formats) for program in list(pool)[i::processes]}})
+        for i in range(processes)]
     with tempfile.TemporaryDirectory() as every, ThreadPoolExecutor(processes) as workers:
         parts = list(workers.map(lambda i: _measure_all(Path(every, str(i)), *jobs[i], files=files, table=table, tile=tile,
                                                         formats=formats, whole=whole), range(len(jobs))))
@@ -209,6 +219,24 @@ def report(design, limits, found, chosen, mixes=(), reasons=None):
     }
 
 
+def _moved(tests, limits):
+    """{movement: {how two compute steps on the device depend on each other across it: [tests]}}"""
+    found = {}
+    for test, one in tests.items():
+        for movement, kinds in dependencies(one.nodes, limits.done, limits.whole).items():
+            for kind in kinds:
+                found.setdefault(movement, {}).setdefault(kind, []).append(test)
+    return dict(sorted(found.items()))
+
+
+def _needed(tests, places, capacity, formats):
+    """{memory: {what is in it: the test that needs the largest share of it, and this share}}"""
+    bits = [moves.STORED[kind].itemsize * 8 for kind in (formats.operand, formats.vector)]
+    each = {test: shares(one.nodes, places, capacity, *bits) for test, one in tests.items()}
+    return {memory: {kind: dict(zip(("share", "test"), max((round(share[memory][i], 3), test) for test, share in each.items())))
+                     for i, kind in enumerate(("operands of a product", "results that are read later"))} for memory in capacity}
+
+
 def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4):
     """Write the module tests of a design to ``out`` and return the report. ``table`` is that of ``merlin design aten``.
 
@@ -222,40 +250,48 @@ def run_modules(design, out, table, *, files=(), names=None, seed=0, processes=4
     if out.exists():
         raise ValueError(f"{out} exists already")
     add_files(files)
-    if unknown := set(names or ()) - EXAMPLES.keys():
-        raise ValueError(f"there is no module {', '.join(sorted(unknown))}")
-    limits, tile, found, recipes, bugs = scope(design, table), tile_of(design), {}, {}, {}
+    limits, tile, found, bugs = scope(design, table), tile_of(design), {}, {}
     formats = limits.formats
+    recipes = {"mixes": {}, "moves": moves.recipes(design, limits, tile), "memory_strain": strain.recipes(design, limits, tile)}
+    if unknown := set(names or ()) - EXAMPLES.keys() - {name for made in recipes.values() for name in made}:
+        raise ValueError(f"there is no module {', '.join(sorted(unknown))}")
     whole = any(COMPUTATIONS[name].group == CONVOLUTION for name in limits.computations)
-    if not names:
+    if names:
+        recipes = {kind: {name: recipe for name, recipe in made.items() if name in names} for kind, made in recipes.items()}
+        names = [name for name in names if name in EXAMPLES]
+    else:
         bugs = left_out(tile, formats)
-        found, pool, failed = measure_each(files, table, tile=tile, formats=formats, whole=whole, processes=processes,
-                                           leave_out=bugs)
+        found, pool, failed = measure_each(files, table, {"moves": recipes["moves"]}, tile=tile, formats=formats, whole=whole,
+                                           processes=processes, leave_out=bugs)
         bugs |= failed
         bugs |= {name: f"it needs the host for {', '.join(host)}" for name, one in pool.items() if (host := on_host(one, limits))}
         bugs |= {name: "PyTorch calls another operator in these formats" for name, one in pool.items()
                  if name not in bugs and full_name(name) not in one.operators}
         products = [name for name, one in pool.items() if CONTRACTIONS & one.computations]
-        recipes = deal([name for name in pool if name not in bugs], usual(tile), formats, seed,
-                       () if limits.requantizes else products)
+        recipes["mixes"] = deal([name for name in pool if name not in bugs], usual(tile), formats, seed,
+                                () if limits.requantizes else products)
+        recipes["moves"] = {name: recipe for name, recipe in recipes["moves"].items() if name not in bugs}
         names = list(found)
-    chosen = measure(out, list(names), files, table, tile=tile, formats=formats, whole=whole, sweep=True, mixes=recipes)
+    chosen = measure(out, names, recipes, files, table, tile=tile, formats=formats, whole=whole, sweep=True)
     checks = verify(out / "bundle", formats)
     reasons = {full_name(name): why for name, why in (LEFT_OUT | bugs).items()}
-    result = {"tile": tile, "seed": seed, **report(design, limits, found | chosen, list(names), recipes, reasons),
+    made = [name for each in recipes.values() for name in each]
+    result = {"tile": tile, "seed": seed, **report(design, limits, found | chosen, names, made, reasons),
               "formats": asdict(formats), "left out": bugs}
     if not formats.integer:
         result["tolerance"] = TOLERANCE
-    result["mixes"] = {name: {
+    result |= {kind: {name: {
         "recipe": recipe,
         "operators": sorted(chosen[name].operators),
         "on the host": on_host(chosen[name], limits),
         "hand-offs": hand_offs(chosen[name].flow, limits.done, limits.whole),
-        "lowered program equals PyTorch": checks[name]} for name, recipe in recipes.items()}
-    result["hand-offs"] = dict(sorted(sum((Counter(row["hand-offs"]) for part in ("modules", "mixes")
+        "lowered program equals PyTorch": checks[name]} for name, recipe in each.items()} for kind, each in recipes.items()}
+    result["hand-offs"] = dict(sorted(sum((Counter(row["hand-offs"]) for part in ("modules", *recipes)
                                            for row in result[part].values()), Counter()).items()))
     for name, row in result["modules"].items():
         row["programs"] = {program: {"sizes": sizes, "lowered program equals PyTorch": checks[program]}
                            for program, sizes in cases(name, tile).items()}
+    result["movement between compute steps"] = _moved(chosen, limits)
+    result["share of the memories"] = _needed(chosen, strain.places(design), strain.capacities(design), formats)
     write_pretty_json(out / "report.json", result)
     return result
