@@ -15,6 +15,10 @@ around the image: top, left, bottom, right.
 The sums are exact in int32. Then there may be a bias for each column or kernel and a relu, which are ``add`` and ``max`` in
 ``computation``. A sum with its bias has to fit into int32 as well. At last the sum is scaled and rounded to an integer as in every
 other operation. The compiler cuts large tensors into pieces that the hardware takes.
+
+Each column or kernel can have a scale of its own. Then the last operand is ``"element"`` and not a number, and the function takes the
+scales of the program as a tensor of FP32. The format of the design only holds scales in some range, and a program that brings
+others when it runs fails the check (:func:`merlin.compiler.interface.rounding.differences`).
 """
 
 from __future__ import annotations
@@ -34,12 +38,13 @@ from merlin.compiler.interface.rounding import Rounding, rounding_attributes, ro
 @dataclass(frozen=True)
 class Scaled:
     """``first`` and ``second`` are the shapes of both factors, or of the image and the kernels. ``elements`` has the MLIR types of the
-    factors and of the result, and ``bias`` that of the bias, if there is one. A product has no strides, dilations and pads."""
+    factors and of the result, and ``bias`` that of the bias, if there is one. ``scale`` is None if each column or kernel has its own.
+    A product has no strides, dilations and pads."""
     operation: str
     computation: tuple[str, ...]
     first: tuple[int, ...]
     second: tuple[int, ...]
-    scale: float
+    scale: float | None
     elements: tuple[str, str]
     bias: str | None = None
     strides: tuple[int, int] = (1, 1)
@@ -56,7 +61,8 @@ class Scaled:
 
     @property
     def operands(self):
-        return ("whole", "whole", *(["element"] if self.bias else []), *([0.0] if "max" in self.computation else []), self.scale)
+        return ("whole", "whole", *(["element"] if self.bias else []), *([0.0] if "max" in self.computation else []),
+                "element" if self.scale is None else self.scale)
 
     @property
     def kernel(self):
@@ -80,8 +86,8 @@ class Scaled:
 
     def types(self):
         factor, result, *bias = (IntegerType(int(name[1:])) for name in (*self.elements, self.bias) if name)
-        return ([TensorType(factor, self.first), TensorType(factor, self.second), *(TensorType(kind, self.second[-1:]) for kind in bias)],
-                [TensorType(result, self.result)])
+        each = [TensorType(kind, self.second[-1:]) for kind in (*bias, *([f32] if self.scale is None else []))]
+        return [TensorType(factor, self.first), TensorType(factor, self.second), *each], [TensorType(result, self.result)]
 
     def _window(self):
         return {"strides": self.strides, "dilations": self.dilations, "pads": self.pads} if self.convolves else {}
@@ -98,11 +104,11 @@ class Scaled:
                 **rounding_attributes(self)}
 
     def body(self):
-        from .operation import cast, chained, loop, scalar, to_int8
+        from .operation import SCALES_IN, cast, chained, loop, scalar, to_int8
 
         takes, (result,) = self.types()
         block, total, rank = Block(arg_types=takes), TensorType(i32, self.result), len(self.result)
-        first, second, *bias = block.args
+        first, second, *each = block.args
 
         def add(op):
             block.add_op(op)
@@ -124,11 +130,11 @@ class Scaled:
         whole = AffineMap.identity(rank)
 
         def scaled(inside, arguments):
-            numbers = [operand for operand in self.operands if not isinstance(operand, str)]
-            values = [cast(inside, value, i32) for value in arguments[:-1]]
-            return to_int8(inside, chained(inside, self.computation[1:], [*values, *numbers], self.ties), self.ties)
+            values = iter([cast(inside, value, SCALES_IN[self.ties] if value.type == f32 else i32) for value in arguments[:-1]])
+            numbers = [next(values) if isinstance(operand, str) else operand for operand in self.operands[1:]]
+            return to_int8(inside, chained(inside, self.computation[1:], numbers, self.ties), self.ties)
 
-        value = loop(add, [sums, *bias], [whole, *(AffineMap(rank, 0, whole.results[-1:]) for _ in bias), whole],
+        value = loop(add, [sums, *each], [whole, *(AffineMap(rank, 0, whole.results[-1:]) for _ in each), whole],
                      add(tensor.EmptyOp([], result)), [IteratorType.PARALLEL] * rank, scaled)
         block.add_op(func.ReturnOp(value))
         return block
@@ -136,12 +142,14 @@ class Scaled:
 
 def scaled_of(block, placed):
     """The step that the attributes of a placed function describe."""
-    first, second, *bias = (value.type for value in block.args)
+    first, second, *each = (value.type for value in block.args)
     names = tuple(name.data for name in placed["computation"])
     window = {name: tuple(placed[name].get_values()) for name in ("strides", "dilations", "pads") if name in placed}
+    scale = placed["operands"].data[-1]
     step = Scaled(placed["mapping"].data, names, tuple(first.get_shape()), tuple(second.get_shape()),
-                  placed["operands"].data[-1].value.data, (str(first.element_type), str(block.last_op.operands[0].type.element_type)),
-                  next((str(kind.element_type) for kind in bias), None), **rounding_of(placed), **window)
+                  None if isinstance(scale, StringAttr) else scale.value.data,
+                  (str(first.element_type), str(block.last_op.operands[0].type.element_type)),
+                  str(each[0].element_type) if "add" in names else None, **rounding_of(placed), **window)
     if step.attributes()["operands"] != placed["operands"]:
         raise ValueError(f"{' '.join(names)} has other operands")
     return step

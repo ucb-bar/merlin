@@ -286,7 +286,7 @@ def as_written(step):
 
 
 def scale_of(step):
-    """The scale of a step that rounds integers, or None."""
+    """The scale of a step that rounds integers, or None if it has no number for all of them."""
     return step.scale if isinstance(step, Scaled) else step.operands[-1] if is_number(step.operands[-1]) else None
 
 
@@ -357,9 +357,10 @@ def check(step, device):
             raise InterfaceError(f"the design has no array that multiplies these matrices of {step.elements[0]}")
         return
     if isinstance(step, Scaled):
-        if not any((offer.operation, offer.kinds, offer.elements, offer.bias, offer.ties) == (
-                step.operation, step.computation, step.elements, step.bias, step.ties) and offer.holds(step.scale) and (
-                    not step.convolves or offer.fits(step.kernel, step.strides, step.dilations, step.pads)) for offer in device.scaled):
+        if not any((offer.operation, offer.kinds, offer.elements, offer.bias, offer.ties, offer.per_channel) == (
+                step.operation, step.computation, step.elements, step.bias, step.ties, step.scale is None) and (
+                    step.scale is None or offer.holds(step.scale)) and (
+                        not step.convolves or offer.fits(step.kernel, step.strides, step.dilations, step.pads)) for offer in device.scaled):
             raise InterfaceError(f"the design has no operation {step.operation} that computes {' '.join(step.computation)} like this")
         return
     offers = (*device.offers, *(offer.unscaled() for offer in device.offers if offer.scale_is_optional))

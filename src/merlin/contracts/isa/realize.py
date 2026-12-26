@@ -329,9 +329,9 @@ def _pads(record, kind, element):
 @dataclass(frozen=True)
 class ScaledOffer:
     """One operation that multiplies matrices of integers, or convolves an image (rows, columns, channels) with kernels, and scales
-    the sums to narrow integers. It may add a bias to each column or kernel and apply relu before. Its tensors are in the memory of
-    the host, so they can have any size: a compiler cuts them into pieces. ``elements`` has the MLIR types of both factors and of the
-    result."""
+    the sums to narrow integers. It may add a bias to each column or kernel and apply relu before. With ``per_channel`` each of them also
+    has a scale of its own, which is an operand. Its tensors are in the memory of the host, so they can have any size: a compiler cuts
+    them into pieces. ``elements`` has the MLIR types of both factors and of the result."""
     operation: str
     kinds: tuple[str, ...]
     elements: tuple[str, str]
@@ -341,6 +341,8 @@ class ScaledOffer:
     design: object = field(compare=False, repr=False)
     ties: str = "even"
     rounding: str | None = None
+    per_channel: bool = False
+    tolerance: str | None = None
 
     @property
     def scales_in(self):
@@ -348,6 +350,10 @@ class ScaledOffer:
 
     def holds(self, scale):
         return holds(self.scale, scale)
+
+    def spans(self, scales):
+        """Can the kernels have these scales? One between two numbers of the format is rounded, within ``tolerance``."""
+        return all(0 <= scale <= self.scale.max for scale in scales)
 
     def fits(self, kernel, strides, dilations, pads):
         """Does it take kernels of this size (rows, columns) that move by these steps, and an image with this padding (top, left,
@@ -384,7 +390,8 @@ def _scaled_offers(design):
         whole = (a, b) == ([y[0], b[0]], [b[0], y[1]]) if kind == "matmul" else _axes(record) and (a[2], b[3]) == (b[2], y[2])
         bias = others[0] if "add" in extra else None
         zeros = others[len(extra) - 1:] if "max" in extra else []
-        if not whole or operands[scale] or bias and operands[bias] != y[-1:] or record.get("constants", {}) != dict.fromkeys(zeros, 0):
+        if not whole or operands[scale] not in ([], y[-1:]) or bias and operands[bias] != y[-1:] or (
+                record.get("constants", {}) != dict.fromkeys(zeros, 0)):
             continue
         used, _ = format_rows(record)[0]
         kinds = {key: formats[used[key]].element for key in used if used[key] in formats and not (
@@ -392,7 +399,8 @@ def _scaled_offers(design):
         if kinds.keys() == used.keys() and kinds[first] == kinds[second] and isinstance(kinds[scale], FloatType) and not any(
                 isinstance(kinds[key], FloatType) for key in used if key != scale):
             yield ScaledOffer(name, (kind, *rest), (kinds[first].mlir, kinds[result].mlir), bias and kinds[bias].mlir, kinds[scale],
-                              tuple(used.items()), design, **_rounds(design, used[result]))
+                              tuple(used.items()), design, **_rounds(design, used[result]), per_channel=operands[scale] != [],
+                              tolerance=record.get("tolerance"))
 
 
 @dataclass(frozen=True)

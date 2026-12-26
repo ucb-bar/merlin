@@ -145,8 +145,8 @@ class _Sums(Factors):
     def __init__(self, module, design, device):
         super().__init__(entry_function(module).body.block, i8)
         self.module, self.design = module, design
-        self.offers = sorted(
-            (offer for offer in device.scaled if offer.elements == ("i8", "i8")), key=lambda offer: offer.kinds[0] == "matmul")
+        self.offers = sorted((offer for offer in device.scaled if offer.elements == ("i8", "i8") and not offer.per_channel),
+                             key=lambda offer: offer.kinds[0] == "matmul")
         after = {offer.kinds[1:]: _after(offer) for offer in self.offers}
         device.chains = sorted(after.values(), key=lambda offer: -len(offer.kinds))
         self.reader = _Steps(module, device, design.name)

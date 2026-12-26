@@ -5,7 +5,8 @@ format then name a ``tolerance``. The placed function computes what the hardware
 bit. Its attribute ``program = {ties = "even", scale = 0.3 : f32}`` keeps what the program says, for a check of everything else:
 
 * A module in which every placed function computes that (:func:`merlin.compiler.placement.outlined.as_written`) has to equal the program.
-* Each operation by itself has to be within its tolerance on the same inputs (:func:`differences`).
+* Each operation by itself has to be within its tolerance on the same inputs (:func:`differences`). If it takes a scale for each
+  kernel, all of them have to be in the range of the design.
 
 How far the outputs of a whole program are apart is no error, since later operations can make a difference of 1 larger.
 """
@@ -56,7 +57,8 @@ def rounding_of(placed):
 
 def differences(module, arguments, designs, evaluate_bound=None):
     """Run a placed program and compare each operation that has a ``program`` with it, on the inputs that the operation gets there.
-    Returns the outputs, the largest difference, and the names of the operations that are further off than their design accepts."""
+    Returns the outputs, the largest difference, and what is wrong: the names of the operations that are further off than their design
+    accepts, and those that get a scale which the design cannot hold."""
     import numpy as np
     from xdsl.dialects import builtin, func
     from xdsl.ir import Region
@@ -70,22 +72,29 @@ def differences(module, arguments, designs, evaluate_bound=None):
     def alone(step):
         return builtin.ModuleOp([func.FuncOp("forward", step.types(), Region(body(step)))])
 
+    def per_channel(step, device):
+        return next((offer for offer in device.scaled if offer.per_channel and offer.operation == step.operation), None)
+
     devices, steps, known, largest, beyond = {design.name: Device(design) for design in designs}, {}, {}, [0], {}
     for row in dispatches(module):
         if "program" in row.attributes:
             if row.function not in known:
-                step = row.step()
-                known[row.function] = step.operation, tolerance_of(step, devices[row.unit]), alone(step), alone(as_written(step))
+                step, device = row.step(), devices[row.unit]
+                known[row.function] = (step.operation, tolerance_of(step, device), per_channel(step, device), alone(step),
+                                       alone(as_written(step)))
             steps[row.call] = known[row.function]
 
     def compare(op, env):
         if op not in steps:
             return evaluate_bound and evaluate_bound(op, env)
-        name, tolerance, *both = steps[op]
-        found, wanted = (evaluate(one, [env[id(value)] for value in op.operands])[0] for one in both)
+        name, tolerance, offer, *both = steps[op]
+        inputs = [env[id(value)] for value in op.operands]
+        found, wanted = (evaluate(one, inputs)[0] for one in both)
         largest.append(largest_difference(wanted, found))
         if np.any(np.abs(found.astype(float) - wanted) > tolerance["relative"] * np.abs(wanted.astype(float)) + tolerance["absolute"]):
             beyond[name] = None
+        if offer is not None and not offer.spans(inputs[-1]):
+            beyond[f"{name} takes scales from 0 to {offer.scale.max}, and gets one of {max(inputs[-1], key=abs)}"] = None
         return [found]
 
     outputs = evaluate(module, arguments, evaluate_bound=compare)
