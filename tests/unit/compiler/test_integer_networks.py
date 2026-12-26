@@ -226,13 +226,15 @@ def test_a_sum_that_wraps_in_int8_is_not_a_sum_of_the_device():
 @pytest.mark.parametrize("compute", [
     "%s = arith.addi %x1, %x0 : i32", "%k = arith.constant -56 : i8 %l = arith.extui %k : i8 to i32 %s = arith.addi %x0, %l : i32",
     "%k = arith.constant 0 : i32 %l = arith.cmpi ugt, %x0, %k : i32 %s = arith.select %l, %x0, %k : i32",
-    "%k = arith.constant 3 : i8 %l = arith.extsi %k : i8 to i32 %s = arith.addi %l, %l : i32"],
-    ids=("bias first", "unsigned number", "unsigned limit", "two numbers"))
+    "%k = arith.constant 3 : i8 %l = arith.extsi %k : i8 to i32 %s = arith.addi %l, %l : i32",
+    """%k = arith.constant 2147483520 : i32 %l = arith.addi %x0, %k : i32 %z = arith.constant 0 : i32
+       %m = arith.maxsi %l, %z : i32 %s = arith.extsi %m : i32 to i64"""],
+    ids=("bias first", "unsigned number", "unsigned limit", "two numbers", "a limit behind a large number"))
 def test_a_chain_of_integer_steps_gives_the_same_numbers(compute):
     wide, narrow, rows = "tensor<2x3xi32>", "tensor<2x3xi8>", "affine_map<(a, b) -> (a, b)>"
     source, _, module = placed(f"""func.func @forward(%x: {wide}, %v: tensor<3xi32>) -> {narrow} {{
       {loop("%q", [("%x", wide), ("%v", "tensor<3xi32>")], narrow, [rows, "affine_map<(a, b) -> (b)>", rows], ["parallel"] * 2,
-            compute + ROUND.replace("%x0", "%s"))}
+            compute + ROUND.replace("%x0", "%s").replace("i32", "i64" if "i64" in compute else "i32"))}
       return %q : {narrow} }}""")
     arguments = [np.array([[-9000, 700, -5], [40, 0, 90]], np.int32), np.array([1000, -2000, 3000], np.int32)]
     assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])

@@ -270,7 +270,7 @@ class _Selection:
                     return None
                 found, leaves = entries
                 numbers = [part for part in found.get(name, ()) if not isinstance(part, tuple)]
-                if len(leaves) != 1 or len(numbers) != 1:
+                if len(leaves) != 1 or len(numbers) != 1 or abs(numbers[0]) > 1 << 24:
                     return None
                 after.insert(0, float(numbers[0]))
                 value = leaves[0]
