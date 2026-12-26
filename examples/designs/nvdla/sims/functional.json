@@ -2,7 +2,7 @@
   "schema": "merlin.oot.sims",
   "target": "nvdla",
   "fidelity": "functional",
-  "about": "NVDLA's SystemC C model: bit-exact layer results, no timing. Declared, not runnable by Merlin yet: no driver turns a compiled program into the trace file the player reads. sims/check_isa.py runs it directly.",
+  "about": "NVDLA's SystemC C model: bit-exact layer results, no timing. merlin oot grade-images runs device images on it with experiments/compiler-from-spec/evaluator/image_checker.py, and sims/check_isa.py runs the operations of the ISA. There is no driver for merlin design isa-tests: its programs load constants with a scalar core and end with ECALL, and it does not choose the strides, CBUF banks and register groups that the layers of NVDLA need.",
   "options": [
     {
       "name": "nvdla-cmod",
