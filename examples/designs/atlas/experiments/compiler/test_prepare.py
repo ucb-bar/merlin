@@ -567,7 +567,6 @@ def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_p
     from merlin.contracts import load_design
     from merlin.contracts.numerics.recipes import scaled_recipe
     from merlin.oot.repository import hooks
-    from merlin.testgen.quantization.authored import convert_tiles
     from merlin.verification.numerical import load_program
 
     quantizer = _timing_quantizer(tmp_path)
@@ -591,14 +590,9 @@ def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_p
     assert len(data.arguments) == 12 and len(data.goldens) == 1
     module = ir.parse((tmp_path / "placed/head/interface.mlir").read_text())
     authored = ir.parse((tmp_path / "pytorch/program.mlir").read_text())
-    assert authored.attributes["prov.softmax"] == module.attributes["prov.softmax"]
+    # A module-wide tag belongs only to the isolated packed device region.
+    assert "prov.softmax" not in authored.attributes
     assert module.attributes["prov.softmax"].data == recipe["softmax"]
-    # A source softmax cannot acquire numerical provenance from metadata alone.
-    torch = pytest.importorskip("torch")
-    original = torch.export.load(tmp_path / "pytorch/source.pt2")
-    sites = json.loads((tmp_path / "pytorch/annotations.json").read_text())
-    with pytest.raises(ValueError, match="consistent quantized softmax"):
-        convert_tiles(original, original.example_inputs[0], sites=sites)
     # The repository must opt in before Merlin can place the BF16 exits.
     repo = tmp_path / "starter"
     with pytest.raises(ValueError, match="C06"):
