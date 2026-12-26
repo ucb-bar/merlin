@@ -39,6 +39,7 @@ from merlin.contracts.isa.steps import plain as follows, steady
 from merlin.contracts.numerics.data_format import DataFormat
 
 from .formats import formats_of
+from .sizes import usable
 
 # Moving data is part of running anything, and a cast belongs to the formats around it.
 MOVING = {name for name, row in COMPUTATIONS.items() if row.group == MOVEMENT} | {"cast", "bitcast"}
@@ -63,12 +64,14 @@ class Scope:
 
 @dataclass(frozen=True)
 class Emitted:
+    """What the programs of a test emit. ``nodes`` are the operations with everything that they read (:mod:`.dependencies`)."""
     operators: frozenset
     computations: frozenset
     steps: tuple            # the lowered program, as merlin.compiler.discovery.steps gives it
     ends: frozenset         # the MLIR types of its inputs, weights and results
     flow: tuple = ()        # the operations of the program and where their operands come from, from the same module
     factors: frozenset = frozenset()    # the MLIR types of the numbers that it multiplies without converting them to the operand format
+    nodes: tuple = ()
 
 
 def _inside(step, have):
@@ -170,7 +173,7 @@ def scope(design, table):
     """The computations and the ATen operators that a design has operations for."""
     computations, alone, whole = {}, set(), set()
     scaled = {name for name, row in design.numerics["formats"].items() if DataFormat.from_record(name, row).scales}
-    for record in design.isa.get("operations", {}).values():
+    for record in usable(design).values():
         kinds = tuple(step.kind for step in steady(record))
         if not follows(record) and {COMPUTATIONS[kind].group for kind in kinds} != {POOLING}:
             continue
@@ -258,6 +261,8 @@ def emitted(record, text, table, formats):
     from merlin.compiler.frontend.ir import parse
     from merlin.compiler.discovery.steps import flow, steps
 
+    from .dependencies import graph
+
     operators = frozenset(name for name in (*record["aten_ops"], *(site["overload"] for site in record["original_aten_sites"]))
                           if name.startswith("aten."))
     module = parse(text)
@@ -269,4 +274,4 @@ def emitted(record, text, table, formats):
     # A constant is no step, so an operator such as full only shows by its name. It has to have a single meaning.
     single = {next(iter(whole)) for row in rows if len(whole := set(row["whole"])) == 1}
     return Emitted(operators, frozenset({*_names(found), *(single & MOVING), *EVERYWHERE}), found,
-                   frozenset(ends), _folded(flow(module)), _factors(main, formats.operand))
+                   frozenset(ends), _folded(flow(module)), _factors(main, formats.operand), graph(main))
