@@ -588,7 +588,7 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
             if scheme_contracts.contract_digest(body) in schemes["designs"][design]:
                 return []
             return [f"The recipe does not match a numerical contract derived from design {design}."]
-        return ["The recipe must select a design revision declared by this compiler."]
+        return [f"The recipe selects design {design}, and {SCHEMES} declares {', '.join(sorted(schemes['designs']))}."]
     problems: list[str] = []
     if body.get("schema") not in schemes["recipes"]:
         problems.append(f"recipe schema {body.get('schema')!r}; this compiler consumes {schemes['recipes']}")

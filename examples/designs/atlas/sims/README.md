@@ -4,8 +4,8 @@ One file per fidelity level. Each file lists every simulator for that level in p
 
 | level | file | options, in order | availability |
 |---|---|---|---|
-| functional | `functional.json` | `npu-model-functional`: npu_model's functional interpreter for functional assembly (`.fs`) | declaration only |
-| cycle-approx | `cycle-approx.json` | Historical `npu-model` declaration. For native binaries, use Penguin with the image grader below. | Penguin qualified on checked native images |
+| functional | `functional.json` | `penguin-functional`: Penguin's result words on a raw image | declaration only |
+| cycle-approx | `cycle-approx.json` | `penguin-perfmodel`: Penguin's timing on a raw image, through the image grader below | Penguin qualified on checked native images |
 | cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` has a driver; `atlas-arc` is declaration only |
 | fpga-sim | `fpga-sim.json` | `firesim-atlas-tl100`: Penguin26 and its bring-up host on a shared F2 image. `firesim-atlas`: historical untethered recipe | TL100 requires the image owner’s manager or a compatible manager with image load permissions |
 
@@ -49,7 +49,7 @@ The FireSim option in [fpga-sim.json](fpga-sim.json) requires a compatible manag
 |---|---|---|
 | `MERLIN_EXT_ATLAS_CHIPYARD` | `verilator-atlas`, `firesim-atlas` (source check) | the bringup-chipyard checkout above |
 | `MERLIN_ATLAS_VERILATOR` | `verilator-atlas` (optional) | the simulator binary itself, overriding the checkout's `sims/verilator/simulator-chipyard.harness-EE290SimConfig` |
-| `MERLIN_EXT_NPU_MODEL` | `npu-model-functional`, `npu-model` | an npu_model checkout at the pinned commit |
+| `MERLIN_EXT_PENGUIN_PERFMODEL` | `penguin-functional`, `penguin-perfmodel` | a penguin-perfmodel checkout at the pinned commit |
 | `MERLIN_EXT_ATLAS_ARC` | `atlas-arc` | the arc build directory (`mlc-overlay/runs/circt-arc/atlas/native_run/` holds the model) |
 
 Each variable is looked up in the process environment first, then in `examples/designs/atlas/.env`, then in the repository's root `.env`. The design's `.env` is untracked and holds this host's paths for the variables below; `.env.example` beside it is the tracked template that lists each one with what it points to. Shared host tools (`MERLIN_EXT_CHIPYARD`, LLVM, Python environments, `MERLIN_EXT_SEARCH`) stay in the root `.env`. A tracked file cannot be committed once and then hold local edits: git shows it as modified from then on, and `skip-worktree` holds only in one clone and breaks on pull. That is why the bindings live in a template plus an ignored copy.
@@ -58,6 +58,6 @@ Each variable is looked up in the process environment first, then in `examples/d
 
 The `atlas-arc` model is a fresh elaboration (`5a0e200a`). It was built from atlas-npu `0079c054` (the same RTL as `main`), sp26-fp-units `9a0cc09c` and fpEX `ab0cf6f5` with Chisel 6.7.0, firtool 1.75 and CIRCT `267e183e0`. It is not the pinned gold AtlasCore dialect (`d0b4135a`). Record its results as "fresh elaboration 5a0e200a".
 
-Both npu_model options pin upstream `main` at `b97b2f5`. atlas-npu `main` has npu_model at `337e9f2` as a submodule, so the model may be ahead of the RTL.
+Both Penguin options pin `6184baa`. The compiler pilot's `2bfb6b41` is 10 commits ahead of it and changes no `rtl-math` file.
 
 Run `merlin oot sims --check` to see each option and its pin state.

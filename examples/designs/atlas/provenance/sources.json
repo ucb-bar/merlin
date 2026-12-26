@@ -13,7 +13,7 @@
   "migration_sources": {
     "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12.",
     "stream": "atlas-mlir@4ecd6947, lib/AtlasStream.cpp, lib/AtlasEncoding.cpp, lib/AtlasOps.cpp and test/test_dialect.py. Ordinary state chains, redirect delay slots, aligned MREG groups and scalar CSR access.",
-    "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping.",
+    "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping. atlas-torchao@eea3fae, src/scripts/rtl/data/l1b_tight_sa.{meta,tiles}.json supplies the stored SystolicArrayTop chain in tests/fixtures/atlas/mxu0-rtl-chain.json.",
     "vector_unary": "Portable ISA bindings for AtlasMath.elementwise ReLU and AtlasMath.vpu_pack. Runtime checks use the authored equations and the independent RTL-derived pack lane oracle."
   }
 }

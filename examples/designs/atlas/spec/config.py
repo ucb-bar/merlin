@@ -29,6 +29,8 @@ class AtlasConfig:
     imem_bytes: ClassVar[int] = 128 * 1024
     vmem_banks: ClassVar[int] = 6
     vmem_bank_bytes: ClassVar[int] = 256 * 1024
+    frame_bytes: ClassVar[int] = 1 << 20  # Shared checker aperture
+    frame_guard_bytes: ClassVar[int] = 32
     dma_channels: ClassVar[int] = 8
     dma_max_bytes: ClassVar[int] = 4096
     weight_slots: ClassVar[int] = 2

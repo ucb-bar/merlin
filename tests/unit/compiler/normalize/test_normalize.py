@@ -125,6 +125,23 @@ def test_pointwise_chains_fuse_except_a_contraction_exit():
     assert _same_values(prepared, normalized, [x])
 
 
+def test_outlined_pipeline_keeps_fused_and_duplicate_host_sites():
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.pipeline import lower_prepared
+
+    body = (
+        "\n  %e = tensor.empty() : tensor<4x4xf32>"
+        + _pointwise("%a", "%x", "arith.negf", "neg")
+        + _pointwise("%b", "%a", "math.exp", "first")
+        + _pointwise("%c", "%a", "math.exp", "second")
+        + "\n  return %b, %c : tensor<4x4xf32>, tensor<4x4xf32>"
+    )
+    source = _program(body, "%x: tensor<4x4xf32>", "tensor<4x4xf32>, tensor<4x4xf32>", ["input"])
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("main", source.prepared_text), [], outlined=True)
+    fused, = (op for op in ir.parse(lowered.text).walk() if op.name == "linalg.generic")
+    assert [site.data for site in fused.attributes["prov.original_sites"]] == ["neg", "first", "second"]
+
+
 def test_pointwise_fusion_keeps_broadcast_producers_materialized():
     body = """
     %rows = tensor.empty() : tensor<4xf32>
@@ -172,6 +189,26 @@ def test_pointwise_fusion_preserves_linalg_index_coordinates(source_map, consume
     normalized = normalize(prepared)
     assert normalized.rewrites["fuse-pointwise"] == int(fused)
     assert _same_values(prepared, normalized, [np.arange(16, dtype=np.float32).reshape(4, 4)])
+
+
+@pytest.mark.parametrize("name", ["prov.int8_conversion", r'"prov\2Eint8_conversion"'])
+def test_a_lost_read_conversion_is_refused_under_any_spelling_of_its_name(monkeypatch, name):
+    from merlin.compiler import pipeline
+    from merlin.compiler.normalize import check as module
+
+    body = _pointwise("%a", "%x", "arith.negf", "neg", attrs="3 : i64") + "\n  return %a : tensor<4x4xf32>"
+    prepared = _program(body, "%x: tensor<4x4xf32>, %e: tensor<4x4xf32>", "tensor<4x4xf32>", ["input", "input"])
+    prepared.dialects = ()
+    kept = SimpleNamespace(text=prepared.prepared_text, bind=lambda arguments: arguments)
+    lost = SimpleNamespace(text=kept.text.replace("prov.int8_conversion", "prov.other"), bind=kept.bind)
+    assert lost.text != kept.text
+    prepared.prepared_text = kept.text.replace("prov.int8_conversion", name)
+    monkeypatch.setattr(module, "_arguments", lambda *_: [np.ones((4, 4), np.float32)] * 2)
+    for normalized, ok in ((kept, True), (lost, False)):
+        differing = [] if ok else [3]
+        first, second = check("", prepared, normalized), pipeline.check(Path(), prepared, normalized, normalized.text)
+        assert first["ok"] is second["ok"] is ok
+        assert first["differing_conversions"] == second["differing_conversions"] == differing
 
 
 @pytest.mark.parametrize("name", ["fp32", "attention-int8"])

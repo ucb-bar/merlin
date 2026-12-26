@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from xdsl.dialects import func
 from xdsl.dialects.builtin import (
     ArrayAttr,
     DenseArrayBase,
@@ -130,7 +131,7 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
                regions=[Region(block)])
 
 
-def _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution, *, module=None):
+def _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution, *, module=None, names=None):
     from merlin.compiler.interface.structured import window_body
 
     operands = list(dict.fromkeys(v for product in products for v in product[:3] if v is not None))
@@ -172,13 +173,13 @@ def _structured_dispatch(unit, region, sites, products, outputs, members, kinds,
     if module is not None:
         from merlin.compiler.placement.outlined import insert
 
-        return insert(module, operands, result_types, Region(block), attrs)
+        return insert(module, operands, result_types, Region(block), attrs, names=names)
     attrs["body"] = StringAttr("structured")
     return _op(DISPATCH, operands=operands, result_types=result_types,
                attributes=attrs, regions=[Region(block)])
 
 
-def _group_products(unit, region, sites, products, outputs, kinds, point, *, module=None):
+def _group_products(unit, region, sites, products, outputs, kinds, point, *, module=None, names=None):
     from xdsl.dialects import tensor
     from xdsl.dialects.builtin import IntegerAttr
 
@@ -223,7 +224,7 @@ def _group_products(unit, region, sites, products, outputs, kinds, point, *, mod
         block = Block(arg_types=[value.type for value in operands])
         block.add_op(ReturnOp(signed_dot(block, *block.args)))
         dispatch = define_dispatch(module, operands, [output_type], Region(block),
-                                   _attributes(unit, region, sites, operands, kinds))
+                                   _attributes(unit, region, sites, operands, kinds), names=names)
     flat = insert(dispatch)
     if batched:
         flat_type = TensorType(output_type.element_type, (batch*output_shape[1], output_shape[2]))
@@ -247,19 +248,22 @@ def _argument_index(value: Any) -> int | None:
     return value.index if isinstance(value, BlockArgument) else None
 
 
-def _elementwise_dispatch(module, unit, region, sites, members, positions):
+def _elementwise_dispatch(module, unit, region, sites, members, positions, names):
     from merlin.compiler.discovery.elementwise import computation
-    from merlin.compiler.placement.outlined import insert
+    from merlin.compiler.interface.elementwise import emit_binary
+    from merlin.compiler.placement.outlined import insert_boundary
 
-    source, recovered, body = computation(members[-1], positions)
+    sources, recovered, body = computation(members[-1], positions)
     if recovered != tuple(members):
         raise OutlineError(f"{sites}: the selected elementwise region changed before outlining")
-    attrs = {
-        "unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "kind": StringAttr("elementwise"),
-        "sites": _strings(sites), "resident": DenseArrayBase.from_list(i64, []),
-        "resident_results": DenseArrayBase.from_list(i64, []),
-    }
-    return insert(module, [source], [members[-1].results[0].type], body, attrs)
+    lane = region["parameters"]["elementwise"]
+    if members[-1].doc is None and lane.get("nan") is not None and lane.get("immediate_bits") is not None:
+        block = Block(arg_types=[source.type for source in sources])
+        empty, compute = emit_binary({"operations": [lane["operation"]], **lane}, block.args[0], lane["immediate_bits"])
+        compute.attributes.update(members[-1].attributes)
+        block.add_ops([empty, compute, func.ReturnOp(*compute.results)])
+        body = Region(block)
+    return insert_boundary(module, sources, body, unit, region["mapping"], "elementwise", sites, names=names)
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
@@ -269,17 +273,23 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     ``placed`` holds (unit, region, site names), with region op indices into the function's
     top-level operations as they are now; ``kinds`` maps an argument index to its bundle kind.
     """
+    from merlin.compiler.placement.outlined import function_names
+
     entry = function.body.block
     block = entry if block is None else block
     ops = list(block.ops)
     position = {op: i for i, op in enumerate(ops)}
 
     def computation(region):
-        if "elementwise" not in region["parameters"]:
+        if not region["parameters"].keys() & {"elementwise", "moves"}:
             return _computation(ops, region)
         if module is None:
-            raise OutlineError("elementwise dispatch requires the placed-function representation")
+            raise OutlineError("elementwise and move dispatches require the placed-function representation")
         members = [ops[index] for index in region["ops"]]
+        if "moves" in region["parameters"]:
+            from merlin.compiler.discovery.moves import marked_outputs
+
+            return (), marked_outputs(members), members
         return (), list(members[-1].results), members
 
     plans = []
@@ -296,17 +306,28 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                 if any(position[_top(r, block)] < last for r in outside):
                     raise OutlineError(f"{sites}: a result is read before the region's last operation")
         plans.append((unit, region, sites))
+    names = None if module is None else function_names(module)
     dispatches = []
     for unit, region, sites in plans:
         # Earlier dispatches may have replaced inputs of this region.
         products, outputs, members = computation(region)
         point = InsertPoint.before(max(members, key=position.__getitem__))
         if "elementwise" in region["parameters"]:
-            dispatch = _elementwise_dispatch(module, unit, region, sites, members, position)
+            dispatch = _elementwise_dispatch(module, unit, region, sites, members, position, names)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
+        elif "moves" in region["parameters"]:
+            from merlin.compiler.discovery.moves import computation as clone
+            from merlin.compiler.placement.outlined import insert_boundary
+
+            sources, body = clone(members, outputs)
+            dispatch = insert_boundary(module, sources, body, unit, region["mapping"], "move", sites, names=names,
+                                       sha256=region["parameters"]["moves"]["sha256"])
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
         elif region["parameters"].keys() & PACKING:
-            dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module)
+            dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module,
+                                                  names=names)
         else:
             convolution = None
             if "direct_convolution" in region["parameters"]:
@@ -331,7 +352,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
             )
             if (structured or module is not None) and (window_body or projection_body):
                 dispatch = _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution,
-                                                module=module)
+                                                module=module, names=names)
             else:
                 if module is not None:
                     raise OutlineError(f"{sites}: placed functions do not yet support this dispatch form")
@@ -347,19 +368,19 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     if block is entry:
         eliminate_dead(function)
     attrs = {dispatch: dispatch.attributes for dispatch in dispatches}
-    definitions = {}
+    definitions, boundaries = {}, (StringAttr("elementwise"), StringAttr("move"))
     if module is not None:
         from merlin.compiler.placement.outlined import PLACEMENT, dispatches as outlined_dispatches
 
         definitions = {row.call: row.function for row in outlined_dispatches(module)}
         attrs = {call: dict(definition.attributes[PLACEMENT].data) for call, definition in definitions.items()}
     for dispatch, attributes in attrs.items():
-        if attributes.get("kind") == StringAttr("elementwise"):
+        if attributes.get("kind") in boundaries:
             continue
         unit = attributes["unit"].data
         kept = [i for i, result in enumerate(dispatch.results)
                 if result.uses and all(use.operation in attrs and attrs[use.operation]["unit"].data == unit
-                                       and attrs[use.operation].get("kind") != StringAttr("elementwise")
+                                       and attrs[use.operation].get("kind") not in boundaries
                                        for use in result.uses)]
         attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
         if module is not None:

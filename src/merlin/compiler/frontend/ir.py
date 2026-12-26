@@ -13,16 +13,19 @@ from typing import Any
 
 from xdsl.context import Context
 from xdsl.dialects.arith import Arith
-from xdsl.dialects.builtin import Builtin, ModuleOp, TensorType
+from xdsl.dialects.builtin import Builtin, ModuleOp, SymbolRefAttr, TensorType
 from xdsl.dialects.cf import Cf
-from xdsl.dialects.func import Func
+from xdsl.dialects.func import CallOp, Func, FuncOp
 from xdsl.dialects.linalg import Linalg
 from xdsl.dialects.math import Math
 from xdsl.dialects.scf import Scf
 from xdsl.dialects.tensor import Tensor
-from xdsl.ir import Dialect
-from xdsl.parser import Parser
+from xdsl.ir import Dialect, ErasedSSAValue
 from xdsl.printer import Printer
+from xdsl.traits import SymbolTable
+from xdsl.utils.symbol_table import SymbolTableCollection
+
+from merlin.common.dense_float_parser import DenseFloatParser
 
 
 def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
@@ -33,7 +36,7 @@ def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
 
 
 def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
-    return Parser(context(dialects=dialects), text).parse_module()
+    return DenseFloatParser(context(dialects=dialects), text).parse_module()
 
 
 def generic_form(text: str, *, timeout: float = 120) -> str:
@@ -54,8 +57,6 @@ def parse_stage(text: str, *, timeout: float = 120) -> ModuleOp:
     from xdsl.dialects.llvm import LLVM
     from xdsl.utils.exceptions import ParseError
 
-    from merlin.compiler.ir.xdsl_io import DenseFloatParser
-
     def read(source):
         return DenseFloatParser(context(dialects=(LLVM,)), source).parse_module()
 
@@ -69,6 +70,38 @@ def print_generic(module: ModuleOp) -> str:
     stream = io.StringIO()
     Printer(stream=stream, print_generic_format=True).print_op(module)
     return stream.getvalue()
+
+
+def verify(module: ModuleOp) -> None:
+    """``module.verify()`` with one symbol table for all calls, where xDSL scans the module for each callee.
+
+    Only a call that plainly agrees with its callee passes here. xDSL checks every other operation and call.
+    """
+    tables = SymbolTableCollection()
+    for op in module.walk():
+        if not (isinstance(op, CallOp) and _agrees_with_callee(op, tables)):
+            op.verify(verify_nested_ops=False)
+        for region, block in ((region, block) for region in op.regions for block in region.blocks):
+            if block.first_op is None or not all(region.is_ancestor(use.operation) for arg in block.args for use in arg.uses):
+                block.verify()
+            if block.parent is not region or any(child.parent is not block for child in block.ops):
+                raise ValueError("a block or an operation has another parent than the one that holds it")
+
+
+def _agrees_with_callee(call: CallOp, tables: SymbolTableCollection) -> bool:
+    name = call.properties.get("callee")
+    scope = call.parent_op()
+    while scope is not None and not scope.has_trait(SymbolTable):  # as xDSL, stops at an unregistered operation
+        scope = scope.parent_op()
+    if (len(call.properties) != 1 or not isinstance(name, SymbolRefAttr) or name.nested_references.data
+            or not isinstance(scope, ModuleOp)):
+        return False
+    callee = tables.lookup_symbol_in(scope, name)
+    return (isinstance(callee, FuncOp) and tuple(callee.function_type.inputs) == tuple(call.operand_types)
+            and tuple(callee.function_type.outputs) == tuple(call.result_types)
+            and call.next_op is not None and not call.successors and not call.regions
+            and not any(isinstance(value, ErasedSSAValue) for value in call.operands)
+            and all(call.parent_region().is_ancestor(use.operation) for value in call.results for use in value.uses))
 
 
 def same_typed_graph(actual, expected) -> bool:

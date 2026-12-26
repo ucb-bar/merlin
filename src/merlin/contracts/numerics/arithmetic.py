@@ -14,7 +14,8 @@ import operator
 
 _BINARY = {ast.Add: ("addi", operator.add), ast.Sub: ("subi", operator.sub),
            ast.Mult: ("muli", operator.mul), ast.BitAnd: ("andi", operator.and_),
-           ast.BitOr: ("ori", operator.or_), ast.BitXor: ("xori", operator.xor)}
+           ast.BitOr: ("ori", operator.or_), ast.BitXor: ("xori", operator.xor),
+           ast.RShift: ("shrsi", operator.rshift)}
 _COMPARE = {ast.Lt: ("slt", operator.lt), ast.LtE: ("sle", operator.le),
             ast.Gt: ("sgt", operator.gt), ast.GtE: ("sge", operator.ge),
             ast.Eq: ("eq", operator.eq), ast.NotEq: ("ne", operator.ne)}
@@ -110,6 +111,8 @@ def validate_scalar(record: dict) -> None:
             return
         if op in {v[0] for v in _BINARY.values()} and len(args) == 2:
             children = args
+            if op == "shrsi" and list(args[1]) not in [["const", amount] for amount in range(64)]:
+                raise ValueError("a scalar shift takes a constant amount from 0 to 63")
         elif op == "select" and len(args) == 3:
             children = args
         elif op == "compare" and len(args) == 3 and args[0] in {v[0] for v in _COMPARE.values()}:

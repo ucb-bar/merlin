@@ -76,8 +76,10 @@ def test_multi_design_schemes_admit_only_the_recipes_pinned_to_each_revision(pro
     schemes["designs"][second["design_sha256"]][second_key] = "second revision"
     assert admit_recipe(schemes, second) == []
     assert admit_recipe(schemes, {**second, "design_sha256": []})
-    provider.design.sha256 = "3" * 64
-    with raises(ValueError, contains="different design"):
-        schemes_for(provider.root, provider.design)
+    for pin in ("3" * 64, *schemes["designs"]):  # each refusal names the selected design and every declared one
+        assert pin in admit_recipe(schemes, {**second, "design_sha256": "3" * 64})[0]
+        provider.design.sha256 = "3" * 64
+        with raises(ValueError, contains=pin):
+            schemes_for(provider.root, provider.design)
     assert validate({"schema": MULTI_DESIGN, "designs": {}})
     assert validate({"schema": MULTI_DESIGN, "designs": {"short": {first_key: "invalid pin"}}})

@@ -10,6 +10,7 @@ from xdsl.ir import BlockArgument
 from xdsl.ir.affine import AffineMap
 
 from merlin.common.text import identifier
+from merlin.contracts.numerics.recipes import PROVED_EXPONENT_RANGES, e4m3fn_maximum
 
 from .readout_chain import _units
 
@@ -54,10 +55,11 @@ def finite_operand_witness(value, recipe, positions):
     Operand, threshold and clamp identities follow the SSA graph; provenance labels
     are irrelevant. An arbitrary FP8 input or an unrecognized producer returns None.
     """
+    domain = recipe.get("exponent_range")
     ty = value.type
     if (not isinstance(ty, TensorType) or str(ty.element_type) != "f8E4M3FN"
-            or recipe.get("exponent_range") != [1, 14] or not recipe.get("preserve_signed_zero")
-            or recipe.get("flush_below") != 15 / 1024 or recipe.get("max_magnitude") != 240):
+            or domain not in PROVED_EXPONENT_RANGES or not recipe.get("preserve_signed_zero")
+            or recipe.get("flush_below") != 15 / 1024 or recipe.get("max_magnitude") != e4m3fn_maximum(domain[1])):
         return None
     dims = ty.get_shape()
     source_block = value.owner.parent_block() if isinstance(value.owner, GenericOp) else None
@@ -131,7 +133,7 @@ def finite_operand_witness(value, recipe, positions):
                 "assumption": "finite binary32 elements", "carrier": "f8E4M3FN",
                 "max_units": _units(recipe["max_magnitude"]), "flush_below_units": _units(recipe["flush_below"]),
                 "outer_clamp_units": _units(limit), "flush_comparison": "strict_less_than",
-                "zero_sign": "source sign from multiplication by positive zero", "exponent_range": [1, 14]}
+                "zero_sign": "source sign from multiplication by positive zero", "exponent_range": domain}
     except (_Mismatch, IndexError, KeyError):
         return None
 
@@ -140,5 +142,6 @@ def finite_operand_terms(witness, name):
     if not identifier(name):
         raise ValueError("invalid theorem name")
     bound, threshold, outer = [int(witness[k]) for k in ("max_units", "flush_below_units", "outer_clamp_units")]
-    return (f"def {name} := Merlin.FiniteOperand.admissible {bound} {threshold} {outer} "
+    high = witness["exponent_range"][1]
+    return (f"def {name} := Merlin.FiniteOperand.admissible {high} {bound} {threshold} {outer} "
             f"(by decide) (by decide) (by decide)\n#print axioms {name}")

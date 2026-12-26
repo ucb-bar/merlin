@@ -19,7 +19,7 @@ def _finite_binary(block, signature, *, host=False):
     affect BF16 tie-breaking when their exponents are close enough for FP32
     to keep both significands. The admitted FP8 products are normal in BF16.
     """
-    lhs, rhs = block.args
+    lhs, rhs, *seed = block.args
     m, n, k = signature.mnk
     output = tensor.EmptyOp([], TensorType(bf16, (m, n)))
     body = Block(arg_types=[bf16])
@@ -69,9 +69,18 @@ def _finite_binary(block, signature, *, host=False):
         indices = [column, index] if signature.transposed else [index, column]
         w = b.emit(tensor.ExtractOp, rhs, indices, rhs.type.element_type)
         product = narrow(b, b.emit(arith.MulfOp, native(b, a), native(b, w)))
-        return narrow(b, b.emit(arith.AddfOp, acc, product))
+        rounded = narrow(b, b.emit(arith.AddfOp, acc, product))
+        if seed:
+            # A zero product passes the addend through, including negative zero.
+            return b.emit(arith.SelectOp, b.emit(arith.CmpfOp, product, zero, "oeq"), acc, rounded)
+        return rounded
 
-    value = builder.loop(k, builder.emit(arith.ConstantOp, _float(0.0)), mac)
+    zero = builder.emit(arith.ConstantOp, _float(0.0))
+    initial = zero
+    if seed:
+        partial = builder.emit(tensor.ExtractOp, seed[0], [row, column], bf16)
+        initial = builder.emit(arith.ExtFOp, partial, f32)
+    value = builder.loop(k, initial, mac)
     result = (builder.emit(arith.BitcastOp, builder.emit(arith.TruncIOp, word(builder, value), i16), bf16)
               if host else builder.emit(arith.TruncFOp, value, bf16))
     body.add_op(YieldOp(result))

@@ -59,5 +59,7 @@ def quantization_certificate(evidence):
         terms.extend(_grid_term(row) for row in mapping["grids"])
         if mapping["floating_recipe"] is not None:
             theorem = mapping["floating_theorem"]
-            terms.append(f"def {theorem} := finiteE4m3\n#print axioms {theorem}")
+            recipe = mapping["floating_recipe"]
+            high, limit = recipe["exponent_range"][1], int(recipe["max_magnitude"])
+            terms.append(f"def {theorem} := finiteE4m3 {high} {limit} (by decide)\n#print axioms {theorem}")
     return "\n".join([source, "namespace Merlin.Replay", "open Merlin.Quantization", *terms, "end Merlin.Replay", ""])

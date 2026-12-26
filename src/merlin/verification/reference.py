@@ -11,7 +11,8 @@ specification rather than from the frontend's lowering.
 
 Semantics:
 
-* integers wrap at their declared width; an int8 x int8 contraction sums exactly;
+* integers wrap at their declared width, and a signed reading takes a true i1 as -1;
+  an int8 x int8 contraction sums exactly, and a matmul with an i1 result is refused;
 * float arithmetic runs at the declared precision; a floating contraction sums
   through BLAS, whose order differs from a loop, so float results are an oracle up
   to reassociation and float comparisons are bounded, never exact;
@@ -28,8 +29,9 @@ src/merlin/runtime/linalg_numpy.py and dispatch_runtime.py (``_eval_view``).
 from __future__ import annotations
 
 import math
-from collections import ChainMap
+from collections import ChainMap, Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -76,8 +78,12 @@ def _contiguous(x, dtype=None) -> np.ndarray:
     return array if array.ndim == 0 else np.ascontiguousarray(array)
 
 
+#: The printed name of an element type. Attributes are immutable and compare by value.
+_element_name = lru_cache(maxsize=None)(str)
+
+
 def _elem(t) -> str:
-    return str(getattr(t, "element_type", t))
+    return _element_name(getattr(t, "element_type", t))
 
 
 def storage_dtype(element: str):
@@ -108,8 +114,30 @@ def _load(value: np.ndarray, element: str) -> np.ndarray:
     return value
 
 
+def _signed(value, element: str) -> np.ndarray:
+    """Signless integers read as signed. A true i1 is -1, and an i4 or i6 is sign-extended in its int8 storage."""
+    value = np.asarray(value)
+    if element not in ("i1", "i4", "i6"):
+        return value
+    sign = 1 << (int(element[1:]) - 1)
+    return ((value.astype(np.int8) & (2 * sign - 1)) ^ sign) - sign
+
+
+def _wrap(value, element: str) -> np.ndarray:
+    """An integer result at its declared width, which keeps its low bits."""
+    return _signed(value, element).astype(storage_dtype(element), copy=False)
+
+
+def _inside(index, extent: int):
+    """An index that a tensor has. NumPy would count a negative one from the end."""
+    if np.any((np.asarray(index) < 0) | (np.asarray(index) >= extent)):
+        raise ReferenceError(f"an index outside [0, {extent}) reads or writes past its tensor")
+    return index
+
+
 def _store(value, element: str, shape: Sequence[int] | None = None) -> np.ndarray:
-    out = np.asarray(value).astype(storage_dtype(element), copy=False)
+    out = np.asarray(value)
+    out = _wrap(out, element) if out.dtype.kind in "iu" else out.astype(storage_dtype(element), copy=False)
     if shape is not None:
         shape = tuple(int(e) for e in shape)
         out = out.reshape(shape) if out.size == int(np.prod(shape, dtype=np.int64)) else np.broadcast_to(out, shape)
@@ -161,8 +189,12 @@ def _cmpf(predicate: int, a, b):
     return table[predicate]()
 
 
+def _bits(element: str) -> int:
+    return int(element[1:]) if element.startswith("i") and element[1:].isdigit() else 64
+
+
 def _unsigned(value, element: str):
-    bits = int(element[1:]) if element.startswith("i") and element[1:].isdigit() else 64
+    bits = _bits(element)
     kind = {1: np.uint8, 4: np.uint8, 6: np.uint8, 8: np.uint8,
             16: np.uint16, 32: np.uint32, 64: np.uint64}[bits]
     unsigned = np.asarray(value).astype(kind)
@@ -223,14 +255,12 @@ def _constant(op):
     raw = data.data if data is not None and hasattr(data, "data") else value
     if element in {"f32", "f16", "f64"} or element in _REDUCED_FLOATS:
         return np.asarray(float(raw), dtype=_compute_dtype(element))[()]
-    if element == "i1":
-        return np.bool_(int(raw) != 0)
-    return np.asarray(int(raw), dtype=_compute_dtype(element))[()]
+    return _wrap(int(raw), element)[()]
 
 
 def _cast_to(value, element: str):
     """Values converted to ``element``."""
-    return np.asarray(value).astype(_compute_dtype(element))
+    return _store(value, element)
 
 
 def _fma_f32(a, b, c):
@@ -295,32 +325,28 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
             "arith.ori": np.bitwise_or,
             "arith.xori": np.bitwise_xor,
         }[name]
-        dtype = _compute_dtype(element)
         with np.errstate(all="ignore"):
-            return fn(fl(args[0]).astype(dtype), fl(args[1]).astype(dtype)).astype(dtype)
+            return _wrap(fn(_signed(args[0], element), _signed(args[1], element)), element)
     if name in ("arith.maxsi", "arith.minsi"):
         fn = np.maximum if name == "arith.maxsi" else np.minimum
-        return fn(fl(args[0]), fl(args[1])).astype(_compute_dtype(element))
-    if name in ("arith.divsi", "arith.remsi"):
+        return _wrap(fn(_signed(args[0], element), _signed(args[1], element)), element)
+    if name in ("arith.divsi", "arith.remsi", "arith.floordivsi"):
         # Integer arithmetic throughout: a float quotient loses the low bits of any operand past 2**53.
-        a, b = fl(args[0]).astype(np.int64), fl(args[1]).astype(np.int64)
+        a, b = (_signed(v, element).astype(np.int64) for v in args)
         if np.any(b == 0):
             raise LinalgNumpyError(f"{name} by zero is undefined")
-        floor = np.floor_divide(a, b)
-        quotient = floor + (((a - b * floor) != 0) & ((a < 0) != (b < 0)))  # round toward zero
-        result = quotient if name == "arith.divsi" else a - b * quotient
-        return result.astype(_compute_dtype(element))
+        if name != "arith.remsi" and np.any((a == -1 << (_bits(element) - 1)) & (b == -1)):
+            raise LinalgNumpyError(f"{name} of the least value by -1 is undefined")
+        with np.errstate(over="ignore"):
+            floor = np.floor_divide(a, b)  # rounds toward -inf, as arith.floordivsi does
+            quotient = floor + (((a - b * floor) != 0) & ((a < 0) != (b < 0)))  # round toward zero
+            result = {"arith.divsi": quotient, "arith.floordivsi": floor}.get(name, a - b * quotient)
+        return _wrap(result, element)
     if name in ("arith.divui", "arith.remui"):
         ua, ub = _unsigned(args[0], element), _unsigned(args[1], element)
         if np.any(ub == 0):
             raise LinalgNumpyError(f"{name} by zero is undefined")
-        result = ua // ub if name == "arith.divui" else ua % ub
-        return result.astype(_compute_dtype(element))
-    if name == "arith.floordivsi":
-        a, b = fl(args[0]).astype(np.int64), fl(args[1]).astype(np.int64)
-        if np.any(b == 0):
-            raise LinalgNumpyError("arith.floordivsi by zero is undefined")
-        return np.floor_divide(a, b).astype(_compute_dtype(element))  # rounds toward -inf, as the op does
+        return _wrap(ua // ub if name == "arith.divui" else ua % ub, element)
     if name in ("arith.minui", "arith.maxui"):
         a, b = fl(args[0]), fl(args[1])
         ua, ub = _unsigned(a, element), _unsigned(b, element)
@@ -329,38 +355,36 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
     if name in ("arith.shrsi", "arith.shrui", "arith.shli"):
         # An amount outside [0, width) is poison in the IR, so it is refused rather
         # than given whatever value numpy's shift would produce.
-        width = int(element[1:])
-        a, s = fl(args[0]), fl(args[1]).astype(np.int64)
+        width = _bits(element)
+        a, s = _signed(args[0], element), fl(args[1]).astype(np.int64)
         if np.any((s < 0) | (s >= width)):
             raise LinalgNumpyError(f"{name} by an amount outside [0, {width}) is poison")
-        dtype = _compute_dtype(element)
-        if name == "arith.shrui":
-            unsigned = _unsigned(a, element)
-            return np.right_shift(unsigned, s.astype(unsigned.dtype)).astype(dtype)
+        a = _unsigned(a, element) if name == "arith.shrui" else a
         shift = np.left_shift if name == "arith.shli" else np.right_shift
-        return shift(a.astype(dtype), s.astype(dtype))
+        return _wrap(shift(a, s.astype(a.dtype)), element)
     if name == "arith.cmpi":
-        return _CMPI[_predicate(op)](fl(args[0]), fl(args[1]))
+        predicate, source = _predicate(op), _elem(op.operands[0].type)
+        read = _unsigned if predicate >= 6 else _signed
+        return _CMPI[predicate](read(args[0], source), read(args[1], source))
     if name == "arith.cmpf":
         return _cmpf(_predicate(op), args[0], args[1])
     if name == "arith.select":
         return np.where(fl(args[0]).astype(np.bool_), args[1], args[2])
     if name in ("arith.extsi", "arith.trunci", "arith.index_cast"):
-        dtype = _compute_dtype(element)
-        with np.errstate(all="ignore"):
-            return fl(args[0]).astype(np.int64).astype(dtype) if element != "i1" else fl(args[0]).astype(np.bool_)
+        return _wrap(_signed(args[0], _elem(op.operands[0].type)), element)
     if name in ("arith.extui", "arith.index_castui"):
         source = _elem(op.operands[0].type)
-        return _unsigned(args[0], source).astype(_compute_dtype(element))
+        return _wrap(_unsigned(args[0], source), element)
     if name == "arith.sitofp":
-        return _cast_to(fl(args[0]).astype(np.float64), element)
+        return _cast_to(_signed(args[0], _elem(op.operands[0].type)).astype(np.float64), element)
     if name == "arith.uitofp":
         return _cast_to(_unsigned(args[0], _elem(op.operands[0].type)).astype(np.float64), element)
     if name == "arith.fptosi":
+        value = np.trunc(fl(args[0]))
+        if element in ("i1", "i4", "i6") and not np.all(np.abs(value + 0.5) < 1 << (_bits(element) - 1)):
+            raise LinalgNumpyError(f"{name} of a value outside {element} is poison")
         with np.errstate(all="ignore"):
-            if element == "i1":
-                return np.trunc(fl(args[0])) != 0
-            return np.trunc(fl(args[0])).astype(np.int64).astype(_compute_dtype(element))
+            return _wrap(value.astype(np.int64), element)
     if name in ("arith.extf", "arith.truncf"):
         return _cast_to(args[0], element)
     if name == "arith.bitcast":
@@ -373,9 +397,9 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
             raise LinalgNumpyError(f"unsupported scalar bitcast from {source} to {element}")
         if source in {"i4", "i6"}:
             value = _unsigned(value, source)
-        return value.view(target_dtype)
+        return _cast_to(value.view(target_dtype), element)
     if name == "math.absi":
-        return np.abs(fl(args[0]).astype(_compute_dtype(element)))
+        return _wrap(np.abs(_signed(args[0], element)), element)
     if name == "math.ctlz":
         value = _unsigned(args[0], element)
         # frexp gives the exact bit length for a 32-bit word, including powers of two.
@@ -470,6 +494,11 @@ def _affine(expr, index_of: Callable[[int], np.ndarray]):
     raise LinalgNumpyError(f"affine expression {expr} is not evaluated")
 
 
+def _index_of(space: Sequence[int]) -> Callable[[int], np.ndarray]:
+    """The index of a dim as an array that broadcasts over the iteration space."""
+    return lambda d: np.arange(space[d], dtype=np.int64).reshape([-1 if e == d else 1 for e in range(len(space))])
+
+
 def _map_view(value: np.ndarray, amap, extents: list[int | None]) -> np.ndarray:
     """``value`` laid over the iteration space through ``amap``: a view broadcastable to it.
 
@@ -482,13 +511,8 @@ def _map_view(value: np.ndarray, amap, extents: list[int | None]) -> np.ndarray:
     if any(not isinstance(e, (AffineDimExpr, AffineConstantExpr)) for e in amap.results):
         if any(e is None for e in extents):
             raise LinalgNumpyError(f"a gathering map {amap} reads dims no other operand bounds")
-
-        def index_of(d: int) -> np.ndarray:
-            shape = [1] * n
-            shape[d] = int(extents[d])
-            return np.arange(int(extents[d]), dtype=np.int64).reshape(shape)
-
-        index = tuple(np.asarray(_affine(e, index_of)) for e in amap.results)
+        index = tuple(np.asarray(_inside(_affine(e, _index_of(extents)), size))
+                      for e, size in zip(amap.results, array.shape, strict=True))
         return array[index] if index else array
     dims: list[int] = []
     take: list[tuple[int, int]] = []
@@ -504,7 +528,7 @@ def _map_view(value: np.ndarray, amap, extents: list[int | None]) -> np.ndarray:
         else:
             take.append((axis, int(expr.value)))
     for axis, index in sorted(take, reverse=True):
-        array = np.take(array, index, axis=axis)
+        array = np.take(array, _inside(index, array.shape[axis]), axis=axis)
     order = sorted(range(len(dims)), key=lambda i: dims[i])
     array = np.transpose(array, order) if array.ndim > 1 else array
     shape = [1] * n
@@ -518,8 +542,9 @@ def _output_from_space(value: np.ndarray, amap, shape: Sequence[int]) -> np.ndar
     from xdsl.ir.affine import AffineDimExpr
 
     dims = [int(e.position) for e in amap.results if isinstance(e, AffineDimExpr)]
-    if len(dims) != len(amap.results):
-        raise LinalgNumpyError("an output map with a constant result is not evaluated")
+    fixed = [axis for axis, e in enumerate(amap.results) if not isinstance(e, AffineDimExpr)]
+    if any(shape[axis] != 1 for axis in fixed):
+        raise LinalgNumpyError("an output map with a constant result needs an axis of extent one")
     array = np.asarray(value)
     keep = sorted(dims)
     # One axis per iteration dim; a dim the output does not name was reduced to extent one.
@@ -530,7 +555,7 @@ def _output_from_space(value: np.ndarray, amap, shape: Sequence[int]) -> np.ndar
         array = np.squeeze(array, axis=dropped)
     order = [keep.index(d) for d in dims]
     array = np.transpose(array, order) if array.ndim > 1 else array
-    return np.broadcast_to(array, tuple(shape))
+    return np.broadcast_to(np.expand_dims(array, fixed), tuple(shape))
 
 
 _COMBINERS = {
@@ -594,7 +619,9 @@ def _depends_on(value, targets: set[int], block) -> bool:
         if owner is None or getattr(owner, "parent", None) is not block or id(owner) in seen:
             continue
         seen.add(id(owner))
-        stack.extend(owner.operands)
+        # An operation also reads what its nested regions capture.
+        for inner in owner.walk():
+            stack.extend(inner.operands)
     return False
 
 
@@ -682,10 +709,10 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
             out = "".join(letters[expr.position] for expr in maps[-1].results)
             spec = f"{lhs},{rhs}->{out}"
             out_element = elements[-1]
-            if np.issubdtype(np.asarray(a).dtype, np.integer):
+            if np.asarray(a).dtype.kind in "iub":
                 # EXACT: products of int8-range operands and their sums stay far below 2**53, so float64
                 # BLAS adds them without rounding. Wider operands take the exact integer path.
-                small = max(np.abs(np.asarray(a)).max(initial=0), np.abs(np.asarray(b)).max(initial=0)) <= 1 << 15
+                small = all(-1 << 15 <= np.min(v, initial=0) and np.max(v, initial=0) <= 1 << 15 for v in (a, b))
                 depth = int(np.prod([extents[d] for d in reduced]))
                 if small and depth < (1 << 20):
                     summed = np.einsum(spec, np.asarray(a, np.float64), np.asarray(b, np.float64), optimize=True)
@@ -700,12 +727,7 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
             return [_store(total, out_element, shapes[0])]
 
     space = tuple(int(e) for e in extents)
-
-    def index_of(d: int) -> np.ndarray:
-        shape = [1] * n
-        shape[d] = space[d]
-        return np.arange(space[d], dtype=np.int64).reshape(shape)
-
+    index_of = _index_of(space)
     benv = {id(arg): view for arg, view in zip(block.args, views, strict=True)}
     body_env = ChainMap(benv, env)
     if not reduced:
@@ -725,9 +747,11 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
     # path. That path computes the input-only side, folds it, then combines the initial output once.
     accs = list(block.args[len(inputs) :])
     split = _split_reduction(block, accs)
-    if split is None or _ordered_float_reduction(split):
-        return _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, elements, len(inputs))
     acc_ids = {id(a) for a in accs}
+    # A combined operand that reads any accumulator changes at every step, so it cannot be folded first.
+    if (split is None or _ordered_float_reduction(split)
+            or any(_depends_on(x, acc_ids, block) for _, x in split)):
+        return _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, elements, len(inputs))
     for body in block.ops:
         if body.name == "linalg.yield":
             break
@@ -741,10 +765,10 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
         split, views[len(inputs) :], maps[len(inputs) :], shapes, elements[len(inputs) :], strict=True
     ):
         ufunc = _COMBINERS[combiner.name]
-        full = np.broadcast_to(np.asarray(benv[id(x)]), space)
+        full = np.broadcast_to(_signed(benv[id(x)], element), space)
         folded = ufunc.reduce(full, axis=tuple(reduced), keepdims=True)
         with np.errstate(all="ignore"):
-            total = _cast_to(ufunc(np.asarray(acc_view), folded), element)
+            total = _cast_to(ufunc(_signed(acc_view, element), folded), element)
         results.append(_contiguous(_store(_output_from_space(total, amap, shape), element)))
     return results
 
@@ -771,11 +795,7 @@ def _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, e
         at = dict(zip(reduced, point, strict=True))
 
         def index_of(d: int, at=at) -> np.ndarray:
-            if d in at:
-                return np.int64(at[d])
-            shape = [1] * n
-            shape[d] = space[d]
-            return np.arange(space[d], dtype=np.int64).reshape(shape)
+            return np.int64(at[d]) if d in at else _index_of(space)(d)
 
         benv: dict[int, Any] = {}
         for arg, view in zip(block.args[:n_inputs], views[:n_inputs], strict=True):
@@ -800,6 +820,12 @@ def _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, e
 def _extract(op, env):
     source = np.asarray(env[id(op.operands[0])])
     indices = tuple(np.asarray(env[id(value)], dtype=np.int64) for value in op.operands[1:])
+    for index, extent in zip(indices, source.shape[source.ndim - len(indices):], strict=True):
+        _inside(index, extent)
+    if source.ndim > len(indices):  # one operand of several tiles, stacked by _evaluate_tiles
+        if any(index.ndim >= env["tile"].ndim for index in indices):
+            raise ReferenceError("a shared tile run does not read a tensor at an index taken from data")
+        indices = (env["tile"], *indices)
     return _load(source[indices], _elem(op.operands[0].type))
 
 
@@ -828,9 +854,9 @@ def _reduce(op, env) -> list[np.ndarray]:
     for (combiner, _x), value, init, result in zip(split, inputs, inits, op.results, strict=True):
         element = _elem(result.type)
         data = _load(env[id(value)], _elem(value.type))
-        folded = _COMBINERS[combiner.name].reduce(np.asarray(data), axis=dims)
+        folded = _COMBINERS[combiner.name].reduce(_signed(data, element), axis=dims)
         with np.errstate(all="ignore"):
-            total = _COMBINERS[combiner.name](np.asarray(_load(env[id(init)], element)), folded)
+            total = _COMBINERS[combiner.name](_signed(_load(env[id(init)], element), element), folded)
         out.append(_contiguous(_store(_cast_to(total, element), element, _shape(result.type))))
     return out
 
@@ -894,6 +920,85 @@ def _scf_for(op, env, *, index_of=None, evaluate=None) -> list[Any]:
     return carried
 
 
+#: The scalar operations that a shared run admits. Each has one right word for every element, whatever loop NumPy picks
+#: for the shape and strides of its operands: integer arithmetic is exact, a comparison gives a bit, and the others copy
+#: words. Float arithmetic stays out, because the sign and payload of a NaN and the sign of a zero depend on that loop.
+_LAYOUT_FREE = frozenset({
+    *(f"arith.{name}" for name in (
+        "addi", "subi", "muli", "andi", "ori", "xori", "shli", "shrsi", "shrui", "maxsi", "minsi", "maxui", "minui",
+        "divsi", "remsi", "divui", "remui", "floordivsi", "extsi", "extui", "trunci", "index_cast",
+        "cmpi", "cmpf", "select", "bitcast", "constant")),
+    "math.absi", "math.ctlz", "linalg.index", "linalg.yield", "scf.for", "scf.yield", "tensor.extract"})
+
+
+def _shares_runs(function) -> bool:
+    """Whether calls can share a run: one looped elementwise body of layout-free operations that reads tensors
+    of static shape only by tensor.extract."""
+    ops = list(function.body.block.ops)
+    if len(ops) < 2:
+        return False
+    generic, end = ops[-2:]
+    inner = [op for op in generic.walk() if op is not generic]
+    read = [value for op in inner if op.name != "tensor.extract" for value in op.operands]
+    return (generic.name == "linalg.generic" and all(op.name == "tensor.empty" for op in ops[:-2])
+            and tuple(end.operands) == tuple(generic.results) and any(op.name == "scf.for" for op in inner)
+            and all(kind.data.value == "parallel" for kind in generic.iterator_types.data)
+            and all(m.data == m.data.identity(m.data.num_dims) for m in generic.indexing_maps.data)
+            and all(op.name in _LAYOUT_FREE for op in inner) and not any(_shape(v.type) for v in read)
+            and all(_shape(arg.type) and arg.type.has_static_shape() for arg in function.body.block.args))
+
+
+def _evaluate_tiles(function, calls: Sequence[Sequence[Any]]) -> list[list[np.ndarray]]:
+    """The results of each call, from one run of the shared body over a leading tile axis."""
+    *empties, generic, _end = function.body.block.ops
+    block, space = generic.body.block, _shape(generic.results[0].type)
+    env = {id(arg): np.stack(values) for arg, values in zip(function.body.block.args, zip(*calls), strict=True)}
+    env |= {id(op.results[0]): np.stack(evaluate_op(op, {}) * len(calls)) for op in empties}
+    env |= {id(arg): env[id(value)] for arg, value in zip(block.args, generic.operands, strict=True)}
+    env["tile"] = np.arange(len(calls)).reshape(-1, *[1] * len(space))
+    for op in list(block.ops)[:-1]:
+        _eval_body(op, env, index_of=_index_of(space))
+    results = [np.broadcast_to(_store(env[id(value)], _elem(result.type)), (len(calls), *space))
+               for value, result in zip(block.last_op.operands, generic.results, strict=True)]
+    return [list(map(np.array, tile)) for tile in zip(*results, strict=True)]
+
+
+def _tile_runs(block, placed, env):
+    """``(stored, results)`` for calls that share runs of up to 64, each joining once ``env`` has all its operands."""
+    shared = {name: function for name, function in placed.items() if _shares_runs(function)}
+    missing, readers, ready, done = {}, defaultdict(list), defaultdict(dict), {}
+    for op in block.ops:
+        if op.name == "func.call" and op.callee.root_reference.data in shared:
+            missing[op] = {id(value) for value in op.operands}
+            for key in missing[op]:
+                readers[key].append(op)
+
+    def stored(key):
+        for op in readers.pop(key, ()):
+            missing[op].remove(key)
+            if not missing[op]:
+                ready[op.callee.root_reference.data][op] = True
+
+    def results(op):
+        waiting = ready[name := op.callee.root_reference.data]
+        if waiting.pop(op, False) and waiting:
+            group = [op, *(waiting.popitem()[0] for _ in range(min(len(waiting), 63)))]
+            try:
+                calls = [[env[id(value)] for value in call.operands] for call in group]
+                done.update(zip(group, _evaluate_tiles(shared[name], calls), strict=True))
+            except ReferenceError:
+                return None  # each call of the group runs alone, so the error names its call
+            for call in group:
+                for result, value in zip(call.results, done[call], strict=True):
+                    env[id(result)] = value
+                    stored(id(result))
+        return done.pop(op, None)
+
+    for key in list(env):
+        stored(key)
+    return stored, results
+
+
 def _region(block, env, evaluate=None) -> list[Any]:
     """Run a region's ops over scalars/tensors; returns what its terminator yields."""
     for op in block.ops:
@@ -930,6 +1035,8 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
         element = _elem(op.results[0].type)
         if any(_elem(v.type) in _REDUCED_FLOATS for v in op.operands):
             raise LinalgNumpyError("low-precision matmul requires an explicit ordered reduction")
+        if "unsigned" in str(op.properties.get("cast")):
+            raise LinalgNumpyError("linalg.matmul with an unsigned cast is not evaluated")
         if maps is not None:
             identity = [str(m.data) for m in maps.data] == [
                 "(d0, d1, d2) -> (d0, d2)",
@@ -938,6 +1045,11 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
             ]
             if not identity:
                 raise LinalgNumpyError(f"linalg.matmul with maps {[str(m.data) for m in maps.data]} is not evaluated")
+        if element == "i1":
+            raise LinalgNumpyError("a matmul with an i1 result is not evaluated")
+        # An integer operand widens to the result's type before the product.
+        a, b = (_cast_to(_signed(v, _elem(o.type)), element) if np.asarray(v).dtype.kind in "iub" else v
+                for v, o in zip((a, b), op.operands))
         product = np.matmul(_load(a, _elem(op.operands[0].type)), _load(b, _elem(op.operands[1].type)))
         return [_store(_cast_to(product + _load(c, element), element), element)]
     if name == "linalg.fill":
@@ -968,7 +1080,8 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
         scalar = env[id(op.operands[0])]
         element = _elem(op.operands[1].type)
         destination = np.array(env[id(op.operands[1])], copy=True)
-        index = tuple(int(env[id(o)]) for o in op.operands[2:])
+        index = tuple(_inside(int(env[id(o)]), extent)
+                      for o, extent in zip(op.operands[2:], destination.shape, strict=True))
         destination[index] = _store(np.asarray(scalar), element)
         return [destination]
     if name.startswith("arith.") or name.startswith("math."):
@@ -1108,8 +1221,8 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
              observe: Callable[[Any, int, list[Any]], None] | None = None,
              substitute: Callable[[Any, int, list[Any], Mapping[int, Any]], list[Any] | None] | None = None,
              evaluate_bound: Callable[[Any, Mapping[int, Any]], list[Any] | None] | None = None,
-             observe_placed: Callable[[Any], None] | None = None,
-             ) -> list[np.ndarray]:
+             observe_placed: Callable[[Any], None] | None = None, tile_runs: Counter | None = None,
+             share_runs: bool = False) -> list[np.ndarray]:
     """Every result of the module's single function with a body, on ``arguments``.
 
     ``observe(op, index, results)`` is called after each top-level op.
@@ -1119,6 +1232,9 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     ``evaluate_bound`` can supply the semantics of a top-level operation bound to
     an explicit numerical contract. Returning ``None`` uses the standard interpreter.
     ``observe_placed`` receives each reached placed call in execution order.
+    ``tile_runs`` counts the placed calls that shared a run of their body and those that ran alone.
+    ``share_runs`` lets calls that are ready share runs. Set it only when ``evaluate_bound``
+    answers no placed call and no operation in the body of one, because a shared run does not ask it.
     """
     from merlin.common.placed_ir import PLACEMENT
 
@@ -1127,16 +1243,19 @@ def evaluate(module, arguments: Sequence[np.ndarray], *,
     if len(entries) != 1:
         raise ReferenceError(f"expected one entry function with a body, found {len(entries)}")
     placed = {op.sym_name.data: op for op in functions if PLACEMENT in op.attributes}
-    return _evaluate_block(entries[0].body.block, arguments, observe, substitute, evaluate_bound, placed, observe_placed)
+    return _evaluate_block(entries[0].body.block, arguments, observe, substitute, evaluate_bound, placed,
+                           observe_placed, Counter() if tile_runs is None else tile_runs, share_runs)
 
 
-def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, placed, observe_placed=None):
+def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, placed, observe_placed=None, tile_runs=None,
+                    share_runs=False):
     if len(arguments) != len(block.args):
         raise ReferenceError(f"the function takes {len(block.args)} arguments, {len(arguments)} were given")
     env: dict[int, Any] = {id(arg): value for arg, value in zip(block.args, arguments, strict=True)}
     released: dict[int, list[int]] = {}
     for key, index in last_uses(block).items():
         released.setdefault(index, []).append(key)
+    stored, shared = _tile_runs(block, placed if share_runs and substitute is None else {}, env)
 
     def run(op, local):
         target = placed.get(op.callee.root_reference.data) if op.name == "func.call" else None
@@ -1145,7 +1264,10 @@ def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, place
         values = evaluate_bound(op, local) if evaluate_bound is not None else None
         if values is None and target is not None:
             args = [local[id(value)] for value in op.operands]
-            values = _evaluate_block(target.body.block, args, observe, None, evaluate_bound, {})
+            early = shared(op) if local is env else None
+            bound = evaluate_bound if early is None else lambda op, _: early if op.name == "linalg.generic" else None
+            tile_runs["alone" if early is None else "shared"] += 1
+            values = _evaluate_block(target.body.block, args, observe, None, bound, {})
         if values is None:
             values = evaluate_op(op, local, evaluate_branch=run if placed else None)
         return values
@@ -1163,6 +1285,7 @@ def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, place
             values = values if replaced is None else replaced
         for result, value in zip(op.results, values, strict=True):
             env[id(result)] = value
+            stored(id(result))
         if observe is not None:
             observe(op, index, values)
         for key in released.get(index, ()):
@@ -1181,12 +1304,13 @@ def parse(text: str, *, dialects=()):
     from xdsl.dialects.math import Math
     from xdsl.dialects.scf import Scf
     from xdsl.dialects.tensor import Tensor
-    from xdsl.parser import Parser
+
+    from merlin.common.dense_float_parser import DenseFloatParser
 
     context = Context(allow_unregistered=True)
     for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, *dialects):
         context.load_dialect(dialect)
-    return Parser(context, text).parse_module()
+    return DenseFloatParser(context, text).parse_module()
 
 
 __all__ = ["QUANTIZE", "ReferenceError", "evaluate", "evaluate_op", "parse", "quantize_per_tensor", "storage_dtype"]

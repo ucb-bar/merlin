@@ -78,6 +78,14 @@ def test_numerical_wrap_is_not_mathematical_unbounded_addition():
         evaluate_scalar(functions["mac"], 128, 0, 0)
 
 
+def test_a_scalar_shift_takes_a_constant_amount_from_0_to_63():
+    halved = scalar("halved", [("x", 32, True)], [32, True], "x >> 1")
+    assert [evaluate_scalar(halved, x) for x in (7, -7, -(1 << 31))] == [3, -4, -(1 << 30)]
+    for amount in ("x", "64", "-1", "1 + 1"):
+        with raises(ValueError, contains="constant amount from 0 to 63"):
+            scalar("halved", [("x", 32, True)], [32, True], f"x >> {amount}")
+
+
 def test_generator_refuses_changed_arithmetic_instead_of_emitting_wrong_goldens():
     design = load_design(DESIGNS / "gemmini" / "spec")
     design.numerics["functions"]["mac"] = scalar(

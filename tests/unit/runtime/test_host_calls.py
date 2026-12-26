@@ -108,6 +108,24 @@ int main(void) {{
     run([binary])
 
 
+@pytest.mark.parametrize("element,word", [("f16", "0xFFFF"), ("bf16", "0xFF80"), ("f32", "0x7F800001")])
+def test_host_constants_keep_their_hex_words(tmp_path, element, word):
+    try:
+        llvm_tool("mlir-opt")
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    module = ir.parse(f"""module {{
+      func.func @forward(%data: tensor<2x{element}>) -> tensor<2x{element}> {{
+        %init = arith.constant dense<[{word}, 1.0]> : tensor<2x{element}>
+        %out = "test.device"(%data, %init) : (tensor<2x{element}>, tensor<2x{element}>) -> tensor<2x{element}>
+        func.return %out : tensor<2x{element}>
+      }}
+    }}""")
+    replace_with_call(module, next(op for op in module.walk() if ir.op_name(op) == "test.device"), "device")
+    final, _ = bufferize(module, tmp_path / "host.mlir", tmp_path)
+    assert f"dense<[{word}, 1.000000e+00]>" in final.read_text()
+
+
 @pytest.mark.parametrize("device_format", ["object", "llvm"])
 @pytest.mark.parametrize("optimize_host_ir", [False, True])
 def test_mixed_host_entry_preserves_loop_values_and_i1_signed_casts(tmp_path, device_format, optimize_host_ir):

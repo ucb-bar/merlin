@@ -2,22 +2,24 @@
   "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "cycle-approx",
-  "about": "Atlas's performance model. Declared, not runnable yet: no driver turns a compiled Atlas program into the .S program text npu_model runs.",
+  "about": "Atlas's performance model. Declared, not runnable as an option: merlin oot grade-images runs checked native images in Penguin through the backend's image adapter.",
   "options": [
     {
-      "name": "npu-model",
+      "name": "penguin-perfmodel",
       "driver": null,
-      "about": "npu_model's tick-based, execution-driven performance model (scripts/run.py --hardware_config DefaultHardwareConfig), upstream main.",
+      "about": "penguin-perfmodel (binary npu-model-rs) built with --features rtl-numerics and NPU_CONFIG=atlas. It runs a raw program.bin with DRAM preloads and readback (--dram, --dump-dram). --interlocked selects its interlocked timing mode.",
       "sources": [
         {
-          "name": "npu_model",
-          "repo": "git@github.com:ucb-ee194-tapeout/npu_model.git",
-          "commit": "b97b2f5a97e432141c4ef8504bec396651d77a8f",
-          "env": "MERLIN_EXT_NPU_MODEL"
+          "name": "penguin-perfmodel",
+          "repo": "git@github.com:ucb-ee194-tapeout/penguin-perfmodel.git",
+          "commit": "6184baa9c659e76b5cc6c053dfd2dac0b04f77b9",
+          "env": "MERLIN_EXT_PENGUIN_PERFMODEL"
         }
       ],
       "build": {
-        "hardware_config": "DefaultHardwareConfig"
+        "cargo_features": "rtl-numerics",
+        "profile": "release",
+        "npu_config": "atlas"
       },
       "binaries": {},
       "run": {},
