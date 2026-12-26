@@ -303,13 +303,13 @@ def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
     assert seen[-1]["out"].name == "probe" and seen[-1]["out"].parent.name == ".tmp"
     _, error = broker.call("oot_run", {"engine": "verilator", "count": 1, "out": ".tmp/probe"})
     assert error
-    for too_big in ({"count": oot.MAX_COUNT + 1}, {"max_dim": oot.MAX_DIM + 1}, {"count": 0}):
+    for too_big in ({"count": oot.MAX_COUNT + 1}, {"max_dim": oot.MAX_FORM + 1}, {"count": 0}):
         text, error = broker.call("oot_run", too_big)
         assert error and "count must be" in text
     text, error = broker.call("oot_run", {"baseline": str(tmp_path / "seed")})
     assert error and text.startswith("refused: unknown arguments")
     assert len(seen) == 2
     layer = {"max_dim": 2048, "only": "matmul", "engine": "verilator", "count": 1}
-    assert broker.call("oot_run", layer)[1]         # other program families have no such sizes
+    assert broker.call("oot_run", layer)[1] and not broker.call("oot_run", layer | {"max_dim": oot.MAX_FORM})[1]
     text, error = broker.call("oot_run", layer | {"families": "dispatch_operation"})
     assert not error and seen[-1]["max_dim"] == 2048 and seen[-1]["only"] == ("matmul",), text

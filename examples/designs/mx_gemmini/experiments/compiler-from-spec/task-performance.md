@@ -1,0 +1,7 @@
+Make the compiler for MX-Gemmini in your workspace faster. It is complete: it takes every kind of program in your instructions and passed all correctness checks. Read its `NOTES.md` first.
+
+**What counts.** Correct results first: the same checks as before run in each round, with new programs, and a round with one wrong number does not count. The score is the speedup, the geometric mean over products of 128 to 512 rows, columns and terms, against a simple reference compiler that you do not see, on Spike's timing model. A second measurement covers small products, operations of the vector unit and movements, and its speedup must not fall below 0.9. The programs of both are the same in each round, so scores can be compared.
+
+**Grading.** `format`, `operations`, `products`, `large-products`, `modules`, `commands` and `offload` check correctness on Spike's functional model, `speed` and `speed-operations` measure. Other programs run once after the last round.
+
+Measure before you change something: `oot_run` with `fidelity: "cycle-approx"` gives the estimated cycles of each program and, in `metrics.profile_by_program`, the busy cycles of each unit. The mesh does 256 multiplications in a cycle, so `m * n * k / 256` is the least that a product can take. Look for units that wait for each other, for the order of the loops and what stays in the scratchpad, for repeated configuration, and for fences that nothing needs. Keep what you tried and what it brought in `NOTES.md`.
