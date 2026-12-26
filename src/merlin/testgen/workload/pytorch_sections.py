@@ -141,14 +141,7 @@ def _dead_tensor_operation(op):
         return False
     if "prov.int8_conversion" in op.attributes:
         return False
-    if is_side_effect_free(op):
-        return True
-    # xDSL does not attach an effect trait to linalg.generic. In tensor form, only
-    # its scalar body can have an effect. Its index and terminator consume no storage.
-    return (op.name == "linalg.generic"
-            and all(isinstance(operand.type, TensorType) for operand in op.operands)
-            and all(is_side_effect_free(inner) or inner.name in {"linalg.index", "linalg.yield", "scf.yield"}
-                    for inner in op.walk() if inner is not op))
+    return is_side_effect_free(op)
 
 
 def _proven_dead(part, candidate):

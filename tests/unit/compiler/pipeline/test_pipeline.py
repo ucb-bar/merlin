@@ -124,6 +124,25 @@ def test_scalar_pass_plan_hoists_the_invariant_and_preserves_the_loop_state():
                                       reference.evaluate(ir.parse(source), inputs))
 
 
+def test_scalar_rewrites_admit_a_truncation_only_without_overflow_flags():
+    from merlin.compiler.global_opt.transforms.structural_rewrites import hoist_scalar_invariants
+
+    module = ir.parse("""func.func @forward(%value: i32, %init: i8, %zero: index, %one: index, %upper: index) -> i8 {
+      %sum = scf.for %i = %zero to %upper step %one iter_args(%acc = %init) -> (i8) {
+        %wrapped = arith.trunci %value : i32 to i8
+        %poison = arith.trunci %value overflow<nsw> : i32 to i8
+        %step = arith.muli %wrapped, %poison : i8
+        %next = arith.addi %acc, %step : i8
+        scf.yield %next : i8
+      }
+      return %sum : i8
+    }""")
+    assert [(row.operation, row.rule) for row in hoist_scalar_invariants(module)] == [("arith.trunci", "licm")]
+    loop = next(op for op in module.walk() if op.name == "scf.for")
+    kept = [op.overflow_flags.data for op in loop.body.block.ops if op.name == "arith.trunci"]
+    assert len(kept) == 1 and kept[0]  # the flagged one stays in the loop
+
+
 def _hide_a_contraction(module, **options):
     """Stands in for a transform that breaks the rule at ``fusion.contraction``."""
     product = next(op for op in module.walk() if contraction(op))

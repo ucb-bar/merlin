@@ -171,18 +171,10 @@ def parse_mlir_text(text: str, ctx=None):
     context in :mod:`merlin.compiler.linalg.quant_ext`); it defaults to the permissive
     :func:`make_context`.
     """
-    from merlin.common.xdsl_parse import parse_module
     from merlin.compiler.ir.xdsl_io import DenseFloatParser
 
     text = strip_paren_results(text)
-    # THE serialization point for xDSL parsing, held here rather than at call sites because the call
-    # sites are not discoverable by inspection: locking the two obvious ones in `build_app` still left
-    # `c_runtime.generate` parsing twice for the @forward signature, and the resulting race surfaced as
-    # a *mutation* invariant ("Can't add to a block an operation already attached to a block") on
-    # perfectly valid IR, in whichever image happened to lose the race. Parsing a whole model is tens
-    # of seconds against builds and simulations that take minutes, so the cost of serializing here is
-    # small and the alternative is a build whose success depends on scheduling.
-    return parse_module(ctx or make_context(), text, parser=DenseFloatParser)
+    return DenseFloatParser(ctx or make_context(), text).parse_module()
 
 
 def parse_mlir_file(path: str | Path, ctx=None, *, source_text: str | None = None):

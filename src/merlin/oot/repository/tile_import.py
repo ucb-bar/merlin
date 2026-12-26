@@ -5,11 +5,11 @@ from io import StringIO
 from xdsl.context import Context
 from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
+from xdsl.parser import Parser
 from xdsl.printer import Printer
 from xdsl.rewriter import Rewriter
 
 from merlin.common.digest import is_sha256
-from merlin.common.xdsl_parse import parse_module
 
 TILE = "merlin_iface.tile"
 DISPATCH = "merlin_iface.dispatch"
@@ -134,7 +134,7 @@ def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_
     ctx = Context(allow_unregistered=True)
     for dialect in (builtin.Builtin, func.Func, arith.Arith, math.Math, scf.Scf, tensor.Tensor, Linalg, tile):
         ctx.load_dialect(dialect)
-    module = parse_module(ctx, text)
+    module = Parser(ctx, text).parse_module()
     module.verify()
     placed = outlined.UNITS in module.attributes
     units = module.attributes.get(outlined.UNITS if placed else "merlin_iface.units")
