@@ -70,10 +70,11 @@ class Description:
 
 @dataclass(frozen=True)
 class Extent:
+    """``values`` has what to try for an argument that is no size."""
     step: int              # every legal size is a multiple of this
     tile: int              # one tile
     maximum: int           # the largest legal size with the other indices at one tile
-    values: tuple = ()     # what to try instead, for an argument that is no size
+    values: tuple = ()
 
 
 def register_operand(target, operation, operand):

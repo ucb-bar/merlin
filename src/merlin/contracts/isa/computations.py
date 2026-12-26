@@ -140,7 +140,6 @@ _add(CONVERSION, "cast", [""], attributes={"dtype": ("float32", "int32", "int64"
 _add(CONVERSION, "bitcast", [""], attributes={"dtype": ("int64",)})
 _add(CONVERSION, "quantize dequantize", ["ij", "i"], "ij", optional=1)
 
-# What gives a truth value.
 TRUTH = frozenset("equal not_equal less less_equal greater greater_equal isnan isinf isfinite logical_and logical_or logical_xor "
                   "logical_not reduce_and reduce_or".split())
 
