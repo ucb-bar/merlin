@@ -90,7 +90,7 @@ from merlin.oot.engines import (
     read_result,
     select,
 )
-from merlin.oot.grading.input import compile_case
+from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.grading.probe import (
     ABIS,
     Program,
@@ -778,7 +778,11 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
                    for row in lowering["normalized"]["weight_layouts"]]
         inputs = bind_layouts(layouts, inputs)
     if goldens is None and expected is None:
-        expected = reference.evaluate(reference.parse(interface.read_text()), inputs)
+        from merlin.compiler.placement.products import products_as_tiles
+        from merlin.contracts import load_design
+
+        module = products_as_tiles(reference.parse(interface.read_text()), load_design(design_path(target, program.design, env)))
+        expected = reference.evaluate(module, inputs)
     if goldens is None:
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected, program.tolerance))
         sources = [dest / "harness.c"]
@@ -793,7 +797,6 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         outcome.detail = f"link: {error}"
         return outcome, None
     from merlin.oot.grading import forbidden
-    from merlin.oot.grading.input import design_path
 
     policy = forbidden.load(target, design_path(target, program.design, env))
     if problem := forbidden.check_binary(elf, policy, timeout_s=timeout_s):

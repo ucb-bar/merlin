@@ -164,12 +164,17 @@ class Factors:
                 return self.gathered(value, amap, order)
             kept = [size for entry, size in zip(amap.results, shape_of(value), strict=True) if isinstance(entry, AffineDimExpr)]
             value = reshaped(self.add, value, kept)
-        loops = [entry.position for entry in amap.results if isinstance(entry, AffineDimExpr)]
+        value, loops = self.before_transposes(value, [entry.position for entry in amap.results if isinstance(entry, AffineDimExpr)], order)
+        return value if loops == order else self.transposed(value, [loops.index(one) for one in order])
+
+    def before_transposes(self, value, loops, order=None):
+        """The tensor that some transposes in a row start from, and the loops of its axes, or an earlier one with this ``order``. A
+        transpose of its own would often undo them."""
         while loops != order and isinstance(value.owner, Operation) and value.owner.name == "linalg.transpose":
-            taken = value.owner.permutation.get_values()        # a second transpose would often undo this one
+            taken = value.owner.permutation.get_values()
             loops = [loops[taken.index(axis)] for axis in range(len(taken))]
             value = value.owner.operands[0]
-        return value if loops == order else self.transposed(value, [loops.index(one) for one in order])
+        return value, loops
 
     def gathered(self, value, amap, order):
         """The host writes out every number that the loops read, such as the windows of an image, which overlap."""

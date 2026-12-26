@@ -20,8 +20,9 @@ its operations are only used as they are, such as the scale and the rounding to 
 count as one, named ``first_then_second``, if the second reads the result of the first where it is on the device: a sum in the
 accumulator, and the store that scales it. The compiler looks for the longest of these ``chains`` in a program.
 
-These answers are about elementwise computations, reductions and conversions. ``windows`` lists the operations that pool an image.
-Block-scaled formats are left out, since their conversion also computes scales.
+These answers are about elementwise computations, reductions and conversions. ``windows`` lists the operations that pool an image,
+and ``products`` the matrix products of small floats. Block-scaled formats are left out, since their conversion also computes
+scales. Only a product takes them, with scales of 1, which leave a number as it is.
 """
 
 from __future__ import annotations
@@ -139,18 +140,19 @@ class Offer:
         return self.results[-1][1] == self.operands[0][1][1:]
 
 
-def _formats(design):
+def formats_of(design):
+    """The number formats of a design by name, without raw bytes."""
     return {name: DataFormat.from_record(name, row) for name, row in design.numerics["formats"].items()
             if name != "bytes" and (row["kind"] != "floating" or "exponent_bits" in row)}
 
 
 def float_elements(design):
     """The MLIR types of the floats in the formats of a design, such as bf16 and f8E4M3FN."""
-    return frozenset(kind.element.mlir for kind in _formats(design).values() if isinstance(kind.element, FloatType))
+    return frozenset(kind.element.mlir for kind in formats_of(design).values() if isinstance(kind.element, FloatType))
 
 
 def _offers(design):
-    formats, banned = _formats(design), forbidden(design)
+    formats, banned = formats_of(design), forbidden(design)
     for name, record in operations(design.isa).items():
         groups = {COMPUTATIONS[kind].group for kind in steps(record)}
         if not groups <= {ELEMENTWISE, REDUCTION, CONVERSION} or "init" in record or banned.keys() & {*record["instructions"]}:
@@ -222,7 +224,7 @@ class WindowOffer:
 
 
 def _window_offers(design):
-    formats, banned = _formats(design), forbidden(design)
+    formats, banned = formats_of(design), forbidden(design)
     for name, record in operations(design.isa).items():
         kinds = steps(record)
         if len(kinds) != 1 or COMPUTATIONS[kinds[0]].group != POOLING or banned.keys() & {*record["instructions"]}:
@@ -232,6 +234,40 @@ def _window_offers(design):
             if len(elements) == 1 and None not in elements and not any(formats[kind].scales or formats[kind].codebook for kind in used.values()):
                 yield WindowOffer(name, kinds[0], *elements, record, tuple(
                     (size, design.configuration["constants"][size]) for size in record.get("limits", {})))
+
+
+@dataclass(frozen=True)
+class ProductOffer:
+    """The matrix product of small floats, for matrices of any size. The arrays of a design can round in different ways. A
+    compiler chooses one for each tile of the result, and the sum goes along its axis in order."""
+    element: str        # MLIR types of the factors and of the result
+    result: str
+    arrays: tuple[tuple[str, int | None], ...]      # (entry of ``products`` in nums.py, how many products an instruction adds up)
+    layouts: tuple[bool, ...]       # may the second factor come transposed? First the way that the arrays read it
+    operation: str = "matmul"
+    kinds = ("matmul",)
+
+
+def _products(design):
+    from ..dialects.virtual import virtual_tile_signatures
+
+    formats, banned, arrays = formats_of(design), forbidden(design), {}
+    turned = {signature.transposed for signature in virtual_tile_signatures(design).values()}
+    for record in operations(design.isa).values():
+        if steps(record) != ["matmul"] or "product" not in record or banned.keys() & {*record["instructions"]}:
+            continue
+        for used, _ in format_rows(record):
+            a, b, result = (formats.get(used[key]) for key in ("a", "b", record["results"][0]))
+            if None not in (a, b, result) and a.element == b.element and isinstance(a.element, FloatType) and a.element.bits == 8 and not (
+                    a.codebook or b.codebook or result.scales):
+                depth = (record.get("sizes") or {}).get("k")
+                arrays.setdefault((a.element.mlir, result.element.mlir), {})[record["product"], depth] = None
+    turns = any(steps(record) == ["transpose"] and not banned.keys() & {*record["instructions"]}
+                for record in operations(design.isa).values())
+    for (element, result), found in arrays.items():
+        if len(turned) == 1:
+            first, = turned
+            yield ProductOffer(element, result, tuple(found), (first, not first) if turns else (first,))
 
 
 def _joined(design, offers):
@@ -275,6 +311,7 @@ class Device:
         self.floating = [offer for offer in self.offers if not offer.exact]
         self.chains = sorted((offer for offer in self.offers if offer.exact), key=lambda offer: -len(offer.kinds))
         self.windows = [offer for offer in _window_offers(design) if admitted is None or admitted(offer.operation)]
+        self.products = [offer for offer in _products(design) if admitted is None or admitted(offer.operation)]
         self._found = {}
 
     def keep(self, integers):

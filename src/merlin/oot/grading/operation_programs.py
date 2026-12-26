@@ -11,6 +11,9 @@ large numbers. They are NaN in the expected results, and a grader accepts anythi
 
 Integers have one right result, which the body of the placed operation gives. Their operands are drawn here, and so are images for
 an operation that pools (:mod:`merlin.compiler.interface.pooling`).
+
+A matrix product of small floats (:mod:`merlin.compiler.interface.product`) has the exact result of each array of the design. If
+they differ, the expected result is a tuple of them, and each number has to be equal to that of one array.
 """
 
 from __future__ import annotations
@@ -22,12 +25,15 @@ import numpy as np
 
 from merlin.compiler.interface.operation import ELEMENT, GROUP, WHOLE, Step, body
 from merlin.compiler.interface.pooling import Pool
-from merlin.contracts.isa.realize import Device, WindowOffer
+from merlin.compiler.interface.product import Product, results as product_results
+from merlin.contracts.isa.realize import Device, ProductOffer, WindowOffer, formats_of
 from merlin.contracts.numerics.arrays import decode, encode
+from merlin.contracts.numerics.data_format import DataFormat, FloatType
+from merlin.contracts.numerics.product import operand_codes
 from merlin.verification.reference import evaluate, parse
 
 SEVERAL = 4      # operations in a program with more than one
-EXACT = "exact"
+EXACT, PRODUCT = "exact", "product"
 JUDGED = 0.5     # the share of results that a draw needs
 SUMS = (100, 1 << 15, 1 << 24, 1 << 30)       # how large int32 numbers get. A sum of two of them is still one.
 
@@ -144,6 +150,32 @@ def _image(target, offer, rng):
     return step, [rng.integers(limits.min, limits.max, step.image, limits.dtype, endpoint=True)]
 
 
+def _matrices(target, offer, rng):
+    """A step that multiplies matrices, its operands, and its expected results."""
+    from merlin.testgen.isa import samples
+
+    design, rules = target.design, [target.design.numerics["products"][name] for name, _ in offer.arrays]
+    kind = next(kind.element for kind in formats_of(design).values() if isinstance(kind.element, FloatType) and kind.element.mlir == offer.element)
+    total = formats_of(design)[rules[0]["total"]].element
+    allowed = set.intersection(*(set(operand_codes(rule, kind).tolist()) for rule in rules))
+    many = int(rng.choice([1, 1, 1, rng.integers(2, 5)]))
+    m, n, k = (_size(rng, target.tile) for _ in range(3))
+    transposed, plain = bool(rng.choice(offer.layouts)), DataFormat("plain", kind)
+    factors, found = ([], []), []
+    while len(found) < many:
+        drawn = samples.contraction(rules[0], [plain, plain], [(m, k), (k, n)], rng, profile=str(rng.choice(["normal", "random", "corners", "cancel"])))
+        codes = [np.where(np.isin(one["elements"], list(allowed)), one["elements"], 0) for one in drawn]
+        values = product_results(design, offer, *(decode(one, kind) for one in codes))
+        if all(inside.all() for _, inside in values):
+            found.append([value for value, _ in values])
+            for one, factor in zip((codes[0], codes[1].T if transposed else codes[1]), factors):
+                factor.append(one)
+    joined = np.stack if many > 1 else lambda one: one[0]
+    results = [_stored(joined(one), total) for one in zip(*found, strict=True)]
+    return (Product((many, m, n, k), transposed, (offer.element, offer.result), offer.operation),
+            [_stored(joined(one), kind) for one in factors], [results[0] if len(results) == 1 else tuple(results)])
+
+
 def _stored(codes, kind):
     from merlin.verification.reference import storage_dtype
 
@@ -184,7 +216,7 @@ def draw(design, operations, number, seed):
 
     rng, target, device = np.random.default_rng([seed, number]), Description(design), Device(design)
     offers = {}
-    for offer in (*device.offers, *device.windows):         # one name can stand for several formats
+    for offer in (*device.offers, *device.windows, *device.products):       # one name can stand for several formats
         offers.setdefault(offer.operation, []).append(offer)
     if missing := set(operations) - offers.keys():
         raise ValueError(f"{design.name} has no single operation on tensors named {', '.join(sorted(missing))}")
@@ -199,13 +231,14 @@ def draw(design, operations, number, seed):
         rows = [_image(target, offer, rng) if isinstance(offer, WindowOffer) else _whole_numbers(target, offer, rng, alone) for offer in chosen]
         text, arguments = program(design, [step for step, _ in rows]), [value for _, own in rows for value in own]
         return _label(chosen), text, _shape(rows), arguments, evaluate(parse(text), arguments), None
-    rows = [_operation(target, offer, rng, alone) for offer in chosen]
+    rows = [(*_matrices(target, offer, rng), None) if isinstance(offer, ProductOffer) else _operation(target, offer, rng, alone)
+            for offer in chosen]
     return (_label(chosen), program(design, [row[0] for row in rows]), _shape(rows), [value for row in rows for value in row[1]],
             [value for row in rows for value in row[2]], rows[0][3])
 
 
 def _tolerance(offer):
-    return EXACT if isinstance(offer, WindowOffer) or offer.exact else offer.tolerance
+    return PRODUCT if isinstance(offer, ProductOffer) else EXACT if isinstance(offer, WindowOffer) or offer.exact else offer.tolerance
 
 
 def _label(offers):

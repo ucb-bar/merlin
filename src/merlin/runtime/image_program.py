@@ -123,9 +123,12 @@ def split(module, design, *, limit=MAX_CALLS) -> list[Image]:
 
 
 def on_host(module, design):
-    """The program with every device call replaced by the arithmetic of its placed function."""
-    module = module.clone()
+    """The program with every device call replaced by the arithmetic of its placed function. A matrix product rounds as the tile
+    of the design does."""
+    from merlin.compiler.placement.products import products_as_tiles
+
     outlined.verify(module, [design])
+    module = products_as_tiles(module, design)
     rows = outlined.dispatches(module)
     for row in rows:
         body = (outlined.tile_region(design, row.mapping, list(row.call.operand_types), host=True).block if row.is_tile

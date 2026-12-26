@@ -292,10 +292,10 @@ def _place_operations(module, designs, supports_region):
     """Replace what the operation lists of these designs cover by calls. Returns the pins of the tiles and the operations.
     Steps on integers wait until the matrix products are placed, which take the end of their own result."""
     from merlin.compiler.placement.operations import select
-    from merlin.compiler.placement.products import tile_products
+    from merlin.compiler.placement.products import place_products
 
-    return (tile_products(module, designs, _admitted("bound_tile", supports_region)),
-            select(module, designs, _admitted("operation", supports_region)))
+    tiles, products = place_products(module, designs, lambda kind, design, name: _admitted(kind, supports_region)(design, name))
+    return tiles, products + select(module, designs, _admitted("operation", supports_region))
 
 
 def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,

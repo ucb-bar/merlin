@@ -17,7 +17,8 @@ The body computes in FP32 and rounds each result once. A design with a ``toleran
 An operation on integers computes in int32, and its results have to be equal. If it scales a number and rounds it to int8, it does
 that in FP32: ``fptosi(min(max(roundeven(sitofp(x) * scale), -128), 127))``.
 
-An operation can also pool an image: see :mod:`merlin.compiler.interface.pooling`.
+An operation can also pool an image (:mod:`merlin.compiler.interface.pooling`) or multiply two matrices of small floats
+(:mod:`merlin.compiler.interface.product`).
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from xdsl.ir.affine import AffineMap
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.pooling import Pool, pool_of
+from merlin.compiler.interface.product import Product, product_of
 from merlin.contracts.isa.computations import COMPUTATIONS, REDUCTION, computation_of
 from merlin.contracts.isa.realize import definition, is_number
 
@@ -161,7 +163,7 @@ def _map(loops):
 
 def body(step):
     """The body of the function of a step."""
-    if isinstance(step, Pool):
+    if isinstance(step, (Pool, Product)):
         return step.body()
     takes, gives = step.types()
     block = Block(arg_types=takes)
@@ -184,7 +186,7 @@ def body(step):
             waiting.append(float(operand) if is_number(operand) else cast(inside, next(read), wide))
         value = waiting.pop(0)
         for name in names:
-            if name == "mul":
+            if name == "mul" and isinstance(value, SSAValue):
                 value = cast(inside, value, f32)        # only a scale multiplies integers
             size = 1 if name in ("quantize", "dequantize") else len(COMPUTATIONS[name].operands)
             value = value if name in ("quantize", "dequantize") else scalar(
@@ -224,7 +226,7 @@ def body(step):
 
 
 def attributes(step):
-    if isinstance(step, Pool):
+    if isinstance(step, (Pool, Product)):
         return {"kind": StringAttr(KIND), **step.attributes()}
     operands = [FloatAttr(operand, f32) if is_number(operand) else StringAttr(NAMES[operand]) for operand in step.operands]
     return {"kind": StringAttr(KIND), "mapping": StringAttr(step.operation),
@@ -235,7 +237,8 @@ def attributes(step):
 def step_of(block, placed):
     """The step of a placed function. Its attributes describe the step, and its body has to compute exactly that."""
     try:
-        step = pool_of(block, placed) if "window" in placed else _step_of(block, placed)
+        read = pool_of if "window" in placed else product_of if "transposed" in placed else _step_of
+        step = read(block, placed)
         same = ir.same_typed_graph(body(step), _plain(block))
     except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
         raise InterfaceError(f"a placed operation is not described completely: {error!r}") from error
@@ -264,6 +267,11 @@ def check(step, device):
         if not any((offer.operation, offer.kind, offer.element) == (step.operation, *step.computation, step.element)
                    and offer.fits(step.window, step.strides) for offer in device.windows):
             raise InterfaceError(f"the design has no operation {step.operation} that pools with this window")
+        return
+    if isinstance(step, Product):
+        if not any((offer.operation, offer.element, offer.result) == (step.operation, *step.elements)
+                   and step.transposed in offer.layouts for offer in device.products):
+            raise InterfaceError(f"the design has no array that multiplies these matrices of {step.elements[0]}")
         return
     offer = next((offer for offer in device.offers if (offer.operation, offer.kinds, offer.elements) == (
         step.operation, step.computation, step.elements)), None)

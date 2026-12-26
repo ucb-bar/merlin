@@ -89,7 +89,7 @@ class Program:
     warmup: bool = False
     # The design tile a ``dispatch_tile`` program calls: its operands are drawn inside that tile's domain.
     mapping: str | None = None
-    # Operands and expected results that were drawn together with the program.
+    # Operands and expected results that were drawn together with the program. A tuple holds several right results of one output.
     arguments: list | None = field(default=None, compare=False)
     expected: list | None = field(default=None, compare=False)
     # How far a floating point result may be off: {"relative", "absolute"} for each number, or {"l2"} for a whole tensor.

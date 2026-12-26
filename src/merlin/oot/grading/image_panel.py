@@ -165,12 +165,18 @@ def difference(found, wanted, kind, tolerance=None):
     """What is wrong with an output of this tensor type, or None. ``found`` holds its bytes, row by row.
 
     ``wanted`` holds the exact bytes, or the numbers for a ``tolerance`` of each element, where NaN accepts anything. The
-    tolerance ``{"l2": t}`` is for the whole tensor (:class:`merlin.oot.grading.probe.Program`)."""
+    tolerance ``{"l2": t}`` is for the whole tensor (:class:`merlin.oot.grading.probe.Program`). It can also be a tuple of exact
+    bytes, and then every element has to be equal to that of one of them."""
     import numpy as np
 
     from merlin.verification.reference import storage_dtype
 
-    dtype, shape = storage_dtype(str(kind.element_type)), kind.get_shape()
+    dtype, shape = np.dtype(storage_dtype(str(kind.element_type))), kind.get_shape()
+    if isinstance(wanted, tuple):
+        words = np.frombuffer(found, f"V{dtype.itemsize}")
+        others = [np.frombuffer(one, words.dtype) for one in wanted]
+        right = np.logical_or.reduce([one == words for one in others])
+        wanted = np.where(right, words, others[0]).tobytes()
     got, exact = np.frombuffer(found, dtype), isinstance(wanted, bytes)
     want = np.frombuffer(wanted, dtype) if exact else np.asarray(wanted).ravel()
     if exact:
@@ -383,7 +389,8 @@ def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=Non
 
     def run(name):
         program = drawn[name]
-        expected = [value if value.dtype == float else value.tobytes() for value in program.expected]
+        expected = [tuple(one.tobytes() for one in value) if isinstance(value, tuple) else
+                    value if value.dtype == float else value.tobytes() for value in program.expected]
         return evaluator.run(name, program.text, recipe, [x.tobytes() for x in program.arguments], expected, program.tolerance)
 
     results = _each(run, drawn)

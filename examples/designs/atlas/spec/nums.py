@@ -12,9 +12,9 @@ FORMATS = {"fp8": DataFormat("fp8", E4M3).record("fp8.e4m3.raw"), "bf16": DataFo
 MXU0_RAW_OPERAND_EXPONENT_RANGE = (1, 14)
 MXU0_FLUSH_SUBNORMAL_OPERANDS = True
 MXU0_PRESERVE_SIGNED_ZERO = True
-# The same as ranges of E4M3 codes, for each sign. MXU1 also takes exponent 15, but no negative zero.
-MXU0_OPERANDS = [[sign + low, sign + high] for sign in (0, 128) for low, high in (
-    (0, 0), (MXU0_RAW_OPERAND_EXPONENT_RANGE[0] << 3, (MXU0_RAW_OPERAND_EXPONENT_RANGE[1] << 3) + 7))]
+# The E4M3 codes that each array multiplies right, as ranges. Both have the same multiplier, which also takes exponent 15. The
+# policy above stays below it. Subnormal numbers count as 0, and MXU1 gets no negative zero.
+MXU0_OPERANDS = [[0, 0], [8, 126], [128, 128], [136, 254]]
 MXU1_OPERANDS = [[0, 0], [8, 126], [136, 254]]
 
 # VFP8PACK packs a BF16 value exactly when its exponent minus the scale lies in [-6, 7]

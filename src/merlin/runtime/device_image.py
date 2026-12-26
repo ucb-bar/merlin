@@ -12,6 +12,7 @@ from xdsl.ir import Region
 from merlin.common.digest import sha256_bytes
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import verify
+from merlin.contracts.isa.realize import Device
 from merlin.contracts.machine import isa_digest
 
 from .graph import link_regions
@@ -55,7 +56,7 @@ def _image_mappings(record, design):
     else:
         raise ValueError("device image requires an unambiguous declared mapping or mapping list")
     declared = (design.software["mappings"].keys() | design.software.get("elementwise_mappings", {}).keys()
-                | set(design.isa.get("operations", ())))
+                | set(design.isa.get("operations", ())) | {offer.operation for offer in Device(design).products})
     if (any(not isinstance(mapping, str) or mapping not in declared for mapping in mappings)
             or len(set(mappings)) != len(mappings)):
         raise ValueError("device image requires distinct declared mappings")
