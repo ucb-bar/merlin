@@ -686,6 +686,7 @@ def _qualify(args) -> int:
             options["compile_only"] = args.compile_only
             options["placement_evidence"] = args.placement_evidence
             options["runtime_evidence"] = args.runtime_evidence
+            options["placed_arithmetic"] = args.placed_arithmetic
             options["paired"] = args.paired
             if args.paired and not (args.fidelity or args.engine):
                 options["fidelity"] = "cycle-approx"
@@ -1303,6 +1304,8 @@ def register(commands) -> None:
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
     qu.add_argument("--compile-only", action="store_true", help="with --whole-phase: compile and link every phase, "
                     "execute none (the whole model compiles; forbidden instructions still fail)")  # fmt: skip
+    qu.add_argument("--placed-arithmetic", action="store_true", help="with --whole-phase: expect what the placed functions "
+                    "compute instead of the stored outputs, for a device with short floats")
     qu.add_argument("--placement-evidence", action="store_true",
                     help="require eligible Gemmini sites on device and observe compute in the whole-phase timing trace")
     qu.add_argument("--runtime-evidence", action="store_true",

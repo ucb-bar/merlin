@@ -20,6 +20,7 @@ import numpy as np
 from merlin.api import load_bundle, prepare
 from merlin.common import cache
 from merlin.compiler.frontend import ir
+from merlin.contracts.isa.realize import TOLERANCE
 from merlin.oot.grading import forbidden, measurement, versions
 from merlin.oot.grading.input import design_path
 from merlin.oot.grading import run as execution
@@ -206,6 +207,9 @@ ORACLE = ("stored outputs per captured phase: integers byte for byte, floats und
           f"merlin.verification's float policy {FloatPolicy()}")  # fmt: skip
 
 
+PLACED_ORACLE = f"the arithmetic of the placed functions on the stored inputs: integers exact, floats within {TOLERANCE}"
+
+
 def _default_out(bundle: Path, engine, fidelity) -> Path:
     digest = hashlib.sha256((load_bundle(bundle).path / "bundle.json").read_bytes()).hexdigest()
     return execution.default_out(f"phase-{engine or fidelity or 'cycle-accurate'}", int(digest[:8], 16))
@@ -215,7 +219,8 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
                   timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
                   jobs: int | None = None, priority: int | None = None, baseline=None,
                   compile_only: bool = False, placement_evidence: bool = False, paired: bool = False,
-                  baseline_receipt=None, qualify_baseline=False, runtime_evidence=False) -> dict:  # fmt: skip
+                  baseline_receipt=None, qualify_baseline=False, runtime_evidence=False,
+                  placed_arithmetic=False) -> dict:  # fmt: skip
     """Compile every prepared phase of ``bundle`` whole, run it on its stored inputs and compare each result.
 
     Phases are worked on at once (:func:`grade`): up to ``jobs``, else up to the engine's
@@ -225,6 +230,10 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     fails never fails the candidate. Phases go to ``<out>/phase-<i>``, or ``<out>/candidate/phase-<i>``
     and ``<out>/baseline/phase-<i>`` with a baseline; ``out`` must be empty or new. ``compile_only``
     compiles and links every phase (forbidden instructions included) and executes none (:class:`CompileOnly`).
+
+    The expected outputs are those of the capture. With ``placed_arithmetic`` they are what the placed functions compute from
+    the stored inputs, within :data:`merlin.contracts.isa.realize.TOLERANCE`. That is for a device with short floats, whose
+    products differ from those of PyTorch. The check of the lowering compares the two.
     """
     if paired and baseline is None:
         raise ValueError("paired measurement requires a baseline")
@@ -248,6 +257,7 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
                     timeout_s=timeout_s, isa=isa, tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep,
                     jobs=jobs, priority=priority, places=places, compile_only=compile_only,
                     placement_evidence=placement_evidence, runtime_evidence=runtime_evidence, paired=paired, warm=fixed,
+                    placed_arithmetic=placed_arithmetic,
                     private_inputs=(Path(baseline_receipt).resolve(),) if baseline_receipt else ())  # fmt: skip
     if fixed:
         from merlin.oot.grading import panel
@@ -292,7 +302,7 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
           jobs: int | None = None, priority: int | None = None, baseline: int = 0,
           places: list[Path] | None = None, compile_only: bool = False,
           placement_evidence: bool = False, paired: bool = False, warm=False,
-          runtime_evidence: bool = False, private_inputs=()) -> versions.Grading:  # fmt: skip
+          runtime_evidence: bool = False, private_inputs=(), placed_arithmetic=False) -> versions.Grading:  # fmt: skip
     """Grade every version ``specs`` names (``[LABEL=]PATH[@REV]``) on the whole phases of ``bundle``, in one pool.
 
     Each phase's stored inputs and outputs are read once, when the first version builds it, and let
@@ -311,7 +321,7 @@ def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity
     options = dict(program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, timeout_s=timeout_s, isa=isa,
                    tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep, jobs=jobs, priority=priority,
                    places=places, compile_only=compile_only, placement_evidence=placement_evidence,
-                   runtime_evidence=runtime_evidence,
+                   runtime_evidence=runtime_evidence, placed_arithmetic=placed_arithmetic,
                    paired=paired, warm=warm, private_inputs=private_inputs)  # fmt: skip
 
     def run_grading():
@@ -369,7 +379,7 @@ class CompileOnly:
 def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fidelity, sandbox, timeout_s, isa, tools,
            unpinned, sims, design, keep, jobs, priority, places, compile_only=False,
            placement_evidence=False, runtime_evidence=False, paired=False, warm=False,
-           private_inputs=()) -> versions.Grading:  # fmt: skip
+           private_inputs=(), placed_arithmetic=False) -> versions.Grading:  # fmt: skip
     manifests, choice = versions.engine_for(found_versions, fidelity=fidelity, engine=engine, tools=tools,
                                             unpinned=unpinned, sims=sims, design=design)  # fmt: skip
     runner = CompileOnly(choice.engine) if compile_only else choice.engine
@@ -392,7 +402,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         raise ValueError(f"no captured phase matching {program!r}")
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
     cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase,
-                     warmup=paired or warm)
+                     warmup=paired or warm, tolerance={"l2": TOLERANCE} if placed_arithmetic else None)
              for phase in phases]
     costs = [_cost(phase) for phase in phases]
     described = []
@@ -419,7 +429,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
 
     def materials(index: int) -> tuple[list, None, list]:  # read when the first version builds the phase
         captured = load_program(admitted.path, phases[index].name, io_only=True)
-        return captured.arguments, None, captured.goldens
+        return captured.arguments, None, None if placed_arithmetic else captured.goldens
 
     def decorate(index: int, result: dict) -> dict:
         if compile_only:  # no cycles to report: say what was checked
@@ -446,7 +456,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
                     metrics["measurement"] = str(out / measurement.INDEX)
                     result["artifacts"].append({"path": str(out / measurement.INDEX)})
         return result | {"bundle_sha256": digest, "workload": admitted.workload, "programs": lanes[index].report.programs,
-                         "oracle": ORACLE, "out": str(lanes[index].out)}  # fmt: skip
+                         "oracle": PLACED_ORACLE if placed_arithmetic else ORACLE, "out": str(lanes[index].out)}  # fmt: skip
 
     # The capture and output oracle stay outside the candidate workspace.
     private = (admitted.path, *(lane.out for lane in lanes), *private_inputs)

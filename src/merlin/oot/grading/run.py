@@ -763,7 +763,8 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         inputs = program_inputs(program, original_params, target, env, seed, index)
     if goldens is None and expected is None:
         expected = program.expected
-    if goldens is None and expected is None:
+    placed = program.tolerance and interface.is_file()      # then the results are those of the placed functions
+    if goldens is None and expected is None and not placed:
         expected = reference.evaluate(reference.parse(program.text), inputs)
     if interface.is_file():
         lowering = json.loads((dest / "compile" / "input.lowering.json").read_text())
@@ -771,6 +772,8 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
                                 tuple(row["stored_shape"]), tuple(row["bound_shape"]))
                    for row in lowering["normalized"]["weight_layouts"]]
         inputs = bind_layouts(layouts, inputs)
+    if goldens is None and expected is None:
+        expected = reference.evaluate(reference.parse(interface.read_text()), inputs)
     if goldens is None:
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected, program.tolerance))
         sources = [dest / "harness.c"]
