@@ -8,18 +8,28 @@ does, for either operand (:mod:`merlin.compiler.interface.operation`).
 Operands and results are those of the ISA tests (:mod:`merlin.testgen.isa.expected`): special numbers, numbers of similar size,
 and any codes. The device may be as far off as the design says. Some results cannot be judged, such as the small difference of two
 large numbers. They are NaN in the expected results, and a grader accepts anything there.
+
+Integers have one right result, which the body of the placed operation gives. Their operands are drawn here, and so are images for
+an operation that pools (:mod:`merlin.compiler.interface.pooling`).
 """
 
 from __future__ import annotations
 
+import itertools
+from math import prod
+
 import numpy as np
 
 from merlin.compiler.interface.operation import ELEMENT, GROUP, WHOLE, Step, body
-from merlin.contracts.isa.realize import Device
+from merlin.compiler.interface.pooling import Pool
+from merlin.contracts.isa.realize import Device, WindowOffer
 from merlin.contracts.numerics.arrays import decode, encode
+from merlin.verification.reference import evaluate, parse
 
 SEVERAL = 4      # operations in a program with more than one
+EXACT = "exact"
 JUDGED = 0.5     # the share of results that a draw needs
+SUMS = (100, 1 << 15, 1 << 24, 1 << 30)       # how large int32 numbers get. A sum of two of them is still one.
 
 
 def _size(rng, tile):
@@ -102,6 +112,34 @@ def _operation(target, offer, rng, plain):
     return step, arguments, results, next(iter(found.values())).tolerance
 
 
+def _whole_numbers(target, offer, rng, plain):
+    """A step on integers and its arguments. A free number is a scale, mostly one that brings the results close to int8."""
+    forms, constants = _forms(offer, rng, plain), dict(offer.constants)
+    sizes = _size(rng, target.tile), _size(rng, target.tile)
+    wide = offer.elements[0] == "i32"
+    largest = SUMS[rng.integers(len(SUMS))] if wide else 127
+    operands, arguments = [], []
+    for place, loops in enumerate(forms):
+        if loops is not None:
+            operands.append(loops)
+            arguments.append(rng.integers(-largest - 1, largest, [sizes[loop] for loop in loops], np.int32 if wide else np.int8, endpoint=True))
+        else:
+            operands.append(constants[place] if place in constants else float(np.float32(
+                rng.choice([1, 0.5, rng.uniform(0.2, 3)]) * (128 / largest if wide else 1))))
+    return Step(offer.operation, offer.kinds, tuple(operands), *sizes, offer.elements), arguments
+
+
+def _image(target, offer, rng):
+    """A step that pools an image, and the image."""
+    ways = [(window, strides) for window in itertools.product(range(1, 9), repeat=2) for strides in itertools.product(range(1, 9), repeat=2)
+            if window != (1, 1) and offer.fits(window, strides)]
+    window, strides = ways[rng.integers(len(ways))]
+    spatial = [int(rng.integers(size, 2 * target.tile)) for size in window]
+    step = Pool(offer.operation, (offer.kind,), (int(rng.integers(1, 3)), *spatial, _size(rng, target.tile)), window, strides, offer.element)
+    limits = np.iinfo(np.dtype(offer.element.replace("i", "int")))
+    return step, [rng.integers(limits.min, limits.max, step.image, limits.dtype, endpoint=True)]
+
+
 def _stored(codes, kind):
     from merlin.verification.reference import storage_dtype
 
@@ -140,19 +178,35 @@ def draw(design, operations, number, seed):
     operations that share it come together."""
     from merlin.testgen.isa.sizes import Description
 
-    rng, target = np.random.default_rng([seed, number]), Description(design)
-    offers = {offer.operation: offer for offer in Device(design).offers}
+    rng, target, device = np.random.default_rng([seed, number]), Description(design), Device(design)
+    offers = {}
+    for offer in (*device.offers, *device.windows):         # one name can stand for several formats
+        offers.setdefault(offer.operation, []).append(offer)
     if missing := set(operations) - offers.keys():
         raise ValueError(f"{design.name} has no single operation on tensors named {', '.join(sorted(missing))}")
-    first = offers[operations[number % len(operations)]]
+    first = operations[number % len(operations)]
     chosen = [first]
     alone = number < len(operations)
     if not alone and rng.integers(2):
-        others = [offers[name] for name in operations if name != first.operation and offers[name].tolerance == first.tolerance]
+        others = [name for name in operations if name != first and _tolerance(offers[name][0]) == _tolerance(offers[first][0])]
         chosen += [others[place] for place in rng.permutation(len(others))[:SEVERAL - 1]]
+    chosen = [offers[name][rng.integers(len(offers[name]))] for name in chosen]
+    if _tolerance(chosen[0]) == EXACT:
+        rows = [_image(target, offer, rng) if isinstance(offer, WindowOffer) else _whole_numbers(target, offer, rng, alone) for offer in chosen]
+        text, arguments = program(design, [step for step, _ in rows]), [value for _, own in rows for value in own]
+        return _label(chosen), text, _shape(rows), arguments, evaluate(parse(text), arguments), None
     rows = [_operation(target, offer, rng, alone) for offer in chosen]
-    steps = [row[0] for row in rows]
-    label = first.operation if len(rows) == 1 else f"{first.operation}_and_{len(rows) - 1}"
-    shape = {"operations": len(steps), "elements": sum(step.group * step.element for step in steps)}
-    return (label, program(design, steps), shape, [value for row in rows for value in row[1]],
+    return (_label(chosen), program(design, [row[0] for row in rows]), _shape(rows), [value for row in rows for value in row[1]],
             [value for row in rows for value in row[2]], rows[0][3])
+
+
+def _tolerance(offer):
+    return EXACT if isinstance(offer, WindowOffer) or offer.exact else offer.tolerance
+
+
+def _label(offers):
+    return offers[0].operation if len(offers) == 1 else f"{offers[0].operation}_and_{len(offers) - 1}"
+
+
+def _shape(rows):
+    return {"operations": len(rows), "elements": sum(prod(step.image if isinstance(step, Pool) else step.sizes) for step, *_ in rows)}
