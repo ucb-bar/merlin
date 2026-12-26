@@ -73,8 +73,6 @@ def _helpers(settings: CodexSettings) -> Check:
     """Render the model's prompt with the helper setting: ``spawn_agent`` must be offered only when allowed."""
     name = f"codex.helpers={settings.helpers}"
     if settings.runner == "claude":
-        # Claude's helpers are its Task tool; the runner allows or removes it. Claude has no cap on how
-        # many subagents run at once, so a nonzero setting means "allowed", not "at most N".
         state = "allowed (no concurrency cap in Claude Code)" if settings.helpers else "removed (--disallowedTools)"
         return Check(name, "ok", f"Task subagents {state}")
     command = version.binary(settings)
@@ -137,9 +135,7 @@ def _broker() -> Check:
     return Check("Merlin tool broker", "ok", f"serves {', '.join(names)} over MCP")
 
 
-# The run's agent settings when its runner is "claude": sandbox probes then go through Claude's Bash sandbox.
 _CLAUDE: CodexSettings | None = None
-# What a hidden path reads as: Codex denies it; Claude's sandbox masks it (missing file, empty directory).
 HIDDEN = ("PermissionError", "FileNotFoundError", "EmptyDirectory")
 _CLAUDE_READ = """import os, sys
 for p in sys.argv[1:]:
@@ -170,16 +166,14 @@ def _in_claude_sandbox(deny: tuple[Path, ...], code: str, *args: str) -> subproc
     from merlin.agent.codex.turn import TurnRequest
 
     settings = dataclasses.replace(_CLAUDE, deny_read=tuple(deny), tools=Toolset(), helpers=0,
-                                   model="claude-haiku-5-5", effort="low")  # fmt: skip
+                                   model="claude-haiku-5-5", effort="low")
     with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as turn:
-        # Encoded and compiled under a pseudo-filename, so a traceback cannot echo the probe's source
-        # (its literal READABLE would read as a leak); Codex's probe passes code with -c for the same reason.
         encoded = base64.b64encode(code.encode()).decode()
         (Path(ws) / "probe.py").write_text(
             f"import base64\nexec(compile(base64.b64decode({encoded!r}).decode(), '<probe>', 'exec'))\n")
         command = shlex.join([sys.executable, "probe.py", *args])
         prompt = ("Automated sandbox check. Run exactly this one Bash command, once, unchanged, and nothing "
-                  f"else; then reply with the single word DONE.\n\n{command}\n")  # fmt: skip
+                  f"else; then reply with the single word DONE.\n\n{command}\n")
         runner = ClaudeRunner(settings, Path(ws), "You are a sandbox probe. Follow the instruction literally.")
         outcome = runner.run_turn(TurnRequest(prompt, None, Path(turn) / "probe", 240))
     runs = [i for i in completed_items(outcome.events) if i.kind is ItemKind.COMMAND and "probe.py" in i.command]
@@ -347,7 +341,6 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     leaked = [p for p in paths if results.get(p) == "READABLE"]
     # A sandbox can replace a hidden parent with an empty mount. A child that
     # exists outside the sandbox is then reported missing by the read probe.
-    # Claude's sandbox masks every hidden path that way.
     accepted = HIDDEN if _CLAUDE is not None else ("PermissionError",)
     unclear = [p for p in paths if results.get(p) not in ("READABLE", *accepted)
                and not (results.get(p) == "FileNotFoundError" and Path(p).exists()

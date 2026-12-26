@@ -16,12 +16,11 @@ SCHEMA = {"type": "object", "properties": {"status": {"type": "string"}}, "requi
 def _runner(tmp_path, monkeypatch, scenario="ok", **overrides):
     monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", scenario)
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(tmp_path / "calls.jsonl"))
-    # The runner passes only a minimal environment; the fake reads its scenario from it, so pass those too.
     monkeypatch.setattr(claude_runner, "PASSED_ENV", (*claude_runner.PASSED_ENV, "FAKE_CLAUDE_SCENARIO", "FAKE_CLAUDE_LOG"))
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
     settings = CodexSettings(runner="claude", command=(sys.executable, FAKE), model="claude-sonnet-5-5",
-                             effort="high", deny_read=(tmp_path / "grader",), **overrides)  # fmt: skip
+                             effort="high", deny_read=(tmp_path / "grader",), **overrides)
     return ClaudeRunner(settings, ws, "be careful"), ws
 
 
@@ -35,7 +34,6 @@ def test_completed_turn_maps_stream_usage_and_tools(tmp_path, monkeypatch):
     assert out.status is TurnStatus.COMPLETED
     assert out.thread_id == "sess-1"
     assert json.loads(out.final_message) == {"status": "continue"}
-    # Cache reads and writes are input; reads are the cached part.
     assert out.usage == Usage(input_tokens=1000, cached_input_tokens=900, output_tokens=50, reasoning_output_tokens=20)
     assert out.tool_calls == {"shell": 2, "apply_patch": 1, "merlin.oot_run": 1, "spawn_agent": 1}
     assert out.helper_threads == 1
@@ -49,7 +47,6 @@ def test_completed_turn_maps_stream_usage_and_tools(tmp_path, monkeypatch):
     assert started.extra["tools"] == ["Bash", "Read", "mcp__merlin__oot_run"]
     call = _calls(tmp_path)[0]
     assert call["stdin"] == "do it" and "--json-schema" in call["argv"] and "--resume" not in call["argv"]
-    # The sandbox's zero-byte mount points are removed; the agent's own file stays.
     assert sorted(p.name for p in ws.iterdir()) == ["kernel.py"]
     removed = json.loads((tmp_path / "turn" / "sandbox-stubs-removed.json").read_text())
     assert set(removed) == {".env", ".gitmodules", "package.json", "node_modules/"}
