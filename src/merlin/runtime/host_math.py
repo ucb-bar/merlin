@@ -32,6 +32,50 @@ SMALL_FLOATS = (builtin.Float8E4M3FNType, builtin.Float8E5M2Type, builtin.Float6
 SCALE = builtin.Float8E8M0FNUType
 
 
+KEEP = (arith.ConstantOp, arith.BitcastOp, arith.SelectOp)       # they move bits and do no arithmetic
+
+
+def _short(kind):
+    return kind == builtin.bf16 or isinstance(kind, (*SMALL_FLOATS, SCALE))
+
+
+def widen_short_arithmetic(module) -> int:
+    """Compute scalar operations on numbers of 16 bits or less in f32, and round each result once, as PyTorch does.
+
+    LLVM does this itself for bf16, but with a call of ``__truncsfbf2`` for each result (:func:`expand_float_casts`). A cast
+    between such a format and f64 also takes the way over f32.
+    """
+    count = 0
+    for op in list(module.walk()):
+        if op.name.split(".")[0] not in ("arith", "math") or isinstance(op, KEEP):
+            continue
+        cast = isinstance(op, (arith.ExtFOp, arith.TruncFOp))
+        kinds = [value.type for value in (*op.operands, *op.results)]
+        if not any(map(_short, kinds)) or cast and builtin.f64 not in kinds:
+            continue
+        ops, operands = [], []
+        for value in op.operands:
+            if _short(value.type):
+                ops.append(arith.ExtFOp(value, builtin.f32))
+                value = ops[-1].result
+            operands.append(value)
+        if cast:
+            wide = arith.ExtFOp(operands[0], builtin.f64) if op.result.type == builtin.f64 else arith.TruncFOp(operands[0], builtin.f32)
+        else:
+            wide = type(op).create(operands=operands, properties=dict(op.properties), attributes=dict(op.attributes),
+                                   result_types=[builtin.f32 if _short(value.type) else value.type for value in op.results])
+        ops.append(wide)
+        results = []
+        for old, new in zip(op.results, wide.results, strict=True):
+            if _short(old.type):
+                ops.append(arith.TruncFOp(new, old.type))
+                new = ops[-1].result
+            results.append(new)
+        Rewriter.replace_op(op, ops, results)
+        count += 1
+    return count
+
+
 def expand_float_casts(module) -> int:
     """Compute the casts between f32, bf16, FP8, FP6, FP4 and block scales with integer and f32 operations.
 
@@ -46,7 +90,7 @@ def expand_float_casts(module) -> int:
         if not isinstance(op, (arith.ExtFOp, arith.TruncFOp)):
             continue
         source, target = kinds = op.input.type, op.result.type
-        known = all(kind in (builtin.f32, builtin.bf16) or isinstance(kind, (*SMALL_FLOATS, SCALE)) for kind in kinds)
+        known = all(kind == builtin.f32 or _short(kind) for kind in kinds)
         if not known or kinds == (builtin.bf16, builtin.f32):
             continue
         ops = []

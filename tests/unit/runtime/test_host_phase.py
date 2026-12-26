@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -330,7 +331,12 @@ module {
   func.func @forward(%in: tensor<1xf32>) -> tensor<1xbf16> {
     %zero = arith.constant 0 : index
     %x = tensor.extract %in[%zero] : tensor<1xf32>
-    %y = arith.truncf %x : f32 to bf16
+    %cast = arith.truncf %x : f32 to bf16
+    %double = arith.extf %cast : bf16 to f64
+    %half = arith.truncf %double : f64 to bf16
+    %one = arith.constant 1 : i32
+    %number = arith.sitofp %one : i32 to bf16
+    %y = arith.addf %half, %number : bf16
     %empty = tensor.empty() : tensor<1xbf16>
     %out = tensor.insert %y into %empty[%zero] : tensor<1xbf16>
     return %out : tensor<1xbf16>
@@ -340,7 +346,7 @@ module {
     compiled = tmp_path / "compile"
     compiled.mkdir()
     artifact = compile_host(source, compiled, 2, 30, profile=HostProfile(target_triple="riscv64-unknown-elf"))
-    assert b"__truncsfbf2" not in artifact.read_bytes()
+    assert not re.search(rb"__\w*bf", artifact.read_bytes())
 
 
 def test_compile_and_link_scalar_program_cli(tmp_path, cc):
