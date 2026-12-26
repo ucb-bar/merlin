@@ -445,6 +445,13 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
                 _, study = compare_residency(options, None, 0, 3)
                 if explicit:
                     study["status"] = "replayed"
+                elif (placement.search is not None and "selections" not in plan["placement"]["automatic"]
+                      and plan["placement"].get("prefer", "largest") == "largest"):
+                    # A private, adjacent continuation needs no additional live accumulator.
+                    requested = [edge["id"] for edge in options if edge["kind"] == "retain_rounded_partial"
+                                 and edge["consumer"] == edge["producer"] + 1]
+                    if requested:
+                        study["status"] = "adjacent_continuations"
             selected_reuse = select_reuse(module, options, requested)
             placed["bound_tiles"] = tiles
             placed["dispatches"] += len(tiles)

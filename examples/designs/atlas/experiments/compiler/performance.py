@@ -13,7 +13,7 @@ import numpy as np
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.common.paths import module_source_path
 from merlin.compiler.interface.tiles import reference_recipe
-from merlin.compiler.pipeline import lower, selected_plan, write
+from merlin.compiler.pipeline import lower, write
 from merlin.contracts import load_design
 from merlin.contracts.numerics.recipes import scaled_recipe
 from merlin.testgen.quantization.authored import capture_tiles, convert_tiles
@@ -388,17 +388,13 @@ def _place(design, directory, name, model, args, expected, chains, restore, *, s
         ordered = {design.name: [MAPPING]}
     source, = lower(bundle, [design], placement, tile_recipe=tile_recipe, ordered_mappings=ordered)
     search = source.dispatch_search
-    edges = [e["id"] for e in search["tile_reuse_candidates"] if e["kind"] == "retain_rounded_partial"]
-    if len(edges) != search["bound_tile_count"] - chains:
+    edges = search["selected_tile_reuse"]
+    if (len(edges) != search["bound_tile_count"] - chains
+            or any(edge["kind"] != "retain_rounded_partial" for edge in edges)):
         raise ValueError("missing a legal rounded continuation")
-    # A fixed residency request, never a claim of measured optimality.
-    selected = selected_plan(placement, [search])
-    if edges:
-        selected["placement"]["automatic"]["tile_reuse"][search["program_key"]] = edges
-        source, = lower(bundle, [design], selected, tile_recipe=tile_recipe, ordered_mappings=ordered)
     if restore and source.placement["dispatches"] != search["bound_tile_count"] + chains:
         raise ValueError("scale restoration was not placed after every K chain")
-    write([source], directory / "placed", selected)
+    write([source], directory / "placed", placement)
     return search["bound_tile_count"], len(edges)
 
 
@@ -539,7 +535,7 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
     if "partial" in cases:
         # The same two-panel source also has a legal cut at its rounded BF16 result.
         root = destination / "partial"
-        baseline = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+        baseline = {"schema": "merlin.plan", "placement": {"automatic": {}, "prefer": "smallest"}}
         separate, = lower(root / "bundle", [design], baseline, tile_recipe=reference_recipe(design, MAPPING))
         edge, = separate.dispatch_search["tile_reuse_candidates"]
         if edge["kind"] != "retain_rounded_partial" or separate.dispatch_search["bound_tile_count"] != 2:

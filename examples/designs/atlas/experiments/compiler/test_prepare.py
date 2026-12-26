@@ -599,17 +599,32 @@ def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_p
     sites = json.loads((tmp_path / "pytorch/annotations.json").read_text())
     with pytest.raises(ValueError, match="consistent quantized softmax"):
         convert_tiles(original, original.example_inputs[0], sites=sites)
-    # Replay the same plan through `merlin oot lower`, without the test generator.
+    # The repository must opt in before Merlin can place the BF16 exits.
     repo = tmp_path / "starter"
+    with pytest.raises(ValueError, match="C06"):
+        hooks.lower(repo, tmp_path / "bundle", [design], tmp_path / "undeclared")
     manifest = repo / "merlin-oot.json"
     raw = json.loads(manifest.read_text())
     raw["accepts"].append("dispatch_ordered")
     manifest.write_text(json.dumps(raw))
+    automatic = tmp_path / "automatic"
+    report = hooks.lower(repo, tmp_path / "bundle", [design], automatic)
+    assert report["ok"] and report["programs"]["head"]["forms"] == {"dispatch_tile": 6, "dispatch_ordered": 3}
+    assert (automatic / "head/interface.mlir").read_bytes() == (tmp_path / "placed/head/interface.mlir").read_bytes()
     replay = tmp_path / "replay"
     report = hooks.lower(repo, tmp_path / "bundle", [design], replay,
-                         selected_plan=tmp_path / "placed/selected-plan.json")
+                         selected_plan=automatic / "selected-plan.json")
     assert report["ok"]
     assert (replay / "head/interface.mlir").read_bytes() == (tmp_path / "placed/head/interface.mlir").read_bytes()
+    # A pinned reload must still override automatic retention on exactly the same graph.
+    selection = json.loads((automatic / "selected-plan.json").read_text())
+    reuse = selection["placement"]["automatic"]["tile_reuse"]
+    key, = reuse
+    assert len(reuse[key]) == 3
+    reuse[key] = []
+    reload = tmp_path / "reload"
+    hooks.lower(repo, tmp_path / "bundle", [design], reload, selected_plan=selection)
+    assert "merlin_iface.tile_reuse" not in (reload / "head/interface.mlir").read_text()
     chain = [
         {"name": "VMATPUSH_W_MXU1", "fields": {"weight_slot": 0}},
         {"name": "VMATMUL_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
