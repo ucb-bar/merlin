@@ -66,3 +66,31 @@ def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
     arguments, goldens = json.loads((evaluator / "seen.json").read_text())
     arguments = [bytes.fromhex(value) for value in arguments]
     assert [bytes.fromhex(value) for value in goldens] == [evaluate_virtual_tile(design, MAPPING, *arguments)]
+
+
+def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatch):
+    repo, evaluator = tmp_path / "repo", tmp_path / "evaluator"
+    create(repo, target="atlas", flavor="xdsl", levels=None, design=SPEC, input=PLACED, output="device_image")
+    path = repo / "merlin-oot.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {
+        "accepts": ["dispatch_tile", "dispatch_operation"], "isa_operations": ["add", "matmul"]}))
+    evaluator.mkdir()
+    (evaluator / "checker.py").write_text("")
+    (evaluator / "runner").write_bytes(b"simulator")
+    sources = []
+    monkeypatch.setattr(image_panel.Evaluator, "run", lambda self, name, source, *rest: (
+        sources.append(source), {"passed": True, "summary": "right", "cycles": 10})[1])
+    monkeypatch.setattr(image_panel, "_each", lambda run, names: {name: run(name) for name in names})
+
+    def grade(out, **options):
+        return image_panel.grade_operations(repo, SPEC, evaluator / "checker.py", evaluator / "runner", tmp_path / out, count=2,
+                                            sandbox=False, **options)
+
+    grade("first", seed=1, only=("matmul",))
+    assert len(sources) == 2 and all('mapping = "matmul"' in source for source in sources)
+    baseline = tmp_path / "first" / "verification.json"
+    assert grade("same", seed=1, only=("matmul",), baseline=baseline)["metrics"]["speedup"] == 1
+    with pytest.raises(ValueError, match="panel_sha256"):
+        grade("other", seed=2, only=("matmul",), baseline=baseline)
+    with pytest.raises(ValueError, match="does not list sub"):
+        grade("missing", seed=1, only=("sub",))
