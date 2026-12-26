@@ -31,7 +31,7 @@ from xdsl.ir import Block, BlockArgument, Operation, Region
 from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, YIELD, op_name
+from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, YIELD
 from merlin.compiler.interface.window import attributes as window_attributes
 from merlin.compiler.normalize.canonical import eliminate_dead
 

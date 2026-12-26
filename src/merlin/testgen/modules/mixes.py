@@ -25,6 +25,8 @@ import zlib
 import torch
 from torch import nn
 
+from merlin.contracts.isa.realize import TOLERANCE
+
 from . import known
 from .formats import STORED, Native, native
 from .pool import OPERATORS

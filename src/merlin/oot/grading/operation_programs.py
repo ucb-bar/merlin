@@ -43,7 +43,6 @@ def _operation(target, offer, rng, plain):
     from merlin.testgen.isa import expected
 
     name, row, whole = offer.operation, dict(offer.formats), offer.operands[0][1]
-    record = target.operations[name]
     sizes = dict(zip(whole, (_size(rng, target.tile), _size(rng, target.tile)), strict=True))
     forms, constants = _forms(offer, rng, plain), dict(offer.constants)
     kinds = {key: target.formats[value].element for key, value in row.items()}

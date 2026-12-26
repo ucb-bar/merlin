@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from merlin.contracts import load_design
 from merlin.oot.grading import image_panel, probe, run
 from merlin.runtime.abi import signature
 from merlin.verification import reference

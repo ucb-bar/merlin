@@ -30,6 +30,7 @@ import tempfile
 
 from merlin.common.digest import write_pretty_json
 from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, CONVOLUTION
+from merlin.contracts.isa.realize import TOLERANCE
 
 from . import known
 from .scope import MOVING, Emitted, emitted, hand_offs, on_host, scope, untested
