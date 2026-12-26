@@ -307,6 +307,22 @@ def test_a_tensor_without_axes_is_an_operand(design):
     np.testing.assert_array_equal(want, found)
 
 
+@pytest.mark.parametrize(("compute", "expected"), [
+    ("%c = arith.constant -3.40282347e+38 : f32 %p = arith.mulf %w, %c : f32", ["mul"]),       # what hides a place from attention
+    ("%c = arith.constant 1.0e-39 : f32 %p = arith.divf %w, %c : f32", [])])        # 1 / c is beyond FP32
+def test_a_number_beyond_the_format_of_the_device(compute, expected):
+    kind = "tensor<6x40xbf16>"
+    source = program(f"%x: {kind}", f"""
+      {loop("%out", [("%x", kind)], ("%e", kind), [WHOLE] * 2, ("parallel",) * 2,
+            f"%w = arith.extf %x0 : bf16 to f32 {compute} %r = arith.truncf %p : f32 to bf16")}
+      return %out : {kind}""", kind)
+    module, placement = placed(source, DESIGNS["atlas"])
+    assert [row["operation"] for row in placement.get("operations", [])] == expected
+    x = np.resize([0.0, 0.5, 0.125], (6, 40)).astype(storage_dtype("bf16"))
+    (want,), (found,) = evaluate(source.module, [x]), evaluate(module, [x])
+    np.testing.assert_allclose(found.astype(np.float64), want.astype(np.float64), rtol=0.01)
+
+
 def test_a_compiler_only_gets_the_operations_that_it_lists():
     manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("vpu_rmax",), tile_mappings=())
     _, placement = placed(SOFTMAX, DESIGNS["mx_gemmini"], supports_region=lambda region: forms.supports_region(manifest, region))

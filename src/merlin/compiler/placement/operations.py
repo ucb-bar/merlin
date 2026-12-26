@@ -294,6 +294,8 @@ class _Selection:
                 self.allowed(part)
         elif isinstance(term, tuple):
             for part in term[1:]:
+                if is_number(part) and not placed.in_range(part, str(self.element)):
+                    raise Refused("a number beyond the format of the device")
                 self.allowed(part, True)
 
     def rounded(self, value):
