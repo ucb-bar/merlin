@@ -100,13 +100,18 @@ def test_a_failing_job_is_an_error_result_and_close_kills_running_jobs(tmp_path)
         jobs.submit("oot", ws, lambda snap: [str(snap), "-"])
 
 
-def test_a_job_past_its_time_is_killed(tmp_path):
-    ws = _workspace(tmp_path)
-    jobs = Jobs(tmp_path / "scratch", limit=1, command=_command, timeout_s=0.5)
+def test_a_job_past_its_time_is_killed_with_the_compiler_it_started(tmp_path):
+    ws, pid = _workspace(tmp_path), tmp_path / "pid"
+    script = ("import pathlib, subprocess, sys\n"
+              "compiler = subprocess.Popen(['sleep', '60'], start_new_session=True)\n"
+              "pathlib.Path(sys.argv[1]).write_text(str(compiler.pid))\n"
+              "compiler.wait()\n")
+    jobs = Jobs(tmp_path / "scratch", limit=1, command=lambda _, argv: [sys.executable, "-c", script, *argv], timeout_s=2)
     try:
-        job = jobs.submit("oot", ws, lambda snap: [str(snap), str(tmp_path / "never")])
+        job = jobs.submit("oot", ws, lambda _: [str(pid)])
         text, error = jobs.result(job.id, wait_s=20)
-        assert error and "killed after 0 s" in text
+        assert error and "killed after 2 s" in text
+        _until(lambda: not (Path("/proc") / pid.read_text()).exists())
     finally:
         jobs.close()
 
