@@ -12,7 +12,7 @@ from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.operation import Step
 from merlin.compiler.interface.product import Product
 from merlin.compiler.pipeline import _error, lower_prepared
-from merlin.compiler.placement import outlined
+from merlin.compiler.placement import operations, outlined
 from merlin.compiler.placement.products import exact_products, products_as_tiles
 from merlin.contracts import load_design
 from merlin.contracts.isa.realize import _RULES, TOLERANCE, Device
@@ -273,12 +273,35 @@ def test_a_conversion_does_the_multiplication_next_to_it(before, after, expected
     np.testing.assert_array_equal(want, found)
 
 
+def rounded_to_fp8(result, value):
+    """A loop that rounds a 6x40 to FP8, without limits. ``%small`` is an empty one."""
+    made = loop(result, [(value, "tensor<6x40xbf16>")], ("%small", "tensor<6x40xf8E4M3FN>"), [WHOLE] * 2, ("parallel",) * 2,
+                "%r = arith.truncf %x0 : bf16 to f8E4M3FN")
+    return made.replace("%y: bf16", "%y: f8E4M3FN").replace("%r : bf16", "%r : f8E4M3FN")
+
+
+def test_the_whole_program_is_not_cleaned_up_for_each_scale(monkeypatch):
+    """That takes quadratic time."""
+    kind, small, cleaned = "tensor<6x40xbf16>", "tensor<6x40xf8E4M3FN>", []
+    clean = operations._Selection.remove_unused
+    monkeypatch.setattr(operations._Selection, "remove_unused", lambda self: (cleaned.append(self), clean(self)))
+    pairs = "\n".join(
+        loop(f"%a{i}", [("%x", kind)], ("%e", kind), [WHOLE] * 2, ("parallel",) * 2,
+             f"%c = arith.constant {0.5 ** i} : bf16 %r = arith.mulf %x0, %c : bf16") + "\n" + rounded_to_fp8(f"%q{i}", f"%a{i}")
+        for i in range(1, 6))
+    types = ", ".join([small] * 5)
+    source = program(f"%x: {kind}", f"""%small = tensor.empty() : {small}
+      {pairs}
+      return %q1, %q2, %q3, %q4, %q5 : {types}""", f"({types})")
+    rows = operations.select(ir.parse(source.prepared_text), [DESIGNS["atlas"]])
+    assert [row["operands"] for row in rows] == [["whole", 2.0 ** i] for i in range(1, 6)]
+    assert len(cleaned) < 5
+
+
 def test_a_rounding_to_fp8_stays_when_the_design_has_no_operation_for_it():
     kind, small = "tensor<6x40xbf16>", "tensor<6x40xf8E4M3FN>"
-    source = program(f"%x: {kind}", f"""
-      %qe = tensor.empty() : {small}
-      {loop("%q", [("%x", kind)], ("%qe", small), [WHOLE] * 2, ("parallel",) * 2, "%r = arith.truncf %x0 : bf16 to f8E4M3FN").replace(
-          "%y: bf16", "%y: f8E4M3FN").replace("yield %r : bf16", "yield %r : f8E4M3FN")}
+    source = program(f"%x: {kind}", f"""%small = tensor.empty() : {small}
+      {rounded_to_fp8("%q", "%x")}
       {loop("%out", [("%q", small)], ("%e", kind), [WHOLE] * 2, ("parallel",) * 2, "%r = arith.extf %x0 : f8E4M3FN to bf16")}
       return %q, %out : {small}, {kind}""", f"({small}, {kind})")
     module, _ = placed(source, DESIGNS["mx_gemmini"])

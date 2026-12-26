@@ -657,7 +657,7 @@ class _Selection:
                 Rewriter.insert_op(call, InsertPoint.before(second))
                 second.results[0].replace_all_uses_with(call.results[0])
                 self.calls[call] = scaled, site
-                self.remove_unused()
+                self.remove(second)
 
     def merge(self):
         """Two steps in a row as one operation, if there is one for both."""
@@ -692,9 +692,23 @@ class _Selection:
                 self.calls[call] = merged, site
                 break
 
+    def unused(self, op):
+        return op.results and not any(result.uses for result in op.results) and (op in self.calls or pure(op))
+
     def remove_unused(self):
         for op in reversed(tuple(self.block.ops)):
-            if op.results and not any(result.uses for result in op.results) and (op in self.calls or pure(op)):
+            if self.unused(op):
+                self.calls.pop(op, None)
+                Rewriter.erase_op(op)
+
+    def remove(self, op):
+        """Remove an operation that nothing reads any more, and those that only it has read. To go through the whole program for
+        each one would take too long for a large model."""
+        pending = [op]
+        while pending:
+            op = pending.pop()
+            if isinstance(op, Operation) and op.parent is self.block and self.unused(op):
+                pending += [value.owner for value in op.operands]
                 self.calls.pop(op, None)
                 Rewriter.erase_op(op)
 
