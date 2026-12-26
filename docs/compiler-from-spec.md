@@ -22,7 +22,7 @@ PyTorch program -> model2MLIR -> placement -> compiler of the target -> simulato
 
 ## Run it
 
-Each folder has the setup, the grading and the commands.
+[Test runs](compiler-from-spec/test-runs.md) goes from a new checkout to a graded compiler, step by step. For each design, a folder has the setup, the tiers and the commands.
 
 | Design | Folder | Simulator |
 | --- | --- | --- |
@@ -46,6 +46,8 @@ An agent writes the compiler in two stages. The functional stage starts from an 
 Placement, test generation and grading have no code for one design. Facts about one accelerator belong in its description.
 
 ## Known limits
+
+Everything that came up so far is in the [list of problems](compiler-from-spec/hiccups.md), by who owns the fix, and what is left in the [list of open work](compiler-from-spec/todo.md). The most important limits:
 
 - **No RTL in these runs.** Spike runs one command after the other, so it does not see a missing fence. A check of the command stream finds one only before the return.
 - **Block-scaled MX formats** (FP8 with scales, FP4, FP6) are not part of the runs.
