@@ -32,7 +32,7 @@ from math import prod
 
 from xdsl.dialects import arith, func, linalg, tensor
 from xdsl.dialects.builtin import (AnyFloat, ArrayAttr, DenseArrayBase, DictionaryAttr, FloatAttr, IntegerAttr, IntegerType, StringAttr,
-                                   SymbolRefAttr, TensorType, f32, i64)
+                                   SymbolRefAttr, TensorType, f32, i32, i64)
 from xdsl.dialects.linalg.attrs import IteratorType
 from xdsl.ir import BlockArgument, Operation, Region, SSAValue
 from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr, AffineExpr, AffineMap
@@ -253,6 +253,8 @@ class _Selection:
             elif isinstance(value, BlockArgument):
                 return None
             elif name == "add" and value.owner.name == "arith.addi":
+                if kind_of(value) != i32:
+                    return None
                 parts = [self.widened(part, element) for part in value.owner.operands]
                 if None in parts or limit == 0 or not fixed():
                     return None

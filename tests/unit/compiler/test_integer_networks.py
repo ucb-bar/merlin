@@ -165,3 +165,46 @@ def test_a_sum_takes_the_limit_of_relu_and_no_other(lowest, expected):
     assert [one.step().computation for one in outlined.dispatches(module)] == expected
     given = [np.random.default_rng(seed).integers(-128, 128, (4, 6), np.int8) for seed in (1, 2)]
     assert np.array_equal(evaluate(source, given)[0], evaluate(module, given)[0])
+
+
+@pytest.mark.parametrize("compute, result, products", [
+    ("%s = arith.extui %a : i8 to i32 %t = arith.extsi %b : i8 to i32 %u = arith.muli %s, %t : i32", "m, n, o", 0),
+    ("%s = arith.muli %a, %b : i8 %u = arith.extsi %s : i8 to i32", "m, n, o", 0),
+    ("%s = arith.extsi %a : i8 to i32 %t = arith.extsi %b : i8 to i32 %u = arith.muli %s, %t : i32", "m, o, n", 1)],
+    ids=("unsigned", "wrapping", "swapped columns"))
+def test_a_narrowed_product_gives_the_same_numbers(compute, result, products):
+    """Unsigned factors and products that wrap in int8 stay as they are. A bias keeps its place if the result swaps its columns."""
+    size, cube = {"m": 4, "n": 2, "o": 3}, "affine_map<(a, b, c) -> (a, b, c)>"
+    shape = [size[axis] for axis in result.split(", ")]
+    wide, term = (f"tensor<{'x'.join(map(str, one))}xi32>" for one in (shape, shape[1:]))
+    loops = "affine_map<(m, n, o, k) -> "
+    module = ir.parse(f"""func.func @forward(%x: tensor<4x5xi8>, %w: tensor<5x2x3xi8>, %v: {term}) -> {wide} {{
+      %z = arith.constant 0 : i32
+      %e = tensor.empty() : {wide}
+      %f = linalg.fill ins(%z : i32) outs(%e : {wide}) -> {wide}
+      %p = linalg.generic {{indexing_maps = [{loops}(m, k)>, {loops}(k, n, o)>, {loops}({result})>],
+                           iterator_types = ["parallel", "parallel", "parallel", "reduction"]}}
+        ins(%x, %w : tensor<4x5xi8>, tensor<5x2x3xi8>) outs(%f : {wide}) {{
+      ^bb0(%a: i8, %b: i8, %y: i32):
+        {compute}
+        %r = arith.addi %y, %u : i32
+        linalg.yield %r : i32
+      }} -> {wide}
+      {loop("%q", [("%p", wide), ("%v", term)], wide, [cube, "affine_map<(a, b, c) -> (b, c)>", cube], ["parallel"] * 3,
+            "%r = arith.addi %x0, %x1 : i32")}
+      return %q : {wide} }}""")
+    rng = np.random.default_rng(1)
+    arguments = [rng.integers(-128, 128, one, np.int8) for one in ((4, 5), (5, 2, 3))] + [rng.integers(-999, 999, shape[1:], np.int32)]
+    before = evaluate(module, arguments)[0]
+    assert narrow_integer_products(module) == products
+    assert np.array_equal(before, evaluate(module, arguments)[0])
+
+
+def test_a_sum_that_wraps_in_int8_is_not_a_sum_of_the_device():
+    kind = "tensor<1x2x3x5xi8>"
+    source, _, module = placed(f"""func.func @forward(%x: {kind}, %v: {kind}) -> {kind} {{
+      {loop("%s", [("%x", kind), ("%v", kind)], kind, [ALL] * 3, ["parallel"] * 4, "%r = arith.addi %x0, %x1 : i8")}
+      {loop("%q", [("%s", kind)], kind, [ALL] * 2, ["parallel"] * 4, ROUND.replace("i32", "i8"))}
+      return %q : {kind} }}""")
+    arguments = [np.random.default_rng(seed).integers(-128, 128, (1, 2, 3, 5), np.int8) for seed in (1, 2)]
+    assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])

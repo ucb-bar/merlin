@@ -41,7 +41,7 @@ class Matrices:
     b: SSAValue
     sizes: tuple[int, int, int, int]        # batch, rows, columns, and what is summed up
     restore: Callable       # gives a result (batch * rows, columns) the axes that the program wants
-    columns: list[int]      # the axes of the result that the columns make
+    columns: list[int]      # the axes of the result that the columns make, in the order of the columns
 
 
 class Factors:
@@ -72,8 +72,16 @@ class Factors:
             found = None if read.is_elementwise(op) else read.combined(inside.last_op.operands[0], inside.args[-1])
             if found is None or found[0] != "add" or read.contraction_of(found[1], kept) is None:
                 return None
+            if not self.floating and not all(self.keeps_signed(step) for step in inside.ops):
+                return None
         first, second, kept = ({loop for entry in amap.results for loop in read.axes_of(entry)} for amap in maps)
         return maps if first ^ second <= kept <= first | second else None
+
+    def keeps_signed(self, step):
+        """Does this step of a sum of products give the same number as int32 arithmetic on signed narrow numbers?"""
+        if step.name == "arith.muli":
+            return step.results[0].type.width.data >= 2 * self.element.width.data
+        return step.name in ("arith.extsi", "linalg.yield") or step.name == "arith.addi" and step.results[0].type == i32
 
     def ending(self, op):
         """What a loop returns before the last casts that make it wider."""
@@ -215,8 +223,9 @@ class Factors:
             total = total if order == wanted else self.transposed(total, [order.index(loop) for loop in wanted])
             return total if len(wanted) == len(maps[2].results) else reshaped(self.add, total, shape_of(op.results[0]))
 
+        axis_of = {loop: axis for axis, entry in enumerate(maps[2].results) for loop in read.axes_of(entry)}
         return Matrices(a, b, tuple(prod(size[loop] for loop in group) for group in (batch, rows, columns, summed)), restore,
-                        [axis for axis, entry in enumerate(maps[2].results) if read.axes_of(entry) & {*columns}])
+                        [axis_of[loop] for loop in columns if loop in axis_of])
 
 
     def with_next_loops(self, op, total, columns):
