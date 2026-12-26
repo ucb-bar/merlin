@@ -121,6 +121,24 @@ def erase_functions(rows):
         Rewriter.erase_op(function)
 
 
+def as_written(module):
+    """A copy whose placed functions scale and round as their program does, and how many calls do that in another way in ``module``
+    (:mod:`merlin.compiler.interface.rounding`), or None if there are none."""
+    from merlin.compiler.interface.operation import as_written as written, attributes, body
+
+    copy = module.clone()
+    rows = [row for row in dispatches(copy) if row.is_operation and "program" in row.attributes]
+    for row in {row.function: row for row in rows}.values():
+        step, others = written(row.step()), {key: value for key, value in row.attributes.items() if key not in ("ties", "program")}
+        block = body(step)
+        for new, old in zip(block.ops, row.block.ops, strict=True):
+            new.attributes = dict(old.attributes)
+        row.function.body.detach_block(row.block)
+        row.function.body.add_block(block)
+        row.function.attributes[PLACEMENT] = builtin.DictionaryAttr(others | attributes(step))
+    return (copy, len(rows)) if rows else None
+
+
 def materialize_tiles(module, designs, recipe, *, host=()):
     from merlin.compiler.interface.tiles import materialize_tiles
 
