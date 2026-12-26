@@ -479,25 +479,43 @@ def limits(value):
     return _source(value), lowest, highest
 
 
-def whole(value):
-    """The integer that ``value`` is in a wider type or as a float."""
+def unshifted(value):
+    """The scalar that ``value`` adds 0 to or takes 0 from, as a quantized network does for a zero point of 0. For an integer, or a number
+    that becomes one, this changes nothing."""
     value = _source(value)
-    while not _leaf(value) and value.owner.name in ("arith.extsi", "arith.sitofp"):
-        value = _source(value.owner.operands[0])
+    while not _leaf(value) and (name := computation_in(value.owner)) in ("add", "sub"):
+        first, second = value.owner.operands
+        if number(second) != 0 and (name == "sub" or number(first) != 0):
+            break
+        value = _source(first if number(second) == 0 else second)
     return value
 
 
-def scaling(value):
-    """(value, steps) for the scalar that ``value`` multiplies or divides by numbers in FP32, such as ("div", 9.0)."""
-    value, steps = _source(value), []
-    while not _leaf(value) and value.owner.name in ("arith.mulf", "arith.divf") and _element(value) == f32:
+def whole(value):
+    """The integer that ``value`` is in a wider type or as a float."""
+    value = unshifted(value)
+    while not _leaf(value) and value.owner.name in ("arith.extsi", "arith.sitofp"):
+        value = unshifted(value.owner.operands[0])
+    return value
+
+
+def scaling(value, limited=False):
+    """(value, steps) for the scalar that ``value`` multiplies or divides by numbers in FP32, such as ("div", 9.0). If the result is
+    ``limited`` to 0 and above, a relu in front of positive numbers makes no difference and is left out."""
+    value, steps = unshifted(value), []
+    while not _leaf(value) and _element(value) == f32:
+        if limited and limits(value)[1:] == (0, np.inf) and all(factor > 0 for _, factor in steps):
+            value = unshifted(limits(value)[0])
+            continue
+        if value.owner.name not in ("arith.mulf", "arith.divf"):
+            break
         name, (first, second) = computation_in(value.owner), value.owner.operands
         if name == "mul" and number(second) is None:
             first, second = second, first
         if number(second) is None or name == "div" and not number(second):
             break
         steps.insert(0, (name, float(number(second))))
-        value = _source(first)
+        value = unshifted(first)
     return value, steps
 
 
@@ -525,7 +543,7 @@ def scaled_integer(value):
     if _leaf(value) or value.owner.name != "arith.mulf" or _element(value) != f32:
         return None
     for number_, other in (value.owner.operands, value.owner.operands[::-1]):
-        other = _source(other)
+        other = unshifted(other)
         if (scale := number(number_)) is not None and not _leaf(other) and other.owner.name == "arith.sitofp":
             return other.owner.operands[0], float(scale)
     return None
@@ -537,7 +555,7 @@ def rounded(value):
     value = _source(value)
     if _leaf(value) or value.owner.name != "arith.fptosi" or _element(value) != IntegerType(8):
         return None
-    before = _limited(value.owner.operands[0])[0]
+    before = _limited(unshifted(_limited(value.owner.operands[0])[0]))[0]
     points = np.concatenate([np.arange(-300, 300) / 2, np.arange(-300, 300) / 2 + 0.25, [-1e30, 1e30]])
     try:
         found = np.broadcast_to(_evaluate(value, {before: points}), points.shape)
@@ -549,9 +567,13 @@ def rounded(value):
 
 def rounded_to_int8(value):
     """(float, lowest) if ``value`` is this float, rounded to the nearest integer or the even one of two, and limited to
-    ``lowest`` and 127, where the lowest number is -128 or 0. None for anything else."""
+    ``lowest`` and 127, where the lowest number is -128 or 0. It is also 0 for a relu that positive numbers scale after it. None for
+    anything else."""
     found = rounded(value)
-    return found[:2] if found and found[1] in (-128, 0) and found[2] == 127 else None
+    if not found or found[1] not in (-128, 0) or found[2] != 127:
+        return None
+    inner, steps = scaling(found[0])
+    return found[0], 0 if limits(inner)[1:] == (0, np.inf) and all(factor > 0 for _, factor in steps) else found[1]
 
 
 def saturated(value):

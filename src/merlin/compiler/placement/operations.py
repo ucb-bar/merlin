@@ -24,6 +24,9 @@ This is also how two int8 tensors with a scale each are added. The operation mul
 tensor with which the sum is closer to the program's. A pair of scales stays on the host if a result could be off by more than the
 design accepts, or if the settings of the operation have no room for it.
 
+A quantized network scales int8 numbers in FP32 around every operation and adds a zero point. If that is 0, it is no step. Only
+the scales are left, and a pooling needs none if they take each other back.
+
 The mean of a window is a sum of an image and a loop that divides it. If this loop goes on with the rounded mean, it is split behind it.
 Padding that a program writes around an image becomes a part of the pooling, if the added numbers change no result and the device adds
 them as well.
@@ -41,7 +44,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from math import inf, isfinite, prod
+from math import isfinite, prod
 
 from xdsl.dialects import arith, func, linalg, tensor
 from xdsl.dialects.builtin import (AnyFloat, ArrayAttr, DenseArrayBase, DictionaryAttr, FloatAttr, IntegerAttr, IntegerType, StringAttr,
@@ -56,7 +59,7 @@ from merlin.compiler.discovery import steps as read
 from merlin.compiler.interface import operation as placed
 from merlin.compiler.interface.operation import ELEMENT, GROUP, WHOLE, Step
 from merlin.compiler.interface.pooling import COMBINE, Pool, start_of
-from merlin.compiler.interface.rounding import Rounding, accepted, product, shared
+from merlin.compiler.interface.rounding import Rounding, accepted, cancels, product, shared
 from merlin.compiler.normalize.canonical import RESHAPES, pure
 from merlin.compiler.normalize.reshape import kind_of, reshaped, shape_of
 from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, ELEMENTWISE, REDUCTION
@@ -209,7 +212,7 @@ class _Selection:
         op = value.owner
         until = None if value is until else until
         if until is None and (chain := self.chain(value)) is not None:
-            return chain
+            return self.unscaled(chain)
         if op.name in ("linalg.index", "tensor.extract"):
             return Host(op, tuple(self.term(operand) for operand in op.operands[1:]))
         if op.regions or not op.name.startswith(("arith.", "math.")):
@@ -272,6 +275,18 @@ class _Selection:
                     return Chain(limits[0], (inner, *map(float, found[1:])))
         return None
 
+    def unscaled(self, chain):
+        """The int8 numbers that a chain starts from if it only scales them and takes this back, up to an error that is too small to give
+        other numbers. Otherwise the chain, also if the checks look for the rounding of this loop by its mark."""
+        if chain.offer.kinds != ("mul", "quantize") or chain.offer.elements != ("i8", "i8") or ANCHOR in self.op.attributes or (
+                chain.program is None or len(chain.program.steps[0]) == 1 or not abs(chain.arguments[1] - 1) < 1 / 512):
+            return chain
+        numbers = chain.arguments[0]
+        if isinstance(numbers, BlockArgument):
+            loop = numbers.block.parent_op()
+            return Read(loop.operands[numbers.index], self.maps(loop)[numbers.index])
+        return numbers
+
     def follow(self, offer, value, rounded=None):
         """An operation on integers with its arguments if it computes this value. If its design accepts another rounding, it takes int8
         numbers in every way that a program can write this (``free``). ``rounded`` has the float before the rounding, and the lowest
@@ -290,7 +305,8 @@ class _Selection:
                     return None
                 value, limit = found
             elif offer.kinds[place + 1:place + 2] == ("quantize",):
-                if (found := self.scaled(offer, value, free)) is None or limit == 0 and is_number(found[1]) and not found[1] > 0:
+                found = self.scaled(offer, value, free, limit == 0)
+                if found is None or limit == 0 and is_number(found[1]) and not found[1] > 0:
                     return None
                 value, scale, rounds = found
                 after.insert(0, scale)
@@ -310,19 +326,15 @@ class _Selection:
                 after.insert(0, float(number))
         return self.complete(offer, (self.leaf(value, element, free), *after), rounds) if limit != 0 else None
 
-    def summed(self, offer, value, rounded=None):
-        """The same for an operation that adds two tensors with a scale each. Either one can be the first, which gets the ratio of the
-        scales. The one with the smaller error does."""
+    def pair(self, offer, value, rounded, names):
+        """(two tensors, the steps that scale each, those after) if one of these computations takes two int8 tensors that the program has
+        scaled, or None."""
         if (found := rounded or read.rounded_to_int8(value)) is None:
             return None
         (value, limit), element = found, placed.ELEMENTS[offer.elements[0]]
-        value, both = read.scaling(value)
-        inner, *limits = read.limits(value)
-        if limit and limits == [0, inf]:
-            limit, (value, more) = 0, read.scaling(inner)
-            both = more + both
+        value, both = read.scaling(value, limit == 0)
         if (limit == 0) != ("max" in offer.kinds) or limit == 0 and product(both) < 0 or isinstance(value, BlockArgument) or (
-                value.owner.name not in ("arith.addf", "arith.subf") or kind_of(value) != f32):
+                value.owner.name not in names or kind_of(value) != f32):
             return None
         parts = [read.scaling(part) for part in value.owner.operands]
         if value.owner.name == "arith.subf":
@@ -330,7 +342,15 @@ class _Selection:
         tensors, steps = [self.leaf(part, element, True, before) for part, before in parts], [tuple(part) for _, part in parts]
         if None in tensors or any(map(is_number, tensors)) or not any(steps):
             return None
-        ways = [(tensors[one], tensors[1 - one], (steps[one], steps[1 - one], *([tuple(both)] if both else []))) for one in (0, 1)]
+        return tensors, steps, tuple(both)
+
+    def summed(self, offer, value, rounded=None):
+        """The same for an operation that adds two tensors with a scale each. Either one can be the first, which gets the ratio of the
+        scales. The one with the smaller error does."""
+        if (found := self.pair(offer, value, rounded, ("arith.addf", "arith.subf"))) is None:
+            return None
+        tensors, steps, both = found
+        ways = [(tensors[one], tensors[1 - one], (steps[one], steps[1 - one], *([both] if both else []))) for one in (0, 1)]
         if not (found := [(way[0], one) for one, (*_, rows) in enumerate(ways) if (way := shared(offer, rows))]):
             return None
         first, second, rows = ways[min(found)[1]]
@@ -363,19 +383,24 @@ class _Selection:
         numbers = [read.number(part) for part in found]
         return tuple(part if number is None else sign * number for part, number in zip(found, numbers, strict=True))
 
-    def scaled(self, offer, value, free):
-        """(integer, scale, how a step rounds) for a float that is a scaled integer, or None. With ``free`` it can have several factors."""
-        value, steps = read.scaling(value) if free else read.scaled_integer(value) or (None, None)
+    def scaled(self, offer, value, free, limited):
+        """(integer, scale, how a step rounds) for a float that is a scaled integer, or None. With ``free`` it can have several factors.
+        ``limited`` is as in :func:`merlin.compiler.discovery.steps.scaling`."""
+        value, steps = read.scaling(value, limited) if free else read.scaled_integer(value) or (None, None)
+        if free and isinstance(value, BlockArgument) and len(offer.kinds) == 2:
+            value = self.leaf(value, placed.ELEMENTS[offer.elements[0]], free, steps)
         rounds = None if value is None else accepted(offer, "even", (tuple(steps),) if free else steps)
         return None if rounds is None else (value, *rounds)
 
     def leaf(self, value, element, free=False, steps=None):
         """The term for an integer of the type ``element`` that this value is, or None if it is a wider one. If it is scaled in a loop of
         its own before it is repeated, that goes in front of ``steps``, or gives None without them."""
+        if isinstance(value, Read):
+            return value
         if is_number(value):
             most = 1 << element.width.data - 1
             return float(value) if -most <= value < most and value == int(value) else None
-        value = read.source(value)
+        value = read.unshifted(value)
         while kind_of(value) != element:
             if isinstance(value, BlockArgument) and free:
                 loop = value.block.parent_op()
@@ -383,7 +408,7 @@ class _Selection:
                 return None if source is None else Read(source, self.maps(loop)[value.index])
             if isinstance(value, BlockArgument) or value.owner.name not in ("arith.extsi", *(["arith.sitofp"] if free else [])):
                 return None
-            value = read.source(value.owner.operands[0])
+            value = read.unshifted(value.owner.operands[0])
         if self.rounds and not isinstance(value, BlockArgument) and (loop := value.owner.parent_op()) is not self.op and (
                 loop is not None and ANCHOR in loop.attributes):
             return Read(loop.results[0], AffineMap.identity(len(shape_of(loop.results[0]))))
@@ -735,23 +760,23 @@ class _Selection:
             self.replace([way])
 
     def pooling(self):
-        """The largest or smallest number in each window of an image, if the device has an operation for it."""
+        """The largest or smallest number in each window of an image, if the device has an operation for it. A program can also look for it
+        among int8 numbers that it has scaled in FP32. It is the same one, and is scaled after the operation then."""
         op = self.op
         found = pooled(op, self.maps(op)) if self.device.windows and len(op.results) == 1 else None
         if found is None or found[0] == "add" or found[1].whole and not self.rounds:
             return False
         kind = kind_of(op.operands[0])
-        return self.pool(op, found[0], found[1], kind, start_of(found[0], kind))
+        return self.pool(op, *found, kind if isinstance(kind, IntegerType) else IntegerType(8))
 
     def average(self):
         """The mean of each window of an image, if the device has an operation for it."""
         found = self.averaged(self.op.regions[0].block.last_op.operands[0])
-        return found is not None and self.pool(found[0], "mean", found[1], IntegerType(8), 0)
+        return found is not None and self.pool(found[0], "mean", found[1], IntegerType(8), found[2])
 
     def averaged(self, value):
-        """(the loop that adds the numbers up, its windows) if this int8 number of a loop is the mean of a window of an image, or None.
-        The loop divides the sums and rounds them. FP32 has to hold the sum of a window exactly, and the program may also multiply it by
-        1 / size."""
+        """(the loop that adds the numbers up, its windows, the steps after it) if this int8 number of a loop is a scaled sum of a window of
+        an image, or None. The program divides the sums or multiplies them by 1 / size. It can also scale the image before."""
         op, offers = self.op, [offer for offer in self.device.windows if offer.averages]
         if not offers or len(op.results) != 1 or not _plain(self.maps(op)[-1]):
             return None
@@ -761,8 +786,10 @@ class _Selection:
         if name != "add" or not any(offer.fits(windows.window, windows.strides) for offer in offers):
             return None
         size = prod(windows.window)
-        alike = size * 128 <= 1 << 24 and read.round_alike(steps, [("div", size)], range(-128 * size, 128 * size))
-        return (adds, windows) if alike else None
+        if size >= 1 << 16:
+            return None
+        same = read.round_alike(steps, [("div", size)], range(-128 * size, 128 * size))
+        return adds, windows, [("div", size)] if same else steps
 
     def split(self):
         """A loop can go on with the mean of a window after it has rounded it, for example widen it for a sum. Then it becomes two loops,
@@ -819,24 +846,37 @@ class _Selection:
                 return None
             value = op.regions[0].block.last_op.operands[0]
 
-    def pool(self, op, name, windows, kind, outside):
-        """Give the image that ``op`` pools to the device, for the result of this loop. ``outside`` is the number that the device adds
-        around an image. If the program writes it there, the operation does that too, if it can."""
-        image = self.integers(op, 0, kind)
-        around = padding(op.operands[0] if image is None else image, outside)
-        source = around and self.integers(around[0], 0, kind)
+    def pool(self, op, name, windows, kind, after=()):
+        """Give the image that ``op`` pools to the device, for the result of this loop. If the program writes the number around the image
+        that changes no result, or 0 for a mean, the operation does that too, if it can. ``after`` has what scales the sums of a mean."""
+        inner, before = [], []
+        image = self.integers(op, 0, kind, before)
+        around = padding(op.operands[0] if image is None else image, 0 if name == "mean" else start_of(
+            name, kind_of(op.operands[0]) if image is None else kind))
+        source = around and self.integers(around[0], 0, kind, inner)
         goal, order = [shape_of(op.results[0])[axis] for axis in windows.result], windows.order
-        for value, pads in ((source, around and windows.pads(around[1])), (image, (0, 0, 0, 0))):
+        for value, pads, steps in ((source, around and windows.pads(around[1]), [*inner, *(before if image is not None else [])]),
+                                   (image, (0, 0, 0, 0), before)):
+            size, rows = prod(windows.window), ()
+            if name == "mean" and (steps or after != [("div", size)]):
+                rows = tuple(steps), tuple(after)
+            if any(factor <= 0 for _, factor in steps) or rows and not cancels(sum(rows, ()), size):
+                continue
             for offer in self.device.windows if value is not None and pads is not None else ():
                 if offer.kind.rpartition("_")[2] != name or offer.element != str(kind) or not offer.fits(
-                        windows.window, windows.strides, pads) or (rounds := accepted(offer, "even")) is None:
+                        windows.window, windows.strides, pads) or (rounds := accepted(offer, "even", rows)) is None:
                     continue
                 step = Pool(offer.operation, offer.kinds, windows.image([shape_of(value)[axis] for axis in order]), windows.window,
                             windows.strides, str(kind), pads, **rounds[1])
                 if [size for size in step.result if size > 1] == [size for size in goal if size > 1]:
                     call = self.call(step, [self.turned(value, order)])
                     result = self.turned(self.reshape(call.results[0], goal), [windows.result.index(axis) for axis in range(len(goal))])
-                    self.put(self.reshape(result, shape_of(self.op.results[0])), self.op.results[0])
+                    result = self.reshape(result, shape_of(self.op.results[0]))
+                    if kind_of(self.op.results[0]) != kind:
+                        result = self.loop([result], [AffineMap.identity(len(shape_of(result)))], f32, shape_of(result),
+                                           lambda inside, found, by=tuple(steps): placed.multiplied(
+                                               inside, placed.cast(inside, found[0], f32), by))
+                    self.put(result, self.op.results[0])
                     return True
         return False
 
@@ -854,7 +894,7 @@ class _Selection:
     def replace(self, terms):
         """Compute the results of the loop with ``terms`` instead, if the device does some of it."""
         if any(is_number(term) for term in terms) or not any(
-                isinstance(part, (tuple, Chain)) for term in terms for part in _inside(term)):
+                isinstance(part, (tuple, Chain, Read)) for term in terms for part in _inside(term)):
             return
         for term in terms:
             self.allowed(term)
@@ -1023,8 +1063,6 @@ def pooled(op, maps):
     found = read.combined(inside.last_op.operands[0], inside.args[-1])
     if found is None or found[0] not in (*COMBINE, "add") or read.whole(found[1]) is not inside.args[0] or any(
             not isinstance(entry, AffineDimExpr) for entry in whole.results):
-        return None
-    if found[0] != "add" and not isinstance(kind_of(op.results[0]), IntegerType):
         return None
     kept = [entry.position for entry in whole.results]
     sizes = {entry.position: size for amap, value in zip(maps, op.operands) for entry, size in zip(

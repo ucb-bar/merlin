@@ -3,8 +3,9 @@
 Both are the same, unless a design rounds in its own way and says in nums.py how far off that may be: the ``conversions`` of the integer
 format then name a ``tolerance``. The placed function computes what the hardware does, so that a compiler can be right to the last
 bit. Its attribute ``program = {ties = "even", scale = 0.3 : f32}`` keeps what the program says, for a check of everything else.
-Several factors in a row are ``scale = ["mul", 0.3 : f32, "div", 1.7 : f32]``, since each step rounds to FP32. A sum of two tensors with a
-scale each has one entry for either tensor and, if the program also scales the sum, one for that: ``scale = [0.43 : f32, 0.71 : f32]``.
+Several factors in a row are ``scale = ["mul", 0.3 : f32, "div", 1.7 : f32]``, since each step rounds to FP32. A sum of two
+tensors with a scale each has one entry for either tensor, such as ``scale = [0.43 : f32, 0.71 : f32]``, and one more for what the
+program does after it. An average has one for the steps before it adds the numbers up, and one for those after it with the division.
 
 * A module in which every placed function computes that (:func:`merlin.compiler.placement.outlined.as_written`) has to equal the program.
 * Each operation by itself has to be within its tolerance on the same inputs (:func:`differences`). If it takes a scale for each
@@ -21,15 +22,15 @@ from math import prod
 
 from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, FloatAttr, StringAttr, f32
 
-from merlin.contracts.isa.realize import holds, is_number, nearest
+from merlin.contracts.isa.realize import WindowOffer, holds, is_number, nearest
 from merlin.contracts.numerics.data_format import F32
 
 
 @dataclass(frozen=True)
 class Rounding:
     """Where halves go, "even" or "away", and ``steps``, which scale the number in FP32: a row of ("mul", number) and ("div", number) in the
-    order of the program. There is no row without a scale, usually one, and two or three for a sum of two tensors with a scale each: for
-    the first tensor, for the second one, and for the sum."""
+    order of the program. There is no row without a scale, usually one, and two or three for two tensors with a scale each: for the first
+    one, for the second one, and for their sum. An average has two: for the numbers, and for their sum."""
     ties: str = "even"
     steps: tuple = ()
 
@@ -39,14 +40,17 @@ def accepted(offer, ties, steps=()):
     this (:class:`Rounding`), or None if the results would differ and the design does not accept that. For a sum with several rows, the
     scale is a pair: the ratio and the scale of the operation. ``steps`` can also be the only factor."""
     steps = ((("mul", steps),),) if is_number(steps) else steps
-    kind, scale = offer.scales_in, float(product(steps[0])) if len(steps) == 1 else None
-    if ties == offer.ties and (not steps or [name for name, _ in steps[0]] == ["mul"] and scale and (kind is None or holds(kind, scale))):
+    kind, window = offer.scales_in, isinstance(offer, WindowOffer)
+    paired = len(steps) > 1 and not window and offer.ratio is not None
+    scale = float(product(sum(steps, ()))) if steps and not window and not paired else None
+    if ties == offer.ties and (not steps or scale and [[name for name, _ in row] for row in steps] == [["mul"]] and (
+            kind is None or holds(kind, scale))):
         return scale, {"ties": ties, "program": None}
-    if len(steps) > 1:
+    if paired:
         _, scale = shared(offer, steps) or (None, None)
-    elif steps:
+    elif scale is not None:
         scale = nearest(F32 if kind is None else kind, scale)
-    if offer.rounding is None or scale is None and steps:
+    if offer.rounding is None or scale is None and steps and not window:
         return None
     return scale, {"ties": offer.ties, "program": Rounding(ties, steps)}
 
@@ -54,6 +58,11 @@ def accepted(offer, ties, steps=()):
 def product(steps):
     """All factors of a row as one exact number."""
     return prod((Fraction(number) if name == "mul" else 1 / Fraction(number) for name, number in steps), start=Fraction(1))
+
+
+def cancels(steps, size=1):
+    """Do these steps together only divide by ``size``, up to the rounding of each one to FP32?"""
+    return abs(product(steps) * size - 1) <= Fraction(len(steps) + 1, 1 << 23)
 
 
 def shared(offer, steps):
@@ -142,4 +151,4 @@ def differences(module, arguments, designs, evaluate_bound=None):
     return outputs, max(largest), [*beyond]
 
 
-__all__ = ["Rounding", "accepted", "differences", "product", "rounding_attributes", "rounding_of", "shared"]
+__all__ = ["Rounding", "accepted", "cancels", "differences", "product", "rounding_attributes", "rounding_of", "shared"]

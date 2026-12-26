@@ -143,8 +143,16 @@ def check_program(source, expected):
     (["scaled_add"], f"{two_scales('mulf', 0.43, 'addf', 0.71)} {rounded('mulf', 1.0)}"),
     (["scaled_add_relu"], f"{two_scales('divf', 1.7, 'subf', 0.003)} {rounded('mulf', 1.3, 0)}"),
     ([], f"{two_scales('mulf', 901.7, 'addf', 803.3)} {rounded('mulf', 1.0)}"),
+    (["scaled_add"], f"%n = arith.constant 0.0 : f32 {two_scales('mulf', 0.43, 'addf', 0.71)} {rounded('mulf', 1.3)}".replace(
+        "%a = arith.sitofp %x0 : i8", """%o = arith.constant 0 : i64 %p = arith.extsi %x0 : i8 to i64 %q = arith.subi %p, %o : i64
+        %a = arith.sitofp %q : i64""").replace("%b = arith.sitofp %x1 : i8 to f32", """%t = arith.sitofp %x1 : i8 to f32
+        %b = arith.subf %t, %n : f32""").replace("%h = math.roundeven %g : f32", """%u = math.roundeven %g : f32
+        %h = arith.addf %u, %n : f32""")),
+    (["scale_relu"], f"""%a = arith.sitofp %x0 : i8 to f32 %s = arith.constant 0.9 : f32 %b = arith.mulf %a, %s : f32
+        %o = arith.constant 0.0 : f32 %f = arith.maximumf %b, %o : f32 {rounded('mulf', 1.3)}"""),
 ], ids=["sum", "product_divided", "saturated_sum", "number_subtracted", "limits_after_scale", "clamp", "maximum", "scale_too_large",
-        "two_factors", "two_scales", "two_scales_subtracted", "two_scales_too_large"])
+        "two_factors", "two_scales", "two_scales_subtracted", "two_scales_too_large", "zero_points_of_0",
+        "relu_between_scales"])
 def test_a_step_on_int8_numbers_is_placed_however_the_program_writes_and_rounds_it(expected, compute):
     check_program(f"""func.func @forward(%x: {IMAGE}, %z: {IMAGE}) -> {IMAGE} {{
       {loop("%r", [("%x", IMAGE), ("%z", IMAGE)], IMAGE, [ALL] * 3, ["parallel"] * 4, compute)}
@@ -165,23 +173,31 @@ def test_an_operand_that_is_widened_before_it_is_repeated_is_not_repeated_for_th
     assert [form for form in step.operands if form in (WHOLE, ELEMENT)] == forms
 
 
-@pytest.mark.parametrize("size, expected", [(9.0, ["average_pool"]), (8.0, [])])
-def test_the_mean_of_a_padded_image_is_one_operation_if_it_divides_by_the_size_of_the_window(size, expected):
+@pytest.mark.parametrize("scale, combine, factors, expected", [
+    (None, "addf", [9.0], ["average_pool"]), (None, "addf", [8.0], []), (0.3, "addf", [9.0, 0.3], ["average_pool"]),
+    (0.3, "maximumf", [0.3], ["max_pool"]), (0.3, "maximumf", [0.7], ["max_pool", "scale"])])
+def test_a_padded_image_is_pooled_as_int8_numbers_also_if_the_program_scales_them_before(scale, combine, factors, expected):
     padded, wide = "tensor<2x4x8x8xf32>", IMAGE.replace("i8", "f32")
-    window = "affine_map<(n, c, h, w, i, j) -> ("
+    window, before = "affine_map<(n, c, h, w, i, j) -> (", "%r = arith.sitofp %x0 : i8 to f32"
+    if scale:
+        before = f"%a = arith.sitofp %x0 : i8 to f32 %s = arith.constant {scale} : f32 %r = arith.mulf %a, %s : f32"
+    after = rounded("divf", factors[-1]).replace("%f,", "%x0,")
+    if len(factors) > 1:
+        after = f"%n = arith.constant {factors[0]} : f32 %f = arith.divf %x0, %n : f32 {rounded('divf', factors[1])}"
+    mark = "attrs = {prov.int8_conversion = 0 : i64}" if combine == "addf" else ""
     _, steps = check_program(f"""func.func @forward(%x: {IMAGE}) -> {IMAGE} {{
-      {loop("%w", [("%x", IMAGE)], wide, [ALL] * 2, ["parallel"] * 4, "%r = arith.sitofp %x0 : i8 to f32")}
-      %zero = arith.constant 0.0 : f32
-      %around = tensor.splat %zero : {padded}
+      {loop("%w", [("%x", IMAGE)], wide, [ALL] * 2, ["parallel"] * 4, before)}
+      %outside = arith.constant {"0.0" if combine == "addf" else "0xFF800000"} : f32
+      %around = tensor.splat %outside : {padded}
       %p = tensor.insert_slice %w into %around[0, 0, 1, 1] [2, 4, 6, 6] [1, 1, 1, 1] : {wide} into {padded}
       %i = tensor.empty() : tensor<3x3xf32>
       {loop("%s", [("%p", padded), ("%i", "tensor<3x3xf32>")], wide,
             [f"{window}{read})>" for read in ("n, c, h + i, w + j", "i, j", "n, c, h, w")],
-            ["parallel"] * 4 + ["reduction"] * 2, "%r = arith.addf %y, %x0 : f32")}
-      {loop("%r", [("%s", wide)], IMAGE, [ALL] * 2, ["parallel"] * 4, rounded("divf", size).replace("%f,", "%x0,"))
-          .replace("outs(%r_start : " + IMAGE + ")", "outs(%r_start : " + IMAGE + ") attrs = {prov.int8_conversion = 0 : i64}")}
+            ["parallel"] * 4 + ["reduction"] * 2, f"%r = arith.{combine} %y, %x0 : f32")}
+      {loop("%r", [("%s", wide)], IMAGE, [ALL] * 2, ["parallel"] * 4, after)
+          .replace("outs(%r_start : " + IMAGE + ")", "outs(%r_start : " + IMAGE + ") " + mark)}
       return %r : {IMAGE} }}""", expected)
-    assert [step.pads for step in steps] == [(1, 1, 1, 1)] * len(expected)
+    assert [step.pads for step in steps[:1]] == [(1, 1, 1, 1)] * len(expected[:1])
 
 
 def test_a_mean_and_the_sum_after_it_are_placed_if_one_loop_rounds_the_mean_and_widens_it():

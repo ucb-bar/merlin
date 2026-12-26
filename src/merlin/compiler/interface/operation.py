@@ -187,26 +187,28 @@ def has_ratio(names, operands):
     return names[:2] == ("mul", "add") and names[-1] == "quantize" and is_number(operands[1])
 
 
+def multiplied(block, value, steps):
+    """The value after these steps of a program: ("mul", number) and ("div", number)."""
+    for name, number in steps:
+        value = scalar(block, name, [value, number])
+    return value
+
+
 def chained(block, names, operands, ties="even", written=()):
     """The value of computations in a row, each with the value before it as its first operand. ``operands`` has values in FP32 or
     int32, and numbers. The ``mul`` before ``quantize`` scales an integer, and every other one multiplies integers exactly, except by the
     ratio of two scales. ``written`` has the rows of a program (:class:`merlin.compiler.interface.rounding.Rounding`) to scale by instead."""
-    def scaled(value, steps):
-        for name, number in steps:
-            value = scalar(block, name, [value, number])
-        return value
-
     value, *waiting = operands
     if has_ratio(names, operands):
         value, waiting[1] = (cast(block, one, SCALES_IN[ties]) for one in (value, waiting[1]))
         if written:
-            names, waiting = names[1:], [scaled(waiting[1], written[1]), *waiting[2:]]
-            value, written = scaled(value, written[0]), written[2:] or ((),)
+            names, waiting = names[1:], [multiplied(block, waiting[1], written[1]), *waiting[2:]]
+            value, written = multiplied(block, value, written[0]), written[2:] or ((),)
     for name, later in zip(names, (*names[1:], None)):
         if name == "mul" and later == "quantize" and isinstance(value, SSAValue):
             value = cast(block, value, SCALES_IN[ties])
             if written:
-                value, _ = scaled(value, written[0]), waiting.pop(0)
+                value, _ = multiplied(block, value, written[0]), waiting.pop(0)
                 continue
         if name in SCALED:
             value = scalar(block, SCALED[name], [value, waiting.pop(0)]) if waiting else value

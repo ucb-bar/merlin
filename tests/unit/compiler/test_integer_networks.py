@@ -28,8 +28,10 @@ def loop(result, inputs, output, maps, kinds, compute):
         return kind.removesuffix(">").rpartition("x")[2]
 
     numbers = ", ".join(f"%x{i}: {element(kind)}" for i, (_, kind) in enumerate(inputs))
+    zero = "0.0" if "f" in element(output) else 0
+    start = -128 if "maxsi %y" in compute else "0xFF800000" if "maximumf %y" in compute else zero
     return f"""{result}_e = tensor.empty() : {output}
-      %{result[1:]}_0 = arith.constant {-128 if "maxsi %y" in compute else "0.0" if "f" in element(output) else 0} : {element(output)}
+      %{result[1:]}_0 = arith.constant {start} : {element(output)}
       {result}_start = linalg.fill ins(%{result[1:]}_0 : {element(output)}) outs({result}_e : {output}) -> {output}
       {result} = linalg.generic {{indexing_maps = [{", ".join(maps)}], iterator_types = [{", ".join(f'"{kind}"' for kind in kinds)}]}}
         ins({", ".join(name for name, _ in inputs)} : {", ".join(kind for _, kind in inputs)}) outs({result}_start : {output}) {{
@@ -222,11 +224,16 @@ def scaled_by(scales, axis, size, before="%c", given=""):
 def test_a_product_takes_a_scale_for_each_column_or_row_and_its_bias_or_zeros(axis, size, bias, first, second):
     whole, wide = "affine_map<(r, c) -> (r, c)>", "tensor<5x6xi32>"
     added = loop("%s", [("%c", wide), ("%b", f"tensor<{size}xi32>")], wide, [whole, f"affine_map<(r, c) -> ({axis})>", whole],
-                 ["parallel"] * 2, "%r = arith.addi %x0, %x1 : i32") + "\n" if bias else ""
+                 ["parallel"] * 2, """%a = arith.addi %x0, %x1 : i32 %zero_point = arith.constant 0 : i32
+                 %r = arith.subi %a, %zero_point : i32""") + "\n" if bias else ""
+    scaled = scaled_by("%v", axis, size, "%s" if bias else "%c", added)
+    if bias:
+        scaled = scaled.replace("%t3 = math.roundeven %t2", """%k = arith.constant 1.0 : f32 %u = arith.mulf %t2, %k : f32
+        %t3 = math.roundeven %u""")
     takes = f"%x: tensor<5x7xi8>, %w: tensor<6x7xi8>, %v: tensor<{size}xf32>" + (f", %b: tensor<{size}xi32>" if bias else "")
     source, _, module = placed(f"""func.func @forward({takes}) -> tensor<5x6xi8> {{
       {PRODUCT}
-      {scaled_by("%v", axis, size, "%s" if bias else "%c", added)}
+      {scaled}
       return %q : tensor<5x6xi8> }}""", NVDLA)
     step, = (call.step() for call in outlined.dispatches(module))
     assert (step.operation, step.first, step.second, step.scale, step.bias) == ("matmul_per_channel", first, second, None, "i32")

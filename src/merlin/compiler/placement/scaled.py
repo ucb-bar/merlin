@@ -133,15 +133,15 @@ class _Steps(_Selection):
     that is larger than ``most``."""
     most = 1 << 22
 
-    def scaled(self, offer, value, free):
+    def scaled(self, offer, value, free, limited):
         """(integer, scale, the factors of the program) for a scaled sum, or None. The scale is a number, or what a loop reads from a
-        tensor."""
-        value, steps = read.scaling(value)
-        if not steps and not isinstance(value, BlockArgument) and value.owner.name == "arith.mulf":
+        tensor. Behind a tensor, a program can still multiply by 1, which is a quantization with the scale 1."""
+        value, steps = read.scaling(value, limited)
+        if all(number == 1 for _, number in steps) and not isinstance(value, BlockArgument) and value.owner.name == "arith.mulf":
             for whole, scale in (value.owner.operands, value.owner.operands[::-1]):
-                whole, scale = read.source(whole), read.source(scale)
+                whole, scale = read.unshifted(whole), read.source(scale)
                 if not isinstance(whole, BlockArgument) and whole.owner.name == "arith.sitofp" and isinstance(scale, BlockArgument):
-                    return whole.owner.operands[0], scale, {}
+                    return read.whole(whole), scale, {}
         if isinstance(value, BlockArgument) or value.owner.name != "arith.sitofp":
             return None
         if offer.rounding is None and [name for name, _ in steps] != ["mul"]:
@@ -151,7 +151,7 @@ class _Steps(_Selection):
             steps = [("mul", read.one_scale(steps, np.arange(-most, most + 1)))]
             if None in steps[0]:
                 return None
-        return value.owner.operands[0], float(product(steps)), {"program": Rounding("even", (tuple(steps),))}
+        return read.whole(value), float(product(steps)), {"program": Rounding("even", (tuple(steps),))}
 
 
 class _Sums(Factors):
