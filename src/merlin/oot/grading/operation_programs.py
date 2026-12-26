@@ -13,7 +13,8 @@ Integers have one right result, which the body of the placed operation gives. Th
 an operation that pools (:mod:`merlin.compiler.interface.pooling`).
 
 A matrix product of small floats (:mod:`merlin.compiler.interface.product`) has the exact result of each array of the design. If
-they differ, the expected result is a tuple of them, and each number has to be equal to that of one array.
+they differ, the expected result is a tuple of them, and each number has to be equal to that of one array. Some rows and columns are
+zeros, of either sign. After the first round every second program has two products that share the second factor.
 
 One program in ``LONG`` has a single operation with one long direction of ``FAR`` tiles, and ``FEW`` numbers in the others. An operation that moves numbers has programs of its own
 (:mod:`merlin.oot.grading.movement_programs`), behind those with each other operation alone.
@@ -21,6 +22,7 @@ One program in ``LONG`` has a single operation with one long direction of ``FAR`
 
 from __future__ import annotations
 
+from dataclasses import replace
 import itertools
 from math import prod
 
@@ -183,6 +185,7 @@ def _matrices(target, offer, rng, largest, sizes=None):
     else:
         many, (m, n, k) = int(rng.choice([1, 1, 1, rng.integers(2, 5)])), (_size(rng, target.tile) for _ in range(3))
     transposed, plain = bool(rng.choice(offer.layouts)), DataFormat("plain", kind)
+    zeros = [code for code in sorted(allowed) if decode(np.array(code), kind) == 0]
     factors, found = ([], []), []
     while len(found) < many:
         shapes = (m, k), (k, n)
@@ -192,6 +195,8 @@ def _matrices(target, offer, rng, largest, sizes=None):
         else:
             drawn = samples.contraction(rules[0], [plain, plain], shapes, rng, profile=str(rng.choice(["normal", "random", "corners", "cancel"])))
         codes = [np.where(np.isin(one["elements"], list(allowed)), one["elements"], 0) for one in drawn]
+        if not large and rng.integers(2):
+            codes = [np.where(rng.random(lanes) < 0.25, rng.choice(zeros, lanes), one) for one, lanes in zip(codes, ((m, 1), (1, n)))]
         values = product_results(design, offer, *(decode(one, kind) for one in codes))
         if all(inside.all() for _, inside in values):
             found.append([value for value, _ in values])
@@ -201,6 +206,17 @@ def _matrices(target, offer, rng, largest, sizes=None):
     results = [_stored(joined(one), total) for one in zip(*found, strict=True)]
     return (Product((many, m, n, k), transposed, (offer.element, offer.result), offer.operation),
             [_stored(joined(one), kind) for one in factors], [results[0] if len(results) == 1 else tuple(results)])
+
+
+def _halves(step, arguments, results, tolerance):
+    """One product as two calls, each with half of the rows and both with the same second factor, and what each call reads."""
+    (_, m, n, k), (first, second), (result,) = step.sizes, arguments, results
+    made = []
+    for rows in slice(m // 2), slice(m // 2, m):
+        part = tuple(one[rows] for one in result) if isinstance(result, tuple) else result[rows]
+        made.append((replace(step, sizes=(1, len(first[rows]), n, k)), [first[rows]], [part], tolerance))
+    made[0][1].append(second)
+    return made, [[0, 1], [2, 1]]
 
 
 def _stored(codes, kind):
@@ -299,7 +315,8 @@ def draw(design, operations, number, seed, largest=0, scales=True):
     first = operations[number % len(operations)]
     chosen = [first]
     first_round = number < len(operations)
-    if not first_round and rng.integers(2):
+    several = not first_round and rng.integers(2)
+    if several:
         others = [name for name in operations if name != first and _tolerance(offers[name][0]) == _tolerance(offers[first][0])]
         chosen += [others[place] for place in rng.permutation(len(others))[:SEVERAL - 1]]
     chosen = [offers[name][rng.integers(len(offers[name]))] for name in chosen]
@@ -310,7 +327,10 @@ def draw(design, operations, number, seed, largest=0, scales=True):
     rows = [(*_matrices(target, offer, rng, largest), None) if isinstance(offer, ProductOffer) else _operation(target, offer, rng, first_round)
             for offer in chosen]
     chosen, rows = zip(*((offer, row) for offer, row in zip(chosen, rows) if row[3] == rows[0][3]))      # a scale changes it
-    return (_label(chosen), program(design, [row[0] for row in rows]), _shape(rows), [value for row in rows for value in row[1]],
+    uses = None
+    if several and isinstance(chosen[0], ProductOffer) and rows[0][0].sizes[0] == 1 < rows[0][0].sizes[1] and largest <= 3 * target.tile:
+        chosen, (rows, uses) = chosen * 2, _halves(*rows[0])
+    return (_label(chosen), program(design, [row[0] for row in rows], uses), _shape(rows), [value for row in rows for value in row[1]],
             [value for row in rows for value in row[2]], rows[0][3])
 
 

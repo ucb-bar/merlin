@@ -53,7 +53,7 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 `lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value.
 
-A mapping in `sw.py` says how a compiler uses the array for one tile of a matrix product. The compiler gets it only if operations that it may use multiply this tile, bring the operands to it and store the result ([`mappings.py`](../src/merlin/contracts/isa/mappings.py)).
+A mapping in `sw.py` says how a compiler uses the array for one tile of a matrix product. The compiler gets it only if operations that it may use multiply this tile, bring the operands to it and store the result ([`mappings.py`](../src/merlin/contracts/isa/mappings.py)). Block-scaled products reach a compiler as such tiles. All others reach it whole, and it cuts them itself.
 
 **When a result is correct.** The rule below is a current heuristic. It will be refined later.
 
@@ -179,7 +179,7 @@ OUT=out/scratch/authored-gemmini
 merlin design export "$SPEC" --out "$OUT/spec"
 merlin design machine "$OUT/spec" --out "$OUT/machine"
 merlin design generate "$OUT/spec" --case declared_workload --out "$OUT/reference"
-merlin oot new "$OUT/oot" --target gemmini --flavor xdsl --levels tile,isa --design "$OUT/spec"
+merlin oot new "$OUT/oot" --target gemmini --flavor xdsl --levels auto --design "$OUT/spec"
 ```
 
 Notebook 02 runs this export and replays the generated tests. Gemmini derives geometry, instruction records, the raw integer equations and workload inputs from the files in `spec/`. The standalone matrix case uses SHAKE256 inputs and checks the result against an independent mathematical product. The partial tile and three-panel cases use fixed seeds.
