@@ -390,7 +390,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
     from merlin.api import _bundle
     from merlin.compiler.frontend import prepare
-    from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, verified_contract_values
+    from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, verified_tile_values
 
     if outlined is None:
         outlined = not structured
@@ -408,7 +408,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     dialects = dialects or bundle.dialects
     start = time.perf_counter()
     def verify_tiles(module):
-        return verified_contract_values(module, designs, tile_recipe)
+        return verified_tile_values(module, designs, tile_recipe)
 
     programs = prepare(bundle, elements=elements, verify_tiles=verify_tiles,
                        dialects=dialects, storage_type=storage_type)
@@ -466,9 +466,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         stages: dict[str, str] = {}
         units = plan["placement"].get("units", [design.name for design in designs])
         by_isa = outlined and plan["placement"].get("operations", True)
-        elementwise_designs = [design for design in designs if outlined and not by_isa and design.name in units]
-        normalized = normalize(prepared, elementwise_designs=elementwise_designs,
-                               supports_region=supports_region)
+        normalized = normalize(prepared)
         lap("normalize")
         if keep_stages:
             stages["normalized"] = normalized.text
@@ -540,8 +538,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             source_sha = sha256_file(bundle.path / "bundle.json") if bundle else prepared.prepared_sha256
             identity = [source_sha, prepared.name, normalized.record()["weight_layouts"]]
         placement = place(text, designs, plan["placement"], benchmark=benchmark, identity=identity,
-                          dialects=dialects, tile_recipe=tile_recipe, supports_region=supports_region,
-                          elementwise=outlined)
+                          dialects=dialects, tile_recipe=tile_recipe, supports_region=supports_region)
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None)

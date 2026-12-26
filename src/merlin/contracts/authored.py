@@ -6,13 +6,10 @@ import hashlib
 import importlib
 import importlib.abc
 import importlib.util
-import inspect
-import json
 from pathlib import Path
 import sys
 from threading import RLock
 
-from .io import load_design
 from .model import Design, VIEWS
 
 
@@ -55,7 +52,7 @@ class _Sources(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 _design_import = RLock()
 
 
-def _load_bundled(root, **options):
+def _load_bundled(root):
     """Assemble a trusted design package and record the sources that were read."""
     root = Path(root).resolve()
     paths = sorted(root.glob("*.py"))
@@ -67,24 +64,9 @@ def _load_bundled(root, **options):
     with _design_import:
         sys.meta_path.insert(0, finder)
         try:
-            build = importlib.import_module(name).build
-            if not set(options) <= set(inspect.signature(build).parameters):
-                raise ValueError(f"{root.parent.name} declares no {', '.join(sorted(options))} selection")
-            record = build(**options)
+            record = importlib.import_module(name).build()
         finally:
             sys.meta_path.remove(finder)
             for key in [key for key in list(sys.modules) if key == name or key.startswith(name + ".")]:      # other threads import
                 del sys.modules[key]
     return _from_record(record, {key: hashlib.sha256(value).hexdigest() for key, value in sources.items()})
-
-
-def load_for_generation(directory, *, profile=None):
-    """Load a design. A profile selects a variant that a bundled design declares."""
-    if profile is None:
-        return load_design(directory)
-    if not bundled(directory):
-        raise ValueError("a profile requires a bundled design package")
-    data = Path(profile).read_bytes()
-    design = _load_bundled(directory, profile=json.loads(data))
-    design.source_hashes["profile.json"] = hashlib.sha256(data).hexdigest()
-    return design

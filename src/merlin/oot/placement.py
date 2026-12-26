@@ -59,8 +59,8 @@ class PlacedProgram:
         for row in rows:
             if row.schedule or row.retained_operand or row.is_tile:
                 raise ValueError("grouped calls do not support specialized layout or residency adapters")
-            if not (row.is_elementwise or row.is_operation) and any(product.operands != (0, 1) or product.bias is not None
-                                              for product in row.projections()):
+            if not row.is_operation and any(product.operands != (0, 1) or product.bias is not None
+                                            for product in row.projections()):
                 raise ValueError("grouped calls require original dense argument layouts and no implicit adaptation")
         bind_group_calls(self.module, ir.entry_function(self.module), [row.call for row in rows], symbol)
         self._bound.update(checked.indices)
@@ -89,8 +89,6 @@ class PlacedProgram:
                 "image_permutation": conv.image_permutation, "weight_permutation": conv.weight_permutation,
                 "transpose_output": conv.transpose_output,
             }
-        elif dispatch.is_elementwise:
-            row["elementwise"] = asdict(dispatch.elementwise())
         elif dispatch.is_operation:
             row["operation"] = dispatch.step().record()
         elif not dispatch.is_tile:

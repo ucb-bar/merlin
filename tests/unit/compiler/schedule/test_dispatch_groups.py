@@ -1,108 +1,49 @@
-"""Exact elementwise placement keeps BF16 round boundaries visible to the graph."""
+"""Several placed dispatches in a row become one call of a device routine, also inside of a branch."""
 
-from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 import pytest
-from xdsl.dialects import arith, builtin, func, scf, tensor
-from xdsl.dialects.linalg.ops import GenericOp, YieldOp
+from xdsl.dialects import builtin, func, scf
 from xdsl.ir import Block
-from xdsl.ir.affine import AffineMap
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import FrontendProgram, ir
-from merlin.compiler.placement import outlined
-from merlin.compiler.interface.elementwise import witness
 from merlin.compiler.pipeline import lower_prepared
+from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
-from merlin.oot.grading import dispatch_commands, probe
 from merlin.oot.placement import PlacedProgram
-from merlin.oot.repository import dispatch_checks, forms
-from merlin.oot.repository.manifest import Manifest
-from merlin.verification.reference import evaluate, storage_dtype
+from merlin.oot.repository import dispatch_checks
 
 
 MX = Path(__file__).resolve().parents[4] / "examples/designs/mx_gemmini/spec"
-ATLAS = MX.parent.parent / "atlas/spec"
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def spec():
-    base = load_design(MX)
-    semantics = {"scalar_bf16": {"format": "bf16", "rounding": "nearest_even", "operations": ["add", "multiply"]}}
-    implementation = {"vpu_scalar": {
-        "semantics": "scalar_bf16", "columns": 8, "max_rows": 64,
-        "instruction": {"id": "VPU_EXEC", "payload": "vpu_exec", "register": "rs2", "selector": "op",
-                        "immediate": "immediate", "rows": ["rs1", "rows"], "opcodes": {"add": 3, "multiply": 4}},
-    }}
-    return replace(base, numerics=base.numerics | {"elementwise": semantics},
-                   software=base.software | {"elementwise_mappings": implementation})
+    return load_design(MX)
 
 
 def placed_chain(spec):
-    module = ir.parse(witness(spec, "vpu_scalar", "multiply", 17))
-    mix = ir.parse(witness(spec, "vpu_scalar", "add", 17))
-    entry = ir.entry_function(module)
-    first, return_ = tuple(entry.body.block.ops)
-    second = next(op for op in mix.ops if isinstance(op, func.FuncOp) and outlined.PLACEMENT in op.attributes)
-    second = second.clone()
-    second.properties["sym_name"] = builtin.StringAttr("second")
-    module.body.block.add_op(second)
-    add = func.CallOp("second", first.results, first.result_types)
-    entry.body.block.insert_op_before(add, return_)
-    return_.operands = add.results
+    """``x * 1.125 + 1.125``, which the ISA has an operation for each step of."""
+    steps = "".join(f"""
+      %{result} = linalg.generic {{indexing_maps = [affine_map<(r, c) -> (r, c)>, affine_map<(r, c) -> (r, c)>],
+          iterator_types = ["parallel", "parallel"]}} ins(%{value} : tensor<17x8xbf16>) outs(%empty : tensor<17x8xbf16>) {{
+        ^bb0(%lane: bf16, %unused: bf16):
+          %r = arith.{step} %lane, %number : bf16
+          linalg.yield %r : bf16
+      }} -> tensor<17x8xbf16>""" for result, value, step in (("product", "x", "mulf"), ("sum", "product", "addf")))
+    source = FrontendProgram.from_prepared_ir("chain", f"""
+    func.func @forward(%x: tensor<17x8xbf16>) -> tensor<17x8xbf16> {{
+      %number = arith.constant 1.125 : bf16
+      %empty = tensor.empty() : tensor<17x8xbf16>{steps}
+      return %sum : tensor<17x8xbf16>
+    }}""")
+    module = ir.parse(lower_prepared(source, [spec]).text)
+    assert [row.mapping for row in outlined.dispatches(module)] == ["vpu_muls", "vpu_adds"]
     return module
 
 
-def test_unary_dispatch_checks_the_lane_equation_and_instruction_policy():
-    design = load_design(ATLAS)
-    source = witness(design, "relu", "clear_negative_bf16", design.software["configuration"]["tile"])
-    module = ir.parse(source)
-    body = outlined.dispatches(module)[0].block
-    cmp = next(op for op in body.walk() if isinstance(op, arith.CmpiOp))
-    cmp.properties["predicate"] = builtin.IntegerAttr(4, builtin.i64)  # one changed signed comparison
-    with pytest.raises(ValueError, match="does not match"):
-        outlined.verify(module, [design])
-
-    isa = {**design.isa, "instructions": [
-        {**instruction, "compiler_use": {"policy": "forbidden", "reason": "disabled test profile"}}
-        if instruction["id"] == "VRELU" else instruction for instruction in design.isa["instructions"]
-    ]}
-    with pytest.raises(ValueError, match="VRELU.*forbidden"):
-        replace(design, isa=isa)
-
-
-def test_elementwise_schedule_preserves_rounding_and_host_boundary(spec):
-    source = ir.print_generic(placed_chain(spec))
-    placed = PlacedProgram(source, spec)
-    left, right = placed.schedule.record()["steps"]
-    assert left["outputs"] == right["inputs"]
-    assert (left["completion"], right["completion"]) == ("host", "host")
-    assert not placed.schedule.record()["residency_requests"]
-    implementations = placed.contracts()
-    assert [r["elementwise"]["operation"] for r in implementations] == ["multiply", "add"]
-    assert all(r["elementwise"]["immediate_bits"] == 0x3f90 for r in implementations)
-    inputs = np.linspace(-1, 1, 136, dtype=np.float32).reshape(17, 8).astype(storage_dtype("bf16"))
-    intermediate = (inputs.astype(np.float32) * 1.125).astype(inputs.dtype)
-    expected = (intermediate.astype(np.float32) + 1.125).astype(inputs.dtype)
-    actual, = evaluate(placed.module, [inputs])
-    np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
-
-    placed.bind(0, "run_multiply")
-    placed.bind(1, "run_add")
-    graph, symbols = placed.host_graph()
-    assert symbols == {"0": "run_multiply", "1": "run_add"}
-    verified = dispatch_checks.verify_program(source, graph, symbols, device_symbols=set(symbols.values()))
-    assert verified["program_schedule_sha256"] == placed.schedule.sha256
-    contracts = {}
-    assert list(dispatch_checks.requirements(source, contracts=contracts)) == [0, 1]
-    with pytest.raises(ValueError, match="qualified storage and completion verifier"):
-        dispatch_commands.verify(spec, None, None, contracts[0], (), ())
-    assert [row["form"] for row in forms.forms_of(source)] == ["dispatch_elementwise"] * 2
-
-
-def test_grouped_elementwise_call_has_exact_external_abi(spec, tmp_path, monkeypatch):
+def test_a_group_has_exactly_the_abi_of_its_routine(spec, tmp_path, monkeypatch):
     from merlin.compiler.schedule import program
 
     source = ir.print_generic(placed_chain(spec))
@@ -206,7 +147,7 @@ def test_grouped_schedule_checks_adjacent_singleton_device_abi(spec):
     placed.bind(0, "device_single")
     placed.bind_group((1, 2), "device_group")
     host, symbols = placed.host_graph()
-    assert symbols == {"0": "device_single"}
+    assert symbols == {}
     command = 'llvm.inline_asm has_side_effects ".insn r 0x7b, 3, 33, x0, x0, x0", "~{memory}" : () -> ()'
     device = f"""module {{
       llvm.func @device_single(%a: !llvm.ptr, %single_result: !llvm.ptr) {{
@@ -229,7 +170,7 @@ def test_grouped_schedule_checks_adjacent_singleton_device_abi(spec):
         )
 
 
-def test_grouped_elementwise_cannot_cross_host_work(spec):
+def test_a_group_cannot_cross_host_work(spec):
     from merlin.compiler.schedule import program
 
     module = placed_chain(spec)
@@ -400,7 +341,7 @@ def test_dispatch_group_refuses_repeated_scope_even_with_adjacent_device_steps()
         group(schedule, (0, 1))
 
 
-def test_grouped_elementwise_exports_live_intermediate_to_host_and_return(spec):
+def test_a_group_exports_an_intermediate_that_the_host_reads(spec):
     from xdsl.dialects import bufferization, memref
 
     module = placed_chain(spec)
@@ -441,152 +382,6 @@ def test_grouped_elementwise_exports_live_intermediate_to_host_and_return(spec):
         )
 
 
-def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypatch):
-    manifest = Manifest(spec.name, "xdsl", "merlin.placed", (), (), "", (), outlined_dispatches=True)
-    monkeypatch.setattr("merlin.contracts.load_design", lambda _: spec)
-    arms = probe.draw(count=2, seed=14, kinds=("dispatch_elementwise",), max_dim=5,
-                      unit=spec.name, manifest=manifest, design=MX)
-    operators = [PlacedProgram(arm.text, spec).contracts()[0]["elementwise"]["operation"] for arm in arms]
-    assert operators == ["add", "multiply"]
-    assert all(arm.shape["columns"] == 8 and 1 <= arm.shape["rows"] <= 5 for arm in arms)
-
-
-def _unplaced_chain(spec, rows):
-    module = ir.parse(witness(spec, "vpu_scalar", "multiply", rows))
-    add_module = ir.parse(witness(spec, "vpu_scalar", "add", rows))
-    product = outlined.dispatches(module)[0].block
-    append = outlined.dispatches(add_module)[0].block
-    body = func.FuncOp("forward", ([product.args[0].type], [product.args[0].type]))
-    mapper = {product.args[0]: body.args[0]}
-    for op in tuple(product.ops)[:-1]:
-        body.body.block.add_op(op.clone(mapper))
-    mapper[append.args[0]] = mapper[product.last_op.arguments[0]]
-    for op in append.ops:
-        body.body.block.add_op(op.clone(mapper))
-    return FrontendProgram.from_prepared_ir("chain", ir.print_generic(builtin.ModuleOp([body])))
-
-
-def test_automatic_elementwise_placement_has_host_fallback(spec):
-    from types import SimpleNamespace
-
-    source = _unplaced_chain(spec, 17)
-    plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    capability = SimpleNamespace(accepts=("dispatch_elementwise",), dispatch_schedules=())
-    supports = lambda region: forms.supports_region(capability, region)
-    selected = lower_prepared(source, [spec], plan, outlined=True, supports_region=supports)
-    steps = selected.program_schedule.record()["steps"]
-    assert len(steps) == 2 and steps[0]["outputs"] == steps[1]["inputs"]
-    assert all(step["completion"] == "host" and not step["eligible_results"] for step in steps)
-    placement = selected.placement["sites"]
-    assert all(row["kind"] == "elementwise" and row["alternatives"][0]["unit"] == "host" for row in placement)
-    assert len(selected.dispatch_search["selected_edges"]) == 1
-
-    capability.accepts = ("dispatch",)
-    host = lower_prepared(source, [spec], plan, outlined=True, supports_region=supports)
-    assert not host.program_schedule.dispatch_symbols
-    oversized = lower_prepared(_unplaced_chain(spec, 64), [replace(spec, software=spec.software | {
-        "elementwise_mappings": {"vpu_scalar": spec.software["elementwise_mappings"]["vpu_scalar"] | {"max_rows": 63}},
-    })], plan, outlined=True)
-    assert not oversized.program_schedule.dispatch_symbols
-    pinned = {"schema": "merlin.plan", "placement": {"sites": {placement[0]["site"]: "host"}}}
-    alternate = lower_prepared(source, [spec], pinned, outlined=True)
-    assert len(alternate.program_schedule.dispatch_symbols) == 1
-    inputs = np.linspace(-1, 1, 136, dtype=np.float32).reshape(17, 8).astype(storage_dtype("bf16"))
-    expected, = evaluate(source.module, [inputs])
-    for result in (selected, host, alternate):
-        actual, = evaluate(ir.parse(result.text), [inputs])
-        np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
-
-
-@pytest.mark.parametrize(("operation", "immediate", "error"), [("multiply", 1.1015625, None),
-    ("multiply", 0.75, "double round"), ("multiply", 1.10001, "exactly representable"),
-    ("add", 1.1015625, "double round")])
-def test_widened_scalar_recovers_only_proven_bf16_rounding(spec, operation, immediate, error):
-    module = ir.parse(witness(spec, "vpu_scalar", operation, 17))
-    region, = outlined.dispatches(module)
-    block = region.block
-    old_constant, old_splat, bf16_empty, pointwise, end = tuple(block.ops)
-    output_type = bf16_empty.tensor.type
-    wide_type = builtin.TensorType(builtin.f32, output_type.get_shape())
-    immediate_op = arith.ConstantOp(builtin.FloatAttr(immediate, builtin.f32))
-    wide_splat = tensor.SplatOp(immediate_op.result, [], wide_type)
-    wide_empty = tensor.EmptyOp([], wide_type)
-    block.insert_ops_before([immediate_op, wide_splat, wide_empty], pointwise)
-    pointwise.operands = [block.args[0], wide_splat.result, wide_empty.tensor]
-    inner = pointwise.body.block
-    x, scalar, seed = inner.args
-    x_op = arith.ExtFOp(x, builtin.f32)
-    new_scalar = Rewriter.replace_value_with_new_type(scalar, builtin.f32)
-    Rewriter.replace_value_with_new_type(seed, builtin.f32)
-    alu, yield_ = tuple(inner.ops)
-    operation_cls = arith.MulfOp if operation == "multiply" else arith.AddfOp
-    new_alu = operation_cls(x_op.result, new_scalar)
-    Rewriter.replace_op(alu, [x_op, new_alu])
-    yield_.operands = [new_alu.result]
-    wide_result = Rewriter.replace_value_with_new_type(pointwise.results[0], wide_type)
-    truncation = ir.parse(f"""module {{
-      func.func @round(%x : {wide_type}, %out : {output_type}) -> {output_type} {{
-        %y = linalg.generic {{indexing_maps = [affine_map<(d0,d1) -> (d0,d1)>, affine_map<(d0,d1) -> (d0,d1)>],
-                             iterator_types = ["parallel", "parallel"]}} ins(%x : {wide_type})
-                             outs(%out : {output_type}) {{
-          ^bb0(%value : f32, %unused : bf16):
-            %narrow = arith.truncf %value : f32 to bf16
-            linalg.yield %narrow : bf16
-        }} -> {output_type}
-        return %y : {output_type}
-      }}
-    }}""")
-    fn = ir.entry_function(truncation)
-    cast = fn.body.block.first_op.clone(value_mapper=dict(zip(fn.args, (wide_result, bf16_empty.tensor), strict=True)))
-    block.insert_op_before(cast, end)
-    end.operands = cast.results
-    Rewriter.erase_op(old_splat)
-    Rewriter.erase_op(old_constant)
-    if error is None:
-        outlined.verify(module, [spec])
-        assert region.elementwise().immediate_bits == 0x3f8d
-    else:
-        with pytest.raises(ValueError, match=error):
-            outlined.verify(module, [spec])
-
-
-@pytest.mark.parametrize("wrong", ["fastmath", "indexing", "accumulator", "residency", "missing_mapping"])
-def test_elementwise_rejects_unsupported_semantics_or_claims(spec, wrong):
-    module = ir.parse(witness(spec, "vpu_scalar", "multiply", 17))
-    region, = outlined.dispatches(module)
-    arithmetic = next(op for op in region.block.walk() if isinstance(op, arith.MulfOp))
-    pointwise = next(op for op in region.block.ops if isinstance(op, GenericOp))
-    if wrong == "fastmath":
-        arithmetic.properties["fastmath"] = arith.FastMathFlagsAttr("fast")
-    elif wrong == "indexing":
-        pointwise.properties["indexing_maps"] = builtin.ArrayAttr([
-            builtin.AffineMapAttr(AffineMap.transpose_map()), *list(pointwise.indexing_maps)[1:],
-        ])
-    elif wrong == "accumulator":
-        terminator = pointwise.body.block.last_op
-        assert isinstance(terminator, YieldOp)
-        terminator.operands = [pointwise.body.block.args[-1]]
-    else:
-        attrs = dict(region.attributes)
-        if wrong == "residency":
-            attrs["resident"] = builtin.DenseArrayBase.from_list(builtin.i64, [0])
-        else:
-            attrs["mapping"] = builtin.StringAttr("projection")
-        region.function.attributes[outlined.PLACEMENT] = builtin.DictionaryAttr(attrs)
-    with pytest.raises(ValueError, match={"fastmath": "without fastmath", "indexing": "parallel identity",
-                                         "accumulator": "cannot read an accumulator", "residency": "materialized host",
-                                         "missing_mapping": "declared elementwise mapping"}[wrong]):
-        outlined.verify(module, [spec])
-
-
-@pytest.mark.parametrize(("field", "value"), [("selector", "unknown"), ("opcodes", {"add": 16, "multiply": 4})])
-def test_elementwise_mapping_rejects_unknown_isa_meanings(spec, field, value):
-    row = spec.software["elementwise_mappings"]["vpu_scalar"]
-    edited = row | {"instruction": row["instruction"] | {field: value}}
-    with pytest.raises(ValueError, match="selector or immediate disagrees"):
-        replace(spec, software=spec.software | {"elementwise_mappings": {"vpu_scalar": edited}})
-
-
 def test_compile_record_independently_checks_group_coverage(spec, tmp_path):
     from dataclasses import asdict
     import json
@@ -597,7 +392,10 @@ def test_compile_record_independently_checks_group_coverage(spec, tmp_path):
     path = write_design(spec, tmp_path / "spec")
     repo = tmp_path / "compiler"
     scaffold.create(repo, design=path, target=spec.name, flavor="xdsl", levels=None, input="merlin.placed",
-                    host_compilation="merlin", accepts=("dispatch_elementwise",))
+                    host_compilation="merlin")
+    listed = json.loads((repo / "merlin-oot.json").read_text())
+    listed |= {"accepts": [*listed["accepts"], "dispatch_operation"], "isa_operations": ["vpu_muls", "vpu_adds"]}
+    (repo / "merlin-oot.json").write_text(json.dumps(listed))
     plan = composition.resolve(repo)
     source = ir.print_generic(placed_chain(spec))
     bound = PlacedProgram(source, spec)

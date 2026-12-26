@@ -294,13 +294,6 @@ def verified_tile_values(module, designs, recipe, mappings=None):
                      for value in (*op.operands, *op.results))
 
 
-def verified_contract_values(module, designs, recipe):
-    """Admit nonstandard storage types through each verified numerical contract."""
-    from merlin.compiler.interface.unary import verified_values
-
-    return verified_tile_values(module, designs, recipe) | verified_values(module, designs)
-
-
 def materialize_tiles(module, designs, recipe, *, host=(), device=None):
     """Materialize verified recipe-bound computations in source occurrence order."""
     from merlin.compiler.interface import _check_tensor_body

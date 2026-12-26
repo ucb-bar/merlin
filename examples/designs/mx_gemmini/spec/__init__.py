@@ -5,8 +5,8 @@ import hashlib
 from merlin.contracts.model import canonical
 
 
-def build(profile=None):
-    """The selected design record. A parsed Rocket VPU profile adds the scalar VPU binding."""
+def build():
+    """The selected design record."""
     from . import app, config, isa, nums, sw
 
     cfg = config.MxGemminiConfig()
@@ -29,8 +29,6 @@ def build(profile=None):
                                mapping=sw.PROJECTION_MAPPINGS[projection.name],
                                decoder_schedule=target.decoder_schedule.record()),
     }
-    if profile is not None:
-        sw.bind_scalar_vpu(record, cfg, profile)
     # The instruction layouts above were derived from this configuration.
     geometry = {key: record["config"][key] for key in ("constants", "parameters", "domains")}
     record["isa"]["configuration_sha256"] = hashlib.sha256(canonical(geometry)).hexdigest()

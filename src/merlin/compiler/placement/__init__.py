@@ -49,7 +49,7 @@ class PlacementError(ValueError):
 class Site:
     site: str
     op: int
-    kind: str  # integer | float | bound_tile | elementwise
+    kind: str  # integer | float | bound_tile
     shape: list[int]
     alternatives: list[dict[str, Any]] = field(default_factory=list)
     unit: str = HOST
@@ -163,8 +163,8 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
 
 
 def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None,
-          identity=None, dialects=(), tile_recipe=None, supports_region=None, elementwise=False) -> Placement:
-    """Place contractions, bound tiles and admitted scalar regions in a normalized program."""
+          identity=None, dialects=(), tile_recipe=None, supports_region=None) -> Placement:
+    """Place contractions and bound tiles in a normalized program."""
     from merlin.compiler.discovery import discover
     from merlin.compiler.interface.tiles import source_tiles
     from merlin.compiler.lower.quant.tile_body import supports_host
@@ -186,22 +186,16 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         if supports_host(design, attrs["mapping"]):
             host_tiles.add(position)
     discovered = [(design, discover(design, module, regions_only=True)) for design in designs]
-    scalar_regions = ({row["ops"][-1] for _, report in discovered for row in report.get("elementwise", ())}
-                      if elementwise else set())
-    indices = [i for i, op in enumerate(ops)
-               if i in bound or i in integer or i in scalar_regions or ir.float_contraction(op)]
+    indices = [i for i, op in enumerate(ops) if i in bound or i in integer or ir.float_contraction(op)]
     site_name = _site_names(ops, indices)
     sites = {}
     refusals = []
     menus: dict[int, dict[str, list[dict[str, Any]]]] = {i: {} for i in indices}
     for i in indices:
         op = ops[i]
-        if i in scalar_regions:
-            sites[i] = Site(site_name[i], i, "elementwise", list(op.results[0].type.get_shape()))
-        else:
-            kind = "bound_tile" if i in bound else "integer" if i in integer else "float"
-            inputs = op.operands if i in bound else op.inputs
-            sites[i] = Site(site_name[i], i, kind, [d for v in inputs for d in v.type.get_shape()])
+        kind = "bound_tile" if i in bound else "integer" if i in integer else "float"
+        inputs = op.operands if i in bound else op.inputs
+        sites[i] = Site(site_name[i], i, kind, [d for v in inputs for d in v.type.get_shape()])
         if i in bound:
             attrs = bound[i]
             region = {
@@ -244,9 +238,6 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
             menus[root].setdefault(design.name, []).append(region)
         for region in admitted(found.get("direct_convolutions", ())):
             menus[region["ops"][0]].setdefault(design.name, []).append(region)
-        if elementwise:
-            for region in admitted(found.get("elementwise", ())):
-                menus[region["ops"][-1]].setdefault(design.name, []).append(region)
     for index, site in sites.items():
         site.alternatives = [
             _summary(region, k, unit) for unit in names for k, region in enumerate(menus[index].get(unit, []))]

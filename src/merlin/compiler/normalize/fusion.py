@@ -177,9 +177,9 @@ def _fuse(producer: GenericOp, consumer: GenericOp, j: int, trace_origins: bool)
     return fused
 
 
-def fuse_pointwise(function: Any, *, trace_origins=False, preserve=()) -> int:
+def fuse_pointwise(function: Any, *, trace_origins=False) -> int:
     block = function.body.block
-    protected = exit_chains(function) | set(preserve)
+    protected = exit_chains(function)
     count = 0
     for op in list(block.ops):
         if op.parent_block() is not block:

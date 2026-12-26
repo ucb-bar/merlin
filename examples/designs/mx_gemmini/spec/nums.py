@@ -118,14 +118,6 @@ SCALE_RULES = {"requantizer": {"mode": "floor", "max_exp": E8M0_SCALE.exponent_s
 
 # region 2. BF16 vector arithmetic
 
-# VpuMath.scala implements ADDS as a*1+b and MULS as a*b with HardFloat
-# rounding once to BF16. These are strict operations, including subnormals.
-SCALAR_VPU_ARITHMETIC = {
-    "format": BF16,
-    "rounding": "nearest_even",
-    "operations": ("add", "multiply"),
-}
-
 # How far a result of the vector unit may be from the exact one. This is a current heuristic, to be refined later. exp,
 # reciprocal and rsqrt come from tables. On Spike they are off by at most two steps of BF16, which is 1.6 %. expsub and
 # expsum round a - b to BF16 first, and the exponential magnifies that error, so they stay this close only for small

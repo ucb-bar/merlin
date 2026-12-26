@@ -30,10 +30,6 @@ class AtlasMath:
     tile: int
 
     @staticmethod
-    def relu_bf16(x):
-        return 0 if x & 0x8000 else x
-
-    @staticmethod
     def exact_pack(value, scale):
         """BF16 values that pack exactly into the compiler's normal E4M3 range."""
         exponent = (value >> 7) & 255
@@ -100,12 +96,6 @@ class AtlasMath:
         }
 
 
-# Portable names for the lane equations of relu_bf16 and VFP8PACK.
-ELEMENTWISE = {
-    "relu": {"format": "bf16", "rounding": "nearest_even", "operations": ["clear_negative_bf16"]},
-    "pack_fp8": {"format": "bf16", "rounding": "nearest_even", "operations": ["scaled_e4m3_rne"]},
-}
-
 # How far a result of the vector unit may be from the exact one. This is a current heuristic, to be refined later. The
 # tables of the RTL keep it for every operand inside of the domains in isa_operations.py. The absolute part is the
 # smallest normal number.
@@ -143,6 +133,6 @@ def numerics(tile):
             "mxu1": {"sums": [[8, 7]], "overflow": "saturate", "total": "bf16", "operands": MXU1_OPERANDS,
                      "model": "anchored_integer_dot"},
         },
-        "policy": math.policy, "elementwise": ELEMENTWISE, "tolerances": TOLERANCES,
+        "policy": math.policy, "tolerances": TOLERANCES,
         "unresolved": ["Other vector numerics and application quality limits are not migrated."],
     }

@@ -2,18 +2,16 @@
 
 from dataclasses import dataclass
 from functools import cached_property
-import hashlib
 from types import SimpleNamespace
 
 from merlin.contracts.isa import encode_payload
 from merlin.contracts.isa.operations import Use, refusal
-from merlin.contracts.model import canonical
 
 from .config import (SCALE_BLOCK, SCALE_MEMORY_BANKS, SCALE_MEMORY_BYTES, VECTOR_GROUP_ROWS, MxGemminiConfig,
                      constants)
-from .isa_encoding import FULL_PRECISION, VPU_OPS
+from .isa_encoding import FULL_PRECISION
 from .isa_operations import operations
-from .nums import BF16, PROJECTIONS, SCALAR_VPU_ARITHMETIC, ProjectionFormat
+from .nums import PROJECTIONS, ProjectionFormat
 
 # region 1. Geometry and host buffers
 
@@ -200,21 +198,6 @@ def native_loop_parameters(mesh):
     }
 
 
-def scalar_vpu_binding():
-    """Bind one BF16 immediate operation per VPU_EXEC, with two live DMA buffers."""
-    return {
-        "command": "VPU_EXEC",
-        "payload": "vpu_exec",
-        "register": "rs2",
-        "selector": "op",
-        "immediate": "immediate",
-        "row_count": ("rs1", "rows"),
-        "addresses": ("src1", "dst"),
-        "opcodes": {"add": VPU_OPS.index("adds"), "multiply": VPU_OPS.index("muls")},
-        "live_buffers": 2,
-    }
-
-
 # endregion
 
 # region 4. Compiler-visible software view
@@ -303,96 +286,5 @@ class MxGemminiTarget:
                            "Bind the selected MX hardware implementation and memory visibility before claiming device "
                            "execution."],
         }
-
-# endregion
-
-# region 5. Rocket VPU profile
-
-PROFILE_SCHEMA = "mx_gemmini.target_profile.v2"
-PINNED_SOURCES = ("src/main/scala/gemmini/GemminiISA.scala", "src/main/scala/gemmini/vpu/Vpu.scala")
-
-
-def _is_sha256(value):
-    return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
-
-
-def _maximum(field):
-    return field.get("maximum", (1 << field["width"]) - 1)
-
-
-def bind_scalar_vpu(record, cfg, profile):
-    """Select the DIM16 Rocket VPU ABI supported by the placed backend."""
-    if (not isinstance(profile, dict) or profile.get("schema") != PROFILE_SCHEMA
-            or profile.get("transport") != "rocket_rocc"
-            or profile.get("qualification") != "structural_unqualified"
-            or not isinstance(profile.get("name"), str) or not profile["name"]):
-        raise ValueError("expected a source-bound MX Rocket VPU profile v2")
-    geometry, resources = (profile.get(name, {}) for name in ("geometry", "resources"))
-    if not isinstance(geometry, dict) or not isinstance(resources, dict):
-        raise ValueError("MX VPU profile requires geometry and resource records")
-    expected = {"mesh_rows": cfg.dim, "mesh_columns": cfg.dim, "tile_rows": 1, "tile_columns": 1}
-    if cfg.dim != 16 or geometry != expected or resources.get("vpu") is not True:
-        raise ValueError("MX scalar compiler requires the DIM16 Rocket VPU geometry")
-    scratchpad = record["sw"]["memories"]["scratchpad"]
-    vpu = resources.get("vpu_config")
-    if (not isinstance(vpu, dict) or type(vpu.get("units")) is not int or vpu["units"] < 1
-            or resources.get("scratchpad_bytes") != scratchpad["bytes"]
-            or resources.get("scratchpad_banks") != scratchpad["banks"]
-            or resources.get("accumulator_bytes") != record["sw"]["memories"]["accumulator"]["bytes"]):
-        raise ValueError("MX VPU profile and selected design disagree on storage or VPU resources")
-    provenance = profile.get("source")
-    if (not isinstance(provenance, dict) or not all(
-        isinstance(revision := provenance.get(name), str) and len(revision) == 40
-        and all(char in "0123456789abcdef" for char in revision)
-        for name in ("gemmini_revision", "mxgen_revision")
-    )):
-        raise ValueError("MX VPU profile requires pinned Gemmini and MxGen revisions")
-    hashes = provenance.get("sha256")
-    if not isinstance(hashes, dict) or any(not _is_sha256(hashes.get(path)) for path in PINNED_SOURCES):
-        raise ValueError("MX VPU profile lacks pinned RTL decoder and VPU sources")
-
-    arithmetic = SCALAR_VPU_ARITHMETIC
-    if arithmetic["format"] != BF16:
-        raise ValueError("MX scalar VPU arithmetic requires BF16")
-    binding = scalar_vpu_binding()
-    payload = next((form for row in record["isa"]["instructions"] if row["id"] == binding["command"]
-                    for form in row.get("payloads", ()) if form["name"] == binding["payload"]), None)
-    if payload is None:
-        raise ValueError("MX scalar VPU binding requires the selected instruction payload")
-    fields = {(reg["register"], field["name"]): field
-              for reg in payload["registers"] for field in reg["fields"]}
-    addr_register, _ = binding["row_count"]
-    limits = [1 + _maximum(fields[addr_register, address]) for address in binding["addresses"]]
-    row_bytes = cfg.vector_lanes * (BF16.bits // 8)
-    if row_bytes != cfg.dim or row_bytes * cfg.scratchpad_rows != scratchpad["bytes"]:
-        raise ValueError("BF16 vector lanes do not occupy exactly one selected scratchpad row")
-    # A transfer covers one mesh tile or a final partial tile, starting at a
-    # tile-aligned local row. Bank sizes must be integral tiles, so no DMA
-    # command straddles a bank. Two disjoint tile-aligned buffers cover both
-    # independent materialization and ping-pong through the grouped chain.
-    capacity = min(resources["scratchpad_bytes"] // row_bytes, *limits)
-    bank_rows, leftover = divmod(capacity, resources["scratchpad_banks"])
-    if leftover or bank_rows % cfg.dim:
-        raise ValueError("scratchpad banks do not contain whole scalar DMA tiles")
-    max_rows = min(_maximum(fields[binding["row_count"]]),
-                   capacity // (cfg.dim * binding["live_buffers"]) * cfg.dim)
-    if max_rows < 1:
-        raise ValueError("MX scalar buffers do not fit the selected scratchpad")
-    record["nums"]["elementwise"] = {"scalar_bf16": {
-        "format": "bf16", "rounding": arithmetic["rounding"], "operations": list(arithmetic["operations"]),
-    }}
-    record["sw"]["elementwise_mappings"] = {"vpu_scalar": {
-        "semantics": "scalar_bf16", "columns": cfg.vector_lanes, "max_rows": max_rows,
-        "instruction": {
-            "id": binding["command"], "payload": binding["payload"], "register": binding["register"],
-            "selector": binding["selector"], "immediate": binding["immediate"],
-            "rows": list(binding["row_count"]), "opcodes": binding["opcodes"],
-        },
-    }}
-    config = record["config"]
-    config["parameters"] = {**config["parameters"], "mx_vpu_profile": {
-        "name": profile["name"], "sha256": hashlib.sha256(canonical(profile) + b"\n").hexdigest(),
-    }}
-    record["sw"]["configuration"] = config["parameters"]
 
 # endregion

@@ -324,8 +324,6 @@ def parse(raw: dict[str, Any]) -> Manifest:
         raise ManifestError("dispatch_operation requires the supported isa_operations")
     if "dispatch_operation" in manifest.accepts and not manifest.outlined_dispatches:
         raise ManifestError("dispatch_operation requires outlined placed input")
-    if "dispatch_elementwise" in manifest.accepts and not manifest.outlined_dispatches:
-        raise ManifestError("dispatch_elementwise requires outlined placed input")
     _check_chain(manifest)
     return manifest
 

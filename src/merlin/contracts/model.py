@@ -62,10 +62,10 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "storage_resources", "elementwise_mappings"},
+            "sw": {"readout_bindings", "storage_resources"},
             "app": {"formats", "reference_kernels"},
             "isa": {"stream", "configuration_sha256", "csrs", "operations"},
-            "nums": {"readouts", "regression", "elementwise", "tolerances", "products", "scale_rules",
+            "nums": {"readouts", "regression", "tolerances", "products", "scale_rules",
                      "conversions"},  # without a budget, exact
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
@@ -266,10 +266,8 @@ class Design:
         from .isa.csr import validate_csrs
         from .isa.operations import validate_operations
         from .numerics.readout import validate_readouts
-        from .numerics.elementwise import validate_elementwise
 
         validate_readouts(self)
-        validate_elementwise(self, instructions)
         validate_csrs(self.isa)
         validate_operations(self)
         validate_formats(self)

@@ -1,63 +1,16 @@
-"""MX-Gemmini's standalone spec: the Rocket VPU profile binding and native loop packets."""
+"""MX-Gemmini's standalone spec: the format preset and native loop packets."""
 
-from copy import deepcopy
 import hashlib
 import importlib.util
 from pathlib import Path
 import shutil
 import sys
 
-import pytest
-
 from merlin.contracts import load_design
 from merlin.contracts.authored import _load_bundled
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
-from merlin.contracts.model import canonical
 
 SPEC = Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini/spec"
-
-PROFILE = {
-    "schema": "mx_gemmini.target_profile.v2", "name": "MxE4M3VpuGemminiRocketConfig",
-    "transport": "rocket_rocc", "qualification": "structural_unqualified",
-    "geometry": {"mesh_rows": 16, "mesh_columns": 16, "tile_rows": 1, "tile_columns": 1},
-    "resources": {"vpu": True, "vpu_config": {"units": 2}, "scratchpad_bytes": 262144,
-                  "scratchpad_banks": 4, "accumulator_bytes": 65536},
-    "source": {"gemmini_revision": "a" * 40, "mxgen_revision": "b" * 40,
-               "sha256": {"src/main/scala/gemmini/GemminiISA.scala": "c" * 64,
-                          "src/main/scala/gemmini/vpu/Vpu.scala": "d" * 64}},
-}
-
-
-def test_rocket_vpu_profile_binds_the_scalar_vpu_mapping():
-    base = load_design(SPEC)
-    selected = _load_bundled(SPEC, profile=deepcopy(PROFILE))
-    selected.validate()
-    assert "elementwise_mappings" not in base.software
-    assert selected.software["mappings"] == base.software["mappings"]
-    assert selected.isa["instructions"] == base.isa["instructions"]
-    mapping = selected.software["elementwise_mappings"]["vpu_scalar"]
-    assert mapping["instruction"]["opcodes"] == {"add": 3, "multiply": 4}
-    assert (mapping["columns"], mapping["max_rows"]) == (8, 8192)
-    assert selected.numerics["elementwise"]["scalar_bf16"]["operations"] == ["add", "multiply"]
-    assert selected.configuration["parameters"]["mx_vpu_profile"] == {
-        "name": PROFILE["name"], "sha256": hashlib.sha256(canonical(PROFILE) + b"\n").hexdigest()}
-    assert selected.software["configuration"] == selected.configuration["parameters"]
-
-
-@pytest.mark.parametrize(("path", "value", "message"), [
-    (("resources", "scratchpad_banks"), 2, "disagree on storage"),
-    (("geometry", "mesh_rows"), 8, "DIM16 Rocket VPU geometry"),
-    (("source", "gemmini_revision"), "main", "pinned Gemmini and MxGen"),
-    (("schema",), "mx_gemmini.target_profile.v1", "profile v2"),
-])
-def test_rocket_vpu_profile_rejects_mismatches(path, value, message):
-    profile = deepcopy(PROFILE)
-    target = profile
-    for key in path[:-1]:
-        target = target[key]
-    target[path[-1]] = value
-    with pytest.raises(ValueError, match=message):
-        _load_bundled(SPEC, profile=profile)
 
 
 def test_the_format_preset_selects_a_mapping_and_leaves_the_hardware_alone(tmp_path):

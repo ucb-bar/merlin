@@ -210,7 +210,6 @@ def register(subparsers):
     export = subparsers.add_parser("export", help="write a portable design snapshot")
     export.add_argument("spec", type=Path)
     export.add_argument("--out", type=Path, required=True)
-    export.add_argument("--profile", type=Path, help="select a variant that the bundled design declares")
     export.set_defaults(func=_checked(_export))
 
 
@@ -564,10 +563,9 @@ def _generation_design(args):
 
 
 def _export(args):
-    from .authored import load_for_generation
     from .io import write_design
 
-    design = load_for_generation(args.spec, profile=args.profile)
+    design = load_design(args.spec)
     path = write_design(design, args.out)
     receipt = {"target": design.name, "design_sha256": design.sha256,
                "source_hashes": design.source_hashes}

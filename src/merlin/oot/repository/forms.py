@@ -20,9 +20,6 @@ when Merlin lowers it: legality from the design description, the choice among le
 alternatives from the repository's plan (``global-opt/plan.json``). The semantics are
 ``merlin.compiler.interface`` and ``merlin.verification.interface``.
 
-``dispatch_elementwise`` identifies a strict BF16 elementwise body on the outlined
-boundary. Its shape and arithmetic must match a declared elementwise mapping.
-
 ``dispatch_operation`` is one operation of the ISA on whole tensors (:mod:`merlin.compiler.interface.operation`). The
 repository lists the operations that it lowers under ``isa_operations``.
 """
@@ -46,8 +43,6 @@ def parse_form(name: str) -> frozenset[str]:
     """The features of a form name; raises :class:`FormError` for a name outside the grammar."""
     if name == "dispatch_tile":
         return frozenset({"tile"})
-    if name == "dispatch_elementwise":
-        return frozenset({"elementwise"})
     if name == "dispatch_operation":
         return frozenset({"operation"})
     head, *features = name.split("_")
@@ -67,8 +62,6 @@ def form_name(features: set[str] | frozenset[str]) -> str:
 def region_form(region: dict[str, Any]) -> str:
     """The form that materializing a discovered region will produce."""
     params = region["parameters"]
-    if "elementwise" in params:
-        return "dispatch_elementwise"
     features = params.keys() & {"relu", "scale"}
     if params.keys() & {"batch", "batch_products", "row_batches"}:
         features.add("batched")
@@ -144,10 +137,6 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
                 rows.append({"form": "dispatch_tile", "unit": attrs["unit"].data, "sites": [],
                              "mapping": attrs["mapping"].data, "body": "outlined"})
                 continue
-            if dispatch.is_elementwise:
-                rows.append({"form": "dispatch_elementwise", "unit": dispatch.unit, "sites": list(dispatch.sites),
-                             "mapping": dispatch.mapping, "body": "outlined"})
-                continue
             if dispatch.is_operation:
                 rows.append({"form": "dispatch_operation", "unit": dispatch.unit, "sites": list(dispatch.sites),
                              "mapping": dispatch.mapping, "body": "outlined"})
@@ -195,7 +184,7 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
     Arguments are the left operand(s), the right operand and the bias, in that order;
     the results are the committed values. ``unit`` names the dispatch's unit.
     """
-    if form in {"dispatch_tile", "dispatch_elementwise", "dispatch_operation"}:
+    if form in {"dispatch_tile", "dispatch_operation"}:
         raise FormError("this dispatch form requires an outlined program and an explicit design mapping")
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()
@@ -253,7 +242,7 @@ def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
     from merlin.compiler.interface import structured
     from merlin.compiler.placement import outlined
 
-    if form in {"dispatch_elementwise", "dispatch_operation", "dispatch_tile"}:
+    if form in {"dispatch_operation", "dispatch_tile"}:
         raise FormError("generate this dispatch from its design mapping, not signed contraction geometry")
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()

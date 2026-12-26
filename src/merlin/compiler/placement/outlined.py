@@ -58,23 +58,14 @@ class Dispatch:
         return self.attributes.get("kind") == builtin.StringAttr("tile")
 
     @property
-    def is_elementwise(self) -> bool:
-        return self.attributes.get("kind") == builtin.StringAttr("elementwise")
-
-    @property
     def is_operation(self) -> bool:
         return self.attributes.get("kind") == builtin.StringAttr("operation")
 
     @property
     def requires_command_proof(self) -> bool:
-        return self.is_elementwise or (not self.is_tile and not self.is_operation and bool(
+        return not self.is_tile and not self.is_operation and bool(
             isinstance(self.call.parent_op(), (scf.IfOp, scf.ForOp)) or self.schedule or self.retained_operand
-            or any(product.scale is not None for product in self.projections())))
-
-    def elementwise(self):
-        from merlin.compiler.interface.elementwise import recognize
-
-        return recognize(self.block)
+            or any(product.scale is not None for product in self.projections()))
 
     def step(self):
         """What a placed operation of the ISA computes (:class:`merlin.compiler.interface.operation.Step`)."""
@@ -205,7 +196,7 @@ def verify(module, designs=None):
                 or len(function.body.blocks) != 1 or not isinstance(dispatch.block.last_op, func.ReturnOp)):
             raise InterfaceError("placed calls require a private, single-block tensor function")
         attrs = dispatch.attributes
-        if "kind" in attrs and not (dispatch.is_tile or dispatch.is_elementwise or dispatch.is_operation):
+        if "kind" in attrs and not (dispatch.is_tile or dispatch.is_operation):
             raise InterfaceError("unrecognized placed computation kind")
         unit, mapping = (attrs.get(key) for key in ("unit", "mapping"))
         if (not isinstance(unit, builtin.StringAttr) or unit.data not in units.data
@@ -264,21 +255,6 @@ def _verify_dispatch(dispatch, design):
 
     attrs = dispatch.attributes
     mapping = attrs["mapping"].data
-    if dispatch.is_elementwise:
-        from merlin.compiler.interface.elementwise import mapping as require_mapping, recognize
-
-        if (attrs.keys() - {"unit", "mapping", "sites", "kind", "resident", "resident_results"}
-                or any(attrs[key].get_values() for key in ("resident", "resident_results"))):
-            raise InterfaceError("elementwise dispatch requires a materialized host boundary and no extra schedule metadata")
-        if design is None:
-            dispatch.elementwise()
-        else:
-            declared = design.software.get("elementwise_mappings", {}).get(mapping)
-            if declared is None:
-                raise InterfaceError("elementwise dispatch requires a declared elementwise mapping")
-            operations = design.numerics["elementwise"][declared["semantics"]]["operations"]
-            require_mapping(design, mapping, recognize(dispatch.block, operations))
-        return 0
     if dispatch.is_operation:
         from merlin.compiler.interface.operation import check
         from merlin.contracts.isa.realize import Device

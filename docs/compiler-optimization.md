@@ -96,7 +96,7 @@ while using the same value internally. Its ABI lists exported results in
 producer and result order. A result used exclusively within the group can
 remain local if the target lowering proves its storage and completion. A
 host operation between two dispatches closes the group. Set `placement.conditional`
-to `true` to consider contraction and elementwise mappings inside `scf.if`.
+to `true` to consider contractions and operations of the ISA inside `scf.if`.
 Current schedule artifacts preserve the predicate and ordered yields with
 upstream `scf.if` and record typed captures on the source-bound graph.
 The host compiler reserves separate static output storage and keeps each call in

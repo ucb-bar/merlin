@@ -247,21 +247,6 @@ def _argument_index(value: Any) -> int | None:
     return value.index if isinstance(value, BlockArgument) else None
 
 
-def _elementwise_dispatch(module, unit, region, sites, members, positions):
-    from merlin.compiler.discovery.elementwise import computation
-    from merlin.compiler.placement.outlined import insert
-
-    source, recovered, body = computation(members[-1], positions)
-    if recovered != tuple(members):
-        raise OutlineError(f"{sites}: the selected elementwise region changed before outlining")
-    attrs = {
-        "unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "kind": StringAttr("elementwise"),
-        "sites": _strings(sites), "resident": DenseArrayBase.from_list(i64, []),
-        "resident_results": DenseArrayBase.from_list(i64, []),
-    }
-    return insert(module, [source], [members[-1].results[0].type], body, attrs)
-
-
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
             *, structured=False, module=None, block=None) -> list[Operation]:
     """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
@@ -274,17 +259,9 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     ops = list(block.ops)
     position = {op: i for i, op in enumerate(ops)}
 
-    def computation(region):
-        if "elementwise" not in region["parameters"]:
-            return _computation(ops, region)
-        if module is None:
-            raise OutlineError("elementwise dispatch requires the placed-function representation")
-        members = [ops[index] for index in region["ops"]]
-        return (), list(members[-1].results), members
-
     plans = []
     for unit, region, sites in placed:
-        _, outputs, members = computation(region)
+        _, outputs, members = _computation(ops, region)
         inside = set(members)
         last = max(position[m] for m in members)
         for member in members:
@@ -299,13 +276,9 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     dispatches = []
     for unit, region, sites in plans:
         # Earlier dispatches may have replaced inputs of this region.
-        products, outputs, members = computation(region)
+        products, outputs, members = _computation(ops, region)
         point = InsertPoint.before(max(members, key=position.__getitem__))
-        if "elementwise" in region["parameters"]:
-            dispatch = _elementwise_dispatch(module, unit, region, sites, members, position)
-            Rewriter.insert_op(dispatch, point)
-            results = dispatch.results
-        elif region["parameters"].keys() & PACKING:
+        if region["parameters"].keys() & PACKING:
             dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module)
         else:
             convolution = None
