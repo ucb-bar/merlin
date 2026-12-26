@@ -150,9 +150,19 @@ class Region:
 
 
 class Program:
+    most = 48          # uses in one program
+
     def __init__(self, target):
         self.target, self.data, self.size = target, bytearray(), 0
         self.uses, self.regions, self.examples = [], [], []
+
+    def length(self):
+        return len(self.data), self.size, len(self.uses), len(self.regions), len(self.examples)
+
+    def cut(self, length):
+        """Go back to an earlier ``length``."""
+        data, self.size, uses, regions, examples = length
+        del self.data[data:], self.uses[uses:], self.regions[regions:], self.examples[examples:]
 
     def array(self, lines, pitch=None):
         """Put rows of bytes into the program, ``pitch`` bytes apart. Returns the address."""

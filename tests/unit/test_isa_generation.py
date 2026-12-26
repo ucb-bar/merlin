@@ -17,12 +17,13 @@ from merlin.contracts.isa.operations import format_rows
 from merlin.contracts.numerics import anchored, mx_block
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E2M1, E3M2, E4M3, F16, F32, INT8, INT32
+from merlin.testgen.isa import cases as generator
 from merlin.testgen.isa.cases import Case, check_case, device_programs, example, generate
 from merlin.testgen.isa.expected import meaning, unknown
 from merlin.testgen.isa.program import DATA, FILL, Program, _take, pack
 from merlin.testgen.isa.samples import PRODUCT_PROFILES, SCALES
 from merlin.testgen.isa.sizes import Description, extents
-from merlin.testgen.isa.suite import tally
+from merlin.testgen.isa.suite import run_suite, tally
 
 DESIGNS = Path(__file__).resolve().parents[2] / "examples/designs"
 
@@ -178,7 +179,7 @@ def right_memory(program):
 
 def test_a_result_without_any_known_element_does_not_count_as_compared():
     target, rows = design("mx_gemmini"), {}     # the square root of a negative number has no value to compare with
-    programs, _ = device_programs(target, generate(target, ["vpu_rsqrt"]))
+    programs, *_ = device_programs(target, generate(target, ["vpu_rsqrt"]))
     assert not [problem for program in programs.values()
                 for problem in tally(target, program, program.compare(right_memory(program)), rows)]
     (counted,), known = rows.values(), [region.known.any() for one in programs.values() for region in one.regions]
@@ -188,7 +189,7 @@ def test_a_result_without_any_known_element_does_not_count_as_compared():
 def test_a_wrong_result_is_noticed():
     target = design("mx_gemmini")
     cases = [case for case in generate(target, ["vpu_add", "requantize"]) if case.detail == "one tile"]
-    programs, refused = device_programs(target, cases)
+    programs, refused, _ = device_programs(target, cases)
     (program,), (reason,) = programs.values(), refused.values()
     assert "codebook" in reason
     memory = right_memory(program)
@@ -219,3 +220,23 @@ def test_an_accumulating_product_goes_on_with_what_its_result_held(name, operati
     a, b, start = (decode(one.drawn[key]["elements"], kind) for key, kind in (("a", E4M3), ("b", E4M3), ("c", BF16)))
     result = decode(one.results["c"].planes["elements"], BF16)
     assert np.abs(result - (start + a @ b)).max() <= 2.0**-5 * np.abs(a @ b).max() < np.abs(start).max()
+
+
+def test_an_error_in_one_row_leaves_the_others(tmp_path, monkeypatch):
+    def draw(target, operation, *rest):
+        if operation == "vpu_sub":
+            raise KeyError("sub")
+        return original(target, operation, *rest)
+
+    original = generator.draw
+    monkeypatch.setattr(generator, "draw", draw)
+    report = run_suite(design("mx_gemmini").design, tmp_path, only=["vpu_sub", "vpu_add"])
+    assert report["problems"] == ["vpu_sub bf16 x bf16 x bf16: the generator stops with KeyError: 'sub'"]
+    assert report["not run"] == {} and (tmp_path / "shape0/shape0.c").is_file()
+
+
+def test_a_design_without_operations_is_a_problem(tmp_path):
+    full = design("atlas").design
+    application = {key: value for key, value in full.application.items() if key != "formats"}
+    report = run_suite(replace(full, isa={**full.isa, "operations": {}}, application=application), tmp_path)
+    assert report["problems"] == ["atlas describes no operation"]

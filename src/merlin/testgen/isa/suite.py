@@ -7,7 +7,7 @@ from pathlib import Path
 
 from merlin.common.digest import write_pretty_json
 
-from .cases import check_case, device_programs, generate, known_examples, written_examples
+from .cases import cause, check_case, device_programs, generate, known_examples, written_examples
 from .program import execute_all
 from .sizes import Description
 
@@ -49,14 +49,18 @@ def run_suite(design, out, *, only=None, tools=None, engine=None, processes=4, t
     if unknown := set(only or ()) - set(target.operations):
         raise ValueError(f"{design.name} has no operation {', '.join(sorted(unknown))}")
     cases, checks, problems = list(generate(target, only)), Counter(), []
-    skipped = {case.title(target): case.detail for case in cases if case.group == "skipped"}
-    cases = [case for case in cases if case.group != "skipped"]
+    skipped, failed = ({case.title(target): case.detail for case in cases if case.group == group} for group in ("skipped", "failed"))
+    cases = [case for case in cases if case.group not in ("skipped", "failed")]
+    if not target.operations:
+        problems.append(f"{design.name} describes no operation")
     for case in cases:
         try:
             checks += check_case(target, case)
-        except ValueError as error:
-            problems.append(f"{case.label(target)}: {error}")
-    programs, refused = device_programs(target, cases)
+        except Exception as error:
+            problems.append(f"{case.label(target)}: {cause(error)}")
+    programs, refused, stopped = device_programs(target, cases)
+    failed |= stopped
+    problems += [f"{title}: {reason}" for title, reason in failed.items()]
     for name, program in programs.items():
         (out / name).mkdir(parents=True, exist_ok=True)
         program.write(out / name / f"{name}.c")
@@ -69,11 +73,13 @@ def run_suite(design, out, *, only=None, tools=None, engine=None, processes=4, t
     if engine:
         report["device"], wrong, examples = _run(target, programs, out, tools, engine, processes)
         problems += wrong
+        if target.operations and not any(row["results"] for row in report["device"].values()):
+            problems.append("no result was compared")
     if table is not None:
         from .pytorch import compare
         ran = {one.case.title(target) for one in examples}
         report["pytorch"] = compare(target, examples + known_examples(
-            target, [case for case in cases if case.title(target) not in ran]), table)
+            target, [case for case in cases if case.title(target) not in {*ran, *failed}]), table)
         problems += [f"{title} is not what PyTorch computes: {row}" for title, row in report["pytorch"].items()
                      if isinstance(row, dict) and row["wrong"]]
     report["problems"] = problems
