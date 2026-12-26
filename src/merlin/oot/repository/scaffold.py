@@ -112,6 +112,7 @@ def create(
     host_compilation: str | None = None,
     outlined_dispatches: bool = False,
     tile_mappings: tuple[str, ...] | None = None,
+    isa_operations: tuple[str, ...] = (),
     split_pipeline: bool = False,
     output: str = OUTPUT,
 ) -> list[Path]:
@@ -123,6 +124,8 @@ def create(
     Fresh xDSL interface compilers use the common host lowering unless explicitly overridden.
     Pass ``tile_mappings`` to admit only a backend-supported subset of the design's
     legal tile mappings. The dialect still describes the design's full vocabulary.
+    Pass ``isa_operations`` for the operations of the ISA that ``dispatch_operation`` in ``accepts`` stands for. Then
+    the compiler takes no tiles unless ``tile_mappings`` names some.
     Select ``output="device_image"`` to end the chain at the target ISA and
     provide a device encoder instead of a conversion to LLVM.
 
@@ -173,6 +176,8 @@ def create(
     raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input, output=output)
     if accepts:
         raw["accepts"] = list(accepts)
+    if isa_operations:
+        raw["isa_operations"] = list(isa_operations)
     if host_compilation is None:
         host_compilation = ("merlin" if output == OUTPUT and author_lowering
                             and input in PLACED_INPUTS and flavor == "xdsl" else "backend")
@@ -184,7 +189,7 @@ def create(
         raw["dispatch_schedules"] = list(dispatch_schedules)
     if outlined_dispatches:
         raw["outlined_dispatches"] = True
-    if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
+    if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated and (tile_mappings is not None or not isa_operations):
         from merlin.contracts.dialects.virtual import virtual_tile_signatures
         from merlin.contracts.isa.policy import forbidden, instruction_uses
         from merlin.contracts.numerics.arithmetic import bounded_signed_dot

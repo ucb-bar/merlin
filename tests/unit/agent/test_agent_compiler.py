@@ -181,6 +181,19 @@ def test_a_run_can_ask_for_some_of_the_tiles_of_a_design(tmp_path):
     assert manifest["tile_mappings"] == ["matmul"] and manifest["accepts"] == ["dispatch_tile"]
 
 
+def test_a_run_can_ask_for_operations_of_the_isa_without_tiles(tmp_path):
+    _config(tmp_path, "operations")
+    raw = json.loads((tmp_path / "operations.json").read_text())
+    raw["task"]["paths"] = {"DESIGN": str(REPO / "examples/designs/gemmini/spec")}
+    raw["oot"] |= {"input": "merlin.placed", "design_input": "DESIGN", "accepts": ["dispatch", "dispatch_operation"],
+                   "isa_operations": ["accumulate"], "author_lowering": True}
+    (tmp_path / "operations.json").write_text(json.dumps(raw))
+    config = load_config(tmp_path / "operations.json", run_dir=tmp_path / "operations")
+    Architect(config, runners={"author": Author(config.workspace)})._start(False)
+    manifest = json.loads((config.workspace / "merlin-oot.json").read_text())
+    assert manifest["isa_operations"] == ["accumulate"] and manifest["accepts"] == ["dispatch", "dispatch_operation"]
+
+
 def test_a_seeded_run_gives_every_tier_the_seed_version_as_its_baseline(tmp_path):
     first = _config(tmp_path, "first")
     unseeded = Architect(first, runners={"author": Author(first.workspace)})
