@@ -32,6 +32,9 @@ from merlin.contracts.numerics.arrays import encode
 from merlin.contracts.numerics.product import multiply
 
 
+AT_ONCE = 1 << 16       # results that are computed together, few enough for the caches
+
+
 @dataclass(frozen=True)
 class Product:
     sizes: tuple[int, int, int, int]        # products, rows, columns, and what is summed up
@@ -101,7 +104,9 @@ def results(design, offer, a, b):
         kind = formats[rules[name]["total"]].element
         depth = depth or a.shape[1]
         rest = -a.shape[1] % depth
-        value, inside = multiply(rules[name], kind, np.pad(a, ((0, 0), (0, rest))), np.pad(b, ((0, rest), (0, 0))), depth=depth)
+        wide, high, rows = np.pad(a, ((0, 0), (0, rest))), np.pad(b, ((0, rest), (0, 0))), max(1, AT_ONCE // b.shape[1])
+        value, inside = (np.concatenate(parts) for parts in zip(*(
+            multiply(rules[name], kind, wide[first:first + rows], high, depth=depth) for first in range(0, len(a), rows)), strict=True))
         found.append((encode(np.where(inside, value, 0), kind), inside))
     return found
 

@@ -379,12 +379,13 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
     return verdict
 
 
-def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=None, interlocked=False, timeout=120, sandbox=True):
+def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=None, max_dim=0, interlocked=False, timeout=120,
+                     sandbox=True):
     """Compile and run fresh programs of the ISA operations that the compiler declares
-    (:mod:`merlin.oot.grading.operation_programs`)."""
+    (:mod:`merlin.oot.grading.operation_programs`). Matrix products have up to ``max_dim`` rows, columns and depth."""
     evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout, sandbox=sandbox)
     programs = probe.draw(count, probe.eval_seed(seed), kinds=("dispatch_operation",), unit=evaluator.design.name,
-                          manifest=evaluator.manifest, design=evaluator.design_path)
+                          manifest=evaluator.manifest, design=evaluator.design_path, max_dim=max_dim)
     recipe, drawn = _placed_recipe(evaluator.design), {program.name: program for program in programs}
 
     def run(name):

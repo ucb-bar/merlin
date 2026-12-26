@@ -21,7 +21,8 @@ alternatives from the repository's plan (``global-opt/plan.json``). The semantic
 ``merlin.compiler.interface`` and ``merlin.verification.interface``.
 
 ``dispatch_operation`` is one operation of the ISA on whole tensors (:mod:`merlin.compiler.interface.operation`). The
-repository lists the operations that it lowers under ``isa_operations``.
+repository lists the operations that it lowers under ``isa_operations``. The name ``matmul`` there stands for whole products of
+small floats (:mod:`merlin.compiler.interface.product`). Without it, Merlin cuts these products into tiles.
 """
 
 from __future__ import annotations

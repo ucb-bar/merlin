@@ -281,6 +281,8 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
     arrays = [_array(p.ctype, p.name, x) for p, x in zip([p for p in params if not p.output], inputs, strict=True)]
     checks = []
     for p, want in zip([p for p in params if p.output], expected, strict=True):
+        if isinstance(want, tuple):
+            raise ValueError(f"{name}: the harness compares with one right result, and {p.name} has {len(want)}")
         near = each and p.element in NUMBERS       # the expected numbers are doubles then, NaN where anything is right
         arrays.append(_array("double" if near else p.ctype, f"{p.name}_expected", want))
         # A sentinel, not zeros, so a forward() that writes nothing cannot pass on an all-zero result.
@@ -354,8 +356,12 @@ def run(
     jobs: int | None = None,
     priority: int | None = None,
     deny: tuple[Path, ...] = (),
+    drawn_for: Path | None = None,
 ) -> RunReport:
     """Compile, link and execute ``count`` fresh programs on the chosen engine; check every output element.
+
+    What a repository accepts decides which programs it gets. A baseline is compared program by program, so it takes those
+    of the compiler that it is compared with (``drawn_for``).
 
     Raises ToolsMissing when no option is usable (or the named engine is absent), and PinMismatch
     when a named engine's build is not the pinned one (unless ``unpinned``), both before any work.
@@ -370,8 +376,9 @@ def run(
                     design=design)  # fmt: skip
     runner = choice.engine
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
-                    manifest=manifest, design=design)
+    accepts = load(drawn_for) if drawn_for else manifest
+    programs = draw(count, seed, kinds=tuple(families or accepts.accepts), max_dim=max_dim, unit=manifest.target,
+                    manifest=accepts, design=design)
     out = (out or default_out(runner.name, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(out))
@@ -431,7 +438,8 @@ NO_RESULT = ("with no result (a trap, hang or crash)", "timed out after")
 def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, families: tuple[str, ...] | None = None,
              max_dim: int = 96, sandbox: bool = False, timeout_s: float = 300.0, isa: str | None = None,
              tools: Tools | None = None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
-             jobs: int | None = None, priority: int | None = None, deny: tuple[Path, ...] = ()) -> RunReport:  # fmt: skip
+             jobs: int | None = None, priority: int | None = None, deny: tuple[Path, ...] = (),
+             drawn_for: Path | None = None) -> RunReport:  # fmt: skip
     """Run again on ``fidelity`` each program ``report``'s engine read no result for (a trap, crash or hang).
 
     For an engine that may reject code the hardware runs (chipyard's Gemmini Spike model crashed on
@@ -439,7 +447,7 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
     guard for any other gap): such a program is judged by ``fidelity`` instead of failing. Its
     outcome keeps no cycles (they would come from another engine), so it counts as correct or wrong
     but is left out of the geomean and the speedup (``metrics.untimed``); its profile says ``escalated``.
-    The programs are drawn again as ``report`` drew them (same count, seed, families and bound).
+    The programs are drawn again as ``report`` drew them (same count, seed, families, bound and ``drawn_for``).
     """
     crashed = [i for i, r in enumerate(report.results)
                if not r.passed and r.cycles is None and any(m in r.detail for m in NO_RESULT)]  # fmt: skip
@@ -448,8 +456,9 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
     manifest, plan = load(repo), resolve(repo)
     tools = tools or Tools.find(repo=repo)
     choice = select(manifest.target, fidelity=fidelity, tools=tools, unpinned=unpinned, sims=sims, design=design)
-    programs = draw(count, report.seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim,
-                    unit=manifest.target, manifest=manifest, design=design)  # fmt: skip
+    accepts = load(drawn_for) if drawn_for else manifest
+    programs = draw(count, report.seed, kinds=tuple(families or accepts.accepts), max_dim=max_dim,
+                    unit=manifest.target, manifest=accepts, design=design)  # fmt: skip
     out = Path(report.out) / f"escalated-{choice.engine.name}"
     jail = _jail(deny) if sandbox else None
     env = tools.compile_env()
@@ -493,14 +502,20 @@ def jobs_for(programs: int, given: int | None = None) -> int:
 def ordered(work, items, jobs: int, *, cost=None) -> list:
     """``[work(item) for item in items]``, with up to ``jobs`` items at once; results in the items' order.
 
-    Workers are threads: each item's work is subprocesses (the compiler, the linker, the
-    simulator), so the threads only wait. With ``cost`` (item -> number), the costliest items start
-    first. Workers run inside a CPU slot the caller holds (:func:`merlin.common.cpu_pool.carry`).
-    An exception in one item is raised after all finish.
+    Workers are threads: most of each item's work is subprocesses (the compiler, the linker, the
+    simulator), so the threads mostly wait. Some is in-process xDSL work (interface lowering, the
+    reference's parse). Parsers take turns under :data:`merlin.common.xdsl_parse.IR_LOCK`; lowering also
+    builds ops outside any parse, so xDSL's implicit builders are made thread-safe before any worker
+    starts (:func:`merlin.common.xdsl_parse.thread_safe_implicit_builders`). With ``cost``
+    (item -> number), the costliest items start first. Workers run inside a CPU slot the caller holds
+    (:func:`merlin.common.cpu_pool.carry`). An exception in one item is raised after all finish.
     """
     items, work = list(items), cpu_pool.carry(work)
     if jobs <= 1 or len(items) <= 1:
         return [work(item) for item in items]
+    from merlin.common.xdsl_parse import thread_safe_implicit_builders
+
+    thread_safe_implicit_builders()
     order = sorted(range(len(items)), key=lambda i: -cost(items[i])) if cost else range(len(items))
     with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="merlin-oot-run") as pool:
         futures = {i: pool.submit(work, items[i]) for i in order}

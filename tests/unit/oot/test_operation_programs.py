@@ -7,12 +7,15 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from xdsl.dialects.builtin import TensorType, bf16
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement.outlined import dispatches
+from merlin.compiler.placement.products import products_as_tiles
+from merlin.contracts import load_design
 from merlin.contracts.numerics.arrays import decode, encode
 from merlin.contracts.numerics.data_format import BF16, E4M3
-from merlin.oot.grading import image_panel, probe, run
+from merlin.oot.grading import image_panel, operation_programs, probe, run
 from merlin.runtime.abi import signature
 from merlin.verification import reference
 
@@ -51,6 +54,27 @@ def test_conversions_come_with_every_scale_that_the_device_holds():
             assert np.all(np.abs(found - wanted)[known] <= program.tolerance["absolute"])
             assert program.tolerance["absolute"] <= max(after.min_normal, 2.0**-6 * scale)
     assert len(scales) == 3 and all({2.0**-127, 1.0, 2.0**127} < found for found in scales.values())
+
+
+def test_a_number_may_be_that_of_either_array():
+    kind = TensorType(bf16, [3])
+    one, other, mixed, wrong = (np.array(row, reference.storage_dtype("bf16")).tobytes() for row in (
+        [1, 2, 3], [1, 2.5, 4], [1, 2.5, 3], [1, 2.25, 4]))
+    assert image_panel.difference(mixed, (one, other), kind) is None
+    assert "1 of 3 elements differ" in image_panel.difference(wrong, (one, other), kind)
+
+
+@pytest.mark.parametrize("largest", [0, 400])
+def test_a_drawn_product_accepts_what_an_array_gives(largest, monkeypatch):
+    """The second array of Atlas adds up tile after tile, each from the partial sum before."""
+    monkeypatch.setattr(operation_programs, "MULTIPLICATIONS", 1 << 15)
+    design = load_design(DESIGNS / "atlas/spec")
+    for number in range(1 if largest else 3):
+        _, text, _, arguments, (expected,), _ = operation_programs.draw(design, ["matmul"], number, 6, largest)
+        found, = reference.evaluate(products_as_tiles(ir.parse(text), design), arguments)
+        assert (max(arguments[0].shape + arguments[1].shape) > 96) == bool(largest)
+        assert image_panel.difference(np.asarray(found).tobytes(), tuple(one.tobytes() for one in expected),
+                                      TensorType(bf16, found.shape)) is None
 
 
 @pytest.mark.parametrize(("tolerance", "wanted", "change", "accepted"), [
