@@ -13,7 +13,7 @@ import json
 from dataclasses import asdict, dataclass, replace
 from math import prod
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, evaluate
+from merlin.compiler.schedule.commands.ir import Call, evaluate
 from merlin.compiler.target.common.loops.configuration import ConfigurationAdapter, ConfigurationEffects
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow, EncodedAccess
 from merlin.compiler.target.common.storage.temporaries import (

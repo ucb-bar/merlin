@@ -13,7 +13,7 @@ when
   materialized when fusion would change those coordinates;
 * its body does not read its output (a pure map over its inputs);
 * neither operation is a verifier anchor (``prov.int8_conversion``) or part of the
-  single-use pointwise chain leaving a contraction. That chain is where a target
+  single-use pointwise chain leaving a contraction, or a whole convolution's views. That chain is where a target
   may absorb the exit into its readout, so its boundaries are left to the target.
 
 The fused op keeps the consumer's region identity and the absorbed operations'
@@ -26,14 +26,17 @@ from collections import Counter
 from typing import Any
 
 from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, StringAttr
-from xdsl.dialects.linalg.ops import GenericOp
+from xdsl.dialects.linalg.attrs import IteratorType, IteratorTypeAttr
+from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir import Block, Operation, Region
-from xdsl.ir.affine import AffineMap
+from xdsl.ir.affine import AffineExpr, AffineMap
 from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.compiler.frontend import ir
 
 ANCHOR = "prov.int8_conversion"
+#: Layouts a whole convolution's result may pass through on the way to its exit.
+VIEWS = ("linalg.transpose", "tensor.collapse_shape", "tensor.expand_shape")
 
 
 def _count(uses) -> int:
@@ -95,12 +98,13 @@ def exit_chains(function: Any) -> set[int]:
     for op in function.body.block.ops:
         if not contraction(op):
             continue
-        value = op.results[0]
+        value, views = op.results[0], VIEWS if len(getattr(op, "iterator_types", ())) == 7 else ()
         while _count(value.uses) == 1:
             user = next(iter(value.uses)).operation
-            if not parallel(user) or len(user.results) != 1 or id(user) in protected:
-                break
-            protected.add(id(user))
+            if user.name not in views:
+                if not parallel(user) or len(user.results) != 1 or id(user) in protected:
+                    break
+                protected.add(id(user))
             value = user.results[0]
     return protected
 
@@ -205,3 +209,40 @@ def fuse_pointwise(function: Any, *, trace_origins=False, preserve=()) -> int:
                 count += 1
                 break
     return count
+
+
+def permuted_copy(op: Operation) -> GenericOp:
+    """A transpose as a pointwise loop that reads its input permuted, which fusion can join with its neighbours."""
+    order = list(op.permutation.get_values())
+    source, rank = op.operands[0], len(order)
+    block = Block(arg_types=[source.type.element_type, op.results[0].type.element_type])
+    block.add_op(YieldOp(block.args[0]))
+    read = AffineMap(rank, 0, tuple(AffineExpr.dimension(order.index(axis)) for axis in range(rank)))
+    return GenericOp([source], [op.operands[1]], Region(block), [AffineMapAttr(read), AffineMapAttr(AffineMap.identity(rank))],
+                     [IteratorTypeAttr(IteratorType.PARALLEL)] * rank, [op.results[0].type])
+
+
+def read_constants(function: Any) -> int:
+    """Read a tensor that repeats one constant as that constant, inside each pointwise loop over it."""
+    count = 0
+    for op in list(function.body.block.ops):
+        while parallel(op) and _maps(op)[-1].is_projected_permutation() and (
+                len(_maps(op)[-1].results) == _maps(op)[-1].num_dims) and (
+                j := next((i for i, value in enumerate(op.inputs) if _repeated(value)), None)) is not None:
+            tensor, rank = op.inputs[j], len(op.inputs[j].type.get_shape())
+            block = Block(arg_types=[tensor.type.element_type])
+            scalar = tensor.owner.operands[0].owner.clone()
+            block.add_ops([scalar, YieldOp(scalar.results[0])])
+            repeat = GenericOp([], [tensor], Region(block), [AffineMapAttr(AffineMap.identity(rank))],
+                               op.iterator_types.data[:rank], [tensor.type])
+            fused = _fuse(repeat, op, j, False)
+            repeat.erase()
+            Rewriter.replace_op(op, fused)
+            op, count = fused, count + 1
+    return count
+
+
+def _repeated(value) -> bool:
+    return (isinstance(value.owner, Operation) and value.owner.name == "tensor.splat"
+            and isinstance(value.owner.operands[0].owner, Operation)
+            and value.owner.operands[0].owner.name == "arith.constant")

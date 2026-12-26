@@ -208,8 +208,12 @@ def _dominates(value, operation):
 
 
 def _verify(module, *, external_buffers_disjoint=False, max_operations=100_000,
-            record_accesses=False, execution=False):
-    """Check bounded dynamic instances, byte ranges and tag transitions."""
+            record_accesses=False, execution=False, opaque=False):
+    """Check bounded dynamic instances, byte ranges and tag transitions.
+
+    ``opaque`` admits operations of other dialects. Each is assumed to read and write all of every
+    buffer it names and to touch no other, so it may not name one an outstanding transfer uses.
+    """
     if type(max_operations) is not int or not 1 <= max_operations <= 1_000_000:
         raise ValueError("DMA requires an operation budget in [1, 1000000]")
     try:
@@ -249,6 +253,8 @@ def _verify(module, *, external_buffers_disjoint=False, max_operations=100_000,
                     raise ValueError("DMA tag must be owned by an entry-local allocation")
                 tags.add(tag)
                 sites[op] = args
+            case _ if opaque and not isinstance(op, allowed) and not op.regions and not op.successors:
+                pass
             case _ if not isinstance(op, allowed):
                 raise ValueError(f"{ir.op_name(op)} is outside the closed DMA effect model")
             case _:
@@ -443,6 +449,14 @@ def _verify(module, *, external_buffers_disjoint=False, max_operations=100_000,
                         steps.append(Scalar(kind, op.results[0], tuple(op.operands)))
                     else:
                         raise ValueError("device DMA execution supports only wrapping i32 add, subtract and literals")
+            elif not isinstance(op, (scf.YieldOp, func.ReturnOp)):
+                record()  # keeps its place among the accesses even when it names no buffer
+                for value in op.operands:
+                    if value in bases:
+                        whole = region(value, (0,) * len(shapes[value][0]), prod(shapes[value][0]))
+                        conflicts(whole, writes=True)
+                        mark_initialized(whole)
+                        record(write=whole)
 
     check_block(entry.body.block, {})
     if pending:
@@ -462,9 +476,9 @@ def _verify(module, *, external_buffers_disjoint=False, max_operations=100_000,
     return proof, steps
 
 
-def verify(module, *, external_buffers_disjoint=False, max_operations=100_000, record_accesses=False):
+def verify(module, *, external_buffers_disjoint=False, max_operations=100_000, record_accesses=False, opaque=False):
     proof, _ = _verify(module, external_buffers_disjoint=external_buffers_disjoint,
-                       max_operations=max_operations, record_accesses=record_accesses)
+                       max_operations=max_operations, record_accesses=record_accesses, opaque=opaque)
     return proof
 
 

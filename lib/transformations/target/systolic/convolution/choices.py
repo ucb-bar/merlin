@@ -741,6 +741,58 @@ def emit_convolution_rhs_preparation(rhs, builder, lower, *, complete):
     return consume, finish
 
 
+def verify_resident_weights(original, resident):
+    """Check a convolution that keeps its weights in memory against the one that loads them for every product.
+
+    Both are the emitted effects in order, as ``(kind, fields)``. Every product must read the same weights and inputs,
+    and nothing else may change. A weight row counts as loaded only once ``weight_preparation`` has completed it.
+    Returns how many weight loads each one issues.
+    """
+
+    def run(effects, prepared):
+        rows, landing, seen, loads = {}, {}, [], 0
+
+        def held(first, count, what):
+            found = tuple(rows.get(first + i) for i in range(count))
+            if not all(tag and tag[0] == what for tag in found):
+                raise ValueError(f"a product reads rows {first} to {first + count - 1}, which do not all hold its {what}")
+            return found
+
+        for kind, a in effects:
+            fields = dict(a)
+            if kind == "weight_preparation":
+                rows.update(landing)
+                landing.clear()
+                continue
+            if kind in ("load_weight", "load_input"):
+                first, step = ((a["reduction_row"], 1) if kind == "load_weight" else (a["first_element"], a["row_stride_elements"]))
+                rest = (a["output_column"],) if kind == "load_weight" else (a["zero"],)
+                for i in range(a["rows"]):
+                    row = a["local_row"] + i
+                    if row in landing:
+                        raise ValueError(f"row {row} is loaded again while a weight may still be arriving")
+                    rows.pop(row, None)
+                    (landing if prepared and kind == "load_weight" else rows)[row] = (
+                        "weights" if kind == "load_weight" else "input", first + i * step, a["columns"], *rest)
+                if kind == "load_weight":
+                    loads += 1
+                    continue
+            elif kind == "compute":
+                fields["rhs_row"] = held(a["rhs_row"], a["depth"], "weights")
+                fields["lhs_row"] = held(a["lhs_row"], a["rows"], "input")
+            seen.append((kind, fields))
+        if landing:
+            raise ValueError("a weight is loaded and never completed")
+        return seen, loads
+
+    (want, before), (got, after) = run(original, False), run(resident, True)
+    if want != got:
+        at = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), min(len(want), len(got)))
+        name = lambda effects: effects[at][0] if at < len(effects) else "the end"  # noqa: E731
+        raise ValueError(f"effect {at} changed: {name(got)} differs from the original {name(want)}")
+    return {"effects": len(want), "weight_loads": {"before": before, "after": after}}
+
+
 # Preserve the original public lookup and pickle identities.
 for _definition in (
     _prepare_convolution_rhs,

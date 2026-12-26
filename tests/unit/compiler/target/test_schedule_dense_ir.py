@@ -10,7 +10,7 @@ from test_compact_dense import ADAPTER, fixture, schedule
 from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, IntegerAttr, StringAttr, i64
 
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Ptr, evaluate, instances
+from merlin.compiler.schedule.commands.ir import Ptr, evaluate, instances
 from merlin.compiler.dialects.schedule import BindOp, HandleType
 
 SOURCE = "a" * 64
@@ -179,8 +179,21 @@ def test_prospective_export_is_separate_and_has_closed_dialect_dependencies(tmp_
     manifest = export_shared_scheduling(exported)
     assert "merlin.compiler.target.systolic.dense.plans" in manifest["public_modules"]
     env = dict(os.environ, PYTHONPATH=str(exported))
+    imports = """
+from merlin.compiler.target.systolic.dense.plans import parse_dense_schedule_plan
+from merlin.compiler.schedule.commands.ir import CommandSchedule
+from merlin.compiler.schedule.commands.parse import parse_command_schedule
+from merlin.compiler.lower import command_c, encoded_loops
+from merlin.compiler.target.common.library_sources import shared_library_sources
+
+schedule = CommandSchedule("dispatch", (), ())
+assert parse_command_schedule(schedule.text()) == schedule
+assert callable(command_c.emit_c_function)
+assert callable(encoded_loops.plan)
+assert shared_library_sources()
+"""
     subprocess.run(
-        [sys.executable, "-c", "from merlin.compiler.target.systolic.dense.plans import parse_dense_schedule_plan"],
+        [sys.executable, "-c", imports],
         cwd=tmp_path,
         env=env,
         check=True,
@@ -219,7 +232,7 @@ def test_edited_plan_executes_original_arithmetic_with_tails(monkeypatch, loop_o
 
 def test_plan_is_no_authority_for_corrupted_actual_effects():
     from merlin.compiler.target.systolic.dense.compact import schedule_compact_dense
-    from merlin.compiler.schedule.kernel_ir.ir import Const
+    from merlin.compiler.schedule.commands.ir import Const
 
     p, r, s = fixture()
     plan = proposal(p, r, s)

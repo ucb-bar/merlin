@@ -12,10 +12,10 @@ from math import gcd
 
 from xdsl.dialects.builtin import ArrayAttr, StringAttr
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
-    Kernel,
+    CommandSchedule,
     Loop,
     Scaled,
     Select,
@@ -25,7 +25,7 @@ from merlin.compiler.schedule.kernel_ir.ir import (
 )
 from merlin.compiler.schedule.blocks import Load, Store
 from merlin.compiler.target.systolic.dense.contracts import DenseTiledIntegerReadout, TiledIntegerStore
-from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
 from merlin.compiler.target.systolic.panels.pipeline import DRAIN
 from merlin.compiler.target.systolic.panels.readouts import _affine_window_bounds
 from merlin.compiler.target.systolic.shared_operands.shared_inputs import SharedInputGroup
@@ -360,7 +360,7 @@ def _readouts(views, readouts, virtual_readout):
 
 def _bind(kernel, views, adapter, paths, panel_tiles, readouts, virtual_readout, budget):
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or type(paths) is not tuple
         or not 1 <= len(paths) <= 16
@@ -490,8 +490,8 @@ def _bind(kernel, views, adapter, paths, panel_tiles, readouts, virtual_readout,
 class ProjectionDenseBinding:
     """Exact counted pointer mapping; the original dense owner remains required."""
 
-    original_kernel: Kernel
-    kernel: Kernel
+    original_kernel: CommandSchedule
+    kernel: CommandSchedule
     views: SharedProjectionViews
     source_module: object
     adapter: object
@@ -518,7 +518,7 @@ class ProjectionDenseBinding:
             raise ValueError("projection original source, counted commands or physical member mapping changed")
 
     def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
-        from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
+        from merlin.compiler.schedule.commands.counted_loops import emit_index_effect_program
 
         self.revalidate()
         receipt = emit_index_effect_program(

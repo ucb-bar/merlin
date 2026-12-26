@@ -11,7 +11,7 @@ from xdsl.dialects.builtin import ModuleOp
 
 from merlin.compiler.target.systolic.panels.construction import DRAIN
 from merlin.compiler.target.systolic.panels.readouts import batch_dense_panel_readouts
-from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter
 
 
 def test_checked_batched_effects_and_full_drains_have_separate_emitters():

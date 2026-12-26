@@ -1,6 +1,6 @@
 """Exact elementwise placement keeps BF16 round boundaries visible to the graph."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +13,8 @@ from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import FrontendProgram, ir
 from merlin.compiler.placement import outlined
-from merlin.compiler.interface.elementwise import witness
+from merlin.compiler.interface import InterfaceError
+from merlin.compiler.interface.elementwise import Sum, pool_witness, recognize, sum_witness, witness
 from merlin.compiler.pipeline import lower_prepared
 from merlin.contracts import load_design
 from merlin.oot.grading import dispatch_commands, probe
@@ -25,6 +26,7 @@ from merlin.verification.reference import evaluate, storage_dtype
 
 MX = Path(__file__).resolve().parents[4] / "examples/designs/mx_gemmini/spec"
 ATLAS = MX.parent.parent / "atlas/spec"
+GEMMINI = MX.parent.parent / "gemmini/spec"
 
 
 @pytest.fixture
@@ -98,7 +100,7 @@ def test_elementwise_schedule_preserves_rounding_and_host_boundary(spec):
     contracts = {}
     assert list(dispatch_checks.requirements(source, contracts=contracts)) == [0, 1]
     with pytest.raises(ValueError, match="qualified storage and completion verifier"):
-        dispatch_commands.verify(spec, None, None, contracts[0], (), ())
+        dispatch_commands.verify(spec, None, contracts[0], (), ())
     assert [row["form"] for row in forms.forms_of(source)] == ["dispatch_elementwise"] * 2
 
 
@@ -654,3 +656,152 @@ def test_compile_record_independently_checks_group_coverage(spec, tmp_path):
     end.operands = list(call.results)
     source = ir.print_generic(incomplete)
     assert "every placed dispatch needs a device call" in check(record)
+
+
+def _byte_sum(lines):
+    typ, same = "tensor<2x3xi8>", "affine_map<(d0, d1) -> (d0, d1)>"
+    return ir.entry_function(ir.parse(f"""func.func @f(%a: {typ}, %b: {typ}) -> {typ} {{
+      %e = tensor.empty() : {typ}
+      %r = linalg.generic {{indexing_maps = [{same}, {same}, {same}], iterator_types = ["parallel", "parallel"]}}
+          ins(%a, %b : {typ}, {typ}) outs(%e : {typ}) {{
+        ^bb0(%x: i8, %y: i8, %o: i8):
+          %lo = arith.constant -128 : i16
+          %hi = arith.constant 127 : i16
+          %c = arith.constant 9 : i16
+          %p = arith.extsi %x : i8 to i16
+          %q = arith.extsi %y : i8 to i16
+          {lines}
+          linalg.yield %v : i8
+      }} -> {typ}
+      return %r : {typ}
+    }}""")).body.block
+
+
+CLAMP = "%l = arith.maxsi %s, %lo : i16\n%m = arith.minsi %l, %hi : i16\n%v = arith.trunci %m : i16 to i8"
+
+
+@pytest.mark.parametrize("lines, offset", [
+    (f"%s = arith.addi %p, %q : i16\n{CLAMP}", 0),
+    (f"%t = arith.subi %p, %c : i16\n%s = arith.addi %q, %t : i16\n{CLAMP}", -9),
+    (f"%s = arith.subi %p, %q : i16\n{CLAMP}", None),
+    ("%v = arith.addi %x, %y : i8", None),  # wraps
+    (f"%s = arith.addi %p, %q : i16\n{CLAMP.replace('%hi :', '%c :')}", None),
+    (f"%u = arith.extsi %o : i8 to i16\n%s = arith.addi %p, %u : i16\n{CLAMP}", None),
+])
+def test_a_saturating_sum_is_recognized_by_its_value_not_its_spelling(lines, offset):
+    if offset is None:
+        with pytest.raises(InterfaceError):
+            recognize(_byte_sum(lines))
+    else:
+        assert recognize(_byte_sum(lines)) == Sum("saturating_sum", offset, (2, 3))
+
+
+def test_a_sum_is_outlined_before_fusion_and_bound_in_the_layout_its_operands_share():
+    """The sum's reader would absorb it, and both operands are transposed: neither may cost host work."""
+    to_nchw = "linalg.transpose ins({} : tensor<1x4x5x3xi8>) outs(%e : tensor<1x3x4x5xi8>) permutation = [0, 3, 1, 2]"
+    same = "affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>"
+
+    def point(inputs, out, body):
+        types = ", ".join(typ for _, typ in inputs)
+        return (f"linalg.generic {{indexing_maps = [{', '.join([same] * (len(inputs) + 1))}], "
+                f'iterator_types = ["parallel", "parallel", "parallel", "parallel"]}} '
+                f"ins({', '.join(name for name, _ in inputs)} : {types}) outs(%{out} : tensor<1x3x4x5x{out}>) "
+                f"{{ {body} }} -> tensor<1x3x4x5x{out}>")
+
+    i8, i32 = "tensor<1x3x4x5xi8>", "tensor<1x3x4x5xi32>"
+    source = f"""module {{ func.func @forward(%a: tensor<1x4x5x3xi8>, %b: tensor<1x4x5x3xi8>) -> tensor<1x3x4x5xf32> {{
+      %e = tensor.empty() : {i8}
+      %i8 = tensor.empty() : {i8}
+      %i32 = tensor.empty() : {i32}
+      %f32 = tensor.empty() : tensor<1x3x4x5xf32>
+      %x = {to_nchw.format("%a")}
+      %y = {to_nchw.format("%b")}
+      %wx = {point([("%x", i8)], "i32", "^bb0(%p: i8, %o: i32): %w = arith.extsi %p : i8 to i32 linalg.yield %w : i32")}
+      %wy = {point([("%y", i8)], "i32", "^bb0(%p: i8, %o: i32): %w = arith.extsi %p : i8 to i32 linalg.yield %w : i32")}
+      %s = {point([("%wx", i32), ("%wy", i32)], "i32",
+                  "^bb0(%p: i32, %q: i32, %o: i32): %w = arith.addi %p, %q : i32 linalg.yield %w : i32")}
+      %n = {point([("%s", i32)], "i8", "^bb0(%p: i32, %o: i8): %lo = arith.constant -128 : i32 "
+                  "%hi = arith.constant 127 : i32 %l = arith.maxsi %p, %lo : i32 %m = arith.minsi %l, %hi : i32 "
+                  "%w = arith.trunci %m : i32 to i8 linalg.yield %w : i8")}
+      %f = {point([("%n", i8)], "f32", "^bb0(%p: i8, %o: f32): %w = arith.sitofp %p : i8 to f32 linalg.yield %w : f32")}
+      return %f : tensor<1x3x4x5xf32>
+    }} }}"""
+    design = load_design(GEMMINI)
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
+                             supports_region=lambda region: True, outlined=True)
+    placed = PlacedProgram(lowered.text, design)
+    contract, = placed.contracts()
+    assert contract["elementwise"] == {"operation": "saturating_sum", "offset": 0, "shape": (1, 3, 4, 5)}
+    inputs = [np.random.default_rng(seed).integers(-128, 128, (1, 4, 5, 3), dtype=np.int8) for seed in (0, 1)]
+    want = np.clip(inputs[0].astype(int) + inputs[1], -128, 127).transpose(0, 3, 1, 2)
+    np.testing.assert_array_equal(evaluate(placed.module, inputs)[0], want)
+
+    placed.bind(0, "run")
+    host = ir.entry_function(ir.parse(placed.host_graph()[0]))
+    call = next(op for op in host.walk() if isinstance(op, func.CallOp))
+    assert [tuple(value.type.get_shape()) for value in call.operands] == [(1, 4, 5, 3)] * 3
+
+
+def test_a_saturating_sum_needs_room_for_the_exact_sum():
+    design = load_design(GEMMINI)
+    with pytest.raises(ValueError, match="holds exact signed sums"):
+        replace(design, software=design.software | {
+            "elementwise_mappings": {"byte_sum": {"semantics": "byte_sum", "storage": "scratchpad"}}})
+
+
+@pytest.mark.parametrize("size, stride, error", [(3, 2, None), (4, 2, "cannot store"), (3, 4, "cannot store")])
+def test_a_pool_is_bound_in_the_layout_the_unit_reads(size, stride, error):
+    from merlin.compiler.semantic.convolution import Window2D
+
+    design = load_design(GEMMINI)
+    window = Window2D((2, 9, 8, 5), (size, size), (stride, stride), (1, 1), (1, 1, 0, 2))
+    if error:
+        with pytest.raises(InterfaceError, match=error):
+            pool_witness(design, "byte_pool", window)
+        return
+    text = pool_witness(design, "byte_pool", window)
+    x = np.random.default_rng(0).integers(-128, 0, window.input_shape, dtype=np.int8)
+    padded = np.pad(x, ((0, 0), (1, 0), (1, 2), (0, 0)), constant_values=-128)
+    want = [[padded[:, i * 2:i * 2 + 3, j * 2:j * 2 + 3].max((1, 2)) for j in range(window.output_spatial[1])]
+            for i in range(window.output_spatial[0])]
+    np.testing.assert_array_equal(evaluate(ir.parse(text), [x])[0], np.array(want).transpose(2, 0, 1, 3))
+    placed = PlacedProgram(text, design)
+    assert placed.contracts()[0]["elementwise"]["window"] == asdict(window)
+    placed.bind(0, "run")
+    call = next(op for op in ir.parse(placed.host_graph()[0]).walk() if isinstance(op, func.CallOp))
+    assert [value.type.get_shape() for value in call.operands] == [(2, 9, 8, 5), (2, 4, 5, 5)]
+
+
+def test_a_pool_captured_on_widened_integers_becomes_a_dispatch():
+    design = load_design(GEMMINI)
+    same = "affine_map<(n, c, y, x) -> (n, c, y, x)>"
+    cast = """linalg.generic {{indexing_maps = [{0}, {0}], iterator_types = ["parallel", "parallel", "parallel", "parallel"]}}
+        ins({1} : tensor<{2}x{3}>) outs({4} : tensor<{2}x{5}>) {{ ^bb0(%i: {3}, %o: {5}):
+          %n = arith.{6} %i : {3} to {5}
+          linalg.yield %n : {5} }} -> tensor<{2}x{5}>""".format
+    source = f"""module {{ func.func @forward(%x: tensor<1x2x6x6xi8>) -> tensor<1x2x3x3xi8> {{
+      %e0 = tensor.empty() : tensor<1x2x6x6xi32>
+      %k = tensor.empty() : tensor<3x3xi32>
+      %e1 = tensor.empty() : tensor<1x2x3x3xi8>
+      %low = arith.constant -2147483648 : i32
+      %around = tensor.splat %low : tensor<1x2x8x8xi32>
+      %start = tensor.splat %low : tensor<1x2x3x3xi32>
+      %w = {cast(same, "%x", "1x2x6x6", "i8", "%e0", "i32", "extsi")}
+      %pad = tensor.insert_slice %w into %around[0, 0, 1, 1] [1, 2, 6, 6] [1, 1, 1, 1]
+          : tensor<1x2x6x6xi32> into tensor<1x2x8x8xi32>
+      %m = linalg.generic {{indexing_maps = [affine_map<(n, c, y, x, i, j) -> (n, c, y * 2 + i, x * 2 + j)>,
+          affine_map<(n, c, y, x, i, j) -> (i, j)>, affine_map<(n, c, y, x, i, j) -> (n, c, y, x)>],
+          iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction"]}}
+          ins(%pad, %k : tensor<1x2x8x8xi32>, tensor<3x3xi32>) outs(%start : tensor<1x2x3x3xi32>) {{
+        ^bb0(%i: i32, %u: i32, %o: i32):
+          %n = arith.maxsi %i, %o : i32
+          linalg.yield %n : i32 }} -> tensor<1x2x3x3xi32>
+      %r = {cast(same, "%m", "1x2x3x3", "i32", "%e1", "i8", "trunci")}
+      return %r : tensor<1x2x3x3xi8>
+    }} }}"""
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
+                             supports_region=lambda region: True, outlined=True)
+    placed = PlacedProgram(lowered.text, design)
+    assert [row["elementwise"]["operation"] for row in placed.contracts()] == ["max_pool"]
+    x = np.random.default_rng(0).integers(-128, 128, (1, 2, 6, 6), dtype=np.int8)
+    np.testing.assert_array_equal(evaluate(placed.module, [x])[0], evaluate(ir.parse(source), [x])[0])

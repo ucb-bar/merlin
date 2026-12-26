@@ -14,11 +14,11 @@ from tests.assertions import raises
 from merlin.compiler.pipeline import _refuse_forbidden
 from merlin.compiler.schedule import from_design
 from merlin.compiler.schedule.derive import ForbiddenInstruction
-from merlin.compiler.schedule.kernel_ir.checks import check_forbidden, check_kernel
-from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
-from merlin.compiler.schedule.kernel_ir.ir import (InstrDef, InstructionSet, IsaError, Kernel, Operand, TensorArg,
+from merlin.compiler.schedule.commands.verify import check_forbidden, check_kernel
+from merlin.compiler.lower.command_c import emit_c_function
+from merlin.compiler.schedule.commands.ir import (InstrDef, InstructionSet, IsaError, CommandSchedule, Operand, TensorArg,
                                                    call, loop)
-from merlin.compiler.schedule.kernel_ir.machine import MachError, Machine, Sync
+from merlin.compiler.schedule.machine import MachError, Machine, Sync
 from merlin.contracts import load_design
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
@@ -99,7 +99,7 @@ def _iset(forbidden=None):
 
 
 def _kernel(*names):
-    return Kernel("k", (TensorArg("x", (16,), "i8", "read"),), (loop("i", 2, *(call(n, n=1) for n in names)),))
+    return CommandSchedule("k", (TensorArg("x", (16,), "i8", "read"),), (loop("i", 2, *(call(n, n=1) for n in names)),))
 
 
 def test_kernel_checks_refuse_a_call_of_a_forbidden_instruction():

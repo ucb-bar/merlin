@@ -313,18 +313,13 @@ def test_loop_placement_binds_actual_recurrence_and_checks_each_call():
     with pytest.raises(ValueError, match="SSA ports"):
         program.read(ir.print_generic(edited), ir.parse(lowered.text))
 
-    legacy = program._build(ir.parse(lowered.text), verified=False, legacy=True)
-    assert '"schedule.for"' in legacy.text and '"schedule.if"' in legacy.text
     assert '"scf.for"' in placed.schedule.text and '"scf.if"' in placed.schedule.text
-    assert program.read(legacy.text, ir.parse(lowered.text)).sha256 == legacy.sha256
-    assert legacy.sha256 != placed.schedule.sha256
-    assert {**legacy.record(), "sha256": placed.schedule.sha256} == schedule
+    assert program.read(placed.schedule.text, ir.parse(lowered.text)).sha256 == schedule["sha256"]
 
     changed = ir.parse(lowered.text)
     ir.entry_function(changed).attributes["test.changed"] = builtin.UnitAttr()
-    for document in (legacy, placed.schedule):
-        with pytest.raises(ValueError, match="placed source"):
-            program.read(document.text, changed)
+    with pytest.raises(ValueError, match="placed source"):
+        program.read(placed.schedule.text, changed)
 
     placed.bind(0, "native_dot")
     host, _ = placed.host_graph()

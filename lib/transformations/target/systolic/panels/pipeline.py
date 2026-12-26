@@ -16,20 +16,20 @@ from dataclasses import replace as replace
 from itertools import product as product
 from math import prod as prod
 
-from merlin.compiler.schedule.kernel_ir.ir import Call as Call
-from merlin.compiler.schedule.kernel_ir.ir import Const as Const
-from merlin.compiler.schedule.kernel_ir.ir import Kernel as Kernel
-from merlin.compiler.schedule.kernel_ir.ir import Loop as Loop
-from merlin.compiler.schedule.kernel_ir.ir import Ptr as Ptr
-from merlin.compiler.schedule.kernel_ir.ir import Scaled as Scaled
-from merlin.compiler.schedule.kernel_ir.ir import Select as Select
-from merlin.compiler.schedule.kernel_ir.ir import Sum as Sum
-from merlin.compiler.schedule.kernel_ir.ir import Var as Var
-from merlin.compiler.schedule.kernel_ir.ir import add as add
-from merlin.compiler.schedule.kernel_ir.ir import check_integer_domain as check_integer_domain
-from merlin.compiler.schedule.kernel_ir.ir import check_structure as check_structure
-from merlin.compiler.schedule.kernel_ir.ir import mul as mul
-from merlin.compiler.schedule.kernel_ir.ir import select as select
+from merlin.compiler.schedule.commands.ir import Call as Call
+from merlin.compiler.schedule.commands.ir import Const as Const
+from merlin.compiler.schedule.commands.ir import CommandSchedule as CommandSchedule
+from merlin.compiler.schedule.commands.ir import Loop as Loop
+from merlin.compiler.schedule.commands.ir import Ptr as Ptr
+from merlin.compiler.schedule.commands.ir import Scaled as Scaled
+from merlin.compiler.schedule.commands.ir import Select as Select
+from merlin.compiler.schedule.commands.ir import Sum as Sum
+from merlin.compiler.schedule.commands.ir import Var as Var
+from merlin.compiler.schedule.commands.ir import add as add
+from merlin.compiler.schedule.commands.ir import check_integer_domain as check_integer_domain
+from merlin.compiler.schedule.commands.ir import check_structure as check_structure
+from merlin.compiler.schedule.commands.ir import mul as mul
+from merlin.compiler.schedule.commands.ir import select as select
 from merlin.compiler.schedule.blocks import Compute as Compute
 from merlin.compiler.schedule.blocks import InitializeAccumulator as InitializeAccumulator
 from merlin.compiler.schedule.blocks import Load as Load
@@ -79,7 +79,7 @@ from merlin.compiler.target.systolic.panels.verification import _verify_dense_ep
 class DensePanelPipelineResult:
     """Checked actual program; execution qualification stays with its owner."""
 
-    kernel: Kernel
+    kernel: CommandSchedule
     realization: dict
     source_identity: str
     admission: DensePanelOverlapAdmission
@@ -129,7 +129,7 @@ class DensePanelPipelineResult:
         The callback must realize the selected ordered issue and full completion
         semantics. This does not turn a callback into physical qualification.
         """
-        from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
+        from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
         receipt = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call, tensors=tensors)
@@ -146,7 +146,7 @@ class DensePanelPipelineResult:
         Both callbacks and target execution premises remain caller obligations.
         This entry neither chooses a schedule nor removes completion boundaries.
         """
-        from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
+        from merlin.compiler.schedule.commands.counted_loops import emit_index_effect_program
 
         self.revalidate()
         receipt = emit_index_effect_program(
@@ -200,7 +200,7 @@ def schedule_dense_panel_pipeline(
     """
     from merlin.compiler.target.systolic.dense.plans import check_dense_schedule_commands, read_dense_schedule_plan
     from merlin.compiler.target.common.library_sources import shared_library_sources
-    from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+    from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
     if external_buffers_disjoint is not True:
         raise ValueError("panel overlap requires original runtime external-buffer disjointness")

@@ -12,7 +12,7 @@ from tests.assertions import raises
 
 from merlin.compiler.target.systolic.panels.transfers import AffineMatrixSource, PackedPanelLayout, PanelTransferLimits, check_panel_transfers, execute_panel_transfers, plan_packed_panels, resolve_panel_transfer_limits
 from merlin.compiler.target.common.pipeline.storage_contracts import StorageWindow
-from hardware_fixture import synthetic
+from hardware_fixture import dma_bounds, dma_mover, synthetic
 
 
 def _source(shape, element_bytes, style="rows"):
@@ -52,7 +52,7 @@ def _layout(source, tile=(4, 4), panel=(2, 3), alignment=8):
 
 
 def _limits(**changes):
-    return replace(PanelTransferLimits(16, 64, 1, 1, 1_000_000, 1_000_000, True), **changes)
+    return replace(PanelTransferLimits(16, 64, 1, 1, 1_000_000, 1_000_000, True, dma_bounds(64)), **changes)
 
 
 def _fact_limits(model):
@@ -76,9 +76,10 @@ def _fact_limits(model):
     else:
         facts = {"engines": [{"bounds": [4, 32, 1, 1, 1024, 2048]}], "unrelated": {"compute_columns": 3}}
         references = {key: {"fact": ["facts", "engines", 0, "bounds", i]} for i, key in enumerate(keys)}
-    facts = synthetic({"target": "neutral", **facts})
+    facts = synthetic({"target": "neutral", "transfers": {"dma": dma_mover(64)}, **facts})
     declaration = {
         "schema": "merlin.panel_transfer_limits",
+        "mover": "dma",
         "limits": references,
         "semantics": {"copy": "exact_bytes", "completion": "synchronous", "zero_fill": "exact_zero_bytes"},
     }
@@ -88,8 +89,8 @@ def _fact_limits(model):
 @pytest.mark.parametrize(
     "model,expected,commands",
     [
-        ("compact", PanelTransferLimits(2, 8, 2, 1, 256, 256, True), 16),
-        ("wide", PanelTransferLimits(4, 32, 1, 1, 1024, 2048, True), 2),
+        ("compact", PanelTransferLimits(2, 8, 2, 1, 256, 256, True, dma_bounds(64)), 16),
+        ("wide", PanelTransferLimits(4, 32, 1, 1, 1024, 2048, True, dma_bounds(64)), 2),
     ],
 )
 def test_explicit_software_paths_derive_two_different_transfer_resource_models(model, expected, commands):
@@ -143,11 +144,15 @@ def test_unknown_noninteger_nonpositive_and_overflowed_selected_bounds_refuse(va
         resolve_panel_transfer_limits(declaration, facts)
 
 
-@pytest.mark.parametrize("mutation", ["schema", "missing", "extra", "semantics", "copy", "completion", "zero"])
+@pytest.mark.parametrize(
+    "mutation", ["schema", "mover", "missing", "extra", "semantics", "copy", "completion", "zero"]
+)
 def test_exact_software_semantics_are_required(mutation):
     declaration, facts = _fact_limits("compact")
     if mutation == "schema":
         declaration["schema"] = "merlin.panel_transfer_bounds"
+    elif mutation == "mover":
+        declaration["mover"] = "absent"
     elif mutation == "missing":
         del declaration["limits"]["address_alignment"]
     elif mutation == "extra":

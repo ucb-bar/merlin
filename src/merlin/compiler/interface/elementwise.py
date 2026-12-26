@@ -1,16 +1,44 @@
-"""Recognize exact BF16 elementwise dispatches from isolated typed tensor bodies."""
+"""Recognize exact non-product dispatches from isolated typed tensor bodies: BF16 lanes, byte sums and byte pools."""
 
 from dataclasses import dataclass
 import struct
 
+import numpy as np
 from xdsl.dialects import arith, func, tensor
-from xdsl.dialects.builtin import FloatAttr, NoneAttr, TensorType, bf16, f32
+from xdsl.dialects.builtin import FloatAttr, NoneAttr, TensorType, bf16, f32, i8
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir import Operation
 from xdsl.ir.affine import AffineMap
 
 from merlin.compiler.interface import InterfaceError
-from merlin.contracts.numerics.elementwise import PREDICATES, UNARY
+from merlin.compiler.semantic.convolution import Window2D
+from merlin.contracts.isa.issue import Data, NoCommand, issues, registers
+from merlin.contracts.isa.operands import pooling_rows
+from merlin.contracts.numerics.arithmetic import signed
+from merlin.contracts.numerics.elementwise import MAX_POOL, PREDICATES, SUM, UNARY
+from merlin.contracts.numerics.readout import scale_bits
+
+
+@dataclass(frozen=True)
+class Sum:
+    """clamp(a + b + offset) of two signed byte tensors."""
+
+    operation: str
+    offset: int
+    shape: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Pool:
+    """The maximum over windows of a signed byte tensor. The body is NCHW; the window describes it as NHWC."""
+
+    operation: str
+    window: Window2D
+
+    @property
+    def shape(self):
+        batch, _, _, channels = self.window.input_shape
+        return batch, channels, *self.window.output_spatial
 
 
 @dataclass(frozen=True)
@@ -147,11 +175,48 @@ def scalar(block):
     return Scalar(operation, bits >> 16, shape)
 
 
+def saturating_sum(block):
+    """Recognize a sum by its value on every pair of signed bytes, however the body spells it."""
+    from merlin.verification.reference import ReferenceError, evaluate_lanes
+
+    typ = block.args[0].type
+    _require(all(value.type == typ for value in (*block.args, *block.last_op.operands)) and isinstance(typ, TensorType)
+             and typ.element_type == i8 and isinstance(typ.encoding, NoneAttr) and len(block.last_op.operands) == 1,
+             "a saturating sum takes and returns signed byte tensors of one shape")
+    lhs, rhs = (lanes.ravel() for lanes in np.meshgrid(*[np.arange(-128, 128, dtype=np.int8)] * 2))
+    try:
+        found, = evaluate_lanes(block, (lhs, rhs))
+    except ReferenceError as error:
+        raise InterfaceError(f"not a pointwise body: {error}") from None
+    exact, inside = lhs.astype(np.int64) + rhs, (found > -128) & (found < 127)
+    _require(inside.any(), "a constant result is not a sum")
+    offset = int((found - exact)[inside][0])
+    _require(np.array_equal(found, np.clip(exact + offset, -128, 127)), "the body is not a saturating sum")
+    return Sum(SUM, offset, typ.get_shape())
+
+
+def maximum_pool(block):
+    from merlin.compiler.discovery.convolution_window import max_pool
+
+    found = max_pool(block.last_op.operands[0].owner, -128) if len(block.last_op.operands) == 1 else None
+    if found is None or found[0] is not block.args[0] or block.args[0].type.element_type != i8:
+        return None
+    return Pool(MAX_POOL, found[1])
+
+
 def mapping(design, name, result):
     """Bind the observed computation to a declaration, never to source labels."""
     declared = design.software.get("elementwise_mappings", {}).get(name)
     _require(declared is not None, "elementwise dispatch requires a declared elementwise mapping")
     arithmetic = design.numerics["elementwise"][declared["semantics"]]
+    if result.operation in (SUM, MAX_POOL):
+        _require(result.operation in arithmetic["operations"]
+                 and design.numerics["formats"][arithmetic["format"]] == signed(8),
+                 f"the mapping computes no {result.operation} of bytes")
+        if result.operation == MAX_POOL:
+            _pools(design, declared["storage"], arithmetic["format"], result.window)
+        return declared
+    _require("columns" in declared, "the mapping computes no BF16 lanes")
     rows, columns = result.shape
     _require(columns == declared["columns"] and rows <= declared["max_rows"]
              and result.operation in arithmetic["operations"]
@@ -162,10 +227,29 @@ def mapping(design, name, result):
     return declared
 
 
+def _pools(design, storage, format, window):
+    """Some command stores one output pixel of ``window``, into a line as long as the output's."""
+    (size, *sizes), (stride, *strides) = window.kernel, window.stride
+    _require(sizes == [size] and strides == [stride], "a store pools square windows only")
+    most, instructions = pooling_rows(design.isa, storage), design.isa["instructions"]
+    _require(size * size <= most, f"the unit cannot store this pool: a store pools at most {most} rows")
+    pool = scale_bits(1.0), 0, size, stride, size, size, 1, 1, window.output_spatial[1], None
+    try:
+        for way in issues(instructions, "pool", [Data(storage, 0, 1, 1), *pool], Data("host", 0, None, 1, stride=0, format=format)):
+            for command in (*way.settings, *way.commands):
+                registers(instructions, command)
+    except NoCommand as error:
+        raise InterfaceError(f"the unit cannot store this pool: {error}") from None
+
+
 def recognize(block, operations=None):
     """Recognize strict numerical semantics from the isolated computation."""
     if operations is None:
-        operations = (*PREDICATES, *sorted(UNARY))
+        operations = (*PREDICATES, *sorted(UNARY), SUM, MAX_POOL)
+    if SUM in operations and len(block.args) == 2:
+        return saturating_sum(block)
+    if MAX_POOL in operations and (pool := maximum_pool(block)) is not None:
+        return pool
     rejection = None
     if set(operations) & PREDICATES.keys():
         try:
@@ -186,6 +270,95 @@ def recognize(block, operations=None):
     if rejection is not None:
         raise rejection
     raise InterfaceError("elementwise body does not match the selected numerical semantics")
+
+
+def _probe(design, name, shape, arguments, body):
+    """A placed program whose only dispatch computes ``body`` on tensors of one type."""
+    outer, inner = (", ".join(f"%{prefix}{arg}: {shape}" for arg in arguments) for prefix in ("in_", ""))
+    types = ", ".join([shape] * len(arguments))
+    return _placed(design, name, f"""
+        func.func @forward({outer}) -> {shape} {{
+          %result = func.call @region({", ".join(f"%in_{arg}" for arg in arguments)}) : ({types}) -> {shape}
+          return %result : {shape}
+        }}""", f"({inner}) -> {shape}", body)
+
+
+def _placed(design, name, forward, signature, body):
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement import outlined
+
+    module = ir.parse(f"""
+      module attributes {{merlin.units = {{{design.name} = "{design.sha256}"}}}} {{
+        {forward}
+        func.func private @region{signature} attributes {{merlin.placement = {{
+            kind = "elementwise", unit = "{design.name}", mapping = "{name}", sites = [],
+            resident = array<i64>, resident_results = array<i64>}}}} {{ {body} }}
+      }}
+    """)
+    outlined.verify(module, [design])
+    return ir.print_generic(module)
+
+
+def sum_witness(design, name, shape, offset):
+    """Draw one saturating sum over tensors of ``shape``."""
+    typ = f"tensor<{'x'.join(map(str, shape))}xi8>"
+    dims = ", ".join(f"d{axis}" for axis in range(len(shape)))
+    identity = f"affine_map<({dims}) -> ({dims})>"
+    return _probe(design, name, typ, ("a", "b"), f"""
+      %empty = tensor.empty() : {typ}
+      %result = linalg.generic {{indexing_maps = [{identity}, {identity}, {identity}],
+          iterator_types = [{", ".join(['"parallel"'] * len(shape))}]}} ins(%a, %b : {typ}, {typ})
+          outs(%empty : {typ}) {{
+        ^bb0(%x: i8, %y: i8, %unused: i8):
+          %wide_x = arith.extsi %x : i8 to i32
+          %wide_y = arith.extsi %y : i8 to i32
+          %offset = arith.constant {offset} : i32
+          %low = arith.constant -128 : i32
+          %high = arith.constant 127 : i32
+          %sum = arith.addi %wide_x, %wide_y : i32
+          %moved = arith.addi %sum, %offset : i32
+          %above = arith.maxsi %moved, %low : i32
+          %clamped = arith.minsi %above, %high : i32
+          %value = arith.trunci %clamped : i32 to i8
+          linalg.yield %value : i8
+      }} -> {typ}
+      return %result : {typ}
+    """)
+
+
+def pool_witness(design, name, window):
+    """Draw one maximum pool with the geometry of ``window``, between NHWC tensors as a convolution leaves them."""
+    batch, height, width, channels = window.input_shape
+    (size, _), (stride, _), (top, left, bottom, right) = window.kernel, window.stride, window.padding
+    source, padded, result = (f"tensor<{batch}x{channels}x{h}x{w}xi8>" for h, w in (
+        (height, width), (height + top + bottom, width + left + right), window.output_spatial))
+    outer, last = (f"tensor<{batch}x{h}x{w}x{channels}xi8>" for h, w in ((height, width), window.output_spatial))
+    return _placed(design, name, f"""
+        func.func @forward(%x: {outer}) -> {last} {{
+          %e0 = tensor.empty() : {source}
+          %e1 = tensor.empty() : {last}
+          %in = linalg.transpose ins(%x : {outer}) outs(%e0 : {source}) permutation = [0, 3, 1, 2]
+          %out = func.call @region(%in) : ({source}) -> {result}
+          %result = linalg.transpose ins(%out : {result}) outs(%e1 : {last}) permutation = [0, 2, 3, 1]
+          return %result : {last}
+        }}""", f"(%x: {source}) -> {result}", f"""
+      %low = arith.constant -128 : i8
+      %around = tensor.splat %low : {padded}
+      %start = tensor.splat %low : {result}
+      %kernel = tensor.empty() : tensor<{size}x{size}xi8>
+      %pad = tensor.insert_slice %x into %around[0, 0, {top}, {left}] [{batch}, {channels}, {height}, {width}]
+          [1, 1, 1, 1] : {source} into {padded}
+      %result = linalg.generic {{indexing_maps = [
+          affine_map<(n, c, y, x, i, j) -> (n, c, y * {stride} + i, x * {stride} + j)>,
+          affine_map<(n, c, y, x, i, j) -> (i, j)>, affine_map<(n, c, y, x, i, j) -> (n, c, y, x)>],
+          iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction"]}}
+          ins(%pad, %kernel : {padded}, tensor<{size}x{size}xi8>) outs(%start : {result}) {{
+        ^bb0(%value: i8, %unused: i8, %best: i8):
+          %max = arith.maxsi %value, %best : i8
+          linalg.yield %max : i8
+      }} -> {result}
+      return %result : {result}
+    """)
 
 
 def witness(design, name, operation, rows):
@@ -223,7 +396,7 @@ def witness(design, name, operation, rows):
         return ir.print_generic(module)
     shape = f"tensor<{rows}x{declared['columns']}xbf16>"
     alu = PREDICATES[operation]
-    direct_body = f"""
+    return _probe(design, name, shape, ("x",), f"""
       %scalar = arith.constant 1.125 : bf16
       %splat = tensor.splat %scalar : {shape}
       %empty = tensor.empty() : {shape}
@@ -236,17 +409,4 @@ def witness(design, name, operation, rows):
           linalg.yield %value : bf16
       }} -> {shape}
       return %result : {shape}
-    """
-    module = ir.parse(f"""
-      module attributes {{merlin.units = {{{design.name} = "{design.sha256}"}}}} {{
-        func.func @forward(%input: {shape}) -> {shape} {{
-          %result = func.call @region(%input) : ({shape}) -> {shape}
-          return %result : {shape}
-        }}
-        func.func private @region(%x: {shape}) -> {shape} attributes {{merlin.placement = {{
-            kind = "elementwise", unit = "{design.name}", mapping = "{name}", sites = [],
-            resident = array<i64>, resident_results = array<i64>}}}} {{ {direct_body} }}
-      }}
     """)
-    outlined.verify(module, [design])
-    return ir.print_generic(module)

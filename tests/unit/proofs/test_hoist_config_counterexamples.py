@@ -1,21 +1,20 @@
-"""The two kernels on which ``hoist_config`` breaks a working configuration.
+"""The two kernels on which ``hoist_config`` used to break a working configuration.
 
-Both are refuted in ``lib/proofs/MerlinLib/KernelIR/Primitives.lean``; here ``check_config``
-accepts the input and rejects the output. Strict xfails, so a fix makes them fail loudly.
+Both are refuted for the old primitive in ``merlin/compiler/schedule/commands/primitives.lean``: there
+``check_config`` accepts the input and rejects what the old primitive returned. The fixed primitive
+refuses both.
 """
 
-import pytest
-
-from merlin.compiler.schedule.kernel_ir.checks import check_config
-from merlin.compiler.schedule.kernel_ir.ir import Kernel, TensorArg, call, loop
-from merlin.compiler.schedule.kernel_ir.primitives import Cursor, hoist_config
+from merlin.compiler.schedule.commands.verify import check_config
+from merlin.compiler.schedule.commands.ir import CommandSchedule, TensorArg, call, loop
+from merlin.compiler.schedule.commands.primitives import Cursor, NotApplicable, hoist_config
+from tests.assertions import raises
 
 ARG = (TensorArg("a", (8,), "i8", "read"),)
 
 
-@pytest.mark.xfail(strict=True, reason="hoist_config's clash check ignores setters inside nested loops")
-def test_hoist_config_keeps_a_nested_setter_in_view():
-    k = Kernel(
+def test_hoist_config_sees_a_setter_inside_a_nested_loop():
+    k = CommandSchedule(
         "k",
         ARG,
         (
@@ -29,12 +28,12 @@ def test_hoist_config_keeps_a_nested_setter_in_view():
         ),
     )
     assert check_config(k).ok
-    assert check_config(hoist_config(k, Cursor(loops=("i",), index=0))).ok
+    with raises(NotApplicable, contains="config_b also sets ['s']"):
+        hoist_config(k, Cursor(loops=("i",), index=0))
 
 
-@pytest.mark.xfail(strict=True, reason="hoist_config moves a setter past uses that saw the pre-loop value")
-def test_hoist_config_keeps_earlier_uses_configured():
-    k = Kernel(
+def test_hoist_config_does_not_move_a_setter_above_an_earlier_use():
+    k = CommandSchedule(
         "k",
         ARG,
         (
@@ -43,4 +42,5 @@ def test_hoist_config_keeps_earlier_uses_configured():
         ),
     )
     assert check_config(k).ok
-    assert check_config(hoist_config(k, Cursor(loops=("i",), index=1))).ok
+    with raises(NotApplicable, contains="mm runs before config_a"):
+        hoist_config(k, Cursor(loops=("i",), index=1))

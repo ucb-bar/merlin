@@ -12,12 +12,12 @@ from __future__ import annotations
 import time
 from dataclasses import asdict, dataclass, field, replace
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     DTYPE_BYTES,
     Call,
     Const,
     Expr,
-    Kernel,
+    CommandSchedule,
     Loop,
     Ptr,
     Scaled,
@@ -249,7 +249,7 @@ def verify_compact_dense_group(
     from merlin.compiler.target.systolic.planning import DenseProblem, DenseResources
 
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or type(problems) is not tuple
         or type(max_members) is not int
         or not 2 <= len(problems) <= max_members <= 128

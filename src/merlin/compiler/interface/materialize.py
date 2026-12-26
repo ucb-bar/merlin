@@ -14,6 +14,7 @@ region that fails this is refused before anything is changed.
 from __future__ import annotations
 
 from dataclasses import replace
+from math import prod
 from typing import Any
 
 from xdsl.dialects.builtin import (
@@ -34,6 +35,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, YIELD, op_name
 from merlin.compiler.interface.window import attributes as window_attributes
 from merlin.compiler.normalize.canonical import eliminate_dead
+from merlin.contracts.numerics.readout import GroupedScale
 
 #: Bundle argument kinds stored in the bundle. A program is a pure function (state such as a
 #: cache arrives as an ``input`` through a session binding), so these never change between calls.
@@ -75,18 +77,24 @@ def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]
     if "bias_argument" in parameters:
         if "direct_convolution" in parameters:
             from merlin.compiler.discovery.convolution_epilogue import epilogue
-            from merlin.compiler.discovery.convolution_window import match
+            from merlin.compiler.discovery.convolution_window import match, whole_window
 
-            window = match(*contraction.inputs, contraction.results[0])
-            fused = epilogue(window, contraction.results[0]) if window is not None else None
-            if fused is None or fused.members != tuple(members[1:]):
-                raise OutlineError("selected convolution epilogue no longer matches")
-            bias = fused.bias
+            window = whole_window(contraction) or match(*contraction.inputs, contraction.results[0])
+            if window is not None and not window.transpose_output:
+                bias = next(op for op in members[1:] if op.name == "linalg.generic").inputs[1]
+            else:
+                fused = epilogue(window, contraction.results[0]) if window is not None else None
+                if fused is None or fused.members != tuple(members[1:]):
+                    raise OutlineError("selected convolution epilogue no longer matches")
+                bias = fused.bias
         else:
             bias = members[1].inputs[1]
     epilogue = (["relu"] if parameters.get("relu") else []) + (["scale"] if "scale" in parameters else [])
     anchor = members[-1].attributes.get(ANCHOR) if "scale" in parameters else None
-    product = [contraction.inputs[0], contraction.inputs[1], bias, epilogue, parameters.get("scale"), anchor]
+    scale = parameters.get("scale")
+    if isinstance(scale, dict):
+        scale = GroupedScale(scale["columns"], tuple(scale["values"]))
+    product = [contraction.inputs[0], contraction.inputs[1], bias, epilogue, scale, anchor]
     return [product], [members[-1].results[0]], members
 
 
@@ -118,6 +126,8 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
         accumulator = _op(compute, operands=args, result_types=[acc_type], attributes=geometry)
         attributes: dict[str, Any] = {"epilogue": _strings(epilogue)}
         if scale is not None:
+            if not isinstance(scale, float):
+                raise OutlineError("one scale per output group requires a placed function")
             attributes["scale"] = FloatAttr(scale, Float32Type())
         if anchor is not None:
             attributes[ANCHOR] = anchor
@@ -130,7 +140,26 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
                regions=[Region(block)])
 
 
-def _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution, *, module=None):
+def _window_view(result, output, convolution, point):
+    """View positions by filters as the NHWC or NCHW image that ``output`` was."""
+    from xdsl.dialects import tensor
+    from xdsl.dialects.builtin import IntegerAttr
+    from xdsl.dialects.linalg.ops import TransposeOp
+
+    n, h, w, f = image = (convolution.window.input_shape[0], *convolution.window.output_spatial, convolution.filters)
+    element = output.type.element_type
+    groups = ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in axes]) for axes in ((0, 1, 2), (3,))])
+    view = tensor.ExpandShapeOp(result, [], groups, image, TensorType(element, image))
+    Rewriter.insert_op(view, point)
+    if isinstance(output.owner, TransposeOp):
+        return view.result
+    empty = tensor.EmptyOp([], TensorType(element, (n, f, h, w)))
+    channels_first = TransposeOp(view.result, empty.tensor, DenseArrayBase.from_list(i64, [0, 3, 1, 2]), output.type)
+    Rewriter.insert_op([empty, channels_first], point)
+    return channels_first.results[0]
+
+
+def _structured_dispatch(unit, region, sites, products, outputs, result_types, members, kinds, convolution, *, module=None):
     from merlin.compiler.interface.structured import window_body
 
     operands = list(dict.fromkeys(v for product in products for v in product[:3] if v is not None))
@@ -145,7 +174,8 @@ def _structured_dispatch(unit, region, sites, products, outputs, members, kinds,
         return _op(YIELD, operands=values)
 
     if convolution is not None:
-        attrs["window"] = window_body(block, convolution, end)
+        *_, epilogue, scale, _ = products[0]
+        attrs["window"] = window_body(block, convolution, end, rectified="relu" in epilogue, scale=scale)
     else:
         mapper = dict(zip(operands, block.args, strict=True))
         selected = set(members)
@@ -157,7 +187,7 @@ def _structured_dispatch(unit, region, sites, products, outputs, members, kinds,
                         continue
                     owner = value.owner
                     if owner in selected or getattr(owner, "name", None) in {
-                        "arith.constant", "tensor.empty", "tensor.splat", "linalg.fill",
+                        "arith.constant", "tensor.concat", "tensor.empty", "tensor.splat", "linalg.fill",
                     }:
                         clone(owner)
                     else:
@@ -168,7 +198,6 @@ def _structured_dispatch(unit, region, sites, products, outputs, members, kinds,
             if any(value not in mapper for value in member.results):
                 clone(member)
         block.add_op(end([mapper[value] for value in outputs]))
-    result_types = [value.type for value in outputs]
     if module is not None:
         from merlin.compiler.placement.outlined import insert
 
@@ -251,7 +280,7 @@ def _elementwise_dispatch(module, unit, region, sites, members, positions):
     from merlin.compiler.discovery.elementwise import computation
     from merlin.compiler.placement.outlined import insert
 
-    source, recovered, body = computation(members[-1], positions)
+    sources, recovered, body = computation(members[-1], positions)
     if recovered != tuple(members):
         raise OutlineError(f"{sites}: the selected elementwise region changed before outlining")
     attrs = {
@@ -259,7 +288,7 @@ def _elementwise_dispatch(module, unit, region, sites, members, positions):
         "sites": _strings(sites), "resident": DenseArrayBase.from_list(i64, []),
         "resident_results": DenseArrayBase.from_list(i64, []),
     }
-    return insert(module, [source], [members[-1].results[0].type], body, attrs)
+    return insert(module, sources, [members[-1].results[0].type], body, attrs)
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
@@ -310,35 +339,39 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         else:
             convolution = None
             if "direct_convolution" in region["parameters"]:
-                from merlin.compiler.discovery.convolution_window import match
+                from merlin.compiler.discovery.convolution_window import match, whole_window
 
                 lhs, rhs, *tail = products[0]
-                convolution = match(lhs, rhs, members[0].results[0])
+                convolution = whole_window(members[0]) or match(lhs, rhs, members[0].results[0])
                 if convolution is None:
                     raise OutlineError(f"{sites}: selected convolution window no longer matches")
-                if tail[0] is not None:
+                if tail[0] is not None or tail[2] is not None:
                     # The narrowing chain already exposes spatial rows by filter.
                     convolution = replace(convolution, transpose_output=False)
                 products = [[convolution.image, convolution.weights, *tail]]
+            types = [output.type for output in outputs]
+            if convolution is not None and len(types[0].get_shape()) == 4:
+                # A device writes positions by filters; the host views them as the image it had.
+                positions = convolution.window.input_shape[0] * prod(convolution.window.output_spatial)
+                types = [TensorType(types[0].element_type, (positions, convolution.filters))]
             params = region["parameters"]
             window_body = convolution is not None and (
-                not params.keys() & {"bias_argument", "scale", "relu"}
-                or module is not None and "bias_argument" in params and params.get("scale") == 1.0
-                and not params.get("relu")
-            )
+                module is not None or not params.keys() & {"bias_argument", "scale", "relu"})
             projection_body = convolution is None and (
                 module is not None or "scale" in params and "bias_argument" not in params
             )
             if (structured or module is not None) and (window_body or projection_body):
-                dispatch = _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution,
-                                                module=module)
+                dispatch = _structured_dispatch(unit, region, sites, products, outputs, types, members, kinds,
+                                                convolution, module=module)
             else:
                 if module is not None:
                     raise OutlineError(f"{sites}: placed functions do not yet support this dispatch form")
-                dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds,
-                                     convolution=convolution)
+                dispatch = _dispatch(unit, region, sites, products, types, kinds, convolution=convolution)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
+            if types != [output.type for output in outputs]:
+                results = [_window_view(result, output, convolution, point)
+                           for result, output in zip(results, outputs, strict=True)]
         for output, result in zip(outputs, results, strict=True):
             output.replace_all_uses_with(result)
         for member in sorted(members, key=position.__getitem__, reverse=True):

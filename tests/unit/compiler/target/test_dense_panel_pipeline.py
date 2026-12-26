@@ -10,7 +10,7 @@ from test_compact_dense import ADAPTER, fixture
 
 from merlin.compiler.target.systolic.panels.construction import DRAIN, DensePanelOverlapAdmission, build_dense_panel_pipeline
 from merlin.compiler.target.systolic.panels.verification import verify_dense_panel_pipeline
-from merlin.compiler.schedule.kernel_ir.ir import Loop
+from merlin.compiler.schedule.commands.ir import Loop
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 
@@ -37,7 +37,7 @@ def test_typed_interleaving_changes_real_issue_order_preserves_exact_data_calls(
 
     from merlin.compiler.target.systolic.panels.pipeline import schedule_dense_panel_pipeline
     from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+    from merlin.compiler.schedule.commands.ir import evaluate, instances
 
     p, r, s, b, a = setup()
     plan = make_dense_schedule_plan(
@@ -201,7 +201,7 @@ def test_typed_decision_source_custody_and_pointer_operands_lower_through_scf(tm
     from xdsl.dialects.builtin import StringAttr
 
     from merlin.compiler.ir.certificates import ir_digest
-    from merlin.compiler.schedule.kernel_ir.ir import Ptr, instances
+    from merlin.compiler.schedule.commands.ir import Ptr, instances
     from merlin.compiler.target.common.loops.scf_commands import scf_command_tensors
 
     module, result = pointer_panel(tmp_path)
@@ -253,12 +253,12 @@ def test_pointer_operands_reach_llvm_and_c_at_identical_byte_addresses(tmp_path,
 def test_pointer_operand_abi_and_refusals():
     from xdsl.dialects import func
 
-    from merlin.compiler.schedule.kernel_ir.ir import NULL, Call, Const, Kernel, Loop, Ptr, TensorArg, Var
+    from merlin.compiler.schedule.commands.ir import NULL, Call, Const, CommandSchedule, Loop, Ptr, TensorArg, Var
     from merlin.compiler.target.common.loops.scf_commands import SCHEMA, materialize_scf_commands, verify_scf_commands
 
     tensors = (TensorArg("a", (4,), "i8", "read"), TensorArg("b", (4,), "i32", "write"))
     copy = Call("copy", (("src", Ptr("a", Var("i"))), ("n", Const(1)), ("dst", Ptr("b", Var("i") * 4))))
-    module = materialize_scf_commands(Kernel("copy", tensors, (Loop("i", 4, (copy,)),)))
+    module = materialize_scf_commands(CommandSchedule("copy", tensors, (Loop("i", 4, (copy,)),)))
     entry = next(op for op in module.walk() if type(op) is func.FuncOp and op.body.blocks)
     call = next(op for op in module.walk() if type(op) is func.CallOp)
     assert tuple(str(t) for t in entry.function_type.inputs) == ("!llvm.ptr", "!llvm.ptr")
@@ -272,18 +272,18 @@ def test_pointer_operand_abi_and_refusals():
         verify_scf_commands(module)
     for value in (NULL, 1.5, Ptr("missing", Const(0))):
         with raises(ValueError, alternatives=('never payload', 'no tensor argument', 'checked closed')):
-            materialize_scf_commands(Kernel("bad", tensors, (Call("copy", (("src", value),)),)))
+            materialize_scf_commands(CommandSchedule("bad", tensors, (Call("copy", (("src", value),)),)))
 
 
 def test_index_emitter_binds_pointers_with_the_same_contract():
     from test_scf_commands import ExecuteIndices
 
-    from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_program
-    from merlin.compiler.schedule.kernel_ir.ir import NULL, Call, Const, Kernel, Loop, Ptr, TensorArg, Var
+    from merlin.compiler.schedule.commands.counted_loops import emit_index_program
+    from merlin.compiler.schedule.commands.ir import NULL, Call, Const, CommandSchedule, Loop, Ptr, TensorArg, Var
 
     tensors = (TensorArg("a", (4,), "i8", "read"), TensorArg("b", (4,), "i32", "write"))
     copy = Call("copy", (("src", Ptr("a", Var("i"))), ("n", Const(1)), ("dst", Ptr("b", Var("i") * 4))))
-    kernel = Kernel("copy", tensors, (Loop("i", 4, (copy,)),))
+    kernel = CommandSchedule("copy", tensors, (Loop("i", 4, (copy,)),))
     calls = []
     emit_index_program(kernel, ExecuteIndices(), lambda name, args: calls.append(args), tensors={"a": 100, "b": 200})
     assert calls == [{"src": 100 + i, "n": 1, "dst": 200 + 4 * i} for i in range(4)]
@@ -297,7 +297,7 @@ def test_index_emitter_binds_pointers_with_the_same_contract():
     with raises(ValueError, contains="base-plus-byte-offset"):
         emit_index_program(kernel, NoPointer(), lambda *_: None, tensors={"a": 100, "b": 200})
     with raises(ValueError, contains="explicit integer instruction operands"):
-        emit_index_program(Kernel("bad", tensors, (Call("copy", (("src", NULL),)),)), ExecuteIndices(),
+        emit_index_program(CommandSchedule("bad", tensors, (Call("copy", (("src", NULL),)),)), ExecuteIndices(),
                            lambda *_: None, tensors={"a": 100, "b": 200})
 
 
@@ -426,8 +426,8 @@ def map_calls(body, rewrite):
 def test_real_epoch_guard_rejects_single_window_alias_even_when_serial_source_projection_passes():
     from merlin.compiler.target.systolic.dense.verification import verify_compact_dense
     from merlin.compiler.target.systolic.panels.construction import _serial_projection
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate
-    from merlin.compiler.schedule.kernel_ir.ir import free_vars
+    from merlin.compiler.schedule.commands.ir import evaluate
+    from merlin.compiler.schedule.commands.ir import free_vars
 
     p, r, s, b, a = setup()
     kernel = build_dense_panel_pipeline(p, b, r, s, ADAPTER, name="pipeline", dtypes=("i8", "i8", "i32"))
@@ -491,7 +491,7 @@ def test_reversed_completion_with_finite_queue_backpressure_matches_every_output
     from merlin.compiler.schedule.blocks import Compute, InitializeAccumulator, Load, Preload, Store
     from merlin.compiler.target.systolic.dense.compact import DenseBiasSource
     from merlin.compiler.target.systolic.dense.contracts import DenseIntegerReadout, DenseTiledIntegerReadout, TiledIntegerStore
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+    from merlin.compiler.schedule.commands.ir import evaluate, instances
 
     p, r, s, b, a = setup()
     adapter = ADAPTER

@@ -7,10 +7,11 @@ from itertools import accumulate
 from merlin.common.digest import canonical_sha256
 from merlin.compiler.ir.certificates import ir_digest
 from merlin.compiler.schedule.blocks import Load, Store
-from merlin.compiler.schedule.kernel_ir.ir import (
-    Call, Const, Kernel, Loop, Ptr, TensorArg, as_expr, check_integer_domain, check_structure,
+from merlin.compiler.schedule.commands.ir import (
+    Call, Const, CommandSchedule, Loop, Ptr, TensorArg, as_expr, check_integer_domain, check_structure,
 )
 from merlin.compiler.target.common.library_sources import admission_point
+from merlin.compiler.target.common.transfers import TransferBounds
 from merlin.compiler.target.systolic.dense.compact import emit_compact_dense
 from merlin.compiler.target.systolic.dense.plans import make_dense_schedule_plan
 from merlin.compiler.target.systolic.panels.epochs import DensePanelEpochLaw
@@ -54,17 +55,26 @@ class DenseRowTransfer:
 
 @dataclass(frozen=True)
 class DenseRowTransfers:
-    """Partial row windows selected by the target for this execution identity."""
+    """Partial row windows selected by the target for this execution identity.
+
+    ``load`` and ``store`` are the data mover's bounds from hardware facts; every emitted row is
+    checked against the bound of its direction.
+    """
 
     qualification_identity: str
     lhs: DenseRowTransfer
     rhs: DenseRowTransfer
     output: DenseRowTransfer
+    load: TransferBounds
+    store: TransferBounds
 
     def __post_init__(self):
         if (type(self.qualification_identity) is not str or not self.qualification_identity
-                or any(type(limit) is not DenseRowTransfer for limit in (self.lhs, self.rhs, self.output))):
-            raise ValueError("row transfers require three checked local windows and an execution identity")
+                or any(type(limit) is not DenseRowTransfer for limit in (self.lhs, self.rhs, self.output))
+                or any(type(bound) is not TransferBounds or bound.direction != direction
+                       for bound, direction in ((self.load, "load"), (self.store, "store")))):
+            raise ValueError("row transfers require three checked local windows, an execution identity and "
+                             "transfer bounds from hardware facts")
 
 
 @dataclass(frozen=True)
@@ -143,6 +153,9 @@ def _bind(logical, source, adapter, transfers, *, static_budget, admission):
         )
         if not limits.admits(row, op.rows, op.cols, domains):
             raise ValueError("row join physical transfer exceeds the selected row address or extent domain")
+        columns = _affine_window_bounds(op.cols, domains)[1]
+        bound = transfers.store if type(op) is Store else transfers.load
+        bound.check_row(columns * width, what=f"row join transfer row of {columns} columns")
         call = adapter.encode(op)
         if adapter.project(call) != op:
             raise ValueError("row join adapter changed a physical DMA rectangle")
@@ -214,7 +227,7 @@ def _bind(logical, source, adapter, transfers, *, static_budget, admission):
 class DenseRowJoinResult:
     """Checked physical command stream plus the original multi-result call order."""
 
-    kernel: Kernel
+    kernel: CommandSchedule
     report: dict
     argument_order: tuple[int, ...]
     _validate: Callable[["DenseRowJoinResult"], None]

@@ -289,7 +289,7 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
 
     checked = time.perf_counter()
     lowered = quant.lower_quantize(module)
-    dequantized = quant.lower_channel_dequantize(module)
+    dequantized = quant.lower_dequantize(module)
     lowered_at = time.perf_counter()
     prepared = _Checker("prepared")
     prepared_text = _round_trip(module, prepared, dialects)
@@ -302,8 +302,8 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
                    "lowered quantize body")
     expected_dequantized = len(quant_ops) - len(quantizes)
     prepared.check("C12", "E", [] if dequantized == expected_dequantized else
-                   [f"{dequantized} lowered channel dequantizes for {expected_dequantized} received"],
-                   "channel dequantization lowering count")
+                   [f"{dequantized} lowered dequantizes for {expected_dequantized} received"],
+                   "dequantization lowering count")
     _contraction_rules(module, program, numerics, prepared)
     findings = received.findings + prepared.findings
     if any(f.severity == "E" for f in prepared.findings):
@@ -313,7 +313,7 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
               "quantize_lowering_s": lowered_at - checked, "prepared_checks_s": time.perf_counter() - lowered_at}
     rewrites = {"quantize_per_tensor": lowered}
     if dequantized:
-        rewrites["dequantize_per_channel"] = dequantized
+        rewrites["dequantize"] = dequantized
     return FrontendProgram(
         name=program.name, entry=program.entry, numerics=numerics,
         received_text=received_text, received_sha256=text_sha256(received_text),

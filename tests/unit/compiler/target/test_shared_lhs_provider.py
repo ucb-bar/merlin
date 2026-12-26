@@ -7,15 +7,15 @@ no-retention premises are not facts about a physical accelerator.
 
 from tests.assertions import raises
 
-from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
-from merlin.compiler.schedule.kernel_ir.ir import Ptr, instances
-from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand
+from merlin.compiler.lower.command_c import emit_c_function
+from merlin.compiler.schedule.commands.ir import Ptr, instances
+from merlin.compiler.schedule.commands.ir import InstrDef, InstructionSet, Operand
 
 CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t"}
 
 
 def machine_source(kernel, problems, storages, symbol, bridge, *, index_bits):
-    """Emit C from the actual Kernel, with pointer-driven operand identities."""
+    """Emit C from the actual CommandSchedule, with pointer-driven operand identities."""
     members = len(problems)
     assert members in (1, 2) and len(storages) == members
     expected = ("lhs", "rhs", "output") if members == 1 else ("lhs", "rhs0", "rhs1", "output0", "output1")
@@ -436,7 +436,7 @@ class OriginalGroupBindings:
         from test_compact_dense import encode
 
         from merlin.compiler.schedule.blocks import Compute
-        from merlin.compiler.schedule.kernel_ir.ir import Const
+        from merlin.compiler.schedule.commands.ir import Const
 
         call = encode(operation)
         # Source-independent single-region pointer materialization belongs to
@@ -455,7 +455,7 @@ class OriginalGroupBindings:
         from test_compact_dense import encode
 
         from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
-        from merlin.compiler.schedule.kernel_ir.ir import Const, as_expr
+        from merlin.compiler.schedule.commands.ir import Const, as_expr
 
         call = encode(operation)
         if isinstance(operation, Compute):
@@ -478,7 +478,7 @@ class OriginalGroupBindings:
     def project_member(self, call):
         from test_compact_dense import project
 
-        from merlin.compiler.schedule.kernel_ir.ir import Const
+        from merlin.compiler.schedule.commands.ir import Const
 
         operation = project(call)
         values = dict(call.args)
@@ -500,7 +500,7 @@ class OriginalGroupBindings:
             # The original ISA exposes actual accumulator-row selectors. Its
             # closed member disambiguator is the constant term of that affine
             # selector; the verifier independently bounds the complete span.
-            from merlin.compiler.schedule.kernel_ir.ir import evaluate
+            from merlin.compiler.schedule.commands.ir import evaluate
 
             candidates = []
             for i, storage in enumerate(self.storages):
@@ -508,7 +508,7 @@ class OriginalGroupBindings:
                     value = evaluate(row, {})
                 except ValueError:
                     # Loop variables affect rows inside a fixed selected slot.
-                    from merlin.compiler.schedule.kernel_ir.ir import free_vars
+                    from merlin.compiler.schedule.commands.ir import free_vars
 
                     value = evaluate(row, {name: 0 for name in free_vars(row)})
                 if storage.accumulator.base <= value < storage.accumulator.base + storage.accumulator.capacity:

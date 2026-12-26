@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
 
-from merlin.compiler.schedule.kernel_ir.ir import DTYPE_BYTES, Call, Expr, Kernel, Loop, Ptr, TensorArg, as_expr, check_structure
+from merlin.compiler.schedule.commands.ir import DTYPE_BYTES, Call, Expr, CommandSchedule, Loop, Ptr, TensorArg, as_expr, check_structure
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import DenseLoopStorage, _static_calls
 from merlin.compiler.target.systolic.dense.contracts import TiledIntegerStore
@@ -153,7 +153,7 @@ def verify_dense_shared_rhs(
         ),
     )
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or kernel.args != expected
         or len(kernel.body) != len(problems) + 1

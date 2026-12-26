@@ -203,8 +203,9 @@ def plan_convolution_output_group(panel, pixels, *, max_row_blocks=16):
 def plan_rolling_convolution_output_group(schedule, rhs, input_rows, *, max_row_blocks=16, max_output_rows=1):
     """Bind the existing group planner to exact invocation-resident operands.
 
-    Decline nonprimitive row/channel partitions, missing rolling input, or a
-    single spatial tile. A complete phase owner returns an aligned tuple of
+    Decline nonprimitive row/channel partitions, missing rolling input, live
+    column blocks exceeding the free accumulator rows, or a single spatial
+    tile. A complete phase owner returns an aligned tuple of
     phase-local groups (or None for an unchanged phase); direct partial-phase
     execution remains refused by the invocation owner. No rows or source cells are added.
     The caller still selects independent fresh/stay and completion admissions.
@@ -262,6 +263,11 @@ def plan_rolling_convolution_output_group(schedule, rhs, input_rows, *, max_row_
         raise ValueError("spatial group differs from original disjoint rolling input/RHS")
     chunks = (p.window.input_shape[-1] + p.channel_tile - 1) // p.channel_tile
     count = len(schedule.source.column_intervals if rhs.column_intervals is None else rhs.column_intervals)
+    # A resident RHS phase can need more live accumulator columns than the
+    # private accumulator holds. Keep the ordinary column-block consumer then;
+    # operand storage capacity grants no extra accumulator rows.
+    if count * p.primitive > p.accumulator_rows - p.accumulator_row:
+        return None
     panel = ConvolutionResidentPanel(
         p.primitive,
         chunks,
@@ -312,8 +318,12 @@ def emit_rolling_convolution_output_group(
 
     M tiles use distinct ACC cells; multirow origins require a live ring union.
     The rolling owner keeps the entire required source rows immutable until the
-    real final drain. Every K/N pair retains its immediate PRELOAD/COMPUTE ABI;
-    only explicit ``fresh_weights`` changes for later M. No encoder is supplied.
+    real final drain. Every K/N pair retains its immediate preload/compute ABI;
+    only explicit ``fresh_weights`` changes for later M, and only when a
+    separate array law is supplied. With ``array_law=None`` every M reloads
+    the RHS into the array, so no array preservation premise is required; the
+    row independence, retained input and readout obligations still apply.
+    No encoder is supplied.
     ``defer_consumer`` initializes once and returns a checked compiler
     continuation. Each advance emits complete original reduction panels in
     order; finish emits the original readout and real group drain. The caller
@@ -358,7 +368,7 @@ def emit_rolling_convolution_output_group(
         or schedule.retention_law is None
         or not schedule.retention_law.independent_output_rows
         or not schedule.retention_law.no_intermediate_observers
-        or type(array_law) is not DenseArrayRetentionAdmission
+        or array_law is not None and type(array_law) is not DenseArrayRetentionAdmission
         or type(readout_law) is not ConvolutionReadoutEpochLaw
         or type(row_counts) is not tuple
         or not row_counts
@@ -409,10 +419,14 @@ def emit_rolling_convolution_output_group(
         ):
             raise ValueError("multirow spatial group needs exact source origins and live ring rows")
         origins = tile_origins
-    array_law.__post_init__()
+    if array_law is not None:
+        array_law.__post_init__()
     if (
-        array_law.hardware_identity != epoch.hardware_identity
-        or array_law.numerical_policy_identity != epoch.numerical_policy_identity
+        array_law is not None
+        and (
+            array_law.hardware_identity != epoch.hardware_identity
+            or array_law.numerical_policy_identity != epoch.numerical_policy_identity
+        )
         or readout_law.hardware_identity != epoch.hardware_identity
         or readout_law.numerical_policy_identity != epoch.numerical_policy_identity
         or len(row_counts) * len(output_tiles) > readout_law.max_issued_readouts
@@ -426,7 +440,8 @@ def emit_rolling_convolution_output_group(
     ):
         raise ValueError("spatial wide readout requires the original selected block mapping")
     transfer_identity = None if readout_transfer_law is None else readout_transfer_law.identity
-    before = schedule.identity, asdict(group), asdict(array_law), asdict(readout_law), input_rows.record()
+    array_record = None if array_law is None else asdict(array_law)
+    before = schedule.identity, asdict(group), array_record, asdict(readout_law), input_rows.record()
     _validate_convolution_load_issue(
         p, builder, issue, complete, p.row_tile, schedule.issue_law, len(row_counts) * len(output_tiles) * int(p.bias)
     )
@@ -567,7 +582,7 @@ def emit_rolling_convolution_output_group(
                         depth=depth,
                         first_reduction=first,
                         bias=p.bias,
-                        fresh_weights=m == 0 and f == 0,
+                        fresh_weights=array_law is None or (m == 0 and f == 0),
                     )
                     if input_rows.row_step != 1:
                         fields["lhs_row_step"] = input_rows.row_step
@@ -646,7 +661,7 @@ def emit_rolling_convolution_output_group(
         if before != (
             schedule.identity,
             asdict(group),
-            asdict(array_law),
+            None if array_law is None else asdict(array_law),
             asdict(readout_law),
             input_rows.record(),
         ) or transfer_identity != (None if readout_transfer_law is None else readout_transfer_law.identity):
@@ -655,7 +670,11 @@ def emit_rolling_convolution_output_group(
             row_counts=row_counts,
             original_columns=[t.output_column for t in output_tiles],
             accumulator_cells="(spatial_slot*active_column_slots+column_slot)*primitive+row; lane=column",
-            fresh_weights="first spatial slot of each original K/column; later slots stay",
+            fresh_weights=(
+                "every original spatial consumer reloads RHS into the array"
+                if array_law is None
+                else "first spatial slot of each original K/column; later slots stay"
+            ),
             completion="real final group drain before ACC reuse or rolling input last-use",
         )
 

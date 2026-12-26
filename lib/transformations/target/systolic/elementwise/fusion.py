@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule
 from merlin.compiler.target.common.storage.temporaries import (
     StorageAdapter,
     StorageEffects,
@@ -253,7 +253,7 @@ class FusionCapability:
 
 @dataclass(frozen=True)
 class FusionCandidate:
-    kernel: Kernel
+    kernel: CommandSchedule
     objects: tuple[TemporaryObject, ...]
     checks: tuple[dict, ...]
 

@@ -169,7 +169,7 @@ def test_source_mutations_cannot_be_admitted_from_shape_alone(tmp_path, mutation
 
 @pytest.mark.parametrize("mutation", ["source", "facts", "software", "kernel"])
 def test_source_and_realized_kernel_custody_stays_current_through_emission(tmp_path, mutation):
-    from merlin.compiler.schedule.kernel_ir.ir import Kernel
+    from merlin.compiler.schedule.commands.ir import CommandSchedule
 
     model = inputs(tmp_path)
     module, op = source((5, 14, 13), model[0].dense.dtypes)
@@ -182,7 +182,7 @@ def test_source_and_realized_kernel_custody_stays_current_through_emission(tmp_p
         path = model[0].facts_path if mutation == "facts" else model[0].software_path
         path.write_bytes(path.read_bytes() + b"\n")
     else:
-        object.__setattr__(result.compiled, "kernel", Kernel("changed", (), ()))
+        object.__setattr__(result.compiled, "kernel", CommandSchedule("changed", (), ()))
     with raises(ValueError, alternatives=('changed', 'replan')):
         result.emit_c(None, symbol="refused_before_emitter")
 

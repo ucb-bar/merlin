@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,9 +24,7 @@ from merlin.compiler.dialects.dense_schedule import recognize_signed_integer_mat
 # ---- source_dense ------------------------------------------------------------------------------
 
 if TYPE_CHECKING:
-    from merlin.analysis.optimization.evaluation.offload_profitability import OffloadCostDecision
     from merlin.compiler.target.common.device.logical_borrowed_abi import LogicalBorrowedABI
-    from merlin.compiler.target.common.device.plan import OffloadPlanSelection
     from merlin.compiler.lower.host.writers import FreshTensorWriterContract
     from merlin.compiler.lower.source.dense_group import SourceDenseGrouping
     from merlin.compiler.target.systolic.dense.compact import DenseLoopAdapter, DenseLoopStorage
@@ -76,10 +74,6 @@ class SourceDenseLowering:
     max_convolution_added_operations: int = 4096
     #: Original heap semantics for final packing-storage checks; an ID alone is insufficient.
     packing_allocation_effects: PackingAllocationEffects | None = None
-    #: Original whole-program choice; actual source/resource admission still runs.
-    offload_plan: OffloadPlanSelection | None = None
-    #: Optional original complete-cost comparison; unknown costs retain the original route.
-    offload_comparison: OffloadCostDecision | None = None
     #: Original qualified grouping implementation, absent for the singleton route.
     lhs_grouping: SourceDenseGrouping | None = None
 
@@ -184,176 +178,6 @@ class SourceDenseLowering:
         ):
             raise ValueError("source dense storage requires explicit physical memory views")
         self.selected_contracts.revalidate()
-        validate_offload_selection(self)
-
-    def with_complete_offload_cost(
-        self,
-        *,
-        original,
-        candidate,
-        original_costs,
-        candidate_costs,
-        scope,
-        regime,
-        verify_original,
-        max_regions=4096,
-        max_evidence_bytes=4 << 20,
-    ):
-        """Bind original complete-cost evidence to this exact source plan.
-
-        The original verifier still owns actual artifact, runtime, timer,
-        input/state and qualification joins. Route identities are derived here
-        so an observation cannot accidentally name a different candidate.
-        """
-        from merlin.analysis.optimization.evaluation.offload_profitability import (
-            compare_complete_offload_cost,
-        )
-
-        validate_offload_selection(self)
-        if self.offload_plan is None:
-            raise ValueError("complete offload costs require the original current source plan")
-        plan = self.offload_plan
-        comparison = compare_complete_offload_cost(
-            original=original,
-            candidate=candidate,
-            original_costs=original_costs,
-            candidate_costs=candidate_costs,
-            scope=scope,
-            regime=regime,
-            stamp=plan.stamp,
-            original_selection_sha256=ordinary_dense_route_identity(plan.stamp),
-            candidate_selection_sha256=plan.plan.digest,
-            verify_original=verify_original,
-            max_regions=max_regions,
-            max_evidence_bytes=max_evidence_bytes,
-        )
-        return replace(self, offload_comparison=comparison)
-
-
-def offload_context(selection):
-    """Current whole-source resources, effects and implementation identities.
-
-    This scope includes the logical ABI and packing controls as well as dense
-    scheduling. Callable identities cannot establish implementation equivalence;
-    the original qualifier and actual provider/product checks remain mandatory.
-    """
-    from merlin.common.digest import canonical_sha256
-    from merlin.compiler.target.common.library_sources import shared_library_sources
-    from merlin.compiler.ir.pipeline_state import PipelineContext
-
-    if type(selection) is not SourceDenseLowering:
-        raise ValueError("offload context requires the original typed dense selection")
-    contracts, adapter = selection.selected_contracts, selection.adapter
-    contracts.revalidate()
-
-    def data(value):
-        if is_dataclass(value):
-            return {field.name: data(getattr(value, field.name)) for field in fields(value)}
-        if isinstance(value, (tuple, list)):
-            return [data(item) for item in value]
-        return value
-
-    controls = {}
-    for field in fields(selection):
-        if field.name in ("prepare", "build", "selected_contracts", "adapter", "offload_plan", "offload_comparison"):
-            continue
-        if field.name == "lhs_grouping" and selection.lhs_grouping is not None:
-            from merlin.compiler.lower.source.dense_group import grouping_record
-
-            controls[field.name] = grouping_record(selection)
-            continue
-        controls[field.name] = data(getattr(selection, field.name))
-    execution = {
-        "contracts": contracts.record(),
-        "adapter": {
-            field.name: getattr(adapter, field.name)
-            for field in fields(adapter)
-            if field.name not in ("encode", "project")
-        },
-    }
-    from merlin.common.digest import sha256_file
-
-    return PipelineContext(
-        hardware=contracts.hardware_identity,
-        numerical_policy=contracts.numerical_policy,
-        resources=canonical_sha256(controls),
-        execution=canonical_sha256(execution),
-        library=canonical_sha256(
-            {
-                "shared": shared_library_sources(),
-                "selection": {path.name: sha256_file(path) for path in offload_implementation_paths()},
-            }
-        ),
-    )
-
-
-def offload_implementation_paths():
-    """Explicit optional source-binding/cost checker owners; no access grant."""
-    import importlib
-
-    modules = (
-        "merlin.compiler.lower.source.dense",
-        "merlin.compiler.lower.source.model",
-        "merlin.compiler.target.common.device.plan",
-        "merlin.compiler.lower.host.borrowed_buffer_calls",
-        "merlin.compiler.target.common.device.logical_borrowed_abi",
-        "merlin.compiler.lower.host.writers",
-        "merlin.compiler.lower.source.prepared",
-        "merlin.compiler.lower.source.prepared",
-        "merlin.compiler.dialects.xdsl_context",
-        "merlin.compiler.partition.dispatch_program",
-        "merlin.compiler.partition.global_plan",
-        "merlin.compiler.partition.global_plan_emission",
-        "merlin.compiler.partition.outline",
-        "merlin.analysis.optimization.evaluation.offload_profitability",
-        "merlin.analysis.optimization.evaluation.component_cost",
-        "merlin.analysis.perf.contract.terms",
-    )
-    return tuple(Path(importlib.import_module(name).__file__).resolve() for name in modules)
-
-
-def ordinary_dense_route_identity(stamp):
-    """Identity of the unchanged ordinary dense route under this source/context."""
-    from merlin.common.digest import canonical_sha256
-
-    return canonical_sha256({"schema": "merlin.original_dense_route", "stamp": asdict(stamp)})
-
-
-def validate_offload_selection(selection):
-    """Reopen original source/context and cost ownership without granting legality."""
-    plan, comparison = selection.offload_plan, selection.offload_comparison
-    if plan is None:
-        if comparison is not None:
-            raise ValueError("offload comparison requires its original whole-source plan")
-        return
-    from merlin.compiler.target.common.device.plan import OffloadPlanSelection
-
-    if type(plan) is not OffloadPlanSelection:
-        raise ValueError("dense placement requires an original typed whole-program plan")
-    plan.revalidate(context=offload_context(selection))
-    if {alt.placement for alt in plan.device_alternatives} - {selection.selected_contracts.target} or any(
-        alt.implementation != selection.adapter.qualification_identity or alt.required_capabilities or alt.metadata
-        for alt in plan.device_alternatives
-    ):
-        raise ValueError("dense placement differs from the original endpoint or qualified implementation contract")
-    if comparison is not None:
-        from merlin.analysis.optimization.evaluation.offload_profitability import OffloadCostDecision
-
-        if type(comparison) is not OffloadCostDecision:
-            raise ValueError("dense profitability requires an original typed complete-cost comparison")
-        record = comparison.record()
-        if selection.offload_plan is not plan or selection.offload_comparison is not comparison:
-            raise ValueError("dense profitability selection changed during original verification; replan")
-        # The original verifier is a callback. Its cost query is checked by the
-        # comparator, but outer source/resources must also remain current.
-        plan.revalidate(context=offload_context(selection))
-        if (
-            record["stamp"] != asdict(plan.stamp)
-            or record["original_selection_sha256"] != ordinary_dense_route_identity(plan.stamp)
-            or record["candidate_selection_sha256"] != plan.plan.digest
-        ):
-            raise ValueError("dense profitability evidence differs from the original source or exact route selections")
-        return record
 
 
 @dataclass(frozen=True)

@@ -100,6 +100,106 @@ def test_stored_weight_transposes_move_to_the_binding():
     assert _same_values(prepared, normalized, [x, w])
 
 
+def test_stored_filters_move_to_the_order_their_product_reads():
+    """``flatten(W).T`` needs no work per inference once the filter axis of ``W`` is stored last."""
+    body = """
+  %e4 = tensor.empty() : tensor<3x2x1x5xf32>
+  %ohwi = linalg.transpose ins(%w : tensor<3x5x2x1xf32>) outs(%e4 : tensor<3x2x1x5xf32>) permutation = [0, 2, 3, 1]
+  %flat = tensor.collapse_shape %ohwi [[0, 1, 2, 3]] : tensor<3x2x1x5xf32> into tensor<30xf32>
+  %rows = tensor.expand_shape %flat [[0, 1]] output_shape [3, 10] : tensor<30xf32> into tensor<3x10xf32>
+  %e2 = tensor.empty() : tensor<10x3xf32>
+  %rhs = linalg.transpose ins(%rows : tensor<3x10xf32>) outs(%e2 : tensor<10x3xf32>) permutation = [1, 0]
+  %z = arith.constant 0.0 : f32
+  %acc = tensor.splat %z : tensor<4x3xf32>
+  %m = linalg.matmul ins(%x, %rhs : tensor<4x10xf32>, tensor<10x3xf32>) outs(%acc : tensor<4x3xf32>) -> tensor<4x3xf32>
+  return %m : tensor<4x3xf32>"""
+    signature = "%x: tensor<4x10xf32>, %w: tensor<3x5x2x1xf32>"
+    rng = np.random.default_rng(2)
+    x, w = rng.standard_normal((4, 10)).astype(np.float32), rng.standard_normal((3, 5, 2, 1)).astype(np.float32)
+    prepared = _program(body, signature, "tensor<4x3xf32>", ["input", "parameter"])
+    normalized = normalize(prepared)
+    layout, = normalized.layouts
+    assert (layout.permutation, layout.stored_shape, layout.bound_shape) == ((2, 3, 1, 0), (3, 5, 2, 1), (2, 1, 5, 3))
+    assert not _ops(normalized, "linalg.transpose")
+    assert _same_values(prepared, normalized, [x, w])
+    session = normalize(_program(body, signature, "tensor<4x3xf32>", ["input", "input"]))
+    assert not session.layouts and len(_ops(session, "linalg.transpose")) == 2
+    labels = '{prov.arg_name = "a1", prov.arg_kind = "parameter"}'  # a program cut from a model has no manifest
+    alone = _program(body, f"{signature} {labels}", "tensor<4x3xf32>", [])
+    alone.program = None
+    assert normalize(alone).layouts == normalized.layouts
+
+
+def test_stored_convolution_filters_are_bound_last():
+    """The program names the order it reads, so the device call takes the stored tensor as it is."""
+    dims = "(d0, d1, d2, d3, d4, d5, d6)"
+    maps = ", ".join(f"affine_map<{dims} -> {results}>" for results in (
+        "(d0, d4, d2 + d5, d3 + d6)", "(d1, d4, d5, d6)", "(d0, d1, d2, d3)"))
+    body = f"""
+  %z = arith.constant 0 : i32
+  %acc = tensor.splat %z : tensor<1x3x3x4xi32>
+  %m = linalg.generic {{indexing_maps = [{maps}],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction", "reduction"]}}
+      ins(%x, %w : tensor<1x5x4x4xi8>, tensor<3x5x2x1xi8>) outs(%acc : tensor<1x3x3x4xi32>) {{
+  ^bb0(%a: i8, %b: i8, %c: i32):
+    %l = arith.extsi %a : i8 to i32
+    %r = arith.extsi %b : i8 to i32
+    %p = arith.muli %l, %r : i32
+    %s = arith.addi %c, %p : i32
+    linalg.yield %s : i32
+  }} -> tensor<1x3x3x4xi32>
+  return %m : tensor<1x3x3x4xi32>"""
+    signature = "%x: tensor<1x5x4x4xi8>, %w: tensor<3x5x2x1xi8>"
+    prepared = _program(body, signature, "tensor<1x3x3x4xi32>", ["input", "parameter"])
+    normalized = normalize(prepared)
+    layout, = normalized.layouts
+    assert (layout.permutation, layout.stored_shape, layout.bound_shape) == ((2, 3, 1, 0), (3, 5, 2, 1), (2, 1, 5, 3))
+    rng = np.random.default_rng(3)
+    x, w = (rng.integers(-128, 128, shape, np.int8) for shape in ((1, 5, 4, 4), (3, 5, 2, 1)))
+    assert _same_values(prepared, normalized, [x, w])
+    again = normalize(SimpleNamespace(**{**vars(prepared), "prepared_text": normalized.text}))
+    assert not again.layouts and again.text == normalized.text
+    assert not normalize(_program(body, signature, "tensor<1x3x3x4xi32>", ["input", "input"])).layouts
+
+
+@pytest.mark.parametrize("fill, kernel, narrowed", [
+    (-2147483648, 3, True), (-128, 3, True),
+    (-127, 3, False),        # padding could win over an element
+    (-2147483648, 1, False),  # a window at the border holds only padding, whose low byte is 0
+])
+def test_a_pool_of_widened_integers_runs_in_their_own_type(fill, kernel, narrowed):
+    same = "affine_map<(a, b, c, d) -> (a, b, c, d)>"
+    out = (7 - kernel) // 2 + 1
+    cast = """linalg.generic {{indexing_maps = [{0}, {0}], iterator_types = ["parallel", "parallel", "parallel", "parallel"]}}
+      ins({1} : tensor<{2}x{3}>) outs({4} : tensor<{2}x{5}>) {{ ^bb0(%i: {3}, %o: {5}):
+        %n = arith.{6} %i : {3} to {5}
+        linalg.yield %n : {5} }} -> tensor<{2}x{5}>""".format
+    body = f"""
+  %e0 = tensor.empty() : tensor<1x2x5x5xi32>
+  %e1 = tensor.empty() : tensor<{kernel}x{kernel}xi32>
+  %e2 = tensor.empty() : tensor<1x2x{out}x{out}xi8>
+  %low = arith.constant {fill} : i32
+  %around = tensor.splat %low : tensor<1x2x7x7xi32>
+  %start = tensor.splat %low : tensor<1x2x{out}x{out}xi32>
+  %wide = {cast(same, "%x", "1x2x5x5", "i8", "%e0", "i32", "extsi")}
+  %pad = tensor.insert_slice %wide into %around[0, 0, 1, 1] [1, 2, 5, 5] [1, 1, 1, 1] : tensor<1x2x5x5xi32> into tensor<1x2x7x7xi32>
+  %pool = linalg.generic {{indexing_maps = [affine_map<(a, b, c, d, e, f) -> (a, b, c * 2 + e, d * 2 + f)>,
+        affine_map<(a, b, c, d, e, f) -> (e, f)>, affine_map<(a, b, c, d, e, f) -> (a, b, c, d)>],
+      iterator_types = ["parallel", "parallel", "parallel", "parallel", "reduction", "reduction"]}}
+      ins(%pad, %e1 : tensor<1x2x7x7xi32>, tensor<{kernel}x{kernel}xi32>) outs(%start : tensor<1x2x{out}x{out}xi32>) {{
+    ^bb0(%i: i32, %k: i32, %o: i32):
+      %n = arith.maxsi %i, %o : i32
+      linalg.yield %n : i32 }} -> tensor<1x2x{out}x{out}xi32>
+  %r = {cast(same, "%pool", f"1x2x{out}x{out}", "i32", "%e2", "i8", "trunci")}
+  return %r : tensor<1x2x{out}x{out}xi8>"""
+    prepared = _program(body, "%x: tensor<1x2x5x5xi8>", f"tensor<1x2x{out}x{out}xi8>", ["input"])
+    normalized = normalize(prepared)
+    assert normalized.rewrites["narrow-max-pools"] == narrowed
+    assert ("arith.extsi" not in normalized.text) == narrowed
+    for x in (np.full((1, 2, 5, 5), -128, np.int8), np.random.default_rng(0).integers(-128, 128, (1, 2, 5, 5), np.int8)):
+        assert _same_values(prepared, normalized, [x])
+
+
 def test_pointwise_chains_fuse_except_a_contraction_exit():
     body = (
         "\n  %e = tensor.empty() : tensor<4x4xf32>"

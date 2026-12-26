@@ -69,7 +69,15 @@ class Dispatch:
     def window(self) -> Convolution:
         return structured.window(self.call, block=self.block, attributes=self.attributes)
 
+    def window_readout(self) -> structured.WindowReadout:
+        return structured.window_readout(self.block)
+
     def projections(self) -> list[structured.Product]:
+        """Expose one product contract for every output, including original-window DMA."""
+        if self.schedule:
+            readout = self.window_readout()
+            bias = 2 if len(self.call.operands) == 3 else None
+            return [structured.Product((0, 1), readout.scale, readout.relu, bias)]
         return structured.projections(self.call, block=self.block, attributes=self.attributes, scaled_only=False)
 
 
@@ -343,13 +351,19 @@ def _verify_dispatch(dispatch, design):
             or not bounded_signed_dot(design, mapping, prod(geometry.kernel) * geometry.input_shape[-1])
         ):
             raise InterfaceError("placed convolution requires a bounded signed-dot mapping with a raw readout")
-        if design is not None and len(dispatch.call.operands) == 3:
-            from merlin.contracts.numerics.readout import SCALED
+        if design is not None:
+            from merlin.contracts.numerics.readout import SCALED, GroupedScale
 
             bindings = design.software["readout_bindings"][mapping]
-            if (not any("bias_preload" in binding for binding in bindings.values())
-                    or not any(design.numerics["readouts"][name]["steps"] == SCALED for name in bindings)):
-                raise InterfaceError("biased placed convolution requires bias preload and scaled readout")
+            readout = dispatch.window_readout()
+            if len(dispatch.call.operands) == 3 and not any("bias_preload" in row for row in bindings.values()):
+                raise InterfaceError("a biased convolution requires a bias preload")
+            if readout.scale is not None and not any(design.numerics["readouts"][name]["steps"] == SCALED
+                               and (not readout.relu or "relu_after_narrow" in binding)
+                               and (not isinstance(readout.scale, GroupedScale)
+                                    or readout.scale.fits(binding["scale_columns"]))
+                               for name, binding in bindings.items()):
+                raise InterfaceError("a narrowed convolution requires a scaled readout")
         return 1
     if "window" in attrs:
         raise InterfaceError("window metadata requires direct convolution")

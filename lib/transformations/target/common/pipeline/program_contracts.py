@@ -13,7 +13,7 @@ import json
 from dataclasses import asdict, dataclass
 from math import lcm
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const
+from merlin.compiler.schedule.commands.ir import Call, Const
 from merlin.compiler.target.common.pipeline.program_limits import (
     AddressWindow,
     BranchRule,

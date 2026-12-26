@@ -1,5 +1,8 @@
 """Recognize equivalent affine convolution access maps without sampling equivalence."""
 
+from pathlib import Path
+
+import numpy as np
 import pytest
 from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr
 from xdsl.dialects.linalg.ops import GenericOp
@@ -7,6 +10,12 @@ from xdsl.ir.affine import AffineBinaryOpExpr, AffineBinaryOpKind, AffineExpr, A
 
 from merlin.compiler.discovery.convolution_window import match
 from merlin.compiler.frontend import ir
+from merlin.compiler.frontend.prepare import FrontendProgram
+from merlin.compiler.pipeline import lower_prepared
+from merlin.compiler.placement import outlined
+from merlin.contracts import load_design
+from merlin.oot.grading.families import Arg, Writer, module as program
+from merlin.verification import reference
 
 
 SOURCE = """module {
@@ -70,3 +79,60 @@ def test_window_geometry_follows_the_affine_access(form):
         assert found.window.stride == (2, 2)
         assert found.window.dilation == (1, 1)
         assert found.window.output_spatial == (3, 4)
+
+
+@pytest.mark.parametrize("layout", ["nchw", "nhwc", "positions_filters", "flat_after_bias"])
+@pytest.mark.parametrize("exit_", ["raw", "clamp", "scale", "relu_scale"])
+def test_a_captured_convolution_keeps_its_bias_and_exit_on_the_device(exit_, layout):
+    body, shape, kernel = Writer(), [2, 5, 6, 7], [3, 5, 3, 2]
+    padded, size = body.pad("%image", shape, "i8", 1, "0")
+    out = [2, 3, 3, 8]
+    maps = ["(d0, d4, ((d2 * 2) + d5), (d3 + d6))", "(d1, d4, d5, d6)", "(d0, d1, d2, d3)"]
+    value = body.signed_dot([(padded, size, "i8"), ("%weights", kernel, "i8")], out,
+                            [f"(d0, d1, d2, d3, d4, d5, d6) -> {m}" for m in maps], reductions=3)
+    element, dims = "i32", "(d0, d1, d2, d3)"
+    if layout == "positions_filters" or (layout, exit_) == ("flat_after_bias", "raw"):
+        value, out = body.transpose(value, out, "i32", [0, 2, 3, 1])
+        value, out, dims = body.reshape(value, out, "i32", [48, 3]), [48, 3], "(d0, d1)"
+    if exit_ != "raw":
+        value = body.elementwise([(value, out, "i32"), ("%bias", [3], "i32")], out, "i32",
+                                 lambda a: [f"%s = arith.addi {a[0]}, {a[1]} : i32", "linalg.yield %s : i32"],
+                                 maps=[f"{dims} -> {dims}", f"{dims} -> (d1)"])
+        if layout == "flat_after_bias":
+            value, out = body.transpose(value, out, "i32", [0, 2, 3, 1])
+            value, out = body.reshape(value, out, "i32", [48, 3]), [48, 3]
+        low = "0" if exit_ == "relu_scale" else "-128"
+        value = {
+            "clamp": lambda: body.elementwise([(value, out, "i32")], out, "i8", lambda a: [
+                "%l = arith.constant -128 : i32", "%h = arith.constant 127 : i32", f"%m = arith.maxsi {a[0]}, %l : i32",
+                "%n = arith.minsi %m, %h : i32", "%t = arith.trunci %n : i32 to i8", "linalg.yield %t : i8"]),
+        }.get(exit_, lambda: body.elementwise([(rectified(body, value, out) if low == "0" else value, out, "i32")], out, "i8",
+                                              lambda a: [
+            "%k = arith.constant 0.125 : f32", "%l = arith.constant -1.280000e+02 : f32",
+            "%h = arith.constant 1.270000e+02 : f32", f"%f = arith.sitofp {a[0]} : i32 to f32",
+            "%p = arith.mulf %f, %k : f32", "%r = math.roundeven %p : f32", "%m = arith.maximumf %r, %l : f32",
+            "%n = arith.minimumf %m, %h : f32", "%t = arith.fptosi %n : f32 to i8", "linalg.yield %t : i8"]))()
+        element = "i8"
+    if layout == "nhwc":
+        value, out = body.transpose(value, out, element, [0, 2, 3, 1])
+    source = program([Arg("image", tuple(shape), "i8"), Arg("weights", tuple(kernel), "i8"), Arg("bias", (3,), "i32")],
+                     body, [(value, out, element)])
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
+                             {"schema": "merlin.plan"}, outlined=True)
+    placed = ir.parse(lowered.text)
+    dispatch, = outlined.dispatches(placed)
+    assert dispatch.schedule == "direct_convolution" and dispatch.window().window.stride == (2, 1)
+    assert dispatch.window_readout().relu is (exit_ == "relu_scale")
+    host = [op.name for op in ir.entry_function(placed).body.block.ops]
+    assert "linalg.generic" not in host and host.count("linalg.transpose") == (layout == "nchw")
+    rng = np.random.default_rng(17)  # small enough that every exit has values inside its range
+    inputs = [rng.integers(-9, 10, shape, np.int8), rng.integers(-9, 10, kernel, np.int8), rng.integers(-90, 90, 3, np.int32)]
+    for actual, expected in zip(reference.evaluate(placed, inputs), reference.evaluate(ir.parse(source), inputs), strict=True):
+        assert len(np.unique(expected)) > 5
+        np.testing.assert_array_equal(actual, expected)
+
+
+def rectified(body, value, shape):
+    return body.elementwise([(value, shape, "i32")], shape, "i32", lambda a: [
+        "%z = arith.constant 0 : i32", f"%m = arith.maxsi {a[0]}, %z : i32", "linalg.yield %m : i32"])

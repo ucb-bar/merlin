@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from merlin.compiler.schedule.kernel_ir.ir import Call
+from merlin.compiler.schedule.commands.ir import Call
 from merlin.compiler.target.common.storage.spills import SpillClass, validate_spill_classes
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
 

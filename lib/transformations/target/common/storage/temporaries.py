@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass, replace
 from math import lcm
 from typing import TYPE_CHECKING
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, check_structure
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, check_structure
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow, EncodedAccess
 from merlin.compiler.semantic.allocation_types import CandidateGraph, Reservation, StorageBank, Value
 from merlin.compiler.semantic.rules import AddressConstraint
@@ -135,7 +135,7 @@ class StorageAdapter:
 
 @dataclass(frozen=True)
 class TemporaryStorageResult:
-    kernel: Kernel
+    kernel: CommandSchedule
     report: dict
 
 
@@ -145,7 +145,7 @@ def _check_reservations(reservations):
 
 
 def _project(kernel, adapter, max_calls):
-    if type(kernel) is not Kernel or check_structure(kernel):
+    if type(kernel) is not CommandSchedule or check_structure(kernel):
         raise ValueError("temporary allocation requires a structurally valid kernel")
     if kernel.attrs or len(kernel.body) > max_calls:
         raise StorageOptimizationUnavailable(
@@ -797,7 +797,7 @@ def allocate_temporary_storage(
 
 @dataclass(frozen=True)
 class CopyElimination:
-    kernel: Kernel
+    kernel: CommandSchedule
     objects: tuple[TemporaryObject, ...]
     removed_calls: tuple[int, ...]
 

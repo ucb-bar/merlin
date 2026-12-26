@@ -456,7 +456,11 @@ def _verify_spatial_output_group(
     array_law,
     blocks,
 ):
-    """Check active original column ownership and budgets before target effects."""
+    """Check active original column ownership and budgets before target effects.
+
+    The array retention law is optional; without it every spatial consumer
+    reloads the RHS into the array.
+    """
     p = schedule.source.plan
     group_identity = None
     array_identity = None
@@ -471,13 +475,15 @@ def _verify_spatial_output_group(
         from merlin.compiler.target.systolic.panels.array_retention import DenseArrayRetentionAdmission
 
         if (
-            type(array_law) is not DenseArrayRetentionAdmission
+            array_law is not None
+            and type(array_law) is not DenseArrayRetentionAdmission
             or type(output_group) not in (ConvolutionOutputGroup, ConvolutionRowFragmentGroup)
             or spatial_iteration != "rows"
             or readout_law is None
         ):
             raise ValueError("spatial grouping needs separate array/readout premises")
-        array_law.__post_init__()
+        if array_law is not None:
+            array_law.__post_init__()
         if (
             schedule.retention_law is None
             or not schedule.retention_law.independent_output_rows
@@ -494,7 +500,7 @@ def _verify_spatial_output_group(
         )
         if expected is None or output_group != expected:
             raise ValueError("spatial output group differs from original rolling/RHS ownership")
-        if (
+        if array_law is not None and (
             array_law.hardware_identity != schedule.epoch_law.hardware_identity
             or array_law.numerical_policy_identity != schedule.epoch_law.numerical_policy_identity
         ):

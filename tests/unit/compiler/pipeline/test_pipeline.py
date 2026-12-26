@@ -95,7 +95,7 @@ def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
     assert first["output_sha256"] == second["input_sha256"]
 
 
-def test_scalar_pass_plan_hoists_the_invariant_and_preserves_the_loop_state():
+def test_every_program_gets_scalar_cleanup_without_a_plan():
     from merlin.compiler.frontend.prepare import FrontendProgram
 
     source = """module {
@@ -106,17 +106,19 @@ def test_scalar_pass_plan_hoists_the_invariant_and_preserves_the_loop_state():
         %init = arith.constant 2 : i32
         %sum = scf.for %i = %zero to %upper step %one iter_args(%acc = %init) -> (i32) {
           %factor = arith.addi %value, %init : i32
+          %again = arith.addi %value, %init : i32
+          %unused = arith.muli %again, %again : i32
           %next = arith.muli %acc, %factor : i32
           scf.yield %next : i32
         }
         return %sum : i32
       }
     }"""
-    plan = {"schema": "merlin.plan", "transforms": [{"pass": "scalar.cse"}, {"pass": "scalar.licm"}]}
-    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [], plan)
-    cse, licm = lowered.record["transforms"]
-    assert cse["status"] == "unchanged"
-    assert licm["status"] == "applied" and [row["rule"] for row in licm["witnesses"]] == ["licm"]
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [])
+    cleanup = lowered.record["cleanup"]
+    assert not lowered.record["transforms"] and cleanup["hoist-scalar-invariants"] >= 1
+    assert "licm" in {row["rule"] for row in cleanup["scalar_witnesses"]}
+    assert lowered.text.count('"arith.addi"') == lowered.text.count('"arith.muli"') == 1
     assert lowered.text.index('"arith.addi"') < lowered.text.index('"scf.for"') < lowered.text.index('"arith.muli"')
     for value in (2, 9, 2**31 - 1):
         inputs = [np.array(value, dtype=np.int32)]

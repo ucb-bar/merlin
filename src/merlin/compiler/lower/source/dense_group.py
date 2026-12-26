@@ -114,7 +114,7 @@ def _check_validator(validate, snapshot):
 
 
 def _functions():
-    from merlin.compiler.lower.source.model import _region_results, _SourceModelBuild
+    from merlin.compiler.lower.source.model import _region_results
     from merlin.compiler.target.common.pipeline.selected_contracts import SelectedSchedulingContracts
 
     return (
@@ -137,8 +137,6 @@ def _functions():
         SourceDenseGroupResult.inputs.fget,
         SourceDenseGroupResult.outputs.fget,
         _region_results,
-        _SourceModelBuild.revalidate,
-        _SourceModelBuild._check_group_callbacks,
         SelectedSchedulingContracts.revalidate,
         SelectedSchedulingContracts.record,
     )
@@ -445,7 +443,7 @@ def schedule_source_dense_group(module, operations, selection, validate):
     source_stamp = session.stamp()
     lowered_stamp = compiled.checked_emission
     ordinal = {operation: index for index, operation in enumerate(module.walk())}
-    from merlin.compiler.schedule.kernel_ir.ir import TensorArg
+    from merlin.compiler.schedule.commands.ir import TensorArg
 
     problems = session.analysis("independent_dense_sources")
     dtypes = contracts.dense.dtypes
@@ -506,12 +504,8 @@ def discover_dense_groups(module, selection, validate):
         return (), ()
     if not selection.selected_contracts.dense.external_pointer_arguments:
         return (), ("dense grouping lacks explicit external pointer transport; original singles retained",)
-    if (
-        selection.logical_abi is not None
-        or selection.offload_plan is not None
-        or selection.max_convolution_packing_bytes is not None
-    ):
-        return (), ("dense grouping retains singles for logical-ABI, placement and convolution compositions",)
+    if selection.logical_abi is not None or selection.max_convolution_packing_bytes is not None:
+        return (), ("dense grouping retains singles for logical-ABI and convolution compositions",)
     original_source = _source_snapshot(module, tuple(module.walk()))
     callbacks = _callback_snapshot(selection)
     functions = _function_snapshot()

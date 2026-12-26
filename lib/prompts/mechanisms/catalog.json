@@ -25,6 +25,10 @@
       "summary": "Picks tile extents so the operand stripes and the partial-sum tile fit their stores at the declared element widths, in multiples of the primitive shape.",
       "applies_when": "Formats, physical capacities and the primitive compute shape are all declared.",
       "program_prerequisites": [],
+      "entries": [
+        "dense.compact",
+        "dense.m_panels"
+      ],
       "prompt": "mechanisms/storage",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#capacity_tiles"
     },
@@ -48,6 +52,11 @@
       "program_prerequisites": [
         "immutable weights or an operand reused by every output tile"
       ],
+      "entries": [
+        "dense.reuse_operands",
+        "dense.m_panels",
+        "conv.rhs_residency"
+      ],
       "prompt": "mechanisms/storage",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#resident_rhs"
     },
@@ -69,6 +78,12 @@
       "applies_when": "The siblings read the exact same value (identity, not equal shape), produce independent outputs, and each keeps its own zero-seed or accumulate semantics.",
       "program_prerequisites": [
         "one value feeding several independent contractions (fan-out)"
+      ],
+      "entries": [
+        "dense.shared_lhs_group",
+        "dense.shared_rhs",
+        "dense.shared_rhs_panels",
+        "dense.row_join"
       ],
       "prompt": "mechanisms/storage",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#sibling_input_reuse"
@@ -93,6 +108,9 @@
       "summary": "Places temporaries whose lifetimes do not overlap at the same local addresses, reducing peak footprint.",
       "applies_when": "Each command's read and write effects, the bank layout and real completion events are known.",
       "program_prerequisites": [],
+      "entries": [
+        "storage.temporaries"
+      ],
       "prompt": "mechanisms/storage",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#temporary_reuse"
     },
@@ -113,6 +131,7 @@
       "summary": "Inserts exact spills to memory and reloads when live values exceed register or local capacity, instead of failing the lowering.",
       "applies_when": "Register classes, spill semantics and liveness are explicit and refreshed after each change.",
       "program_prerequisites": [],
+      "entries": [],
       "prompt": "mechanisms/storage",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#device_spills"
     },
@@ -136,6 +155,7 @@
       "summary": "Tracks operand slots (free after the last compute that reads them completes) separately from accumulator tiles (live across the whole reduction until readout completes).",
       "applies_when": "Operand reads and accumulator updates have distinct, observable completion points.",
       "program_prerequisites": [],
+      "entries": [],
       "prompt": "mechanisms/storage",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#operand_vs_accumulator_lifetimes"
     },
@@ -159,6 +179,10 @@
       "applies_when": "The stationary operand identity, depth and width are invariant over the run and the block stays resident in local storage.",
       "program_prerequisites": [
         "consecutive output tiles reusing the same stationary operand block"
+      ],
+      "entries": [
+        "dense.reuse_array",
+        "dense.array_retention"
       ],
       "prompt": "mechanisms/storage",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#array_weight_retention"
@@ -184,6 +208,7 @@
       "program_prerequisites": [
         "window consumers (pooling-like) of a convolution output"
       ],
+      "entries": [],
       "prompt": "mechanisms/storage",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#quantized_spatial_readout_cache"
     },
@@ -200,6 +225,7 @@
       "program_prerequisites": [
         "immutable tensor views prepared more than once"
       ],
+      "entries": [],
       "prompt": "mechanisms/packing",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#preparation_cse"
     },
@@ -220,6 +246,7 @@
         "immutable weights",
         "repeated invocation"
       ],
+      "entries": [],
       "prompt": "mechanisms/packing",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#persistent_prepack"
     },
@@ -238,6 +265,7 @@
       "program_prerequisites": [
         "explicit buffer ownership between producer and consumer"
       ],
+      "entries": [],
       "prompt": "mechanisms/packing",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#borrowed_preparation"
     },
@@ -256,6 +284,7 @@
       "program_prerequisites": [
         "padded convolution"
       ],
+      "entries": [],
       "prompt": "mechanisms/packing",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#direct_padding_gather"
     },
@@ -275,8 +304,31 @@
         "repeated invocation",
         "persistent state across calls"
       ],
+      "entries": [],
       "prompt": "mechanisms/packing",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#cold_warm_state_policy"
+    },
+    {
+      "id": "legal_transfer_rows",
+      "facet": "movement",
+      "title": "Split long transfers into legal command rows",
+      "requires": [
+        "explicit_dma"
+      ],
+      "any": [],
+      "facts": [
+        "Design.software.transfers",
+        "Design.software.memories.*.address_unit"
+      ],
+      "evidence": "Row count, bytes per row and transfers in flight, from the checker's report.",
+      "summary": "Turns each transfer longer than one command row into the fewest rows the data mover accepts, each with its own completion.",
+      "applies_when": "The transfer length is static and the mover states its limits.",
+      "program_prerequisites": [],
+      "entries": [
+        "move.split_rows"
+      ],
+      "prompt": "mechanisms/movement",
+      "source": "merlin: lib/transformations/target/common/movement/rows.py"
     },
     {
       "id": "dma_coalescing",
@@ -295,6 +347,11 @@
       "summary": "Merges adjacent compatible transfer requests into fewer, larger transfers.",
       "applies_when": "The original merge legality, fault behavior and per-request bounds are known; adjacency alone grants nothing.",
       "program_prerequisites": [],
+      "entries": [
+        "dense.widen_loads",
+        "dense.panel_tile_loads",
+        "dense.segmented_tile_loads"
+      ],
       "prompt": "mechanisms/movement",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dma_coalescing"
     },
@@ -317,6 +374,11 @@
       "summary": "Replaces many per-row transfers with one strided transfer that fills a tile's local rows.",
       "applies_when": "The local stride and load geometry are declared.",
       "program_prerequisites": [],
+      "entries": [
+        "dense.widen_loads",
+        "dense.panel_tile_loads",
+        "dense.segmented_tile_loads"
+      ],
       "prompt": "mechanisms/movement",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#strided_tile_loads"
     },
@@ -339,6 +401,11 @@
       "program_prerequisites": [
         "an operand already resident from an earlier stage"
       ],
+      "entries": [
+        "dense.reuse_array",
+        "dense.array_retention",
+        "dense.m_panels"
+      ],
       "prompt": "mechanisms/movement",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#rhs_load_elimination"
     },
@@ -360,6 +427,9 @@
       "applies_when": "Completion, aliasing and movement permissions are known; an unknown transfer dependency stays blocked.",
       "program_prerequisites": [
         "independent buffers"
+      ],
+      "entries": [
+        "dense.stage_weights"
       ],
       "prompt": "mechanisms/overlap",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#copy_prefetch"
@@ -384,6 +454,7 @@
       "program_prerequisites": [
         "several outstanding transfers"
       ],
+      "entries": [],
       "prompt": "mechanisms/overlap",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#copy_pipeline"
     },
@@ -409,6 +480,9 @@
       "summary": "Represents each buffer slot's load issue, load completion, consumption and release separately so alternating slots can overlap.",
       "applies_when": "Command issue is separate from completion and both are observable.",
       "program_prerequisites": [],
+      "entries": [
+        "dense.panel_pipeline"
+      ],
       "prompt": "mechanisms/overlap",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#double_buffer_ownership"
     },
@@ -431,6 +505,11 @@
       "applies_when": "Stage lifetimes are finite and explicit and completion events are independent.",
       "program_prerequisites": [
         "rotating buffers across loop iterations"
+      ],
+      "entries": [
+        "dense.panel_pipeline",
+        "dense.pipeline",
+        "contract.rotate_slots"
       ],
       "prompt": "mechanisms/overlap",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#pipeline_phases"
@@ -455,6 +534,9 @@
       "applies_when": "The design declares when an accumulator read is safe after its pending writes, and producer retirement can overlap readout.",
       "program_prerequisites": [
         "tiled reduction"
+      ],
+      "entries": [
+        "dense.ready_readout"
       ],
       "prompt": "mechanisms/overlap",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#final_k_accumulator_readout_frontier"
@@ -481,6 +563,9 @@
       "summary": "Splits the accumulator into regions so finished tiles drain while the next tiles accumulate elsewhere.",
       "applies_when": "Readout, backpressure and full-drain completion rules are separate and the regions are disjoint.",
       "program_prerequisites": [],
+      "entries": [
+        "dense.readout_overlap"
+      ],
       "prompt": "mechanisms/overlap",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#accumulator_readout_compute_overlap"
     },
@@ -505,6 +590,9 @@
       "program_prerequisites": [
         "reduction split into segments"
       ],
+      "entries": [
+        "dense.segmented_pipeline"
+      ],
       "prompt": "mechanisms/overlap",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#segmented_k_retained_operand_pipeline"
     },
@@ -526,6 +614,9 @@
       "applies_when": "Output semantics are unchanged and storage effects stay legal.",
       "program_prerequisites": [
         "tiled contraction"
+      ],
+      "entries": [
+        "dense.compact"
       ],
       "prompt": "mechanisms/scheduling",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#tile_traversal"
@@ -552,6 +643,9 @@
       "summary": "Chooses the order of block loads, stationary-operand preloads, computes and stores for a contraction over the on-chip stores.",
       "applies_when": "Geometry, capacities and the contraction shape are declared.",
       "program_prerequisites": [],
+      "entries": [
+        "dense.compact"
+      ],
       "prompt": "mechanisms/scheduling",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#block_order"
     },
@@ -576,6 +670,9 @@
       "program_prerequisites": [
         "convolution"
       ],
+      "entries": [
+        "spatial.grouped_rolling_window"
+      ],
       "prompt": "mechanisms/scheduling",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_tiles"
     },
@@ -598,6 +695,7 @@
       "program_prerequisites": [
         "tiled loop nest"
       ],
+      "entries": [],
       "prompt": "mechanisms/scheduling",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#source_axis_loop_transforms"
     },
@@ -621,6 +719,9 @@
       "program_prerequisites": [
         "persistent configuration state"
       ],
+      "entries": [
+        "config.elide"
+      ],
       "prompt": "mechanisms/issue",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#configuration_cse"
     },
@@ -642,6 +743,7 @@
       "summary": "Removes writes to private local storage that are overwritten before any read.",
       "applies_when": "Deletion is permitted by the source and every effect on the storage is exact and private.",
       "program_prerequisites": [],
+      "entries": [],
       "prompt": "mechanisms/issue",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dead_private_writes"
     },
@@ -663,6 +765,7 @@
       "program_prerequisites": [
         "affine tile nests"
       ],
+      "entries": [],
       "prompt": "mechanisms/issue",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#command_loops"
     },
@@ -684,6 +787,7 @@
       "program_prerequisites": [
         "periodic encoded command stream"
       ],
+      "entries": [],
       "prompt": "mechanisms/issue",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#encoded_reroll"
     },
@@ -706,6 +810,7 @@
       "program_prerequisites": [
         "integer index expressions in command payloads"
       ],
+      "entries": [],
       "prompt": "mechanisms/issue",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#host_address_arithmetic"
     },
@@ -729,6 +834,10 @@
       "program_prerequisites": [
         "configuration inside counted loops"
       ],
+      "entries": [
+        "config.hoist_loops",
+        "config.counted_cleanup"
+      ],
       "prompt": "mechanisms/issue",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#counted_configuration_cleanup"
     },
@@ -750,6 +859,10 @@
       "summary": "Proposes barriers and configuration writes that are redundant given complete command effects; never moves or inserts work.",
       "applies_when": "The complete effects of every command and the original ordering law are known.",
       "program_prerequisites": [],
+      "entries": [
+        "dense.panel_epochs",
+        "config.elide"
+      ],
       "prompt": "mechanisms/synchronization",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#barrier_cleanup"
     },
@@ -774,6 +887,7 @@
       "program_prerequisites": [
         "convolution"
       ],
+      "entries": [],
       "prompt": "mechanisms/synchronization",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_compute_epochs"
     },
@@ -797,6 +911,9 @@
       "applies_when": "A compute waits in hardware for the older load into its rows, a load waits for older computes reading its rows, and accumulator updates land in order, each from command-ordering facts.",
       "program_prerequisites": [
         "dense contraction on a two-window panel pipeline"
+      ],
+      "entries": [
+        "dense.panel_epochs"
       ],
       "prompt": "mechanisms/synchronization",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dense_panel_epochs"
@@ -822,6 +939,10 @@
       "program_prerequisites": [
         "sibling dense contractions sharing one immutable right operand"
       ],
+      "entries": [
+        "dense.shared_rhs",
+        "dense.shared_rhs_panels"
+      ],
       "prompt": "mechanisms/synchronization",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#shared_rhs_epochs"
     },
@@ -846,6 +967,7 @@
       "program_prerequisites": [
         "convolution"
       ],
+      "entries": [],
       "prompt": "mechanisms/synchronization",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_readout_epochs"
     },
@@ -870,6 +992,7 @@
       "program_prerequisites": [
         "pointwise epilogue (bias, scale, activation, narrowing) after a reduction"
       ],
+      "entries": [],
       "prompt": "mechanisms/fusion",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#epilogue_fusion"
     },
@@ -886,6 +1009,7 @@
       "program_prerequisites": [
         "connected pointwise graph with several live outputs"
       ],
+      "entries": [],
       "prompt": "mechanisms/fusion",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#connected_multioutput"
     },
@@ -905,6 +1029,7 @@
       "program_prerequisites": [
         "adjacent elementwise operations"
       ],
+      "entries": [],
       "prompt": "mechanisms/fusion",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#physical_composition"
     },
@@ -924,6 +1049,7 @@
       "program_prerequisites": [
         "siblings sharing an input, each with its own epilogue"
       ],
+      "entries": [],
       "prompt": "mechanisms/fusion",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#independent_sibling_epilogues"
     },
@@ -947,6 +1073,7 @@
       "program_prerequisites": [
         "quantized outputs narrowed from wide accumulators"
       ],
+      "entries": [],
       "prompt": "mechanisms/numeric-formats",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#requant_proof"
     },
@@ -966,6 +1093,7 @@
       "program_prerequisites": [
         "floating-point reductions"
       ],
+      "entries": [],
       "prompt": "mechanisms/numeric-formats",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#ordered_reductions"
     },
@@ -989,6 +1117,7 @@
       "program_prerequisites": [
         "row reductions such as normalization"
       ],
+      "entries": [],
       "prompt": "mechanisms/numeric-formats",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#row_normalization"
     },
@@ -1012,6 +1141,9 @@
       "program_prerequisites": [
         "reduction split into tiles"
       ],
+      "entries": [
+        "contract.accumulate"
+      ],
       "prompt": "mechanisms/numeric-formats",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#partial_sum_initialization"
     },
@@ -1034,6 +1166,7 @@
       "summary": "Checks every producer-consumer pair for a happens-before path through syncs whose orders discharge the dependence.",
       "applies_when": "The machine's event and visibility rules are declared.",
       "program_prerequisites": [],
+      "entries": [],
       "prompt": "mechanisms/legality",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#sync_legality"
     },
@@ -1056,6 +1189,7 @@
       "summary": "Refuses schedules that place a live operand where another write lands before its last read.",
       "applies_when": "Storage geometry and access effects are explicit.",
       "program_prerequisites": [],
+      "entries": [],
       "prompt": "mechanisms/legality",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#placement_legality"
     },
@@ -1078,6 +1212,7 @@
       "program_prerequisites": [
         "explicit buffer ownership"
       ],
+      "entries": [],
       "prompt": "mechanisms/legality",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#schedule_tokens"
     },
@@ -1094,6 +1229,7 @@
       "program_prerequisites": [
         "large generated host functions"
       ],
+      "entries": [],
       "prompt": "mechanisms/host-compute",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#scalar_loop_outline"
     },
@@ -1110,6 +1246,7 @@
       "program_prerequisites": [
         "mixed graphs with regions the accelerator cannot run"
       ],
+      "entries": [],
       "prompt": "mechanisms/host-compute",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#owned_scalar_host"
     },
@@ -1132,6 +1269,7 @@
       "program_prerequisites": [
         "ranked tensors crossing the host/device ABI"
       ],
+      "entries": [],
       "prompt": "mechanisms/host-interface",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#descriptor_transport"
     },
@@ -1148,6 +1286,7 @@
       "program_prerequisites": [
         "large static temporaries in an entry function"
       ],
+      "entries": [],
       "prompt": "mechanisms/host-memory",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#host_stack_arena"
     },
@@ -1162,6 +1301,7 @@
       "summary": "Runs selected schedule passes in a chosen order and validates the result down to the decoded emitted bytes.",
       "applies_when": "Encoding and decoding are qualified and budgets are explicit.",
       "program_prerequisites": [],
+      "entries": [],
       "prompt": "mechanisms/compiler-control",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#checked_pipeline"
     },
@@ -1181,6 +1321,7 @@
       "summary": "Prices a schedule on the machine model and reports which kind of claim the number is.",
       "applies_when": "A machine service model and a complete scope are available.",
       "program_prerequisites": [],
+      "entries": [],
       "prompt": "mechanisms/feedback",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#cost_kind"
     },
@@ -1195,6 +1336,7 @@
       "summary": "Produces bounded diagnostics comparing what the compiler planned with what it emitted.",
       "applies_when": "Source and compiler products are pinned.",
       "program_prerequisites": [],
+      "entries": [],
       "prompt": "mechanisms/feedback",
       "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#compiler_observation"
     }

@@ -7,10 +7,10 @@ from dataclasses import dataclass, replace
 from itertools import product
 
 from merlin.compiler.dialects.schedule import PANEL_ISSUE_ORDERS as ISSUE_ORDERS
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
-    Kernel,
+    CommandSchedule,
     Loop,
     Ptr,
     Scaled,
@@ -381,10 +381,10 @@ def dense_panel_rhs_stripes(kernel, adapter, *, factor, retain_short_tails=False
     keep their original paired compute/load order. Only complete stripes receive
     split/fission requests; the final actual owner must still verify all tails.
     """
-    from merlin.compiler.schedule.kernel_ir.counted_loops import striped_fission_transforms
+    from merlin.compiler.schedule.commands.counted_loops import striped_fission_transforms
 
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or type(factor) is not int
         or not 2 <= factor <= 64
@@ -631,7 +631,7 @@ def _fission_noninterfering_epoch_loads(kernel, adapter):
     disjoint from each other and every compute read. Assigned operand/ACC views
     are separately owned. Thus loads commute with computations, while every
     reduction, descriptor pair and same-phase command order remains intact.
-    Actual emission MUST retain the original Kernel; this is no new target law.
+    Actual emission MUST retain the original CommandSchedule; this is no new target law.
     """
     changes = []
 
@@ -678,10 +678,10 @@ def _collapse_compute_radices(kernel, adapter):
     supplies no commutation or target capability; actual epoch hazards must
     already have been proved before using this checking representation.
     """
-    from merlin.compiler.schedule.kernel_ir.ir import Expr, free_vars
+    from merlin.compiler.schedule.commands.ir import Expr, free_vars
     from merlin.compiler.target.systolic.panels.load_coalescing import _plain
 
-    if type(kernel) is not Kernel or check_structure(kernel):
+    if type(kernel) is not CommandSchedule or check_structure(kernel):
         raise ValueError("compute radix checking requires unshadowed complete counted scopes")
     changes = []
 

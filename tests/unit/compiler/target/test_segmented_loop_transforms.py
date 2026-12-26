@@ -5,15 +5,16 @@ from collections import Counter
 from dataclasses import replace
 
 from tests.assertions import raises
+from hardware_fixture import dma_bounds
 from test_compact_dense import ADAPTER
 from test_dense_segmented_pipeline import chosen, inputs
 
 from merlin.compiler.target.systolic.panels.construction import DRAIN, dense_panel_rhs_stripes
 from merlin.compiler.target.systolic.panels.segmented_pipeline import schedule_dense_segmented_pipeline
-from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Loop, evaluate, instances
-from merlin.compiler.schedule.kernel_ir.primitives import NotApplicable
+from merlin.compiler.schedule.commands.ir import Loop, evaluate, instances
+from merlin.compiler.schedule.commands.primitives import NotApplicable
 
 
 def consume(p, r, s, b, admission, requests):
@@ -144,15 +145,17 @@ def test_segmented_wide_loads_keep_combined_law_and_check_every_actual_band():
     from merlin.compiler.target.systolic.panels.segmented_pipeline import admit_segmented_tile_loads
     from merlin.compiler.target.systolic.panels.tile_loads import admit_panel_tile_loads, expand_panel_tile_loads
     from merlin.compiler.target.systolic.panels.load_coalescing import TileLoadAddressLaw, TileLoadMapping, _linear, propose_tile_load_coalescing
-    from merlin.compiler.schedule.kernel_ir.ir import Const
+    from merlin.compiler.schedule.commands.ir import Const
 
     p, r, s, b, admission = inputs((4, 12, 8), 2)
     original = chosen(p, r, s, b, admission, issue_order="prefetch_rhs_between_columns")
     requests = dense_panel_rhs_stripes(original.kernel, ADAPTER, factor=2)
     striped = consume(p, r, s, b, admission, requests)
     laws = {
-        "lhs": TileLoadAddressLaw(p.tile_k, p.tile_m, 4 * p.tile_k, 1, p.k, p.tile_m, "test-lhs-address-law"),
-        "weight": TileLoadAddressLaw(p.tile_n, p.tile_k, 4 * p.tile_n, 1, p.n, p.tile_k, "test-rhs-address-law"),
+        "lhs": TileLoadAddressLaw(p.tile_k, p.tile_m, 4 * p.tile_k, 1, p.k, p.tile_m, "test-lhs-address-law",
+                                  dma_bounds(4 * p.tile_k)),
+        "weight": TileLoadAddressLaw(p.tile_n, p.tile_k, 4 * p.tile_n, 1, p.n, p.tile_k, "test-rhs-address-law",
+                                     dma_bounds(4 * p.tile_n)),
     }
 
     def project(call):

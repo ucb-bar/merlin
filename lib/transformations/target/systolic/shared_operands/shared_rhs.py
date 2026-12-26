@@ -23,8 +23,8 @@ from merlin.compiler.dialects.schedule import (
     HandleType,
     PlanOp,
 )
-from merlin.compiler.schedule.kernel_ir.ir import (
-    DTYPE_BYTES, Call, Const, Kernel, Loop, Ptr, Sum, TensorArg, Var, add, as_expr, check_integer_domain, check_structure,
+from merlin.compiler.schedule.commands.ir import (
+    DTYPE_BYTES, Call, Const, CommandSchedule, Loop, Ptr, Sum, TensorArg, Var, add, as_expr, check_integer_domain, check_structure,
 )
 from merlin.compiler.schedule.blocks import Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import (
@@ -441,7 +441,7 @@ def _emit(problems, blocks, storages, encode_member, name, dtypes, readouts):
                 inner.extend((Loop(ng.var, ng.trips, emitted),) if ng.var else emitted)
             body.extend((Loop(mg.var, mg.trips, tuple(inner)),) if mg.var else inner)
         sections.append(tuple(body))
-    return Kernel(
+    return CommandSchedule(
         name,
         (
             TensorArg("rhs", (problems[0].k, problems[0].n), dtypes[1], "read"),
@@ -506,7 +506,7 @@ def _complete(kernel, problems, blocks, resources, storages, adapter, project_me
 
 @dataclass(frozen=True)
 class DenseSharedRHSResult:
-    kernel: Kernel
+    kernel: CommandSchedule
     blocks: tuple
     realization: dict
     plan_text: str
@@ -523,7 +523,7 @@ class DenseSharedRHSResult:
         a pointer reaches ``lower_effect`` as that base plus its byte offset.
         Actual member, source rows/columns and all physical indices survive.
         """
-        from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
+        from merlin.compiler.schedule.commands.counted_loops import emit_index_effect_program
 
         self.revalidate()
         receipt = emit_index_effect_program(
@@ -714,7 +714,7 @@ def schedule_dense_shared_rhs_panels(
         *(TensorArg(f"lhs{i}", (p.m, p.k), dtypes[0], "read") for i, p in enumerate(problems)),
         *(TensorArg(f"output{i}", (p.m, p.n), dtypes[2], "write") for i, p in enumerate(problems)),
     )
-    kernel = Kernel(name, args, tuple(sections))
+    kernel = CommandSchedule(name, args, tuple(sections))
     if check_structure(kernel):
         raise ValueError("shared RHS panel composition has invalid full-ABI kernel structure")
     check_integer_domain(kernel, adapter.index_bits)

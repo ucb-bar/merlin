@@ -175,7 +175,7 @@ def test_fixed_contract_materializes_each_standalone_width(tmp_path, case):
     from test_dense_source import compile_source
     from test_shared_lhs_provider import OriginalGroupBindings, machine_source, original_model
 
-    from merlin.compiler.schedule.kernel_ir.ir import Ptr, instances
+    from merlin.compiler.schedule.commands.ir import Ptr, instances
 
     selected, storages, adapter = original_model(tmp_path, case)
     problems = tuple(selected.dense.problem(case.shape[0], case.shape[1], n) for n in case.shape[2:])

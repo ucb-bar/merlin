@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, check_structure
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, check_structure
 
 # ---- configuration -----------------------------------------------------------------------------
 
@@ -86,12 +86,12 @@ class ConfigurationAdapter:
 
 @dataclass(frozen=True)
 class ConfigurationResult:
-    kernel: Kernel
+    kernel: CommandSchedule
     report: dict
 
 
 def _effects(kernel, adapter, max_calls, max_fields):
-    if type(kernel) is not Kernel or check_structure(kernel):
+    if type(kernel) is not CommandSchedule or check_structure(kernel):
         raise ValueError("configuration cleanup requires structurally valid schedule IR")
     if type(adapter) is not ConfigurationAdapter or any(type(n) is not int or n <= 0 for n in (max_calls, max_fields)):
         raise ValueError("configuration cleanup requires a typed adapter and bounded work")

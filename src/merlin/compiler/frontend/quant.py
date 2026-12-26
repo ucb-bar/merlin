@@ -34,8 +34,9 @@ from xdsl.rewriter import Rewriter
 from merlin.compiler.frontend.ir import element_type, op_name
 
 QUANTIZE = "quant_ext.quantize_per_tensor"
+DEQUANTIZE = "quant_ext.dequantize_per_tensor"
 DEQUANTIZE_CHANNELS = "quant_ext.dequantize_per_channel"
-RECEIVED_OPS = {QUANTIZE, DEQUANTIZE_CHANNELS}
+RECEIVED_OPS = {QUANTIZE, DEQUANTIZE, DEQUANTIZE_CHANNELS}
 _OUTPUTS = {"int8": ("i8", -128, 127)}
 _ZERO_POINT_TYPES = ("i32", "i64")
 
@@ -49,8 +50,8 @@ def _integer_property(op: Any, name: str) -> int | None:
 
 def admission_problems(op: Any) -> list[str]:
     """Return errors for the supported quantization signatures."""
-    if op_name(op) == DEQUANTIZE_CHANNELS:
-        return _channel_problems(op)
+    if op_name(op) in (DEQUANTIZE, DEQUANTIZE_CHANNELS):
+        return _dequantize_problems(op)
     if op_name(op) != QUANTIZE:
         return [f"{op_name(op)} is not {QUANTIZE}"]
     problems = []
@@ -79,22 +80,23 @@ def admission_problems(op: Any) -> list[str]:
     return problems
 
 
-def _channel_problems(op):
+def _dequantize_problems(op):
     if len(op.operands) != 3 or len(op.results) != 1:
-        return ["channel dequantization needs values, scales, zero points and one result"]
+        return ["dequantization needs values, scales, zero points and one result"]
     value, scale, zp, result = [v.type for v in (*op.operands, *op.results)]
     if not all(isinstance(t, TensorType) for t in (value, scale, zp, result)):
-        return ["channel dequantization needs tensor operands and result"]
+        return ["dequantization needs tensor operands and result"]
     if (element_type(value) not in {"i8", "i32"} or element_type(zp) not in _ZERO_POINT_TYPES
             or element_type(scale) != "f32" or element_type(result) != "f32"):
-        return ["channel dequantization needs i8/i32 values, i32/i64 zero points and f32 scales/result"]
-    shape = value.get_shape()
-    axis = _integer_property(op, "axis")
-    if axis is None or not -len(shape) <= axis < len(shape):
-        return [f"channel axis {axis} is outside shape {shape}"]
-    channels = (shape[axis],)
+        return ["dequantization needs i8/i32 values, i32/i64 zero points and f32 scales/result"]
+    shape, channels = value.get_shape(), ()
+    if op_name(op) == DEQUANTIZE_CHANNELS:
+        axis = _integer_property(op, "axis")
+        if axis is None or not -len(shape) <= axis < len(shape):
+            return [f"channel axis {axis} is outside shape {shape}"]
+        channels = (shape[axis],)
     if result.get_shape() != shape or scale.get_shape() != channels or zp.get_shape() != channels:
-        return ["channel dequantization requires one scale and zero point per channel, with unchanged result shape"]
+        return ["dequantization requires one scale and zero point per tensor or channel, with unchanged result shape"]
     bounds = [_integer_property(op, name) for name in ("quant_min", "quant_max")]
     if any(bound is not None for bound in bounds):
         low, high = bounds
@@ -104,35 +106,46 @@ def _channel_problems(op):
     return []
 
 
-def lower_channel_dequantize(module):
-    """Compute ``f32(value - zero_point) * scale`` with per-channel indexing."""
-    operations = [op for op in module.walk() if op_name(op) == DEQUANTIZE_CHANNELS]
+def lower_dequantize(module):
+    """Compute ``(value - zero_point) * scale`` in the order TorchAO rounds it.
+
+    Per channel, the subtraction is an integer one and its result is cast to f32. Per tensor, both
+    terms are cast first.
+    """
+    operations = [op for op in module.walk() if op_name(op) in (DEQUANTIZE, DEQUANTIZE_CHANNELS)]
     for op in operations:
-        if problems := _channel_problems(op):
-            raise ValueError(f"unadmitted {DEQUANTIZE_CHANNELS}: {problems}")
+        if problems := _dequantize_problems(op):
+            raise ValueError(f"unadmitted {op_name(op)}: {problems}")
+        channels = op_name(op) == DEQUANTIZE_CHANNELS
         value, scale, zp = op.operands
         out = op.results[0].type
         rank = len(out.get_shape())
-        axis = _integer_property(op, "axis") % rank
         body = Block(arg_types=[value.type.element_type, f32, zp.type.element_type, f32])
         x, factor, offset, _ = body.args
-        if x.type != offset.type:
-            extend = arith.ExtSIOp(x, offset.type)
-            body.add_op(extend)
-            x = extend.result
-        centered = arith.SubiOp(x, offset)
-        floating = arith.SIToFPOp(centered.result, f32)
+        if channels:
+            if x.type != offset.type:
+                extend = arith.ExtSIOp(x, offset.type)
+                body.add_op(extend)
+                x = extend.result
+            centered = arith.SubiOp(x, offset)
+            floating = arith.SIToFPOp(centered.result, f32)
+            steps = [centered, floating]
+        else:
+            terms = [arith.SIToFPOp(term, f32) for term in (x, offset)]
+            floating = arith.SubfOp(*(term.result for term in terms))
+            steps = [*terms, floating]
         scaled = arith.MulfOp(floating.result, factor)
-        body.add_ops([centered, floating, scaled, linalg.YieldOp(scaled.result)])
+        body.add_ops([*steps, scaled, linalg.YieldOp(scaled.result)])
         identity = AffineMap.identity(rank)
-        channel = AffineMap(rank, 0, (identity.results[axis],))
+        axes = (identity.results[_integer_property(op, "axis") % rank],) if channels else ()
+        channel = AffineMap(rank, 0, axes)
         init = tensor.EmptyOp((), out)
         lowered = linalg.GenericOp(
             inputs=(value, scale, zp), outputs=(init.tensor,), body=Region(body),
             indexing_maps=ArrayAttr([AffineMapAttr(m) for m in (identity, channel, channel, identity)]),
             iterator_types=ArrayAttr([linalg.IteratorTypeAttr(linalg.IteratorType.PARALLEL)] * rank),
             result_types=(out,))
-        _carry(lowered, op, "dequantize_per_channel")
+        _carry(lowered, op, op_name(op).removeprefix("quant_ext."))
         Rewriter.replace_op(op, [init, lowered])
     return len(operations)
 

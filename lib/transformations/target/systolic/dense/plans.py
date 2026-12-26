@@ -204,7 +204,7 @@ def make_dense_schedule_plan(
     ):
         raise ValueError("retained full-K stages do not accept prefetch or two-window decisions")
     if retained and loop_transforms:
-        from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+        from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
         kernel = propose_loop_transforms(kernel, loop_transforms, index_bits=adapter.index_bits)
     if pipeline_prefetch is not None:
@@ -254,7 +254,7 @@ def make_dense_schedule_plan(
                 )
             )
     if loop_transforms and not retained:
-        from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+        from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
         kernel = propose_loop_transforms(kernel, loop_transforms, index_bits=adapter.index_bits)
     sites = sum(1 for _ in _static_calls(kernel.body))
@@ -305,24 +305,9 @@ def make_dense_schedule_plan(
     return module
 
 
-def read_dense_schedule_plan(
-    plan,
-    problem,
-    resources,
-    storage,
-    adapter,
-    *,
-    source_identity,
-    dtypes,
-    static_budget,
-    output_readout=None,
-    bias_source=None,
-):
-    """Read chosen knobs while re-deriving capacities/counts from original facts."""
+def _proposal_members(plan):
     if type(plan) is not ModuleOp:
         raise ValueError("dense schedule consumer requires a typed builtin.module")
-    # Consume a snapshot: later edits cannot alter the selected executable IR.
-    plan = plan.clone()
     try:
         plan.verify()
     except VerifyException as error:
@@ -356,8 +341,43 @@ def read_dense_schedule_plan(
         or any(type(op) not in (LoopTransformOp, PanelPipelineOp) for op in ops[2:])
     ):
         raise ValueError("dense schedule consumer supports only bind then block_contraction and checked loop requests")
-    bind, op = ops[:2]
-    requests = ops[2:]
+    return ops
+
+
+def check_dense_schedule_proposal(text):
+    """Check the authoring surface and recover its claimed source identity."""
+    from merlin.common.digest import is_sha256
+
+    module = parse_dense_schedule_plan(text)
+    bind, _, *choices = _proposal_members(module)
+    kind, sep, binding = bind.target.data.partition(":")
+    source, sep2, context = binding.partition(":")
+    if kind != "dense" or not sep or not sep2 or not is_sha256(source) or not is_sha256(context):
+        raise ValueError("dense schedule requires a source and context SHA256 binding")
+    if any(choice.target is not bind.handle for choice in choices):
+        raise ValueError("dense schedule decisions must use their original bound handle")
+    return module, source
+
+
+def read_dense_schedule_plan(
+    plan,
+    problem,
+    resources,
+    storage,
+    adapter,
+    *,
+    source_identity,
+    dtypes,
+    static_budget,
+    output_readout=None,
+    bias_source=None,
+):
+    """Read chosen knobs while re-deriving capacities/counts from original facts."""
+    if type(plan) is not ModuleOp:
+        raise ValueError("dense schedule consumer requires a typed builtin.module")
+    # Consume a snapshot: later edits cannot alter the selected executable IR.
+    plan = plan.clone()
+    bind, op, *requests = _proposal_members(plan)
     pipeline_prefetch = None
     pipeline_issue_order = None
     pipeline_window_offsets = None
@@ -394,7 +414,7 @@ def read_dense_schedule_plan(
     if any(type(request) is not LoopTransformOp for request in requests):
         raise ValueError("one panel pipeline must precede the executed loop transforms")
     if requests:
-        from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform
+        from merlin.compiler.schedule.commands.counted_loops import LoopTransform
 
     transforms = []
     for request in requests:

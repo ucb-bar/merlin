@@ -9,7 +9,7 @@ import pytest
 
 from merlin.cli import main
 from merlin.compiler.frontend.ir import print_custom
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Stage
+from merlin.compiler.schedule.commands.ir import Call, Const, CommandSchedule, Stage
 from merlin.compiler.target.common.loops.physical_storage import verify_scf_command_storage
 from merlin.compiler.target.common.loops.scf_commands import materialize_scf_commands
 from merlin.contracts import load_design
@@ -40,7 +40,7 @@ def _calls():
 
 
 def _module(calls):
-    return materialize_scf_commands(Kernel("command_rows", (), calls))
+    return materialize_scf_commands(CommandSchedule("command_rows", (), calls))
 
 
 def test_atlas_static_storage_binds_operands_completion_and_physical_intervals(atlas, tmp_path, capsys):

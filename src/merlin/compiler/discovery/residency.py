@@ -15,7 +15,7 @@ def scaled_shared_regions(design, ops, singles):
     groups = defaultdict(list)
     for row in singles:
         params = row["parameters"]
-        if "scale" not in params or params.keys() - {"scale", "relu"}:
+        if not isinstance(params.get("scale"), float) or params.keys() - {"scale", "relu"}:
             continue
         root = row["ops"][0]
         lhs, rhs = ops[root].inputs

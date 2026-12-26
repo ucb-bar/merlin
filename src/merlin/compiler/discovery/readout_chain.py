@@ -65,6 +65,8 @@ def readout_witness(design, region):
         # Keep the integer clamp law in the dispatch derivation.
         return None
     scale = region["parameters"]["scale"]
+    if not isinstance(scale, float):
+        return None  # The certificate states one encoded coefficient.
     scale_units = _units(scale)
     if abs(scale_units) * 2**31 > (2**24 - 1) * 2**253:
         raise ValueError("binary32 product can exceed the finite readout domain")

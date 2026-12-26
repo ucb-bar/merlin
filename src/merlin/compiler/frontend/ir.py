@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 from collections import Counter
+from math import prod
 from typing import Any
 
 from xdsl.context import Context
@@ -118,6 +119,8 @@ _MATMUL_MAPS = (
     ["(d0, d1, d2) -> (d0, d2)", "(d0, d1, d2) -> (d2, d1)", "(d0, d1, d2) -> (d0, d1)"],
     ["(d0, d1, d2, d3) -> (d0, d1, d3)", "(d0, d1, d2, d3) -> (d0, d3, d2)", "(d0, d1, d2, d3) -> (d0, d1, d2)"],
 )
+# The weights and result of a convolution; its image map holds the geometry (discovery.convolution_window).
+_WINDOW_MAPS = ["(d0, d1, d2, d3, d4, d5, d6) -> (d1, d4, d5, d6)", "(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1, d2, d3)"]
 
 
 def is_zero_splat(value: Any) -> bool:
@@ -163,20 +166,32 @@ def _fp32_product(op, *, rank):
             and tuple(end.operands) == (add.result,))
 
 
+def matrix_shape(op: Any) -> tuple[int, ...]:
+    """``([batch,] m, k, n)`` of an integer contraction. A whole convolution multiplies its positions by its filters."""
+    lhs, rhs = (value.type.get_shape() for value in op.inputs)
+    if len(op.iterator_types) != 7:
+        return *lhs, rhs[-1]
+    filters, *window = rhs
+    return prod(op.results[0].type.get_shape()) // filters, prod(window), filters
+
+
 def integer_contraction(op: Any) -> bool:
     return integer_contraction_derivation(op) is not None
 
 
 def integer_contraction_derivation(op: Any) -> dict | None:
-    """A signed ``i8 x i8 -> i32`` (batched) matmul: canonical maps, equivalent scalar MAC,
-    and a zero-splat accumulator."""
+    """A signed ``i8 x i8 -> i32`` (batched) matmul or convolution: canonical maps, equivalent
+    scalar MAC, and a zero-splat accumulator."""
     if (op.name != "linalg.generic" or len(op.inputs) != 2 or len(op.outputs) != 1
             or len(op.results) != 1 or op.results[0].type != op.outputs[0].type):
         return None
     if [element_type(v.type) for v in (*op.inputs, op.outputs[0])] != ["i8", "i8", "i32"]:
         return None
     rank = len(_iterators(op))
-    if _maps(op) not in _MATMUL_MAPS or _iterators(op) != ["parallel"] * (rank - 1) + ["reduction"]:
+    window = _maps(op)[1:] == _WINDOW_MAPS
+    reductions = 3 if window else 1
+    if (not window and _maps(op) not in _MATMUL_MAPS
+            or _iterators(op) != ["parallel"] * (rank - reductions) + ["reduction"] * reductions):
         return None
     if not is_zero_splat(op.outputs[0]):
         return None
@@ -263,8 +278,8 @@ def census(module: ModuleOp) -> dict[str, Any]:
             families[op.attributes["prov.family"].data] += 1
         if integer_contraction(op):
             contractions["integer"] += 1
-            lhs, rhs = (v.type.get_shape() for v in op.inputs)
-            shapes["x".join(map(str, (*lhs[:-1], rhs[-1], lhs[-1])))] += 1  # [b x] m x n x k
+            *rows, k, n = matrix_shape(op)
+            shapes["x".join(map(str, (*rows, n, k)))] += 1  # [b x] m x n x k
         elif float_contraction(op):
             contractions["float"] += 1
         if op.parent_op() is function and op.name != "func.return":
@@ -292,4 +307,4 @@ def census(module: ModuleOp) -> dict[str, Any]:
 
 
 __all__ = ["census", "context", "element_type", "entry_function", "float_contraction", "integer_contraction",
-           "integer_contraction_derivation", "integer_reduction", "is_zero_splat", "op_name", "parse", "print_custom", "print_generic"]
+           "integer_contraction_derivation", "integer_reduction", "is_zero_splat", "matrix_shape", "op_name", "parse", "print_custom", "print_generic"]

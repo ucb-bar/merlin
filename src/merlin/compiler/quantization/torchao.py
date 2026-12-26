@@ -9,7 +9,7 @@ from merlin.contracts.numerics.recipes import floating_recipe
 
 
 def pack_finite_fp8(value, profile):
-    """Atlas's identity-scale E4M3 conversion, using TorchAO for the cast."""
+    """Identity-scale E4M3 conversion, using TorchAO for the cast."""
     from torchao.float8.float8_utils import to_fp8_saturated
 
     limit = profile["max_magnitude"]

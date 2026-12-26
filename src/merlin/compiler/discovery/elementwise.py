@@ -1,9 +1,9 @@
-"""Discover strict BF16 scalar and unary regions before pointwise fusion."""
+"""Discover non-product regions before pointwise fusion: strict BF16 lanes, saturating byte sums and byte pools."""
 
 from dataclasses import asdict
 
 from xdsl.dialects import arith, func, tensor
-from xdsl.dialects.builtin import Float8E4M3FNType, TensorType, bf16
+from xdsl.dialects.builtin import Float8E4M3FNType, TensorType, bf16, i8
 from xdsl.dialects.linalg.ops import GenericOp
 from xdsl.ir import Block, Region
 
@@ -16,8 +16,9 @@ _SETUP = (arith.ConstantOp, tensor.SplatOp, tensor.EmptyOp)
 
 def _dependencies(root):
     block = root.parent_block()
-    members, setup, inputs = {root}, set(), set()
+    members, setup, inputs = {root}, set(), {}
     pending = [(value, 0) for value in root.operands]
+    windowed = any(kind.data.value == "reduction" for kind in root.iterator_types)
     seen = set()
     while pending:
         value, depth = pending.pop()
@@ -27,8 +28,10 @@ def _dependencies(root):
         seen.add(value)
         if isinstance(owner, _SETUP):
             selected = setup
-        elif isinstance(value.type, TensorType) and value.type.element_type == bf16:
-            inputs.add(value)
+        elif windowed and isinstance(owner, tensor.InsertSliceOp):
+            selected = members  # a pool pads its input
+        elif isinstance(value.type, TensorType) and value.type.element_type in (bf16, i8):
+            inputs[value] = None
             continue
         elif isinstance(owner, GenericOp):
             selected = members
@@ -38,24 +41,24 @@ def _dependencies(root):
             raise InterfaceError("elementwise region is not local and bounded")
         selected.add(owner)
         pending.extend((operand, depth + 1) for operand in owner.operands)
-    if len(inputs) != 1 or any(use.operation not in members for op in members - {root}
+    if not 1 <= len(inputs) <= 2 or any(use.operation not in members for op in members - {root}
                                for value in op.results for use in value.uses):
-        raise InterfaceError("elementwise region needs one tensor input and private intermediate tensors")
-    return next(iter(inputs)), members, setup
+        raise InterfaceError("elementwise region needs one or two tensor inputs and private intermediate tensors")
+    return tuple(inputs), members, setup
 
 
 def computation(root, positions):
-    """Clone the computation and its pure setup, binding the single incoming BF16 value."""
-    source, members, setup = _dependencies(root)
-    block = Block(arg_types=[source.type])
-    values = {source: block.args[0]}
+    """Clone the computation and its pure setup, binding its incoming tensors."""
+    sources, members, setup = _dependencies(root)
+    block = Block(arg_types=[source.type for source in sources])
+    values = dict(zip(sources, block.args, strict=True))
     for op in sorted(members | setup, key=positions.__getitem__):
         if any(value not in values and not op.is_ancestor(value.owner)
                for nested in op.walk() for value in nested.operands):
             raise InterfaceError("elementwise region has a nested external capture")
         block.add_op(op.clone(values))
     block.add_op(func.ReturnOp(values[root.results[0]]))
-    return source, tuple(sorted(members, key=positions.__getitem__)), Region(block)
+    return sources, tuple(sorted(members, key=positions.__getitem__)), Region(block)
 
 
 def regions(design, ops, *, limit=256):
@@ -67,8 +70,8 @@ def regions(design, ops, *, limit=256):
     for root in ops:
         if (not isinstance(root, GenericOp) or len(root.results) != 1 or not root.results[0].uses
                 or not isinstance(typ := root.results[0].type, TensorType)
-                or typ.element_type not in (bf16, Float8E4M3FNType())
-                or len(typ.get_shape()) != 2):
+                or typ.element_type not in (bf16, Float8E4M3FNType(), i8)
+                or typ.element_type != i8 and len(typ.get_shape()) != 2):
             continue
         try:
             _, members, body = computation(root, positions)

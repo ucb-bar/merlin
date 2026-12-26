@@ -12,7 +12,7 @@ from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import DenseLoopStorage, DenseMemoryView
 from merlin.compiler.target.systolic.shared_operands.shared_lhs import DenseLHSReuseLaw, schedule_compact_dense_group
 from merlin.compiler.target.systolic.shared_operands.shared_lhs_checks import verify_compact_dense_group
-from merlin.compiler.schedule.kernel_ir.ir import Const, Loop, Ptr, as_expr, evaluate, instances
+from merlin.compiler.schedule.commands.ir import Const, Loop, Ptr, as_expr, evaluate, instances
 from merlin.compiler.target.systolic.planning import DenseProblem, DenseResources
 
 

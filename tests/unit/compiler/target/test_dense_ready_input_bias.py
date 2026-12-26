@@ -19,9 +19,9 @@ from merlin.compiler.target.systolic.panels.retained import dense_retained_compu
 from merlin.compiler.target.systolic.panels.pipeline import schedule_dense_panel_pipeline
 from merlin.compiler.target.systolic.panels.ready_readout import dense_ready_input_choices
 from merlin.compiler.target.systolic.panels.ready_schedule import schedule_dense_ready_readout
-from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 from merlin.compiler.target.systolic.dense.plans import make_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Call, evaluate, instances
+from merlin.compiler.schedule.commands.ir import Call, evaluate, instances
 
 
 def prepared(shape):

@@ -12,7 +12,7 @@ from xdsl.dialects import llvm
 from xdsl.dialects.builtin import ModuleOp, StringAttr, UnregisteredOp
 
 from merlin.compiler.schedule.blocks import SpatialMaxReadout
-from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderControlAdapter
+from merlin.compiler.schedule.commands.counted_loops import FnBuilderControlAdapter
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 from merlin.compiler.target.systolic.spatial.producer import SpatialProducerPlan, SpatialProducerBand, SpatialProducerBandAdmission, emit_spatial_producer, emit_spatial_producer_band, spatial_producer_band_choices
 from merlin.compiler.target.systolic.spatial.readouts import ReadoutCompositionUnavailable, RoundedReadout, SpatialReadoutChain, prove_spatial_readout
@@ -206,7 +206,7 @@ def test_actual_effects_equal_original_convolution_and_pool(raw, biased, staged,
         resident=plan_convolution_rhs_residency(schedule,operand_rows=p.operand_rows,law=law)
         assert resident is not None
     receipt=(emit_spatial_producer_band(band,Integers(),lower,synchronous_completion=True,admission=admission,
-        rhs=resident,rhs_complete=lambda *_:None)if band else
+        rhs=resident,rhs_complete=lambda kind,a:None if trace is None else trace.append((kind,a)))if band else
              emit_spatial_producer(plan, Integers(), lower, synchronous_completion=True))
     expected = np.zeros((2, 6, 7, 5), dtype=np.int32)
     padded = np.pad(image.astype(np.int64), ((0, 0), (1, 1), (1, 1), (0, 0)))
@@ -242,6 +242,26 @@ def test_actual_effects_equal_original_convolution_and_pool(raw, biased, staged,
 @pytest.mark.parametrize('resident_rhs',[False,True])
 def test_bands_retain_both_readouts_original_products_and_output_tails(rows,bias,resident_rhs):
     test_actual_effects_equal_original_convolution_and_pool(False,bias,True,rows,resident_rhs)
+
+
+@pytest.mark.parametrize("bias", [False, True])
+def test_resident_weights_are_checked_against_the_original_products(bias):
+    from merlin.compiler.target.systolic.convolution.choices import plan_convolution_rhs_residency, verify_resident_weights
+
+    assert plan_convolution_rhs_residency  # the pass that placed them, called by the emission below
+    streams = {False: [], True: []}
+    for resident, effects in streams.items():
+        test_actual_effects_equal_original_convolution_and_pool(False, bias, True, 2, resident, trace=effects)
+    original, resident = streams[False], streams[True]
+    loads = verify_resident_weights(original, resident)["weight_loads"]
+    assert loads["after"] == 3 * 3 * 2 < loads["before"]
+
+    drained = next(i for i, (kind, _) in enumerate(resident) if kind == "weight_preparation")
+    with raises(ValueError, contains="do not all hold its weights"):
+        verify_resident_weights(original, resident[:drained] + resident[drained + 1:])
+    late = [(kind, {**a, "rhs_row": a["rhs_row"] + 3} if kind == "compute" else a) for kind, a in resident]
+    with raises(ValueError, contains="rows"):
+        verify_resident_weights(original, late)
 
 
 def test_band_choices_bind_actual_scratch_acc_and_recomputation_before_effects():

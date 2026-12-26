@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from math import lcm, prod
 
 from merlin.compiler.target.common.pipeline.storage_contracts import StorageWindow
+from merlin.compiler.target.common.transfers import TransferBounds, resolve_transfer_bounds
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
 from merlin.contracts.hardware import facts as hardware_facts
 
@@ -70,6 +71,8 @@ class PanelTransferLimits:
     operation has no stride requirement. Zero fill means exact byte zeros.
     These declarations must be bound to actual instruction semantics by the
     target consumer; they are not extracted from a preferred schedule.
+    ``transfer`` is the data mover's bound from hardware facts: the selected
+    row width and alignments may only narrow it.
     """
 
     max_rows: int
@@ -79,6 +82,7 @@ class PanelTransferLimits:
     max_source_stride_bytes: int
     max_destination_stride_bytes: int
     zero_fill: bool
+    transfer: TransferBounds
 
     def __post_init__(self):
         if not _integers(
@@ -87,6 +91,11 @@ class PanelTransferLimits:
             raise ValueError("panel transfers require explicit positive limits and nonnegative stride bounds")
         if type(self.zero_fill) is not bool:
             raise ValueError("panel zero-fill support must be explicit")
+        if type(self.transfer) is not TransferBounds or self.transfer.direction != "load":
+            raise ValueError("panel transfers need load bounds resolved from hardware facts")
+        self.transfer.check_row(self.max_row_bytes, what="selected panel transfer row")
+        if self.address_alignment % self.transfer.address_multiple or self.row_bytes_multiple % self.transfer.size_multiple:
+            raise ValueError("selected panel alignment is finer than its data mover's alignment")
 
 
 def resolve_panel_transfer_limits(declaration, facts):
@@ -97,7 +106,8 @@ def resolve_panel_transfer_limits(declaration, facts):
     copy, zero-fill and completion semantics separately. Neither these values
     nor a declaration establish actual instruction or execution qualification.
     No compute dimension, memory width or default supplies a missing bound.
-    ``facts`` is a hardware facts document (:mod:`merlin.contracts.hardware.facts`).
+    ``facts`` is a hardware facts document (:mod:`merlin.contracts.hardware.facts`);
+    the declaration's ``mover`` names the data mover whose bound caps every row.
     """
     facts = hardware_facts.check(facts)
     numeric = (
@@ -110,8 +120,9 @@ def resolve_panel_transfer_limits(declaration, facts):
     )
     if (
         type(declaration) is not dict
-        or set(declaration) != {"schema", "limits", "semantics"}
+        or set(declaration) != {"schema", "mover", "limits", "semantics"}
         or declaration["schema"] != "merlin.panel_transfer_limits"
+        or type(declaration["mover"]) is not str
     ):
         raise ValueError("panel transfers require the exact merlin.panel_transfer_limits software declaration")
     limits, semantics = declaration["limits"], declaration["semantics"]
@@ -134,7 +145,11 @@ def resolve_panel_transfer_limits(declaration, facts):
         )
         for key in numeric
     }
-    return PanelTransferLimits(**resolved, zero_fill=semantics["zero_fill"] == "exact_zero_bytes")
+    return PanelTransferLimits(
+        **resolved,
+        zero_fill=semantics["zero_fill"] == "exact_zero_bytes",
+        transfer=resolve_transfer_bounds(facts, declaration["mover"], "load"),
+    )
 
 
 @dataclass(frozen=True)
@@ -241,6 +256,7 @@ def _validate_transfer(operation, limits):
         raise ValueError("invalid actual panel transfer operands")
     if operation.source_byte is not None and not _integers((operation.source_byte,)):
         raise ValueError("invalid actual panel source address")
+    limits.transfer.check_row(operation.row_bytes, address=operation.source_byte, what="actual panel transfer row")
     if operation.rows > limits.max_rows or operation.row_bytes > limits.max_row_bytes:
         raise ValueError("actual panel transfer exceeds selected rectangle limits")
     if operation.row_bytes % limits.row_bytes_multiple:

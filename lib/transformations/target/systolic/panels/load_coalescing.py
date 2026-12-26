@@ -5,11 +5,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from merlin.compiler.target.common.transfers import TransferBounds, TransferBoundsError
+
 # ---- tile_load_coalescing ----------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class TileLoadCoalescing:
+    """Bounded-width row commands over whole local tiles.
+
+    ``max_columns`` is a caller choice; ``transfer`` (resolved from hardware
+    facts) bounds the bytes every emitted row moves, so the choice only narrows.
+    """
+
     rows: int
     columns: int
     tile: int
@@ -17,12 +25,24 @@ class TileLoadCoalescing:
     local_base: int
     block_stride: int
     capacity_rows: int
+    element_bytes: int
+    transfer: TransferBounds
 
     def __post_init__(self):
+        if type(self.transfer) is not TransferBounds or self.transfer.direction != "load":
+            raise ValueError("coalesced loads need load bounds resolved from hardware facts")
         if (
             any(
                 type(v) is not int or not 0 < v < 1 << 63
-                for v in (self.rows, self.columns, self.tile, self.max_columns, self.block_stride, self.capacity_rows)
+                for v in (
+                    self.rows,
+                    self.columns,
+                    self.tile,
+                    self.max_columns,
+                    self.block_stride,
+                    self.capacity_rows,
+                    self.element_bytes,
+                )
             )
             or type(self.local_base) is not int
             or not 0 <= self.local_base < 1 << 63
@@ -32,17 +52,39 @@ class TileLoadCoalescing:
             or self.local_base + (self.columns - 1) // self.tile * self.block_stride + self.rows > self.capacity_rows
         ):
             raise ValueError("coalesced loads need complete bounded nonoverlapping local tile rows")
+        self.transfer.check_row(
+            self.max_columns * self.element_bytes, what=f"coalesced load row of {self.max_columns} columns"
+        )
 
     def commands(self):
         """Yield bounded-width logical source start, width and local base."""
         for column in range(0, self.columns, self.max_columns):
             local = self.local_base + column // self.tile * self.block_stride
-            yield column, min(self.max_columns, self.columns - column), local
+            width = min(self.max_columns, self.columns - column)
+            self.transfer.check_row(width * self.element_bytes, what=f"coalesced load row of {width} columns")
+            yield column, width, local
 
     def location(self, row, column):
         if any(type(v) is not int for v in (row, column)) or not 0 <= row < self.rows or not 0 <= column < self.columns:
             raise ValueError("load element leaves its complete logical rectangle")
         return self.local_base + column // self.tile * self.block_stride + row, column % self.tile
+
+
+def _check_address(law, host_pitch_bytes, direction):
+    """The bounds a tile load and a tile store share: positive extents and legal rows of ``direction``."""
+    extents = (law.tile_columns, law.max_rows, law.max_columns, law.element_bytes, host_pitch_bytes,
+               law.local_block_stride)
+    if (
+        any(type(v) is not int or not 0 < v < 1 << 63 for v in extents)
+        or law.max_columns < law.tile_columns
+        or type(law.identity) is not str
+        or not law.identity
+        or type(law.transfer) is not TransferBounds
+        or law.transfer.direction != direction
+    ):
+        raise ValueError(f"tile {direction} addressing requires explicit bounded exact mapping")
+    for columns in (law.tile_columns, law.max_columns):
+        law.transfer.check_row(columns * law.element_bytes, what=f"tile {direction} row of {columns} columns")
 
 
 @dataclass(frozen=True)
@@ -51,8 +93,10 @@ class TileLoadAddressLaw:
 
     Source row pitch is bytes; destination block stride is local rows. These
     are different quantities. Numeric limits must describe decoded hardware,
-    not unused ISA packet space. This declaration is conditional input to a
-    proposal, not physical qualification or permission to remove completion.
+    not unused ISA packet space: ``transfer`` is the data mover's bound resolved
+    from hardware facts, and ``max_columns`` may only narrow it. This
+    declaration is conditional input to a proposal, not physical qualification
+    or permission to remove completion.
     """
 
     tile_columns: int
@@ -62,27 +106,13 @@ class TileLoadAddressLaw:
     source_pitch_bytes: int
     local_block_stride: int
     identity: str
+    transfer: TransferBounds
     exact_copy: bool = True
 
     def __post_init__(self):
-        if (
-            any(
-                type(v) is not int or not 0 < v < 1 << 63
-                for v in (
-                    self.tile_columns,
-                    self.max_rows,
-                    self.max_columns,
-                    self.element_bytes,
-                    self.source_pitch_bytes,
-                    self.local_block_stride,
-                )
-            )
-            or self.max_columns < self.tile_columns
-            or type(self.identity) is not str
-            or not self.identity
-            or self.exact_copy is not True
-        ):
+        if self.exact_copy is not True:
             raise ValueError("tile load addressing requires explicit bounded exact mapping")
+        _check_address(self, self.source_pitch_bytes, "load")
 
 
 @dataclass(frozen=True)
@@ -94,6 +124,8 @@ class TileLoadLaw(TileLoadAddressLaw):
     def __post_init__(self):
         try:
             super().__post_init__()
+        except TransferBoundsError:
+            raise
         except ValueError as error:
             raise ValueError("tile load rewriting requires explicit bounded exact synchronous mapping") from error
         if self.synchronous is not True:
@@ -118,7 +150,7 @@ class TileLoadMapping:
     law: TileLoadAddressLaw
 
     def __post_init__(self):
-        from merlin.compiler.schedule.kernel_ir.ir import Expr
+        from merlin.compiler.schedule.commands.ir import Expr
 
         if (
             any(type(s) is not str or not s for s in (self.source, self.destination))
@@ -131,7 +163,7 @@ class TileLoadMapping:
 
 def _linear(expression):
     """Canonical affine coefficients; unsupported expressions keep their route."""
-    from merlin.compiler.schedule.kernel_ir.ir import Const, Scaled, Sum, Var
+    from merlin.compiler.schedule.commands.ir import Const, Scaled, Sum, Var
 
     if type(expression) is Const:
         return expression.value, {}
@@ -154,7 +186,7 @@ def _linear(expression):
 
 
 def _substitute(expression, variable, replacement):
-    from merlin.compiler.schedule.kernel_ir.ir import Const, Scaled, Select, Sum, Var, add, mul, select
+    from merlin.compiler.schedule.commands.ir import Const, Scaled, Select, Sum, Var, add, mul, select
 
     if type(expression) is Const:
         return expression
@@ -183,7 +215,7 @@ def _substitute(expression, variable, replacement):
 def _replace_call(call, variable, replacement):
     from dataclasses import replace
 
-    from merlin.compiler.schedule.kernel_ir.ir import Expr, Ptr
+    from merlin.compiler.schedule.commands.ir import Expr, Ptr
 
     def value(x):
         if isinstance(x, Expr):
@@ -265,10 +297,10 @@ def propose_tile_load_coalescing(kernel, *, project, encode, max_tiles, max_stat
 def _coalesce_tile_load_loops(kernel, *, project, encode, max_tiles, max_static_nodes, law_type, coalesce_tail):
     from dataclasses import replace
 
-    from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, Var, check_integer_domain, check_structure
+    from merlin.compiler.schedule.commands.ir import Call, Const, CommandSchedule, Loop, Var, check_integer_domain, check_structure
 
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or not callable(project)
         or not callable(encode)
@@ -307,6 +339,10 @@ def _coalesce_tile_load_loops(kernel, *, project, encode, max_tiles, max_static_
             width = min(max_tiles, law.max_columns // law.tile_columns, loop.extent)
             if width < 2:
                 return None
+            law.transfer.check_row(
+                width * law.tile_columns * law.element_bytes,
+                what=f"coalesced row of {width * law.tile_columns} columns",
+            )
             trips, remainder = divmod(loop.extent, width)
             first = _replace_call(call, loop.var, Var(loop.var) * width)
             first_mapping = project(first)
@@ -416,13 +452,16 @@ def expand_tile_load_mapping(mapping):
     """
     from dataclasses import replace
 
-    from merlin.compiler.schedule.kernel_ir.ir import Const
+    from merlin.compiler.schedule.commands.ir import Const
 
     if type(mapping) is not TileLoadMapping or type(mapping.columns) is not Const:
         raise ValueError("tile-band accesses need an actual typed constant-width mapping")
     law = mapping.law
     if not 0 < mapping.columns.value <= law.max_columns:
         raise ValueError("actual tile-band accesses exceed the selected column bound")
+    law.transfer.check_row(
+        mapping.columns.value * law.element_bytes, what=f"actual row of {mapping.columns.value} columns"
+    )
     return tuple(
         replace(
             mapping,
@@ -453,17 +492,10 @@ class TileStoreAddressLaw:
     local_block_stride: int
     readout_identity: str
     identity: str
+    transfer: TransferBounds
 
     def __post_init__(self):
-        TileLoadAddressLaw(
-            self.tile_columns,
-            self.max_rows,
-            self.max_columns,
-            self.element_bytes,
-            self.output_pitch_bytes,
-            self.local_block_stride,
-            self.identity,
-        )
+        _check_address(self, self.output_pitch_bytes, "store")
         if type(self.readout_identity) is not str or not self.readout_identity:
             raise ValueError("tile store addressing requires its exact original readout state")
         if self.output_pitch_bytes < self.tile_columns * self.element_bytes:
@@ -489,7 +521,7 @@ class TileStoreMapping:
     law: TileStoreAddressLaw
 
     def __post_init__(self):
-        from merlin.compiler.schedule.kernel_ir.ir import Expr
+        from merlin.compiler.schedule.commands.ir import Expr
 
         if (
             any(type(s) is not str or not s for s in (self.source, self.destination))
@@ -518,6 +550,7 @@ def _store_geometry(mapping):
         law.output_pitch_bytes,
         law.local_block_stride,
         sha256(repr(asdict(law)).encode()).hexdigest(),
+        law.transfer,
     )
     return TileLoadMapping(
         mapping.destination,

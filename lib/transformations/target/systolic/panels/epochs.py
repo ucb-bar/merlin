@@ -39,7 +39,7 @@ from itertools import product
 from math import prod
 from pathlib import Path
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, Scaled, Select, Sum, Var, check_structure
+from merlin.compiler.schedule.commands.ir import Call, Const, CommandSchedule, Loop, Scaled, Select, Sum, Var, check_structure
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import _digest
 from merlin.compiler.target.systolic.dense.contracts import TiledIntegerStore
@@ -264,7 +264,7 @@ def propose_dense_panel_epochs(kernel, adapter, law, admission):
     issue order are unchanged, so the serial projection equals the input's. Initialization epochs,
     output-block boundaries and streams over the issued budgets keep their drains.
     """
-    if type(kernel) is not Kernel or check_structure(kernel) or type(law) is not DensePanelEpochLaw:
+    if type(kernel) is not CommandSchedule or check_structure(kernel) or type(law) is not DensePanelEpochLaw:
         raise ValueError("dense panel epochs need a closed counted kernel and a typed epoch law")
     if type(admission) is not DensePanelOverlapAdmission:
         raise ValueError("dense panel epochs need the selected two-window overlap admission")
@@ -671,7 +671,7 @@ class DensePanelEpochResult:
     """Checked actual program with fact-backed epochs; execution qualification stays with its owner."""
 
     original: object
-    kernel: Kernel
+    kernel: CommandSchedule
     realization: dict
     law: DensePanelEpochLaw
     checked_identity: str
@@ -734,7 +734,7 @@ class DensePanelEpochResult:
 
     def emit_llvm(self, builder, lower_call, *, tensors):
         """Emit the actual commands; ``lower_call`` sees only the remaining drains."""
-        from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
+        from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
         receipt = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call, tensors=tensors)
@@ -743,7 +743,7 @@ class DensePanelEpochResult:
 
     def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         """Lower effects and the remaining full completions through separate callbacks."""
-        from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
+        from merlin.compiler.schedule.commands.counted_loops import emit_index_effect_program
 
         self.revalidate()
         receipt = emit_index_effect_program(

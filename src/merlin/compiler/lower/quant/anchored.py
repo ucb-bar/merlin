@@ -1,4 +1,4 @@
-"""Emit the Atlas anchored integer dot as standard MLIR."""
+"""Emit the anchored integer dot as standard MLIR."""
 
 from xdsl.dialects import arith, math, scf, tensor
 from xdsl.dialects.builtin import AffineMapAttr, IndexType, TensorType, bf16, i8, i16, i32

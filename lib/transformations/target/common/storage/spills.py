@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from math import lcm
 
-from merlin.compiler.schedule.kernel_ir.ir import Call
+from merlin.compiler.schedule.commands.ir import Call
 from merlin.compiler.target.common.pipeline.program_limits import EncodedAccess
 from merlin.compiler.target.common.storage.temporaries import (
     StorageEffects,

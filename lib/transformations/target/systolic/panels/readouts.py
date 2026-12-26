@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, Scaled, Select, Sum, Var, check_structure
+from merlin.compiler.schedule.commands.ir import Call, Const, CommandSchedule, Loop, Scaled, Select, Sum, Var, check_structure
 from merlin.compiler.schedule.blocks import Compute, InitializeAccumulator, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import _digest
 from merlin.compiler.target.systolic.dense.contracts import DenseTiledIntegerReadout, TiledIntegerStore
@@ -357,11 +357,11 @@ def propose_dense_readout_overlap(kernel, adapter, storage, *, group_path, accum
 
     The second group gets a distinct ACC window. The first group's final stores
     move past only the second group's completed staging, into its first compute
-    epoch. PRELOAD/COMPUTE adjacency and every existing operand drain remain.
+    epoch. preload/compute adjacency and every existing operand drain remain.
     Full source and temporal verification are REQUIRED after this proposal.
     """
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or type(group_path) is not tuple
         or not group_path
@@ -539,7 +539,7 @@ class DenseReadoutCheckingProjection:
     epoch verifier may use this only AFTER actual movement/compute/store hazards.
     """
 
-    original_kernel: Kernel
+    original_kernel: CommandSchedule
     group_path: tuple
     accumulator_rows: int
     canonical_load_runs: bool = False
@@ -607,7 +607,7 @@ class DenseReadoutOverlapResult:
     """Actual emitted program with original source custody and new explicit law."""
 
     original: DenseSegmentedPipelineResult
-    kernel: Kernel
+    kernel: CommandSchedule
     realization: dict
     admission: DenseReadoutComputeAdmission
     group_path: tuple
@@ -672,7 +672,7 @@ class DenseReadoutOverlapResult:
 
     def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         """Emit actual checked effects with the same encoder and full-drain callback."""
-        from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
+        from merlin.compiler.schedule.commands.counted_loops import emit_index_effect_program
         from merlin.compiler.target.systolic.panels.pipeline import DRAIN
 
         self.revalidate()
@@ -688,7 +688,7 @@ class DenseReadoutOverlapResult:
         return report
 
     def emit_llvm(self, builder, lower_call, *, tensors):
-        from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
+        from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
         result = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call, tensors=tensors)

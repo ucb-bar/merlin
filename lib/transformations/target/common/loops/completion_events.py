@@ -15,9 +15,20 @@ from dataclasses import asdict, dataclass, replace
 
 from xdsl.dialects import arith, builtin, func, scf
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, Loop, Stage, Var, check_integer_domain, check_structure
-from merlin.compiler.schedule.kernel_ir.loops import _allocator, _clone
-from merlin.compiler.schedule.kernel_ir.primitives import (
+from merlin.compiler.schedule.commands.ir import (
+    Call,
+    CommandSchedule,
+    Loop,
+    Stage,
+    Var,
+    as_expr,
+    check_integer_domain,
+    check_structure,
+    concretize,
+    evaluate,
+)
+from merlin.compiler.schedule.commands.loops import _allocator, _clone
+from merlin.compiler.schedule.commands.primitives import (
     Cursor,
     NotApplicable,
     _loop_at,
@@ -41,18 +52,14 @@ def loop_event_bindings(inputs, results):
 
 
 def _loop_event_lists(marker):
-    if type(marker) is builtin.StringAttr:
-        data = json.loads(marker.data)
-    elif type(marker) is builtin.DictionaryAttr and all(
-        type(value) is builtin.ArrayAttr and all(type(name) is builtin.StringAttr for name in value)
+    if type(marker) is not builtin.DictionaryAttr or any(
+        type(value) is not builtin.ArrayAttr or any(type(name) is not builtin.StringAttr for name in value)
         for value in marker.data.values()
     ):
-        data = {key: [name.data for name in names] for key, names in marker.data.items()}
-    else:
         raise ValueError("malformed lexical completion loop bindings")
-    if type(data) is not dict or set(data) != {"inputs", "results"}:
+    if marker.data.keys() != {"inputs", "results"}:
         raise ValueError("unknown lexical completion loop binding fields")
-    return data["inputs"], data["results"]
+    return [name.data for name in marker.data["inputs"]], [name.data for name in marker.data["results"]]
 
 
 def loop_event_names(op):
@@ -398,9 +405,89 @@ def _effects(body, domains, adapter, limit):
     return tuple(effects)
 
 
+def _steps(kernel, limit):
+    """Every dynamic command as text, with operands evaluated and awaited tokens traced to the command that made them.
+
+    Returns the texts and, for each, the call and its enclosing loops, for the effects adapter.
+    """
+    texts, sites, made = [], [], {}
+
+    def visit(body, env, domains, tokens):
+        for op in body:
+            if type(op) is Loop:
+                carried = [tokens[name] for _, name in op.iter_args]
+                for index in range(op.extent):
+                    inner = {**tokens, **dict(zip((name for name, _ in op.iter_args), carried, strict=True))}
+                    inner = visit(op.body, {**env, op.var: index}, (*domains, (op.var, op.extent)), inner)
+                    carried = [inner[name] for name in op.yields]
+                tokens = {**tokens, **dict(zip(op.results, carried, strict=True))}
+                continue
+            if len(texts) >= limit:
+                raise ValueError(f"the schedule issues more than {limit} commands, too many to compare")
+            stages = [(s.memory, *(evaluate(as_expr(v), env) for v in (s.row, s.rows, s.depth)), s.writes) for s in op.stages]
+            text = repr((op.instr, concretize(op, env), op.unit, stages, op.sets, op.assumes,
+                         [tokens[name] for name in op.awaits], op.produces is not None))
+            if op.produces:
+                digest = hashlib.sha256(text.encode()).hexdigest()
+                tokens = {**tokens, op.produces: (digest, made.setdefault(digest, 0))}
+                made[digest] += 1
+                sites.append((op, domains, tokens[op.produces], tuple(tokens[name] for name in op.awaits)))
+            else:
+                sites.append((op, domains, None, tuple(tokens[name] for name in op.awaits)))
+            texts.append(text)
+        return tokens
+
+    visit(kernel.body, {}, (), {})
+    return texts, sites
+
+
+def verify_stream_fusion(original, fused, adapter, *, allow_persistent_state=False, max_commands=65536):
+    """Check that ``fused`` runs exactly the commands of ``original``, with only independent ones reordered.
+
+    It looks at the two schedules, not at how the pass got from one to the other. The rule is proved in
+    ``merlin/verification/reorder.lean``; the adapter's envelopes say what each command may touch.
+    """
+    from merlin.compiler.target.common.loops.scf_commands import materialize_scf_commands
+    from merlin.verification.reorder import Footprint, Range, check_reordering
+
+    for kernel in (original, fused):
+        if errors := check_structure(kernel):
+            raise ValueError("invalid schedule: " + "; ".join(errors))
+        check_integer_domain(kernel, 64)
+    if (original.name, original.args, original.attrs) != (fused.name, fused.args, fused.attrs):
+        raise ValueError("the pass changed the routine's interface")
+    materialize_scf_commands(fused, allow_persistent_state=allow_persistent_state)  # its waits, by verify_carried_events
+    before, sites = _steps(original, max_commands)
+    after, _ = _steps(fused, max_commands)
+    envelopes = {}
+
+    def footprint(index):
+        call, domains, produced, awaited = sites[index]
+        if (key := (call, domains)) not in envelopes:
+            effect = adapter.project(call, domains)
+            known = (type(effect) is CompletionEffectEnvelope and effect.complete and effect.observers == "none"
+                     and effect.configuration.ordered)
+            envelopes[key] = effect if known else None
+        effect = envelopes[key]
+        if effect is None:
+            return None
+        state = effect.configuration
+        reads = [Range(f"memory {s.memory}", s.row, s.rows * s.depth) for s in effect.memory if not s.writes]
+        writes = [Range(f"memory {s.memory}", s.row, s.rows * s.depth) for s in effect.memory if s.writes]
+        reads += [Range(f"state {name}", 0, 1) for name, _ in state.reads]
+        writes += [Range(f"state {name}", 0, 1) for name in (*(name for name, _ in state.writes), *state.clobbers)]
+        reads += [Range(f"event {digest}", count, 1) for digest, count in awaited]
+        if produced:
+            writes.append(Range(f"event {produced[0]}", produced[1], 1))
+        return Footprint(tuple(reads), tuple(writes))
+
+    check_reordering(before, after, footprint)
+    return {"commands": len(before), "method": "same commands; only independent ones reordered"}
+
+
 @dataclass(frozen=True)
 class CompletionStreamFusion:
-    kernel: Kernel
+    kernel: CommandSchedule
     report: dict
 
     def revalidate(self, original, adapter):
@@ -432,7 +519,7 @@ def fuse_completion_streams(
     from merlin.compiler.target.common.loops.scf_commands import materialize_scf_commands
 
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or type(adapter) is not CompletionEffectsAdapter
         or type(path) is not tuple
@@ -490,6 +577,7 @@ def fuse_completion_streams(
     )
     check_integer_domain(actual, 64)
     checked = materialize_scf_commands(actual, allow_persistent_state=allow_persistent_state)
+    verify_stream_fusion(kernel, actual, adapter, allow_persistent_state=allow_persistent_state)
     proof = hashlib.sha256(json.dumps([asdict(x) for x in (*left, *right)], sort_keys=True).encode()).hexdigest()
     report = dict(
         schema="merlin.completion_stream_fusion",

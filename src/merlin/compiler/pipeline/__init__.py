@@ -11,7 +11,7 @@ phase           what it does                                                    
 intake          admit and prepare the bundle (``merlin.compiler.frontend``)      Merlin
 normalize       exact cleanup every program receives (``merlin.compiler.normalize``)  Merlin
 transform       exact library passes from ``TRANSFORMS``                        the plan: which, order, options
-cleanup         unread values and duplicate work the transforms left            Merlin
+cleanup         unread values, duplicate work and loop-invariant host scalars   Merlin
 place           legal alternatives per contraction site, per unit               Merlin (legality), the plan (choice)
 materialize     each placed region becomes a dispatch; residency intent         Merlin
 emit            the interface rules (``merlin.compiler.interface.verify``)             Merlin
@@ -23,7 +23,7 @@ phase, skip one, or choose an alternative that legality did not offer::
 
     {"schema": "merlin.plan",
      "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}}],
-     "placement": {"units": ["gemmini"], "prefer": "largest", "shared_operands": false, "sites": {}},
+     "placement": {"units": ["npu"], "prefer": "largest", "shared_operands": false, "sites": {}},
      "why": "free text, recorded"}
 """
 
@@ -117,21 +117,30 @@ def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added
     return {"rewrites": report.requested, "detail": report.to_dict()}
 
 
-def _scalar_cse(module):
-    from merlin.compiler.global_opt.transforms.structural_rewrites import eliminate_scalar_redundancy
+def _cleanup(module) -> dict[str, Any]:
+    """Exact simplification every program gets after its transforms, with the rewrites each step made.
 
-    witnesses = eliminate_scalar_redundancy(module)
-    return {"rewrites": len(witnesses), "witnesses": [asdict(witness) for witness in witnesses]}
+    No target would decline these, so a plan cannot select or skip them. Invariants leave their loops
+    first, which exposes duplicates to the elimination that follows.
+    """
+    from merlin.compiler.global_opt.transforms.structural_rewrites import (
+        eliminate_scalar_redundancy, hoist_scalar_invariants,
+    )
+    from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
+    from merlin.compiler.normalize.cse import eliminate_common
+
+    function = ir.entry_function(module)
+    record: dict[str, Any] = {"canonicalize": canonicalize(function)}
+    hoisted = hoist_scalar_invariants(module)
+    record["eliminate-common"] = eliminate_common(function)
+    removed = eliminate_scalar_redundancy(module)
+    record["eliminate-dead"] = eliminate_dead(function)
+    return {**record, "hoist-scalar-invariants": len(hoisted), "eliminate-scalar-redundancy": len(removed),
+            "scalar_witnesses": [asdict(witness) for witness in (*hoisted, *removed)]}
 
 
-def _scalar_licm(module):
-    from merlin.compiler.global_opt.transforms.structural_rewrites import hoist_scalar_invariants
-
-    witnesses = hoist_scalar_invariants(module)
-    return {"rewrites": len(witnesses), "witnesses": [asdict(witness) for witness in witnesses]}
-
-
-_SCALAR_REWRITES = "merlin.compiler.global_opt.transforms.structural_rewrites"
+#: Exact rewrites older plans selected and every program now receives in the cleanup phase.
+AUTOMATIC = ("scalar.cse", "scalar.licm")
 
 #: The selectable passes. Each is exact; whether it pays depends on the target.
 TRANSFORMS: dict[str, Transform] = {
@@ -140,10 +149,6 @@ TRANSFORMS: dict[str, Transform] = {
                                   "carry demanded permutations through pointwise ops, slices and reductions",
                                   {"reduction_channel_block": 0, "maximum_added_operations": 1},
                                   ("merlin.compiler.global_opt.layout.propagation",)),
-    "scalar.cse": Transform(_scalar_cse, {}, "eliminate duplicate and unused total scalar integer operations", {},
-                            (_SCALAR_REWRITES,)),
-    "scalar.licm": Transform(_scalar_licm, {}, "hoist total loop-invariant scalar integer operations", {},
-                             (_SCALAR_REWRITES,)),
 }
 
 
@@ -166,6 +171,8 @@ def load_plan(plan: dict[str, Any] | str | Path | None) -> dict[str, Any]:
         raise PlanError("transforms is a list")
     for row in transforms:
         name = row.get("pass") if isinstance(row, dict) else None
+        if name in AUTOMATIC:
+            raise PlanError(f"{name} runs on every program in the cleanup phase; remove it from the plan")
         if not isinstance(name, str) or name not in TRANSFORMS or set(row) - {"pass", "options"}:
             raise PlanError(f"{row!r}: a transform is {{pass, options}} with pass one of {sorted(TRANSFORMS)}")
         TRANSFORMS[name].validate_options(name, row.get("options", {}))
@@ -406,8 +413,6 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.interface.tiles import SOURCE, materialize_tiles, reuse_options, select_reuse
     from merlin.compiler.normalize import normalize
-    from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
-    from merlin.compiler.normalize.cse import eliminate_common
     from merlin.compiler.placement import PlacementError, place
 
     auto = plan["placement"].get("automatic") or {}
@@ -477,9 +482,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                 if not report["ok"]:
                     raise ValueError(f"{prepared.name}: {name} changed a value: {report}")
         lap("transform")
+        cleanup = _cleanup(module)
         function = ir.entry_function(module)
-        cleanup = {"canonicalize": canonicalize(function), "eliminate-common": eliminate_common(function),
-                   "eliminate-dead": eliminate_dead(function)}
         text = ir.print_generic(module)
         lap("cleanup")
         if keep_stages and applied:

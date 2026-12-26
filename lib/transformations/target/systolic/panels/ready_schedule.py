@@ -1,7 +1,7 @@
 # Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/ready_schedule.py
 """Final-K readout frontiers with explicit causal accumulator completion.
 
-Actual counted PRELOAD/COMPUTE pairs remain adjacent. Each original output store
+Actual counted preload/compute pairs remain adjacent. Each original output store
 follows its complete final K run in the same epoch; the full accumulator view
 and all input staging epochs stay intact. The target must separately establish
 producer retirement, pending-write read readiness, store snapshot/backpressure
@@ -14,13 +14,13 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, Loop, check_integer_domain, check_structure, free_vars
-from merlin.compiler.schedule.kernel_ir.primitives import _loop_at, _splice
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Loop, check_integer_domain, check_structure, free_vars
+from merlin.compiler.schedule.commands.primitives import _loop_at, _splice
 from merlin.compiler.schedule.blocks import Compute, InitializeAccumulator, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import _digest
 from merlin.compiler.target.systolic.dense.contracts import TiledIntegerStore
 from merlin.compiler.target.common.library_sources import admission_point
-from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
 from merlin.compiler.target.systolic.panels.load_coalescing import _linear, _plain
 from merlin.compiler.target.systolic.panels.pipeline import (
     DRAIN,
@@ -45,7 +45,7 @@ from merlin.compiler.target.systolic.panels.segmented_pipeline import DenseSegme
 class DenseReadyReadoutCheckingProjection:
     """Exact deterministic transform transport, usable only after actual hazards."""
 
-    original_kernel: Kernel
+    original_kernel: CommandSchedule
     problem: object
     canonical_load_runs: bool = False
     input_pipeline_row_offset: int | None = None
@@ -136,7 +136,7 @@ class DenseReadyReadoutCheckingProjection:
 @dataclass(frozen=True)
 class DenseReadyReadoutResult:
     original: DenseSegmentedPipelineResult | DensePanelPipelineResult
-    kernel: Kernel
+    kernel: CommandSchedule
     realization: dict
     admission: DenseReadyReadoutAdmission
     problem: object
@@ -216,7 +216,7 @@ class DenseReadyReadoutResult:
 
     def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         """Emit actual checked effects with the same encoder and full-drain callback."""
-        from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
+        from merlin.compiler.schedule.commands.counted_loops import emit_index_effect_program
         from merlin.compiler.target.systolic.panels.pipeline import DRAIN
 
         self.revalidate()
@@ -233,7 +233,7 @@ class DenseReadyReadoutResult:
 
     def emit_llvm(self, builder, lower_call, *, tensors):
         """``tensors`` maps each kernel tensor argument name to its LLVM base pointer."""
-        from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+        from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter
         from merlin.compiler.target.common.loops.scf_commands import emit_scf_commands
 
         module = self.materialize_scf()
