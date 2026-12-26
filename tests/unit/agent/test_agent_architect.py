@@ -297,6 +297,7 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
         run / "oot.git",
         run / "state.json",
         run / "final",
+        run / "tiles",
         sibling.resolve(),
         future.resolve(),
         reference.resolve(),

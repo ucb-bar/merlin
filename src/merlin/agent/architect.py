@@ -137,8 +137,8 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
 
     - the config's ``codex.deny_read`` (the grader and other task-private files);
     - Merlin's own source, except the generic compiler modules in the optimization condition;
-    - this run's records: graded snapshots and verdicts, the compiler history, the state, the final grade,
-      the baseline graders compare against;
+    - this run's records: graded snapshots and verdicts, the programs of the graders with their expected outputs,
+      the compiler history, the state, the final grade, the baseline graders compare against;
     - other runs: sibling run directories, and ``extra`` (a study passes every other arm's run
       directory, which may not exist yet; the sandbox masks it all the same);
     - ``$MERLIN_AGENT_DENY``: a machine-wide list, e.g. reference compilers that would answer the task;
@@ -147,7 +147,7 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     """
     run = config.run_dir
     records = ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final", "baseline",
-               "measure", "oot-run")
+               "measure", "oot-run", "tiles")
     own = [run / name for name in records]
     siblings = []
     if run.parent.is_dir():
