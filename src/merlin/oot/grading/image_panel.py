@@ -413,13 +413,13 @@ def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=Non
         manifest = replace(manifest, isa_operations=tuple(only))
     programs = probe.draw(count, seed, kinds=("dispatch_operation",), unit=evaluator.design.name,
                           manifest=manifest, design=evaluator.design_path, max_dim=max_dim)
-    recipe, drawn = _placed_recipe(evaluator.design), {program.name: program for program in programs}
+    drawn = {program.name: program for program in programs}
 
     def run(name):
         program = drawn[name]
         expected = [tuple(one.tobytes() for one in value) if isinstance(value, tuple) else
                     value if value.dtype == float else value.tobytes() for value in program.expected]
-        return evaluator.run(name, program.text, recipe, [x.tobytes() for x in program.arguments], expected, program.tolerance)
+        return evaluator.run(name, program.text, None, [x.tobytes() for x in program.arguments], expected, program.tolerance)
 
     results = _each(run, drawn)
     verdict = result_record(None, evaluator.adapter, evaluator.runner_sha256, results, interlocked=interlocked) | {"seed": seed}
@@ -429,17 +429,6 @@ def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=Non
         verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict)
     write_pretty_json(evaluator.out / "verification.json", verdict)
     return verdict
-
-
-def _placed_recipe(design):
-    """The numerical recipe of a program without a capture."""
-    from merlin.common.digest import canonical_sha256
-    from merlin.compiler.interface.tiles import RECIPE_SET, reference_recipe
-    from merlin.contracts.dialects.virtual import virtual_tile_signatures
-
-    body = {"schema": RECIPE_SET,
-            "contracts": [reference_recipe(design, mapping) for mapping in virtual_tile_signatures(design)]}
-    return {"path": "", "sha256": canonical_sha256(body), "recipe": body}
 
 
 def draw_arguments(types, seed):
@@ -471,10 +460,10 @@ def try_program(repo, source, design_path, adapter, runner, out, *, seed=0, inte
     Its inputs come from :func:`draw_arguments`, its expected outputs from the arithmetic in its placed functions.
     """
     evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout)
-    design, module = evaluator.design, ir.parse(source)
-    outlined.verify(module, [design])
+    module = ir.parse(source)
+    outlined.verify(module, [evaluator.design])
     arguments = draw_arguments(ir.entry_function(module).function_type.inputs.data, seed)
-    return evaluator.run("program", source, _placed_recipe(design), arguments)
+    return evaluator.run("program", source, None, arguments)
 
 
 def result_record(panel, adapter, runner_sha256, results, *, interlocked):

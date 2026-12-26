@@ -17,7 +17,7 @@ The following commands run from the Merlin checkout in a model2MLIR/TorchAO envi
 ```sh
 spec=examples/designs/gemmini/spec
 merlin design recipe "$spec" --mapping matmul --format W4A4 --calibration-count 8
-merlin oot new "$TMPDIR/grid-oot" --target gemmini --flavor xdsl --levels tile,isa --design "$spec"
+merlin oot new "$TMPDIR/grid-oot" --target gemmini --flavor xdsl --levels auto --design "$spec"
 merlin design capsules "$spec" --oot "$TMPDIR/grid-oot" --calibrated-format matmul W4A4
 ```
 

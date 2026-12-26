@@ -245,12 +245,8 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             from merlin.compiler.interface.tiles import tile_program
 
             mapping = tile_mappings[(i // len(kinds)) % len(tile_mappings)]
-            row = selected.software["mappings"][mapping]
-            seeded = bool((i // (len(kinds) * len(tile_mappings))) % 2 and
-                          any(s["role"] == "load_seed" for s in row["stages"]))
-            shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
-            programs.append(Program(f"{kind}_{mapping}_{i}",
-                                    tile_program(selected, mapping, seeded=seeded, outlined=outlined),
+            shape = dict(zip(("m", "n", "k"), selected.software["mappings"][mapping]["tile"], strict=True))
+            programs.append(Program(f"{kind}_{mapping}_{i}", tile_program(selected, mapping, outlined=outlined),
                                     shape, kind, design=design, interface=outlined, mapping=mapping))
             continue
         if kind in families.FAMILIES:
