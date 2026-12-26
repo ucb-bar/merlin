@@ -215,7 +215,11 @@ class _Selection:
                 return None
             elif name == "add" and value.owner.name == "arith.addi":
                 parts = [self.widened(part, element) for part in value.owner.operands]
-                return None if None in parts or limit == 0 else (*map(self.term, parts), *after)
+                if None in parts or limit == 0:
+                    return None
+                parts = [self.term(part) for part in parts]
+                # A placed function names a number in FP32, which does not hold every integer above this.
+                return None if any(is_number(part) and abs(part) > 1 << 24 for part in parts) else (*parts, *after)
             else:
                 before = {read.source(part) for part in value.owner.operands if kind_of(part) == kind_of(value)}
                 found, leaves = read.entries(value, before, among=(name,))

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
@@ -96,3 +97,15 @@ def test_a_depthwise_convolution_is_a_batch_of_products_and_a_residual_sum_is_sc
     rng = np.random.default_rng(1)
     arguments = [rng.integers(-128, 128, shape, np.int8) for shape in ((1, 4, 6, 6), (4, 1, 3, 3), (1, 4, 4, 4))]
     assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])
+
+
+@pytest.mark.parametrize("number, operands", [(-77, [("whole", -77.0, 0.0078125)]), ((1 << 24) + 1, [("whole", 0.0078125)])])
+def test_a_number_joins_a_sum_if_fp32_holds_it(number, operands):
+    wide, maps = "tensor<4x6xi32>", ["affine_map<(r, c) -> (r, c)>"] * 2
+    source, _, module = placed(f"""func.func @forward(%x: {wide}) -> tensor<4x6xi8> {{
+      {loop("%s", [("%x", wide)], wide, maps, ["parallel"] * 2, f"%t0 = arith.constant {number} : i32 %r = arith.addi %x0, %t0 : i32")}
+      {loop("%q", [("%s", wide)], "tensor<4x6xi8>", maps, ["parallel"] * 2, ROUND)}
+      return %q : tensor<4x6xi8> }}""")
+    assert [tuple(one.step().record()["operands"]) for one in outlined.dispatches(module)] == operands
+    given = [np.random.default_rng(1).integers(-20000, 20000, (4, 6), np.int32) - (number if number > 77 else 0)]
+    assert np.array_equal(evaluate(source, given)[0], evaluate(module, given)[0])

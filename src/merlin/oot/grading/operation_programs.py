@@ -113,7 +113,8 @@ def _operation(target, offer, rng, plain):
 
 
 def _whole_numbers(target, offer, rng, plain):
-    """A step on integers and its arguments. A free number is a scale, mostly one that brings the results close to int8."""
+    """A step on integers and its arguments. A number is a constant of the ISA, a scale that mostly brings the results close to int8,
+    or an integer in place of a tensor. FP32 has to hold it, and it may be larger than the numbers of the tensors."""
     forms, constants = _forms(offer, rng, plain), dict(offer.constants)
     sizes = _size(rng, target.tile), _size(rng, target.tile)
     wide = offer.elements[0] == "i32"
@@ -123,9 +124,12 @@ def _whole_numbers(target, offer, rng, plain):
         if loops is not None:
             operands.append(loops)
             arguments.append(rng.integers(-largest - 1, largest, [sizes[loop] for loop in loops], np.int32 if wide else np.int8, endpoint=True))
+        elif place in constants:
+            operands.append(constants[place])
+        elif offer.operands[place][1]:
+            operands.append(float(rng.integers(-1000, 1000, endpoint=True)))
         else:
-            operands.append(constants[place] if place in constants else float(np.float32(
-                rng.choice([1, 0.5, rng.uniform(0.2, 3)]) * (128 / largest if wide else 1))))
+            operands.append(float(np.float32(rng.choice([1, 0.5, rng.uniform(0.2, 3)]) * (128 / largest if wide else 1))))
     return Step(offer.operation, offer.kinds, tuple(operands), *sizes, offer.elements), arguments
 
 
