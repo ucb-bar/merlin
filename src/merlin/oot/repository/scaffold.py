@@ -17,6 +17,7 @@ from merlin.oot.repository import image_receipt
 from merlin.oot.repository.manifest import (
     DEVICE_IMAGE,
     FLAVORS,
+    PLACED,
     PLACED_INPUTS,
     INPUT,
     INPUTS,
@@ -189,9 +190,9 @@ def create(
         raw["dispatch_schedules"] = list(dispatch_schedules)
     if outlined_dispatches:
         raw["outlined_dispatches"] = True
+    if design is not None and input in PLACED_INPUTS and base is None and not accepts:
+        raw |= {"accepts": []} if tile_mappings is not None else _first_forms(spec, input)
     if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
-        from merlin.contracts.numerics.arithmetic import bounded_signed_dot
-
         mappings = sorted(device_tiles(spec))
         if tile_mappings is not None:
             if (not tile_mappings or len(set(tile_mappings)) != len(tile_mappings)
@@ -201,11 +202,6 @@ def create(
         if mappings:
             if "dispatch_tile" not in raw["accepts"]:
                 raw["accepts"].append("dispatch_tile")
-            # The plain form is a product of integers of any size. A compiler for named tiles does not need it, and a
-            # design whose mappings all take block-scaled or packed operands cannot be given one.
-            if not accepts and base is None and (tile_mappings is not None or not any(
-                    bounded_signed_dot(spec, name, 1) for name in spec.software["mappings"])):
-                raw["accepts"].remove("dispatch")
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
                 generated.update(_tile_import(spec, mappings))
@@ -312,6 +308,22 @@ def _host_abi():
             text = text.replace(f"from {other} import ", f"from {local} import ")
         files[f"tools/{name}.py"] = text
     return files
+
+
+def _first_forms(spec, input):
+    """What a repository accepts that names no forms: products of integers or, in a design without them, every operation on
+    whole tensors."""
+    from merlin.contracts.dialects.virtual import device_tiles
+    from merlin.contracts.isa.realize import Device
+    from merlin.contracts.numerics.arithmetic import bounded_signed_dot
+
+    if any(bounded_signed_dot(spec, name, 1) for name in spec.software["mappings"]):
+        return {"accepts": ["dispatch"]}
+    if input != PLACED:
+        return {"accepts": [] if device_tiles(spec) else ["dispatch"]}
+    device = Device(spec)
+    offers = (*device.products, *device.offers, *device.windows, *device.moves)
+    return {"accepts": ["dispatch_operation"], "isa_operations": list(dict.fromkeys(offer.operation for offer in offers))}
 
 
 def _tile_import(spec, mappings):
