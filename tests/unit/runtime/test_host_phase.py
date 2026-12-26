@@ -319,7 +319,10 @@ static int same_through_bf16(int codes) {
 
 
 def test_bf16_rounding_needs_no_library_function(tmp_path):
-    """LLVM calls __truncsfbf2 on RISC-V, which the libgcc of GCC 13 does not have."""
+    """LLVM calls __truncsfbf2 on RISC-V, which the libgcc of GCC 13 does not have.
+
+    The named product is there because MLIR refuses a change of its body.
+    """
     try:
         for tool in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(tool)
@@ -328,7 +331,7 @@ def test_bf16_rounding_needs_no_library_function(tmp_path):
     source = tmp_path / "source.mlir"
     source.write_text("""
 module {
-  func.func @forward(%in: tensor<1xf32>) -> tensor<1xbf16> {
+  func.func @forward(%in: tensor<1xf32>, %matrix: tensor<1x1xbf16>) -> (tensor<1xbf16>, tensor<1x1xbf16>) {
     %zero = arith.constant 0 : index
     %x = tensor.extract %in[%zero] : tensor<1xf32>
     %cast = arith.truncf %x : f32 to bf16
@@ -339,13 +342,15 @@ module {
     %y = arith.addf %half, %number : bf16
     %empty = tensor.empty() : tensor<1xbf16>
     %out = tensor.insert %y into %empty[%zero] : tensor<1xbf16>
-    return %out : tensor<1xbf16>
+    %product = linalg.matmul ins(%matrix, %matrix : tensor<1x1xbf16>, tensor<1x1xbf16>)
+        outs(%matrix : tensor<1x1xbf16>) -> tensor<1x1xbf16>
+    return %out, %product : tensor<1xbf16>, tensor<1x1xbf16>
   }
 }
 """)
     compiled = tmp_path / "compile"
     compiled.mkdir()
-    artifact = compile_host(source, compiled, 2, 30, profile=HostProfile(target_triple="riscv64-unknown-elf"))
+    artifact = compile_host(source, compiled, 4, 30, profile=HostProfile(target_triple="riscv64-unknown-elf"))
     assert not re.search(rb"__\w*bf", artifact.read_bytes())
 
 

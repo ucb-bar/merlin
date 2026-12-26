@@ -1,7 +1,12 @@
 """Select the evaluation precision of strict operations in native host code, and expand casts that LLVM lacks."""
 
-from xdsl.dialects import arith, builtin, math
+from xdsl.dialects import arith, builtin, func, math
+from xdsl.dialects.linalg.ops import GenericOp
+from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
+
+from merlin.compiler.frontend import ir
+from merlin.infra.processes import run
 
 
 def widen_strict_exp(module) -> int:
@@ -31,12 +36,55 @@ SMALL_FLOATS = (builtin.Float8E4M3FNType, builtin.Float8E5M2Type, builtin.Float6
 # The scale of a block of such numbers: a power of two, without a sign and without zero.
 SCALE = builtin.Float8E8M0FNUType
 
+MOVES = (arith.ConstantOp, arith.BitcastOp, arith.SelectOp)
+ANY_BODY = ("linalg.generic", "linalg.map", "linalg.reduce")
 
-KEEP = (arith.ConstantOp, arith.BitcastOp, arith.SelectOp)       # they move bits and do no arithmetic
+
+def lower_host_math(module, directory, *, timeout=None) -> int:
+    """Rewrite the scalar arithmetic of a host program that LLVM cannot compile or would round differently."""
+    return (generalize_short_operations(module, directory, timeout=timeout) + widen_short_arithmetic(module)
+            + widen_strict_exp(module) + expand_float_casts(module))
 
 
 def _short(kind):
     return kind == builtin.bf16 or isinstance(kind, (*SMALL_FLOATS, SCALE))
+
+
+def _computes_short(op):
+    """Whether a scalar operation has a short float and does more than move its bits."""
+    return (op.name.split(".")[0] in ("arith", "math") and not isinstance(op, MOVES)
+            and any(_short(value.type) for value in (*op.operands, *op.results)))
+
+
+def generalize_short_operations(module, directory, *, timeout=None) -> int:
+    """Write the named linalg operations that compute in short floats as ``linalg.generic``.
+
+    MLIR accepts only the standard arithmetic in the body of a named product, so the product must lose its name before
+    that arithmetic changes. MLIR generalizes a copy of each operation in a function of its own. The program itself
+    does not pass through MLIR here, because xDSL misreads the infinities that MLIR prints.
+    """
+    from merlin.runtime.artifact import llvm_tool
+
+    named = [op for op in module.walk() if ir.op_name(op).startswith("linalg.") and ir.op_name(op) not in ANY_BODY
+             and any(map(_computes_short, op.walk()))]
+    if not named:
+        return 0
+    functions = []
+    for number, op in enumerate(named):
+        block = Block(arg_types=[value.type for value in op.operands])
+        copy = op.clone(dict(zip(op.operands, block.args)))
+        block.add_ops([copy, func.ReturnOp(*copy.results)])
+        kinds = [value.type for value in op.operands], [value.type for value in op.results]
+        functions.append(func.FuncOp(f"named_{number}", kinds, Region(block)))
+    source, generic = directory / "named.mlir", directory / "generic.mlir"
+    source.write_text(ir.print_generic(builtin.ModuleOp(functions)))
+    run([llvm_tool("mlir-opt"), source, "--linalg-generalize-named-ops", "--mlir-print-op-generic", "-o", generic],
+        timeout=timeout, log=directory / "generic.log")
+    for op, function in zip(named, ir.parse(generic.read_text()).ops, strict=True):
+        block = function.body.block
+        [found] = [inner for inner in block.ops if isinstance(inner, GenericOp)]
+        Rewriter.replace_op(op, found.clone(dict(zip(block.args, op.operands))))
+    return len(named)
 
 
 def widen_short_arithmetic(module) -> int:
@@ -47,11 +95,8 @@ def widen_short_arithmetic(module) -> int:
     """
     count = 0
     for op in list(module.walk()):
-        if op.name.split(".")[0] not in ("arith", "math") or isinstance(op, KEEP):
-            continue
         cast = isinstance(op, (arith.ExtFOp, arith.TruncFOp))
-        kinds = [value.type for value in (*op.operands, *op.results)]
-        if not any(map(_short, kinds)) or cast and builtin.f64 not in kinds:
+        if not _computes_short(op) or cast and builtin.f64 not in (op.input.type, op.result.type):
             continue
         ops, operands = [], []
         for value in op.operands:
