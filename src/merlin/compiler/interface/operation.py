@@ -245,7 +245,7 @@ def written(offer):
     try:
         operands = tuple(constants.get(place, loops[index]) for place, (_, index) in enumerate(offer.operands))
         body(Step(offer.operation, offer.kinds, operands, 2, 2, offer.elements, offer.leading, len(offer.results) > 1))
-    except (InterfaceError, KeyError, RecursionError):      # the definitions of div and reciprocal need each other
+    except (InterfaceError, KeyError, RecursionError):
         return False
     return True
 

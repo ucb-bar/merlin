@@ -23,10 +23,11 @@ TRANSPOSE, SLICE, INSERT = "transpose", "slice", "insert_slice"
 
 @dataclass(frozen=True)
 class Move:
+    """``shape`` is that of the matrix that is transposed or has the part, and ``element`` the MLIR type of its numbers."""
     operation: str
     kind: str
-    shape: tuple[int, int]      # of the matrix that is transposed or has the part
-    element: str        # MLIR type of the numbers
+    shape: tuple[int, int]
+    element: str
     offsets: tuple[int, int] = (0, 0)
     part: tuple[int, int] = (0, 0)
 
