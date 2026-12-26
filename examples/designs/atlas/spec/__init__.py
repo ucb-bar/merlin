@@ -5,8 +5,15 @@ import hashlib
 from merlin.contracts.model import canonical
 
 
+def target():
+    """The live software target: matrix units bound to instructions, storage and timing."""
+    from . import config, isa, sw
+
+    return sw.target(config.AtlasConfig(), isa.atlas)
+
+
 def build():
-    from . import app, config, isa, nums, sw
+    from . import app, config, isa, nums
 
     cfg = config.AtlasConfig()
     configuration = config.configuration(cfg)
@@ -15,11 +22,12 @@ def build():
         "isa": {
             "schema": "merlin.design.isa", "target": "atlas", "xlen": isa.XLEN, "instructions": isa.ISA,
             "stream": isa.STREAM,
+            "state": isa.STATE,
             "unresolved": ["Command lifetime and state-effect equations are not yet bound in this public format. "
                            "Encoding checks do not prove legal scheduling."],
         },
         "nums": nums.numerics(cfg.tile),
-        "sw": sw.AtlasTarget(cfg).software(configuration["parameters"]),
+        "sw": target().software(configuration["parameters"]),
         "app": app.application(),
     }
     # The instruction layouts above were derived from this configuration.

@@ -1,12 +1,19 @@
-"""Host-side lowering for native contiguous MX projection loops."""
+"""MX-Gemmini software interface and the host-side lowering of its projection loops.
+
+target() binds each projection format to the commands of the native loop. The loop sequences the products,
+so these units expose no product steps, weight slots or issue timing of their own.
+"""
 
 from dataclasses import dataclass
 import hashlib
 
 from merlin.contracts.isa import encode_payload
 from merlin.contracts.model import canonical
+from merlin.contracts.programming import (
+    PRODUCT_INDEXING, MatrixCapability, MatrixOperands, Memory, Mover, SoftwareTarget, Step, TransferLimit,
+)
 
-from .config import SCALE_BLOCK, MxGemminiConfig
+from .config import DMA_ALIGNED_TO, DMA_MAX_BYTES, SCALE_BLOCK, MxGemminiConfig
 from .isa_encoding import FULL_PRECISION, VECTOR_ROW_LENGTH_BITS, VPU_OPS
 from .nums import BF16, SCALAR_VPU_ARITHMETIC, ProjectionFormat
 
@@ -216,84 +223,74 @@ def scalar_vpu_binding():
 
 # region 4. Compiler-visible software view
 
-NATIVE_STAGES = [{"role": role, "instruction": instruction, "controls": []} for role, instruction in (
-    ("configure", "CONFIG"), ("bind_scales", "LOOP_WS_CONFIG_SCALES"),
-    ("bind_scale_strides", "LOOP_WS_CONFIG_SCALE_STRIDES"), ("bounds", "LOOP_WS_CONFIG_BOUNDS"),
-    ("operands", "LOOP_WS_CONFIG_ADDRS_AB"), ("result", "LOOP_WS_CONFIG_ADDRS_DC"),
-    ("operand_strides", "LOOP_WS_CONFIG_STRIDES_AB"), ("result_stride", "LOOP_WS_CONFIG_STRIDES_DC"),
-    ("compute", "LOOP_WS"),
-)]
-CODEBOOK_STAGES = [
-    {"role": "load_activation_codebooks", "instruction": "MX_LOAD_LUT", "controls": []},
-    {"role": "bind_weight_codebooks", "instruction": "LOOP_WS_CONFIG_LUTS", "controls": []},
-]
-INDEXING = {"loops": ["m", "n", "k"], "reduce": "k", "lhs": ["m", "k"], "rhs": ["k", "n"], "out": ["m", "n"]}
 BF16_RESULT = {"readout": {"dtype": "bf16.raw", "bits": 16}, "application": {"dtype": "fp32.raw", "bits": 32}}
 
 
-def _matmul(tile, reduction, retained, stages):
-    return {"operation": "matmul", "tile": tile, "reduction": reduction, "indexing": INDEXING,
-            "retained_inputs": retained, "operand_storage": "scratchpad", "result_storage": "accumulator",
-            "transpose_weights": False, "weight_slots": None, "result": BF16_RESULT, "stages": stages}
+def projection_loop(isa, *, codebooks=False):
+    """The commands of one native loop, in issue order."""
+    names = [("configure", "CONFIG"),
+             *([("load_activation_codebooks", "MX_LOAD_LUT"), ("bind_weight_codebooks", "LOOP_WS_CONFIG_LUTS")]
+               if codebooks else []),
+             ("bind_scales", "LOOP_WS_CONFIG_SCALES"), ("bind_scale_strides", "LOOP_WS_CONFIG_SCALE_STRIDES"),
+             ("bounds", "LOOP_WS_CONFIG_BOUNDS"), ("operands", "LOOP_WS_CONFIG_ADDRS_AB"),
+             ("result", "LOOP_WS_CONFIG_ADDRS_DC"), ("operand_strides", "LOOP_WS_CONFIG_STRIDES_AB"),
+             ("result_stride", "LOOP_WS_CONFIG_STRIDES_DC"), ("compute", "LOOP_WS")]
+    return tuple((role, Step(isa[name])) for role, name in names)
 
 
-class MxGemminiTarget:
-    """Compiler-facing schedule and projection bindings for the selected projection and decoder layer."""
+def matrix_units(cfg, isa, operands):
+    def unit(name, tile, equation, retained=(), codebooks=False):
+        return MatrixCapability(name, tile, operands, equation, BF16_RESULT, retained=retained,
+                                loop=projection_loop(isa, codebooks=codebooks), indexing=PRODUCT_INDEXING)
 
-    def __init__(self, cfg, projection, catalog, application):
-        self.cfg = cfg
-        self.mapping = NativeProjection(cfg, projection, catalog)
-        self.decoder_schedule = DecoderSchedule.derive(application.selected_decoder, cfg, projection)
+    single, packed = (cfg.dim,) * 3, (2 * cfg.dim, 2 * cfg.dim, SCALE_BLOCK)
+    return (unit("projection", single, "mx_fp8", ("rhs",)), unit("matmul_fp4", packed, "mx_fp4"),
+            unit("matmul_fp6_lut", packed, "mx_fp6_lut", codebooks=True))
 
-    def software(self, parameters):
-        cfg = self.cfg
-        dim, packed = cfg.dim, [2 * cfg.dim, 2 * cfg.dim, SCALE_BLOCK]
-        return {
-            "schema": "merlin.design.sw",
-            "target": "mx_gemmini",
-            "configuration": parameters,
-            "memories": {
-                "scratchpad": {"bytes": cfg.scratchpad_bytes, "banks": cfg.scratchpad_banks, "row_elements": dim,
-                               "format": "packed_byte", "address_unit": {"kind": "local_row", "bytes": dim}},
-                "accumulator": {"bytes": cfg.accumulator_bytes, "banks": None,
-                                "row_elements": cfg.bf16_results_per_row, "format": "bf16",
-                                "address_unit": {"kind": "local_row", "bytes": cfg.accumulator_row_bytes}},
-            },
-            # DIM=16 RTL configuration (ConfigsMx.scala and ScaleFactorMem.scala).
-            # The loop owns placement within this storage. This describes physical banks.
-            "storage_resources": {"scale_memory": {"bytes": 16 * 1024, "banks": 8, "row_bytes": 16,
-                                                   "rtl_fact": "storage.ScalingFactorMem.subs"}},
-            "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1},
-                               "scratchpad": {"unit": "local_row", "bytes_per_unit": dim},
-                               "accumulator": {"unit": "local_row", "bytes_per_unit": cfg.accumulator_row_bytes}},
-            "mappings": {
-                "projection": _matmul([dim, dim, dim], "mx_fp8", ["rhs"], NATIVE_STAGES),
-                "matmul_fp4": _matmul(packed, "mx_fp4", [], NATIVE_STAGES),
-                "matmul_fp6_lut": _matmul(packed, "mx_fp6_lut", [],
-                                          NATIVE_STAGES[:1] + CODEBOOK_STAGES + NATIVE_STAGES[1:]),
-            },
-            "programming": {"ingress": "rocc_ready_valid",
-                            "issue_order": "dependency_ready_per_queue",
-                            "hazard_policy": "reservation_station",
-                            "wait_instructions": [],
-                            "store_state": "A store reads the output format and CONFIG_SCALE_MEM state last issued "
-                                           "before it: the RTL applies a CONFIG execute or CONFIG_SCALE_MEM from the "
-                                           "host after the older stores that read it and before the younger ones. The "
-                                           "codebook flag is outside this order: a host MX_LOAD_LUT or MX_LUT_DISABLE "
-                                           "changes it when it is dispatched.",
-                            "retirement": "fence_before_host_observation",
-                            "completion": {"unresolved": "Fence before host observation. Bind the selected MX "
-                                                         "hardware and platform completion event."}},
-            "unresolved": ["The source host profile specifies accumulator row capacity but not its bank partition.",
-                           "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
-                           "Native projection uses separate scale and codebook windows per loop half. See "
-                           "config.py for limits. The physical scale banks do not define the logical window mapping "
-                           "or arbitration. The minimum tile-storage check covers the matrix data tiles.",
-                           "The native projection uses hardware-loop instructions. These are description data, not a "
-                           "new Merlin backend.",
-                           "Bind the selected MX hardware implementation and memory visibility before claiming device "
-                           "execution."],
-        }
+
+PROGRAMMING = {
+    "ingress": "rocc_ready_valid", "issue_order": "dependency_ready_per_queue",
+    "hazard_policy": "reservation_station", "wait_instructions": [],
+    "store_state": "A store reads the output format and CONFIG_SCALE_MEM state last issued before it: the RTL "
+                   "applies a CONFIG execute or CONFIG_SCALE_MEM from the host after the older stores that read it "
+                   "and before the younger ones. The codebook flag is outside this order: a host MX_LOAD_LUT or "
+                   "MX_LUT_DISABLE changes it when it is dispatched.",
+    "retirement": "fence_before_host_observation",
+    "completion": {"unresolved": "Fence before host observation. Bind the selected MX "
+                                 "hardware and platform completion event."},
+}
+
+
+def target(cfg, isa):
+    scratchpad = Memory("scratchpad", cfg.scratchpad_bytes, cfg.dim, cfg.dim, "packed_byte", cfg.scratchpad_banks)
+    accumulator = Memory("accumulator", cfg.accumulator_bytes, cfg.accumulator_row_bytes, cfg.bf16_results_per_row, "bf16")
+    # LoadController.scala also admits one mesh-wide row of the accumulator type when that is
+    # wider than DMA_MAX_BYTES. The spec does not state that type's width, so the bound is
+    # DMA_MAX_BYTES alone, which may refuse a legal single accumulator row (see unresolved).
+    limit = TransferLimit(DMA_MAX_BYTES, DMA_ALIGNED_TO, DMA_ALIGNED_TO)
+    return SoftwareTarget(
+        "mx_gemmini", isa, (scratchpad, accumulator),
+        matrix_units(cfg, isa, MatrixOperands(scratchpad, None, accumulator)),
+        # ReservationStation.scala holds a load only until the loads before it have issued, not finished, so two
+        # loads into the same rows may land in either order. A fence, or a command that uses the rows, orders them.
+        # It compares local rows only, so a load and a store of the same host bytes need a fence in between.
+        (Mover("dma", limit, limit, unordered=("load", "store")),), PROGRAMMING,
+        ("The source host profile specifies accumulator row capacity but not its bank partition.",
+         "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
+         "Native projection uses separate scale and codebook windows per loop half. See "
+         "config.py for limits. The physical scale banks do not define the logical window mapping "
+         "or arbitration. The minimum tile-storage check covers the matrix data tiles.",
+         "The native projection uses hardware-loop instructions. These are description data, not a "
+         "new Merlin backend.",
+         "Bind the selected MX hardware implementation and memory visibility before claiming device "
+         "execution.",
+         "The DMA row bound omits the accumulator-type row LoadController.scala also admits; state "
+         "the accumulator type's width to widen it."),
+        # DIM=16 RTL configuration (ConfigsMx.scala and ScaleFactorMem.scala).
+        # The loop owns placement within this storage. This describes physical banks.
+        extra={"storage_resources": {"scale_memory": {"bytes": 16 * 1024, "banks": 8, "row_bytes": 16,
+                                                      "rtl_fact": "storage.ScalingFactorMem.subs"}}},
+    )
 
 # endregion
 

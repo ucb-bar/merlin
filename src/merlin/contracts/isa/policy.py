@@ -2,12 +2,12 @@
 
 An instruction row of ``isa.py`` may say whether compilers for the design may emit it, and why::
 
-    {"id": 'LOOP_WS', ..., "compiler_use": {'policy': 'forbidden',
+    {"id": 'RUN_LOOP', ..., "compiler_use": {'policy': 'forbidden',
                                             'reason': 'why a compiler for this design must not emit it'}}
 
 The policy is ``forbidden`` or ``allowed``. A row without ``compiler_use`` is allowed, so a design
 that marks nothing forbids nothing; ``allowed`` records a decision where a design differs from a
-related one (MX-Gemmini's compilers may emit the hardware loops regular Gemmini forbids).
+related one (one design's compilers may emit hardware loops that another design forbids).
 
 A forbidden instruction stays in the ISA: it is still decoded, generated as a machine op and
 recognized in programs (``merlin cca check``). The policy binds what a compiler emits. Merlin's
@@ -86,7 +86,7 @@ def instruction_uses(design, mapping: str | None = None, exit: str | None = None
             uses.setdefault(stage["instruction"], []).append(
                 f"software.mappings.{name}.stages[{index}] ({stage.get('role', '?')})")
     for name, row in (sw.get("elementwise_mappings") or {}).items():
-        if mapping is None or name == mapping:
+        if "instruction" in row and (mapping is None or name == mapping):
             uses.setdefault(row["instruction"]["id"], []).append(f"software.elementwise_mappings.{name}")
     for name, forms in (sw.get("readout_bindings") or {}).items():
         if mapping is not None and name != mapping:

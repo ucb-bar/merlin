@@ -1,9 +1,9 @@
-"""Exact bounded block-scaled dot model for the MX-Gemmini tile.
+"""Exact bounded block-scaled dot model for microscaling (MX) formats.
 
 The integers represent dyadics ``significand * 2**exponent``. The selected
 model follows MxGen ``MxFPMul.scala`` for the product, ``ConfigsMx.scala``
 for the lane formats, and ``AccumulatorMem.scala`` for scale application.
-Source pins are in the MX-Gemmini design provenance. Host packing, resource
+Source pins are in the design's provenance. Host packing, resource
 allocation and hardware-loop scheduling are backend responsibilities.
 """
 

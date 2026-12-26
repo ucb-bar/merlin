@@ -76,7 +76,21 @@
           "GEMMINI_MODE": "both",
           "GEMMINI_PERF_OUT": "{dest}/gemmini-perf.txt"
         },
-        "report": "gemmini-perf.txt"
+        "report": "gemmini-perf.txt",
+        "busy": {
+          "mesh": "mesh: .*?(\\d+) busy cycles",
+          "bus": "bus busy (\\d+)",
+          "dram": "DRAM busy (\\d+)"
+        },
+        "units": {
+          "movement": [
+            "bus",
+            "dram"
+          ],
+          "compute": [
+            "mesh"
+          ]
+        }
       },
       "remote": null
     }

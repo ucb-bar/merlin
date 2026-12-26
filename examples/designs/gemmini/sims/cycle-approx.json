@@ -66,7 +66,22 @@
         "scope": {
           "function": "main",
           "callee": "forward"
-        }
+        },
+        "units": {
+          "issue": [
+            "cpu.",
+            "accelerator.issue."
+          ],
+          "movement": [
+            "accelerator.controller.load",
+            "accelerator.controller.store",
+            "memory."
+          ],
+          "compute": [
+            "accelerator.controller.execute"
+          ]
+        },
+        "placement_cycles": 65
       },
       "remote": null
     }

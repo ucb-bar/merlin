@@ -40,6 +40,11 @@ def test_readouts(design):
     derived = recipe(design, "matmul", calibration_count=8)
     assert derived["weight"]["channels_per_scale"] == 16
     assert derived["epilogue"]["requant"]["rounding"] == "half_even"
+    integer = recipe(design, "matmul", calibration_count=8, integer_interlayer=True)
+    assert integer["families"] == ["contraction", "operand_sum", "window_mean"]
+    assert integer["interlayer"]["rectified_zero"] == integer["epilogue"]["requant"]["clamp"][0]
+    with raises(ValueError, contains="narrowing readout"):
+        recipe(design, "matmul", calibration_count=8, integer_interlayer=True, quant_format="W4A4")
     broken = deepcopy(design)
     broken.software["readout_bindings"]["matmul"]["scaled"]["scale"][3] = "not_a_scale"
     with raises(ValueError, contains="field"):

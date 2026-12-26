@@ -126,16 +126,12 @@
     {"memory": "vmem", "row": "bits(rs1 + sext(immediate, 12) * 32, 3, 16)",
      "rows": "sw.tile", "columns": "sw.vmem_line_bytes"}
    ],
-   "writes": [
-    {"memory": "mreg", "row": "destination * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}
-   ],
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}},
    "requires": "bits(rs1 + sext(immediate, 12) * 32, 3, 16) % (sw.vmem_bank_bytes // sw.vmem_line_bytes) + sw.tile <= sw.vmem_bank_bytes // sw.vmem_line_bytes"
   },
   "VSTORE": {
    "host_write": false,
-   "reads": [
-    {"memory": "mreg", "row": "source * sw.tile", "rows": "sw.tile", "columns": "config.MREG_ROW_BYTES"}
-   ],
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}},
    "writes": [
     {"memory": "vmem", "row": "bits(rs1 + sext(immediate, 12) * 32, 3, 16)",
      "rows": "sw.tile", "columns": "sw.vmem_line_bytes"}
@@ -155,6 +151,42 @@
    "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
   },
   "VMAX_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VMOV": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VRECIP_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VEXP": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VEXP2": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VSQUARE_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VCUBE_BF16": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VSIN": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VCOS": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VTANH": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VLOG2": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VSQRT": {
+   "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
+  },
+  "VLI_ALL": {
    "register_files": {"mreg": {"memory": "mreg", "rows": "sw.tile"}}
   },
   "VRELU": {

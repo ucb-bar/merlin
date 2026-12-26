@@ -7,6 +7,10 @@ XLEN = 64
 ROCC_OPCODE = 0x7B
 # Elements that share one E8M0 scale.
 SCALE_BLOCK = 32
+# The elaboration's DMA (ConfigsFP.scala dma_maxbytes and aligned_to): useful bytes per row request
+# and the host address alignment.
+DMA_MAX_BYTES = 64
+DMA_ALIGNED_TO = 1
 
 # The selected projection format and decoder layer.
 PROJECTION = "fp8"
@@ -99,6 +103,7 @@ def configuration(cfg, *, decoder_schedule, native_projection):
         },
         "constants": {
             "MESH_DIM": cfg.dim, "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "SCALE_BLOCK": SCALE_BLOCK,
+            "DMA_MAX_BYTES": DMA_MAX_BYTES, "DMA_ALIGNED_TO": DMA_ALIGNED_TO,
             "SCRATCHPAD_BYTES": cfg.scratchpad_bytes, "SCRATCHPAD_BANKS": cfg.scratchpad_banks,
             "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "SCRATCHPAD_BANK_BYTES": cfg.bank_bytes,
             "ROW_ADDRESS_BITS": cfg.row_bits, "VECTOR_LANES": cfg.vector_lanes,

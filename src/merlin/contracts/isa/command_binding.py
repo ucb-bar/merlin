@@ -11,7 +11,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from merlin.common.digest import sha256_bytes
+from merlin.common.digest import canonical_sha256, sha256_bytes
 from merlin.contracts.isa.command_effects import CommandEffect, command_effects, effect_memories
 from merlin.contracts.isa.command_roles import bind_roles
 from merlin.contracts.isa.effect_expression import EffectError, Expr
@@ -190,7 +190,7 @@ def _declared_layouts(doc: dict, names: set[str], catalog: str) -> dict[str, Lay
     return layouts
 
 
-def _spec_layout(instruction: dict, host: str) -> Layout:
+def _spec_layout(instruction: dict, host: str, state=None) -> Layout:
     """A layout from one instruction of a design description (``merlin.contracts``)."""
     registers, writes, own = {}, [], set()
     for ro in instruction.get("register_operands", ()):
@@ -222,7 +222,8 @@ def _spec_layout(instruction: dict, host: str) -> Layout:
             selector = (selector["register"], f["offset"], f["width"], selector["value"])
         forms.append((payload["name"], selector))
     by_name = {op["name"]: op for op in instruction["operands"]}
-    register_operands = tuple({**op, "domain": by_name.get(op["field"])}
+    register_operands = tuple({**op, "domain": by_name.get(op["field"]),
+                               "state": (state or {}).get(op["register_file"])}
                               for op in instruction.get("register_operands", ())
                               if op["register_file"] != host)
     return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"], register_operands)
@@ -254,13 +255,34 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
         for ins in by_bits.get((p.mask, p.match), ()):
             if p.name in layouts:
                 raise CommandBindingError(f"{p.name}: the description gives two instructions with its encoding")
-            layouts[p.name] = _spec_layout(ins, spec["host_registers"])
+            layouts[p.name] = _spec_layout(ins, spec["host_registers"], design.isa.get("state"))
             joined.add(ins["id"])
     info = {"path": str(description.parent / spec["path"]), "target": design.name, "sha256": design.sha256,
             "host_registers": spec["host_registers"],
             "described_not_decoded": [i["id"] for i in instructions if i["id"] not in joined],
             "decoded_not_described": sorted({p.name for p in patterns} - set(layouts)),
             "names": {p.name: layouts[p.name].spec for p in patterns if p.name in layouts and layouts[p.name].spec != p.name}}
+    # Keep the spec snapshot with the lift. Reopening a recorded path during
+    # analysis could silently substitute another revision of the design.
+    info["semantics"] = {
+        "source_hashes": design.source_hashes,
+        "formats": design.numerics.get("formats", {}),
+        "elementwise_rules": design.numerics.get("elementwise", {}),
+        "projection_formats": (design.numerics.get("policy") or {}).get("projection_formats", []),
+        "state": design.isa.get("state", {}),
+        "timing": design.software.get("timing", {}),
+        "registers": {i["id"]: [v for v in i.get("register_operands", ())
+                                 if v["register_file"] != spec["host_registers"]]
+                      for i in instructions if i["id"] in joined},
+        "numerics_sha256": canonical_sha256(design.numerics),
+        "mappings": design.software.get("mappings", {}),
+        "elementwise": design.software.get("elementwise_mappings", {}),
+        "reductions": {name: {"policy_sha256": canonical_sha256(rule), "operand": rule.get("operand"),
+                              "reference_limit": rule.get("unsupported")}
+                       for name, rule in design.numerics.get("reductions", {}).items()},
+        "forms": {i["id"]: [{k: form.get(k) for k in ("name", "op", "effect", "reads", "writes", "covers")}
+                             for form in i.get("payloads") or [i]] for i in instructions if i["id"] in joined},
+    }
     if "stream" in design.isa:
         info["delay_slots"] = design.isa["stream"]["delay_slots"]
     for p in patterns:
@@ -272,7 +294,7 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
     """A design's target description, joined with its RTL facts and, when it names one, its design description.
 
     With ``spec``, the description's instructions give the host register width, the word bits the RTL
-    catalog leaves out (such as Gemmini's RoCC opcode, decoded outside the accelerator), the registers
+    catalog leaves out (such as an opcode decoded outside the accelerator), the registers
     each command reads and writes, and its operand fields and payload forms. ``facts_dir`` may be an
     already loaded :class:`FactSet`; the target then records no facts directory.
     """
@@ -298,7 +320,7 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
         mask, match = _pattern_bits(entry["pattern"])
         patterns.append(Pattern(entry["name"], (mask << low) | fixed_mask, (match << low) | fixed_match,
                                 catalog.id, entry["defined_at"]))
-    # values the RTL accepts only through a range compare, such as Gemmini's LOOP_WS_CONFIG_SPAD_C
+    # values the RTL accepts only through a range compare
     field_mask = ((1 << catalog.value.get("field_width", width)) - 1) << low
     where = {e["name"].split()[-1]: e["defined_at"] for e in catalog.value["entries"] if e["name"]}
     for row in catalog.value.get("accepted", ()):
@@ -340,13 +362,28 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
         raise CommandBindingError(f"{description}: {error}") from None
     if local is not None:
         spec_info["local_memories"] = {mem.name: mem.to_json() for mem in local.memories}
+    if "dataflow" in doc:
+        from merlin.contracts.hardware.facts import FactDisagreement, storage_resource_provenance
+
+        profile = doc["dataflow"]
+        if (not isinstance(profile, dict) or not isinstance(profile.get("profile"), str)
+                or profile.keys() - {"profile", "model_limits"} or not effects or design is None):
+            raise CommandBindingError(f"{description}: dataflow needs a profile, command effects and a spec")
+        try:
+            provenance = storage_resource_provenance(design, facts)
+        except FactDisagreement as error:
+            raise CommandBindingError(str(error)) from error
+        spec_info["dataflow"] = {
+            **profile, "configuration": design.software["configuration"], "formats": design.numerics["formats"],
+            "storage_resources": design.software.get("storage_resources", {}), "storage_sources": provenance,
+        }
     csrs = tuple((int(lo, 0), int(hi, 0)) for lo, _, hi in (r.partition("-") if "-" in r else (r, "", r)
                                                              for r in m.get("csr_storage", ())))
     slots = m.get("delay_slots", (spec_info or {}).get("delay_slots", 0))
     if slots not in (0, 1):
         raise CommandBindingError(f"{description}: scalar lifting supports zero or one branch delay slot")
-    machine = HostMachine(xlen, m.get("pc_unit", "byte"), slots, m.get("extensions", ""),
-                      m.get("reset_zero", False), csrs)
+    extensions = HostMachine.extended(m.get("extensions", ""), design.software if design else {})
+    machine = HostMachine(xlen, m.get("pc_unit", "byte"), slots, extensions, m.get("reset_zero", False), csrs)
     host_address_bits = doc.get("host_address_bits", xlen)
     if type(host_address_bits) is not int or not xlen <= host_address_bits <= 64:
         raise CommandBindingError(f"{description}: host_address_bits must be between XLEN and 64")

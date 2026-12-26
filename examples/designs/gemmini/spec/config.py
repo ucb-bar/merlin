@@ -10,6 +10,7 @@ POOL_BITS = 2  # width of each CONFIG.store pooling field
 DMA_MAX_BYTES = 64
 DMA_ADDRESS_BITS = 40
 DMA_BEAT_BYTES = 16
+DMA_ALIGNED_TO = 1  # host address alignment the DMA requires (GemminiConfigs.scala aligned_to)
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,7 @@ def configuration(cfg):
             "PROFILE": "gemmini-int8-local", "PLATFORM": "firesim_gemmini_rocket_u250_30mhz",
             "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "DMA_MAX_BYTES": cfg.dma_max_bytes,
             "DMA_ADDRESS_BITS": cfg.dma_address_bits, "DMA_BEAT_BYTES": DMA_BEAT_BYTES,
+            "DMA_ALIGNED_TO": DMA_ALIGNED_TO,
             **{f"{engine.upper()}_QUEUE_DEPTH": count for engine, count in cfg.queue_depths.items()},
             **{f"{engine.upper()}_RESERVATION_ENTRIES": count for engine, count in cfg.reservations.items()},
             "RESERVATION_TAG_BITS": 2 + (max(cfg.reservations.values()) - 1).bit_length(),

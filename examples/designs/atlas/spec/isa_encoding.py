@@ -2,7 +2,12 @@
 
 from dataclasses import dataclass, replace
 
+from merlin.contracts.isa.operands import Registers
+
+from .config import AtlasConfig
+
 XLEN = 32
+cfg = AtlasConfig()
 
 
 @dataclass(frozen=True)
@@ -79,7 +84,7 @@ class RegisterOperand:
         return replace(self.renamed(name), access="read")
 
     def group(self, span, *, alignment=1):
-        """Name `span` consecutive registers starting at an `alignment` multiple."""
+        """Name `span` consecutive registers starting at an `alignment` multiple. They hold one BF16 tile."""
         return replace(self, span=span, field=replace(self.field, step=alignment))
 
     def fields(self):
@@ -99,6 +104,7 @@ class RegisterBankEncoding:
     register_file: str
     name: str | None = None
     hardwired_zero: bool = False
+    holds: Registers | None = None
 
     def _operand(self, access, high, low, name):
         field = bits(name or self.name or self.register_file, high, low, unit=self.register_file)
@@ -197,7 +203,7 @@ class RV32I:
 
 class MReg:
     """The vector LSU, MXUs and VPU address the same six-bit register fields."""
-    bank = RegisterBankEncoding("mreg")
+    bank = RegisterBankEncoding("mreg", holds=Registers(cfg.matrix_registers, cfg.tile, cfg.tile, "operand", wraps=True))
     destination = bank.write(12, 7, name="destination")
     source = bank.read(18, 13, name="source")
     second_source = bank.read(24, 19, name="source")
@@ -257,8 +263,10 @@ class AtlasEncoding:
         OP_PUSH_WEIGHT, OP_PUSH_FP8, OP_PUSH_BF16, OP_POP_FP8, OP_POP_BF16, OP_MATMUL, OP_MATMUL_ACC = range(7)
         engine = bits("engine", 25)
         command = RV32I.custom(0x77, selectors=(engine,), function=(31, 26))
-        weights = RegisterBankEncoding("mxu_weight_slot", "weight_slot")
-        accumulators = RegisterBankEncoding("mxu_accumulator_slot", "accumulator")
+        weights = RegisterBankEncoding("mxu_weight_slot", "weight_slot",
+                                       holds=Registers(cfg.weight_slots, cfg.tile, cfg.tile, "operand"))
+        accumulators = RegisterBankEncoding("mxu_accumulator_slot", "accumulator",
+                                            holds=Registers(cfg.accumulators, cfg.tile, cfg.tile, "accumulator"))
         write_acc, read_acc = accumulators.write(7), accumulators.read(19)
 
         push_weight = (MReg.source, weights.write(7))
@@ -285,3 +293,6 @@ class AtlasEncoding:
         fill_single = (MReg.destination, immediate)
 
     transpose = RV32I.custom(0x6B, MReg.destination, MReg.source, selectors=(RV32I.funct7,))
+
+# The register files that hold matrices.
+STATE = {bank.register_file: bank.holds for bank in (MReg.bank, AtlasEncoding.MXU.weights, AtlasEncoding.MXU.accumulators)}

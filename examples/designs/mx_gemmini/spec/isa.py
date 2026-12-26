@@ -1,11 +1,12 @@
 """MX-Gemmini RoCC instructions in decode order. Each declaration adds one command to its family."""
 
-from dataclasses import dataclass
-
-from merlin.contracts.isa.encoding import validate_modes
+from merlin.contracts.isa.operands import Operand, Result, Tile, assume, last, undescribed
+from merlin.contracts.isa.rocc import InstructionCatalog
 
 from .config import MxGemminiConfig
-from .isa_encoding import MxGemminiEncoding, SourceRegisters
+from .isa_encoding import VPU_OPS, MxGemminiEncoding
+
+ONE = 0x3F800000  # binary32
 
 # Whether a compiler for this design may emit the hardware loops.
 HARDWARE_LOOP = {
@@ -17,80 +18,25 @@ HARDWARE_LOOP = {
 }
 
 
-@dataclass(frozen=True)
-class Form:
-    """One interpretation of the source registers."""
-    name: str
-    effect: str
-    registers: SourceRegisters
-    availability: str | None = None
-    requirement: str | None = None
+class Host(Operand):
+    """Rows in host memory. The last CONFIG of the stream says how far apart they are."""
 
-    def record(self):
-        row = {"name": self.name, "effect": self.effect, "registers": self.registers.records(),
-               "selector": self.registers.selector_record(), "requirement": self.requirement}
-        if self.availability:
-            row["availability"] = self.availability
-        return row
+    def tile(self, **reads):
+        return Tile("host", self.address, stride=self.setting.byte_stride, **reads)
+
+    def read(self):
+        return self.tile(null_is_zero=True)
 
 
-@dataclass(frozen=True)
-class Instruction:
-    name: str
-    form: object
-    funct: int
-    payloads: tuple
+class Local(Operand):
+    """Rows of the scratchpad, named by a local address."""
 
-    def record(self, priority, compiler_use=None):
-        mask, match = self.form.word(self.funct)
-        row = {
-            "id": self.name, "priority": priority, "encoding": "word", "width": 32, "mask": mask, "match": match,
-            "operands": [field.record() for field in self.form.operands()], "operand_domains": [],
-            "register_operands": [register.record() for register in self.form.registers],
-            "payloads": [payload.record() for payload in self.payloads],
-        }
-        if compiler_use is not None:
-            row["compiler_use"] = dict(compiler_use)
-        return row
+    def tile(self, **layout):
+        assume(not self.is_accumulator)
+        return Tile("scratchpad", self.row, self.rows, self.columns, **layout)
 
-
-class InstructionFamily:
-    """Commands sharing one word layout. Calling the family declares the next one."""
-
-    def __init__(self, form, *, catalog):
-        self.form, self.catalog = form, catalog
-
-    def __call__(self, mnemonic, effect, *, funct, operands, payload=None, availability=None, requirement=None):
-        """A command with one form, named after the mnemonic unless `payload` names it."""
-        return self.forms(mnemonic, Form(payload or mnemonic.lower(), effect, operands, availability, requirement),
-                          funct=funct)
-
-    def forms(self, mnemonic, *forms, funct):
-        """A command whose forms are told apart by a selector field."""
-        instruction = Instruction(mnemonic, self.form, funct, forms)
-        self.catalog.append(instruction)
-        return instruction
-
-
-class InstructionCatalog:
-    """Instructions in first-match decode order."""
-
-    def __init__(self):
-        self.instructions, self.compiler_use = [], {}
-
-    def family(self, form):
-        return InstructionFamily(form, catalog=self.instructions)
-
-    def compiler_policy(self, policy, *mnemonics):
-        """Whether compilers may emit these instructions. They stay decodable either way."""
-        for mnemonic in mnemonics:
-            self.compiler_use[mnemonic] = policy
-
-    def build(self):
-        rows = [instruction.record(priority, self.compiler_use.get(instruction.name))
-                for priority, instruction in enumerate(self.instructions)]
-        validate_modes(rows)
-        return rows
+    def write(self, value):
+        self.tile(block_stride=self.setting.block_stride)[:] = value
 
 
 class MxGemminiISA(InstructionCatalog):
@@ -100,7 +46,7 @@ class MxGemminiISA(InstructionCatalog):
         super().__init__()
         encoding = MxGemminiEncoding(cfg.row_bits, cfg.scratchpad_rows, cfg.codebook_tables)
         self.command = self.family(encoding.rocc)
-        self.config_and_tiles(encoding.Config, encoding.tiles)
+        self.config_and_tiles(encoding.Config, encoding.tiles, cfg.dim)
         self.command("FLUSH", "Flush translation state.", funct=7, operands=encoding.Control.flush)
         self.matrix_loop(encoding.matrix_loop)
         self.convolution_loop(encoding.ConvolutionLoop)
@@ -121,32 +67,51 @@ class MxGemminiISA(InstructionCatalog):
         self.command(mnemonic, effect, funct=funct, operands=MxGemminiEncoding.host_pair(rs1, rs2),
                      requirement=requirement)
 
-    def config_and_tiles(self, config, tiles):
+    def config_and_tiles(self, config, tiles, dim):
         command = self.command
-        command.forms(
-            "CONFIG",
-            Form("execute", "Configure the mesh dataflow, operand formats and strides.", config.execute,
-                 requirement="Weight-stationary only. a_stride must be 1: the execute controller uses 1 whatever is "
+        configure = command("CONFIG", funct=0)
+        configure.fields("execute", "Configure the mesh dataflow, operand formats and strides.", config.execute,
+                         requirement="Weight-stationary only. a_stride must be 1: the execute controller uses 1 whatever is "
                              "sent, and the reservation station sizes hazards with the value sent. relu6_shift and "
                              "scale have no effect. The activation and weight formats must select a pair this mesh "
                              "builds: FP4 with FP4, FP6 through the codebook with FP6 through the codebook, or two "
-                             "one-byte operands (E4M3 or direct FP6). The alternate sub-formats are not built."),
-            Form("load", "Configure one load stream.", config.load,
-                 requirement="scale has no effect: this configuration has no load scaler. Streams 0, 1 and 2 belong "
-                             "to MVIN, MVIN2 and MVIN3."),
-            Form("store", "Configure output layout, pooling and scale.", config.store,
-                 requirement="No max-pool is built. A non-zero pool_size selects the 1-D store mode. activation and "
+                             "one-byte operands (E4M3 or direct FP6). The alternate sub-formats are not built.")
+
+        @configure(config.load, bank="stream",
+                   requirement="scale has no effect: this configuration has no load scaler. Streams 0, 1 and 2 belong "
+                             "to MVIN, MVIN2 and MVIN3.")
+        def load(shrunk, pixel_repeats):
+            "Configure one load stream."
+            assume(not shrunk and pixel_repeats <= 1)
+
+        @configure(config.store,
+                   requirement="No max-pool is built. A non-zero pool_size selects the 1-D store mode. activation and "
                              "scale are not applied on the MX store path; an all-ones scale keeps the previous "
-                             "value."),
-            Form("norm", "Configure normalization statistics.", config.normalization, availability="disabled",
-                 requirement="The selected RTL has no normalizer (has_normalizations is false): the store "
-                             "controller runs this payload as a host store."),
-            funct=0,
-        )
-        for mnemonic, funct in (("MVIN2", 1), ("MVIN", 2), ("MVOUT", 3), ("MVIN3", 14)):
-            layout = tiles.move_out if mnemonic == "MVOUT" else tiles.move_in
-            command(mnemonic, "Transfer a tile using the configured load or store stream.", funct=funct,
-                    operands=layout)
+                             "value.")
+        def store(pool_stride, pool_size):
+            "Configure output layout, pooling and scale."
+            assume(not pool_stride and not pool_size)
+
+        configure.fields("norm", "Configure normalization statistics.", config.normalization, availability="disabled",
+                         requirement="The selected RTL has no normalizer (has_normalizations is false): the store "
+                                     "controller runs this payload as a host store.")
+
+        def move_in(mnemonic, funct, stream):
+            @command(mnemonic, funct=funct, operands=tiles.move_in, name=mnemonic.lower())
+            def load(host: Host[stream], destination: Local[stream]):
+                "Transfer a tile using the configured load or store stream."
+                destination[:] = host if stream.scale == ONE else undescribed(host)
+
+        move_in("MVIN2", 1, last.load[1])
+        move_in("MVIN", 2, last.load[0])
+
+        @command("MVOUT", funct=3, operands=tiles.move_out)
+        def mvout(host: Host[last.store], source: Local):
+            "Transfer a tile using the configured load or store stream."
+            assume(source.columns <= dim)  # how a wider store continues has not been compared with the RTL
+            host[:] = source
+
+        move_in("MVIN3", 14, last.load[2])
         scratchpad_operands = ("Operands are scratchpad rows or the no-op address: this configuration cannot read "
                                "mesh operands from the accumulator.")
         command("COMPUTE_PRELOADED", "Compute with newly preloaded operands.", funct=4, operands=tiles.compute,
@@ -252,11 +217,20 @@ class MxGemminiISA(InstructionCatalog):
 
     def vector_commands(self, encoding):
         command = self.command
-        command("VPU_EXEC",
-                "Operate on BF16 scratchpad rows. immediate is a BF16 scalar for operations 3 and 4 and, for "
-                "operation 13, the scratchpad row that receives the row sums (its low 14 bits). row_length 0 means "
-                "1,024.",
-                funct=33, operands=encoding.execute)
+
+        @command("VPU_EXEC", funct=33, operands=encoding.execute)
+        def vpu_exec(src1, dst, rows, op, broadcast, immediate):
+            """Operate on BF16 scratchpad rows. Immediate is a BF16 scalar for operations 3 and 4.
+            For operation 13 its low 14 bits name the row for sums. Row length zero means 1,024.
+            """
+            assume(not broadcast)
+            vector = lambda row: Tile("scratchpad", row, rows=rows, format="bf16")  # noqa: E731
+            if op == VPU_OPS.index("adds"):
+                vector(dst)[:] = Result("adds", vector(src1), immediate)
+            else:
+                assume(op == VPU_OPS.index("muls"))
+                vector(dst)[:] = Result("muls", vector(src1), immediate)
+
         command("SPAD_REQUANT", "Convert BF16 rows to packed operands and block scales.", funct=34,
                 operands=encoding.requantize,
                 requirement="M*N/32 must be a multiple of 32 and at most 2048. With lut set, this configuration has "

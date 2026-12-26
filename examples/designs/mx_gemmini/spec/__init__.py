@@ -5,6 +5,13 @@ import hashlib
 from merlin.contracts.model import canonical
 
 
+def target():
+    """The live software target: matrix units bound to instructions, storage and timing."""
+    from . import config, isa, sw
+
+    return sw.target(config.MxGemminiConfig(), isa.mx_gemmini)
+
+
 def build(profile=None):
     """The selected design record. A parsed Rocket VPU profile adds the scalar VPU binding."""
     from . import app, config, isa, nums, sw
@@ -12,9 +19,10 @@ def build(profile=None):
     cfg = config.MxGemminiConfig()
     applications = app.application_spec(config.MODEL)
     projection = nums.select_projection(config.PROJECTION)
-    target = sw.MxGemminiTarget(cfg, projection, isa.ISA, applications)
-    configuration = config.configuration(cfg, decoder_schedule=target.decoder_schedule.record(),
-                                         native_projection=target.mapping.parameters())
+    mapping = sw.NativeProjection(cfg, projection, isa.ISA)
+    decoder_schedule = sw.DecoderSchedule.derive(applications.selected_decoder, cfg, projection)
+    configuration = config.configuration(cfg, decoder_schedule=decoder_schedule.record(),
+                                         native_projection=mapping.parameters())
     record = {
         "config": configuration,
         "isa": {
@@ -23,7 +31,7 @@ def build(profile=None):
                            "to public executable equations."],
         },
         "nums": nums.numerics(cfg.dim, projection),
-        "sw": target.software(configuration["parameters"]),
+        "sw": target().software(configuration["parameters"]),
         "app": app.application(applications, nums.QUALITY_METRIC),
     }
     if profile is not None:

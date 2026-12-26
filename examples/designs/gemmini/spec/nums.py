@@ -101,6 +101,8 @@ def numerics():
         "reductions": {"raw_i8": {"operand": "operand", "partial_sum": "partial_sum",
                                  "accumulator": "accumulator", "result": "result",
                                  "mac": "mac", "add": "add", "readout": "readout", "unsupported": None}},
+        "elementwise": {"byte_sum": {"format": "operand", "rounding": "exact", "operations": ["saturating_sum"]},
+                        "byte_pool": {"format": "operand", "rounding": "exact", "operations": ["max_pool"]}},
         "policy": {
             "model": {"engine": "integer_reference"}, "operand_dtype": "int8",
             "accumulator_dtype": "i32", "readout_dtype": "i32", "subnormal_operand_flush": False,

@@ -1,10 +1,14 @@
-"""Portable declarations for strict BF16 elementwise mappings."""
+"""Portable declarations for elementwise mappings: strict BF16 lanes, saturating byte sums and byte pools."""
 
 from merlin.contracts.isa.policy import forbidden, refuse
 
 
 PREDICATES = {"add": "arith.addf", "multiply": "arith.mulf"}
 UNARY = frozenset({"clear_negative_bf16", "scaled_e4m3_rne"})
+#: clamp(a + b + c) of two signed tensors of one format, for a constant c. It has no tile: any shape and layout will do.
+SUM = "saturating_sum"
+#: The maximum over square windows of a signed tensor, whose padding never wins. The ISA says which windows a store takes.
+MAX_POOL = "max_pool"
 
 
 def validate_elementwise(design, instructions):
@@ -19,6 +23,10 @@ def validate_elementwise(design, instructions):
             raise ValueError("invalid elementwise numerical semantics")
         fmt = formats.get(row["format"], {}) if isinstance(row["format"], str) else {}
         operations = row["operations"]
+        if operations in ([SUM], [MAX_POOL]):
+            if fmt.get("kind") != "signed_integer" or row["rounding"] != "exact":
+                raise ValueError(f"{name}: {operations[0]} is exact on signed integers")
+            continue
         if ((fmt.get("name"), fmt.get("bits"), fmt.get("kind")) != ("bf16.raw", 16, "floating")
                 or row["rounding"] != "nearest_even"
                 or not isinstance(operations, list) or not operations
@@ -27,6 +35,13 @@ def validate_elementwise(design, instructions):
             raise ValueError(f"{name}: expected supported BF16 lane operations and their rounding")
 
     for name, mapping in mappings.items():
+        if isinstance(mapping, dict) and semantics.get(mapping.get("semantics"), {}).get("operations") in ([SUM], [MAX_POOL]):
+            storage = formats.get(design.software["memories"].get(mapping.get("storage"), {}).get("format"), {})
+            if (set(mapping) != {"semantics", "storage"} or name in design.software["mappings"]
+                    or storage.get("kind") != "signed_integer"
+                    or storage["bits"] < formats[semantics[mapping["semantics"]]["format"]]["bits"] + 2):
+                raise ValueError(f"{name}: a sum or a pool needs a memory that holds exact signed sums")
+            continue
         if (not isinstance(name, str) or not name.isidentifier() or name in design.software["mappings"]
                 or not isinstance(mapping, dict) or set(mapping) != {"semantics", "columns", "max_rows", "instruction"}):
             raise ValueError(f"{name}: invalid elementwise mapping fields or name")
@@ -78,3 +93,10 @@ def _validate_instruction(name, binding, instructions, operations, max_rows, pol
                    for value in opcodes.values()) or len(set(opcodes.values())) != len(opcodes)):
         raise ValueError(f"{name}: elementwise selector or immediate disagrees with the declared ISA")
     refuse(policy, [binding["id"]], f"elementwise mapping {name}")
+
+
+def whole_tensors_only(design) -> bool:
+    """Whether the design has elementwise mappings, and all compute sums or pools of whole tensors."""
+    declared = design.software.get("elementwise_mappings") or {}
+    return bool(declared) and all(
+        design.numerics["elementwise"][row["semantics"]]["operations"] in ([SUM], [MAX_POOL]) for row in declared.values())

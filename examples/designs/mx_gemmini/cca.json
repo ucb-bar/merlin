@@ -403,12 +403,27 @@
   ]
  },
  "effect_sources": [
+  "gemmini-mx 573c801c LoopMatmul.scala:442-478,1623-1640,1908-1955,2016-2027 (tiled A, B end, shared accumulator groups and scratchpad stores)",
+  "gemmini-mx 573c801c Controller.scala:470-488 and ScaleFactorMem.scala:236-250 (E8M0 transfer and K group addressing)",
+  "gemmini-mx 573c801c MxRequantizer.scala:647-699 (opposite activation half for matmul, half zero for SPAD_REQUANT)",
+  "CIRCT: storage.ScalingFactorMem.subs and storage.AsymmetricTwoPortSyncMem.banks",
   "spec/isa_encoding.py: VPU_OPS selectors 3 and 4",
   "spec/sw.py: scalar_vpu_binding",
   "CIRCT: storage.ScratchpadBank.mem",
   "src/main/scala/gemmini/SpadRequant.scala: SpadRequantRows, for full non-LUT E4M3 tiles",
   "src/main/scala/gemmini/MxRequantizer.scala: group * M_rows + row, with 32-byte scale DMA words"
  ],
+ "dataflow": {
+  "profile": "mx.e4m3_spad.v1",
+  "model_limits": {
+   "spike-mx": {
+    "accumulator_rows": 512,
+    "source": "sims/functional.json#options/0/binaries/gemmini-params",
+    "params_sha256": "ffbe72e15d45ff54c28618ed0eeb76f4a816aa6b2914120b93c4963894effc0b",
+    "extension_sha256": "f44dcf511bab2a4e2acd8822843e762cf4b05a654450cb74c182228396f23406"
+   }
+  }
+ },
  "effect_memories": {
   "vpu_scratchpad": {
    "rtl": "storage.ScratchpadBank.mem",
@@ -417,6 +432,29 @@
   }
  },
  "command_effects": {
+  "CONFIG_CMD": {},
+  "CONFIG_SCALE_MEM": {},
+  "LOOP_WS": {"scope": "operand_only"},
+  "MX_LOAD_SCALES": {"scope": "operand_only"},
+  "LOOP_WS_CONFIG_BOUNDS": {},
+  "LOOP_WS_CONFIG_SPAD_AB": {},
+  "LOAD_CMD": {
+   "requires": "not destination_is_accumulator and not destination_accumulate and not destination_garbage and CONFIG_CMD.load.stream0.pixel_repeats == 1 and destination_rows <= sw.mesh_dim",
+   "writes": [
+    {"memory": "vpu_scratchpad", "row": "destination_row", "rows": "destination_rows", "columns": "destination_columns"}
+   ],
+   "copy_fields": [
+    "CONFIG_CMD.load.stream0.byte_stride",
+    "CONFIG_CMD.load.stream0.shrunk",
+    "CONFIG_CMD.load.stream0.scale"
+   ]
+  },
+  "STORE_CMD": {
+   "requires": "not source_is_accumulator and not source_garbage and CONFIG_CMD.store.pool_stride == 0 and CONFIG_CMD.store.pool_size == 0",
+   "reads": [
+    {"memory": "vpu_scratchpad", "row": "source_row", "rows": "source_rows", "columns": "source_columns"}
+   ]
+  },
   "VPU_EXEC": {
    "requires": "not broadcast and (op == 3 or op == 4)",
    "reads": [
@@ -437,7 +475,7 @@
    ]
   },
   "SPAD_REQUANT": {
-   "requires": "not fp4 and not lut and m > 0 and m % sw.mesh_dim == 0 and n >= sw.scale_block and n % sw.scale_block == 0",
+   "requires": "not fp4 and not fp6 and not alt and not lut and m > 0 and m % sw.mesh_dim == 0 and n >= sw.scale_block and n % sw.scale_block == 0",
    "scope": "operand_only",
    "reads": [
     {
@@ -462,8 +500,32 @@
   "CONFIG_CMD.execute": "strides_only"
  },
  "memory_reads": {
+  "LOAD_CMD": {
+   "requires": "not destination_is_accumulator and not destination_accumulate and not destination_garbage and CONFIG_CMD.load.stream0.pixel_repeats == 1 and destination_rows > 0 and destination_rows <= sw.mesh_dim and destination_columns > 0 and destination_columns <= sw.mesh_dim and host_address > 0 and host_address + (destination_rows - 1) * CONFIG_CMD.load.stream0.byte_stride + destination_columns <= 1 << 40",
+   "regions": [
+    {
+     "name": "scratchpad tile",
+     "address": "host_address",
+     "rows": "destination_rows",
+     "row_stride": "CONFIG_CMD.load.stream0.byte_stride",
+     "row_bytes": "destination_columns * bytes.operand"
+    }
+   ]
+  },
+  "MX_LOAD_SCALES": {
+   "requires": "dram % 8 == 0 and pitch % 8 == 0 and destination % 8 == 0 and row_bytes >= 8 and dram + (max(rows, 1) - 1) * max(pitch, row_bytes) + row_bytes <= 1 << 40",
+   "regions": [
+    {
+     "name": "E8M0 scale DMA",
+     "address": "dram",
+     "rows": "max(rows, 1)",
+     "row_stride": "pitch + (pitch == 0) * (row_bytes // 8 * 8)",
+     "row_bytes": "row_bytes // 8 * 8"
+    }
+   ]
+  },
   "LOOP_WS": {
-   "requires": "I > 0 and J > 0 and K > 0 and not resadd and not kmix and not akmix and A < 1 << addr_bits and B < 1 << addr_bits and D < 1 << addr_bits",
+   "requires": "I > 0 and J > 0 and K > 0 and not resadd and not kmix and not akmix and (skip_A or A < 1 << addr_bits) and (skip_B or B < 1 << addr_bits) and (skip_D or D < 1 << addr_bits)",
    "regions": [
     {
      "name": "A",
@@ -712,6 +774,8 @@
     "pad_J": "LOOP_WS_CONFIG_BOUNDS.pad_j % DIM",
     "pad_K": "LOOP_WS_CONFIG_BOUNDS.pad_k % DIM",
     "A": "LOOP_WS_CONFIG_ADDRS_AB.a",
+    "A_spad": "LOOP_WS_CONFIG_SPAD_AB.a",
+    "B_spad_end": "LOOP_WS_CONFIG_SPAD_AB.b",
     "B": "LOOP_WS_CONFIG_ADDRS_AB.b",
     "D": "LOOP_WS_CONFIG_ADDRS_DC.d",
     "C": "LOOP_WS_CONFIG_ADDRS_DC.c",
@@ -801,6 +865,8 @@
     "pad_K"
    ],
    "addresses": [
+    "A_spad",
+    "B_spad_end",
     "A",
     "B",
     "C",

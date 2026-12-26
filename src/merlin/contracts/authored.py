@@ -55,8 +55,8 @@ class _Sources(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 _design_import = RLock()
 
 
-def _load_bundled(root, **options):
-    """Assemble a trusted design package and record the sources that were read."""
+def _call_bundled(root, function, **options):
+    """Run one of a trusted design package's functions. Also returns the hashes of the sources that were read."""
     root = Path(root).resolve()
     paths = sorted(root.glob("*.py"))
     if any(path.is_symlink() or not path.is_file() for path in paths):
@@ -65,17 +65,31 @@ def _load_bundled(root, **options):
     name = f"_merlin_design_{root.parent.name}"
     finder = _Sources(name, root, sources)
     with _design_import:
-        sys.meta_path.insert(0, finder)
+        # Other grading threads can be iterating the current list between
+        # finders. Removing its first item in place makes them skip a finder.
+        sys.meta_path = [finder, *sys.meta_path]
         try:
-            build = importlib.import_module(name).build
-            if not set(options) <= set(inspect.signature(build).parameters):
+            declared = getattr(importlib.import_module(name), function)
+            if not set(options) <= set(inspect.signature(declared).parameters):
                 raise ValueError(f"{root.parent.name} declares no {', '.join(sorted(options))} selection")
-            record = build(**options)
+            result = declared(**options)
         finally:
-            sys.meta_path.remove(finder)
-            for key in [key for key in sys.modules if key == name or key.startswith(name + ".")]:
+            sys.meta_path = [item for item in sys.meta_path if item is not finder]
+            for key in [key for key in list(sys.modules) if key == name or key.startswith(name + ".")]:
                 del sys.modules[key]
-    return _from_record(record, {key: hashlib.sha256(value).hexdigest() for key, value in sources.items()})
+    return result, {key: hashlib.sha256(value).hexdigest() for key, value in sources.items()}
+
+
+def _load_bundled(root, **options):
+    """Assemble a trusted design package into the validated record."""
+    return _from_record(*_call_bundled(root, "build", **options))
+
+
+def load_target(directory):
+    """The live software target of a bundled design: its ``merlin.contracts.programming.SoftwareTarget``."""
+    if not bundled(directory):
+        raise ValueError("only a bundled design has live objects; other descriptions are data")
+    return _call_bundled(directory, "target")[0]
 
 
 def load_for_generation(directory, *, profile=None):

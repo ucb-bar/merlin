@@ -19,6 +19,15 @@
       "elf_sha256": "92f44d811042a49b51616e864609be17251aa0a418facd1cabe2a57a7ae76771",
       "entry": "matmul_512x512x512",
       "scope": "M512 K512 N512, signed INT8 operands, INT32 accumulation and scaled saturated INT8 readout, scale 2, no ReLU",
+      "contract": {
+        "operation": "matmul",
+        "tensors": [
+          {"name": "LHS", "shape": [512, 512], "dtype": "i8", "access": "read"},
+          {"name": "RHS", "shape": [512, 512], "dtype": "i8", "access": "read"},
+          {"name": "output", "shape": [512, 512], "dtype": "i8", "access": "write"}
+        ],
+        "readout": {"scale_bits": 1073741824, "relu": false}
+      },
       "registers": {"a1": 2147556808, "a2": 0},
       "buffers": {"a3": ["LHS", 262144], "a4": ["RHS", 262144], "a5": ["output", 262144]}
     },

@@ -17,8 +17,14 @@ def recipe(
     workload=None,
     quant_format=None,
     weight_scale_columns=None,
+    integer_interlayer=False,
 ):
-    """Derive the static stored-weight contraction profile accepted by PT2E."""
+    """Derive the static stored-weight contraction profile accepted by PT2E.
+
+    ``integer_interlayer`` also keeps residual sums, rectifiers and max pools on the integer grids,
+    so every contraction can leave through the narrowing readout. It asks model2MLIR for GPTQ weight
+    codes and corrected biases, which recover the accuracy of one scale per readout group.
+    """
     options = {}
     if workload is not None:
         application = next(
@@ -106,6 +112,13 @@ def recipe(
             # The bound store saturates to the physical byte range. A narrower
             # activation quantizer needs its own clamp after the accumulator exit.
             result["epilogue"]["exits"]["requant"] = False
+    if integer_interlayer:
+        if not result.get("epilogue", {}).get("exits", {}).get("requant") or (activation_min, activation_max) != (-128, 127):
+            raise ValueError("integer interlayer values need a narrowing readout with a rectifier and full int8 activations")
+        result["families"] += ["operand_sum", "window_mean"]
+        result["interlayer"] = {"schema": "integer_interlayer", "rectified_zero": -128}
+        result["weight"]["rounding"] = "gptq"
+        result["recovery"] = {"bias_correction": True}
     if attention := options.get("runtime_products"):
         if grid["activation_bits"] != grid["operand_port_bits"]:
             raise ValueError(

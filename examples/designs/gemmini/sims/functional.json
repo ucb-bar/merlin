@@ -55,6 +55,7 @@
       },
       "run": {
         "extension": "gemmini",
+        "isa": "rv64imafdcb_zicsr_zifencei_zihpm_zfh_zba_zbb_zbs_zicntr",
         "memory": "-m0x80000000:0x400000000"
       },
       "remote": null

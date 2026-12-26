@@ -1,131 +1,16 @@
 """Gemmini instruction layouts grouped by the commands that use them."""
 
-from dataclasses import dataclass, replace
+from merlin.contracts.isa import rocc
+from merlin.contracts.isa.rocc import OperandField, SourceRegisters, bits, flags, halfwords, packed, prefixed, whole, words
 
-from .config import POOL_BITS, ROCC_OPCODE, XLEN
-
-
-@dataclass(frozen=True)
-class OperandField:
-    """One contiguous field of the instruction word or a source register."""
-    name: str
-    offset: int
-    width: int
-    unit: str | None = None
-    maximum: int | None = None
-
-    @classmethod
-    def bits(cls, name, high, low=None, *, unit=None, maximum=None):
-        """Inclusive (high, low) bits. A single bit omits low."""
-        low = high if low is None else low
-        return cls(name, low, high - low + 1, unit, maximum)
-
-    def renamed(self, name):
-        return replace(self, name=name)
-
-    def record(self):
-        extra = {key: value for key, value in (("unit", self.unit), ("maximum", self.maximum)) if value is not None}
-        return {"name": self.name, "offset": self.offset, "width": self.width, "step": 1, **extra}
-
-
-bits = OperandField.bits
-
-
-def packed(*names, width=None, offset=0, **widths):
-    """Adjacent fields from low to high bits: equal-width names, then named widths."""
-    fields = []
-    for name, size in [*((name, width) for name in names), *widths.items()]:
-        fields.append(OperandField(name, offset, size))
-        offset += size
-    return tuple(fields)
-
-
-def prefixed(prefix, layout):
-    return tuple(field.renamed(f"{prefix}_{field.name}") for field in layout)
-
-
-def whole(name):
-    """A field spanning the whole source register."""
-    return (OperandField(name, 0, XLEN),)
-
-
-@dataclass(frozen=True)
-class SourceRegisters:
-    """The fields a command reads from rs1 and rs2. A register left as None is not read.
-
-    A command with several forms tells them apart by a `selector` field of rs1.
-    """
-    rs1: tuple | None = None
-    rs2: tuple | None = None
-    selector: tuple | None = None
-
-    @classmethod
-    def selected(cls, field, value, *, rs1, rs2):
-        return cls((field, *rs1), rs2, (field.name, value))
-
-    def records(self):
-        return [{"register": name, "fields": [field.record() for field in layout], "width": XLEN}
-                for name, layout in (("rs1", self.rs1), ("rs2", self.rs2)) if layout is not None]
-
-    def selector_record(self):
-        return None if self.selector is None else {"register": "rs1", "field": self.selector[0],
-                                                   "value": self.selector[1]}
-
-
-@dataclass(frozen=True)
-class HostRegister:
-    """A host register named by the word, read or written when its enable bit is set."""
-    field: OperandField
-    access: str
-    enable: OperandField
-
-    def record(self):
-        return {"field": self.field.name, "register_file": "host_gpr", "offset": self.field.offset,
-                "width": self.field.width, "access": self.access, "span": 1, "hardwired_zero": True,
-                "wait_for_readers": True, "enable": {"field": self.enable.name, "offset": self.enable.offset}}
-
-
-@dataclass(frozen=True)
-class InstructionForm:
-    """A RoCC word: the opcode, the funct selector, and the host registers it names."""
-    opcode: int
-    selector: OperandField
-    registers: tuple
-
-    def operands(self):
-        fields = [field for register in self.registers for field in (register.field, register.enable)]
-        return sorted(fields, key=lambda field: field.offset)
-
-    def word(self, funct):
-        """Mask and match for one funct value."""
-        field = self.selector
-        if not 0 <= funct < 1 << field.width:
-            raise ValueError(f"funct {funct} does not fit its field")
-        return ((1 << field.width) - 1) << field.offset | 0x7F, funct << field.offset | self.opcode
-
-
-def flags(*names):
-    return packed(*names, width=1)
-
-
-def halfwords(*names):
-    return packed(*names, width=16)
-
-
-def words(*names):
-    return packed(*names, width=32)
-
+from .config import POOL_BITS, ROCC_OPCODE
 
 scratchpad_ids = packed("b_scratchpad", "a_scratchpad", width=2, offset=16)
 config_type = bits("config_type", 1, 0)
 
 
 class GemminiEncoding:
-    rocc = InstructionForm(ROCC_OPCODE, bits("funct", 31, 25), (
-        HostRegister(bits("rd", 11, 7), "write", bits("xd", 14)),
-        HostRegister(bits("rs1", 19, 15), "read", bits("xs1", 13)),
-        HostRegister(bits("rs2", 24, 20), "read", bits("xs2", 12)),
-    ))
+    rocc = rocc.word(ROCC_OPCODE)
     none = SourceRegisters()
 
     def __init__(self, tile_extent, scratchpad_rows, accumulator_rows):
@@ -171,8 +56,8 @@ class GemminiEncoding:
             address = (bits("row", row_bits - 1, 0), bits("garbage", row_bits), bits("norm_command", 28, 26),
                        bits("read_full", 29), bits("accumulate", 30), bits("is_accumulator", 31))
 
-            # Moves have seven column bits. Mesh dimensions are bounded by the tile.
-            move = (*address, bits("columns", 38, 32), OperandField("rows", 48, count_bits))
+            # Moves have seven column bits. Their rows, and both mesh dimensions, are bounded by the tile.
+            move = (*address, bits("columns", 38, 32), OperandField("rows", 48, count_bits, maximum=tile_extent))
             mesh = (*address, OperandField("columns", 32, count_bits, maximum=tile_extent),
                     OperandField("rows", 48, count_bits, maximum=tile_extent))
 

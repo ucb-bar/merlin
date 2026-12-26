@@ -5,8 +5,15 @@ import hashlib
 from merlin.contracts.model import canonical
 
 
+def target():
+    """The live software target: matrix units bound to instructions, storage and timing."""
+    from . import config, isa, sw
+
+    return sw.target(config.GemminiConfig(), isa.gemmini)
+
+
 def build():
-    from . import app, config, isa, nums, sw
+    from . import app, config, isa, nums
 
     cfg = config.GemminiConfig()
     configuration = config.configuration(cfg)
@@ -14,11 +21,12 @@ def build():
         "config": configuration,
         "isa": {
             "schema": "merlin.design.isa", "target": "gemmini", "xlen": config.XLEN, "instructions": isa.ISA,
+            "state": isa.STATE,
             "unresolved": ["Command lifetime and state-effect equations are not yet bound in this public format. "
                            "Encoding checks do not prove legal scheduling."],
         },
         "nums": nums.numerics(),
-        "sw": sw.GemminiTarget(cfg).software(configuration["parameters"]),
+        "sw": target().software(configuration["parameters"]),
         "app": app.application(),
     }
     # The instruction layouts above were derived from this configuration.

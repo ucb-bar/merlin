@@ -6,12 +6,16 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from .hardware.facts import TRANSFER_DIRECTIONS, TRANSFER_LIMITS
 from .numerics.arithmetic import validate_scalar
 from .isa.policy import validate as validate_forbidden
 from .isa.encoding import validate_modes
+from .isa.operands import validate as validate_operands
 from .isa.stream import stream_rules
 
 SCHEMA = "merlin.design"
+UNIT_TIMING = ("rows", "row_ii", "first_result_cycles", "last_row_launch", "last_result_cycles", "weight_read_cycles",
+               "tracker_depth", "read_ports")
 VIEWS = {"sw": "SOFTWARE", "nums": "NUMERICS", "isa": "ISA", "app": "APPLICATION"}
 
 
@@ -56,15 +60,15 @@ class Design:
     def validate(self):
         targets = set()
         required = {
-            "sw": {"configuration", "memories", "address_spaces", "mappings", "programming"},
+            "sw": {"configuration", "memories", "address_spaces", "mappings", "programming", "transfers"},
             "nums": {"formats", "functions", "reductions", "policy"},
             "isa": {"xlen", "instructions"},
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "storage_resources", "elementwise_mappings"},
+            "sw": {"readout_bindings", "storage_resources", "elementwise_mappings", "timing", "host"},
             "app": {"reference_kernels"},
-            "isa": {"stream", "configuration_sha256"},
+            "isa": {"stream", "configuration_sha256", "state"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
@@ -162,6 +166,26 @@ class Design:
                 raise ValueError(f"{name}: expected a storage fact id")
             if resource["bytes"] % (resource["banks"] * resource["row_bytes"]):
                 raise ValueError(f"{name}: inconsistent physical bank/row geometry")
+        transfers = self.software["transfers"]
+        if not isinstance(transfers, dict):
+            raise ValueError("transfers must be a dictionary; a design without a data mover states none")
+        for name, mover in transfers.items():
+            if (not isinstance(name, str) or not name.isidentifier() or not isinstance(mover, dict)
+                    or set(mover) - {"channels", "unordered"} != set(TRANSFER_DIRECTIONS)):
+                raise ValueError(f"{name}: a data mover states its load and store limits and, when software "
+                                 "selects one, its channels; it may name the directions it leaves unordered")
+            if set(mover.get("unordered", ())) - set(TRANSFER_DIRECTIONS):
+                raise ValueError(f"{name}: unordered may only name {' and '.join(TRANSFER_DIRECTIONS)}")
+            if "channels" in mover:
+                _positive(mover["channels"], f"{name}.channels")
+            for direction in TRANSFER_DIRECTIONS:
+                limit, where = mover[direction], f"{name}.{direction}"
+                if not isinstance(limit, dict) or set(limit) != set(TRANSFER_LIMITS):
+                    raise ValueError(f"{where}: a transfer limit states {', '.join(TRANSFER_LIMITS)}")
+                for field in TRANSFER_LIMITS:
+                    _positive(limit[field], f"{where}.{field}")
+                if limit["max_row_bytes"] % limit["size_multiple"]:
+                    raise ValueError(f"{where}: the row bound is not a whole number of size units")
         _positive(self.isa["xlen"], "host register width")
         if self.isa["xlen"] > 64:
             raise ValueError("host register width exceeds the supported domain")
@@ -227,7 +251,7 @@ class Design:
                 raise ValueError("weight orientation must be explicit")
             if mapping["reduction"] not in self.numerics["reductions"]:
                 raise ValueError(f"{name}: unknown arithmetic mapping")
-            if mapping["operand_storage"] not in memories or mapping["result_storage"] not in memories:
+            if not {mapping["operand_storage"], mapping["result_storage"]} <= memories.keys() | self.isa.get("state", {}).keys():
                 raise ValueError(f"{name}: unknown physical storage")
             for stage in mapping["stages"]:
                 if stage["instruction"] not in instructions:
@@ -252,9 +276,15 @@ class Design:
                             raise ValueError("stage control constant does not fit its field")
                     elif not isinstance(control["selector"], str) or not control["selector"]:
                         raise ValueError("stage selector must name a scheduling parameter")
+        self._validate_timing(instructions)
+        host = self.software.get("host", {"extensions": []})
+        if (not isinstance(host, dict) or set(host) != {"extensions"} or not isinstance(host["extensions"], list)
+                or any(not isinstance(name, str) or not name.isidentifier() for name in host["extensions"])):
+            raise ValueError("host lists the instruction-set extensions of the control CPU")
         from .numerics.readout import validate_readouts
         from .numerics.elementwise import validate_elementwise
 
+        validate_operands(self.isa, memories, self.numerics["formats"])
         validate_readouts(self)
         validate_elementwise(self, instructions)
         seen = set()
@@ -291,7 +321,38 @@ class Design:
         reduction = self.software["mappings"][mapping]["reduction"]
         return self.numerics["reductions"][reduction].get("policy", self.numerics["policy"])
 
+    def _validate_timing(self, instructions):
+        """Issue timing belongs to a design whose software places the waits."""
+        timing = self.software.get("timing")
+        if timing is None:
+            return
+        if (not isinstance(timing, dict) or set(timing) != {"issue_period", "transfers", "mappings"}
+                or not set(timing["mappings"]) <= set(self.software["mappings"]) or not set(timing["transfers"]) <= set(instructions)
+                or self.software["programming"].get("hazard_policy") != "software_scheduled"):
+            raise ValueError("timing states the issue period, transfers and mappings of a software-scheduled design")
+        cycles = {"issue_period": timing["issue_period"], **timing["transfers"]}
+        for name, unit in timing["mappings"].items():
+            flags = {"serialize_weight_fill", "serialize_accumulator_fill"}
+            if set(unit) != set(UNIT_TIMING) | flags or any(type(unit[flag]) is not bool for flag in flags):
+                raise ValueError(f"{name}: unit timing states {', '.join(UNIT_TIMING)} and what serializes its fills")
+            cycles.update({f"{name}.{field}": unit[field] for field in UNIT_TIMING})
+        for name, value in cycles.items():
+            _positive(value, f"timing of {name}")
+
+    def peak_multiplications(self):
+        """The most one matrix unit multiplies a cycle: it holds a tile of weights and takes in a row of the other operand."""
+        tiles = [row["tile"] for row in self.software["mappings"].values() if row["operation"] == "matmul"]
+        return max((n * k for _, n, k in tiles), default=None)
+
     def memory(self, name):
+        """A local memory, or a matrix register file with its rows numbered through the registers."""
+        if name not in self.software["memories"] and name in self.isa.get("state", {}):
+            bank = self.isa["state"][name]
+            bits = self.numerics["formats"][bank["format"]]["bits"]
+            row_bytes, rows = bank["lanes"] * bits // 8, bank["count"] * bank["rows"]
+            return {"bytes": rows * row_bytes, "banks": bank["count"], "row_elements": bank["lanes"],
+                    "format": bank["format"], "address_unit": {"kind": "register", "bytes": bank["rows"] * row_bytes},
+                    "row_bytes": row_bytes, "rows": rows}
         memory = self.software["memories"][name]
         bits = self.numerics["formats"][memory["format"]]["bits"]
         row_bytes = memory["row_elements"] * bits // 8

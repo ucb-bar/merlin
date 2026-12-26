@@ -50,7 +50,7 @@ def prepare(bundle, facts, out, variants):
         }
         catalog[variant] = {"analysis": analysis_path.relative_to(out).as_posix(),
                             "analysis_sha256": file_sha256(analysis_path), "program_sha256": row["elf_sha256"],
-                            "scope": row["scope"]}
+                            "scope": row["scope"], **({"contract": row["contract"]} if "contract" in row else {})}
     write_json(out / "experts.json", {"schema": "merlin.cca_expert_catalog", "experts": catalog})
     return write_json(out / "index.json", {"sources": "sources/provenance.json", "kernels": receipts})
 
