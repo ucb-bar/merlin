@@ -4,8 +4,11 @@ from math import prod
 
 from xdsl.dialects import tensor
 from xdsl.dialects.builtin import ArrayAttr, IntegerAttr, TensorType, i64
+from xdsl.dialects.linalg.attrs import IteratorType
 from xdsl.ir import Operation
+from xdsl.ir.affine import AffineMap
 
+from merlin.compiler.interface import operation as placed
 from merlin.compiler.normalize.canonical import RESHAPES
 
 
@@ -58,6 +61,11 @@ def reshaped(add, value, shape):
         value = value.owner.operands[0]
     if shape_of(value) == shape:
         return value
+    if not shape_of(value):     # xDSL refuses to expand a tensor without axes, so a loop writes its number
+        rank = len(shape)
+        return placed.loop(add, [value], [AffineMap(rank, 0, ()), AffineMap.identity(rank)],
+                           add(tensor.EmptyOp([], TensorType(kind_of(value), shape))), [IteratorType.PARALLEL] * rank,
+                           lambda inside, arguments: arguments[0])
     if (groups := _groups(shape, shape_of(value))) is not None:
         return add(_collapse(value, groups, shape))
     if (groups := _groups(shape_of(value), shape)) is not None:

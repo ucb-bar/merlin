@@ -287,6 +287,26 @@ def test_a_rounding_to_fp8_stays_when_the_design_has_no_operation_for_it():
         np.testing.assert_array_equal(want, found)
 
 
+@pytest.mark.parametrize("design", ["atlas", "mx_gemmini"])
+def test_a_tensor_without_axes_is_an_operand(design):
+    """Such as a temperature that a model has learned."""
+    kind = "tensor<6x40xbf16>"
+    source = program(f"%x: {kind}, %t: tensor<bf16>", f"""
+      %out = linalg.generic {{
+          indexing_maps = [{WHOLE}, affine_map<(r, c) -> ()>, {WHOLE}], iterator_types = ["parallel", "parallel"]}}
+          ins(%x, %t : {kind}, tensor<bf16>) outs(%e : {kind}) {{
+        ^bb0(%u: bf16, %v: bf16, %y: bf16):
+          %r = arith.mulf %u, %v : bf16
+          linalg.yield %r : bf16
+        }} -> {kind}
+      return %out : {kind}""", kind)
+    module, placement = placed(source, DESIGNS[design])
+    assert [row["computation"] for row in placement["operations"]] == [["mul"]]
+    arguments = [np.random.default_rng(1).normal(size=shape).astype(storage_dtype("bf16")) for shape in ((6, 40), ())]
+    (want,), (found,) = evaluate(source.module, arguments), evaluate(module, arguments)
+    np.testing.assert_array_equal(want, found)
+
+
 def test_a_compiler_only_gets_the_operations_that_it_lists():
     manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("vpu_rmax",), tile_mappings=())
     _, placement = placed(SOFTMAX, DESIGNS["mx_gemmini"], supports_region=lambda region: forms.supports_region(manifest, region))
