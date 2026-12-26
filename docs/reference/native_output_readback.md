@@ -3,7 +3,7 @@ title: Native full-value output readback
 kind: reference
 status: current
 owner: targetgen
-last_verified: 2026-10-09
+last_verified: 2026-12-25
 related: [runtime, experiment_abi]
 code_refs:
   - src/merlin/targetgen/contract/readback_policy.py
@@ -52,6 +52,7 @@ The grader uses:
 - output digests, described below, on Verilator;
 - `coherent_dump_v1` when the engine exports memory and every output is a
   non-scalar dense tensor of a coherent dtype;
+- the transport a byte-bound simulator selection declares, when there is one;
 - `out_bin_v1` otherwise.
 
 `MERLIN_LARGE_OUTPUT_READBACK_ELEMENTS` sets a minimum output size; `0` keeps
