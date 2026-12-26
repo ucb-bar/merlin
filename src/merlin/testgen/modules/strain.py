@@ -77,7 +77,7 @@ def recipes(design, limits, tile):
 
 def _exact(size, tile, room, shared):
     """The shape of whole tiles whose factors, and ``shared`` times its result, fill a memory of ``size`` numbers. Best is one whose
-    result fills its own memory, too, then the one with the shortest sums."""
+    result fills its own memory, too, then the one with the fewest multiplications."""
     shapes = []
     for m in range(tile, size // tile, tile):
         for n in range(tile, m + 1, tile):
@@ -85,7 +85,7 @@ def _exact(size, tile, room, shared):
             if k < tile:
                 break
             if not rest and not k % tile and (shared or m * n <= room):
-                shapes.append((not shared and m * n != room, k, (m, k, n)))
+                shapes.append((not shared and m * n != room, m * k * n, (m, k, n)))
     return min(shapes)[2] if shapes else None
 
 
