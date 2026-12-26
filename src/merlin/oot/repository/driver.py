@@ -235,7 +235,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return "no compile.json written"
     except json.JSONDecodeError as exc:
         return f"compile.json is not JSON: {exc}"
-    if record.get("schema") != COMPILE_SCHEMA:
+    if not isinstance(record, dict) or record.get("schema") != COMPILE_SCHEMA:
         return f"compile.json schema is not {COMPILE_SCHEMA}"
     if record.get("through") != through:
         return "compile.json reports a different stopping level than requested"
@@ -243,6 +243,8 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                     or record.get("physical_residency_claimed") is not False):
         return "a virtual tile receipt cannot report a physical artifact, ABI or residency"
     stages = record.get("stages") or []
+    if not isinstance(stages, list) or not all(isinstance(stage, dict) for stage in stages):
+        return "compile.json stages is not a list of objects"
     want = plan.levels[:plan.levels.index(through) + 1] if through else plan.levels
     got = [s.get("level") for s in stages]
     if got != want:

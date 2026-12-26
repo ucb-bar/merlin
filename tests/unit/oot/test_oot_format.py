@@ -20,7 +20,8 @@ from merlin.contracts.dialects.machine_check import check as check_machine
 from merlin.oot.cli import main
 from merlin.oot.grading import probe
 from merlin.oot.placement import PlacedProgram
-from merlin.oot.repository import layout, scaffold
+from merlin.oot.repository import driver, layout, scaffold
+from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import ManifestError, parse
 
 GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"])
@@ -244,6 +245,15 @@ def test_the_cpp_scaffold_has_the_same_layout(tmp_path):
     assert {f.code for f in errors} == {"dialect"}  # only the missing ops
     with pytest.raises(FileExistsError):
         scaffold.create(tmp_path / "r", target="gemmini", flavor="cpp", levels=["tile"])
+
+
+@pytest.mark.parametrize("record", ([], {"schema": driver.COMPILE_SCHEMA, "stages": 3},
+                                    {"schema": driver.COMPILE_SCHEMA, "stages": ["tile"]}))
+def test_a_malformed_record_is_a_problem_and_not_a_crash(tmp_path, record):
+    repo, out = make_compiler(tmp_path / "r"), tmp_path / "out"
+    out.mkdir()
+    (out / "compile.json").write_text(json.dumps(record))
+    assert driver.check_compile_record(resolve(repo), out).startswith("compile.json ")
 
 
 def test_compile_runs_the_driver_and_checks_its_record(tmp_path):
