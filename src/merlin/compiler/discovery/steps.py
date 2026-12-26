@@ -515,13 +515,18 @@ def _movement(source, result, shape):
     return "broadcast" if len(order) < len(whole) and any(size != 1 for size in shape) else None
 
 
-def contraction_of(value, kept):
-    """The name of the sum of this value over all loops except the kept ones, if it is a product of two operands."""
+def factors_of(value):
+    """The two operands of a loop that this value is the product of, or None."""
     value = _narrow(value)
     if _leaf(value) or computation_in(value.owner) != "mul":
         return None
     factors = [_narrow(factor) for factor in value.owner.operands]
-    if factors[0] is factors[1] or not all(isinstance(factor, BlockArgument) for factor in factors):
+    return factors if factors[0] is not factors[1] and all(isinstance(factor, BlockArgument) for factor in factors) else None
+
+
+def contraction_of(value, kept):
+    """The name of the sum of this value over all loops except the kept ones, if it is a product of two operands."""
+    if (factors := factors_of(value)) is None:
         return None
     maps = [_maps(factor.block.parent_op())[factor.index] for factor in factors]
     axes = [[axes_of(entry) for entry in amap.results] for amap in maps]
