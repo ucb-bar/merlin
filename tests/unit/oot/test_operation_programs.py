@@ -150,7 +150,7 @@ def test_programs_of_named_operations():
 
 
 def test_integer_operations_come_alone_and_then_in_chains_through_whole_operands():
-    names, chained, averages = ("scale", "add", "matmul_bias", "convolution_relu", "max_pool", "average_pool"), 0, 0
+    names, chained, averages = ("scale", "add", "scaled_add", "matmul_bias", "convolution_relu", "max_pool", "average_pool"), 0, 0
     design = load_design(DESIGNS / "nvdla/spec")
     for number in range(48):
         label, text, _, _, expected, tolerance = operation_programs.draw(design, names, number, 5)
