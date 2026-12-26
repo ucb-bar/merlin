@@ -242,48 +242,6 @@ def plan(design, facts_path, bundle, mapping, *, commands=None):
     return panel, bundle, prepared
 
 
-def _head_region(inputs, output, operations):
-    """Outline a single head with the original row reductions, casts and mask."""
-    from xdsl.dialects import builtin, tensor
-    from xdsl.rewriter import Rewriter
-
-    from merlin.compiler.normalize import (
-        canonicalize,
-        eliminate_common,
-        eliminate_dead,
-        fuse_pointwise,
-    )
-    from merlin.runtime.host_phase import outline_host
-
-    region = ir.parse(outline_host(inputs, [output], operations))
-    function = ir.entry_function(region)
-    block = function.body.block
-    heads, rows, cols = inputs[0].type.get_shape()
-    # m2m views expose the head dimension either before or after a unit batch.
-    # The captured mask may broadcast along either or both matrix axes.
-    suffixes = ((rows,), (rows, cols), (rows, 1), (1, cols), (1, 1))
-    shapes = {prefix + (heads,) + suffix: prefix + (1,) + suffix
-              for prefix in ((), (1,)) for suffix in suffixes}
-    for value in [*block.args, *(v for op in block.ops for v in op.results)]:
-        typ = value.type
-        if not isinstance(typ, builtin.TensorType):
-            continue
-        shape = shapes.get(typ.get_shape(), typ.get_shape())
-        if isinstance(value.owner, tensor.CollapseShapeOp):
-            source = value.owner.src.type.get_shape()
-            shape = tuple(prod(source[i.value.data] for i in group) for group in value.owner.reassociation)
-        if shape == typ.get_shape():
-            continue
-        Rewriter.replace_value_with_new_type(value, builtin.TensorType(typ.element_type, shape, typ.encoding))
-        if isinstance(value.owner, tensor.ExpandShapeOp):
-            value.owner.properties["static_output_shape"] = builtin.DenseArrayBase.from_list(builtin.i64, shape)
-    function.update_function_type()
-    for rewrite in (canonicalize, eliminate_common, fuse_pointwise, eliminate_common, eliminate_dead):
-        rewrite(function)
-    region.verify()
-    return region
-
-
 def _bridge(program, start, stop):
     """Capture the existing host operations between two batched products, including masks."""
     import numpy as np
@@ -300,38 +258,23 @@ def _bridge(program, start, stop):
 
     def record(index, results, env):
         if index == start:
-            values[source] = results[0]
-        if index == stop and not np.array_equal(replay(values[source][0]), env[id(output)][0]):
+            values[id(source)] = results[0]
+        if index == stop and not np.array_equal(replay(values[id(source)][0]), env[id(output)][0]):
             raise ValueError("host replay differs from the captured input")
         if index in members:
             for step in ops[index].walk():
                 for operand in step.operands:
                     if id(operand) in env and position.get(id(operand.owner), -1) < start:
-                        values[operand] = env[id(operand)]
+                        values[id(operand)] = env[id(operand)]
 
-    def replay(head, *, directory=None):
-        scores = values[source].copy()
+    def replay(head):
+        scores = values[id(source)].copy()
         scores[0] = head
-        frame = {id(v): data for v, data in values.items()}
-        frame[id(source)] = scores
+        frame = {**values, id(source): scores}
         for i in members:
             results = reference.evaluate_op(ops[i], frame)
             frame.update((id(v), x) for v, x in zip(ops[i].results, results, strict=True))
-        result = frame[id(output)][0]
-        if directory is not None:
-            region = _head_region(list(values), output, [ops[i] for i in members])
-            sample = []
-            for arg, v in zip(ir.entry_function(region).body.block.args, values, strict=True):
-                shape = arg.type.get_shape()
-                data = frame[id(v)]
-                sample.append(data[tuple(slice(n) for n in shape)].reshape(shape))
-            actual, = reference.evaluate(region, sample)
-            if actual.shape != (1, *result.shape) or actual.tobytes() != result.tobytes():
-                raise ValueError("one-head host region differs from the original replay")
-            (directory / "host.mlir").write_text(ir.print_generic(region))
-            for i, data in enumerate(sample[1:]):
-                (directory / f"host-{i}.bin").write_bytes(data.tobytes())
-        return result
+        return frame[id(output)][0]
 
     return record, replay
 

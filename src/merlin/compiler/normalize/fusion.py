@@ -7,8 +7,8 @@ when
 
 * its single result has exactly one use, an input of the consumer, so nothing is
   evaluated twice;
-* the connecting maps are permutations. Other inputs can broadcast a unit
-  dimension with a constant zero index;
+* its output indexing map is a permutation and every map involved is a projected
+  permutation, so the composed maps index the same elements;
 * its body does not read its output (a pure map over its inputs);
 * neither operation is a verifier anchor (``prov.int8_conversion``) or part of the
   single-use pointwise chain leaving a contraction. That chain is where a target
@@ -79,18 +79,10 @@ def _fusable(producer: Operation, consumer: Operation, protected: set[int]) -> i
     positions = [i for i, v in enumerate(consumer.inputs) if v is result]
     if len(positions) != 1 or any(v is result for v in consumer.outputs):
         return None
-    p_maps, c_maps = _maps(producer), _maps(consumer)
-    # A broadcast on the edge itself would repeat the producer's computation.
-    for edge in (p_maps[-1], c_maps[positions[0]]):
-        if len(edge.results) != edge.num_dims or not edge.is_projected_permutation():
-            return None
-    if not all(m.is_projected_permutation(allow_zero_in_results=True)
-               for m in (*p_maps[:-1], *c_maps[:len(consumer.inputs)])):
+    out_map = _maps(producer)[-1]
+    if out_map.num_symbols or len(out_map.results) != out_map.num_dims or not out_map.is_projected_permutation():
         return None
-    if not all(m.is_projected_permutation() for m in c_maps[len(consumer.inputs):]):
-        return None
-    # Cloning the body does not remap explicit loop coordinates.
-    if p_maps[-1] != c_maps[positions[0]] and any(ir.op_name(op) == "linalg.index" for op in producer.body.walk()):
+    if not all(m.is_projected_permutation() and not m.num_symbols for m in (*_maps(producer), *_maps(consumer))):
         return None
     if producer.body.block.args[len(producer.inputs)].uses:
         return None

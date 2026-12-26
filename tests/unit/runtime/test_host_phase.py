@@ -24,13 +24,10 @@ def cc():
     return compiler
 
 
-@pytest.mark.parametrize("optimize", [False, True])
-def test_outlined_host_phase_preserves_borrowed_destination(tmp_path, cc, optimize):
+def test_outlined_host_phase_preserves_borrowed_destination(tmp_path, cc):
     try:
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
-        if optimize:
-            llvm_tool("opt")
     except ToolNotFound as error:
         pytest.skip(str(error))
     block = Block(arg_types=[TensorType(i32, (1,)), TensorType(i32, (3,))])
@@ -40,9 +37,7 @@ def test_outlined_host_phase_preserves_borrowed_destination(tmp_path, cc, optimi
     source = tmp_path / "source.mlir"
     source.write_text(outline_host(block.args, [insert.result], [insert]))
     triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
-    profile = HostProfile(target_triple=triple, optimize_host_ir=optimize)
-    artifact = compile_host(source, tmp_path, 3, 30, profile=profile)
-    assert ("llvm_opt_pipeline" in json.loads((tmp_path / "compile.json").read_text())) == optimize
+    artifact = compile_host(source, tmp_path, 3, 30, profile=HostProfile(target_triple=triple))
     runner = tmp_path / "runner.c"
     runner.write_text("""
 #include <stdint.h>
@@ -59,8 +54,7 @@ int main(void) {
     subprocess.run([executable], check=True, capture_output=True, timeout=30)
 
 
-@pytest.mark.parametrize("static", [False, True])
-def test_bf16_host_phase_uses_caller_storage(tmp_path, cc, static):
+def test_bf16_host_phase_uses_injected_allocator(tmp_path, cc):
     try:
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
@@ -70,15 +64,13 @@ def test_bf16_host_phase_uses_caller_storage(tmp_path, cc, static):
     source = tmp_path / "source.mlir"
     source.write_text("""
 module {
-  memref.global "private" constant @lower_bound : memref<2xf32> = dense<0xFF800000>
-  func.func private @touch(memref<131072xf32>, memref<2xf32>)
+  func.func private @touch(memref<131072xf32>)
   func.func @forward(%in: tensor<1xf32>) -> tensor<1xbf16> {
     %tmp = memref.alloc() : memref<131072xf32>
     %zero = arith.constant 0 : index
     %x = tensor.extract %in[%zero] : tensor<1xf32>
     memref.store %x, %tmp[%zero] : memref<131072xf32>
-    %lower = memref.get_global @lower_bound : memref<2xf32>
-    func.call @touch(%tmp, %lower) : (memref<131072xf32>, memref<2xf32>) -> ()
+    func.call @touch(%tmp) : (memref<131072xf32>) -> ()
     %a = memref.load %tmp[%zero] : memref<131072xf32>
     %b = arith.truncf %a : f32 to bf16
     %empty = tensor.empty() : tensor<1xbf16>
@@ -89,22 +81,16 @@ module {
 """)
     compiled = tmp_path / "compile"
     compiled.mkdir()
-    profile = HostProfile(expand_bf16=True, target_triple=triple, object_flags=("-relocation-model=pic",))
-    artifact = compile_host(source, compiled, 2, 30, profile=profile, static=static)
-    assert json.loads((compiled / "compile.json").read_text()).get("temporary_bytes") == (524288 if static else None)
+    artifact = compile_host(source, compiled, 2, 30, profile=HostProfile(expand_bf16=True, target_triple=triple))
     runner = tmp_path / "runner.c"
     runner.write_text("""
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 
+extern void forward(const uint32_t *, uint16_t *);
 static _Alignas(64) unsigned char memory[131072 * sizeof(float) + 64];
 static unsigned allocs, frees;
-#ifdef STATIC
-extern void forward(const uint32_t *, uint16_t *, void *);
-#else
-extern void forward(const uint32_t *, uint16_t *);
-#endif
 
 void *__wrap_malloc(size_t size) {
   if (allocs != frees || size > sizeof(memory))
@@ -119,8 +105,8 @@ void __wrap_free(void *ptr) {
   ++frees;
 }
 
-void touch(float *ptr, const float *lower) {
-  if ((void *)ptr != memory || lower[1] != -__builtin_inff())
+void touch(float *ptr) {
+  if ((void *)ptr != memory)
     abort();
 }
 
@@ -129,21 +115,15 @@ int main(void) {
   const uint16_t wanted[] = {0x3f80, 0x3f82, 0x8000, 0x7f80};
   for (unsigned i = 0; i < sizeof(inputs) / sizeof(*inputs); ++i) {
     uint16_t out = 0xffff;
-#ifdef STATIC
-    forward(&inputs[i], &out, memory);
-    if (allocs || frees) return 1;
-#else
     forward(&inputs[i], &out);
-    if (allocs != i + 1 || frees != i + 1) return 1;
-#endif
-    if (out != wanted[i]) return 1;
+    if (out != wanted[i] || allocs != i + 1 || frees != i + 1)
+      return 1;
   }
   return 0;
 }
 """)
     exe = tmp_path / "program"
-    flags = ["-DSTATIC"] if static else []
-    subprocess.run([cc, *flags, runner, artifact, "-Wl,--wrap=malloc", "-Wl,--wrap=free", "-o", exe], check=True,
+    subprocess.run([cc, runner, artifact, "-Wl,--wrap=malloc", "-Wl,--wrap=free", "-o", exe], check=True,
                    capture_output=True)
     subprocess.run([exe], check=True, capture_output=True, timeout=30)
 

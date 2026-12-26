@@ -1,18 +1,14 @@
 """Scoring and transfer-admission regressions. These tests never launch Verilator."""
 
-import shutil
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
 import grade
-import numpy as np
 import pytest
 import speed
 
 from merlin.oot.engines import Outcome
 from merlin.oot.grading.run import RunReport
-from merlin.verification.design_reference import scaled_fp8
 
 
 def report(cycles, *, fidelity="cycle-accurate", seed=1, passed=True):
@@ -102,64 +98,6 @@ def test_repeated_call_refreshes_only_live_spans_and_counts_the_wait_once(tmp_pa
             speed.phases(log, cycles, repeated=True)
 
 
-def test_linked_call_counts_host_work_and_cannot_stage_the_intermediate(tmp_path):
-    design = SimpleNamespace(software={"configuration": {"imem_bytes": 32}})
-    inputs = b"\x11" * 4 + b"\x22" * 4
-    args = (tmp_path, design, bytes(4), 0, inputs + b"\xff" * 4, inputs + bytes(4), 8, 4)
-    speed.write_frame(*args, [(0, 8)], more=True)
-    assert speed.write_frame(*args, [(0, 4)], produced=[(4, 4)]) == 4
-    header = (tmp_path / "case.h").read_text()
-    assert "second_initial[] __attribute__((aligned(64))) = {0xeeeeeeee,0xffffffff,0xffffffff}" in header
-    assert "second_live[] __attribute__((aligned(64))) = {0x11111111}" in header
-    calls = "atlas-setup cycles=90\n" + "atlas-call stage=20 upload=5 launch_wait=30 readback=4\n" * 2
-    host = "atlas-host forward=71 pack=13\n"
-    result = speed.phases(calls + host, 202, repeated=False, linked=True)
-    assert (result["forward"], result["pack"]) == (71, 13)
-    assert len(result["calls"]) == 2
-    for log, cycles in ((calls, 118), (calls + host, 118), (calls + host * 2, 202), (calls + host, 292)):
-        with pytest.raises(ValueError, match="inconsistent"):
-            speed.phases(log, cycles, repeated=False, linked=True)
-
-
-@pytest.mark.parametrize(("flag", "rule"), [("FIXED_EXPONENT=-8", -8), ("NEVER_CLIP=0", "reference"),
-                                           ("NEVER_CLIP=1", "never_clip")])
-def test_live_attention_packing_matches_independent_golden(tmp_path, flag, rule):
-    """Tail padding, tie rounding, noncontiguous order and PV scale must all match."""
-    if not (cc := shutil.which("cc")):
-        pytest.skip("requires a host C compiler")
-    source = tmp_path / "probe.c"
-    source.write_text("""
-        #include <math.h>
-        #include <stdint.h>
-        #include <stdio.h>
-        #include <string.h>
-        enum { ROWS=2, COLS=5, TILE=4, TILES_PER_ROW=2, TEMPORARY_BYTES=64,
-               VALUE_EXPONENT=-4, SCALE_POSITION=8 };
-        static uint32_t frame[16];
-        static const unsigned positions[] = {4, 0};
-        #include "attention.h"
-        float __real_expf(float x) { return expf(x); }
-        int main(void) {
-            if (!fread(frame, sizeof(frame), 1, stdin)) return 1;
-            unpack(frame);
-            if (!fwrite(scores, sizeof(scores), 1, stdout)) return 1;
-            memset(frame, 255, sizeof(frame));
-            if (!fread(probabilities, sizeof(probabilities), 1, stdin) || !pack()) return 1;
-            return fwrite(frame, sizeof(frame), 1, stdout) != 1;
-        }
-    """)
-    probe = tmp_path / "probe"
-    subprocess.run([cc, "-O2", "-I", speed.HOST.parent, f"-D{flag}", source, "-lm", "-o", probe], check=True)
-    scores = np.arange(-16, 16, dtype="<f4").reshape(2, 4, 4)
-    raw = (scores.view("<u4") >> 16).astype("<u2").reshape(2, 4, 2, 2).transpose(0, 2, 1, 3)
-    values = np.array([[0, -0., .9375, 1 / 30, 2**-15], [2**-14, .53125, .59375, .375, .125]], dtype="<f4")
-    codes, (shift,) = scaled_fp8(values, 448, rule=rule)
-    tiles = np.pad(codes, ((0, 2), (0, 3))).reshape(4, 2, 4).transpose(1, 0, 2)
-    expected = scores.transpose(1, 0, 2).reshape(4, 8)[:2, :5].tobytes()
-    expected += tiles[::-1].tobytes() + np.full(16, (127 + shift - 4) << 7, dtype="<u2").tobytes()
-    assert subprocess.check_output([probe], input=raw.tobytes() + values.tobytes()) == expected
-
-
 def test_soc_score_uses_only_paired_probes_and_preserves_the_qualification_gate(tmp_path, monkeypatch):
     from placed import confirm_gain
 
@@ -198,32 +136,6 @@ def test_soc_score_uses_only_paired_probes_and_preserves_the_qualification_gate(
     assert not candidate["passed"]  # One program regressed.
     with pytest.raises(ValueError, match="unpaired"):
         speed.placed_panel(design, cases, tmp_path, candidate, seed=42, baseline=(tmp_path, baseline), unpinned=True)
-
-
-def test_linked_workload_has_one_timer_but_two_launches(tmp_path, monkeypatch):
-    choice = SimpleNamespace(engine=SimpleNamespace(name="verilator-atlas", fidelity="cycle-accurate"),
-                             engine_build={"pinned": True}, choice={})
-    monkeypatch.setattr(speed.engines, "select", lambda *args, **kwargs: choice)
-    monkeypatch.setattr(speed.Tools, "find", lambda **kwargs: None)
-    cases = {"qk": {"score_group": "head", "host": {"next": "pv"}}, "pv": {"score_group": "head"}}
-    row = report(230).results[0]
-    row.program = "head"
-    row.profile.update(host={"calls": [{}, {}], "forward": 100, "pack": 30}, handoff_read_bytes=20)
-    monkeypatch.setattr(speed, "measure_attention", lambda *args: row)
-    receipt = {"launches": 1, "profile": {"dma_loads": 2, "dma_stores": 1, "dma_waits": 3}}
-    result = {"panel_sha256": "panel", "passed": True, "checks": [], "summary": "", "cases": dict.fromkeys(cases, receipt)}
-    design = SimpleNamespace(name="atlas")
-    speed.placed_panel(design, cases, tmp_path, result, seed=1, workload=True)
-    metrics = result["metrics"]
-    assert metrics["linked_heads"] == {"head": ["qk", "pv"]}
-    assert metrics["cycles_by_program"] == {"head": 230}
-    assert metrics["launches_by_case"] == {"head": 2}
-    profile = metrics["profile_by_program"]["head"]
-    assert profile["bytes"]["handoff_read_bytes"] == 20
-    assert profile["commands"] == {"dma_loads": 4, "dma_stores": 2, "dma_waits": 6}
-    cases["pv"]["score_group"] = "another"
-    with pytest.raises(ValueError, match="invalid linked"):
-        speed.placed_panel(design, cases, tmp_path, result, seed=1, workload=True)
 
 
 def test_placed_speed_scores_each_graph_once_and_keeps_all_gates():

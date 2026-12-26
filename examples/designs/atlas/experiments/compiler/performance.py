@@ -243,12 +243,9 @@ def _capture(design, directory, name, pairs, quantizer, *, recipe=None, role=Non
     if restore and source.placement["dispatches"] != search["bound_tile_count"] + len(chains):
         raise ValueError("scale restoration was not placed after every K chain")
     write([source], directory / "placed", selected)
-    case = {"program": name, "windows": windows, "tiles": search["bound_tile_count"],
+    return {"program": name, "windows": windows, "tiles": search["bound_tile_count"],
             "retained": len(edges), "role": role, "restored": restore, "scale_bytes": scale_bytes if restore else 0,
-            "resident_inputs": sorted(resident)}
-    if complete and role == "pv" and restore:
-        case["probability_inputs"] = [slot for i in row_ids for slot in panels["lhs", i]]
-    return case, restored
+            "resident_inputs": sorted(resident)}, restored
 
 
 def _shapes(design, geometry):
@@ -318,8 +315,6 @@ def _write_study(destination, panel, programs, checks):
             options["resident_inputs"] = row["resident_inputs"]
         if row.get("soc_probe"):
             options["soc_probe"] = True
-        if "host" in row:
-            options["host"] = row["host"]
         cases.append((name, placed / name / "interface.mlir", root / "bundle", name, options))
     return cases
 
@@ -413,16 +408,9 @@ def emit_workload(design, facts, bundle, destination, quantizer, *, prefix="", r
             names = [f"{name}_left", f"{name}_right"]
             first, scores = _capture(design, destination / names[0], names[0], pairs[:1],
                                      quantizer, recipe=recipe, role=roles[0], complete=True, scale_budget=budget)
-            link = roles == ["qk", "pv"] and first["restored"]
-            activation = bridges[key](scores, directory=destination / names[0] if link else None)
+            activation = bridges[key](scores)
             second, _ = _capture(design, destination / names[1], names[1], [(activation, pairs[1][1])],
                                  quantizer, recipe=recipe, role=roles[1], complete=True, scale_budget=budget)
-            if link and second["restored"]:
-                # V is a packed input. Neither the probabilities nor their observed
-                # exponent are inputs to the measured host computation.
-                value_exponent, = {window["exponents"][1] for window in second["windows"]}
-                first["host"] = {"next": names[1], "inputs": second.pop("probability_inputs"),
-                                 "recipe": panel["quantization"]["recipe"], "value_exponent": value_exponent}
             rows = [first, second]
         else:
             if len(set(roles)) != 1:
