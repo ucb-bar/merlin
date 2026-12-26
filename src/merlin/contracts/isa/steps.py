@@ -1,6 +1,7 @@
 """The steps of an operation (:mod:`.operations`) with what a row leaves out: what each one takes and what its value is called.
 
 ``flow`` lists them, and everything that reads steps starts from there. ``check`` refuses steps that do not fit together.
+``SHOWN`` has the attributes that the index lists and the formats of a row say already, ``NAMED`` those that name indices.
 """
 
 from __future__ import annotations
@@ -19,22 +20,24 @@ LOOKUPS = {"take", "gather", "embedding"}
 RESIZED = {"slice", "repeat", "pad", "pad_reflect", "pad_edge"}
 KEPT = {"copy", "transpose", "broadcast", "expand_dims", "fill", "reverse", "roll", "tril", "triu", "sort", "argsort", "softmax",
         "log_softmax"}
-# What the index lists and the formats of an operation say already.
 SHOWN = {("transpose", "axes"), ("expand_dims", "axis"), ("broadcast", "shape"), ("fill", "shape"), ("reshape", "shape"),
          ("cast", "dtype"), ("bitcast", "dtype")}
-NAMED = {"axis", "axes"}        # attributes that name indices
+NAMED = {"axis", "axes"}
 
 _parse = lru_cache(maxsize=1024)(Expr)
 
 
 @dataclass(frozen=True)
 class Step:
+    """``inputs`` are operands of the row and values of earlier steps, ``result`` is a result of the row or a name for the value.
+    ``axes`` has {index: size} of the value, or None if the index lists do not tell. ``changed`` has {index of the first input:
+    index of the axis with the new size, or None if it is gone}."""
     kind: str
-    inputs: tuple[str, ...]     # operands of the row and values of earlier steps
+    inputs: tuple[str, ...]
     attributes: dict
-    result: str                 # the result of the row that it gives, or a name for its value
-    axes: dict | None = None    # {index: size} of its value, or None if the index lists do not tell
-    changed: dict = field(default_factory=dict)     # {index of the first input: that of the axis with the new size, or None}
+    result: str
+    axes: dict | None = None
+    changed: dict = field(default_factory=dict)
 
 
 def kinds(operation):
@@ -47,7 +50,8 @@ def _listed(operation):
 
 
 def flow(operation):
-    """The steps of an operation, each with its inputs and the name of its value."""
+    """The steps of an operation, each with its inputs and the name of its value. Of two results that no step names, the last step
+    gives the second one and the step before it the first."""
     rows = [step if isinstance(step, dict) else {"kind": step} for step in _listed(operation)]
     operands, results = operation["operands"], operation["results"]
     named, numbers = {row.get("result") for row in rows}, set().union(*(_operands_in(row, operands) for row in rows))
@@ -62,7 +66,6 @@ def flow(operation):
             if function.group == CONVERSION and "scale" in free and "scale" not in inputs:
                 inputs.append("scale")
         free = [name for name in free if name not in inputs]
-        # Of two results, the last step gives the second one and the step before it the first.
         later = len(rows) - 1 - place
         target = results[-1 - later] if later < len(results) and results[-1 - later] not in named else None
         result, attributes = row.get("result") or target or f"#{place}", row.get("attributes", {})
@@ -71,6 +74,19 @@ def flow(operation):
         found.append(Step(row["kind"], tuple(inputs), attributes, result, shape, changed))
         axes[result], last = shape, (result,)
     return found
+
+
+def plain(operation):
+    """Do the steps follow each other as in a row of bare names, on numbers only? A compiler is only offered such rows: a placed
+    operation lists what it computes, but not which step takes which operand, an attribute or a mask."""
+    def order(row):
+        read = [name for name in row["operands"] if name not in row["results"]]
+        places = {name: place for place, name in enumerate([*read, *(step.result for step in flow(row))])}
+        return [([places[name] for name in step.inputs], step.axes) for step in flow(row)]
+
+    return not any(
+        set(step.attributes) - {"axes"} or any(":bool" in role for _, role in zip(step.inputs, COMPUTATIONS[step.kind].operands))
+        for step in flow(operation)) and order(operation) == order({**operation, "steps": kinds(operation)})
 
 
 def steady(operation):
