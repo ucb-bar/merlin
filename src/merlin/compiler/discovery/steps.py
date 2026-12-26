@@ -262,7 +262,8 @@ def _same(actual, expected):
         return False
     if actual.dtype == bool:
         return np.array_equal(actual, expected)
-    return all(np.allclose(actual[part], expected[part], rtol=1e-5, atol=1e-9, equal_nan=True)
+    largest = np.max(np.abs(actual), where=np.isfinite(actual), initial=0)      # (x + 1) * 1e-12 is not x * 1e-12
+    return all(np.allclose(actual[part], expected[part], rtol=1e-5, atol=1e-9 * min(largest, 1), equal_nan=True)
                for part in (slice(8), slice(8, None)))        # most candidates already fail for a few values
 
 

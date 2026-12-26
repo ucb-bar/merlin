@@ -41,6 +41,11 @@ linalg.yield %y : f32"""
     assert names(found(loop(X, clamp))) == [("clamp", [("max", ["less", "select"]), ("min", ["greater", "select"])])]
 
 
+def test_results_close_to_zero_do_not_all_look_the_same():
+    body = "%small = arith.constant 1.0e-12 : f32\n%s = arith.addf %a, %two : f32\n%y = arith.mulf %s, %small : f32\nlinalg.yield %y : f32"
+    assert names(found(loop(X, body))) == ["add", "mul"]
+
+
 def test_an_expression_may_cross_loops():
     first = loop(X, "%n = arith.negf %a : f32\n%y = math.exp %n : f32\nlinalg.yield %y : f32", name="%e")
     second = loop({"b": ("%e", E)}, "%s = arith.addf %b, %one : f32\n%y = arith.divf %one, %s : f32\nlinalg.yield %y : f32")
