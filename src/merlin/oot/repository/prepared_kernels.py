@@ -68,6 +68,11 @@ def _fixture(source, destination, expected=None):
     return {"path": destination.name, "sha256": digest}
 
 
+def batch_index(run, target):
+    """The per-kernel results of a target's batch lift in one CCA run."""
+    return run / "batch" / target.replace("_", "-") / "index.json"
+
+
 def publish_kernels(repository, target, run):
     """Store fixture source, machine input and lift together by kernel name."""
     directory = repository / "kernels"
@@ -79,8 +84,8 @@ def publish_kernels(repository, target, run):
             for name in ("reload", "reuse")
         ]
     else:
-        suite = run / "batch" / ("mx-gemmini" if target == "mx_gemmini" else target)
-        rows = json.loads((suite / "index.json").read_text())
+        index = batch_index(run, target)
+        suite, rows = index.parent, json.loads(index.read_text())
         for row in rows:
             binary = Path(row["input"])
             if target == "atlas":

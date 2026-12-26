@@ -161,11 +161,10 @@ def test_functional_panel_defers_the_tensors_until_a_case_is_built(tmp_path, mon
     artifacts = {name: {"path": path.name, "sha256": sha256_file(path)}
                  for name, path in (("mlir", ir), ("tensors", tensors))}
     source = tmp_path / "gate.json"
+    case = {"comparison": "exact", "family": "test", "inputs": 1, "outputs": 1, "artifacts": artifacts}
     measurement.write(source, {"schema": "merlin.functional_gate.v1", "selected": ["example"],
-                               "uncovered": [], "replay": {"ok": True}, "full_cases": {"example": {
-                                   "comparison": "exact", "family": "test", "inputs": 1, "outputs": 1,
-                                   "artifacts": artifacts,
-                               }}})
+                               "uncovered": [], "replay": {"ok": True},
+                               "full_cases": {"example": case, "additional": case}})
     reads = []
     read = panel.read_npz
 
@@ -176,6 +175,8 @@ def test_functional_panel_defers_the_tensors_until_a_case_is_built(tmp_path, mon
     monkeypatch.setattr(panel, "read_npz", read_fixture)
     [(name, program, load_io)] = panel.load_cases(source, "functional")
     assert name == "example" and program.exact_float and not reads
+    assert [row[0] for row in panel.load_cases(source, "functional", all_functional=True)] == ["example", "additional"]
+    assert not reads
     arguments, goldens = load_io()
     assert reads == [tensors] and arguments[0].tolist() == [1] and goldens[0].tolist() == [2]
 
@@ -216,7 +217,7 @@ def test_runtime_offload_requires_observed_compute_in_the_bound_invocation(tmp_p
     assert not phase.executed_device_work(outcome)
     phase.require_device_work(outcome)
     assert not outcome.passed
-    assert "did not establish Gemmini compute" in outcome.detail
+    assert "did not establish accelerator compute" in outcome.detail
 
 
 def test_dense_receipt_reuses_only_the_same_elf_and_engine(tmp_path):
@@ -243,6 +244,51 @@ def test_dense_receipt_reuses_only_the_same_elf_and_engine(tmp_path):
     assert not measure("other-elf", "engine").reused
     assert not measure("elf", "other-engine").reused
     assert calls == ["elf", "other-elf", "elf"]
+
+
+def test_dense_receipt_replays_offload_evidence_with_a_cached_baseline(tmp_path):
+    from contextlib import nullcontext
+
+    from merlin.oot.engines.drivers.annotated_spike import REPORT, REPORT_SCHEMA
+
+    calls = []
+    window = {"begin_pc": 1, "end_pc": 2}
+    timing = {"schema": REPORT_SCHEMA, "elf_sha256": "elf", "scope_binding": {"elf_sha256": "elf", **window},
+              "counter_windows": [window], "execution_completed": True, "functional_status": "PASS",
+              "timing_complete": True, "estimated_cycles": 128,
+              "feature_counts": {"target.class.compute_ws": 1}}
+
+    def execute(_tools, jobs, _timeout):
+        (job,) = jobs
+        calls.append(job.elf)
+        path = job.elf.parent / REPORT
+        path.write_text(json.dumps(timing))
+        job.outcome.cycles, job.outcome.passed = 128, True
+        job.outcome.profile["report"] = str(path)
+
+    choice = SimpleNamespace(engine=SimpleNamespace(hold=lambda **_: nullcontext(), execute=execute))
+
+    def measure(name):
+        outcome = base.Outcome("forward", "dense", {}, False, sha256="elf")
+        folder = tmp_path / name
+        folder.mkdir()
+        job = SimpleNamespace(outcome=outcome, elf=folder / "forward.elf")
+        panel._execute_baseline(job, choice, None, 5, tmp_path, {"engine": "engine"}, runtime_evidence=True)
+        return outcome
+
+    fresh = measure("fresh")
+    assert phase.executed_device_work(fresh) and not fresh.reused
+    reused = measure("reused")
+    assert reused.reused and phase.executed_device_work(reused)
+    assert reused.profile["target_commands"] == {"compute_ws": 1}
+
+    receipt, = tmp_path.glob("*.json")
+    record = json.loads(receipt.read_text())
+    record["timing"]["elf_sha256"] = "wrong-elf"
+    receipt.write_text(json.dumps(record))
+    assert not measure("wrong-scope").reused
+    assert len(calls) == 2
+
 
 #: Cycles per MAC (per phase: per 1000) by the version's name; "picky" fails the site forward.matmul_1.
 SPEED = {"slow": 4, "fast": 1, "fast_copy": 1, "picky": 2, "broken": 1}

@@ -13,7 +13,7 @@ def _design(spec, design_sha256):
     return design
 
 
-def _integer(design):
+def integer_operands(design):
     return design.numerics["formats"].get("operand", {}).get("kind") == "signed_integer"
 
 
@@ -38,7 +38,7 @@ def quantization_profile(spec, mapping, *, design_sha256, **options):
     design = _design(spec, design_sha256)
     if mapping not in design.software["mappings"]:
         raise ValueError(f"unknown design mapping {mapping!r}")
-    if _integer(design):
+    if integer_operands(design):
         return recipe(design, mapping, **options)
     if "activation" in options or "weight" in options:
         adapter = _block_scaled(design, options)
@@ -60,7 +60,7 @@ def build_quantizer(spec, mapping, *, design_sha256, model=None, calibration_inp
     design = _design(spec, design_sha256)
     if mapping not in design.software["mappings"]:
         raise ValueError(f"unknown design mapping {mapping!r}")
-    if _integer(design):
+    if integer_operands(design):
         if model is None:
             raise ValueError("the INT8 quantizer needs the PyTorch model")
         from m2m.quantize import load_recipe

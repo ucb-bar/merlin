@@ -7,6 +7,7 @@ from pathlib import Path
 
 from merlin.api import load_bundle
 from merlin.common.digest import sha256_file
+from merlin.compiler.discovery.convolution_window import whole_window
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import prepare_program
 
@@ -68,7 +69,10 @@ def _source_pattern(row):
 
 
 def _geometry(dot):
-    """Recover OIHW and the spatial sampling stride of the first im2col tap."""
+    """The kernel, stride, input channels and filters of a convolution with a square window, whole or in taps."""
+    if conv := whole_window(dot):
+        (kernel, width), (stride, across) = conv.window.kernel, conv.window.stride
+        return (kernel, stride, conv.window.input_shape[-1], conv.filters) if (kernel, stride) == (width, across) else None
     op = dot.operands[1].owner
     weight = None
     while getattr(op, "name", None) in _LAYOUT:
@@ -99,8 +103,7 @@ def _residual_patterns(module, phase):
     ops = list(ir.entry_function(module).body.block.ops)
     positions = {id(op): i for i, op in enumerate(ops)}
     for block in residuals(module, phase):
-        relu = ops[block.end]
-        add = relu.operands[0].owner
+        add = ops[block.add]
         branches = []
         for value in add.operands[:2]:
             branch = dependency_slice(value.owner, block.start, positions)

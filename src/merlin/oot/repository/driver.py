@@ -16,6 +16,7 @@ from pathlib import Path
 from xdsl.utils.exceptions import ParseError, VerifyException
 
 from merlin.common import cpu_pool
+from merlin.infra import phase_usage
 from merlin.common.digest import sha256_text, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.infra.toolchains import ToolNotFound
@@ -36,7 +37,9 @@ class CompileSandbox:
 
     def argv(self) -> list[str]:
         access = {p.resolve(): "write" for p in self.writable}
-        access.update((path, "deny") for path in self.denied)
+        # A missing path has nothing to hide during one compile. Naming it would make each sandbox create and
+        # remove a placeholder there, and concurrent sandboxes then fail on each other's.
+        access.update((path, "deny") for path in self.denied if path.exists())
         entries = ", ".join(f'{json.dumps(str(path))}="{mode}"' for path, mode in access.items())
         profile = f'{{extends=":workspace", filesystem={{{entries}}}, network={{enabled=false}}}}'
         return ["codex", "sandbox", "-c", f"permissions.merlin-grade={profile}", "-c",
@@ -47,6 +50,8 @@ class CompileSandbox:
 def _compile_env(repo, values, env, *, temporary_parent=None):
     """Hand the OOT driver legal regions for this input without importing Merlin inside the sandbox."""
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
+    for name in (phase_usage.LOG_ENV, "MERLIN_PROGRESS_TIER", "MERLIN_ROUND_DIR", "MERLIN_SNAPSHOT_DIGEST", "MERLIN_DEVELOPMENT_PROGRESS"):
+        environment.pop(name, None)
     if environment.get("MERLIN_COMPILER_PROFILE") == "native":
         environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
         environment.pop("PYTHONPATH", None)
@@ -127,10 +132,11 @@ def run_command(
     temporary_parent = jail.writable[-1] if jail is not None and jail.writable else None
     try:
         with (_compile_env(repo, values, env, temporary_parent=temporary_parent) as environment,
-              _context(argv, repo, values, environment, temporary_parent=temporary_parent) as invocation):
+              _context(argv, repo, values, environment, temporary_parent=temporary_parent) as supplied,
+              _command_design_context(repo, supplied, environment, temporary_parent) as invocation):
             command = [*(jail.argv() if jail is not None else []),
                        *(a.format(**invocation) if "{" in a else a for a in argv)]
-            with subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            with phase_usage.launch("compile", command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, env=environment, start_new_session=True) as proc:
                 try:
                     stdout, stderr = proc.communicate(timeout=timeout_s)
@@ -146,6 +152,34 @@ def run_command(
         errors = [line.strip() for line in lines if "error" in line.lower()]
         return f"exit {proc.returncode}: " + " | ".join(errors[-2:] or lines[-3:])
     return ""
+
+
+@contextlib.contextmanager
+def _command_design_context(repo, values, environment, directory):
+    """Expose the selected design as data to a compiler that consumes the shared commands level."""
+    from merlin.oot.repository.manifest import SHARED_COMMANDS
+
+    if ("context" not in values or directory is None or not (repo / MANIFEST).is_file()
+            or not any(row.name == SHARED_COMMANDS for row in load(repo).dialects)):
+        yield values
+        return
+    from merlin.contracts import load_design
+    from merlin.contracts.io import write_design
+
+    context = json.loads(Path(values["context"]).read_text())
+    with tempfile.TemporaryDirectory(prefix="merlin-command-design-", dir=directory) as temporary:
+        parent = Path(temporary)
+        for target, original in context.get("designs", {}).items():
+            design = load_design(original)
+            if target != design.name:
+                raise ValueError("compiler context design name differs from its declarations")
+            snapshot = write_design(design, parent / target)
+            context["designs"][target] = str(snapshot)
+            if environment.get("MERLIN_OOT_DESIGN") == original:
+                environment["MERLIN_OOT_DESIGN"] = str(snapshot)
+        path = parent / "context.json"
+        path.write_text(json.dumps(context))
+        yield {**values, "context": str(path)}
 
 
 def _stop_compile(proc: subprocess.Popen) -> None:
@@ -180,8 +214,10 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                          jail: CompileSandbox | None = None) -> str:
     """Check compile.json against the (possibly composed) chain of ``plan``, a composition.Composition."""
     from merlin.oot.grading import forbidden
-    from merlin.oot.repository import command_scf
-    from merlin.oot.repository.hooks import PASS_PROVENANCE, check_record, pass_provenance, staged_pass_names
+    from merlin.oot.repository import command_level, command_scf
+    from merlin.oot.repository.hooks import (
+        PASS_PROVENANCE, check_record, judge_library_passes, pass_provenance, staged_pass_names,
+    )
     from merlin.oot.repository.hooks import load as load_hooks
 
     receipt = out / PASS_PROVENANCE
@@ -219,7 +255,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return f"compile.json schema is not {COMPILE_SCHEMA}"
     if record.get("through") != through:
         return "compile.json reports a different stopping level than requested"
-    if through and (({"artifact", "abi", "device_image", "dispatch_groups", command_scf.FIELD} & record.keys())
+    if through and (({"device_symbols", "artifact", "abi", "device_image", "dispatch_groups", command_scf.FIELD} & record.keys())
                     or record.get("physical_residency_claimed") is not False):
         return "a virtual tile receipt cannot report a physical artifact, ABI or residency"
     stages = record.get("stages") or []
@@ -245,20 +281,33 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         if policy is not None and (hits := forbidden.scan_module(module, policy, policy_dialects)):
             label = f"stage {stage['level']} ({stage['ir']})"
             return f"{forbidden.CODE}: {forbidden.describe_hit(label, hits[0], policy)}"
+        if names.get(stage["level"]) == command_level.DIALECT:
+            continue  # its operations are standard loops and calls; command_level judges what they compute
         if not any(op.startswith(prefix) for op in operations) and not (host_only and stage["level"] != OUTPUT):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
     final = text
     hooks = load_hooks(plan.root, plan.manifest)
     payload = input_sha256 or (sha256_text(interface_text) if interface_text is not None else None)
+
+    def library_verdicts():
+        from merlin.contracts import load_design
+        from merlin.oot.grading.input import design_path
+
+        return judge_library_passes(hooks, record, plan, out,
+                                    lambda: load_design(design_path(plan.manifest.target, design)))
+
     if through:
         passes = staged_pass_names(hooks, through)
         if record.get("passes") != passes or any(op.startswith("merlin_iface.") for op in operations):
             return "the virtual tile receipt does not describe the declared tile conversion"
         if problem := check_record(hooks, record, plan):
             return problem
+        problem, verdicts = library_verdicts()
+        if problem:
+            return problem
         write_pretty_json(receipt, pass_provenance(hooks, record, plan, payload,
                                                  lowering=lowering, lowering_source=lowering_source,
-                                                 input_adapter=input_adapter))
+                                                 input_adapter=input_adapter, verdicts=verdicts))
         return ""
     image_output = plan.manifest.output == DEVICE_IMAGE
     remaining = {level: name for level, name in names.items() if not image_output or level != want[-1]}
@@ -270,6 +319,15 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
     missing = [s.conversion.pass_name for s in plan.steps if s.conversion.pass_name not in reported]
     if missing:
         return f"passes not reported in compile.json: {', '.join(missing)}"
+    generated_host = "device_symbols" in record
+    if generated_host:
+        if (not plan.manifest.outlined_dispatches or plan.manifest.host_compilation != "merlin"
+                or interface_text is None or image_output or record.get("abi") != "merlin.c"):
+            return "device_symbols requires a placed program with shared host compilation"
+        try:
+            _materialize_host(record, out, interface_text, interface_dialects, module)
+        except (KeyError, TypeError, OSError, ValueError, ParseError, VerifyException) as exc:
+            return f"device symbols: {exc}"
     if image_output:
         from merlin.contracts import load_design
         from merlin.oot.grading.input import design_path
@@ -348,6 +406,20 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return "declare host_compilation: merlin to return a host graph"
     if problem := check_record(hooks, record, plan) or check_artifact(record, out) or artifact_problem(record):
         return problem
+    if command_level.DIALECT in names.values() and not host_only:
+        from merlin.contracts import load_design
+        from merlin.oot.grading.input import design_path
+
+        try:
+            if interface_text is None:
+                raise ValueError("a checked command stage requires its placed source")
+            command_level.check(out, record, names, load_design(design_path(plan.manifest.target, design)),
+                                placed_text=interface_text, dialects=interface_dialects)
+        except (KeyError, OSError, TypeError, ValueError, ParseError, VerifyException) as exc:
+            return f"commands level: {exc}"
+    problem, verdicts = library_verdicts()
+    if problem:
+        return problem
     if command_scf.FIELD in record:
         from merlin.contracts import load_design
         from merlin.oot.grading.input import design_path
@@ -365,8 +437,31 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
             return f"command SCF: {exc}"
     write_pretty_json(receipt, pass_provenance(hooks, record, plan, payload,
                                              lowering=lowering, lowering_source=lowering_source,
-                                             input_adapter=input_adapter))
+                                             input_adapter=input_adapter, verdicts=verdicts))
+    if generated_host:
+        from merlin.common.cache import write_artifact
+
+        write_artifact(out / "compile.json", (json.dumps(record, indent=2) + "\n").encode())
     return ""
+
+
+def _materialize_host(record, out, source, dialects, device):
+    """The OOT process names its emitted routines. Merlin owns the host ABI and SCF."""
+    from xdsl.dialects.llvm import FuncOp
+
+    from merlin.common.cache import write_artifact
+    from merlin.oot.repository.dispatch_checks import materialize_program
+
+    if {"host_graph", "program_bindings", "dispatch_groups", "dispatch_lowerings", "artifact"} & record.keys():
+        raise ValueError("choose either automatic host binding or a custom host adapter")
+    defined = {op.sym_name.data for op in device.ops if isinstance(op, FuncOp) and op.body.blocks}
+    placed, _, _, specialized = materialize_program(source, record["device_symbols"],
+                                                   device_symbols=defined, dialects=dialects)
+    placed.verify()
+    path = out / "host.graph.mlir"
+    write_artifact(path, ir.print_generic(placed).encode())
+    record.update(host_graph=path.name, program_bindings=record.pop("device_symbols"),
+                  dispatch_lowerings=specialized)
 
 
 def check_grouped_record(record, design, source, host, device, dialects=()):

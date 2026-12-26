@@ -34,7 +34,64 @@ _CLOCK = "  uint64_t start = cycle();"
 PREPARE = "  merlin_prepare();\n"
 
 
-def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), *, exact_float=False, warmup=False):
+def _word_prepare(name, size):
+    """Complement aligned bytes through alias-safe RV64 words, then handle the byte tail."""
+    # Both arrays have 64-byte alignment: one from the generated C declaration,
+    # the other from embed() below. memcpy preserves each byte on either endianness.
+    return (
+        f"  {{\n"
+        f"    const unsigned char *expected = {name}_expected;\n"
+        f"    unsigned char *output = {name};\n"
+        f"    size_t i = 0;\n"
+        f"    for (; i + sizeof(uint64_t) <= {size}; i += sizeof(uint64_t)) {{\n"
+        f"      uint64_t word;\n"
+        f"      __builtin_memcpy(&word, __builtin_assume_aligned(expected + i, 8), sizeof(word));\n"
+        f"      word = ~word;\n"
+        f"      __builtin_memcpy(__builtin_assume_aligned(output + i, 8), &word, sizeof(word));\n"
+        f"    }}\n"
+        f"    for (; i < {size}; ++i) output[i] = (unsigned char)~expected[i];\n"
+        f"  }}\n"
+    )
+
+
+def _word_check(name, output, elements, element_bytes):
+    """Scan aligned words, then recover exact element counts and the first differing byte on failure."""
+    size = elements * element_bytes
+    return (
+        f"  {{\n"
+        f"    const unsigned char *actual = {name}, *expected = {name}_expected;\n"
+        f"    uint64_t difference = 0;\n"
+        f"    size_t i = 0;\n"
+        f"    for (; i + sizeof(uint64_t) <= {size}; i += sizeof(uint64_t)) {{\n"
+        f"      uint64_t a, e;\n"
+        f"      __builtin_memcpy(&a, __builtin_assume_aligned(actual + i, 8), sizeof(a));\n"
+        f"      __builtin_memcpy(&e, __builtin_assume_aligned(expected + i, 8), sizeof(e));\n"
+        f"      difference |= a ^ e;\n"
+        f"    }}\n"
+        f"    for (; i < {size}; ++i) difference |= actual[i] ^ expected[i];\n"
+        f"    if (difference) {{\n"
+        f"      for (size_t element = 0; element < {elements}; ++element) {{\n"
+        f"        for (size_t byte = 0; byte < {element_bytes}; ++byte) {{\n"
+        f"          size_t offset = element * {element_bytes} + byte;\n"
+        f"          if (actual[offset] == expected[offset]) continue;\n"
+        f"          if (!reported_exact_mismatch) {{\n"
+        f'            printf("{execution.MARKER} first mismatch: output {output} element %lu byte %lu '
+        f'expected=%02x observed=%02x\\n",\n'
+        f"                   (unsigned long)element, (unsigned long)byte,\n"
+        f"                   (unsigned int)expected[offset], (unsigned int)actual[offset]);\n"
+        f"            reported_exact_mismatch = 1;\n"
+        f"          }}\n"
+        f"          ++bad;\n"
+        f"          break;\n"
+        f"        }}\n"
+        f"      }}\n"
+        f"    }}\n"
+        f"  }}\n"
+    )
+
+
+def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), *, exact_float=False, warmup=False,
+            word_poison=False, complete=False):
     """Embed the captured bytes in the ELF. Compare integer and boolean outputs byte for byte, and
     ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does.
 
@@ -42,12 +99,15 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
     ``.incbin``. The outputs themselves are zero-initialized arrays (no bytes in the ELF) that
     ``merlin_prepare()`` sets to the complement of their expected bytes before the clock starts, so
     every output byte starts different from its golden, including zero and NaN results.
+    ``word_poison`` initializes and compares exact outputs in RV64 words. It uses the same bytes,
+    mismatch counts, floating-point tolerances, and timing boundaries.
     """
     if not goldens:
         raise ValueError("whole-phase grading needs at least one stored result")
     if _CLOCK not in execution.HARNESS:
         raise RuntimeError("merlin oot run's harness changed: whole-phase grading cannot place merlin_prepare()")
     asm, declarations, checks, call, prepare_lines = [], [], [], [], []
+    output, has_word_check = 0, False
     payload = dest / "capture.bin"
     with payload.open("wb") as stream:
 
@@ -79,12 +139,18 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
                 declarations.append(
                     f"static unsigned char {name}[{max(value.nbytes, 1)}] __attribute__((aligned(64)));"
                 )
-                prepare_lines.append(
-                    f"  for (size_t i = 0; i < {value.nbytes}; ++i) "
-                    f"{name}[i] = (unsigned char)~{name}_expected[i];\n"
-                )
+                if word_poison:
+                    prepare_lines.append(_word_prepare(name, value.nbytes))
+                else:
+                    prepare_lines.append(
+                        f"  for (size_t i = 0; i < {value.nbytes}; ++i) "
+                        f"{name}[i] = (unsigned char)~{name}_expected[i];\n"
+                    )
                 if value.dtype in FLOAT_CTYPES and not exact_float:
                     checks.append(float_check(name, value, policy))
+                elif word_poison:
+                    checks.append(_word_check(name, output, value.size, value.itemsize))
+                    has_word_check = True
                 else:
                     checks.append(
                         f"  for (size_t i = 0; i < {value.size}; ++i)\n"
@@ -92,8 +158,11 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
                         f"      size_t offset = i * {value.itemsize} + j;\n"
                         f"      if ({name}[offset] != {name}_expected[offset]) {{ ++bad; break; }}\n    }}\n"
                     )
+                output += 1
             else:
                 embed(name, value)
+    if has_word_check:
+        checks.insert(0, "  int reported_exact_mismatch = 0;\n")
     declarations.append("static void merlin_prepare(void) {\n" + "".join(prepare_lines) + "}")
     sources = [dest / "harness.c", dest / "capture.S"]
     sources[1].write_text("\n".join(asm) + "\n")
@@ -104,18 +173,20 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
         + ")"
     )
     template = execution.HARNESS.replace(_CLOCK, PREPARE + _CLOCK, 1)
+    if complete or warmup:
+        # The timed boundary must include the same completion in both modes.
+        completion = '  asm volatile ("fence rw, rw" ::: "memory");\n'
+        template = template.replace("  forward({call});\n", "  forward({call});\n" + completion, 1)
+        template = template.replace(' : "=r"(value));', ' : "=r"(value) :: "memory");', 1)
     if warmup:
         # Adapted from mlsys27/megaphase@06967fa7c warm_profile_harness.py.
         # Keep one direct call to forward in main for Annotated Spike's PC
-        # binding. Gemmini completion is inside both invocation boundaries.
-        completion = '  asm volatile ("fence rw, rw" ::: "memory");\n'
+        # binding. Device completion is inside both invocation boundaries.
         declarations.insert(0, prototype + ";")
         arguments = ", ".join(call)
         declarations.append("__attribute__((noinline, noclone)) static void merlin_warm(void) {\n"
                             f"  forward({arguments});\n{completion}" + "}")
         template = template.replace(PREPARE, PREPARE + "  merlin_warm();\n" + PREPARE, 1)
-        template = template.replace("  forward({call});\n", "  forward({call});\n" + completion, 1)
-        template = template.replace(' : "=r"(value));', ' : "=r"(value) :: "memory");', 1)
     sources[0].write_text(
         "#include <stddef.h>\n"
         + template.format(
@@ -125,6 +196,7 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
             call=", ".join(call),
             checks="".join(checks),
             marker=execution.MARKER,
+            overrun=execution.STACK_OVERRUN_EXIT,
         )
     )
     return sources
@@ -147,9 +219,10 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
     return (
         f"  {{\n    const {ctype} *a = (const {ctype} *){name}, *e = (const {ctype} *){name}_expected;\n"
         f"    double ae = 0, aa = 0, ee = 0, dd = 0; int exact = 1, nonfinite = 0;\n"
+        f"    unsigned long different = 0;\n"
         f"    for (size_t i = 0; i < {value.size}; ++i) {{\n"
         f"      for (size_t j = 0; j < sizeof({ctype}); ++j)\n"
-        f"        if (((const unsigned char *)(a + i))[j] != ((const unsigned char *)(e + i))[j]) exact = 0;\n"
+        f"        if (((const unsigned char *)(a + i))[j] != ((const unsigned char *)(e + i))[j]) {{ exact = 0; ++different; break; }}\n"
         f"      double x = a[i], y = e[i];\n"
         f"      int fx = x - x == 0, fy = y - y == 0;  /* finite: inf - inf and NaN are NaN */\n"
         f"      if (!fx || !fy) {{\n"
@@ -159,7 +232,10 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
         f"      ae += x * y; aa += x * x; ee += y * y; dd += (x - y) * (x - y);\n    }}\n"
         f"    int cosine = aa * ee == 0 ? dd == 0 : ae >= 0 && ae * ae >= {c2!r} * aa * ee;\n"
         f"    int rel = dd <= {r2!r} * (ee == 0 ? 1.0 : ee);\n"
-        f"    if (!exact && (nonfinite || !cosine || !rel)) ++bad;\n  }}\n"
+        f"    if (!exact && (nonfinite || !cosine || !rel)) {{\n"
+        f'      printf("{execution.MARKER} first mismatch: float tensor {name}, %lu/{value.size} bitwise differences, '
+        f'nonfinite=%d cosine_ok=%d rel_l2_ok=%d\\n", different, nonfinite, cosine, rel);\n'
+        f"      ++bad;\n    }}\n  }}\n"
     )
 
 
@@ -198,7 +274,7 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
                   timeout_s=600.0, isa=None, tools=None, unpinned=False, sims=None, design=None, keep=False,
                   jobs: int | None = None, priority: int | None = None, baseline=None,
                   compile_only: bool = False, placement_evidence: bool = False, paired: bool = False,
-                  baseline_receipt=None, qualify_baseline=False, runtime_evidence=False) -> dict:  # fmt: skip
+                  baseline_receipt=None, qualify_baseline=False, runtime_evidence=False, invocation=None) -> dict:  # fmt: skip
     """Compile every prepared phase of ``bundle`` whole, run it on its stored inputs and compare each result.
 
     Phases are worked on at once (:func:`grade`): up to ``jobs``, else up to the engine's
@@ -212,6 +288,9 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     if paired and baseline is None:
         raise ValueError("paired measurement requires a baseline")
     fixed = baseline_receipt is not None or qualify_baseline
+    if invocation and (paired or compile_only or unpinned or fidelity != "cycle-approx" or engine is not None):
+        raise ValueError("explicit whole-phase invocation requires cycle-approx without --paired")
+    protocol = measurement.invocation_protocol(invocation, default_warm=fixed or paired)
     if fixed and (baseline is not None or paired or compile_only or unpinned or program is not None
                   or baseline_receipt is not None and qualify_baseline):
         raise ValueError("qualified phase timing measures a complete bundle on pinned Annotated Spike")
@@ -221,7 +300,7 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
         fidelity = fallback
         if baseline_receipt:
             baseline_receipt = Path(baseline_receipt).resolve(strict=True)
-            check_qualified_baseline(bundle, baseline_receipt, design=design)
+            check_qualified_baseline(bundle, baseline_receipt, target=resolve(repo).manifest.target, design=design, protocol=protocol)
     out = Path(out or _default_out(Path(bundle), engine, fallback)).resolve()
     specs = [str(repo)] if baseline is None else [str(baseline), str(repo)]
     if paired:
@@ -230,7 +309,7 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     grading = grade(specs, bundle, program=program, engine=engine, fidelity=fidelity, sandbox=sandbox, out=out,
                     timeout_s=timeout_s, isa=isa, tools=tools, unpinned=unpinned, sims=sims, design=design, keep=keep,
                     jobs=jobs, priority=priority, places=places, compile_only=compile_only,
-                    placement_evidence=placement_evidence, runtime_evidence=runtime_evidence, paired=paired, warm=fixed,
+                    placement_evidence=placement_evidence, runtime_evidence=runtime_evidence, paired=paired, warm=protocol == measurement.WARM_PROTOCOL,
                     private_inputs=(Path(baseline_receipt).resolve(),) if baseline_receipt else ())  # fmt: skip
     if fixed:
         from merlin.oot.grading import panel
@@ -241,9 +320,9 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
         if qualify_baseline:
             panel.publish_baseline(out / "baseline.json", roster_sha256=cache.sha256(catalog), family="whole-phase",
                                    roster=roster, engine=candidate.engine_build, outcomes=candidate.results,
-                                   compiler_sha256=measurement.compiler_identity(repo))
+                                   compiler_sha256=measurement.compiler_identity(repo), protocol=protocol)
             return grading.verdict_of(0)
-        cases = _phase_baseline(bundle, baseline_receipt, candidate.engine_build, roster)
+        cases = _phase_baseline(bundle, baseline_receipt, candidate.engine_build, roster, protocol)
         reference = replace(candidate, build_error=None, results=[
             execution.Outcome(name, "whole_phase", {}, True, cycles=cases[name]["cycles"],
                               sha256=cases[name]["elf_sha256"]) for name in roster
@@ -254,20 +333,20 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     return grading.verdict_of(len(specs) - 1, None if baseline is None else 0)
 
 
-def _phase_baseline(bundle, receipt, engine, roster):
+def _phase_baseline(bundle, receipt, engine, roster, protocol=measurement.WARM_PROTOCOL):
     from merlin.oot.grading.panel import qualified_baseline
 
     cases = qualified_baseline(Path(receipt), panel_sha256=cache.sha256(bundle / "bundle.json"),
-                               family="whole-phase", engine=engine)
+                               family="whole-phase", engine=engine, protocol=protocol)
     if set(cases) != set(roster):
         raise ValueError("qualified phase baseline must cover every captured phase")
     return cases
 
 
-def check_qualified_baseline(bundle, receipt, *, design=None):
+def check_qualified_baseline(bundle, receipt, *, target, design=None, protocol=measurement.WARM_PROTOCOL):
     admitted = load_bundle(bundle)
-    engine = execution.select("gemmini", fidelity="cycle-approx", tools=execution.Tools.find(), design=design)
-    return _phase_baseline(admitted.path, receipt, engine.engine_build, [p.name for p in admitted.programs])
+    engine = execution.select(target, fidelity="cycle-approx", tools=execution.Tools.find(), design=design)
+    return _phase_baseline(admitted.path, receipt, engine.engine_build, [p.name for p in admitted.programs], protocol)
 
 
 def grade(specs: list[str], bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,
@@ -356,15 +435,14 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     manifests, choice = versions.engine_for(found_versions, fidelity=fidelity, engine=engine, tools=tools,
                                             unpinned=unpinned, sims=sims, design=design)  # fmt: skip
     runner = CompileOnly(choice.engine) if compile_only else choice.engine
-    if warm and (not choice.engine_build.get("pinned") or runner.option.target != "gemmini"
-                 or runner.driver != "annotated-spike" or runner.fidelity != "cycle-approx"):
-        raise ValueError("qualified phase timing requires pinned Gemmini Annotated Spike")
+    if warm and (not choice.engine_build.get("pinned") or runner.driver != "annotated-spike" or runner.fidelity != "cycle-approx"):
+        raise ValueError("qualified phase timing requires pinned Annotated Spike")
     if paired and (compile_only or len(found_versions) != 2 or unpinned or not choice.engine_build.get("pinned")
-                   or runner.option.target != "gemmini" or runner.fidelity != "cycle-approx"
+                   or runner.fidelity != "cycle-approx"
                    or runner.driver != "annotated-spike"):
-        raise ValueError("paired phase measurement requires two Gemmini revisions and pinned Annotated Spike")
-    if placement_evidence and (compile_only or runner.driver != "annotated-spike" or runner.option.target != "gemmini"):
-        raise ValueError("phase placement evidence currently requires Gemmini Annotated Spike execution")
+        raise ValueError("paired phase measurement requires two compiler revisions and pinned Annotated Spike")
+    if placement_evidence and (compile_only or runner.driver != "annotated-spike"):
+        raise ValueError("phase placement evidence requires Annotated Spike execution")
     if runtime_evidence:
         check_runtime_evidence(choice, compile_only=compile_only)
     if places is not None and len(places) != len(found_versions):
@@ -375,7 +453,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         raise ValueError(f"no captured phase matching {program!r}")
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
     cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase,
-                     warmup=paired or warm)
+                     warmup=paired or warm, complete=not compile_only and runner.driver == "annotated-spike")
              for phase in phases]
     costs = [_cost(phase) for phase in phases]
     described = []
@@ -428,6 +506,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
                     )
                     metrics["measurement"] = str(out / measurement.INDEX)
                     result["artifacts"].append({"path": str(out / measurement.INDEX)})
+        result.setdefault("metrics", {})["invocation_protocol"] = measurement.invocation_protocol(None, default_warm=paired or warm)
         return result | {"bundle_sha256": digest, "workload": admitted.workload, "programs": lanes[index].report.programs,
                          "oracle": ORACLE, "out": str(lanes[index].out)}  # fmt: skip
 
@@ -448,7 +527,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
             "cases": described, "compilers": {lane.version.label: measurement.compiler_identity(
                 lane.version.repo, lane.version.commit) for lane in lanes},
             "engine": choice.engine_build, "run": runner.option.run, "isa": isa,
-            "spec": measurement.compiler_identity(design_path("gemmini", design)),
+            "spec": measurement.compiler_identity(design_path(runner.option.target, design)),
             "toolchains": [measurement.toolchain_identity(tools or execution.Tools.find(repo=lane.version.repo))
                            for lane in lanes],
             "core": measurement.compiler_identity(Path(__file__).resolve().parents[2]),
@@ -513,15 +592,15 @@ def executed_device_work(outcome) -> bool:
 
 def check_runtime_evidence(choice, *, compile_only=False) -> None:
     engine = choice.engine
-    if (compile_only or not choice.engine_build.get("pinned") or engine.option.target != "gemmini"
+    if (compile_only or not choice.engine_build.get("pinned")
             or engine.driver != "annotated-spike" or engine.fidelity != "cycle-approx"):
-        raise ValueError("runtime evidence requires execution on pinned Gemmini Annotated Spike")
+        raise ValueError("runtime evidence requires execution on pinned Annotated Spike")
 
 
 def require_device_work(outcome) -> None:
     if outcome.passed and not executed_device_work(outcome):
         outcome.passed = False
-        outcome.detail = "the measured invocation did not establish Gemmini compute"
+        outcome.detail = "the measured invocation did not establish accelerator compute"
 
 
 def _placement_evidence(placement: dict, timing: dict, elf_sha256: str) -> dict:
@@ -540,7 +619,7 @@ def _placement_evidence(placement: dict, timing: dict, elf_sha256: str) -> dict:
     counts = {name.removeprefix("target.class."): count for name, count in features.items()
               if name.startswith("target.class.compute") and type(count) is int and count >= 0}
     computes = sum(counts.values()) if bound and counts else None
-    # The model decodes m, n, k from Gemmini's actual commands. Each selected
+    # The model decodes m, n, k from the actual commands. Each selected
     # integer rank-2 contraction contributes its logical m*n*k once.
     matrix_shapes = (row["shape"] for row in device_sites if row["kind"] == "integer")
     expected_macs = sum(shape[0] * shape[1] * shape[3] for shape in matrix_shapes

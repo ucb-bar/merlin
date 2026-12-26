@@ -110,6 +110,17 @@ def combine(git_dir: Path, base: str, incumbent: str, candidate: str) -> tuple[s
 
 def _merge_file(git_dir: Path, directory: Path, index: Path, path: str, entries: dict) -> bool:
     modes = {mode for mode, _ in entries.values()}
+    if path == "NOTES.md" and {"2", "3"} <= entries.keys() and modes == {"100644"}:
+        # Keep both authors' records even for add/add. Never apply union merging to executable files.
+        try:
+            records = [git(git_dir, "cat-file", "blob", entries[n][1], preserve_whitespace=True) for n in ("2", "3")]
+        except UnicodeDecodeError:
+            return False
+        merged = directory / "notes"
+        merged.write_text("\n\n---\n\n".join(dict.fromkeys(records)))
+        blob = git(git_dir, "hash-object", "-w", "--no-filters", str(merged))
+        git(git_dir, "update-index", "--add", "--cacheinfo", "100644", blob, path, index=index)
+        return True
     if set(entries) != {"1", "2", "3"} or modes not in ({"100644"}, {"100755"}):
         return False
     files = []
@@ -122,10 +133,21 @@ def _merge_file(git_dir: Path, directory: Path, index: Path, path: str, entries:
         files.append(file)
     # merge-file's nonzero status indicates overlapping changes. No repository configuration or merge driver runs.
     merged = subprocess.run(["git", "merge-file", "-p", *files], capture_output=True, cwd=directory, check=False)
-    if merged.returncode:
-        return False
     result = directory / "merged"
-    result.write_bytes(merged.stdout)
+    if not merged.returncode:
+        result.write_bytes(merged.stdout)
+    elif path == "pyproject.toml" and modes == {"100644"}:
+        from merlin.oot.repository.package_merge import merge
+
+        try:
+            text = merge(*(file.read_text() for file in (files[1], files[0], files[2])))
+        except UnicodeDecodeError:
+            return False
+        if text is None:
+            return False
+        result.write_text(text)
+    else:
+        return False
     blob = git(git_dir, "hash-object", "-w", "--no-filters", str(result))
     git(git_dir, "update-index", "--add", "--cacheinfo", next(iter(modes)), blob, path, index=index)
     return True

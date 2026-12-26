@@ -3,17 +3,17 @@
 ::
 
     {"schema": "merlin.oot",
-     "target": "gemmini",
+     "target": "npu",
      "flavor": "xdsl",                       # or "cpp"
      "input": "merlin.placed",            # what Merlin hands the compiler (or "merlin.prepared")
      "accepts": ["dispatch", "dispatch_bias_relu_scale"],  # dispatch forms (merlin.oot.repository.forms)
      "dialects": [                           # ordered from the input side down to the machine
-       {"level": "tile", "name": "gemmini_tile", "path": "dialect/tile", "summary": "..."},
-       {"level": "isa",  "name": "gemmini_isa",  "path": "dialect/isa",  "summary": "..."}],
+       {"level": "tile", "name": "npu_tile", "path": "dialect/tile", "summary": "..."},
+       {"level": "isa",  "name": "npu_isa",  "path": "dialect/isa",  "summary": "..."}],
      "conversions": [                        # exactly one per step of the chain
-       {"from": "input", "to": "tile", "path": "conversion/input_to_tile", "pass": "convert-input-to-gemmini-tile"},
-       {"from": "tile",  "to": "isa",  "path": "conversion/tile_to_isa",   "pass": "lower-gemmini-tile-to-isa"},
-       {"from": "isa",   "to": "llvm", "path": "conversion/isa_to_llvm",   "pass": "convert-gemmini-isa-to-llvm"}],
+       {"from": "input", "to": "tile", "path": "conversion/input_to_tile", "pass": "convert-input-to-npu-tile"},
+       {"from": "tile",  "to": "isa",  "path": "conversion/tile_to_isa",   "pass": "lower-npu-tile-to-isa"},
+       {"from": "isa",   "to": "llvm", "path": "conversion/isa_to_llvm",   "pass": "convert-npu-isa-to-llvm"}],
      "target_pipeline": "dialect/transforms/pipeline.json",
      "compiler": {"build": [], "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}"]}}
 
@@ -65,6 +65,8 @@ from typing import Any
 from merlin.common.text import identifier
 
 SCHEMA = "merlin.oot"
+#: The command level every target shares: Merlin defines its operations and checks what they compute.
+SHARED_COMMANDS = "merlin_commands"
 MANIFEST = "merlin-oot.json"
 FLAVORS = ("cpp", "xdsl")
 # What Merlin can hand a compiler. "merlin.prepared" is the frontend's prepared linalg-on-tensors

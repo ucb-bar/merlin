@@ -13,7 +13,7 @@ format) and ``{out}`` (an empty directory). It must write ``{out}/compile.json``
      "stages": [{"level": "tile", "ir": "ir/1-tile.mlir"},
                 {"level": "isa",  "ir": "ir/2-isa.mlir"},
                 {"level": "llvm", "ir": "ir/3-llvm.mlir"}],
-     "passes": ["convert-input-to-gemmini-tile", "...", "convert-gemmini-isa-to-llvm"]}
+     "passes": ["convert-input-to-npu-tile", "...", "convert-npu-isa-to-llvm"]}
 
 One stage per level of the chain, in order, each pointing at the IR after that
 step. The record may also name an ``artifact``: an object file or assembly
@@ -58,6 +58,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
 from merlin.oot.grading import families
 from merlin.oot.grading.input import compile_case, design_path
@@ -89,11 +90,15 @@ class Program:
     warmup: bool = False
     # The design tile a ``dispatch_tile`` program calls: its operands are drawn inside that tile's domain.
     mapping: str | None = None
+    # Opt-in captured-output initialization before the timed call.
+    word_poison: bool = False
+    complete: bool = False
 
     def describe(self) -> dict:
         """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
         return {"name": self.name, "family": self.family, "shape": self.shape,
                 **({"sampling": self.sampling} if self.sampling is not None else {}),
+                **({"harness": "word_poison"} if self.word_poison else {}),
                 "sha256": hashlib.sha256(self.text.encode()).hexdigest()}  # fmt: skip
 
 
@@ -228,13 +233,41 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         if profile is None:
             profile = grading_profile(design, unit)
         sampling_sha = canonical_sha256(profile) if profile else None
+    if "layer" in kinds:
+        from merlin.contracts import load_design
+
+        path = design_path(unit, design)
+        layers = families.layer_forms(load_design(path) if path.is_dir() else None)
     for i in range(count):
         kind = kinds[i % len(kinds)]
         if kind == "dispatch_elementwise":
-            from merlin.compiler.interface.elementwise import witness
-            from merlin.contracts.numerics.elementwise import UNARY
+            from merlin.compiler.interface import InterfaceError
+            from merlin.compiler.interface.elementwise import pool_witness, sum_witness, witness
+            from merlin.compiler.semantic.convolution import Window2D
+            from merlin.contracts.numerics.elementwise import MAX_POOL, SUM, UNARY
 
             name, row, operation = elementwise[(i // len(kinds)) % len(elementwise)]
+            if operation == SUM:
+                shape = {"rows": rng.randint(1, max_dim), "columns": rng.randint(1, max_dim),
+                         "offset": rng.choice((0, -128, rng.randint(-128, 127)))}
+                programs.append(Program(f"{kind}_{name}_{operation}_{i}",
+                                        sum_witness(selected, name, (shape["rows"], shape["columns"]), shape["offset"]),
+                                        shape, kind, design=design, interface=True))
+                continue
+            if operation == MAX_POOL:
+                while True:  # until the unit's store takes the window
+                    size, stride = rng.randint(1, 4), rng.randint(1, 4)
+                    shape = {"height": rng.randint(size, max(size, max_dim)), "width": rng.randint(size, max(size, max_dim)),
+                             "channels": rng.randint(1, max_dim), "size": size, "stride": stride}
+                    window = Window2D((1, shape["height"], shape["width"], shape["channels"]), (size, size),
+                                      (stride, stride), (1, 1), tuple(rng.randrange(size) for _ in range(4)))
+                    try:
+                        text = pool_witness(selected, name, window)
+                        break
+                    except InterfaceError:
+                        continue
+                programs.append(Program(f"{kind}_{name}_{operation}_{i}", text, shape, kind, design=design, interface=True))
+                continue
             rows = row["max_rows"] if operation in UNARY else rng.randint(1, min(max_dim, row["max_rows"]))
             shape = {"rows": rows, "columns": row["columns"]}
             programs.append(Program(f"{kind}_{name}_{operation}_{i}", witness(selected, name, operation, rows),
@@ -253,9 +286,11 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                                     shape, kind, design=design, interface=outlined, mapping=mapping))
             continue
         if kind in families.FAMILIES:
-            variants = profile["patterns"][kind] if profile else ()
+            variants = profile["patterns"].get(kind, ()) if profile else ()
+            if kind == "layer":  # every form in turn: count draws cover them all
+                variants = [{"pattern": layers[i // len(kinds) % len(layers)], "count": 1}]
             shape, text = families.draw(kind, rng, max_dim, variants)
-            sampling = {"basis": "workload_frequency" if variants else "generic_coverage",
+            sampling = {"basis": "workload_frequency" if variants and kind != "layer" else "generic_coverage",
                         "profile_sha256": sampling_sha}
             programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind, sampling, design=design))
             continue
@@ -331,12 +366,18 @@ def probe(
     report = ProbeReport(seed, programs=[p.describe() for p in programs])
     jail = _jail(deny) if sandbox else None
     if manifest.build:
-        error = _run(manifest.build, repo, {}, timeout_s * 4, jail)
+        with cpu_pool.slot(label="build probe compiler"):
+            error = _run(manifest.build, repo, {}, timeout_s * 4, jail)
         if error:
             report.build_error = error
             return report
-    for program in programs:
-        report.results.append(_compile(repo, manifest, plan, program, timeout_s, jail))
+    from merlin.oot.grading.run import jobs_for, ordered
+
+    def one(program):
+        with cpu_pool.slot(label=f"probe {program.name}"):
+            return _compile(repo, manifest, plan, program, timeout_s, jail)
+
+    report.results = ordered(one, programs, jobs_for(len(programs)))
     _require_input_dependence(report)
     return report
 
@@ -399,19 +440,26 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
 
 
 def _compile(repo: Path, manifest: Manifest, plan, program: Program, timeout_s: float, jail) -> Result:
-    work = Path(tempfile.mkdtemp(prefix="merlin-oot-probe-"))
+    work = Path(tempfile.mkdtemp(prefix="merlin-oot-"))
     try:
         source, out = work / f"{program.name}.mlir", work / "out"
         out.mkdir()
         start = time.monotonic()
         error = compile_case(_run, manifest.compile, repo, plan, program, source, out, timeout_s, jail)
         seconds = round(time.monotonic() - start, 2)
-        detail = error
-        return Result(
-            program.name, program.shape, detail == "", detail, seconds, _final_digest(out) if not detail else None
-        )
+        if not error and (refused := left_out(out)):
+            detail = f"compiled without what Merlin refused: {json.dumps(refused)}"
+        else:
+            detail = error
+        return Result(program.name, program.shape, not error, detail, seconds, None if error else _final_digest(out))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def left_out(out: Path) -> dict:
+    """What each pass of a compile wanted and Merlin refused, by routine."""
+    refused = json.loads((out / "compile.json").read_text()).get("left_out")
+    return refused if isinstance(refused, dict) else {}
 
 
 def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> CompileSandbox:

@@ -1,4 +1,4 @@
-"""Where a target's design lives: the directory with its ``spec/``, ``sims/`` and ``rtl-checks.json``.
+"""Where a target's design lives: the directory with its ``spec/`` and ``sims/``.
 
 An explicit ``--design`` is the only candidate. Otherwise ``$MERLIN_OOT_DESIGN`` (set for a grader
 tier by the architect) comes first, then ``examples/designs/<target>`` in this Merlin checkout; a

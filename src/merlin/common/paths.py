@@ -362,7 +362,12 @@ def tracked_build_dir() -> Path:
 @functools.lru_cache(maxsize=1)
 def _dotenv() -> dict[str, str]:
     """Parse ``<repo>/.env`` (``KEY=VALUE`` lines, ``#`` comments) into a dict. Cached."""
-    return read_dotenv(repo_root() / ".env")
+    try:
+        return read_dotenv(repo_root() / ".env")
+    except PermissionError:
+        # Compiler sandboxes deliberately deny access to checkout secrets.
+        # Explicit environment values remain available to the sandbox.
+        return {}
 
 
 def read_dotenv(p: Path) -> dict[str, str]:

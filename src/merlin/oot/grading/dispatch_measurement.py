@@ -54,17 +54,18 @@ def host_load_encodings(design):
     return instructions
 
 
-def count_weight_commands(tools, artifact, directory, params, arrays, *, weight_arguments, load_instructions,
+def count_weight_commands(tools, artifact, directory, params, arrays, *, weight_arguments, design,
                           host=False, libraries=None, timeout=300):
     """Trace loads whose source address belongs to a bound weight argument."""
-    if not weight_arguments or not load_instructions:
-        raise ValueError("weight tracing requires operand identities and load encodings")
+    if not weight_arguments:
+        raise ValueError("weight tracing requires operand identities")
+    loads = host_load_encodings(design)
     source, elf = directory / "trace.c", directory / "trace.elf"
     source.write_text(rtlchecks.trace_harness("forward", params, arrays))
     if error := tools.link([source, artifact], elf, host=host, link_inputs=libraries):
         raise ValueError(error)
     with run.cpu_pool.slot(label="dispatch weight trace"):
-        trace = rtlchecks.capture(tools, elf, params, "forward", timeout_s=timeout)
+        trace = rtlchecks.capture(tools, elf, params, "forward", timeout_s=timeout, isa=rtlchecks.cpu(design))
     if trace.error or not trace.returned:
         raise ValueError(trace.error or "weight-load trace did not return from forward")
     weights = [(trace.params[i]["address"], arrays[i].nbytes) for i in weight_arguments]
@@ -73,7 +74,7 @@ def count_weight_commands(tools, artifact, directory, params, arrays, *, weight_
         if event["op"] != "rocc":
             return False
         return (any(base <= event["rs1"] < base + size for base, size in weights)
-                and any(event["insn"] & mode["mask"] == mode["match"] for mode in load_instructions))
+                and any(event["insn"] & mode["mask"] == mode["match"] for mode in loads))
 
     return {
         "weight_loads": sum(weight_load(event) for event in trace.events),
@@ -138,7 +139,7 @@ def measure(request):
     text = str(module)
     host = manifest.input in PLACED_INPUTS and not forms_of(text)
     timeout = float(os.environ.get("MERLIN_DISPATCH_ENGINE_TIMEOUT", "300"))
-    with tempfile.TemporaryDirectory(prefix="merlin-oot-dispatch-") as temp:
+    with tempfile.TemporaryDirectory(prefix="merlin-oot-") as temp:
         dest = Path(temp)
         if host:
             from merlin.contracts import load_design
@@ -257,7 +258,6 @@ def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arr
         units = module.attributes.get(UNITS, module.attributes.get("merlin_iface.units"))
         if design.sha256 != units.data[manifest.target].data:
             raise ValueError("trace ISA differs from the placed design")
-        loads = host_load_encodings(design)
         original = Path(request["prepared"])
         if sha256_file(original) != request["prepared_sha256"]:
             raise ValueError("weight trace source differs from the pinned prepared IR")
@@ -265,7 +265,7 @@ def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arr
         params = run.signature(text)
         artifact, libraries = run._grading_artifact(dest / "trial/compile", record, len(params), tools, repo)
         trace = count_weight_commands(tools, artifact, dest, params, arrays, weight_arguments=(operand,),
-                                      load_instructions=loads, libraries=libraries, timeout=timeout)
+                                      design=design, libraries=libraries, timeout=timeout)
     return result, trace
 
 

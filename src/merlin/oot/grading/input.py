@@ -43,7 +43,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
                 raise hooks.HookRefusal([message for _, message in controls.problems])
             profile = (env or {}).get("MERLIN_COMPILER_PROFILE", os.environ.get("MERLIN_COMPILER_PROFILE"))
             placement = controls.plan["placement"]
-            if profile in ("framework", "dispatch") and controls.plan.get("transforms"):
+            if profile in hooks.WITHOUT_LIBRARY and controls.plan.get("transforms"):
                 raise hooks.HookRefusal(["this condition excludes optional shared library passes"])
             if profile == "framework" and (placement.get("automatic") is not None or placement.get("shared_operands")):
                 raise hooks.HookRefusal(["this condition uses basic placement without optional optimization policies"])

@@ -459,3 +459,20 @@ def test_the_shipped_rtl_simulators_declare_their_host_limits():
                          ("mx_gemmini", "verilator-mx")):  # fmt: skip
         concurrency, cpus = base.run_limits(declarations.option(DESIGNS / design / "sims", name).run)
         assert concurrency and 1 <= concurrency <= 32 and cpus >= 1
+
+
+def test_busy_units_are_read_from_a_text_report_and_classified_by_the_declaration(tmp_path):
+    option = declarations.option(DESIGNS / "mx_gemmini" / "sims", "spike-mx-timed")
+    (tmp_path / "gemmini-perf.txt").write_text(  # an MX-Gemmini run of a 23x10x18 product, abridged
+        "gemmini perf [mx_rocket]: 24 commands, 0 loops, 4 fences; last activity 1212; host stalled 636 cycles\n"
+        "  mesh: 4 tiles, 92 busy cycles; VPU: 0 commands\n"
+        "  memory: L2 89 hits (27 on a pending fill), 7 misses; bus busy 162, DRAM busy 240 cycles\n")
+    job = engines.Job(tmp_path / "p.elf", tmp_path, "mx_gemmini", None)
+    assert engines.build(option).profile(job, "")["busy_cycles"] == {"mesh": 92, "bus": 162, "dram": 240}
+    raw = {"name": "x", "driver": None}
+    where = {"fidelity": "cycle-approx", "target": "t", "file": tmp_path / "f.json", "rank": 0}
+    for run, message in (({"units": {"magic": []}}, "run.units names ['magic']"),
+                         ({"placement_cycles": -1}, "run.placement_cycles is a number of cycles"),
+                         ({"busy": {"mesh": "busy"}}, "needs one group")):
+        with raises(ValueError, contains=message):
+            declarations.Option.parse({**raw, "run": run}, **where)

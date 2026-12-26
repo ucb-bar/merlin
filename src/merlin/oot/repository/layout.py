@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
 
-from merlin.oot.repository.manifest import MANIFEST, Manifest, ManifestError, load
+from merlin.oot.repository.manifest import MANIFEST, SHARED_COMMANDS, Manifest, ManifestError, load
 
 REQUIRED = ("README.md", "dialect", "conversion", "global-opt", "tools", "tests")
 GLOBAL_OPT = ("fusion", "heuristics", "quantization")
@@ -264,6 +264,8 @@ def _dialects(repo: Path, m: Manifest, report: Report) -> None:
         if not path.is_relative_to(repo / "dialect") or not path.is_dir():
             report.error("dialect", f"dialect level {d.level}: {d.path} must be a directory under dialect/")
             continue
+        if d.name == SHARED_COMMANDS:
+            continue  # Merlin defines this level's operations
         if not any(declares_op(source) for source in _sources(path, m.flavor)
                    if source.suffix in {".td", ".py"}):
             kind = "a TableGen op definition (def X : ...Op<...>)" if m.flavor == "cpp" else "an @irdl_op_definition op"

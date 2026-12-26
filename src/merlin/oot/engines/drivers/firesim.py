@@ -14,9 +14,8 @@ The declaration's ``run`` names the ``wrapper``, the AWS ``region``, the ``resul
 ``batch`` (ELFs per submission) and ``max_cycles``; ``remote`` the platform identifiers a run
 must report (hardware config, AGFI, host clock).
 
-Fidelity ``fpga-sim`` is for final tiers only. It refuses to run unless ``MERLIN_FINAL=1`` (set for
-a final grader tier) or ``MERLIN_ALLOW_FPGA=1`` is in the process environment (never read
-from ``.env``), so an in-loop tier cannot hold the single F2. A busy slot or a failing
+In a study, FireSim requires the frozen held-out evaluator. A standalone
+operator may explicitly opt in outside a study. A busy slot or a failing
 wrapper is a grader error (:class:`EngineUnavailable`, a ``ToolsMissing``); a program
 the stall watchdog kills is a failing program. The wrapper runs in its own session and is
 never killed, so it always tears the F2 down itself.
@@ -28,7 +27,6 @@ compare with cycle-accurate ones.
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 import subprocess
 import time
@@ -270,11 +268,7 @@ def locate(s3, prefix: str, files: list[str], keys: list[str]) -> dict[str, Slot
             if len(runs_seen) == 3 or len(found) == len(files):
                 break
             runs_seen.append(run_dir)
-        try:
-            arguments = shlex.split(s3.read(script), comments=True)
-        except ValueError:
-            continue
-        for arg in arguments:
+        for arg in s3.read(script).split():  # the command is quoted twice, so its words are not the shell's
             if arg.startswith("+prog0=elf-run"):
                 slot, dash, file = arg.removeprefix("+prog0=elf-run").partition("-")
                 if dash and slot.isdecimal() and file in files and file not in found:
@@ -325,7 +319,10 @@ class FireSim(Engine):
 
     # The single F2 serves the whole machine: refuse anything that is not a final tier or an explicit opt-in.
     def check(self) -> str:
-        if os.environ.get("MERLIN_FINAL") != "1" and os.environ.get(ALLOW_ENV) != "1":
+        if "MERLIN_LOOP_WORKSPACE" in os.environ:
+            if os.getenv("MERLIN_FINAL") != "1" or os.getenv("MERLIN_FROZEN_EVALUATION") != "1":
+                raise EngineUnavailable("FireSim requires a frozen compiler outside the authoring loop")
+        elif os.environ.get("MERLIN_FINAL") != "1" and os.environ.get(ALLOW_ENV) != "1":
             raise EngineUnavailable(
                 f"firesim runs only in final grader tiers (MERLIN_FINAL=1) or with {ALLOW_ENV}=1: the machine has one "
                 "F2 and a job holds it for minutes"

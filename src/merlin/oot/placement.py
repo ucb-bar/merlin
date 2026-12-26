@@ -84,8 +84,26 @@ class PlacedProgram:
                 "image_permutation": conv.image_permutation, "weight_permutation": conv.weight_permutation,
                 "transpose_output": conv.transpose_output,
             }
-        elif dispatch.is_elementwise:
+        if dispatch.is_elementwise:
             row["elementwise"] = asdict(dispatch.elementwise())
         elif not dispatch.is_tile:
             row["projections"] = [asdict(product) for product in dispatch.projections()]
+        if not (dispatch.is_tile or dispatch.is_elementwise):
+            _check_products(dispatch, row)
         return row
+
+
+def _check_products(dispatch, row):
+    """Fail before target codegen if the exported ABI lost an output or its arithmetic."""
+    products = row.get("projections", ())
+    fields = {"operands", "bias", "scale", "relu"}
+    if len(products) != len(dispatch.call.results) or any(not fields <= p.keys() for p in products):
+        raise ValueError("each contraction result requires a complete projection")
+    if dispatch.schedule:
+        # Compare the wire representation to the actual window body, independently
+        # of how the projection builder mapped that body to a product.
+        expected = asdict(dispatch.window_readout()) | {
+            "operands": (0, 1), "bias": 2 if len(dispatch.call.operands) == 3 else None,
+        }
+        if products != [expected]:
+            raise ValueError("exported window projection disagrees with placed arithmetic")

@@ -1,8 +1,7 @@
 """The design's forbidden instructions in what an out-of-tree compiler emits.
 
 A design's ISA may forbid its compilers some instructions (``isa.<instruction>.compiler_use``,
-:mod:`merlin.contracts.isa.policy`): Gemmini forbids its hardware loops, ``LOOP_WS`` and
-``LOOP_CONV_WS`` with their configuration commands, which MX-Gemmini allows. They stay in the
+:mod:`merlin.contracts.isa.policy`), such as hardware loops whose commands no compiler planned. They stay in the
 generated machine dialect, so a compiler can name and recognize them, but a compiled program must
 not issue them. A design that forbids nothing is not scanned.
 
@@ -19,7 +18,7 @@ when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wr
 A finding is an error; a program the compiler could not compile is not checked (a warning) and is
 left to the ``probe`` tier. Whole-phase qualification scans the compile it already does
 (:func:`fail_outcome`). The ``rtl-checks`` tier independently traces the commands ``forward()``
-issues and reports forbidden ones (:func:`rtl_check`).
+issues and reports forbidden ones (:mod:`merlin.oot.grading.command_checks`).
 """
 
 from __future__ import annotations
@@ -209,7 +208,7 @@ def check_assembly(path: Path, policy: Policy, repo: Path, *, timeout_s: float,
 
     try:
         tools = Tools.find(repo=repo)
-        with tempfile.TemporaryDirectory(prefix="merlin-oot-policy-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="merlin-oot-") as scratch:
             obj = Path(scratch) / path.with_suffix(".o").name
             sandbox = jail.with_scratch(Path(scratch)) if jail is not None else None
             argv = (str(tools.cc), *tools.cflags, "-c", "{assembly}", "-o", "{object}")
@@ -264,7 +263,7 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
             findings.append(("warning", CODE, f"not checked against {rules}: {program.name} was not compiled "
                                               f"within the {budget_s:.0f} s budget"))
             continue
-        work = Path(tempfile.mkdtemp(prefix="merlin-oot-forbidden-"))
+        work = Path(tempfile.mkdtemp(prefix="merlin-oot-"))
         try:
             source, out = work / f"{program.name}.mlir", work / "out"
             out.mkdir()
@@ -318,29 +317,5 @@ def _stages(out: Path) -> list[tuple[str, Path]] | None:
     return [(label, path) for label, path in rows if path.resolve().is_relative_to(out.resolve()) and path.is_file()]
 
 
-def rtl_check(commands: list, checks: list, policy: Policy):
-    """The ``forbidden_instructions`` check of ``merlin oot rtl-checks`` on one traced command stream.
-
-    Each command word is decoded with the design's catalog. A forbidden command fails the
-    check, and the store-coverage check it makes undecidable says why it was not run.
-    """
-    from merlin.oot.grading.rtlchecks import Check, _where
-
-    cid = "forbidden_instructions"
-    bad = [(c, policy.instruction(c.instruction)) for c in commands]
-    bad = [(c, instruction) for c, instruction in bad if instruction]
-    if not bad:
-        return Check(cid, "error", "pass", f"no command is one the design forbids ({len(policy.rules)} forbidden)")
-    names = sorted({instruction for _, instruction in bad})
-    sources = sorted({policy.rules[instruction].source for instruction in names})
-    for check in checks:
-        if check.id == "output_store_coverage" and check.status == "not_run" and any(n in check.message for n in names):
-            check.message += f"; the design forbids them ({cid})"
-    return Check(cid, "error", "fail",
-                 f"{len(bad)} command(s) issue {', '.join(names)}, forbidden by {', '.join(sources)}",
-                 expected="no forbidden command", got=_where([c for c, _ in bad]),
-                 fix_hint=f"issue only instructions the design allows; {policy.rules[names[0]].reason}")
-
-
 __all__ = ["CODE", "Policy", "check_assembly", "check_binary", "check_repository", "describe_hit", "fail_outcome", "load",
-           "rtl_check", "scan", "scan_module", "spec_dir"]
+           "scan", "scan_module", "spec_dir"]

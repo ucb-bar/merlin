@@ -43,7 +43,8 @@ class Bucket:
         }
         for slot, (file, log) in enumerate(logs.items()):
             run = f"{PREFIX}2026-11-29--07-55-00-elf-run/elf-run{slot}/"
-            self.objects |= {run + "sim-run.sh": f"sudo ./FireSim-f2 +slotid=0 +prog0=elf-run{slot}-{file}",
+            self.objects |= {run + "sim-run.sh": "#!/usr/bin/env bash\nscreen -S fsim0 -d -m bash -c \"script -f -c 'stty intr ^] && sudo "
+                             f"./FireSim-f2 +slotid=0 +prog0=elf-run{slot}-{file}   && stty intr ^c' uartlog\"; sleep 1\n",
                              run + "uartlog": log, run + "HW_CFG_SUMMARY": hw}  # fmt: skip
 
     def list(self, url):
@@ -309,3 +310,15 @@ def test_a_pinned_platform_can_require_reported_identity(tmp_path, monkeypatch):
     assert engine.engine_build()["pinned"] is False
     with raises(firesim.PinMismatch, contains="agfi"):
         engine.execute(None, jobs(tmp_path, 1), 300)
+
+
+def test_firesim_refuses_authoring_and_intermediate_confirmation(monkeypatch):
+    engine = firesim.FireSim(OPTION, which=lambda name: name, aws_check=lambda: None, s3=object())
+    monkeypatch.setenv("MERLIN_LOOP_WORKSPACE", "compiler")
+    monkeypatch.setenv("MERLIN_ALLOW_FPGA", "1")
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    monkeypatch.delenv("MERLIN_FROZEN_EVALUATION", raising=False)
+    with raises(firesim.EngineUnavailable, contains="frozen compiler"):
+        engine.command(None, Path("x.elf"))
+    monkeypatch.setenv("MERLIN_FROZEN_EVALUATION", "1")
+    assert engine.command(None, Path("x.elf"))[0] == "fpga-run-elf"

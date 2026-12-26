@@ -16,9 +16,9 @@ def test_the_checkout_is_found_from_any_working_directory(tmp_path, monkeypatch)
 
 
 def test_a_spec_directory_in_the_environment_finds_its_design(monkeypatch):
-    """Agent runs set MERLIN_OOT_DESIGN to the design's spec views; sims/ and rtl-checks.json sit beside them."""
+    """Agent runs set MERLIN_OOT_DESIGN to the design's spec views; sims/ sits beside them."""
     spec = ROOT / "examples" / "designs" / "gemmini" / "spec"
     monkeypatch.setenv(designs.ENV, str(spec))
-    found, _ = designs.find("gemmini", "rtl-checks.json")
-    assert found == spec.parent / "rtl-checks.json"
+    found, _ = designs.find("gemmini", "circt.json")
+    assert found == spec.parent / "circt.json"
     assert designs.candidates("gemmini")[:2] == [spec, spec.parent]

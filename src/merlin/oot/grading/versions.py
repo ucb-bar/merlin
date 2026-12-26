@@ -288,6 +288,52 @@ def compare(labels: list[str], reports: list[RunReport], baseline: int = 0) -> d
             "speedup": speedup, "speedup_by_program": by_program}  # fmt: skip
 
 
+def decide(grading: Grading, noise: int = 0) -> dict:
+    """Whether the last version of an A/B grading is worth keeping over the baseline: ``{decision, reason}``.
+
+    ``keep``: every program is correct and timed on both, some are faster and none is slower.
+    ``drop``: an output became wrong, or some are slower and none faster. ``mixed``: some faster, some slower.
+    ``no_change``: the generated code is byte-identical. ``too_close``: every difference is within ``noise``
+    cycles, what moving identical code in memory can cost (the engine's ``run.placement_cycles``); a smaller
+    difference never counts as faster or slower. ``inconclusive``: the two cannot be compared.
+    """
+    comparison = grading.comparison()
+    base, label = comparison["baseline"], grading.labels[-1]
+    before, after = grading.reports[grading.baseline], grading.reports[-1]
+    rows = comparison["cycles"]
+
+    def said(decision, reason):
+        return {"decision": decision, "reason": reason}
+
+    for report, which in ((before, base), (after, label)):
+        if report.build_error:
+            return said("inconclusive", f"{which} does not build: {report.build_error}")
+    passed = [{r.program for r in report.results if r.passed} for report in (before, after)]
+    if broken := sorted(passed[0] - passed[1]):
+        return said("drop", f"{label} is wrong on {', '.join(broken)}, which {base} gets right")
+    if wrong := sorted(set(comparison["programs"]) - passed[0]):
+        return said("inconclusive", f"{base} is wrong on {', '.join(wrong)}: fix that first")
+    if not rows:
+        return said("inconclusive", "no program was compared")
+    digests = [{r.program: r.sha256 for r in report.results} for report in (before, after)]
+    if digests[0] == digests[1] and all(digests[0].values()):
+        return said("no_change", "both versions generate byte-identical code for these programs; "
+                                 "the pass did nothing here, so try programs it applies to")
+    if untimed := sorted(p for p, row in rows.items() if not (row[base] and row[label])):
+        return said("inconclusive", f"no cycles for {', '.join(untimed)}")
+    faster = sorted(p for p, row in rows.items() if row[base] - row[label] > noise)
+    slower = sorted(p for p, row in rows.items() if row[label] - row[base] > noise)
+    if faster and slower:
+        return said("mixed", f"faster on {', '.join(faster)} but slower on {', '.join(slower)}: "
+                             "restrict the pass to the programs it helps")
+    if slower:
+        return said("drop", f"slower on {', '.join(slower)}")
+    if not faster:
+        return said("too_close", f"no program changed by more than {noise} cycles, which the code's address alone can "
+                                 "cost: compare larger programs, or ones the pass should help more")
+    return said("keep", f"faster on {len(faster)} of {len(rows)} programs and slower on none")
+
+
 @dataclass
 class Lane:
     """One version's share of the grading: its programs, where each goes, and what it shares with other lanes."""

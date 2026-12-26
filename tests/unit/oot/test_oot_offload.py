@@ -28,7 +28,7 @@ def test_no_accelerator_command_fails():
 
 def test_outputs_right_without_the_accelerator_fail():
     result = _judge("merlin-oot-offload commands=12 right=3 total=4\n")
-    assert not result.passed and "host core computed them" in result.detail
+    assert not result.passed and "Insufficient evidence" in result.detail
     assert (result.commands, result.right, result.total) == (12, 3, 4)
 
 
@@ -41,8 +41,8 @@ def test_the_threshold_is_configurable():
     assert not _judge("merlin-oot-offload commands=5 right=1 total=4\n", fraction=0.25).passed
 
 
-def test_a_program_spinning_on_commands_depends_on_the_accelerator():
-    assert _judge("", offload.SPIN_EXIT).passed
+def test_spinning_is_inconclusive():
+    assert not _judge("", offload.SPIN_EXIT).passed
 
 
 def test_a_program_that_never_returns_or_traps_fails():
@@ -106,3 +106,48 @@ def test_doctor_requires_the_bundle_a_qualify_tier_grades(monkeypatch, tmp_path)
     assert doctor._qualify_bundle(tiers["model"]).status == "fail"
     (tmp_path / "bundle.json").write_text("{}")
     assert doctor._qualify_bundle(tiers["whole-phase"]).status == "ok"
+
+
+def test_witness_selection_keeps_masked_trial_and_two_live_draws():
+    from merlin.oot.grading.families import residual_program
+    from merlin.oot.grading.probe import Program
+
+    shape = {"cm": 16, "f": 1, "ho": 4, "wo": 1, "shortcut": "identity"}
+    program = Program("test", residual_program(shape), shape, "residual")
+    rows = list(offload.witnesses(program, "unused", {}, 1, 2))
+    assert [(offset, [int(m.sum()) for m in masks]) for offset, _, _, masks in rows] == [
+        (0, [0, 0]), (1, [1, 1]), (2, [2, 2]),
+    ]
+    assert not _judge("merlin-oot-offload commands=9 right=0 total=0").passed
+    assert not _judge("merlin-oot-offload commands=9 right=0 total=4", 1).passed
+
+
+def test_clipped_and_rounded_products_are_masked_after_epilogue():
+    from merlin.oot.grading.probe import matmul_program
+    from merlin.verification import reference
+    from merlin.verification.interface import commit
+
+    module = reference.parse(matmul_program(1, 1, 4))
+    x = [np.array([[1]], np.int8), np.array([[-1, 1, 5, 9]], np.int8)]
+    bias = np.array([[0, 0, 0, 300]], np.int32)
+    def output(values):
+        return commit(values[0] + bias, ["relu", "scale"], 0.5)
+    actual = output(reference.evaluate(module, x))
+    control = output(reference.without_products(module, x))
+    assert actual.tolist() == [[0, 0, 2, 127]]
+    assert (actual != control).tolist() == [[False, False, True, False]]
+
+
+def test_dma_store_retains_device_provenance():
+    from merlin.oot.grading.rtlchecks import parse_log
+
+    lines = [
+        "core 0: 3 0x10 (0x13) x1 0x40",
+        "core 0: 0x20 (0x7b)",
+        "core 0: 3 0x20 (0x7b) mem 0x80 0xaa",
+        "core 0: 0x24 (0x23)",
+        "core 0: 3 0x24 (0x23) mem 0x80 0x77",
+        "core 0: 0x40 (0x13)",
+    ]
+    trace = parse_log(lines, 32, [], "probe", routines=frozenset())
+    assert trace.returned and [e["op"] for e in trace.events] == ["rocc", "device_store", "store"]

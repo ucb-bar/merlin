@@ -8,10 +8,12 @@ from urllib.parse import quote
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.common.paths import model2mlir_dir, repo_root
 from merlin.contracts import load_design
+from merlin.oot.designs import root as design_root
 from merlin.oot.repository.aten_witnesses import publish_aten, publish_source, registry_bundle
 from merlin.oot.repository.dispatch_catalog import choices
 from merlin.oot.repository.manifest import MANIFEST, load
-from merlin.oot.repository.prepared_kernels import KERNEL_FIXTURE_POLICY, publish_kernels
+from merlin.oot.repository.prepared_kernels import KERNEL_FIXTURE_POLICY, batch_index, publish_kernels
+from merlin.oot.repository.torchao_adapter import integer_operands
 
 
 def _read(path):
@@ -200,7 +202,9 @@ def _frontend_page(repository, root, target, evidence, quantization):
     entries.append(("TorchAO walkthrough", checkout / "examples/tutorials/01a-nums-to-torchao.ipynb"))
     entries.append(("Design-to-TorchAO adapter", checkout / "src/merlin/compiler/quantization/torchao.py"))
     frontend = model2mlir_dir() or checkout.parent / "model2mlir"
-    source = frontend / "m2m/quantize" / ("pt2e.py" if target == "gemmini" else "authored.py")
+    spec = design_root() / target / "spec"
+    integer = spec.is_dir() and integer_operands(load_design(spec))
+    source = frontend / "m2m/quantize" / ("pt2e.py" if integer else "authored.py")
     if source.is_file():
         entries.append(("TorchAO quantizer class", source))
     if evidence["spec"]:
@@ -215,12 +219,13 @@ def _frontend_page(repository, root, target, evidence, quantization):
             entries.insert(0, ("Build the TorchAO quantizer", module))
     if quantization is not None:
         base = Path(quantization).resolve(strict=True)
-        folder = base / ("atlas-mxu0" if target == "atlas" else target)
-        entries.extend((str(path.relative_to(folder)), path) for path in sorted(folder.rglob("*"))
-                       if path.name in ("annotations.json", "recipe.json", "torchao.fx.py", "deployed.fx.py")
-                       and "physical" not in path.relative_to(folder).parts)
-        if not folder.is_dir():
-            raise FileNotFoundError(folder)
+        folders = [path for path in sorted(base.iterdir()) if path.is_dir() and path.name.partition("-")[0] == target]
+        if not folders:
+            raise FileNotFoundError(base / target)
+        for folder in folders:
+            entries.extend((str(path.relative_to(folder)), path) for path in sorted(folder.rglob("*"))
+                           if path.name in ("annotations.json", "recipe.json", "torchao.fx.py", "deployed.fx.py")
+                           and "physical" not in path.relative_to(folder).parts)
     _files_page(repository / "frontend", "TorchAO capture and recipe admission", entries)
 
 
@@ -277,16 +282,13 @@ def candidates(program=None, *, kind=None):
 
 
 def _cca_page(repository, target, cca):
-    from merlin.oot.designs import root as design_root
-
     design = design_root() / target
     entries = [(name, design / name) for name in ("cca.json", "cca-sources.json") if (design / name).is_file()]
     if cca is not None:
         base = Path(cca).resolve(strict=True)
-        folder = base / {"gemmini": "reuse", "atlas": "batch/atlas", "mx_gemmini": "batch/mx-gemmini"}[target]
-        artifact = folder / ("lifted.json" if target == "gemmini" else "index.json")
-        if not artifact.is_file():
-            raise FileNotFoundError(artifact)
+        artifact = next((path for path in (batch_index(base, target), base / "reuse/lifted.json") if path.is_file()), None)
+        if artifact is None:
+            raise FileNotFoundError(batch_index(base, target))
         entries.append(("Saved CCA results", artifact))
     _files_page(repository / "experiment/cca", "CCA kernel fixtures", entries,
                 introduction=KERNEL_FIXTURE_POLICY)

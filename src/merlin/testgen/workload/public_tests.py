@@ -13,7 +13,8 @@ SCHEMA = "merlin.public_tests.v1"
 CAPTURE_FILES = ("program.py", "program.pt2", "inputs.npz")
 
 
-def publish(bundle: Path, destination: Path) -> None:
+def publish(bundle: Path, destination: Path, design: Path | None = None) -> None:
+    """Write the bundle's programs and, given a ``design``, one small layer for every form its readouts allow."""
     loaded = load_bundle(bundle)
     destination.mkdir(parents=True)
     files = {}
@@ -29,9 +30,21 @@ def publish(bundle: Path, destination: Path) -> None:
         for name in CAPTURE_FILES:
             if name in row["files"]:
                 shutil.copyfile(source / name, directory / name)
-        for file in directory.iterdir():
-            files[file.relative_to(destination).as_posix()] = sha256_file(file)
+    for layer in _layers(design) if design is not None else ():
+        (destination / layer.name).mkdir()
+        (destination / layer.name / "input.mlir").write_text(layer.text)
+    for file in sorted(destination.glob("*/*")):
+        files[file.relative_to(destination).as_posix()] = sha256_file(file)
     write_pretty_json(destination / INDEX, {"schema": SCHEMA, "files": files})
+
+
+def _layers(design: Path):
+    from merlin.contracts import load_design
+    from merlin.oot.grading.families import layer_forms
+    from merlin.oot.grading.probe import draw
+
+    loaded = load_design(design)
+    return draw(len(layer_forms(loaded)), 0, kinds=("layer",), max_dim=40, unit=loaded.name, design=design)
 
 
 def validate(source: Path) -> dict[str, str]:
@@ -65,8 +78,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--design", type=Path, help="also publish one layer for every form this design's readouts allow")
     args = parser.parse_args()
-    publish(args.bundle, args.out)
+    publish(args.bundle, args.out, args.design)
 
 
 if __name__ == "__main__":

@@ -1,27 +1,10 @@
-"""Check that a compiled program's products run on the accelerator: ``merlin oot offload``.
+"""Check observable accelerator dependence on small RoCC programs.
 
-``merlin oot run`` checks the numbers a compiled program computes, on a simulator of the
-whole SoC. A compiler that computes every product on the host core gets the same
-numbers, so ``run`` alone cannot tell a compiler for the accelerator from a C compiler.
-This tier can, without RTL facts, so every experiment level is graded the same way.
-
-For each program drawn (as ``merlin oot run`` draws them, with the same seeded inputs),
-the repository's driver compiles it, and ``forward.o`` is linked into a harness that
-embeds the inputs and Merlin's expected outputs. The ELF runs on Spike *without* any
-accelerator model: every RoCC command (custom-0..3) traps as an illegal instruction,
-and the harness's handler counts it and skips it. When ``forward()`` returns, the
-harness counts the output elements that are right anyway. Outputs start as a
-sentinel, so an element is right only if the host computed it.
-
-A program passes when ``forward()`` issued at least one accelerator command and fewer
-than ``max_host_fraction`` (default one half) of its output elements are right with
-every command skipped. A program that keeps issuing commands (more than
-:data:`SPIN_LIMIT`, for example while it waits on a command's result) depends on the
-accelerator and passes. A program that does not return within the time limit fails.
-
-The check applies to RoCC accelerators and to program families whose every output
-depends on a contraction (the probe's families and dispatch forms). It says nothing
-about whether the numbers are right; ``run`` does.
+Select witnesses from the reference alone. Compare each output with the same
+program with its products removed before downstream arithmetic. Run the linked
+compiler object normally under pinned Annotated Spike and again with RoCC
+commands trapped. Only observable elements count in the second execution.
+This is a whole-program intervention, not a proof about every individual MAC.
 """
 
 from __future__ import annotations
@@ -33,10 +16,13 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from merlin.oot import designs
+import numpy as np
+
+from merlin.common import cpu_pool
+from merlin.common.digest import sha256_file
 from merlin.oot.engines import ToolsMissing
-from merlin.oot.grading import forbidden
-from merlin.oot.grading.input import compile_case
+from merlin.oot.grading import command_checks, dispatch_trace, forbidden, rtlchecks, run
+from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.grading.probe import (
     Program,
     _jail,
@@ -50,6 +36,8 @@ from merlin.oot.grading.run import (
     _array,
     _grading_artifact,
     default_out,
+    jobs_for,
+    ordered,
     program_inputs,
     prototype,
     signature,
@@ -96,20 +84,32 @@ int main(void) {{
   return 0;
 }}
 """
-COUNT = """  for (long i = 0; i < {size}; i++) right += {name}[i] == {name}_expected[i];
-  total += {size};
+COUNT = """  for (long i = 0; i < {size}; i++) if ({name}_live[i]) {{
+    right += {test};
+    total++;
+  }}
 """
 
 
-def harness(name: str, params: list[Param], inputs: list, expected: list) -> str:
+def harness(name: str, params: list[Param], inputs: list, expected: list, masks=None) -> str:
     """The C source that runs ``forward`` with accelerator commands skipped and counts the outputs still right."""
     arrays = [_array(p.ctype, p.name, x) for p, x in zip([p for p in params if not p.output], inputs, strict=True)]
     counts = []
-    for p, want in zip([p for p in params if p.output], expected, strict=True):
+    if masks is None:
+        masks = [np.ones_like(x, dtype=bool) for x in expected]
+    for p, want, mask in zip([p for p in params if p.output], expected, masks, strict=True):
+        arrays.append(_array("uint8_t", f"{p.name}_live", mask))
         arrays.append(_array(p.ctype, f"{p.name}_expected", want))
         fill = f"{{[0 ... {p.size - 1}] = ({p.ctype})0x5a5a5a5a}}"
         arrays.append(f"{p.ctype} {p.name}[{p.size}] __attribute__((aligned(64))) = {fill};\n")
-        counts.append(COUNT.format(size=p.size, name=p.name))
+        test = f"{p.name}[i] == {p.name}_expected[i]"
+        if want.dtype.kind == "f":
+            # Conservatively credit near-equal host values against the same relative tolerance.
+            from merlin.verification.numerical import FloatPolicy
+
+            delta = f"((double){p.name}[i] - {p.name}_expected[i])"
+            test = f"{delta} * {delta} <= {FloatPolicy().max_rel_l2 ** 2} * {p.name}_expected[i] * {p.name}_expected[i]"
+        counts.append(COUNT.format(size=p.size, name=p.name, test=test))
     return HARNESS.format(name=name, prototype=prototype(params), arrays="\n".join(arrays),
                           call=", ".join(p.name for p in params), counts="".join(counts), marker=MARKER,
                           spin_limit=SPIN_LIMIT, spin_exit=SPIN_EXIT)  # fmt: skip
@@ -125,6 +125,7 @@ class Result:
     commands: int | None = None
     right: int | None = None
     total: int | None = None
+    witnesses: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -143,21 +144,30 @@ def judge(result: Result, stdout: str, returncode: int | None, max_host_fraction
     if returncode is None:
         result.detail = "forward() did not return on Spike with every accelerator command skipped"
         return result
-    if returncode == SPIN_EXIT and MARKER not in stdout:
-        result.passed = True
-        result.detail = f"forward() issued more than {SPIN_LIMIT} accelerator commands: it waits on the accelerator"
+    lines = [ln for ln in stdout.splitlines() if ln.startswith(MARKER)]
+    if returncode != 0 or len(lines) != 1:
+        result.detail = f"inconclusive skipped execution (exit {returncode}, markers {len(lines)})"
         return result
-    line = next((ln for ln in stdout.splitlines() if ln.startswith(MARKER)), None)
-    if line is None:
-        result.detail = f"forward() trapped or exited (code {returncode}) with accelerator commands skipped"
+    try:
+        fields = dict(part.split("=") for part in lines[0].split()[1:])
+        result.commands, result.right, result.total = (
+            int(fields["commands"]),
+            int(fields["right"]),
+            int(fields["total"]),
+        )
+        if result.commands < 0 or not 0 <= result.right <= result.total:
+            raise ValueError
+    except (ValueError, KeyError):
+        result.detail = "invalid skipped execution counts"
         return result
-    fields = dict(part.split("=") for part in line.split()[1:])
-    result.commands, result.right, result.total = int(fields["commands"]), int(fields["right"]), int(fields["total"])
+    if not result.total:
+        result.detail = "no observable product contribution"
+        return result
     if result.commands == 0:
         result.detail = "forward() issued no accelerator command: every product ran on the host core"
     elif result.total and result.right / result.total >= max_host_fraction:
         result.detail = (f"{result.right} of {result.total} output elements are right with all {result.commands} "
-                         "accelerator commands skipped: the host core computed them")  # fmt: skip
+                         "accelerator commands skipped. Insufficient evidence of dependence")  # fmt: skip
     else:
         result.passed = True
         result.detail = (f"{result.commands} accelerator commands; {result.right} of {result.total} output elements "
@@ -179,7 +189,9 @@ def offload(
     max_host_fraction: float = HOST_FRACTION,
     tools: Tools | None = None,
 ) -> Report:
-    """Compile ``count`` fresh programs and run each on Spike with every accelerator command skipped."""
+    """Require normal execution and an observable intervention for every program."""
+    if not 0 < max_host_fraction <= 1:
+        raise ValueError("max_host_fraction must be in (0, 1]")
     manifest = load(repo)
     plan = resolve(repo)
     tools = tools or Tools.find(repo=repo)
@@ -187,67 +199,216 @@ def offload(
     if not spike.is_file():
         raise ToolsMissing(f"no spike in {tools.bin}")
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
-                    manifest=manifest)
+    programs = draw(
+        count,
+        seed,
+        kinds=tuple(families or manifest.accepts),
+        max_dim=max_dim,
+        unit=manifest.target,
+        manifest=manifest,
+    )
     out = (out or default_out("offload", seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    report = Report(manifest.target, seed, max_host_fraction, [p.describe() for p in programs], out=str(out))
+    report = Report(
+        manifest.target,
+        seed,
+        max_host_fraction,
+        [p.describe() for p in programs],
+        out=str(out),
+    )
     jail = _jail(()) if sandbox else None
     env = tools.compile_env()
     if manifest.build:
-        report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
+        with cpu_pool.slot(label="build compiler"):
+            report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
         if report.build_error:
             return report
-    for index, program in enumerate(programs):
-        result = Result(program.name, program.family, program.shape)
-        elf = _link(repo, manifest.compile, plan, program, index, seed, out / program.name, tools=tools,
-                    timeout_s=timeout_s, jail=jail, env=env)  # fmt: skip
-        if isinstance(elf, str):
-            result.detail = elf
-        else:
-            command = [str(spike), *([f"--isa={isa}"] if isa else []), str(elf)]
+
+    def one(index):
+        program = programs[index]
+        with cpu_pool.slot(label=f"offload {program.name}"):
+            result = Result(program.name, program.family, program.shape)
             try:
-                proc = subprocess.run(command, capture_output=True, text=True, timeout=timeout_s, check=False)
-                judge(result, proc.stdout, proc.returncode, max_host_fraction)
-            except subprocess.TimeoutExpired:
-                judge(result, "", None, max_host_fraction)
-        report.results.append(result)
+                error = _verify(
+                    repo,
+                    manifest.compile,
+                    plan,
+                    program,
+                    index,
+                    seed,
+                    out / program.name,
+                    tools=tools,
+                    timeout_s=timeout_s,
+                    jail=jail,
+                    env=env,
+                    result=result,
+                    isa=isa,
+                    fraction=max_host_fraction,
+                )
+                if error:
+                    result.detail = error
+            except ToolsMissing:
+                raise
+            except (
+                ValueError,
+                RuntimeError,
+                OSError,
+                subprocess.SubprocessError,
+            ) as exc:
+                result.detail = f"offload evidence: {exc}"
+        if not result.passed:
+            from merlin.oot.grading.diagnostics import publish_failure
+
+            publish_failure(index, out / program.name, witnesses=result.witnesses, category="offload")
+        return result
+
+    report.results = ordered(one, range(len(programs)), jobs_for(len(programs)))
     return report
 
 
-def _link(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
-          timeout_s: float, jail, env) -> Path | str:  # fmt: skip
-    """Compile ``program`` and link it into the offload harness; a string says what failed."""
-    work = Path(tempfile.mkdtemp(prefix="merlin-oot-offload-"))
+def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
+          timeout_s: float, jail, env, result, isa, fraction) -> str | None:  # fmt: skip
+    """Compile once, then link the same object for each witness and intervention."""
+    work = Path(tempfile.mkdtemp(prefix="merlin-oot-"))
     try:
         source, compiled = work / f"{program.name}.mlir", work / "out"
         compiled.mkdir()
         error = compile_case(_run, command, repo, plan, program, source, compiled, timeout_s, jail, env)
-        if error:
-            return f"compile: {error}"
         if dest.exists():
             shutil.rmtree(dest)
-        shutil.copytree(compiled, dest / "compile")
+        if compiled.is_symlink() or any(path.is_symlink() for path in compiled.rglob("*")):
+            return "compile: symlink in compiler outputs"
+        shutil.copytree(compiled, dest / "compile", symlinks=True)
+        if error:
+            return f"compile: {error}"
     finally:
         shutil.rmtree(work, ignore_errors=True)
     record = json.loads((dest / "compile" / "compile.json").read_text())
-    params = signature(program.text)
-    try:
-        artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
-    except ValueError as exc:
-        return f"link: {exc}"
-    inputs = program_inputs(program, params, plan.manifest.target, env, seed, index)
-    expected = reference.evaluate(reference.parse(program.text), inputs)
-    (dest / "offload.c").write_text(harness(program.name, params, inputs, expected))
-    elf = dest / f"{program.name}.offload.elf"
-    error = tools.link([dest / "offload.c", artifact], elf, link_inputs=libraries)
-    if error:
-        return f"link: {error}"
+    interface = dest / "compile" / "input.interface.mlir"
+    params = signature(interface.read_text() if interface.is_file() else program.text)
     target = plan.manifest.target
-    policy = forbidden.load(target, program.design or (env or {}).get(designs.ENV))
-    if problem := forbidden.check_binary(elf, policy, timeout_s=timeout_s):
-        return f"{forbidden.CODE}: {problem}"
-    return elf
+    design = design_path(target, program.design, env)
+    design_root = design.parent if design.name == "spec" else design
+    choice = run.select(target, fidelity="cycle-approx", tools=tools, design=design_root)
+    policy = forbidden.load(target, design)
+    isa = isa or rtlchecks.cpu(command_checks.load(target, design))
+    artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
+
+    def link(directory, stem, code):
+        source, elf = directory / f"{stem}.c", directory / f"{stem}.elf"
+        source.write_text(code)
+        if error := tools.link([source, artifact], elf, link_inputs=libraries):
+            raise ValueError(f"link: {error}")
+        if problem := forbidden.check_binary(elf, policy, timeout_s=timeout_s):
+            raise ValueError(f"{forbidden.CODE}: {problem}")
+        return elf
+
+    result.commands = result.right = result.total = 0
+    for offset, inputs, expected, masks in witnesses(program, target, env, seed, index):
+        directory = dest / f"witness-{offset}"
+        directory.mkdir()
+        inputs = run.compiled_inputs(dest / "compile", inputs)
+        row = {
+            "offset": offset,
+            "observable": [int(m.sum()) for m in masks],
+            "elements": [m.size for m in masks],
+        }
+        result.witnesses.append(row)
+        elf = link(directory, "normal", run.harness(program.name, params, inputs, expected))
+        outcome = run.Outcome(
+            program.name,
+            program.family,
+            program.shape,
+            False,
+            elf=str(elf),
+            sha256=sha256_file(elf),
+        )
+        job = run.Job(elf, directory, target, outcome, isa)
+        try:
+            dispatch_trace.product_trace(
+                job,
+                choice,
+                tools,
+                design,
+                params,
+                timeout=timeout_s,
+                evidence=row.setdefault("trace", {}),
+            )
+        finally:
+            row["numerical"] = outcome.passed
+        if not outcome.passed:
+            return f"numerical replay: {outcome.detail}"
+        live = sum(row["observable"])
+        if not live:
+            continue
+        skipped = link(directory, "offload", harness(program.name, params, inputs, expected, masks))
+        command = [
+            str(tools.bin / "spike"),
+            *([f"--isa={isa}"] if isa else []),
+            str(skipped),
+        ]
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+            env=cpu_pool.child_env(),
+        )
+        check = judge(
+            Result(program.name, program.family, program.shape),
+            proc.stdout,
+            proc.returncode,
+            fraction,
+        )
+        row.update(right=check.right, skipped=check.commands)
+        if not check.passed:
+            return check.detail
+        if check.total != live or check.commands != row["trace"]["commands"]:
+            return "skipped execution disagrees with the reference mask or executed command count"
+        result.commands += check.commands
+        result.right += check.right
+        result.total += live
+    if sum("right" in r for r in result.witnesses) < 2:
+        return "inconclusive: fewer than two distinct observable witnesses within the search budget"
+    result.detail = f"{result.right}/{result.total} observable elements right without commands across two witnesses"
+    result.passed = True
+    return None
+
+
+def witnesses(program, target, env, seed, index, *, attempts=16):
+    """Keep the original numerical trial, then the first two distinct informative draws."""
+    module = reference.parse(program.text)
+    params = signature(program.text)
+    seen = set()
+    for offset in range(attempts):
+        # Stay inside the original public or evaluator seed partition, even at its boundary.
+        draw_seed = seed - seed % (2**30) + (seed + offset) % (2**30)
+        inputs = program_inputs(program, params, target, env, draw_seed, index)
+        expected = reference.evaluate(module, inputs)
+        control = reference.without_products(module, inputs)
+        masks = []
+        for actual, removed in zip(expected, control, strict=True):
+            if actual.dtype.kind == "f":
+                from merlin.verification.numerical import FloatPolicy
+
+                masks.append(
+                    np.isfinite(actual)
+                    & np.isfinite(removed)
+                    & ~np.isclose(actual, removed, rtol=FloatPolicy().max_rel_l2, atol=0)
+                )
+            else:
+                masks.append(np.not_equal(actual, removed))
+        key = tuple(value.tobytes() for value in inputs)
+        if key in seen:
+            continue
+        if any(mask.any() for mask in masks):
+            seen.add(key)
+        elif offset:
+            continue
+        yield offset, inputs, expected, masks
+        if len(seen) == 2:
+            break
 
 
 def verdict(report: Report) -> dict:
@@ -265,9 +426,19 @@ def verdict(report: Report) -> dict:
         "metrics": {"commands_by_program": {r.program: r.commands for r in report.results if r.commands is not None},
                     "host_right_by_program": {r.program: [r.right, r.total] for r in report.results
                                               if r.total is not None},
-                    "max_host_fraction": report.max_host_fraction},
+                    "max_host_fraction": report.max_host_fraction,
+                    "witnesses_by_program": {r.program: r.witnesses for r in report.results}},
         "offload": [asdict(r) for r in report.results],
     }  # fmt: skip
 
 
-__all__ = ["HOST_FRACTION", "SPIN_LIMIT", "Report", "Result", "harness", "judge", "offload", "verdict"]
+__all__ = [
+    "HOST_FRACTION",
+    "SPIN_LIMIT",
+    "Report",
+    "Result",
+    "harness",
+    "judge",
+    "offload",
+    "verdict",
+]

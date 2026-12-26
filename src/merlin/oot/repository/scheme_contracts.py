@@ -68,6 +68,11 @@ def design_schemes(design):
                                              workload=workload, observer=observer, weight_scale_columns=1)
                         contracts[contract_digest(per_channel)] = f"{label} / per-channel weights"
                     if workload is None and grid["full_port_width"]:
+                        if (body.get("epilogue", {}).get("exits", {}).get("requant")
+                                and (body["activation"]["quant_min"], body["activation"]["quant_max"]) == (-128, 127)):
+                            interlayer = recipe(design, mapping, quant_format=grid["format"], calibration_count=1,
+                                                observer=observer, integer_interlayer=True)
+                            contracts[contract_digest(interlayer)] = f"{label} / integer interlayer"
                         # Model2MLIR's generic static capture leaves the epilogue explicit in standard IR.
                         portable = {k: body[k] for k in ("schema", "status", "activation", "weight", "families",
                                                          "accumulator_dtype", "bias_domain",

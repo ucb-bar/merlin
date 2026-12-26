@@ -282,6 +282,8 @@ def configure(parser):
     parser.add_argument("--emit-kernels", type=Path, help="fresh output directory for runnable selected dense witnesses")
     parser.add_argument("--emit-performance", type=Path, help="fresh output for INT8 readout, shared-weight and convolution timing")
     parser.add_argument("--emit-timing-witnesses", type=Path, help="fresh output for small public timing replays")
+    parser.add_argument("--emit-biased-windows", type=Path, help="fresh output for checked biased convolution probes")
+    parser.add_argument("--biased-window-seed", type=int, default=1, help="input seed for biased convolution probes")
     parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
     parser.add_argument("--emit-operators", type=Path, help="fresh output directory for captured operator option witnesses")
     parser.add_argument("--emit-attention", type=Path, help="fresh output directory for coupled attention shape witnesses")
@@ -304,31 +306,68 @@ def configure(parser):
 
 def emit_kernels(design, report, destination):
     """Export the selected dense probes and cache their checked interfaces."""
+    selected = report["performance_cover"]["selected_cases"]
+    rows = report["performance_candidates"]
+    cases = {key: (rows[key]["mapping"], tuple(rows[key]["shape_mkn"])) for key in selected}
+    receipt = emit_dense_cases(design, cases, destination)
+    receipt["study_panel_sha256"] = canonical_sha256(report)
+    write_pretty_json(destination / "package.json", receipt)
+    write_dense_panel(design, report, destination)
+    return receipt
+
+
+def write_dense_panel(design, report, destination):
+    """Bind the exact selection, application frequency and checked replay bundle."""
+    path = destination / "package.json"
+    receipt = json.loads(path.read_text())
+    selected = report["performance_cover"]["selected_cases"]
+    expected = {"perf_" + key.replace(":", "_") for key in selected}
+    if (report["design_sha256"] != design.sha256 or receipt["study_panel_sha256"] != canonical_sha256(report)
+            or len(receipt["programs"]) != len(expected)
+            or {row["name"] for row in receipt["programs"] if row["final_check"]} != expected
+            or sha256_file(destination / "bundle/bundle.json") != receipt["bundle_sha256"]):
+        raise ValueError("dense receipt does not cover this selection")
+    rows = {}
+    for key in selected:
+        row = report["performance_candidates"][key]
+        rows[key] = {"mapping": row["mapping"], "shape_mkn": row["shape_mkn"],
+                     "application_sites": row.get("application_sites", []),
+                     "application_occurrences": row.get("application_occurrences", 0)}
+    write_pretty_json(destination / "panel.json", {
+        "schema": "merlin.dense_panel.v1", "target": design.name,
+        "design_sha256": design.sha256, "package_sha256": sha256_file(path),
+        "selected_cases": selected, "cases": rows,
+    })
+
+
+def emit_dense_cases(design, cases, destination, *, seed=None):
+    """Capture explicit or derived signed integer matmuls through the same frontend."""
     import numpy as np
     import torch
 
     from merlin.testgen.support.registry import Witness
     from merlin.testgen.workload.pytorch_corpus import package_cases
 
-    rows = report["performance_candidates"]
     mappings = design.software["mappings"]
     reductions = design.numerics["reductions"]
     formats = design.numerics["formats"]
-    selected = report["performance_cover"]["selected_cases"]
-    if not selected:
-        raise ValueError("the selected applications expose no supported dense probes")
+    if not cases:
+        raise ValueError("no dense probes were selected")
+    for key, (mapping, (m, k, n)) in cases.items():
+        spec = mappings.get(mapping)
+        if (min(m, k, n) < 1 or spec is None or spec["operation"] != "matmul"
+                or not bounded_signed_dot(design, mapping, k)):
+            raise ValueError(f"{key}: expected a positive shape and a bounded signed matmul")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
     model = Witness(torch.ops.aten._int_mm.default, False, "raw", (None, None))
-    cases = []
-    for key in selected:
-        m, k, n = rows[key]["shape_mkn"]
-        mapping = rows[key]["mapping"]
+    captures = []
+    for key, (mapping, (m, k, n)) in cases.items():
         name = f"perf_{mapping}_{m}x{k}x{n}"
         folder = destination / "sources" / name
         folder.mkdir(parents=True)
-        seed = int(canonical_sha256(key)[:16], 16)
-        rng = np.random.default_rng(seed)
+        identity = key if seed is None else [seed, key]
+        rng = np.random.default_rng(int(canonical_sha256(identity)[:16], 16))
         operand = formats[reductions[mappings[mapping]["reduction"]]["operand"]]
         low, high = signed_bounds(operand["bits"])
         args = tuple(torch.from_numpy(rng.integers(low, high + 1, size=shape, dtype=np.int8))
@@ -336,11 +375,10 @@ def emit_kernels(design, report, destination):
         with torch.no_grad():
             golden = model(*args).numpy()
         torch.export.save(torch.export.export(model, args), folder / "program.pt2")
-        cases.append((name, folder, args, [golden]))
-    receipt = package_cases(design, destination, cases)
-    receipt["probe_seed"] = "first 64 bits of the SHA-256 of the canonical case ID"
-    receipt["study_panel_sha256"] = canonical_sha256(report)
-    write_pretty_json(destination / "package.json", receipt)
+        captures.append((name, folder, args, [golden]))
+    receipt = package_cases(design, destination, captures)
+    receipt["probe_seed"] = ("first 64 bits of the SHA-256 of the canonical case ID" if seed is None else
+                             {"seed": seed, "derivation": "first 64 bits of SHA-256 of [seed, case ID]"})
     return receipt
 
 
@@ -363,7 +401,8 @@ def run(args):
                   rtl_config=rtl if args.rtl_config or rtl.is_file() else None, elements=frozenset(args.element))
     write_pretty_json(args.out, report, mkdir=True)
     print(f"{len(report['performance_cover']['selected_cases'])} selected cases in {args.out}")
-    if args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses:
+    if (args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses
+            or args.emit_biased_windows):
         import torch
 
         torch.set_num_threads(1)
@@ -377,6 +416,11 @@ def run(args):
 
         timing = emit_performance(design, report, destination, development=development)
         print(f"{sum(map(len, timing['families'].values()))} checked PyTorch timing probes in {destination}")
+    if args.emit_biased_windows:
+        from merlin.testgen.workload.study_timing import emit_biased_windows
+
+        windows = emit_biased_windows(design, report, args.emit_biased_windows, seed=args.biased_window_seed)
+        print(f"{len(windows['selected'])} checked biased windows in {args.emit_biased_windows}")
     if args.emit_dense_holdout:
         from merlin.testgen.workload.study_precision import dense_holdout
 

@@ -14,6 +14,12 @@ from merlin.compiler.interface import verify as verify_interface
 from merlin.compiler.interface import structured
 from merlin.compiler.interface.window import decode
 from merlin.compiler.placement import outlined
+from merlin.contracts.numerics.elementwise import SUM
+from merlin.contracts.numerics.readout import GroupedScale
+from merlin.runtime.device_calls import native_axes
+
+#: The layout of a sum's buffers: any, as long as they share it, for the sum is the same in each.
+SHARED = "shared"
 
 
 def requirements(text, *, dialects=(), contracts=None, placement=None):
@@ -43,12 +49,16 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
         if definition is not None and not definition.requires_command_proof:
             continue
         if definition is not None and definition.is_elementwise:
-            inputs = [(value.type, None, value.index if isinstance(value, BlockArgument) and value.block is entry else None)
+            computed = definition.elementwise()
+            axes = SHARED
+            if computed.operation != SUM and (axes := native_axes(dispatch, computed.operation)):
+                axes = tuple(axes.index(axis) for axis in range(len(axes)))
+            inputs = [(value.type, axes, value.index if isinstance(value, BlockArgument) and value.block is entry else None)
                       for value in dispatch.operands]
-            outputs = [(value.type, None, None) for value in dispatch.results]
+            outputs = [(value.type, axes, None) for value in dispatch.results]
             found[index] = (inputs, outputs, None, False, False)
             if contracts is not None:
-                contracts[index] = {"mapping": definition.mapping, "elementwise": asdict(definition.elementwise())}
+                contracts[index] = {"mapping": definition.mapping, "elementwise": asdict(computed)}
             continue
         standard = definition is not None or "body" in attrs
         commits = [op for op in body.ops if op_name(op) == COMMIT]
@@ -57,7 +67,7 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
         products = []
         if schedule is None and standard:
             products = definition.projections() if definition is not None else structured.projections(dispatch)
-        scaled_window = standard and schedule is not None and len(dispatch.operands) == 3
+        scaled_window = standard and schedule is not None and structured.window_readout(body).scale is not None
         scaled = (scaled_window or any(product.scale is not None for product in products)
                   or any("scale" in op.attributes for op in commits))
         if definition is None and not (schedule or scaled or retained):
@@ -98,9 +108,10 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
                 else:
                     first = next(op for op in body.ops if op_name(op) == MATMUL)
                     retained_port = first.operands[slot].index
-            readouts = [{"scale": product.scale, "relu": product.relu} for product in products]
+            readouts = [{"scale": asdict(product.scale) if isinstance(product.scale, GroupedScale) else product.scale,
+                         "relu": product.relu} for product in products]
             if standard and conv:
-                readouts = [{"scale": 1.0 if scaled_window else None, "relu": False}]
+                readouts = [asdict(structured.window_readout(body))]
             elif not standard:
                 readouts = [{"scale": op.attributes["scale"].value.data if "scale" in op.attributes else None,
                              "relu": any(step.data == "relu" for step in op.attributes["epilogue"])}
@@ -175,7 +186,11 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
             raise ValueError(f"dispatch {index}: {symbol} contains no device command")
         for value, (tensor, axes, origin) in zip(matches[0].operands, ports, strict=True):
             shape = tensor.get_shape()
-            layouts = (shape,) if axes is None else (shape, tuple(shape[axis] for axis in axes))
+            if axes is SHARED:
+                shared = matches[0].operands[0].type.get_shape()
+                layouts, axes = (shared,) if sorted(shared) == sorted(shape) else (), None
+            else:
+                layouts = (shape,) if axes is None else (shape, tuple(shape[axis] for axis in axes))
             if not any(value.type == memref.MemRefType(tensor.element_type, layout) for layout in layouts):
                 raise ValueError(f"dispatch {index}: {symbol} has a host buffer outside the interface ABI")
             if origin is not None and _entry_argument(value, axes) is not entry.args[origin]:
@@ -194,12 +209,8 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
 
 
 
-def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
-    """Reconstruct the checked host materialization and verify all region edges.
-
-    Use this capability when the backend follows Merlin's canonical host ABI.
-    A backend with custom host adapters can still use the per-dispatch proof.
-    """
+def materialize_program(source, symbols, *, device_symbols, dialects=()):
+    """Build the canonical host graph inside Merlin from the checked device bindings."""
     from merlin.compiler.schedule import program
     from merlin.oot.placement import PlacedProgram
     from merlin.runtime.device_calls import connect
@@ -215,7 +226,19 @@ def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
     bindings = {index: symbols[str(index)] for index in range(len(dispatches))}
     contracts = [PlacedProgram._contract(index, row) for index, row in enumerate(dispatches)]
     plan = schedule.record()
-    connect(placed, contracts, bindings, program_schedule=plan)
+    specialized = connect(placed, contracts, bindings, program_schedule=plan)
+    return placed, schedule, bindings, specialized
+
+
+def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
+    """Reconstruct the checked host materialization and verify all region edges.
+
+    Use this capability when the backend follows Merlin's canonical host ABI.
+    A backend with custom host adapters can still use the per-dispatch proof.
+    """
+    placed, schedule, bindings, _ = materialize_program(
+        source, symbols, device_symbols=device_symbols, dialects=dialects
+    )
     actual = ir.parse(host_graph, dialects=(bufferization.Bufferization, memref.MemRef, *dialects))
     actual.verify()
     if not ir.same_typed_graph(actual, placed):

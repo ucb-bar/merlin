@@ -281,3 +281,18 @@ def test_the_guard_reports_archive_candidates_when_space_is_low(root, monkeypatc
     with caplog.at_level(logging.WARNING, logger="merlin.common.disk"):
         disk.guard(root)
     assert "archive candidate" not in caplog.text
+
+
+def test_optional_checkout_environment_can_be_hidden_from_compiler(monkeypatch):
+    def blocked(path):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(paths, "read_dotenv", blocked)
+    monkeypatch.delenv("MERLIN_OPTIONAL_LOOKUP", raising=False)
+    paths._dotenv.cache_clear()
+    try:
+        assert paths.env("MERLIN_OPTIONAL_LOOKUP", "fallback") == "fallback"
+        monkeypatch.setenv("MERLIN_OPTIONAL_LOOKUP", "explicit")
+        assert paths.env("MERLIN_OPTIONAL_LOOKUP") == "explicit"
+    finally:
+        paths._dotenv.cache_clear()

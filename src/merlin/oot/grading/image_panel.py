@@ -207,7 +207,7 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
                 signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
                 image = load_image(receipt, design)
                 if len(image.code) % 4:
-                    raise ValueError("an Atlas device image must contain complete 32-bit words")
+                    raise ValueError("a device image must contain complete 32-bit words")
                 for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
                     instruction, _ = decode(design.isa["instructions"], word)
                     if instruction in prohibited:
@@ -229,11 +229,14 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
 def result_record(panel, adapter, runner_sha256, results, *, interlocked):
     checks = [{"name": name, "passed": row["passed"], "detail": row["summary"]} for name, row in results.items()]
     timing = {name: row["cycles"] for name, row in results.items()}
+    profiles = {name: row["profile"] for name, row in results.items()
+                if row["passed"] and isinstance(row.get("profile"), dict)}
     passed = sum(row["passed"] for row in checks)
     return {"passed": bool(checks) and passed == len(checks),
             "summary": f"{passed}/{len(checks)} device images exact and timed",
             "checks": checks, "metrics": {"cycles_by_program": timing, "timing_scope": "device",
                                          "interlocked": interlocked,
-                                         "engine_build": {"pinned": True, "binary_sha256": runner_sha256}},
+                                         "engine_build": {"pinned": True, "binary_sha256": runner_sha256},
+                                         **({"profile_by_program": profiles} if profiles else {})},
             "cases": results, "panel_sha256": sha256_file(panel), "checker_sha256": sha256_file(adapter),
                "runner_sha256": runner_sha256}
