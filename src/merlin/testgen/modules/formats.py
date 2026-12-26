@@ -37,6 +37,8 @@ from merlin.contracts.isa.computations import CONTRACTIONS
 from merlin.contracts.isa.operations import format_rows, steps
 from merlin.contracts.numerics.data_format import DataFormat
 
+from .sizes import usable
+
 STORED = {"i8": torch.int8, "i32": torch.int32, "f8E4M3FN": torch.float8_e4m3fn, "bf16": torch.bfloat16}
 LARGEST_FP8 = 448
 PER_ONE = 32            # the int8 number that stands for 1
@@ -82,7 +84,7 @@ class Formats:
 def formats_of(design):
     """The formats of the matrix products of a design that PyTorch can store. The widest sum counts."""
     found = {}
-    for record in design.isa.get("operations", {}).values():
+    for record in usable(design).values():
         if not CONTRACTIONS.intersection(steps(record)):
             continue
         for row, _ in format_rows(record):

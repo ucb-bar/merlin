@@ -17,7 +17,6 @@ from merlin.contracts.numerics.computations import REFERENCES
 
 from .sizes import Unsupported, terms
 
-# The result has the numbers of the operand at the places that the indices of the operation give.
 PLACED = {"copy", "transpose", "broadcast", "expand_dims", "fill"}
 ALONG = {"reverse", "roll", "sort", "argsort", "repeat", "tril", "triu", "extract", "slice"}
 PADDED = {"pad": "constant", "pad_reflect": "reflect", "pad_edge": "edge"}
@@ -88,7 +87,7 @@ def _computed(step, operands, attributes, loops, summed):
         truth = [":bool" in role or function.elements == "b" for role in function.operands]
         return np.asarray(REFERENCES[kind](*(part.astype(bool) if flag else part for part, flag in zip(operands, truth)),
                                            **attributes), float)
-    if "axis" in attributes and kind not in ("argmax", "argmin"):       # softmax and the cumulative ones
+    if "axis" in attributes and kind not in ("argmax", "argmin"):
         return REFERENCES[kind](x, axis=loops.index(attributes["axis"]))
     if kind in ("argmax", "argmin"):
         whole = np.moveaxis(x, summed, range(-len(summed), 0))

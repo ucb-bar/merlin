@@ -7,16 +7,23 @@ study_geometry`): powers of two inside a tile, and both sides of the first two t
 
 from __future__ import annotations
 
-from merlin.contracts.isa.operations import format_rows, steps
+from merlin.contracts.isa.operations import format_rows, operations, steps
+from merlin.contracts.isa.policy import forbidden
 from merlin.testgen.isa.sizes import Description, extents
 from merlin.testgen.workload.study_geometry import AXES, landmarks
+
+
+def usable(design):
+    """The operations of a design without those that its compilers may not use."""
+    banned = forbidden(design).keys()
+    return {name: record for name, record in operations(design.isa).items() if banned.isdisjoint(record["instructions"])}
 
 
 def tile_of(design):
     """The largest tile of the matrix products of a design. The tiles of its other ones divide it."""
     target, found = Description(design), set()
-    for name, record in target.operations.items():
-        if "matmul" not in steps(record) or target.forbidden(name):
+    for name, record in usable(design).items():
+        if "matmul" not in steps(record):
             continue
         for _, row in format_rows(record):
             try:

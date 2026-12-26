@@ -319,9 +319,11 @@ def cases(name, tile, sweep=True):
 
 def build(params, *, seed):
     """The programs of an m2m workload: ``params`` has the ``names`` of the modules, the ``tile`` and the ``formats`` of the
-    design, whether to ``sweep`` the shapes around the tile, the ``files`` with more modules, and the recipes of the ``mixes``."""
+    design, whether to ``sweep`` the shapes around the tile, the ``files`` with more modules, and the recipes of the ``mixes``, of the
+    ``moves`` and of the ``memory_strain``."""
     from m2m.workload import Program
 
+    from . import moves, strain
     from .mixes import program as mixed
 
     add_files(params.get("files", ()))
@@ -337,5 +339,6 @@ def build(params, *, seed):
             inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng)
                            for draw in one.inputs)
             programs.append(Program(program, *native(module, inputs, formats)))
-    return programs + [Program(name, *mixed(recipe, usual(params["tile"]), formats))
-                       for name, recipe in params.get("mixes", {}).items()]
+    make = {"mixes": lambda recipe: mixed(recipe, usual(params["tile"]), formats), "moves": lambda recipe: moves.program(recipe, formats),
+            "memory_strain": lambda recipe: strain.program(recipe, formats)}
+    return programs + [Program(name, *make[kind](recipe)) for kind in make for name, recipe in params.get(kind, {}).items()]

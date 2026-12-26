@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 import inspect
 
+from ..isa.mappings import is_tile
 from ..isa.operations import Use, operation_of, refusal
 from ..numerics.arithmetic import bounded_signed_dot
 from ..numerics import anchored, mx_block
@@ -172,6 +173,11 @@ def virtual_tile_signatures(design):
             raise ValueError("invalid virtual mapping identifier")
         signatures[name] = signature
     return signatures
+
+
+def device_tiles(design):
+    """The tiles that compilers may use, since operations of the ISA view compute them."""
+    return {name: signature for name, signature in virtual_tile_signatures(design).items() if is_tile(design, name)}
 
 
 def with_tile_reduction(design, mappings, depth):

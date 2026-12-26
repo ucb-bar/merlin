@@ -53,13 +53,15 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 `lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value.
 
+A mapping in `sw.py` says how a compiler uses the array for one tile of a matrix product. The compiler gets it only if operations that it may use multiply this tile, bring the operands to it and store the result ([`mappings.py`](../src/merlin/contracts/isa/mappings.py)).
+
 **When a result is correct.** The rule below is a current heuristic. It will be refined later.
 
 - A result has to equal the reference in `nums.py`. This holds for matrix products, conversions and moves.
 - A result of a vector unit may be 2 % away, because these units use approximation tables. The number is the `vector` entry of `tolerances`.
 - PyTorch computes the same results as a second check, because the first one cannot find a mistake in `nums.py` itself. They have to agree within 5 %. A matrix product cuts off low bits in many places, so there the products of a format row are compared together, on ordinary data. The number is `TOLERANCE` in [`pytorch.py`](../src/merlin/testgen/isa/pytorch.py).
 
-**What tests need.** `merlin design isa-tests SPEC --out DIR` writes the tests of a design from its operations, and `--run` runs them on the functional simulator. Besides what is listed above, it reads:
+**What the optional ISA tests need.** These tests check the description itself. They are extra: a compiler is generated and graded without them, and later passes for verification may add more. `merlin design isa-tests SPEC --out DIR` writes the tests of a design from its operations, and `--run` runs them on the functional simulator. Besides what is listed above, it reads:
 
 - the `layout` of an operand: the order of its elements in memory, outermost first. Two rows of four-bit elements in one byte are `["m / 2", "k", "m % 2"]`. An operand without a layout has the order of its indices.
 - `products` in `nums.py`: `sums` has the type of the partial sum after each product, as `[exponent bits, fraction bits]` or as a number of integer bits. `overflow` says what a sum beyond its type becomes (`infinity`, `saturate` or `wrap`), and `total` names the format in which the sum ends.

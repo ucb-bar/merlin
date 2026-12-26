@@ -44,7 +44,7 @@ from .computations import COMPUTATIONS, CONVERSION, ELEMENTWISE, POOLING, REDUCT
 from .effect_expression import Expr
 from .operations import argument_names, arguments as uses, format_rows, operations, steps
 from .policy import forbidden
-from .steps import steady
+from .steps import plain, steady
 
 RULES = {
     "negf(x)": "mul(x, -1)",
@@ -174,6 +174,8 @@ def _offers(design):
         groups = {COMPUTATIONS[kind].group for kind in steps(record)}
         if not groups <= {ELEMENTWISE, REDUCTION, CONVERSION} or "init" in record or banned.keys() & {*record["instructions"]}:
             continue
+        if not plain(record):
+            continue
         for used, _ in format_rows(record):
             kinds = [formats.get(used[key]) for key in used if record["operands"][key]]
             if any(kind is None or kind.scales or kind.codebook for kind in kinds):
@@ -206,7 +208,7 @@ def _loaded(design, formats, name, used):
         rows = [row for row, _ in format_rows(record)]
         if record["storage"][key] != ["host"]:
             rows = [{key: row[x], **{other: used[other] for other in used if other != key}}
-                    for copy in operations(design.isa).values() if copy.get("kind") == "copy"
+                    for copy in operations(design.isa).values() if steps(copy) == ["copy"]
                     for x, y in [(next(iter(copy["operands"])), copy["results"][0])]
                     if copy["storage"][x] == ["host"] and copy["storage"][y] == record["storage"][key]
                     for row, _ in format_rows(copy) if row[y] == used[key]]
@@ -250,10 +252,11 @@ def _window_offers(design):
 
 @dataclass(frozen=True)
 class MoveOffer:
-    """One operation that moves a matrix of any size, or a part of one, and changes no number."""
+    """One operation that moves a matrix of any size, or a part of one, and changes no number. A step with it is one of ``kinds``,
+    which are ``transpose``, or ``slice`` and ``insert_slice``."""
     operation: str
-    kinds: tuple[str, ...]      # what a step can do with it: transpose, or slice and insert_slice
-    element: str        # MLIR type of the numbers
+    kinds: tuple[str, ...]
+    element: str
 
 
 def _move_offers(design):
@@ -294,10 +297,10 @@ class ProductOffer:
 
 
 def _products(design):
-    from ..dialects.virtual import virtual_tile_signatures
+    from ..dialects.virtual import device_tiles
 
     formats, banned, arrays = formats_of(design), forbidden(design), {}
-    turned = {signature.transposed for signature in virtual_tile_signatures(design).values()}
+    turned = {signature.transposed for signature in device_tiles(design).values()}
     for record in operations(design.isa).values():
         if steps(record) != ["matmul"] or "product" not in record or banned.keys() & {*record["instructions"]}:
             continue
@@ -353,7 +356,7 @@ class Device:
     def __init__(self, design, admitted=None):
         from merlin.compiler.interface.operation import written
 
-        self.design = design
+        self.design, self._admitted = design, admitted
         single = [offer if offer.scale is None or admitted is None or admitted(offer.operation, scale=True) else offer.unscaled()
                   for offer in _offers(design)]
         found = single + [*_joined(design, [offer for offer in single if offer.exact])]
@@ -363,8 +366,11 @@ class Device:
         self.chains = sorted((offer for offer in self.offers if offer.exact), key=lambda offer: -len(offer.kinds))
         self.windows = [offer for offer in _window_offers(design) if admitted is None or admitted(offer.operation)]
         self.moves = [offer for offer in _move_offers(design) if admitted is None or admitted(offer.operation)]
-        self.products = [offer for offer in _products(design) if admitted is None or admitted(offer.operation)]
         self._found = {}
+
+    @cached_property
+    def products(self):
+        return [offer for offer in _products(self.design) if self._admitted is None or self._admitted(offer.operation)]
 
     def keep(self, integers):
         """Leave out the operations on floats or, without ``integers``, those on integers."""

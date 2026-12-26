@@ -82,7 +82,7 @@ def register(subparsers):
     aten.add_argument("--out", required=True, type=Path)
     aten.add_argument("--processes", type=int, default=4)
     aten.set_defaults(func=_checked(_aten))
-    isa_tests = subparsers.add_parser("isa-tests", help="generate tests from the operations of the ISA, check and run them")
+    isa_tests = subparsers.add_parser("isa-tests", help="optional: check the ISA description itself with tests of its operations")
     isa_tests.add_argument("spec", type=Path)
     isa_tests.add_argument("--out", required=True, type=Path)
     isa_tests.add_argument("--operation", action="append", help="only this operation (repeatable)")
@@ -383,9 +383,14 @@ def _module_tests(args):
               + (f" (on the host: {', '.join(row['on the host'])})" if row["on the host"] else ""))
     for name, row in result["mixes"].items():
         print(f"{name}: {', '.join(row['recipe'])}" + (f" (on the host: {', '.join(row['on the host'])})" if row["on the host"] else ""))
+    for movement, kinds in result["movement between compute steps"].items():
+        print(f"{movement} between compute steps: " + ", ".join(f"{kind} in {len(tests)} tests" for kind, tests in kinds.items()))
+    for memory, needs in result["share of the memories"].items():
+        print(f"{memory}: " + ", ".join(f"{one['share']:.1%} for the {kind} ({one['test']})" for kind, one in needs.items()))
     print("data goes from " + ", ".join(f"{name.replace(' > ', ' to ')} {count}x" for name, count in result["hand-offs"].items()))
     computations, operators, steps = (result["coverage"][name] for name in ("computations", "operators", "steps"))
-    print(f"{len(result['modules'])} modules and {len(result['mixes'])} mixes, with a tile of {result['tile']}, test "
+    print(f"{len(result['modules'])} modules, {len(result['mixes'])} mixes, {len(result['moves'])} "
+          f"programs that move data and {len(result['memory_strain'])} that strain the memories, with a tile of {result['tile']}, test "
           f"{computations['tested']} of {computations['in scope']} computations and call {operators['called']} of "
           f"{operators['in scope']} ATen operators in scope. The modules have {steps['in all modules']} steps, "
           f"{steps['different']} of them different")
@@ -397,7 +402,8 @@ def _module_tests(args):
             name.removeprefix("aten.").removesuffix(".default") for name, row in missing.items() if row["because"] == reason))
     wrong = [program for row in result["modules"].values() for program, one in row["programs"].items()
              if not one["lowered program equals PyTorch"]]
-    wrong += [name for name, row in result["mixes"].items() if not row["lowered program equals PyTorch"]]
+    wrong += [name for kind in ("mixes", "moves", "memory_strain") for name, row in result[kind].items()
+              if not row["lowered program equals PyTorch"]]
     print(f"{args.out / 'report.json'}: {len(wrong)} programs differ from PyTorch after lowering{': ' * bool(wrong)}{', '.join(wrong)}")
     return 1 if wrong else 0
 

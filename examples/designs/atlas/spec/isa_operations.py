@@ -42,7 +42,8 @@ def operation(unit, mnemonics, operands, results, formats, named, **more):
 
 
 def matmuls():
-    """One tile product and its accumulator exits. Weights are resident, one column pushed at a time."""
+    """One tile product and its accumulator exits. Weights are resident, one column pushed at a time: row n of a weight slot has
+    the weights of column n of the result."""
     rows = {}
     for engine in ("MXU0", "MXU1"):
         name = engine.lower()
@@ -53,7 +54,6 @@ def matmuls():
         inputs = {"activation": "a", "weight_slot": "b", "accumulator": "c"}
         push, pop = {"source": "x", "accumulator": "y"}, {"destination": "y", "accumulator": "x"}
 
-        # Row n of a weight slot has the weights of column n of the result.
         matmul = {"kind": "matmul", "product": name, "storage": where, "layout": {"b": ["n", "k"]}}
 
         def move(mnemonic, source, target, before, after, named, **more):

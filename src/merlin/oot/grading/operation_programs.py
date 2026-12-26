@@ -15,7 +15,7 @@ an operation that pools (:mod:`merlin.compiler.interface.pooling`).
 A matrix product of small floats (:mod:`merlin.compiler.interface.product`) has the exact result of each array of the design. If
 they differ, the expected result is a tuple of them, and each number has to be equal to that of one array.
 
-One program in ``LONG`` has a single operation with one long direction. An operation that moves numbers has programs of its own
+One program in ``LONG`` has a single operation with one long direction of ``FAR`` tiles, and ``FEW`` numbers in the others. An operation that moves numbers has programs of its own
 (:mod:`merlin.oot.grading.movement_programs`), behind those with each other operation alone.
 """
 
@@ -36,8 +36,8 @@ from merlin.contracts.numerics.product import operand_codes
 from merlin.verification.reference import evaluate, parse
 
 SEVERAL = 4      # operations in a program with more than one
-LONG = 20        # every program with this number has one long direction
-FAR, FEW = (4, 32), (4, 8)       # its tiles, and the numbers in the other directions
+LONG = 20
+FAR, FEW = (4, 32), (4, 8)
 EXACT, PRODUCT = "exact", "product"
 MULTIPLICATIONS = 1 << 27        # at most, in a large product, so that a simulator needs about a minute
 JUDGED = 0.5     # the share of results that a draw needs
@@ -276,7 +276,7 @@ def draw(design, operations, number, seed, largest=0, scales=True):
     rng, target, device = np.random.default_rng([seed, number]), Description(design), Device(
         design, lambda name, scale=False: scales or not scale)
     offers = {}
-    for offer in (*device.offers, *device.windows, *device.products, *device.moves):       # one name can stand for several formats
+    for offer in (*device.offers, *device.windows, *device.products, *device.moves):
         offers.setdefault(offer.operation, []).append(offer)
     if missing := set(operations) - offers.keys():
         raise ValueError(f"{design.name} has no single operation on tensors named {', '.join(sorted(missing))}")

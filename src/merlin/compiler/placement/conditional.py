@@ -10,7 +10,6 @@ from merlin.compiler.interface.materialize import _computation, outline
 from merlin.compiler.normalize.canonical import eliminate_dead_block
 from merlin.compiler.placement.loop import eligible_loop, removable_loop_setup
 from merlin.compiler.placement.outlined import scalar_loop, supports_device_scope
-from merlin.contracts.isa.policy import forbidden, instruction_uses
 
 
 def place_branches(module, designs, plan, kinds, *, supports_region=None, place_steps=None):
@@ -45,9 +44,7 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None, place_
         menus = defaultdict(list)
         for design in order:
             products = dispatch_candidates(design, ops, limit=256, regions_only=True)["regions"]
-            prohibited = forbidden(design)
             options = [row for row in products if ("retain" not in row["parameters"]
-                       and prohibited.keys().isdisjoint(instruction_uses(design, row["mapping"], row["exit"]))
                        and (supports_region is None or supports_region(row)))]
             for row in sorted(options, key=lambda row: len(row["ops"]), reverse=largest):
                 if in_loop:

@@ -11,6 +11,7 @@ from xdsl.ir.affine import AffineBinaryOpExpr, AffineBinaryOpKind, AffineDimExpr
 from merlin.compiler.discovery.padded_dot import has_raw_readout
 from merlin.compiler.frontend import ir
 from merlin.compiler.semantic.convolution import Window2D
+from merlin.contracts.isa.mappings import readouts
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,7 @@ def direct_regions(design, ops, regions):
             geometry = {**asdict(conv.window), "filters": conv.filters}
             parameters = {"direct_convolution": geometry}
             yield {**region, "parameters": parameters}
-            bindings = design.software["readout_bindings"][mapping]
+            bindings = readouts(design, mapping)
             preload = next((entry["bias_preload"] for entry in bindings.values() if "bias_preload" in entry), None)
             if preload is None or (fused := epilogue(conv, root.results[0])) is None:
                 continue

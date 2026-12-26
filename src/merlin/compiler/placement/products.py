@@ -37,10 +37,11 @@ from .outlined import dispatches, erase_functions, insert, insert_tile
 def _tile_of(design, admitted):
     """The mapping and the signature of the tile that multiplies plain FP8 numbers, or None."""
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
+    from merlin.contracts.isa.mappings import is_tile
 
     found = [(name, one) for name, one in virtual_tile_signatures(design).items()
              if one.element in placed.LARGEST and one.result in placed.ELEMENTS and not one.block_scaled
-             and admitted(name)]
+             and admitted(name) and is_tile(design, name)]
     return max(found, key=lambda pair: pair[1].seeded, default=None)
 
 
