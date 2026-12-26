@@ -12,7 +12,8 @@ intake          admit and prepare the bundle (``merlin.compiler.frontend``)     
 normalize       exact cleanup every program receives (``merlin.compiler.normalize``)  Merlin
 transform       exact library passes from ``TRANSFORMS``                        the plan: which, order, options
 cleanup         unread values and duplicate work the transforms left            Merlin
-operations      products of small floats, then every step that the ISA lists    Merlin, the plan (on or off)
+operations      products that are scaled to int8 at once, products of small      Merlin, the plan (on or off)
+                floats, then every step that the ISA lists
 place           legal alternatives per contraction site, per unit               Merlin (legality), the plan (choice)
 materialize     each placed region becomes a dispatch; residency intent;        Merlin
                 movements that are left on the host
@@ -291,12 +292,14 @@ def _admitted(supports_region):
 
 def _place_operations(module, designs, supports_region):
     """Replace what the operation lists of these designs cover by calls. Returns the operations.
-    Steps on integers wait until the matrix products are placed, which take the end of their own result."""
+    Steps on integers wait until the matrix products are placed, which take the end of their own result. An operation that scales the
+    sums of a product itself takes them here."""
     from merlin.compiler.placement.operations import select
     from merlin.compiler.placement.products import place_products
+    from merlin.compiler.placement.scaled import place_scaled
 
     admitted = _admitted(supports_region)
-    return place_products(module, designs, admitted) + select(module, designs, admitted)
+    return place_scaled(module, designs, admitted) + place_products(module, designs, admitted) + select(module, designs, admitted)
 
 
 def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,
