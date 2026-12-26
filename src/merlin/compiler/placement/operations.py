@@ -212,6 +212,11 @@ class _Selection:
     def follow(self, offer, value):
         """The arguments of an operation on integers if it computes this value."""
         after, element, limit = [], placed.ELEMENTS[offer.elements[0]], None
+
+        def fixed():
+            """Are the numbers right that the operation cannot choose, such as the 0 of relu? ``after`` has its last operands."""
+            return all(after[place - len(offer.operands)] == number for place, number in offer.constants)
+
         for name in reversed(offer.kinds):
             value = read.source(value)
             if name == "quantize":
@@ -230,7 +235,7 @@ class _Selection:
                 return None
             elif name == "add" and value.owner.name == "arith.addi":
                 parts = [self.widened(part, element) for part in value.owner.operands]
-                if None in parts or limit == 0:
+                if None in parts or limit == 0 or not fixed():
                     return None
                 parts = [self.term(part) for part in parts]
                 # A placed function names a number in FP32, which does not hold every integer above this.
@@ -243,9 +248,8 @@ class _Selection:
                     return None
                 after.insert(0, float(numbers[0]))
                 value = leaves[0]
-        fixed = {place: number for place, number in offer.constants}
         value = self.widened(value, element)
-        if value is None or limit == 0 or any(after[place - 1] != number for place, number in fixed.items()):
+        if value is None or limit == 0 or not fixed():
             return None
         return self.term(value), *after
 
