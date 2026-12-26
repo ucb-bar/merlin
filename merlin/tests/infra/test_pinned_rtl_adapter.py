@@ -22,7 +22,7 @@ def adapter(monkeypatch):
     monkeypatch.setattr(rtl_simulator_execution, "verilator_slot", slot)
 
     def execute(*args, **kwargs):
-        calls.append("execute")
+        calls.append(kwargs["simulator"])
         assert 0 < kwargs["timeout"] <= 100
         return {"oracle": {"kind": "rtl_verilator"}}
 
@@ -39,7 +39,8 @@ def test_verifies_on_both_sides_and_retains_provenance(adapter, monkeypatch, tmp
 
     monkeypatch.setattr(rtl_simulator_execution, "verify_selected", verify)
     result = run({}, "", tmp_path, 100)
-    assert calls == ["slot", "verify", "execute", "verify"]
+    assert calls[:2] == ["slot", "verify"] and calls[-2:] == ["verilator", "verify"]
+    assert calls.count("verify") == 2 and calls.count("verilator") == 1, "the RTL run is inside the pin"
     assert result["oracle"]["provenance"] == {"all_pins_ok": True, "execution_identity": {"binary": "same"}}
 
 

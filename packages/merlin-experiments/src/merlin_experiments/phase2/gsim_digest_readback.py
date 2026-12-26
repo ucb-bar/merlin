@@ -1,4 +1,6 @@
-"""A Phase 2 gSIM measurement that reads its outputs back as one digest, verified by Spike.
+"""An RTL simulation that reads its outputs back as one digest, verified by Spike.
+
+Phase 2 gSIM cells and the capsule grader's Verilator tier use it; gSIM below stands for either engine.
 
 Reading a large output back over gSIM's simulated serial link costs hours: a 3136x64 i32 output
 was still printing after 2 h as text, as a binary frame, and as a coherent memory dump. The cycles of
@@ -27,11 +29,13 @@ from pathlib import Path
 from typing import Any
 
 from merlin.common.digest import sha256_file
+from merlin.common.execution_deadline import ExecutionDeadline
 from merlin.targetgen.contract import compile as OOT
 from merlin.targetgen.contract import readback_policy as RB
 
 MODE_ENV = "MERLIN_PHASE2_GSIM_READBACK"
 SCHEMA = "merlin_gsim_digest_readback_v1"
+DIGEST_DIR = "digest_readback"
 
 
 def mode() -> str:
@@ -54,25 +58,48 @@ def run_gsim(
     workdir: str | Path,
     timeout: int,
     oracle: Callable[..., dict[str, Any]] | None = None,
+    engine: str = "gsim",
+    before_execution: Callable[[Any], None] | None = None,
 ) -> dict[str, Any]:
-    """The gSIM oracle result for ``cb``: digest-verified when the checks hold, else a full readback."""
+    """``engine``'s oracle result for ``cb``: digest-verified when the checks hold, else a full readback.
+
+    ``workdir`` keeps the full-value build, the program a certificate names. ``before_execution`` sees
+    that build before anything runs, and what it raises (a carried verdict) reaches the caller.
+    """
     oracle = OOT.run_on_oracle if oracle is None else oracle
     workdir = Path(workdir)
+    deadline = ExecutionDeadline.start(timeout)
+    raised: list[Exception] = []
+
+    def observe(elf):
+        try:
+            before_execution(elf)
+        except Exception as exc:
+            raised.append(exc)
+            raise
+
+    observer = {} if before_execution is None else {"before_execution": observe}
 
     def full_gsim(reason: str) -> dict[str, Any]:
-        result = oracle(cb, llvm_text, simulator="gsim", target=target, workdir=workdir, timeout=timeout)
+        result = oracle(
+            cb,
+            llvm_text,
+            simulator=engine,
+            target=target,
+            workdir=workdir,
+            timeout=deadline.remaining(),
+            **observer,
+        )
         result["readback"] = {"schema": SCHEMA, "mode": "full", "reason": reason}
         return result
 
     if not enabled():
         return full_gsim(f"{MODE_ENV}=full")
     policy = RB.ReadbackPolicy(RB.OUT_DIGEST_V1)
-    digest_dir = workdir / "digest_readback"
-    values_dir = workdir / "spike_full_values"
+    digest_dir = workdir / DIGEST_DIR
     digest_dir.mkdir(parents=True, exist_ok=True)
-    values_dir.mkdir(parents=True, exist_ok=True)
     try:
-        values = oracle(cb, llvm_text, simulator="spike", target=target, workdir=values_dir, timeout=timeout)
+        values = oracle(cb, llvm_text, simulator="spike", target=target, workdir=workdir, timeout=timeout, **observer)
         on_spike = oracle(
             cb,
             llvm_text,
@@ -83,6 +110,8 @@ def run_gsim(
             readback_policy=policy,
         )
     except Exception as exc:  # noqa: BLE001 -- the shortcut is optional; the full readback decides
+        if any(exc is seen for seen in raised):
+            raise
         return full_gsim(f"spike digest verification unavailable: {type(exc).__name__}: {exc}"[:400])
     roster = on_spike.get("output_digests") or {}
     if not roster:
@@ -95,7 +124,13 @@ def run_gsim(
     if mismatched:
         return full_gsim(f"the digest program's Spike output differs from the full-value build: {mismatched}")
     on_gsim = oracle(
-        cb, llvm_text, simulator="gsim", target=target, workdir=digest_dir, timeout=timeout, readback_policy=policy
+        cb,
+        llvm_text,
+        simulator=engine,
+        target=target,
+        workdir=digest_dir,
+        timeout=deadline.remaining(),
+        readback_policy=policy,
     )
     gsim_elf = sha256_file(Path(str(on_gsim["elf"])))
     if gsim_elf != spike_elf:

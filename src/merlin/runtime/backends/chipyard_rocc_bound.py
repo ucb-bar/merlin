@@ -32,6 +32,7 @@ from merlin.targetgen.contract.readback_policy import (
     COHERENT_PACKET_V1,
     COHERENT_PACKET_V2,
     FULL_VALUES_B64,
+    OUT_DIGEST_V1,
     ReadbackPolicy,
 )
 
@@ -857,8 +858,12 @@ class BoundRoCCBackend:
         _require(
             type(selected) is ReadbackPolicy
             and selected
-            in {self.readback_policy(), *(self.engine_readback_policy(e) for e in self._block()["engines"])},
-            "selected output parser has no declared full-value policy",
+            in {
+                ReadbackPolicy(OUT_DIGEST_V1),
+                self.readback_policy(),
+                *(self.engine_readback_policy(e) for e in self._block()["engines"]),
+            },
+            "selected output parser has no declared output policy",
         )
         if selected.transport == FULL_VALUES_B64:
             _require(bool(outputs), "selected execution omitted complete output values")

@@ -1068,7 +1068,7 @@ def run_on_oracle(
             raise ValueError("explicit execution transport requires typed functional and build services")
         _execution_service.verify(target, simulator)
         backend = _execution_service
-    from .readback_policy import FULL_VALUES_BIN, MEMORY_TRANSPORTS, selected
+    from .readback_policy import DIGEST_TRANSPORTS, FULL_VALUES_BIN, MEMORY_TRANSPORTS, selected
 
     readback_policy = selected(readback_policy, backend=backend if _execution_service is None else None)
     execution_identity = None
@@ -1291,7 +1291,7 @@ def run_on_oracle(
 
     outputs, raw = (
         backend.parse_output(console, readback_policy=readback_policy)
-        if memory and type(backend) is BoundRoCCBackend
+        if type(backend) is BoundRoCCBackend and (memory or readback_policy.transport in DIGEST_TRANSPORTS)
         else backend.parse_output(console)
     )
     check_budget()
@@ -1323,7 +1323,6 @@ def run_on_oracle(
     output_digests = None
     if readback_policy is not None:
         from .readback_policy import (
-            DIGEST_TRANSPORTS,
             require_current_build_receipt,
             require_digest_roster,
             require_full_value_roster,

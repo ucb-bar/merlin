@@ -19,6 +19,7 @@ from merlin.targetgen.contract.readback_policy import (
     COHERENT_PACKET_V1,
     COHERENT_PACKET_V2,
     FULL_VALUES_B64,
+    OUT_DIGEST_V1,
     ReadbackPolicy,
 )
 
@@ -361,7 +362,7 @@ def render_harness(
     }
     if (
         type(readback_policy) is not ReadbackPolicy
-        or readback_policy not in {selected.readback_policy, *engine_policies}
+        or readback_policy not in {selected.readback_policy, *engine_policies, ReadbackPolicy(OUT_DIGEST_V1)}
     ):
         raise ValueError("neutral harness readback differs from its selected contract")
     if type(max_storage_bytes) is not int or not 0 < max_storage_bytes < 1 << 64:

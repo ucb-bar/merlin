@@ -204,6 +204,17 @@ def clear(generated: str | Path) -> None:
         pass
 
 
+def adopt(generated: str | Path, build: str | Path) -> None:
+    """Move the records of a build made in its own directory beside ``generated``'s. Never raises."""
+    source = _root(Path(build))
+    try:
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, _root(Path(generated)), dirs_exist_ok=True)
+            shutil.rmtree(source)
+    except OSError:
+        pass
+
+
 def collect(generated: str | Path) -> list[dict]:
     """This invocation's executed-program records, oldest first; a copy whose bytes changed says so."""
     generated = Path(generated)

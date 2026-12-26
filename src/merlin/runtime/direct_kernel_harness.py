@@ -19,6 +19,7 @@ from merlin.targetgen.contract.readback_policy import (
     COHERENT_PACKET_V1,
     COHERENT_PACKET_V2,
     FULL_VALUES_B64,
+    OUT_DIGEST_V1,
     ReadbackPolicy,
 )
 
@@ -41,6 +42,21 @@ def _b64_load_word(index, width, signed, byte_order, indent):
     if signed and width < 8:
         lines.append(indent + f"if(word & (UINT64_C(1)<<{width * 8 - 1})) word|=~((UINT64_C(1)<<{width * 8})-1);")
     return lines
+
+
+def _digest_publication(name, slot):
+    """Print one digest of the output's stored container bytes, which are dense and in order."""
+    index, _, (count, width, _) = slot
+    extent = count * width
+    return [
+        "  {",
+        f"    uint64_t digest=merlin_out_digest(tensor_{index},UINT64_C({extent}));",
+        '    char text[]="0000000000000000\\n";',
+        '    for(int i=15;i>=0;i--,digest>>=4) text[i]="0123456789abcdef"[digest&15];',
+        f'    htif_puts("OUT_DIGEST {name} {extent} ");',
+        "    htif_puts(text);",
+        "  }",
+    ]
 
 
 def _b64_publication(name, slot, shape, abi):
@@ -472,13 +488,15 @@ def render_direct_kernel(
         COHERENT_DUMP_V1,
         COHERENT_PACKET_V1,
         COHERENT_PACKET_V2,
+        OUT_DIGEST_V1,
     ):
-        raise ValueError("direct kernel harness requires complete B64 or coherent memory readback")
+        raise ValueError("direct kernel harness requires complete B64 or coherent memory readback, or output digests")
     memory = readback_policy.transport == COHERENT_DUMP_V1
     packet = readback_policy.transport in (COHERENT_PACKET_V1, COHERENT_PACKET_V2)
     packet_v2 = readback_policy.transport == COHERENT_PACKET_V2
-    if packet and abi.byte_order != "little":
-        raise ValueError("neutral coherent packet requires explicit little-endian storage")
+    digest = readback_policy.transport == OUT_DIGEST_V1
+    if (packet or digest) and abi.byte_order != "little":
+        raise ValueError("neutral coherent packet or digest requires explicit little-endian storage")
     histories = ()
     if invocation_plan is not None:
         from .direct_kernel_invocation import DirectKernelInvocationPlan
@@ -565,7 +583,7 @@ def render_direct_kernel(
         f"extern void {abi.entry_symbol}({', '.join('void *' for _ in args)});",
     ]
     if not memory:
-        declarations.insert(2, '#include "out_b64.h"')
+        declarations.insert(2, '#include "out_digest.h"' if digest else '#include "out_b64.h"')
     if packet:
         if packet_v2:
             from .out_packet_v2 import out_packet_v2_capacity
@@ -807,7 +825,11 @@ def render_direct_kernel(
     if packet:
         body.extend(_packet_publication_v2(cb, slots) if packet_v2 else _packet_publication(cb, slots))
     for name in () if memory or packet else outputs:
-        body.extend(_b64_publication(name, slots[name], tensors[name]["shape"], abi))
+        body.extend(
+            _digest_publication(name, slots[name])
+            if digest
+            else _b64_publication(name, slots[name], tensors[name]["shape"], abi)
+        )
     if phase_roster is not None:
         body.extend(phase_plan.begin("done_publication", "  "))
     if complete_call_timing is not None:

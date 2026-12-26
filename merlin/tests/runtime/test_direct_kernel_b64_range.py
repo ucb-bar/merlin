@@ -9,10 +9,16 @@ import pytest
 from merlin.common.paths import runtime_dir
 from merlin.runtime.direct_kernel_harness import DirectKernelAbi, render_direct_kernel
 from merlin.runtime.out_b64 import OutB64Decoder, OutB64Error
-from merlin.targetgen.contract.readback_policy import FULL_VALUES_B64, ReadbackPolicy, require_full_value_roster
+from merlin.runtime.out_digest import digest_line
+from merlin.targetgen.contract.readback_policy import (
+    FULL_VALUES_B64,
+    OUT_DIGEST_V1,
+    ReadbackPolicy,
+    require_full_value_roster,
+)
 
 
-def _execute(tmp_path, values, *, dtype="i32", order="little", after_scan=None):
+def _execute(tmp_path, values, *, dtype="i32", order="little", after_scan=None, transport=FULL_VALUES_B64):
     compiler = shutil.which("cc")
     if compiler is None:
         pytest.skip("native C compiler unavailable")
@@ -37,7 +43,7 @@ def _execute(tmp_path, values, *, dtype="i32", order="little", after_scan=None):
     source = render_direct_kernel(
         cb,
         inputs=inputs,
-        readback_policy=ReadbackPolicy(FULL_VALUES_B64),
+        readback_policy=ReadbackPolicy(transport),
         abi=DirectKernelAbi("actual_entry", "actual_completion", 8, order, "void"),
     )
     assert (cb, inputs) == before
@@ -46,7 +52,8 @@ def _execute(tmp_path, values, *, dtype="i32", order="little", after_scan=None):
     (tmp_path / "htif.h").write_text(
         "void console_init(void);void htif_puts(const char*);void htif_exit(int) __attribute__((noreturn));\n"
     )
-    (tmp_path / "out_b64.h").write_bytes((runtime_dir() / "baremetal/out_b64.h").read_bytes())
+    for codec in ("out_b64.h", "out_digest.h"):
+        (tmp_path / codec).write_bytes((runtime_dir() / "baremetal" / codec).read_bytes())
     mutation = ""
     if after_scan is not None:
         changed = after_scan.to_bytes(width, order, signed=signed)
@@ -140,3 +147,18 @@ def test_value_changed_after_scan_cannot_be_truncated_to_wire_width(tmp_path, ch
         decoder.consume(line.split(), outputs)
     with pytest.raises(OutB64Error, match="without END"):
         decoder.require_closed()
+
+
+@pytest.mark.parametrize(
+    "dtype,values", [("i8", [-128, 0, 127]), ("i32", [*range(-9, 9), 2**31 - 1]), ("i64", [5, -(2**63)])]
+)
+def test_a_digest_covers_the_stored_bytes_of_the_whole_output(tmp_path, dtype, values):
+    run, _ = _execute(tmp_path, values, dtype=dtype, transport=OUT_DIGEST_V1)
+    width = int(dtype[1:]) // 8
+    stored = b"".join(v.to_bytes(width, "little", signed=dtype.startswith("i")) for v in values)
+    assert run.stdout.splitlines() == [digest_line("Y", stored), "DONE"]
+
+
+def test_a_digest_of_big_endian_storage_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="little-endian"):
+        _execute(tmp_path, [1], order="big", transport=OUT_DIGEST_V1)

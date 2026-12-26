@@ -2,11 +2,11 @@
 
 An explicit policy is honoured as given. Without one, a serial-console engine uses the fastest exact
 transport for the output (:func:`readback_policy.engine_readback`: a coherent memory dump or the binary
-frame). With ``MERLIN_GSIM_L3_READBACK=digest`` -- set by the Phase 2 functional regrade, not by
-default -- a gSIM run instead reads back one digest per output, tied to full values read on Spike from
-the same program (:mod:`merlin_experiments.phase2.gsim_digest_readback`). At gSIM speed, an export of a
-few hundred KB costs hours; a digest costs about 3.8 cycles per output byte. Any disagreement falls back
-to the full readback.
+frame). A Verilator run instead reads back one digest per output, tied to full values read on Spike from
+the same program (:mod:`merlin_experiments.phase2.gsim_digest_readback`), and so does a gSIM run under
+``MERLIN_GSIM_L3_READBACK=digest``, which the Phase 2 functional regrade sets. At RTL simulation speed, an
+export of a few hundred KB costs hours; a digest costs about 3 cycles per output byte. Any disagreement
+falls back to the full readback.
 
 Every completed run also retains the exact program it executed (:mod:`merlin.targetgen.executed_program`):
 tiers that read outputs differently link different callers around one kernel object into the same build
@@ -20,6 +20,11 @@ from pathlib import Path
 from typing import Any
 
 GSIM_L3_READBACK_ENV = "MERLIN_GSIM_L3_READBACK"
+
+
+def _reads_digests(sim: str) -> bool:
+    """Verilator's console crosses the simulated serial link and, unlike gSIM, it exports no memory."""
+    return sim == "verilator" or sim == "gsim" and _digest_for_gsim()
 
 
 def _digest_for_gsim() -> bool:
@@ -134,7 +139,7 @@ def run_with_readback(
     from .simulation_certificate import probe_observer
 
     before_execution = probe_observer(sim, before_execution)
-    if sim != "gsim" or policy is not None or not _digest_for_gsim():
+    if policy is not None or not _reads_digests(sim):
         return _run(
             cb,
             llvm_text,
@@ -146,11 +151,11 @@ def run_with_readback(
             policy=policy,
             **({"before_execution": before_execution} if before_execution is not None else {}),
         )
-    if before_execution is not None:
-        raise ValueError("prepared verdict reuse is unavailable for the separate digest corroboration path")
     from merlin_experiments.phase2 import gsim_digest_readback as DIGEST
 
-    def oracle(cb_, llvm_, *, simulator, target, workdir, timeout, readback_policy=None):
+    from . import executed_program
+
+    def oracle(cb_, llvm_, *, simulator, target, workdir, timeout, readback_policy=None, **observer):
         return _run(
             cb_,
             llvm_,
@@ -160,6 +165,20 @@ def run_with_readback(
             workdir=workdir,
             timeout=timeout,
             policy=readback_policy,
+            **observer,
         )
 
-    return DIGEST.run_gsim(cb, llvm_text, target=target, workdir=workdir, timeout=timeout, oracle=oracle)
+    digests = Path(workdir) / DIGEST.DIGEST_DIR
+    executed_program.clear(digests)
+    result = DIGEST.run_gsim(
+        cb,
+        llvm_text,
+        target=target,
+        workdir=workdir,
+        timeout=timeout,
+        oracle=oracle,
+        engine=sim,
+        before_execution=before_execution,
+    )
+    executed_program.adopt(workdir, digests)
+    return result

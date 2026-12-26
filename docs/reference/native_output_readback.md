@@ -49,6 +49,7 @@ and load take 1.3 s, so the "~50 s gSIM startup" was the text console.
 
 The grader uses:
 
+- output digests, described below, on Verilator;
 - `coherent_dump_v1` when the engine exports memory and every output is a
   non-scalar dense tensor of a coherent dtype;
 - `out_bin_v1` otherwise.
@@ -82,16 +83,18 @@ XXH64 (seed 0) of the output's dense little-endian container bytes
 `readback_policy.digest_mismatches` compares the digests with expected values.
 A digest detects accidental differences; it is not a cryptographic commitment.
 
-Phase 2 gSIM measurement cells use it by default
-(`phase2/gsim_digest_readback.py`; `MERLIN_PHASE2_GSIM_READBACK=full` turns it
-off). A cell checks three things:
+Phase 2 gSIM measurement cells and the capsule grader's Verilator tier use it by
+default (`phase2/gsim_digest_readback.py`; `MERLIN_PHASE2_GSIM_READBACK=full`
+turns it off, and so does an explicit `--readback-policy`). Verilator exports no
+memory, and text costs it about 0.04 s per character: 9,617 s for one 5476x16
+i32 output. A run checks three things:
 
 1. the full-value build runs on Spike;
 2. the digest ELF on Spike holds exactly those values;
-3. the same ELF bytes on gSIM give the same digests.
+3. the same ELF bytes on the RTL engine give the same digests.
 
-The cell then reports the Spike values, labelled as digest-verified. Any
-disagreement falls back to the full gSIM readback.
+The run then reports the Spike values, labelled as digest-verified. Any
+disagreement falls back to the full readback on the RTL engine.
 
 | Policy | Output mechanism | Build receipt |
 |---|---|---|
