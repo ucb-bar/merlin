@@ -33,10 +33,13 @@ _NAME = re.compile(r"([A-Za-z_]\w*)(?:\[(\d+)\])?(?:\.(\w+))?")
 
 @dataclass(frozen=True)
 class Command:
-    """One instruction with the value of each of its fields. ``None`` is a value known only at run time."""
+    """One instruction with the value of each of its fields. ``None`` is a value known only at run time.
+
+    ``contents`` says what a scalar register must hold that a field names, where a CSR gets its value from there."""
     instruction: str
     fields: dict = field(default_factory=dict)
     form: str | None = None
+    contents: dict = field(default_factory=dict)
 
 
 def forms(mode):
@@ -86,10 +89,9 @@ class CsrFile:
     def writes(self, command):
         """The registers a command writes and their new values, ``None`` where the value is not known."""
         name, layout, entries = self._form(command)
-        contents = {r["field"] for r in self.modes[command.instruction].get("register_operands", ())} if name is None else ()
         values = {f["name"]: _default(f) for f in layout} | command.fields
-        # A field that names a host register gives the register's contents, which are known only at run time.
-        values.update(dict.fromkeys(contents))
+        # A field that names a scalar register gives the register's contents.
+        values.update((key, command.contents.get(key)) for key in self._registers(command.instruction, name))
         written = {}
         for entry in entries:
             if any(values[key] == value for key, value in entry.get("unless", {}).items()):
@@ -101,6 +103,10 @@ class CsrFile:
                 for key, source in entry["fields"].items():
                     written[f"{copy}.{key}"] = (None if unsure else values[source] if isinstance(source, str) else source)
         return written
+
+    def _registers(self, instruction, form):
+        """The fields of an instruction word that name a register."""
+        return {r["field"] for r in self.modes[instruction].get("register_operands", ())} if form is None else set()
 
     def _copies(self, name, index=None):
         """The names of one copy of a CSR, or of all its copies."""
@@ -160,7 +166,7 @@ class CsrFile:
     def _writer(self, row, register, live, required):
         """One command of this form that sets the register, and gives the others their required or known values."""
         mode, name, layout, entries, selector = row
-        fields = {f["name"]: _default(f) for f in layout}
+        fields, contents, registers = {f["name"]: _default(f) for f in layout}, {}, self._registers(mode["id"], name)
         if selector:
             fields[selector["field"]] = selector["value"]
         copy = _NAME.fullmatch(register)[2]
@@ -171,8 +177,8 @@ class CsrFile:
                 for key, source in entry["fields"].items():
                     value = required.get(f"{prefix}.{key}", live.get(f"{prefix}.{key}"))
                     if isinstance(source, str) and value is not None:
-                        fields[source] = value
-        command = Command(mode["id"], fields, name)
+                        (contents if source in registers else fields)[source] = value
+        command = Command(mode["id"], fields, name, contents)
         limits = {f["name"]: f for f in layout}
         fits = all(_default(limits[key]) <= value <= limits[key].get("maximum", (1 << limits[key]["width"]) - 1)
                    for key, value in fields.items())

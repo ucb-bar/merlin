@@ -23,7 +23,7 @@ from merlin.contracts.block_scales import OPERANDS, scale_rule
 from merlin.contracts.isa.computations import (
     COMPUTATIONS, CONTRACTION, CONTRACTIONS, CONVERSION, CONVOLUTION, ELEMENTWISE, MOVEMENT, POOLING, REDUCTION,
 )
-from merlin.contracts.isa.operations import steps
+from merlin.contracts.isa.operations import options, steps
 from merlin.contracts.numerics.arrays import convert, decode, encode, value
 from merlin.contracts.numerics.computations import REFERENCES
 from merlin.contracts.numerics.data_format import IntegerType, only_scales
@@ -33,6 +33,24 @@ from . import samples
 from .sizes import Unsupported, renamed, terms, undecided
 
 # region 1. Which operations have a known result
+
+# Moves whose result has the numbers of the operand at the places that the indices of the operation give.
+PLACED = {"copy", "transpose", "broadcast", "fill"}
+
+
+def computes(kind):
+    """Whether ``meaning`` has the result of a kind. It works on numbers and on the indices of the operands. It has no bits, no
+    truth values, and no parameter that is not an operand."""
+    found = COMPUTATIONS[kind]
+    if found.group == MOVEMENT:
+        return kind in PLACED
+    return kind != "bitcast" and "f" in found.elements and set(found.attributes) <= {"axes", "dtype"}
+
+
+def start_of(target, operation, row):
+    """The operand that a sum always starts from, or None. With an option to accumulate, a use starts from 0."""
+    init = target.operations[operation].get("init")
+    return None if any(name.endswith("accumulate") for name in options(target.isa, operation, row)) else init
 
 
 def unknown(target, operation, row):
@@ -52,7 +70,7 @@ def unknown(target, operation, row):
         total = target.design.numerics["products"][record["product"]]["total"]
         if row[results[0]] != total and "scale_rule" not in record:
             return f"nothing says how the sum becomes {row[results[0]]}"
-    elif not groups <= {ELEMENTWISE, REDUCTION, MOVEMENT, CONVERSION}:
+    elif not groups <= {ELEMENTWISE, REDUCTION, MOVEMENT, CONVERSION} or not all(map(computes, kinds)):
         return f"the generator does not handle {', '.join(kinds)} yet"
     for name in results:
         fmt = target.formats[row[name]]
@@ -108,8 +126,12 @@ def draw(target, operation, row, sizes, rng, profile="random", turn=0):
         drawn = samples.contraction(target.design.numerics["products"][record["product"]], straight, [
             tuple(size[role] for role in roles) for roles in (samples.LINES, samples.COLUMNS)], rng, profile=profile,
             turn=turn, rules=rules)
-        return {name: planes if tuple(role) in (samples.LINES, samples.COLUMNS) else {
+        found = {name: planes if tuple(role) in (samples.LINES, samples.COLUMNS) else {
             key: np.swapaxes(plane, 0, 1) for key, plane in planes.items()} for name, role, planes in zip(names, axes, drawn)}
+        if start := start_of(target, operation, row):
+            found[start] = {"elements": samples.start(target.formats[row[start]].element, tuple(
+                sizes[index] for index in record["operands"][start]), rng)}
+        return found
     drawn = {}
     for side, (name, fmt) in enumerate(fmts.items()):
         if fmt.scales or fmt.codebook:
@@ -206,7 +228,8 @@ def _contraction(target, operation, row, drawn):
         parts = value(target.format(operation, name, row[name]), drawn[name], record["operands"][name])
         sides.append([part if tuple(order) in (samples.LINES, samples.COLUMNS) else part.T for part in parts])
     (a, scale_a), (b, scale_b) = sides
-    total, inside = multiply(rule, target.formats[rule["total"]].element, a, b, scale_a, scale_b)
+    kind, first = target.formats[rule["total"]].element, start_of(target, operation, row)
+    total, inside = multiply(rule, kind, a, b, scale_a, scale_b, start=first and decode(drawn[first]["elements"], kind))
     return {record["results"][0]: np.where(inside, total, 0)}, {record["results"][0]: inside}
 
 

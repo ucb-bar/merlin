@@ -109,6 +109,13 @@ class Engine:
         """The command that runs ``elf``; raises ToolsMissing when this host lacks the engine."""
         raise NotImplementedError
 
+    def job_command(self, tools: Tools | None, job: Job) -> list[str]:
+        return self.command(tools, job.elf, isa=job.isa)
+
+    def result(self, job: Job, log: str, returncode: int) -> tuple[bool, int | None, str]:
+        """(passed, cycles, detail) of a run that ended."""
+        return read_result(log, returncode, self.name)
+
     def args(self, elf: Path) -> list[str]:
         """The declaration's ``run.args`` with ``{elf}`` filled in (default: the ELF alone)."""
         return [str(a).format(elf=elf) for a in self.option.run.get("args", ["{elf}"])]
@@ -129,7 +136,7 @@ class Engine:
         outcome = job.outcome
         outcome.profile.pop("timeout_s", None)
         try:
-            command = self.command(tools, job.elf, isa=job.isa)
+            command = self.job_command(tools, job)
             proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True, timeout=timeout_s,
                                   stdin=subprocess.DEVNULL, env=self.env(job))  # fmt: skip
         except subprocess.TimeoutExpired as exc:
@@ -144,7 +151,7 @@ class Engine:
             return
         log = proc.stdout + proc.stderr
         (job.dest / f"{self.name}.log").write_text(log)
-        outcome.passed, outcome.cycles, outcome.detail = read_result(log, proc.returncode, self.name)
+        outcome.passed, outcome.cycles, outcome.detail = self.result(job, log, proc.returncode)
         outcome.profile.update(self.profile(job, log))
 
     def profile(self, job: Job, log: str) -> dict[str, Any]:

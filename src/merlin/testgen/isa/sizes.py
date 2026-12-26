@@ -52,6 +52,8 @@ class Description:
                         if row["kind"] != "floating" or "exponent_bits" in row}
         self.formats[BYTES] = DataFormat(BYTES, IntegerType(8, signed=False))
         self.tile = next(iter(design.software["memories"].values()))["row_elements"]
+        # A command without a payload is not sent by a host.
+        self.fetched = not any(mode.get("payloads") for mode in self.modes.values())
 
     def format(self, operation, operand, name):
         """A format with its block axes named after the indices of an operand."""
@@ -84,8 +86,13 @@ def _end(target, operation, formats, given, name, start):
     """The first local row after an operand, from what the operation takes of a memory. None if it does not say."""
     def at(row):
         return taken(target.design, Use(operation, formats, given | {name: row}))
-    return next((amount for (_, amount, _), (_, moved, _) in zip(at(start), at(start + 16))
-                 if None not in (amount, moved) and amount != moved), None)
+    for step in (16, 64, 256, 1024, 4096):       # an address may have to be a multiple of something
+        try:
+            return next((amount for (_, amount, _), (_, moved, _) in zip(at(start), at(start + step))
+                         if None not in (amount, moved) and amount != moved), None)
+        except ValueError:
+            continue
+    return None
 
 
 def placeholders(target, operation, row, sizes):
@@ -147,10 +154,10 @@ def words(target, command):
     return encode(target.isa["instructions"], command.instruction, command.fields)
 
 
-def lowers(target, operation, row, sizes):
+def lowers(target, operation, row, sizes, options=None):
     """Whether the hardware takes these sizes, with the operands placed one after the other."""
     try:
-        one = use(target, operation, row, target.operations[operation].get("sizes", {}) | sizes)
+        one = use(target, operation, row, target.operations[operation].get("sizes", {}) | sizes, options=options)
         required_registers(target.isa, one)
         for command in commands(target.design, one):
             words(target, command)

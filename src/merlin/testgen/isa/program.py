@@ -6,8 +6,8 @@ carry it there. Every device command comes from :func:`merlin.contracts.isa.oper
 memory with a pattern, sends the commands and prints the memory. All comparisons happen here, so the C code knows nothing
 about formats.
 
-A command is sent with the host registers that its payload names. A device whose instructions are no host instructions with
-such a payload needs another writer, and ``add`` says so.
+A command is sent with the host registers that its payload names. A device that fetches its own instructions has another writer,
+:mod:`.image`, which shares the layouts, the regions and ``compare``.
 """
 
 from __future__ import annotations
@@ -150,9 +150,19 @@ class Region:
 
 
 class Program:
+    most = 48          # uses in one program
+
     def __init__(self, target):
         self.target, self.data, self.size = target, bytearray(), 0
         self.uses, self.regions, self.examples = [], [], []
+
+    def length(self):
+        return len(self.data), self.size, len(self.uses), len(self.regions), len(self.examples)
+
+    def cut(self, length):
+        """Go back to an earlier ``length``."""
+        data, self.size, uses, regions, examples = length
+        del self.data[data:], self.uses[uses:], self.regions[regions:], self.examples[examples:]
 
     def array(self, lines, pitch=None):
         """Put rows of bytes into the program, ``pitch`` bytes apart. Returns the address."""
@@ -240,14 +250,30 @@ class Program:
             moved.append((use(self.target, carrier, row, sizes, {k: v for k, v in given.items() if k not in sizes}), result))
         return len(order)
 
-    def write(self, path):
+    def write(self, directory, name):
         """The C file and its data."""
-        path = Path(path)
+        path = Path(directory) / f"{name}.c"
         blob = path.with_suffix(".bin")
         blob.write_bytes(bytes(self.data) or bytes(64))
         lines = [self._sent(command) for command in lower(self.target.design, self.uses)[0]]
         path.write_text(_SOURCE.format(data=blob.resolve(), size=max(self.size, 64), fill=FILL, commands="\n".join(lines)))
         return path
+
+    def run(self, name, out, tools, engine, timeout=600):
+        """Compile and run the program. Returns the result memory, or raises RuntimeError with the end of the log."""
+        from merlin.oot.engines import Job, Outcome
+
+        directory = Path(out).resolve() / name
+        directory.mkdir(parents=True, exist_ok=True)
+        source, elf = self.write(directory, name), directory / f"{name}.elf"
+        if error := tools.link([source], elf):
+            raise RuntimeError(f"{name} does not link: {error}")
+        with engine.hold(label="isa-tests"):
+            engine.execute(tools, [Job(elf, directory, self.target.design.name, Outcome(name, "isa-tests", {}, False))], timeout)
+        log = (directory / f"{engine.name}.log").read_text(errors="replace").splitlines()
+        if "DONE" not in log:
+            raise RuntimeError(f"{name} did not finish: {' | '.join(line[:200] for line in log[-3:])}")
+        return np.frombuffer(bytes.fromhex("".join(line[1:] for line in log if line.startswith(":"))), np.uint8)
 
     def _sent(self, command):
         """The C statement for one command. An address becomes an expression over the arrays of the program."""
@@ -340,29 +366,12 @@ int main(void) {{
 # region 4. Running it
 
 
-def execute(program, name, out, tools, engine, timeout=600):
-    """Compile and run a program. Returns the result memory, or raises RuntimeError with the end of the log."""
-    from merlin.oot.engines import Job, Outcome
-
-    directory = Path(out).resolve() / name
-    directory.mkdir(parents=True, exist_ok=True)
-    source, elf = program.write(directory / f"{name}.c"), directory / f"{name}.elf"
-    if error := tools.link([source], elf):
-        raise RuntimeError(f"{name} does not link: {error}")
-    with engine.hold(label="isa-tests"):
-        engine.execute(tools, [Job(elf, directory, program.target.design.name, Outcome(name, "isa-tests", {}, False))], timeout)
-    log = (directory / f"{engine.name}.log").read_text(errors="replace").splitlines()
-    if "DONE" not in log:
-        raise RuntimeError(f"{name} did not finish: {' | '.join(line[:200] for line in log[-3:])}")
-    return np.frombuffer(bytes.fromhex("".join(line[1:] for line in log if line.startswith(":"))), np.uint8)
-
-
 def execute_all(programs, out, tools, engine, processes=4):
     """Run {name: program}. Returns {name: the result of Program.compare, or the reason it did not finish}"""
     def one(item):
         name, program = item
         try:
-            return name, program.compare(execute(program, name, out, tools, engine))
+            return name, program.compare(program.run(name, out, tools, engine))
         except RuntimeError as error:
             return name, str(error)
     with ThreadPoolExecutor(processes) as pool:

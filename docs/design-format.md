@@ -65,6 +65,11 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 - `products` in `nums.py`: `sums` has the type of the partial sum after each product, as `[exponent bits, fraction bits]` or as a number of integer bits. `overflow` says what a sum beyond its type becomes (`infinity`, `saturate` or `wrap`), and `total` names the format in which the sum ends.
 - `conversions` in `nums.py`, for a device that does not simply round to the nearest element: `rounded_first_to` is a format it rounds to before, and `negative_zero` says whether the result can be one.
 
+The tests are the same for every design. Only the way a command reaches the device differs, and the description decides it:
+
+- If instructions have payloads, a host program sends them, and the engine is a host simulator such as Spike.
+- If they are plain instruction words, the device fetches them itself, and the test is an image of its instruction memory with a file of host memory. The operands reach local memories and registers through the copy operations of the design. The `registers` of an operation say what its scalar registers hold. After every instruction come the `wait_instructions` of `sw.py`. The scalar core has to be a RISC-V core with `lui`, `addi` and `ecall`. The engine is an option with the driver `device-image` in `sims/functional.json`: its `run` holds the arguments of the simulator, the address of the memory file and how a run has to end.
+
 A result that the description does not determine is not tested, and the report gives the reason. The report counts a result without any determined element, such as the square roots of negative numbers alone, under `not compared`.
 
 **Size limits.** `config.py` holds every size of the hardware: the rows of each memory, the bytes of one transfer, and what one hardware loop can use of a memory it shares with the next loop. An operation names these constants and says how much it takes of each, as an expression over its arguments:
