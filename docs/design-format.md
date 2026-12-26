@@ -53,6 +53,8 @@ Atlas families select on RV32 fields such as `funct3` and `funct7` and name the 
 
 `lower(design, uses)` turns a list of uses into instructions. It writes a CSR only when the next operation needs another value.
 
+A mapping in `sw.py` says how a compiler uses the array for one tile of a matrix product. The compiler gets it only if operations that it may use multiply this tile, bring the operands to it and store the result ([`mappings.py`](../src/merlin/contracts/isa/mappings.py)).
+
 **When a result is correct.** The rule below is a current heuristic. It will be refined later.
 
 - A result has to equal the reference in `nums.py`. This holds for matrix products, conversions and moves.

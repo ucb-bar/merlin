@@ -4,6 +4,7 @@ import math
 from itertools import product
 
 from merlin.compiler.frontend import ir
+from merlin.contracts.isa.mappings import readouts
 from merlin.contracts.numerics.arithmetic import signed_bounds, signed_dot_derivation
 from merlin.contracts.numerics.readout import SCALED
 
@@ -258,7 +259,7 @@ def _unserved_contraction(op):
 def dispatch_candidates(design, ops, *, limit, regions_only):
     positions = {op: i for i, op in enumerate(ops)}
     choices, regions, refusals = [], [], []
-    guards = {}
+    guards, offered = {}, {}
     # Every contraction site ends with a region or a refusal rooted at it.
     sites = []
     for index, op in enumerate(ops):
@@ -284,7 +285,12 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
             unbound = [mapping for mapping in design.software.get("mappings", {}) if mapping not in bound]
             if unbound or not bound:
                 refusals.append({"root": index, "mappings": unbound, "code": "no_readout_binding"})
-            for mapping, bindings in bound.items():
+            for mapping in bound:
+                if mapping not in offered:
+                    offered[mapping] = readouts(design, mapping)
+                if not (bindings := offered[mapping]):
+                    refusals.append({"root": index, "mapping": mapping, "code": "no_operation"})
+                    continue
                 guard = (mapping, shape[-1])
                 if guard not in guards:
                     guards[guard] = signed_dot_derivation(design, *guard)

@@ -168,6 +168,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     from merlin.compiler.discovery import discover
     from merlin.compiler.interface.tiles import source_tiles
     from merlin.compiler.lower.quant.tile_body import supports_host
+    from merlin.contracts.dialects.virtual import device_tiles
 
     names = [d.name for d in designs]
     if len(set(names)) != len(names) or HOST in names:
@@ -191,6 +192,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     sites = {}
     refusals = []
     menus: dict[int, dict[str, list[dict[str, Any]]]] = {i: {} for i in indices}
+    tiles = {design.name: device_tiles(design) for design in designs} if bound else {}
     for i in indices:
         op = ops[i]
         kind = "bound_tile" if i in bound else "integer" if i in integer else "float"
@@ -202,7 +204,9 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                 "ops": [i], "mapping": attrs["mapping"], "exit": None, "parameters": {},
                 "contract_sha256": attrs["contract_sha256"], "kind": "bound_tile",
             }
-            if attrs["unit"] in plan["units"] and (supports_region is None or supports_region(region)):
+            if attrs["mapping"] not in tiles[attrs["unit"]]:
+                refusals.append({"code": "no_operation", "unit": attrs["unit"], "root": i, "mapping": attrs["mapping"]})
+            elif attrs["unit"] in plan["units"] and (supports_region is None or supports_region(region)):
                 menus[i][attrs["unit"]] = [region]
             elif attrs["unit"] in plan["units"]:
                 refusals.append({"code": "backend_capability", "unit": attrs["unit"], "ops": [i],

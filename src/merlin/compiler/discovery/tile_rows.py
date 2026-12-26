@@ -4,7 +4,7 @@ from xdsl.dialects import builtin, func, tensor
 from xdsl.ir import Operation
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.contracts.dialects.virtual import device_tiles
 
 
 def _row_ranges(concat, is_product, tile_mnk):
@@ -74,7 +74,7 @@ def row_candidates(design, module):
         return []
     positions = {op: i for i, op in enumerate(ir.entry_function(module).body.block.ops)}
     candidates = []
-    for mapping, signature in virtual_tile_signatures(design).items():
+    for mapping, signature in device_tiles(design).items():
         name = f"{design.name}_tile.{mapping}"
         dtypes = (signature.element, signature.element, signature.result)
         types = tuple(builtin.TensorType(getattr(builtin, dtype), shape)
