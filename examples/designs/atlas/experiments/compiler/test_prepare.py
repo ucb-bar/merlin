@@ -507,14 +507,17 @@ def test_scale_exit_rejects_unbounded_and_misreported_factors(tmp_path, monkeypa
 
 
 def test_shared_scale_consumes_only_final_bound_readouts(tmp_path):
+    from types import SimpleNamespace
+
     import numpy as np
     import pytest
-    from grader.placed import check_chains
+    from grader.placed import check_chains, compare_launches
     from performance import ATLAS, MAPPING, _capture
 
     from merlin.compiler.discovery.virtual import ordered_regions
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import DISPATCH, InterfaceError, verify
+    from merlin.compiler.schedule.program import tile_plans
     from merlin.contracts import load_design
     from merlin.verification.numerical import load_program
 
@@ -527,7 +530,8 @@ def test_shared_scale_consumes_only_final_bound_readouts(tmp_path):
     assert record["tiles"] == 4 and record["retained"] == 2
     assert record["restored"] and record["resident_inputs"] == []
     np.testing.assert_array_equal(result, a @ w)
-    placed = ir.parse((tmp_path / "placed/head/interface.mlir").read_text())
+    source = tmp_path / "placed/head/interface.mlir"
+    placed = ir.parse(source.read_text())
     assert verify(placed, [design]) == {"dispatches": {"atlas": 6}, "contractions": {"atlas": 4}, "host_ops": 0}
     chain = [
         {"name": "VMATPUSH_W_MXU1", "fields": {"weight_slot": 0}},
@@ -537,6 +541,22 @@ def test_shared_scale_consumes_only_final_bound_readouts(tmp_path):
     ]
     scale = {"name": "VMUL_BF16"}
     assert check_chains(placed, design, chain * 2 + [scale, scale])["scaled_readouts"] == 2
+    joined, split = tile_plans(placed, design)
+    assert joined[0].outputs == (0, 1)
+    assert [group.inputs for group in split] == [(0, 1, 2, 3, 6), (0, 1, 4, 5, 6)]
+    for group in split:
+        assert check_chains(group.module, design, [*chain, scale])["scaled_readouts"] == 1
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("unsupported split image")
+
+    # If the baseline cannot compile, the only known-good placement is the original.
+    whole = SimpleNamespace(compile_sha256="f" * 64), None
+    assert compare_launches(design, source, None, tmp_path, None, "a" * 64, 1, whole, refuse) == 1
+    search = json.loads((tmp_path / "launch-search.json").read_text())
+    assert search["status"] == "no_comparable_measurement" and search["selected"] == "2"
+    assert "unsupported split image" in search["comparisons"][0]["refusal"]
+    assert search["groups"][0]["outputs"] == [0, 1]
     with pytest.raises(ValueError, match="completed readout"):
         check_chains(placed, design, [scale] + chain * 2 + [scale])
     with pytest.raises(ValueError, match="missing a selected scale"):

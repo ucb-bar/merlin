@@ -555,6 +555,62 @@ def compare_residency(design, root, cases, output, runner, pin, receipts, *, nam
     return names[bool(result.dispatch_search["selected_tile_reuse"])]
 
 
+def compare_launches(design, source, data, directory, runner, pin, timeout, whole, compile_group):
+    """Vary only image boundaries. Grade every returned panel against its original golden."""
+    from merlin.compiler.schedule.program import compare_tile_plans, tile_plans
+
+    module = ir.parse(source.read_text())
+    plans = tile_plans(module, design)
+    if not plans or len(plans[0]) != 1:
+        return None
+    full, = plans[0]
+    frozen = {full.outputs: (*whole, source)}
+    trials = count(1)
+
+    def bind(group):
+        path = directory / "groups" / "-".join(map(str, group.outputs))
+        path.mkdir(parents=True)
+        interface = path / "interface.mlir"
+        interface.write_text(ir.print_generic(group.module))
+        return *compile_group(interface, destination=path), interface
+
+    def measure(plan):
+        trial = directory / "trials" / str(next(trials))
+        trial.mkdir(parents=True)
+        reports = []
+        for i, group in enumerate(plan):
+            try:
+                if group.outputs not in frozen:
+                    frozen[group.outputs] = bind(group)
+                image, signature, interface = frozen[group.outputs]
+                result = check(image, [data.arguments[j].tobytes() for j in group.inputs],
+                               [data.goldens[j].tobytes() for j in group.outputs], trial / str(i),
+                               runner=runner, runner_sha256=pin, interlocked=False, timeout=timeout,
+                               design=design, signature=signature, interface=interface)
+                if not result["passed"] or result["launches"] != 1:
+                    raise TrialUnavailable("expected one verified launch per image")
+                reports.append(result)
+            except (RuntimeError, ValueError) as exc:
+                raise TrialUnavailable(f"outputs {group.outputs}: {exc}") from exc
+        return {"cycles": sum(row["cycles"] for row in reports), "launches": len(plan),
+                "logical_dispatches": sum(row["profile"]["logical_dispatches"] for row in reports),
+                "dma_read_bytes": sum(row["profile"]["dma_read_bytes"] for row in reports),
+                "dma_write_bytes": sum(row["profile"]["dma_write_bytes"] for row in reports),
+                "images": [row["compile_sha256"] for row in reports]}
+
+    winner, search = compare_tile_plans(plans, measure)
+    if search["status"] == "no_comparable_measurement":
+        # Only the original image is known to have passed the panel.
+        winner = plans[0]
+        search["selected"] = str(len(full.outputs))
+    write_pretty_json(directory / "launch-search.json", {
+        **search, "timing_scope": "device", "runner_sha256": pin, "source_sha256": sha256_file(source),
+        "groups": [{"inputs": g.inputs, "outputs": g.outputs, "compile_sha256": frozen[g.outputs][0].compile_sha256}
+                   for g in winner],
+    })
+    return len(winner)
+
+
 def confirm_gain(result, baseline):
     """Confirm the predicted gain and veto regressions on the same held-out RTL frames."""
     metrics = result["metrics"]
@@ -581,6 +637,7 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
     design = grade.load_design(ROOT / "spec")
     pin = sha256_file(runner)
     runs = {}
+    launches = {}
     record = json.loads(panel.read_text())
     cases = record["cases"]
     # Standalone comparisons need the same protection as the author loop, including
@@ -594,8 +651,16 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
                                     continuation=cases[name].get("continuation"), single_image=single_image)
             return runs[name](path)
 
+        def compare_images(name, interface, data, path, whole, compile_group, timeout):
+            if whole[0].record["mapping"] != SEEDED or "score_group" not in cases[name] or len(data.goldens) < 2:
+                return
+            selected = compare_launches(design, interface, data, path, runner, pin, timeout, whole, compile_group)
+            if selected is not None:
+                launches[name] = selected
+
         return image_panel.grade(compiler, panel, ROOT / "spec", Path(__file__), runner, destination,
-                                 baseline=baseline, graph=graph, publish=False, deny=deny)
+                                 baseline=baseline, graph=graph, compare_images=compare_images if compare else None,
+                                 publish=False, deny=deny)
 
     baseline = None
     if speed or confirm:
@@ -641,6 +706,7 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
                 result["summary"] += f". SoC replay failed: {exc}"
     if result["passed"] and compare:
         metrics["single_image"] = single_image
+        metrics["selected_launches"] = launches
         for program in sorted({cases[name]["program"] for name in runs}):
             group = {name: run for name, run in runs.items() if cases[name]["program"] == program}
             dest = output if program == "ordered_bias_relu" else output / program
