@@ -8,6 +8,8 @@ not fit a field, or takes more than there is.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
+from itertools import islice, product
 import re
 
 from merlin.contracts.isa.csr import CsrFile, encode_command
@@ -15,6 +17,7 @@ from merlin.contracts.isa.encoding import encode
 from merlin.contracts.isa.operations import (
     Use, arguments, commands, csr_values, indices, operations, reads, required_registers, taken, unbound,
 )
+from merlin.contracts.isa.steps import options as choices, tied, with_tied
 from merlin.contracts.numerics.data_format import BYTES, F32, DataFormat, IntegerType
 
 IDENTITY = 0x3F800000    # 1.0 as binary32, for a scale that must not change a value
@@ -70,6 +73,7 @@ class Extent:
     step: int              # every legal size is a multiple of this
     tile: int              # one tile
     maximum: int           # the largest legal size with the other indices at one tile
+    values: tuple = ()     # what to try instead, for an argument that is no size
 
 
 def register_operand(target, operation, operand):
@@ -154,10 +158,17 @@ def words(target, command):
     return encode(target.isa["instructions"], command.instruction, command.fields)
 
 
+def completed(record, sizes):
+    """Sizes with the ones that are fixed, that equal another one, or that follow from a step."""
+    given = record.get("sizes", {})
+    sizes = {**{name: size for name, size in given.items() if not isinstance(size, str)}, **sizes}
+    return with_tied(record, sizes | {name: sizes[size] for name, size in given.items() if size in sizes})
+
+
 def lowers(target, operation, row, sizes, options=None):
     """Whether the hardware takes these sizes, with the operands placed one after the other."""
     try:
-        one = use(target, operation, row, target.operations[operation].get("sizes", {}) | sizes, options=options)
+        one = use(target, operation, row, completed(target.operations[operation], sizes), options=options)
         required_registers(target.isa, one)
         for command in commands(target.design, one):
             words(target, command)
@@ -178,23 +189,29 @@ def extents(target, operation, row):
     record = target.operations[operation]
     if missing := [name for name in unbound(record, row) if name not in previous(record, row)]:
         raise Unsupported(f"no argument gives {', '.join(missing)}")
-    same = {name: size for name, size in record.get("sizes", {}).items() if isinstance(size, str)}
-    fixed = {name: size for name, size in record.get("sizes", {}).items() if name not in same}
-    free = [name for name in indices(record) if name not in fixed and name not in same]
-    result = {name: Extent(size, size, size) for name, size in fixed.items()}
-    base = next((sizes for scale in (1, 2, 4) if lowers(
-        target, operation, row, sizes := dict.fromkeys(free, scale * target.tile))), None)
+    follow = {*tied(record), *(name for name, size in record.get("sizes", {}).items() if isinstance(size, str))}
+    fixed = {name: size for name, size in record.get("sizes", {}).items() if name not in follow}
+    free, tried = [name for name in indices(record) if name not in fixed and name not in follow], choices(record)
+    some = (dict.fromkeys(free, scale * target.tile) | dict(zip(tried, values))
+            for scale in (1, 2, 4) for values in islice(product(*tried.values()), 256))
+    base = next((sizes for sizes in some if lowers(target, operation, row, sizes)), None)
     if base is None:
         raise Unsupported("no size around one tile can be lowered")
-    for name in free:
-        def legal(size):
-            return lowers(target, operation, row, base | {name: size})
 
+    def legal(name, size):
+        return lowers(target, operation, row, base | {name: size})
+
+    result = {name: Extent(size, size, size) for name, size in fixed.items()}
+    for name in free:
         tile = base[name]
         step = next(size for size in range(1, tile + 1) if not tile % size and (
-            size == tile or legal(tile + size) or legal(tile - size)))
-        result[name] = Extent(step, tile, _largest(legal, step, tile))
-    return result | {name: result[size] for name, size in same.items()}
+            size == tile or legal(name, tile + size) or legal(name, tile - size)))
+        result[name] = Extent(step, tile, _largest(partial(legal, name), step, tile))
+    for name, values in tried.items():
+        found = tuple(value for value in values if legal(name, value))
+        result[name] = Extent(base[name], base[name], found[-1], found)
+    whole = completed(record, base)
+    return result | {name: Extent(whole[name], whole[name], whole[name]) for name in follow}
 
 
 def _largest(legal, step, start):
@@ -215,12 +232,13 @@ def short(extent, sizes):
 
 def shapes(target, operation, row, extent):
     """One tile, then each index alone at its limits and around a tile, and all at their smallest: [(sizes, label)]"""
-    tile, found = {name: e.tile for name, e in extent.items()}, {}
+    record, tile, found = target.operations[operation], {name: e.tile for name, e in extent.items()}, {}
     wanted = [(tile, "one tile")]
     for name, e in extent.items():
-        wanted += [(tile | {name: size}, f"{name} = {size}") for size in sorted(
-            {e.step, e.tile - e.step, e.tile + e.step, 2 * e.tile, e.maximum}) if 0 < size <= e.maximum]
+        wanted += [(tile | {name: size}, f"{name} = {size}") for size in e.values or sorted(
+            {e.step, e.tile - e.step, e.tile + e.step, 2 * e.tile, e.maximum}) if e.values or 0 < size <= e.maximum]
     for sizes, label in [*wanted, ({name: e.step for name, e in extent.items()}, "all smallest")]:
+        sizes = completed(record, sizes)
         if tuple(sizes.items()) not in found and (sizes == tile or lowers(target, operation, row, sizes)):
             found[tuple(sizes.items())] = label
     return [(dict(sizes), label) for sizes, label in found.items()]

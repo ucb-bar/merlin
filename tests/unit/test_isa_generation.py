@@ -129,7 +129,7 @@ def test_a_scaled_store_follows_nums():
                     result.planes["elements"], INT8).ravel(), result.known.ravel()):
                 assert not known or y == narrow(int(x), scale, relu), (x, hex(scale))
         x = np.array([[4.0, -4.0]])
-        found = meaning(target.operations[operation], {"x": x, "scale": -0.5}, {"row": 1, "column": 2}, INT8)["y"]
+        found = meaning(target.operations[operation], {"x": x, "scale": -0.5}, {"row": 1, "column": 2}, {"y": INT8})["y"]
         assert found.tolist() == [[narrow(int(number), F32.encode(-0.5), relu) for number in x[0]]]
 
 
@@ -251,7 +251,7 @@ def test_an_image_carries_operands_over_every_memory_and_knows_no_names():
         assert [list(fields.values()) for _, fields in other] == [list(fields.values()) for _, fields in program]
 
 
-@pytest.mark.parametrize("kind", ["reverse", "sort", "gather", "tril", "bitcast", "shrui", "ctlz", "ctpop", "leaky_relu", "argmax"])
+@pytest.mark.parametrize("kind", ["bitcast", "ctlz", "bitwise_not", "reshape", "diagonal"])
 def test_a_kind_without_a_computed_result_is_refused(kind):
     target = design("atlas")
     isa = deepcopy(target.isa)

@@ -137,11 +137,22 @@ def tied(operation):
 
 
 def with_tied(operation, given):
-    """The sizes and other arguments of a use, with the sizes that follow from its steps."""
+    """The sizes and other arguments of a use, with the sizes that follow from its steps. Refuses a slice beyond its operand."""
     known = dict(given)
     for index, size in tied(operation).items():
         if (value := evaluate(size, known)) is not None:
             known[index] = value
+            if value < 1:
+                raise ValueError(f"nothing is left of {index}")
+    held = {}
+    for step in flow(operation) if "slice" in kinds(operation) else ():
+        if step.kind == "slice":
+            axis = step.attributes["axis"]
+            size, stop = (evaluate(text, known) for text in (
+                held.get(step.inputs[0], {}).get(axis, axis), step.attributes.get("stop")))
+            if None not in (size, stop) and stop > size:
+                raise ValueError(f"a slice up to {stop} of the {size} elements along {axis}")
+        held[step.result] = step.axes or {}
     return known
 
 

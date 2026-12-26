@@ -22,7 +22,7 @@ import numpy as np
 
 from merlin.contracts.isa.effect_expression import Expr
 from merlin.contracts.isa.encoding import decode, encode
-from merlin.contracts.isa.operations import argument_names, format_rows, layouts, lower
+from merlin.contracts.isa.operations import argument_names, format_rows, layouts, lower, steps as steps_of
 from merlin.contracts.numerics.data_format import BYTES
 
 from .expected import unknown
@@ -79,7 +79,7 @@ def _copies(target, name):
     """The operations that carry data of a format."""
     found = []
     for operation, record in target.operations.items():
-        if record.get("kind") == "copy" and set(record.get("storage", {})) == {"x", "y"}:
+        if steps_of(record) == ["copy"] and set(record.get("storage", {})) == {"x", "y"}:
             rows = {formats["x"]: row for formats, row in format_rows(record) if formats["x"] == formats["y"]}
             if form := next((form for form in (name, BYTES) if form in rows), None):
                 found.append(Copy(target, operation, rows[form]))
@@ -191,7 +191,7 @@ class Image(Program):
             return [], host(order)
         if last is None:
             path = route(self.target, unit, name, "host", memory)
-        elif self.target.operations[last.operation]["kind"] == "fill":
+        elif steps_of(self.target.operations[last.operation]) == ["fill"]:
             return [(last.operation, last.row, last.sizes, {"x": int(codes), "y": address})], address
         else:
             step = Copy(self.target, last.operation, last.row)

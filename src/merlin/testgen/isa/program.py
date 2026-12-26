@@ -22,7 +22,7 @@ import numpy as np
 
 from merlin.contracts.isa.csr import encode_command
 from merlin.contracts.isa.encoding import encode
-from merlin.contracts.isa.operations import arguments, format_rows, layouts, lower
+from merlin.contracts.isa.operations import arguments, format_rows, layouts, lower, steps
 from merlin.contracts.numerics.arrays import decode
 from merlin.contracts.numerics.data_format import BYTES
 
@@ -97,7 +97,7 @@ def route(target, source, goal):
     edges = defaultdict(list)
     for name, record in target.operations.items():
         where = record.get("storage", {})
-        if record.get("kind") == "copy" and set(where) == {"x", "y"}:
+        if steps(record) == ["copy"] and set(where) == {"x", "y"}:
             for start in where["x"]:
                 edges[start] += [(end, name) for end in where["y"]]
     queue, seen = deque([(source, ())]), {source}
@@ -190,7 +190,7 @@ class Program:
             raise Unsupported("its instructions are not sent by a host with a payload")
         self.examples.append(example)
         wanted, given, moved, free = arguments(record, row), {}, [], defaultdict(int)
-        given |= {name: target.tile for name in wanted if name in record.get("arguments", {})}
+        given |= {name: target.tile for name in wanted if name in record.get("arguments", {}) and name not in sizes}
         layout, old = layouts(record, row), previous(record, row)
         for name in [*record["results"], *drawn]:
             result, axes = name in record["results"], record["operands"][name]

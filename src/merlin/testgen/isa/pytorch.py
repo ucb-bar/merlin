@@ -7,8 +7,8 @@ list of calls::
 
     {"op": "aten.sub.Tensor", "arguments": {"self": "a", "other": "t0"}, "output": 0, "result": "t1"}
 
-A string is an operand of the operation or an earlier result. ``{"size": "row"}`` is the size of an index or another integer
-argument of the operation, ``{"dtype": "int32"}`` a PyTorch number type, ``{"number": "x"}`` a value without axes as a number
+A string is an operand of the operation or an earlier result. ``{"size": "row"}`` is an expression over the sizes and other
+integer arguments of the operation, ``{"dtype": "int32"}`` a PyTorch number type, ``{"number": "x"}`` a value without axes as a number
 and ``{"literal": "floor"}`` a fixed value. ``output`` picks the result of an operator that gives several.
 
 ``run`` executes a program. ``compare`` uses it to check results a second time. The first check follows ``nums.py`` bit for
@@ -22,13 +22,15 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from merlin.contracts.isa.computations import (
-    COMPUTATIONS, CONTRACTIONS, CONVERSION, CONVOLUTION, ELEMENTWISE, MOVEMENT, POOLING, REDUCTION,
+    COMPUTATIONS, CONTRACTIONS, CONVERSION, CONVOLUTION, ELEMENTWISE, MOVEMENT, POOLING, REDUCTION, TRUTH,
 )
 from merlin.contracts.isa.operations import steps
+from merlin.contracts.isa.steps import LOOKUPS, evaluate, flow
 from merlin.contracts.numerics.arrays import decode, value
 from merlin.contracts.numerics.data_format import BF16, BYTES, E4M3, E5M2, E8M0, F16, F32, FloatType, IntegerType
 
 from .expected import within
+from .meaning import PADDED, PLACED
 from .sizes import Unsupported, terms
 
 TOLERANCE = 0.05       # A current heuristic, to be refined later. docs/design-format.md has the whole rule.
@@ -62,7 +64,7 @@ def torch_dtype(fmt):
         return None
     if isinstance(fmt.element, IntegerType):
         name = f"{'' if fmt.element.signed else 'u'}int{fmt.element.bits}"
-        return name if name in RANGE else None
+        return "bool" if name == "uint1" else name if name in RANGE else None
     return FLOATS.get(fmt.element)
 
 
@@ -73,24 +75,6 @@ def _part_of_a_format(formats, name):
         return True      # only powers of two
     return not formats[name].scales and not formats[name].codebook and any(
         other.codebook and other.element == kind for other in formats.values())
-
-
-def split(record):
-    """Each step as (kind, operand names, result name). The first step takes the first operands. A later one takes the
-    running value, then the next operands that no step has used."""
-    kinds, results = steps(record), record["results"]
-    free = [name for name in record["operands"] if name not in (*results, record.get("init"))]
-    running = None
-    for position, kind in enumerate(kinds):
-        left, function = len(kinds) - 1 - position, COMPUTATIONS[kind]
-        wanted = max(len(function.operands) - function.optional - (running is not None), 0)
-        if function.group == CONVERSION:
-            wanted += "scale" in free
-        taken, free = free[:wanted], free[wanted:]
-        # With two results, the last step gives the second one and the step before it the first.
-        target = results[-1 - left] if left < len(results) else None
-        yield kind, ([running] if running is not None else []) + taken, target
-        running = f"#{position}"
 
 
 def _window(expression, index):
@@ -187,6 +171,8 @@ class _Builder:
         have = self.type_of[name]
         if have == dtype or ANY in (have, dtype):
             return name
+        if have in ("bool", "int64"):
+            return self.cast(name, dtype)
         if dtype in LARGEST and have not in LARGEST:
             if dtype in RANGE:
                 name = self.apply("roundeven", [name], maps=self.maps[name], dtype=have)
@@ -222,24 +208,82 @@ class _Builder:
 
     # The groups of computations
 
-    def elementwise(self, kind, operands, target, choice):
-        arrays = [name for name in operands if self.number(name) is None]
-        entry = self.pick(self.fitting(kind, operands, integers=all(self.type_of[name] in RANGE for name in arrays)),
-                          choice, kind)
-        small = kind in ("add", "sub", "mul") and all(self.type_of[name] in NARROW for name in arrays)   # these wrap
-        operands = [name if name not in arrays else self.aligned(
-            self.convert(name, "int32") if small else self.computable(name), target) for name in operands]
-        types = [self.type_of[name] for name in operands if self.number(name) is None]
-        dtype = next((dtype for dtype in types if dtype not in RANGE), None) or max(types, key=lambda each: RANGE[each][1])
-        return self.use(entry, operands, maps=target, dtype=dtype)
+    def elementwise(self, kind, operands, target, choice, attributes):
+        function, operands = COMPUTATIONS[kind], list(operands)
+        for place, role in enumerate(function.operands):
+            if ":bool" in role or function.elements == "b":
+                operands[place] = self.cast(operands[place], "bool")
+        types = [self.type_of[name] for name in operands if self.number(name) is None and self.type_of[name] != "bool"]
+        whole = all(dtype in RANGE for dtype in types)
+        entry = self.pick(self.fitting(kind, operands, attributes, integers=whole), choice, kind)
+        small = kind in ("add", "sub", "mul") and all(dtype in NARROW for dtype in types)       # these wrap
+        operands = [name if self.number(name) is not None else self.aligned(self.convert(
+            name, "int32") if small else self.computable(name), target) for name in operands]
+        types = [self.type_of[name] for name in operands if self.number(name) is None and self.type_of[name] != "bool"]
+        dtype = "bool" if kind in TRUTH else next((dtype for dtype in types if dtype not in RANGE), None) or max(
+            types, key=lambda each: RANGE[each][1])
+        return self.use(entry, operands, attributes, maps=target, dtype=dtype)
 
     def reduction(self, kind, operands, target, choice):
         name = self.computable(operands[0])
         have, dtype = self.maps[name], self.type_of[name]
-        axes = {"axes": [place for place, index in enumerate(have) if index not in target]}
-        entry = self.pick(self.fitting(kind, [name], axes, dtype in RANGE), choice, kind)
-        return self.ordered(self.use(entry, [name], axes, maps=[index for index in have if index in target], dtype=dtype),
-                            target)
+        axes = [place for place, index in enumerate(have) if index not in target]
+        attributes = {"axes": axes}
+        if "axis" in COMPUTATIONS[kind].attributes:
+            if len(axes) != 1:
+                raise Unsupported(f"{kind} runs along more than one index")
+            attributes = {"axis": axes[0]}
+        entry = self.pick(self.fitting(kind, [name], attributes, dtype in RANGE), choice, kind)
+        return self.ordered(self.use(entry, [name], attributes, maps=[index for index in have if index in target],
+                                     dtype="int64" if kind in ("argmax", "argmin") else dtype), target)
+
+    def along(self, step, operands, choice, attributes):
+        """A step along the axes that it names."""
+        kind, name = step.kind, self.computable(operands[0])
+        have = self.maps[name]
+        if kind in PADDED or kind in ("tril", "triu"):
+            ends = list(step.changed) or list(step.axes)[-2:]
+            for index in ends if kind in PADDED else [ends]:         # PyTorch pads the last axis first
+                last = [index] if kind in PADDED else index
+                name = self.ordered(name, [*(other for other in self.maps[name] if other not in last), *last])
+                given = {**attributes, **({"amounts": attributes["amounts"][index]} if kind in PADDED else {})}
+                if single := kind in ("pad_reflect", "pad_edge") and len(have) == 1:
+                    name = self.ordered(name, ["1", *last])
+                maps = [step.changed.get(other, other) if other in last else other for other in self.maps[name]]
+                name = self.use(self.pick(self.fitting(kind, [name], given), choice, kind), [name], given, maps=maps,
+                                dtype=self.type_of[name])
+                if single:
+                    name = self.apply("extract", [name], {"axis": 0, "index": 0}, maps=maps[1:], dtype=self.type_of[name])
+            return name
+        axis = attributes["axis"]
+        attributes = attributes | {"axis": have.index(axis) if isinstance(axis, str) else [have.index(index) for index in axis]}
+        if kind == "reverse" and isinstance(axis, str):
+            attributes["axis"] = [attributes["axis"]]
+        entry = self.pick(self.fitting(kind, [name], attributes), choice, kind)
+        maps = [step.changed.get(index, index) for index in have if kind != "extract" or index != axis]
+        return self.use(entry, [name], attributes, maps=maps, dtype="int64" if kind == "argsort" else self.type_of[name])
+
+    def lookup(self, step, operands, choice):
+        """A table of numbers at the places that another operand gives."""
+        (table, places), axis = operands, next(iter(step.changed))
+        places, rows, inside = self.cast(places, "int64"), self.maps[table], self.maps[places]
+        dtype, others = self.type_of[table], [index for index in rows if index != axis]
+        if set(others) & set(inside):
+            left = [index for index in inside if index not in others]
+            if len(left) != 1 or not set(others) <= set(inside):
+                raise Unsupported("no ATen operator looks up in a part of the shared indices")
+            order = [left[0] if index == axis else index for index in rows]
+            return self.use(self.pick(self.fitting("gather", [table, places], ("axis",)), choice, "gather"),
+                            [self.computable(table), self.ordered(places, order)], {"axis": rows.index(axis)}, maps=order,
+                            dtype=self.type_of[self.computable(table)])
+        entry = self.pick(self.fitting("take", [table, places], ("axis",)), choice, "take")
+        flat = places if len(inside) == 1 else self.apply("reshape", [places], {"shape": [-1]}, maps=["*"], dtype="int64")
+        place = rows.index(axis)
+        order = [*rows[:place], *inside, *rows[place + 1:]]
+        name = self.use(entry, [table, flat], {"axis": place}, dtype=dtype, maps=order if len(inside) == 1 else [
+            *rows[:place], "*", *rows[place + 1:]])
+        return name if len(inside) == 1 else self.apply(
+            "reshape", [name], {"shape": [{"size": index} for index in order]}, maps=order, dtype=dtype)
 
     def product(self, kind, operands, target, choice, letters, result, attributes=None):
         """A contraction or a convolution. ``letters`` says which index of the operation each axis of the kind is."""
@@ -284,6 +328,19 @@ class _Builder:
                    "h": height, "w": width, "f": channel}
         return self.product(kind, operands, target, choice, letters,
                             {"n": n, "H": rows, "W": columns, "c": channel, "f": channel}, attributes)
+
+    def windows(self, step, operands, choice, attributes):
+        """A pooling along plain indices."""
+        kind, name = step.kind, operands[0]
+        have, letters = self.maps[name], [axis for axis in COMPUTATIONS[step.kind].operands[0]]
+        entry = self.pick(self.fitting(kind, [name], attributes, self.type_of[name] in RANGE), choice, kind)
+        role = next(role for role in entry["arguments"].values() if "operand" in role)
+        given = dict(zip(letters, ["1"] * (len(letters) - len(have)) + have))
+        name = self.ordered(name, [given[axis] for axis in role["axes"]])
+        order = [step.changed.get(given[axis], given[axis]) for axis in entry["result_axes"]]
+        name = self.use(entry, [name], attributes, maps=order, dtype=self.type_of[name])
+        return self.apply("extract", [name], {"axis": order.index("1"), "index": 0}, dtype=self.type_of[name],
+                          maps=[index for index in order if index != "1"]) if "1" in order else name
 
     def pooling(self, kind, operands, target, choice):
         (rows, columns, channel), (first, second, _) = self.maps[target], self.maps[operands[0]]
@@ -342,34 +399,57 @@ class _Builder:
             name = self.apply("div" if kind == "quantize" else "mul", [name, factor], maps=self.maps[name], dtype=dtype)
         return self.convert(name, self.type_of[target])
 
+    def spread(self, name, want):
+        """Repeat a value along the indices it does not have."""
+        if set(self.maps[name]) == set(want):
+            return self.ordered(name, want)
+        return self.apply("broadcast", [self.aligned(name, want)], {"shape": [{"size": index} for index in want]}, maps=want,
+                          dtype=self.type_of[name])
+
+    def attributes(self, step):
+        """The attributes of a step as arguments of a call."""
+        def each(value):
+            if isinstance(value, dict):
+                return {key: each(part) for key, part in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [each(part) for part in value]
+            return value if not isinstance(value, str) else {"number" if value in self.operation["operands"] else "size": value}
+        return {name: value if name in ("axis", "axes") else each(value) for name, value in step.attributes.items()}
+
     def program(self, choices):
-        names, done = {}, {}
-        for number, (kind, operands, target) in enumerate(split(self.operation)):
-            operands = [names.get(name, name) for name in operands]
-            choice, group, last = choices[number], COMPUTATIONS[kind].group, target or self.operation["results"][-1]
-            shape = self.maps[target] if target else self.maps[operands[0]]
+        names, done, results = {}, {}, self.operation["results"]
+        for number, step in enumerate(flow(self.operation)):
+            kind, operands = step.kind, [names.get(name, name) for name in step.inputs]
+            choice, group, last = choices[number], COMPUTATIONS[kind].group, step.result if step.result in results else results[-1]
+            attributes, target = self.attributes(step), last if step.result == last else None
+            # In the middle of several steps a value has the order of its largest operand.
+            order = self.maps[target] if target else max((self.maps[name] for name in operands if name in self.maps), key=len)
+            shape = order if step.axes is None else [index for index in dict.fromkeys([*order, *step.axes]) if index in step.axes]
             if group == CONVERSION:
                 if choice:
                     raise Unsupported("no further form")
                 name = self.conversion(kind, operands, last)
-            elif group == ELEMENTWISE:        # in the middle of several steps it keeps the indices of its operands
-                widest = max((self.maps[name] for name in operands if name in self.maps), key=len)
-                name = self.elementwise(kind, operands, shape if set(widest) <= set(shape) else widest, choice)
+            elif group == ELEMENTWISE:
+                name = self.elementwise(kind, operands, shape, choice, attributes)
             elif group == POOLING:
-                name = self.pooling(kind, operands, last, choice)
+                name = self.windows(step, operands, choice, attributes) if attributes else self.pooling(kind, operands, last, choice)
+            elif kind in LOOKUPS:
+                name = self.lookup(step, operands, choice)
+            elif kind in PLACED:
+                name = self.movement(operands, last, choice) if target else operands[0]
+            elif group == MOVEMENT or attributes.get("axis") and kind not in ("argmax", "argmin"):
+                name = self.along(step, operands, choice, attributes)
             elif group == REDUCTION:
                 name = self.reduction(kind, operands, shape, choice)
             elif kind == "matmul":
                 name = self.matmul(operands, last, choice)
             elif group == CONVOLUTION:
                 name = self.convolution(kind, operands, last, choice)
-            elif group == MOVEMENT:
-                name = self.movement(operands, last, choice)
             else:
                 raise Unsupported(f"the index lists of {kind} are not handled yet")
-            names[f"#{number}"] = name
+            names[step.result] = name
             if target:
-                done[target] = name
+                done[target] = self.spread(name, self.maps[target])
         dtypes = dict(self.type_of)
         for target, name in done.items():
             have, want = self.type_of[name], self.type_of[target]
@@ -424,7 +504,7 @@ def run(program, sizes, values):
             return held[x]
         if isinstance(x, dict):
             (kind, x), = x.items()
-            return {"size": sizes.get, "dtype": lambda name: getattr(torch, name), "literal": lambda literal: literal,
+            return {"size": lambda x: evaluate(x, sizes), "dtype": lambda name: getattr(torch, name), "literal": lambda literal: literal,
                     "number": lambda name: held[name].item()}[kind](x)
         return [argument(each) for each in x] if isinstance(x, list) else x
 
