@@ -507,7 +507,14 @@ def _profile_lines(index: int, v: Verdict) -> list[str]:
     if not found:
         return lines + ["No engine reported profile measurements in this round."]
     body: list[str] = []
+    shown = []
     for m, profiles in found:
+        # A speed tier may repeat the correctness replay. Keep space for the
+        # other engines without dropping any measurements from the verdict.
+        replay = (m.basis, m.advisory, m.metrics.get("cycles_by_program"), profiles)
+        if replay in shown:
+            continue
+        shown.append(replay)
         correct = set(m.metrics.get("cycles_by_program") or {})
         body += ["", f"### {m.name} ({m.label})", ""] if body else [f"### {m.name} ({m.label})", ""]
         for program, profile in list(profiles.items())[:MAX_PROFILE_PROGRAMS]:

@@ -116,6 +116,11 @@ def test_the_profile_level_summarises_the_engine_profile_with_caps():
     assert "- geomean: 4,627 cycles (approximate, spike-timing)" in text  # performance stays
     assert "No engine reported profile measurements" in build(_state(_verdict(by_tier={"rtl": RTL})), "profile")
 
+    # Regrading the same programs for speed must not crowd out a second engine.
+    paired = {"gate": PROBE, "speed": {**PROBE, "speedup": 1}, "rtl": {**RTL, "profile_by_program": many}}
+    profile = build(_state(_verdict(by_tier=paired)), "profile").split("## Engine profile")[-1]
+    assert profile.count(line) == 1 and "### `rtl`" in profile
+
 
 def test_final_tiers_stay_invisible_at_every_level():
     final = {
