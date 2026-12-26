@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from importlib.util import module_from_spec, spec_from_file_location
 from multiprocessing import get_context
@@ -42,6 +43,8 @@ def required_inputs(argv, cwd, *, defaults=INPUTS, subpaths=None):
         return argv[argv.index(name) + 1] if name in argv else None
 
     subpaths = subpaths or {}
+    if "--operations" in argv:
+        defaults = {name: variable for name, variable in defaults.items() if name != "panel"}
     for name, default in (*defaults.items(), ("baseline", None)):
         variable = option(f"--{name}-env") or default
         value = option(f"--{name}") or (paths.env(variable) if variable else None)
@@ -166,8 +169,9 @@ def difference(found, wanted, kind, tolerance=None):
     """What is wrong with an output of this tensor type, or None. ``found`` holds its bytes, row by row.
 
     ``wanted`` holds the exact bytes, or the numbers for a ``tolerance`` of each element, where NaN accepts anything. The
-    tolerance ``{"l2": t}`` is for the whole tensor (:class:`merlin.oot.grading.probe.Program`). It can also be a tuple of exact
-    bytes, and then every element has to be equal to that of one of them."""
+    tolerance ``{"l2": t}`` is for the whole tensor (:class:`merlin.oot.grading.probe.Program`), without its infinite numbers and
+    NaN, which have to be at the same places. The largest number counts as an infinite one. ``wanted`` can also be a tuple of
+    exact bytes, and then every element has to be equal to that of one of them."""
     import numpy as np
 
     from merlin.verification.reference import storage_dtype
@@ -178,20 +182,25 @@ def difference(found, wanted, kind, tolerance=None):
         others = [np.frombuffer(one, words.dtype) for one in wanted]
         right = np.logical_or.reduce([one == words for one in others])
         wanted = np.where(right, words, others[0]).tobytes()
+    def clipped(values):
+        import ml_dtypes
+
+        largest = float(ml_dtypes.finfo(dtype).max)
+        return np.clip(values.astype(float), -largest, largest)
+
     got, exact = np.frombuffer(found, dtype), isinstance(wanted, bytes)
     want = np.frombuffer(wanted, dtype) if exact else np.asarray(wanted).ravel()
     if exact:
         wrong = np.frombuffer(found, f"V{got.itemsize}") != np.frombuffer(wanted, f"V{got.itemsize}")
     if exact and tolerance and got.dtype.kind in "fV":
-        x, y = got.astype(float), want.astype(float)
-        off, size = np.linalg.norm(np.where(wrong, x - y, 0)), np.linalg.norm(y)
-        return None if off <= tolerance["l2"] * size or not wrong.any() else (
-            f"{off / size if size else np.inf:.1%} away from the expected tensor, {tolerance['l2']:.1%} are allowed")
+        x, y = clipped(got), clipped(want)
+        finite = np.isfinite(got.astype(float)) & np.isfinite(want.astype(float))
+        wrong &= ~finite & (x != y) & ~(np.isnan(x) & np.isnan(y))
+        off, size = np.linalg.norm((x - y)[finite]), np.linalg.norm(y[finite])
+        if off > tolerance["l2"] * size:
+            return f"{off / size if size else np.inf:.1%} away from the expected tensor, {tolerance['l2']:.1%} are allowed"
     if not exact:
-        import ml_dtypes
-
-        largest = float(ml_dtypes.finfo(dtype).max)
-        x, y = (np.clip(value.astype(float), -largest, largest) for value in (got, want))
+        x, y = clipped(got), clipped(want)
         wrong = ~(np.abs(x - y) <= tolerance["relative"] * np.abs(y) + tolerance["absolute"]) & ~np.isnan(y)
     if not (places := np.flatnonzero(wrong)).size:
         return None
@@ -332,8 +341,8 @@ def _each(run, names):
     jobs = execution.jobs_for(len(names))
     if jobs == 1:
         return {name: run(name) for name in names}
-    with get_context("fork").Pool(jobs, _inherit, (run,)) as pool:
-        return dict(zip(names, pool.map(_inherited, names, chunksize=1), strict=True))
+    with ProcessPoolExecutor(jobs, get_context("fork"), _inherit, (run,)) as pool:      # it notices when a process dies
+        return dict(zip(names, pool.map(_inherited, names), strict=True))
 
 
 def _inherit(run):
@@ -347,7 +356,10 @@ def _inherited(name):
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
           sandbox=True, names=None):
-    """Compile the programs of a panel and compare the results with the captures, byte by byte."""
+    """Compile the programs of a panel and compare the results with the captures, byte by byte.
+
+    The images of a panel with ``placed_arithmetic`` and those of a program with a host part have a tolerance if they contain
+    operations of the ISA. It also holds for matrix products there. :func:`grade_operations` checks those exactly."""
     panel = Path(panel).resolve()
     record, cases = load_panel(panel)
     if record.get("design_sha256") != load_design(Path(design_path)).sha256:
@@ -380,18 +392,20 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
     return verdict
 
 
-def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=None, max_dim=0, only=(), interlocked=False,
-                     timeout=120, sandbox=True):
+def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=None, max_dim=0, only=(), baseline=None,
+                     interlocked=False, timeout=120, sandbox=True):
     """Compile and run fresh programs of the ISA operations that the compiler declares
     (:mod:`merlin.oot.grading.operation_programs`). Matrix products have up to ``max_dim`` rows, columns and depth. ``only`` names
-    the operations to draw from."""
-    evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout, sandbox=sandbox)
+    the operations to draw from. ``baseline`` is the verdict of another compiler on the same programs, so it needs a ``seed``."""
+    evaluator = Evaluator(repo, design_path, adapter, runner, out, interlocked=interlocked, timeout=timeout, sandbox=sandbox,
+                          protected=(Path(baseline).parent,) if baseline else ())
+    seed = probe.eval_seed(seed)
     manifest = evaluator.manifest
     if only:
         if missing := set(only) - set(manifest.isa_operations):
             raise ValueError(f"the compiler does not list {', '.join(sorted(missing))} under isa_operations")
         manifest = replace(manifest, isa_operations=tuple(only))
-    programs = probe.draw(count, probe.eval_seed(seed), kinds=("dispatch_operation",), unit=evaluator.design.name,
+    programs = probe.draw(count, seed, kinds=("dispatch_operation",), unit=evaluator.design.name,
                           manifest=manifest, design=evaluator.design_path, max_dim=max_dim)
     recipe, drawn = _placed_recipe(evaluator.design), {program.name: program for program in programs}
 
@@ -402,7 +416,11 @@ def grade_operations(repo, design_path, adapter, runner, out, *, count, seed=Non
         return evaluator.run(name, program.text, recipe, [x.tobytes() for x in program.arguments], expected, program.tolerance)
 
     results = _each(run, drawn)
-    verdict = result_record(None, evaluator.adapter, evaluator.runner_sha256, results, interlocked=interlocked)
+    verdict = result_record(None, evaluator.adapter, evaluator.runner_sha256, results, interlocked=interlocked) | {"seed": seed}
+    verdict["panel_sha256"] = sha256_bytes(b"".join(
+        part for program in programs for part in (program.text.encode(), *(value.tobytes() for value in program.arguments))))
+    if baseline is not None:
+        verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict)
     write_pretty_json(evaluator.out / "verification.json", verdict)
     return verdict
 

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from xdsl.dialects.builtin import TensorType, bf16
+from xdsl.dialects.builtin import TensorType, bf16, f32
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement.outlined import dispatches
@@ -62,6 +62,16 @@ def test_a_number_may_be_that_of_either_array():
         [1, 2, 3], [1, 2.5, 4], [1, 2.5, 3], [1, 2.25, 4]))
     assert image_panel.difference(mixed, (one, other), kind) is None
     assert "1 of 3 elements differ" in image_panel.difference(wrong, (one, other), kind)
+
+
+@pytest.mark.parametrize("found, right", [
+    ([1.01, 2, -np.inf, np.nan], True), ([1.2, 2, -np.inf, np.nan], False), ([1, 2, 0, np.nan], False), ([1, 2, -np.inf, 7], False),
+    ([1, np.inf, -np.inf, np.nan], False), ([1, 2, float(np.finfo(np.float32).min), np.nan], True),
+    ([0, 0, 0], False)])
+def test_the_tolerance_of_a_tensor_does_not_cover_infinite_numbers(found, right):
+    kind = TensorType(f32, [len(found)])
+    found, wanted = (np.array(row, np.float32).tobytes() for row in (found, [1, 2, -np.inf, np.nan][:len(found)]))
+    assert (image_panel.difference(found, wanted, kind, {"l2": 0.0625}) is None) == right
 
 
 @pytest.mark.parametrize("largest", [0, 400])

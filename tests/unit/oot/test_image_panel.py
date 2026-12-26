@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import signal
 from pathlib import Path
 
 import pytest
@@ -86,7 +88,7 @@ def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatc
         return image_panel.grade_operations(repo, SPEC, evaluator / "checker.py", evaluator / "runner", tmp_path / out, count=2,
                                             sandbox=False, **options)
 
-    grade("first", seed=1, only=("matmul",))
+    assert grade("first", seed=1, only=("matmul",))["seed"] == 1
     assert len(sources) == 2 and all('mapping = "matmul"' in source for source in sources)
     baseline = tmp_path / "first" / "verification.json"
     assert grade("same", seed=1, only=("matmul",), baseline=baseline)["metrics"]["speedup"] == 1
@@ -94,3 +96,20 @@ def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatc
         grade("other", seed=2, only=("matmul",), baseline=baseline)
     with pytest.raises(ValueError, match="does not list sub"):
         grade("missing", seed=1, only=("sub",))
+
+
+def test_a_dead_process_ends_the_grading(monkeypatch):
+    monkeypatch.setattr(image_panel.execution, "jobs_for", lambda count: count)
+    with pytest.raises(RuntimeError, match="terminated abruptly"):
+        image_panel._each(lambda name: os.kill(os.getpid(), signal.SIGKILL) if name == "b" else name, ["a", "b"])
+
+
+def test_the_author_cannot_draw_the_programs_of_the_grader(tmp_path, monkeypatch):
+    seeds = []
+    monkeypatch.setenv("MERLIN_OOT_DESIGN", str(SPEC))
+    monkeypatch.setattr(image_panel, "grade_operations", lambda *_, seed, **options: (seeds.append(seed), {"cases": {}})[1])
+    parser = argparse.ArgumentParser()
+    oot.register(parser.add_subparsers())
+    args = parser.parse_args(["images", str(tmp_path), "--operations", "1", "--seed", "7", "--checker", "c", "--runner", "r"])
+    args.func(args)
+    assert seeds == [oot.agent_seed(7)]

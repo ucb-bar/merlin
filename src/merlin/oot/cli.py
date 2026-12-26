@@ -517,17 +517,20 @@ def _grade_images(args) -> int:
         return Path(value)
 
     try:
-        if args.operations:
-            out = args.out or execution.default_out("device-images-operations", 0) / "programs"
-            result = image_panel.grade_operations(
-                _repo(args), args.design, evaluator_path("checker"), evaluator_path("runner"), out, count=args.operations,
-                seed=args.seed, max_dim=args.max_dim, only=tuple(filter(None, (args.only or "").split(","))),
-                interlocked=args.interlocked, timeout=args.timeout, sandbox=not args.no_sandbox)
-            print(json.dumps(result, indent=None if args.verdict else 2))
-            return 0 if args.verdict or result["passed"] else 1
         baseline = args.baseline or (paths.env(args.baseline_env) if args.baseline_env else None)
         if args.baseline_env and not baseline:
             raise ValueError(f"set {args.baseline_env} to a checked baseline receipt")
+        if args.operations:
+            # one round can draw several times
+            name = "-".join(filter(None, ("programs", args.only and args.only.replace(",", "-"),
+                                          args.max_dim and f"to-{args.max_dim}", baseline and "speed")))
+            out = args.out or execution.default_out("device-images-operations", 0) / name
+            result = image_panel.grade_operations(
+                _repo(args), args.design, evaluator_path("checker"), evaluator_path("runner"), out, count=args.operations,
+                seed=args.seed, max_dim=args.max_dim, only=tuple(filter(None, (args.only or "").split(","))),
+                baseline=baseline, interlocked=args.interlocked, timeout=args.timeout, sandbox=not args.no_sandbox)
+            print(json.dumps(result, indent=None if args.verdict else 2))
+            return 0 if args.verdict or result["passed"] else 1
         mode = "interlocked" if args.interlocked else "strict"
         tier = "speed" if baseline else "correctness"
         panel = evaluator_path("panel")         # one round can grade several panels
@@ -536,7 +539,7 @@ def _grade_images(args) -> int:
                                    evaluator_path("runner"), out,
                                    baseline=baseline, interlocked=args.interlocked, timeout=args.timeout,
                                    sandbox=not args.no_sandbox)
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, RuntimeError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=None if args.verdict else 2))
