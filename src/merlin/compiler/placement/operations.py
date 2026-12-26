@@ -222,9 +222,10 @@ class _Selection:
             source if known and lowest <= -limit and highest >= limit else op.operands[0]))
 
     def chain(self, value):
-        """The longest chain of integer steps that ends with this value and that the device has an operation for."""
+        """The longest chain of integer steps that ends with this value and that the device has an operation for. Programs round halves to
+        the even integer, so an operation that rounds them in another way is none."""
         for offer in self.device.chains:
-            if str(kind_of(value)) == offer.elements[1] and (arguments := self.follow(offer, value)) is not None:
+            if offer.ties == "even" and str(kind_of(value)) == offer.elements[1] and (arguments := self.follow(offer, value)) is not None:
                 return Chain(offer, arguments)
         return None
 

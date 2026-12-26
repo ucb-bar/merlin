@@ -18,10 +18,13 @@ A conversion between two float formats can have a scale, which is a number of th
 the result to the range of the narrow format and rounds it, and ``dequantize`` multiplies by it. Without one it is 1.
 
 An operation on integers computes in int32, and its results have to be equal. If it scales a number and rounds it to int8, it does
-that in FP32: ``fptosi(min(max(roundeven(sitofp(x) * scale), -128), 127))``.
+that in FP32: ``fptosi(min(max(roundeven(sitofp(x) * scale), -128), 127))``. The scale is the last ``mul`` before ``quantize``. A design
+whose ``conversions`` in nums.py say ``ties: "away"`` has the attribute ``ties = "away"``. Then the product is exact, so it is in FP64, and
+``math.round`` rounds halves away from zero. The scale has to be a number that the operation holds.
 
 An operation can also pool an image (:mod:`merlin.compiler.interface.pooling`), move a matrix or a part of one
-(:mod:`merlin.compiler.interface.movement`), or multiply two matrices of small floats (:mod:`merlin.compiler.interface.product`).
+(:mod:`merlin.compiler.interface.movement`), multiply two matrices of small floats (:mod:`merlin.compiler.interface.product`), or
+multiply matrices of integers or convolve an image, and scale the sums (:mod:`merlin.compiler.interface.scaled`).
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from math import frexp, inf, isfinite
 
 from xdsl.dialects import arith, func, linalg, math, tensor
 from xdsl.dialects.builtin import (AffineMapAttr, ArrayAttr, BFloat16Type, Float8E4M3FNType, Float8E5M2Type, Float16Type,
-                                   FloatAttr, IntegerAttr, IntegerType, StringAttr, TensorType, f32, i8, i32)
+                                   FloatAttr, IntegerAttr, IntegerType, StringAttr, TensorType, f32, f64, i8, i32)
 from xdsl.dialects.linalg.attrs import IteratorType, IteratorTypeAttr
 from xdsl.ir import Block, Region, SSAValue
 from xdsl.ir.affine import AffineMap
@@ -42,8 +45,9 @@ from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.movement import INSERT, SLICE, TRANSPOSE, Move, move_of
 from merlin.compiler.interface.pooling import Pool, pool_of
 from merlin.compiler.interface.product import Product, product_of
+from merlin.compiler.interface.scaled import Scaled, scaled_of
 from merlin.contracts.isa.computations import COMPUTATIONS, REDUCTION, computation_of
-from merlin.contracts.isa.realize import definition, is_number
+from merlin.contracts.isa.realize import WHOLE_PRODUCTS, definition, is_number
 from merlin.contracts.numerics.data_format import BF16, F16, F32
 
 KIND = "operation"
@@ -54,6 +58,7 @@ FLOATS = {kind.mlir: kind for kind in (BF16, F16, F32)}
 LARGEST = {"f8E4M3FN": 448.0, "f8E5M2": 57344.0}
 INTEGERS = {"add": arith.AddiOp, "sub": arith.SubiOp, "mul": arith.MuliOp, "max": arith.MaxSIOp, "min": arith.MinSIOp}
 SCALED = {"quantize": "div", "dequantize": "mul"}        # what a conversion does with its scale
+SCALES_IN = {"even": f32, "away": f64}
 COMBINE = {"reduce_sum": ("add", 0.0), "reduce_max": ("max", -inf), "reduce_min": ("min", inf), "reduce_prod": ("mul", 1.0)}
 SCALARS = {computation_of(op.name): op for dialect in (math.Math, arith.Arith) for op in dialect.operations
            if op.name.startswith("math.") and op.name not in ("math.absi", "math.fpowi", "math.ipowi")
@@ -63,7 +68,8 @@ SCALARS = {computation_of(op.name): op for dialect in (math.Math, arith.Arith) f
 
 @dataclass(frozen=True)
 class Step:
-    """What a placed function computes. An operand is the loops that it depends on, or a number."""
+    """What a placed function computes. An operand is the loops that it depends on, or a number. ``ties`` says where halves go if it
+    rounds to an integer."""
     operation: str
     computation: tuple[str, ...]
     operands: tuple
@@ -72,6 +78,7 @@ class Step:
     elements: tuple[str, str]       # MLIR types of the operands and of the first result
     leading: bool = False           # a reduction over the groups, which leaves one number for each element
     keeps: bool = False             # it also returns what it reduces
+    ties: str = "even"
 
     @property
     def reduces(self):
@@ -160,12 +167,26 @@ def cast(block, value, element):
     return made.results[0]
 
 
-def to_int8(block, value):
-    """Round a scalar in FP32 to the nearest int8, or to the even one of two."""
-    value = scalar(block, "roundeven", [value])
+def to_int8(block, value, ties="even"):
+    """Round a float to the nearest int8. Of two, it is the even one, or the one ``away`` from zero."""
+    value = scalar(block, "round" if ties == "away" else "roundeven", [value])
     made = arith.FPToSIOp(scalar(block, "min", [scalar(block, "max", [value, -128.0]), 127.0]), i8)
     block.add_op(made)
     return made.results[0]
+
+
+def chained(block, names, operands, ties="even"):
+    """The value of computations in a row, each with the value before it as its first operand. ``operands`` has values in FP32 or
+    int32, and numbers. The ``mul`` before ``quantize`` scales an integer, and every other one multiplies integers exactly."""
+    value, *waiting = operands
+    for name, later in zip(names, (*names[1:], None)):
+        if name == "mul" and later == "quantize" and isinstance(value, SSAValue):
+            value = cast(block, value, SCALES_IN[ties])
+        if name in SCALED:
+            value = scalar(block, SCALED[name], [value, waiting.pop(0)]) if waiting else value
+            continue
+        value = scalar(block, name, [value, *(waiting.pop(0) for _ in COMPUTATIONS[name].operands[1:])])
+    return value
 
 
 def _map(loops):
@@ -174,7 +195,7 @@ def _map(loops):
 
 def body(step):
     """The body of the function of a step."""
-    if isinstance(step, (Move, Pool, Product)):
+    if isinstance(step, (Move, Pool, Product, Scaled)):
         return step.body()
     takes, gives = step.types()
     block = Block(arg_types=takes)
@@ -192,22 +213,16 @@ def body(step):
 
     def compute(inside, arguments):
         """The elementwise part, in FP32 or int32."""
-        read, waiting = iter(arguments), []
-        for operand in step.operands:
-            waiting.append(float(operand) if is_number(operand) else cast(inside, next(read), wide))
-        value = waiting.pop(0)
-        for name in names:
-            if name == "mul" and isinstance(value, SSAValue):
-                value = cast(inside, value, f32)        # only a scale multiplies integers
-            if name in SCALED:
-                value = scalar(inside, SCALED[name], [value, waiting.pop(0)]) if waiting else value
-                continue
-            value = scalar(inside, name, [value, *(waiting.pop(0) for _ in COMPUTATIONS[name].operands[1:])])
-        return value
+        read = iter(arguments)
+        values = [float(operand) if is_number(operand) else cast(inside, next(read), wide) for operand in step.operands]
+        return chained(inside, names, values, step.ties)
 
     def narrow(inside, value):
+        if after == before == i8 and {*names} <= {"max", "min"}:
+            inside.add_op(made := arith.TruncIOp(value, i8))
+            return made.results[0]
         if after == i8:
-            return to_int8(inside, value)
+            return to_int8(inside, value, step.ties)
         if limit := LARGEST.get(step.elements[1]) if step.elements[0] != step.elements[1] else None:
             value = scalar(inside, "min", [scalar(inside, "max", [value, -limit]), limit])
         return cast(inside, value, after)
@@ -237,33 +252,50 @@ def body(step):
     return block
 
 
+def loops_of(offer):
+    """The loops of each operand of an operation (:class:`merlin.contracts.isa.realize.Offer`), or None for a number. All its indices but
+    the last one count as groups."""
+    whole = offer.operands[0][1]
+    known = {whole: WHOLE, whole[:-1]: GROUP, whole[-1:]: ELEMENT, (): None}
+    return [known[tuple(index)] for _, index in offer.operands]
+
+
 @lru_cache(maxsize=None)
 def written(offer):
-    """Does an operation of the ISA (:class:`merlin.contracts.isa.realize.Offer`) have a body here?"""
-    whole, constants = offer.operands[0][1], dict(offer.constants)
-    loops = {whole: WHOLE, whole[:1]: GROUP, whole[1:]: ELEMENT, (): 1.0}
+    """Does an operation of the ISA have a body here?"""
+    constants = dict(offer.constants)
     try:
-        operands = tuple(constants.get(place, loops[index]) for place, (_, index) in enumerate(offer.operands))
-        body(Step(offer.operation, offer.kinds, operands, 2, 2, offer.elements, offer.leading, len(offer.results) > 1))
+        operands = tuple(constants.get(place, 1.0 if loops is None else loops) for place, loops in enumerate(loops_of(offer)))
+        body(Step(offer.operation, offer.kinds, operands, 2, 2, offer.elements, offer.leading, len(offer.results) > 1, offer.ties))
     except (InterfaceError, KeyError, RecursionError):
         return False
     return True
 
 
+def ties_attribute(step):
+    """The attribute of a step that does not round halves to the even integer."""
+    return {} if step.ties == "even" else {"ties": StringAttr(step.ties)}
+
+
+def ties_of(placed):
+    return placed["ties"].data if "ties" in placed else "even"
+
+
 def attributes(step):
-    if isinstance(step, (Move, Pool, Product)):
+    if isinstance(step, (Move, Pool, Product, Scaled)):
         return {"kind": StringAttr(KIND), **step.attributes()}
     operands = [FloatAttr(operand, f32) if is_number(operand) else StringAttr(NAMES[operand]) for operand in step.operands]
     return {"kind": StringAttr(KIND), "mapping": StringAttr(step.operation),
             "computation": ArrayAttr([StringAttr(name) for name in step.computation]), "operands": ArrayAttr(operands),
-            **({"reduces": StringAttr(NAMES[GROUP if step.leading else ELEMENT])} if step.reduces else {})}
+            **({"reduces": StringAttr(NAMES[GROUP if step.leading else ELEMENT])} if step.reduces else {}), **ties_attribute(step)}
 
 
 def step_of(block, placed):
     """The step of a placed function. Its attributes describe the step, and its body has to compute exactly that."""
     try:
-        moves = placed["computation"].data[0].data in (TRANSPOSE, SLICE, INSERT)
-        read = move_of if moves else pool_of if "window" in placed else product_of if "transposed" in placed else _step_of
+        first = placed["computation"].data[0].data
+        read = (move_of if first in (TRANSPOSE, SLICE, INSERT) else pool_of if "window" in placed else product_of if "transposed" in placed
+                else scaled_of if first in WHOLE_PRODUCTS else _step_of)
         step = read(block, placed)
         same = ir.same_typed_graph(body(step), _plain(block))
     except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
@@ -284,14 +316,15 @@ def _step_of(block, placed):
               (WHOLE if not reduces or len(results) == 2 else ELEMENT if leading else GROUP, results[0])]
     sizes = dict(pair for own, kind in shapes for pair in zip(own, kind.get_shape(), strict=True))
     return Step(placed["mapping"].data, names, operands, sizes[0], sizes[1],
-                (str(block.args[0].type.element_type), str(results[0].element_type)), leading, reduces and len(results) == 2)
+                (str(block.args[0].type.element_type), str(results[0].element_type)), leading, reduces and len(results) == 2,
+                ties_of(placed))
 
 
 def check(step, device):
     """Does an operation of this device (:class:`merlin.contracts.isa.realize.Device`) do this step?"""
     if isinstance(step, Pool):
-        if not any((offer.operation, offer.kind, offer.element) == (step.operation, *step.computation, step.element)
-                   and offer.fits(step.window, step.strides) for offer in device.windows):
+        if not any((offer.operation, offer.kinds, offer.element, offer.ties) == (step.operation, step.computation, step.element, step.ties)
+                   and offer.fits(step.window, step.strides, step.pads) for offer in device.windows):
             raise InterfaceError(f"the design has no operation {step.operation} that pools with this window")
         return
     if isinstance(step, Move):
@@ -303,9 +336,15 @@ def check(step, device):
                    and step.transposed in offer.layouts for offer in device.products):
             raise InterfaceError(f"the design has no array that multiplies these matrices of {step.elements[0]}")
         return
-    offers = (*device.offers, *(offer.unscaled() for offer in device.offers if offer.scale))
-    offer = next((offer for offer in offers if (offer.operation, offer.kinds, offer.elements) == (
-        step.operation, step.computation, step.elements)), None)
+    if isinstance(step, Scaled):
+        if not any((offer.operation, offer.kinds, offer.elements, offer.bias, offer.ties) == (
+                step.operation, step.computation, step.elements, step.bias, step.ties) and offer.holds(step.scale) and (
+                    not step.convolves or offer.fits(step.kernel, step.strides, step.dilations, step.pads)) for offer in device.scaled):
+            raise InterfaceError(f"the design has no operation {step.operation} that computes {' '.join(step.computation)} like this")
+        return
+    offers = (*device.offers, *(offer.unscaled() for offer in device.offers if offer.scale_is_optional))
+    offer = next((offer for offer in offers if (offer.operation, offer.kinds, offer.elements, offer.ties) == (
+        step.operation, step.computation, step.elements, step.ties)), None)
     if offer is None or len(offer.results) != 1 + step.keeps:
         raise InterfaceError(f"the design has no operation {step.operation} that computes {' '.join(step.computation)}")
     if step.reduces and offer.leading != step.leading or any(step.operands[place] != value for place, value in offer.constants) or (

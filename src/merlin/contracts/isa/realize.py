@@ -26,8 +26,11 @@ A conversion between two float formats can have a scale, such as a power of two.
     device.realize("quantize", ("mul", "a", 0.25))      ("quantize", "a", 4.0), since quantize divides by its scale
 
 These answers are about elementwise computations, reductions and conversions. ``windows`` lists the operations that pool an image,
-``moves`` those that only move numbers, and ``products`` the matrix products of small floats. Block-scaled formats are left out, since their conversion also computes
-scales. Only a product takes them, with scales of 1, which leave a number as it is.
+``moves`` those that only move numbers, and ``products`` the matrix products of small floats. ``scaled`` has the operations that
+multiply whole matrices of integers, or convolve an image, and scale the sums in the same step. Block-scaled formats are left out,
+since their conversion also computes scales. Only a product takes them, with scales of 1, which leave a number as it is.
+
+An operation that rounds to integers has ``ties`` from ``conversions`` in nums.py: halves go to the even integer, or away from zero.
 """
 
 from __future__ import annotations
@@ -35,16 +38,16 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+import re
 
 import numpy as np
 
 from ..numerics.computations import REFERENCES
-from ..numerics.data_format import BYTES, DataFormat, FloatType, only_scales
+from ..numerics.data_format import BYTES, F32, DataFormat, FloatType, IntegerType, only_scales
 from .computations import COMPUTATIONS, CONVERSION, ELEMENTWISE, POOLING, REDUCTION
-from .effect_expression import Expr
-from .operations import argument_names, arguments as uses, format_rows, operations, steps
+from .operations import Use, arguments as uses, format_rows, operations, refusal, steps
 from .policy import forbidden
-from .steps import plain, steady
+from .steps import flow, plain, steady
 
 RULES = {
     "negf(x)": "mul(x, -1)",
@@ -90,6 +93,7 @@ RULES = {
 # How far a floating point result of a program may be off (relative, over a whole tensor) because the device computes in fewer
 # bits than the program and in another order: half a step of FP8.
 TOLERANCE = 2.0**-4
+WHOLE_PRODUCTS = "matmul", "conv_2d_nhwc_hwcf"
 COMMUTATIVE = {"add", "mul", "max", "min", "maxnum", "minnum"}      # a number is the second operand
 
 
@@ -114,6 +118,11 @@ def is_number(argument):
     return isinstance(argument, (int, float))
 
 
+def holds(kind, scale):
+    """Is this number one that a scale of this type can be?"""
+    return is_number(scale) and scale > 0 and kind.decode(kind.encode(scale)) == scale
+
+
 def nodes(term):
     """Every computation inside of a term, each one once."""
     if not isinstance(term, tuple):
@@ -123,7 +132,8 @@ def nodes(term):
 
 @dataclass(frozen=True)
 class Offer:
-    """One operation that computes on tensors of numbers without block scales."""
+    """One operation that computes on tensors of numbers without block scales. ``scale`` is the place and the type of the operand that
+    only is a scale, if not every FP32 number is one. ``ties`` says where halves go if it rounds to integers: "even" or "away"."""
     operation: str
     kinds: tuple[str, ...]
     operands: tuple[tuple[str, tuple[str, ...]], ...]       # what it reads, in order: name and indices
@@ -134,12 +144,17 @@ class Offer:
     tolerance: str | None
     limits: tuple[tuple[int, str, float], ...]      # (place of an operand, "max" or "min", the number to keep it at): see _limits
     in_place: bool          # are its operands and results in the same memory, so that one step can follow another?
-    scale: tuple[int, FloatType] | None = None      # (place of the operand that only is a scale, its type)
+    scale: tuple[int, FloatType] | None = None
+    ties: str = "even"
 
     def holds(self, scale):
         """Is this number one that the operation can scale by?"""
-        kind = self.scale[1]
-        return is_number(scale) and scale > 0 and kind.decode(kind.encode(scale)) == scale
+        return holds(self.scale[1], scale)
+
+    @property
+    def scale_is_optional(self):
+        """Can a program go without the scale? It can for a conversion of floats."""
+        return self.scale is not None and not self.exact
 
     def unscaled(self):
         """The same operation with the scale 1, which no program can change. A step that only multiplies by it goes away."""
@@ -168,6 +183,10 @@ def float_elements(design):
     return frozenset(kind.element.mlir for kind in formats_of(design).values() if isinstance(kind.element, FloatType))
 
 
+def _ties(design, name):
+    return design.numerics.get("conversions", {}).get(name, {}).get("ties", "even")
+
+
 def _offers(design):
     formats, banned = formats_of(design), forbidden(design)
     for name, record in operations(design.isa).items():
@@ -194,6 +213,10 @@ def _offers(design):
             if all(isinstance(kind.element, FloatType) for kind in kinds):
                 yield found
             elif not any(isinstance(kind.element, FloatType) for kind in kinds):
+                if "quantize" in found.kinds:
+                    found = replace(found, ties=_ties(design, used[record["results"][0]]), scale=next(
+                        ((place, formats[used[key]].element) for place, key in enumerate(read)
+                         if isinstance(formats[used[key]].element, FloatType) and formats[used[key]].element != F32), None))
                 yield from (replace(found, elements=(kind, after.mlir)) for kind in _loaded(design, formats, name, used))
             break
 
@@ -217,37 +240,136 @@ def _loaded(design, formats, name, used):
     return sorted(set.intersection(*found), key=lambda kind: int(kind[1:]))
 
 
+def _takes(offer, wanted):
+    """Does the hardware take these arguments? ``wanted`` has pairs of an argument, or of the only number it can be, and its value. What
+    also depends on the size of an image is no reason against it, since a compiler can cut the image."""
+    given = {}
+    return all((given.setdefault(size, value) if isinstance(size, str) else size) == value for size, value in wanted) and refusal(
+        offer.design, Use(offer.operation, dict(offer.formats), given)) is None
+
+
 @dataclass(frozen=True)
 class WindowOffer:
-    """One operation that pools the numbers in the windows of an image (rows, columns, channels), without padding."""
+    """One operation that pools the numbers in the windows of an image (rows, columns, channels). Numbers around the image take no
+    part in ``max`` and ``min``, and count as 0 for ``mean``. ``pads`` has the arguments of the operation for the padding (top, left,
+    bottom, right), or the only number that each can have."""
     operation: str
     kind: str
     element: str        # MLIR type of the image and of the result
-    record: dict = field(compare=False, repr=False)
-    sizes: tuple[tuple[str, int], ...]      # the sizes in config.py that limit it
+    formats: tuple[tuple[str, str], ...]
+    design: object = field(compare=False, repr=False)
+    pads: tuple = (0, 0, 0, 0)
+    ties: str = "even"
+    tolerance: str | None = None
 
-    def fits(self, window, strides):
-        """Does it take a window of these sizes that moves by these steps?"""
-        (step,), names, given = steady(self.record), argument_names(self.record), {}
-        attributes = {"strides": [1, 1], "dilations": [1, 1], **step.attributes}
-        wanted = zip([*attributes["window"], *attributes["strides"], *attributes["dilations"]], [*window, *strides, 1, 1])
-        if any((given.setdefault(size, value) if isinstance(size, str) else size) != value for size, value in wanted):
-            return False
-        amounts = [(Expr(text, names), most) for name, most in self.sizes for text in self.record["limits"][name]]
-        return all(amount(given) <= most for amount, most in amounts if amount.names <= given.keys())
+    @property
+    def kinds(self):
+        return (self.kind, "quantize") if self.averages else (self.kind,)
+
+    @property
+    def averages(self):
+        return self.kind.endswith("mean")
+
+    def fits(self, window, strides, pads=(0, 0, 0, 0)):
+        """Does it take a window of these sizes that moves by these steps? Each window has to reach the image."""
+        attributes = {"strides": [1, 1], "dilations": [1, 1], **next(
+            step.attributes for step in flow(operations(self.design.isa)[self.operation]) if step.kind == self.kind)}
+        return all(pad < size for pad, size in zip(pads, (*window, *window))) and _takes(self, zip(
+            (*attributes["window"], *attributes["strides"], *attributes["dilations"], *self.pads), (*window, *strides, 1, 1, *pads)))
 
 
 def _window_offers(design):
     formats, banned = formats_of(design), forbidden(design)
     for name, record in operations(design.isa).items():
         kinds = [step.kind for step in steady(record)]
-        if len(kinds) != 1 or COMPUTATIONS[kinds[0]].group != POOLING or banned.keys() & {*record["instructions"]}:
+        pools = [kind for kind in kinds if COMPUTATIONS[kind].group == POOLING]
+        if len(pools) != 1 or banned.keys() & {*record["instructions"]}:
+            continue
+        averages = pools[0].endswith("mean")
+        if kinds != (["cast", *pools, "quantize"] if averages else pools):
             continue
         for used, _ in format_rows(record):
-            elements = {formats[kind].element.mlir if kind in formats else None for kind in used.values()}
+            elements = {formats[kind].element if kind in formats else None for kind in used.values()}
             if len(elements) == 1 and None not in elements and not any(formats[kind].scales or formats[kind].codebook for kind in used.values()):
-                yield WindowOffer(name, kinds[0], *elements, record, tuple(
-                    (size, design.configuration["constants"][size]) for size in record.get("limits", {})))
+                element, = elements
+                yield WindowOffer(name, *pools, element.mlir, tuple(used.items()), design, _pads(record, pools[0], element),
+                                  _ties(design, used[record["results"][0]]) if averages else "even", record.get("tolerance"))
+
+
+def _pads(record, kind, element):
+    """The arguments for the rows and columns that a pooling adds around an image, if they hold numbers that change no result."""
+    for step in flow(record) if isinstance(element, IntegerType) else ():
+        harmless = {"max": element.min, "min": element.max}.get(kind.rpartition("_")[2], 0)
+        if step.kind == "pad" and step.attributes.get("value", 0) == harmless:
+            rows, columns = (step.attributes["amounts"].get(axis, (0, 0)) for axis in record["operands"][step.inputs[0]][:2])
+            found = rows[0], columns[0], rows[1], columns[1]
+            if all(isinstance(amount, int) or amount.isidentifier() for amount in found):
+                return found
+    return 0, 0, 0, 0
+
+
+@dataclass(frozen=True)
+class ScaledOffer:
+    """One operation that multiplies matrices of integers, or convolves an image (rows, columns, channels) with kernels, and scales
+    the sums to narrow integers. It may add a bias to each column or kernel and apply relu before. Its tensors are in the memory of
+    the host, so they can have any size: a compiler cuts them into pieces. ``elements`` has the MLIR types of both factors and of the
+    result."""
+    operation: str
+    kinds: tuple[str, ...]
+    elements: tuple[str, str]
+    bias: str | None
+    scale: FloatType
+    formats: tuple[tuple[str, str], ...]
+    design: object = field(compare=False, repr=False)
+    ties: str = "even"
+
+    def holds(self, scale):
+        return holds(self.scale, scale)
+
+    def fits(self, kernel, strides, dilations, pads):
+        """Does it take kernels of this size (rows, columns) that move by these steps, and an image with this padding (top, left,
+        bottom, right)? A product has no window."""
+        axes = _axes(operations(self.design.isa)[self.operation])
+        return (all(axis[-1] != 0 for axis in axes) or not any(pads)) and _takes(self, (
+            pair for axis, *values in zip(axes, kernel, strides, dilations, pads) for pair in zip(axis, values)))
+
+
+def _axes(record):
+    """For the rows and columns of a convolution, what says the size of the kernel, the stride, the dilation and the padding: an argument,
+    or the only number it can be. None if an index of the image is another expression."""
+    image, kernel = [*record["operands"].values()][:2]
+    result, found = record["operands"][record["results"][0]], []
+    for place, inside, moved in zip(image, kernel[:2], result):
+        match = re.fullmatch(rf"{moved}(?: \* (\w+))? \+ {inside}(?: \* (\w+))?(?: - (\w+))?", place)
+        if match is None:
+            return None
+        found.append((inside, match[1] or 1, match[2] or 1, match[3] or 0))
+    return found
+
+
+def _scaled_offers(design):
+    formats, banned = formats_of(design), forbidden(design)
+    for name, record in operations(design.isa).items():
+        operands, (kind, *rest), (result, *_) = record["operands"], steps(record), record["results"]
+        extra = [part for part in ("add", "max") if part in rest]
+        if kind not in WHOLE_PRODUCTS or rest != [*extra, "mul", "quantize"] or "init" in record or (
+                not plain(record)) or banned.keys() & {*record["instructions"]} or any(
+                    record.get("storage", {}).get(key) != ["host"] for key, index in operands.items() if index):
+            continue
+        first, second, *others, scale = (key for key in operands if key not in record["results"])
+        a, b, y = (operands[key] for key in (first, second, result))
+        whole = (a, b) == ([y[0], b[0]], [b[0], y[1]]) if kind == "matmul" else _axes(record) and (a[2], b[3]) == (b[2], y[2])
+        bias = others[0] if "add" in extra else None
+        zeros = others[len(extra) - 1:] if "max" in extra else []
+        if not whole or bias and operands[bias] != y[-1:] or record.get("constants", {}) != dict.fromkeys(zeros, 0):
+            continue
+        used, _ = format_rows(record)[0]
+        kinds = {key: formats[used[key]].element for key in used if used[key] in formats and not (
+            formats[used[key]].scales or formats[used[key]].codebook)}
+        if kinds.keys() == used.keys() and kinds[first] == kinds[second] and isinstance(kinds[scale], FloatType) and not any(
+                isinstance(kinds[key], FloatType) for key in used if key != scale):
+            yield ScaledOffer(name, (kind, *rest), (kinds[first].mlir, kinds[result].mlir), bias and kinds[bias].mlir, kinds[scale],
+                              tuple(used.items()), design, _ties(design, used[result]))
 
 
 @dataclass(frozen=True)
@@ -332,7 +454,8 @@ def _joined(design, offers):
                     first, operation=f"{first.operation}_then_{second.operation}", kinds=first.kinds + second.kinds,
                     operands=first.operands + second.operands[1:], results=second.results,
                     constants=first.constants + tuple((place + len(first.operands) - 1, number) for place, number in second.constants),
-                    elements=(first.elements[0], second.elements[1]), formats=first.formats + second.formats)
+                    elements=(first.elements[0], second.elements[1]), formats=first.formats + second.formats, ties=second.ties,
+                    scale=second.scale and (second.scale[0] + len(first.operands) - 1, second.scale[1]))
 
 
 def _limits(record, read, element):
@@ -358,7 +481,7 @@ class Device:
         from merlin.compiler.interface.operation import written
 
         self.design, self._admitted = design, admitted
-        single = [offer if offer.scale is None or admitted is None or admitted(offer.operation, scale=True) else offer.unscaled()
+        single = [offer if not offer.scale_is_optional or admitted is None or admitted(offer.operation, scale=True) else offer.unscaled()
                   for offer in _offers(design)]
         found = single + [*_joined(design, [offer for offer in single if offer.exact])]
         self.offers = sorted((offer for offer in found if (admitted is None or admitted(offer.operation)) and written(offer)),
@@ -367,6 +490,7 @@ class Device:
         self.chains = sorted((offer for offer in self.offers if offer.exact), key=lambda offer: -len(offer.kinds))
         self.windows = [offer for offer in _window_offers(design) if admitted is None or admitted(offer.operation)]
         self.moves = [offer for offer in _move_offers(design) if admitted is None or admitted(offer.operation)]
+        self.scaled = [offer for offer in _scaled_offers(design) if admitted is None or admitted(offer.operation)]
         self._found = {}
 
     @cached_property
