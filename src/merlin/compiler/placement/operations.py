@@ -24,8 +24,9 @@ This is also how two int8 tensors with a scale each are added. The operation mul
 tensor with which the sum is closer to the program's. A pair of scales stays on the host if a result could be off by more than the
 design accepts, or if the settings of the operation have no room for it.
 
-The mean of a window is a sum of an image and a loop that divides it. Padding that a program writes around an image becomes a part of
-the pooling, if the added numbers change no result and the device adds them as well.
+The mean of a window is a sum of an image and a loop that divides it. If this loop goes on with the rounded mean, it is split behind it.
+Padding that a program writes around an image becomes a part of the pooling, if the added numbers change no result and the device adds
+them as well.
 
 Two steps in a row become one if the ISA has an operation for both, such as an exponential after a subtraction, or a conversion
 that also multiplies by a power of two.
@@ -148,7 +149,7 @@ class _Selection:
         self.op, self.point, self.made, self.reduced, self.terms = op, InsertPoint.before(op), {}, set(), {}
         try:
             if read.is_elementwise(op):
-                if not self.average():
+                if not self.average() and not self.split():
                     self.elementwise()
             elif not self.pooling():
                 self.reduction()
@@ -743,19 +744,60 @@ class _Selection:
         return self.pool(op, found[0], found[1], kind, start_of(found[0], kind))
 
     def average(self):
-        """The mean of each window of an image, if the device has an operation for it. One loop has added the numbers up, and this one
-        divides the sums and rounds them. FP32 has to hold the sum of a window exactly, and the program may also multiply it by 1 / size."""
+        """The mean of each window of an image, if the device has an operation for it."""
+        found = self.averaged(self.op.regions[0].block.last_op.operands[0])
+        return found is not None and self.pool(found[0], "mean", found[1], IntegerType(8), 0)
+
+    def averaged(self, value):
+        """(the loop that adds the numbers up, its windows) if this int8 number of a loop is the mean of a window of an image, or None.
+        The loop divides the sums and rounds them. FP32 has to hold the sum of a window exactly, and the program may also multiply it by
+        1 / size."""
         op, offers = self.op, [offer for offer in self.device.windows if offer.averages]
         if not offers or len(op.results) != 1 or not _plain(self.maps(op)[-1]):
-            return False
-        value, lowest = read.rounded_to_int8(op.regions[0].block.last_op.operands[0]) or (None, None)
+            return None
+        value, lowest = read.rounded_to_int8(value) or (None, None)
         adds, steps = (self.sums(value) if lowest == -128 else None) or (None, ())
         name, windows = (pooled(adds, self.maps(adds)) if adds else None) or (None, None)
         if name != "add" or not any(offer.fits(windows.window, windows.strides) for offer in offers):
-            return False
+            return None
         size = prod(windows.window)
-        return size * 128 <= 1 << 24 and read.round_alike(steps, [("div", size)], range(-128 * size, 128 * size)) and self.pool(
-            adds, "mean", windows, IntegerType(8), 0)
+        alike = size * 128 <= 1 << 24 and read.round_alike(steps, [("div", size)], range(-128 * size, 128 * size))
+        return (adds, windows) if alike else None
+
+    def split(self):
+        """A loop can go on with the mean of a window after it has rounded it, for example widen it for a sum. Then it becomes two loops,
+        and the first one ends with the mean."""
+        op, last = self.op, self.op.regions[0].block.last_op.operands[0]
+        for inner in op.regions[0].block.ops:
+            if read.conversion_in(inner) == "quantize" and (mean := inner.results[0]) is not last and self.averaged(mean):
+                first = self.part(mean)
+                second = self.part(last, mean, first)
+                self.put(second, op.results[0])
+                for made in (first.owner, second.owner):
+                    made.attributes |= {SITE: op.attributes[SITE]} if SITE in op.attributes else {}
+                    self.waiting[made] = None
+                    self.visit(made)
+                return True
+        return False
+
+    def part(self, value, known=None, numbers=None):
+        """A loop that computes only this scalar of the current one. The tensor ``numbers`` has what the scalar ``known`` is there."""
+        op, needed, steps = self.op, {value}, []
+        for inner in reversed([*op.regions[0].block.ops]):
+            if needed.intersection(inner.results) and known not in inner.results:
+                steps.insert(0, inner)
+                needed.update(inner.operands)
+        read_here = [one for one in op.regions[0].block.args if one in needed]
+
+        def compute(inside, arguments):
+            values = dict(zip([*read_here, known], arguments))
+            inside.add_ops([inner.clone(values) for inner in steps])
+            return values[value]
+
+        maps, shape = self.maps(op), shape_of(op.results[0])
+        more = ([], []) if known is None else ([numbers], [AffineMap.identity(len(shape))])
+        return self.loop([*(op.operands[one.index] for one in read_here), *more[0]], [*(maps[one.index] for one in read_here), *more[1]],
+                         kind_of(value), shape, compute)
 
     def sums(self, value):
         """(the loop that adds numbers up, what scales its sums) for a scaled sum that several loops can compute, or None."""

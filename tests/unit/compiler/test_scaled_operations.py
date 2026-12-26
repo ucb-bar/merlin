@@ -182,3 +182,15 @@ def test_the_mean_of_a_padded_image_is_one_operation_if_it_divides_by_the_size_o
           .replace("outs(%r_start : " + IMAGE + ")", "outs(%r_start : " + IMAGE + ") attrs = {prov.int8_conversion = 0 : i64}")}
       return %r : {IMAGE} }}""", expected)
     assert [step.pads for step in steps] == [(1, 1, 1, 1)] * len(expected)
+
+
+def test_a_mean_and_the_sum_after_it_are_placed_if_one_loop_rounds_the_mean_and_widens_it():
+    rows, mean = "affine_map<(r, c) -> (r, c)>", "affine_map<(r, c) -> (c)>"
+    check_program(f"""func.func @forward(%x: tensor<12x16xi8>, %z: tensor<12x16xi8>) -> tensor<12x16xi8> {{
+      {loop("%wide", [("%x", "tensor<12x16xi8>")], "tensor<12x16xf32>", [rows] * 2, ["parallel"] * 2, "%r = arith.sitofp %x0 : i8 to f32")}
+      {loop("%sums", [("%wide", "tensor<12x16xf32>")], "tensor<16xf32>", [rows, mean], ["reduction", "parallel"], "%r = arith.addf %y, %x0 : f32")}
+      {loop("%mean", [("%sums", "tensor<16xf32>")], "tensor<16xi32>", ["affine_map<(c) -> (c)>"] * 2, ["parallel"],
+            rounded("divf", 12.0).replace("%f,", "%x0,").replace("%r =", "%i =") + " %r = arith.extsi %i : i8 to i32")}
+      {loop("%sum", [("%mean", "tensor<16xi32>"), ("%z", "tensor<12x16xi8>")], "tensor<12x16xi8>", [mean, rows, rows], ["parallel"] * 2,
+            f"%a = arith.extsi %x1 : i8 to i32 %s = arith.addi %x0, %a : i32 {TO_FLOAT} {rounded('mulf', 0.61)}")}
+      return %sum : tensor<12x16xi8> }}""", ["average_pool", "add"])

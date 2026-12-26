@@ -20,6 +20,9 @@ Every program starts in the formats of the design (:mod:`.formats`). One that ta
 does one that computes block scales. This decides which operators the mixes use. The modules are tested in any case, and the
 report says what they leave to the host.
 
+An operation can also do what a program needs several loops for: a convolution with its bias, relu, the scale and the rounding, or
+the average of an image. ``Scope.flow`` puts the steps of such loops together.
+
 The array multiplies numbers of its own format. ``emitted`` follows each factor of a product back to one, over movement and
 exact casts. To widen a factor belongs to the product, and is no step for the host.
 
@@ -30,7 +33,7 @@ program, nor at sizes and the order of axes.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from merlin.contracts.isa.computations import COMPUTATIONS, CONTRACTIONS, ELEMENTWISE, MOVEMENT, POOLING
 from merlin.contracts.isa.operations import format_rows
@@ -55,6 +58,27 @@ class Scope:
     whole: frozenset        # the steps of each operation that does several, in order
     operators: dict         # ATen operator -> the ways to lower it, each a list of steps
     formats: object         # what programs start in and compute in
+    loops: dict = field(default_factory=dict)       # {steps that one operation does and a program in several loops: the computation}
+
+    def flow(self, one):
+        """The operations of a program, where one operation of the device does the steps of several loops in one place."""
+        flow = [([*own], sources) for own, sources in one.flow]
+        for place, (own, _) in enumerate(flow):
+            readers = [i for i, (_, sources) in enumerate(flow) if place in sources]
+            after = computing(flow[readers[0]][0])[:1] if len(readers) == 1 else ()
+            for start in range(len(own) if len(readers) == 1 else 0):
+                begun = computing(own[start:])
+                if begun and own[start] is begun[0] and any(
+                        len(begun) < len(names) and _follow(names[:len(begun + after)], begun + after) for names in self.loops):
+                    flow[readers[0]][0][:0] = own[start:]
+                    del own[start:]
+                    break
+        return tuple((tuple(own), sources) for own, sources in flow)
+
+    def contained(self, one):
+        """The computations of a program, and those of the device that it does in several loops, such as an average."""
+        parts = [computing(own[i:]) for own, _ in self.flow(one) for i in range(len(own))]
+        return one.computations | {name for names, name in self.loops.items() if any(_follow(names, steps) for steps in parts)}
 
     @property
     def requantizes(self):
@@ -80,16 +104,24 @@ def _inside(step, have):
         _inside(part, have) for part in step["made_of"])
 
 
+def computing(steps):
+    return [step for step in steps if step["computation"] not in MOVING]
+
+
+def _follow(names, steps):
+    """Do these steps begin with these computations?"""
+    return len(steps) >= len(names) and all(name in (step["computation"], *step.get("also", ())) for name, step in zip(names, steps))
+
+
 def _label(step):
     return step["computation"] or f"?{step.get('aten') or step['mlir']}"
 
 
 def outside(steps, have, whole=()):
     """The steps that the design has no operation for. Movement is left out."""
-    steps, found = [step for step in steps if step["computation"] not in MOVING], []
+    steps, found = computing(steps), []
     while steps:
-        size = max((len(names) for names in whole if len(names) <= len(steps) and all(
-            name in (step["computation"], *step.get("also", ())) for name, step in zip(names, steps))), default=0)
+        size = max((len(names) for names in whole if _follow(names, steps)), default=0)
         if not size and not _inside(steps[0], have):
             found.append(_label(steps[0]))
         steps = steps[size or 1:]
@@ -99,7 +131,7 @@ def outside(steps, have, whole=()):
 def on_host(one, limits):
     """What the host has to do in a program: steps, and formats at its ends that the device does not take."""
     foreign = one.ends - {limits.formats.operand, limits.formats.vector}
-    return [*dict.fromkeys(name for own, _ in one.flow for name in outside(own, limits.done, limits.whole)),
+    return [*dict.fromkeys(name for own, _ in limits.flow(one) for name in outside(own, limits.done, limits.whole)),
             *(f"a tensor of {kind}" for kind in sorted(foreign)),
             *(f"a matrix product of {kind} numbers" for kind in sorted(one.factors))]
 
@@ -146,9 +178,8 @@ def _with_constants(plain, have):
         "when" not in entry and call(entry) in fixed for entry in entries)}
 
 
-def _made(design):
+def _made(device):
     """The elementwise computations that the device does with one or more of its operations."""
-    device = Device(design)
     return {name for name, row in COMPUTATIONS.items() if row.group == ELEMENTWISE and device.computes(name)}
 
 
@@ -165,13 +196,19 @@ def _ways(row, plain, have):
         return ways + [[{"computation": name}] for name in equal]
     if not ways:
         return None
-    steps = [step for step in max(ways, key=len) if step["computation"] not in MOVING]
+    steps = computing(max(ways, key=len))
     return None if not steps or outside(steps, have) or _special(row, plain, steps) else ways
+
+
+def _averages(device):
+    """{computation: (the formats of its results, the ways that a program writes it)} for the averages of a device."""
+    return {offer.kind: ({offer.formats[-1][1]}, {("dequantize", sums, "div", "quantize") for sums in (
+        offer.kind.replace("mean", "sum"), "reduce_sum")}) for offer in device.windows if offer.averages}
 
 
 def scope(design, table):
     """The computations and the ATen operators that a design has operations for."""
-    computations, alone, whole = {}, set(), set()
+    computations, alone, whole, device, formats = {}, set(), set(), Device(design), formats_of(design)
     scaled = {name for name, row in design.numerics["formats"].items() if DataFormat.from_record(name, row).scales}
     for record in usable(design).values():
         kinds = tuple(step.kind for step in steady(record))
@@ -187,16 +224,24 @@ def scope(design, table):
                 alone |= {*kinds}
             else:
                 whole.add(kinds)
+    averages, loops = _averages(device), {names: names[0] for names in whole if CONTRACTIONS.intersection(names)}
+    for name, (results, ways) in averages.items():
+        computations[name] = results
+        whole |= ways
+        loops |= dict.fromkeys(ways, name)
     if not computations:
         raise ValueError(f"{design.name} describes no operations in its ISA view")
     plain, meaning = _plain(table), {}
     for name, entries in plain.items():
         for entry in entries:
             meaning.setdefault(entry["op"], set()).add(name)
-    done = _with_constants(plain, alone) | _made(design)
-    operators = {name: ways for name, row in table["operators"].items() if (ways := _ways(row, meaning.get(name, set()), done))}
+    done = _with_constants(plain, alone) | _made(device)
+    # A program for a design that stores every result in a narrow format scales and rounds it anyway.
+    rounded = {names[0] for names in whole if names[1:] == ("mul", "quantize")} | averages.keys() if formats.stored else set()
+    operators = {name: ways for name, row in table["operators"].items()
+                 if (ways := _ways(row, meaning.get(name, set()), done | rounded))}
     return Scope({name: sorted(results) for name, results in computations.items()}, done, frozenset(whole), operators,
-                 formats_of(design))
+                 formats, loops)
 
 
 def _names(steps):

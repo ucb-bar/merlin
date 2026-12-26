@@ -71,8 +71,9 @@ def test_an_operator_that_only_a_special_argument_turns_into_another_one_is_not_
 
 
 def test_programs_use_the_formats_of_the_matrix_products():
-    formats = [formats_of(load_design(DESIGNS / name / "spec")) for name in ("gemmini", "mx_gemmini", "atlas")]
-    assert [(one.operand, one.vector) for one in formats] == [("i8", "i32"), ("f8E4M3FN", "bf16"), ("f8E4M3FN", "bf16")]
+    formats = [formats_of(load_design(DESIGNS / name / "spec")) for name in ("gemmini", "mx_gemmini", "atlas", "nvdla")]
+    assert [(one.operand, one.vector, one.result) for one in formats] == [
+        ("i8", "i32", "i32"), ("f8E4M3FN", "bf16", "bf16"), ("f8E4M3FN", "bf16", "bf16"), ("i8", "i32", "i8")]
 
 
 def one(names, *sources):
@@ -92,6 +93,17 @@ def test_a_step_that_the_design_only_does_together_with_others_needs_all_of_them
     assert on_host(module("", "matmul mul quantize", ["i8"]), gemmini) == []
     assert on_host(module("", "matmul max mul quantize", ["i8"]), gemmini) == []
     assert on_host(module("", "mul add quantize", ["i8"]), gemmini) == ["mul", "quantize"]
+
+
+def test_one_operation_may_do_what_a_program_does_in_several_loops(table):
+    """NVDLA adds the bias, scales and rounds within a product, and an average is a sum over a window and a division."""
+    nvdla = limits("nvdla", table)
+    layer = one("matmul", None), one("transpose", 0), one("add max mul quantize", 1, None)
+    average = one("copy dequantize", None), one("reduce_sum", 0), one("div quantize", 1)
+    read_twice = *layer, one("quantize", 0)
+    found = [Emitted(frozenset(), frozenset(), (), frozenset(["i8"]), flow) for flow in (layer, average, read_twice)]
+    assert [on_host(program, nvdla) for program in found] == [[], [], ["matmul", "quantize"]]
+    assert [nvdla.contained(program) for program in found[:2]] == [{"matmul"}, {"pooling_nhwc_mean"}]
 
 
 def test_a_program_in_other_formats_needs_the_host(table):

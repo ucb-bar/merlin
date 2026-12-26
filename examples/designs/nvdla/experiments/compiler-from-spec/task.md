@@ -4,8 +4,7 @@ Write the compiler for the NVDLA accelerator in your workspace, in the `merlin.o
 
 - `$IMAGE`: what an image is, how it receives its inputs and outputs, which programs come and how to run them.
 - `$DESIGN`: the machine. `isa_operations.py` lists the operations. Each is one hardware layer, with the registers that it sets, the layout of its tensors in memory and its limits. `isa.py` has the registers with their fields and reset values, `isa_encoding.py` the request words, `sw.py` how a program launches layers and waits for them, `config.py` the sizes of the hardware, `nums.py` the formats and the rounding.
-
-There are no example programs in files. The tool `oot_images` draws as many as you want.
+- `$EXAMPLES/modules/panel.json`: example programs for the tool `oot_images`, INT8 modules captured from PyTorch and lowered to the calls that your compiler gets. The tool also draws as many programs as you want.
 
 **Who does what.** Merlin decides which operations run on the device and hands over each one whole, on tensors of any size. Everything else is the work of the compiler: the cut into layers, the place of every tensor in memory, the CBUF banks, the register writes, and every wait. A missing wait often changes no result of the C model and only shows up under `notes` in `execution/verification.json`, but it is still a fault to fix.
 
@@ -28,5 +27,6 @@ There are no example programs in files. The tool `oot_images` draws as many as y
 | `format` | the repository layout |
 | `operations` | drawn operations, alone and together, with values that several calls share |
 | `large` | large products and convolutions, most of which need several layers |
+| `modules` | modules like the examples |
 
 Operands, sizes and combinations of the programs are new in each round. After the last round other programs run once.

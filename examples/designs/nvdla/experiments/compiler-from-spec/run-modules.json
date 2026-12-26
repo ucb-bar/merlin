@@ -1,0 +1,14 @@
+{
+  "extends": "run-functional.json",
+  "name": "nvdla-compiler-modules",
+  "seed": {"from": "$MERLIN_SEED_COMPILER"},
+  "oot": {"author_lowering": false},
+  "stages": [
+    {
+      "name": "modules",
+      "tiers": ["format", "operations", "large", "modules"],
+      "repair": false,
+      "goal": "Goal: a compiler that is right for every program. Your workspace holds a finished compiler. Read its `NOTES.md` first. It may be older than the design description and `$IMAGE`, so compare its tables with them, and it has not seen the modules yet. Speed does not count. The run ends when every gate passes."
+    }
+  ]
+}

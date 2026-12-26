@@ -219,8 +219,9 @@ The accesses of an image are also compared with the rules for waits. What breaks
 The tool `oot_images` compiles programs with the compiler in the workspace, runs their images and compares the outputs. It stops a program after 120 seconds, or after 900 seconds with `max_dim` or `program`. An image that waits for a bit that never comes is found at once.
 
 - `operations=40, seed=3` draws programs of the operations in the manifest: each one alone, then other forms, several in one program, and calls that use each other's results. `only="matmul,add"` draws from these operations. With `max_dim=1024` the products and convolutions get large in one direction or in several. Above 1024 a few convolutions cannot be computed, because one group of eight kernels fills the CBUF.
+- `panel="PANEL/panel.json"` runs example programs, all of them or those in `names`. They come from PyTorch, and operations that NVDLA lacks stay on the host. Merlin then makes one image from each group of calls that need nothing from the host in between. The compiler sees only the images.
 - `program="my.mlir", seed=3` runs a placed program that you wrote or changed. Its inputs are random numbers of the whole range, only a bias stays below 2^24 and the scales of kernels in their range, and the expected outputs come from the arithmetic in the placed functions.
-- `out=".tmp/first"` keeps the files. For each program there are the input (`input.mlir`), the compiler's output (`compiled/`) and the files of the run in `execution/`.
+- `out=".tmp/first"` keeps the files. For each program there are the input (`input.mlir`), the compiler's output (`compiled/`) and the files of the run in `execution/`. A program with host operations has one directory for each image, `merlin_image_0` and so on.
 - `interlocked` changes nothing, since the C model has no interlocks to add.
 
 The summary of a program names its first problem. `execution/verification.json` lists all of them under `problems`, and the notes under `notes`, also for an image that passes. After a failure `execution/` also has:

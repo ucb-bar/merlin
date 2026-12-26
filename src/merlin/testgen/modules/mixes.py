@@ -28,7 +28,7 @@ from torch import nn
 from merlin.contracts.isa.realize import TOLERANCE
 
 from . import known
-from .formats import STORED, Native, native
+from .formats import STORED, computing, native
 from .pool import OPERATORS
 
 LENGTH = 6              # operators in a mix, about
@@ -81,7 +81,7 @@ def _call(name, operands, width, formats):
     """The result of an operator in the formats of a design, and the known bug in the way. Not every operator takes them."""
     run = _operator(name, width)
     try:
-        module, operands = native(run, operands, formats) if isinstance(run, nn.Module) else (Native(run, formats), operands)
+        module, operands = native(run, operands, formats) if isinstance(run, nn.Module) else (computing(run, formats), operands)
         return known.run(module, *operands)
     except (RuntimeError, NotImplementedError, TypeError):
         return None, None
@@ -96,7 +96,7 @@ def _fits(name, operands, whole):
 
 def _useful(result, operands, formats):
     """Is the result a number of a usual size in the right format, and more than a copy or a constant?"""
-    return (result.dtype == STORED[formats.vector] and bool(result.isfinite().all())
+    return (result.dtype == STORED[formats.result] and bool(result.isfinite().all())
             and float(result.double().abs().max()) <= LARGEST[formats.integer]
             and (result.numel() == 1 or float(result.double().std()) > 1e-2)
             and not any(torch.equal(result, value) for value in operands))
@@ -150,7 +150,7 @@ class _Draft:
             for one in chosen:
                 places.append(one if isinstance(one, int) else len(self.values) + len(fresh))
                 fresh += [] if isinstance(one, int) else [
-                    (one, self.formats.start(_input(one, places[-1], self.sizes), self.formats.vector))]
+                    (one, self.formats.start(_input(one, places[-1], self.sizes), self.formats.result))]
             values = [*self.values, *(value for _, value in fresh)]
             operands = [values[place] for place in places]
             if not _fits(name, operands, whole):
@@ -163,7 +163,7 @@ class _Draft:
                     self._line(kind, value)
                 self.taken |= set(places) if name in self.separate else set()
                 return self._line(" ".join([name, *map(str, places)]), result, places)
-        raise known.KnownBug(bug) if bug else ValueError(f"it gives no useful result in {self.formats.vector}")
+        raise known.KnownBug(bug) if bug else ValueError(f"it gives no useful result in {self.formats.result}")
 
 
 def alone(name, sizes, formats):

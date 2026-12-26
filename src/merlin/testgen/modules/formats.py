@@ -15,6 +15,9 @@ An input or a weight that is only multiplied is stored in ``operand``, any other
 multiplied next is converted. Integer networks also pool their images in ``operand``, since they round a sum of products first.
 Whether the device can do that is measured like any other step (:mod:`.scope`).
 
+A design can also round every result to int8 before it stores it. Then no program can keep an int32 number, and :mod:`.quantized`
+writes the modules.
+
 What is left for later:
 
 - Block scales, and the formats FP4 and FP6. A block-scaled FP8 counts as FP8 whose scales are all 1. ``Formats`` is the place
@@ -27,7 +30,7 @@ What is left for later:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import torch
 from torch import nn
@@ -37,6 +40,7 @@ from merlin.contracts.isa.computations import CONTRACTIONS
 from merlin.contracts.isa.operations import format_rows, steps
 from merlin.contracts.numerics.data_format import DataFormat
 
+from . import quantized
 from .sizes import usable
 
 STORED = {"i8": torch.int8, "i32": torch.int32, "f8E4M3FN": torch.float8_e4m3fn, "bf16": torch.bfloat16}
@@ -52,15 +56,25 @@ TURNED = {"transpose", "t", "permute"}
 class Formats:
     operand: str        # MLIR types
     vector: str
+    stored: str = ""    # the format of every result, if it is not ``vector``
 
     @property
     def integer(self):
         return self.operand == "i8"
 
+    @property
+    def result(self):
+        return self.stored or self.vector
+
+    def record(self):
+        return {name: kind for name, kind in asdict(self).items() if kind}
+
     def start(self, value, kind):
         """A number that a program starts with, drawn as FP32, in the format ``kind``."""
         if not value.is_floating_point():
             return value
+        if self.stored:
+            return quantized.start(value)
         if self.integer:
             narrow = torch.clamp(torch.round(value * PER_ONE), -128, 127)
             return (narrow if kind == self.operand else narrow / AFTER_PRODUCT).to(STORED[kind])
@@ -82,7 +96,8 @@ class Formats:
 
 
 def formats_of(design):
-    """The formats of the matrix products of a design that PyTorch can store. The widest sum counts."""
+    """The formats of the matrix products of a design that PyTorch can store. The widest sum counts. If the result of an integer product
+    is as narrow as its operands, the device has scaled it, and the sum before that is int32 in every program."""
     found = {}
     for record in usable(design).values():
         if not CONTRACTIONS.intersection(steps(record)):
@@ -91,7 +106,8 @@ def formats_of(design):
             a, b, c = (DataFormat.from_record(name, design.numerics["formats"][name])
                        for name in (*list(row.values())[:2], row[record["results"][0]]))
             if a.element.mlir == b.element.mlir and a.element.mlir in STORED and c.element.mlir in STORED:
-                found[Formats(a.element.mlir, c.element.mlir)] = c.element.bits
+                scaled = a.element.mlir == c.element.mlir == "i8"
+                found[Formats("i8", "i32", "i8") if scaled else Formats(a.element.mlir, c.element.mlir)] = c.element.bits
     if not found:
         raise ValueError(f"{design.name} has no matrix product in formats that PyTorch can store")
     return max(found, key=found.get)
@@ -143,8 +159,15 @@ class Native(nn.Module):
             return self.module(*inputs)
 
 
+def computing(function, formats):
+    """A function or a module without weights that computes in the formats of a design."""
+    return quantized.Quantized(function) if formats.stored else Native(function, formats)
+
+
 def native(module, inputs, formats):
     """The module in the formats of a design, and its inputs. Both are drawn as FP32."""
+    if formats.stored:
+        return quantized.quantized(module, inputs)
     weights = [(owner, name, value) for owner in module.modules()
                for name, value in (*owner._parameters.items(), *owner._buffers.items()) if value is not None]
     wide = [formats.start(value, formats.vector) for value in inputs]
