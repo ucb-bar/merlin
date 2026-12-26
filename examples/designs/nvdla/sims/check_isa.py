@@ -140,7 +140,7 @@ def place(design, layer, memory, groups):
         numbers[name] = formats[name].element.decode(given[name])
 
     if "ratio" in record["operands"]:
-        number("ratio", layer.ratio or float(rng.choice([-1, 1]) * 2 ** rng.uniform(-9, 7)))
+        number("ratio", float(rng.choice([-1, 1]) * 2 ** rng.uniform(-12, 14)) if layer.ratio is None else layer.ratio)
     if "pad_top" in sizes and "kernel" in record["operands"][record["results"][0]]:
         after = [32 * max(sizes["stride_rows"], sizes["stride_columns"])] * 2
         numbers["x"] = np.pad(numbers["x"], ((sizes["pad_top"], after[0]), (sizes["pad_left"], after[1]), (0, 0)))
@@ -326,10 +326,11 @@ def cases(design):
         "one pixel": [matmul(1, 8, 12, "matmul_bias"), elements("add_per_channel", 1, 1, 20), elements("multiply_per_channel", 1, 1, 20)],
         "halves": [matmul(32, 8, 16, bound=4, scale=0.5), elements("scale", 4, 8, 16, scale=0.5), elements("scale", 4, 8, 16, scale=1.5)],
         "large scale": [elements("scale", 4, 4, 8, scale=300.0), elements("multiply", 4, 4, 8, scale=2.0**-20)],
-        "two scales": [elements(name, 4, 8, 16, ratio=sign * 1.3 * 2.0**power, seed=power + 9) for power in range(-9, 7)
+        "two scales": [elements(name, 4, 8, 16, ratio=sign * 1.3 * 2.0**power, seed=power + 20) for power in range(-20, 15)
                        for name, sign in (("scaled_add", 1), ("scaled_add", -1), ("scaled_add_relu", 1))],
         "ends of a ratio": [elements("scaled_add", 4, 8, 16, ratio=ratio, scale=scale) for ratio, scale in (
-            (2.0**-9, 1.0), (-(2.0**-9), 0.5), (127.99, 1 / 128), (-127.99, 1 / 128), (1.0, 0.5), (-1.0, 0.5), (0.5, 1.0), (2.0**-9, 2.0**-26))],
+            (0.0, 1.0), (2.0**-23, 1.0), (2.0**-9, 0.5), (32767.0, 2.0**-15), (-32767.0, 2.0**-15), (1.0, 0.5), (-1.0, 0.5), (0.5, 1.0),
+            (2.0**-9, 2.0**-26))],
         "several banks": [convolution(16, 17, 32, 24, (3, 3))],
         "last bank": [convolution(6, 6, 16, 8, (3, 3), banks=(31, 1))],
         "kernels larger than the CBUF": [matmul(2, 1024, 256, banks=(1, 16)), matmul(4, 64, 16), matmul(4, 64, 16)],

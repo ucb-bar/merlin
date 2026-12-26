@@ -66,7 +66,7 @@ def operation(csrs, blocks, operands, *, steps, formats, unit, constants=None, l
 
 SCALE = {"cvt_scale": "16384 + scale % 16384", "cvt_shift": "63 - (scale >> 14)"}
 UNSCALED = {"cvt_scale": 1, "cvt_shift": 0}
-RATIO_EXPONENT = "(ratio >> 14) % 16"
+RATIO_EXPONENT = "(ratio >> 14) % 32"
 SCALED = ["mul", "quantize"]
 ONE_PIXEL = ("The surfaces of a cube with one line and one column have to follow each other: a pitch of 8 bytes, or 16 for int16. In the last "
              "group of y, the bytes of the channels that do not exist can have any value.")
@@ -149,16 +149,16 @@ def element_wise():
         """BS multiplies x by the factor of ``ratio``, and BN adds b, shifted left. The output conversion takes this shift back, and only
         it rounds."""
         operands = {"x": [*AXES], "ratio": [], "b": [*AXES], **({"zero": []} if limit else {}), "scale": [], "y": [*AXES]}
-        shift = f"23 - {RATIO_EXPONENT}"
+        shift = f"24 - max({RATIO_EXPONENT}, 1)"
         rows[name] = operation(
             {**output(AXES, "y_line", flying=False, scale={**SCALE, "cvt_shift": f"63 - (scale >> 14) + {shift}"},
-                      bs={"factor": "(16384 + ratio % 16384) * (1 - 2 * (ratio >> 18)) % 65536"},
+                      bs={"factor": f"(16384 * ({RATIO_EXPONENT} > 0) + ratio % 16384) * (1 - 2 * (ratio >> 19)) % 65536"},
                       bn={"alu": ("add", "memory"), "shift": shift, "relu": bool(limit)}),
              **reader(AXES, flying=False, bn=("alu", 1, "element", "b", "b_line", "b.pitch"))}, blocks, operands,
             steps=["mul", "add", *limit, *SCALED], unit="sdp", constants={"zero": 0} if limit else None, layout=dict.fromkeys("xby", CUBE),
             formats=[{"x": "int8", "ratio": "ratio", "b": "int8", **({"zero": "int8"} if limit else {}), "scale": "scale", "y": "int8"}],
             note="A sum of two tensors with a scale each: ``scale`` is that of b, and ``ratio`` is that of x divided by it. A negative ratio "
-                 "subtracts x. A ratio is factor / 2**k with k from 8 to 23. BS computes x * factor and BN adds b * 2**k, both exactly, so the "
+                 "subtracts x. A ratio is factor / 2**k with k from 0 to 23. BS computes x * factor and BN adds b * 2**k, both exactly, so the "
                  "output conversion scales by scale / 2**k. Its shift ends at 63: a scale below 2**(k - 49) does not go with such a ratio. "
                  + ONE_PIXEL)
 
