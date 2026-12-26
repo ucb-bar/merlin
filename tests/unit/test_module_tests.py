@@ -53,7 +53,7 @@ def test_an_operator_is_in_scope_if_the_design_computes_it_or_all_of_its_steps(t
     assert {name.split(".")[1] for name in gemmini.operators} == {"add", "mm"}
     assert {name.split(".")[1] for name in mx.operators.keys() - gemmini.operators.keys()} == {
         "sub", "mul", "multiply", "neg", "exp", "addcmul", "div", "softmax"}        # it divides with a reciprocal
-    assert "negf" in mx.done and "negf" not in mx.computations
+    assert {"negf", "leaky_relu"} <= mx.done and "negf" not in mx.computations
 
 
 def test_an_operator_that_only_a_special_argument_turns_into_another_one_is_not_in_scope(table):

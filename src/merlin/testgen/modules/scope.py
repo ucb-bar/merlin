@@ -145,7 +145,7 @@ def _with_constants(plain, have):
 def _made(design):
     """The elementwise computations that the device does with one or more of its operations."""
     device = Device(design)
-    return {name for name, row in COMPUTATIONS.items() if row.group == ELEMENTWISE and device.realize(name, *row.operands) is not None}
+    return {name for name, row in COMPUTATIONS.items() if row.group == ELEMENTWISE and device.computes(name)}
 
 
 def _special(row, plain, steps):
