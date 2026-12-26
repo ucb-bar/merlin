@@ -44,6 +44,7 @@ from .computations import COMPUTATIONS, CONVERSION, ELEMENTWISE, POOLING, REDUCT
 from .effect_expression import Expr
 from .operations import argument_names, format_rows, operations, steps
 from .policy import forbidden
+from .steps import steady
 
 RULES = {
     "negf(x)": "mul(x, -1)",
@@ -225,26 +226,19 @@ class WindowOffer:
 
     def fits(self, window, strides):
         """Does it take a window of these sizes that moves by these steps?"""
-        record, names = self.record, argument_names(self.record)
-        axes = [Expr(index, names) for index in next(iter(record["operands"].values()))[:2]]      # such as row * stride + window_row
-        places = record["operands"][record["results"][0]][:2]
-        zeros = dict.fromkeys(names, 0)
-        inside = [next(name for name in sorted(axis.names) if axis(zeros | {name: 1}) == 1) for axis in axes]
-        size = dict(zip(inside, window))
-        if any(size[index] != size[other] for index, other in record.get("sizes", {}).items() if other in size):
+        (step,), names, given = steady(self.record), argument_names(self.record), {}
+        attributes = {"strides": [1, 1], "dilations": [1, 1], **step.attributes}
+        wanted = zip([*attributes["window"], *attributes["strides"], *attributes["dilations"]], [*window, *strides, 1, 1])
+        if any((given.setdefault(size, value) if isinstance(size, str) else size) != value for size, value in wanted):
             return False
-        step = axes[0].names & axes[1].names        # the argument that moves the window in both directions
-        given = zeros | dict.fromkeys(step, strides[0])
-        moves = [axis(given | {place: 1}) for axis, place in zip(axes, places)]
-        amounts = [(Expr(text, names), most) for name, most in self.sizes for text in record["limits"][name]]
-        return moves == [*strides] and all(
-            amount(given | size) <= most for amount, most in amounts if amount.names <= {*inside, *step})
+        amounts = [(Expr(text, names), most) for name, most in self.sizes for text in self.record["limits"][name]]
+        return all(amount(given) <= most for amount, most in amounts if amount.names <= given.keys())
 
 
 def _window_offers(design):
     formats, banned = formats_of(design), forbidden(design)
     for name, record in operations(design.isa).items():
-        kinds = steps(record)
+        kinds = [step.kind for step in steady(record)]
         if len(kinds) != 1 or COMPUTATIONS[kinds[0]].group != POOLING or banned.keys() & {*record["instructions"]}:
             continue
         for used, _ in format_rows(record):

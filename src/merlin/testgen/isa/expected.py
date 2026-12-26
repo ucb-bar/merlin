@@ -246,15 +246,17 @@ def _steady(record, values, sizes, elements, name, exact, tolerance, counts):
     step, in the directions that add up. ``exp(a - b)`` with large ``a`` and ``b`` is not judged for this reason. A power of two
     in front of a conversion rounds nothing."""
     element, exactly = elements[name], holds(record, sizes)
-    changed = [{key: np.where(np.abs(x) < counts[key], 0, x) for key, x in values.items()}]
+    changed, slips = [{key: np.where(np.abs(x) < counts[key], 0, x) for key, x in values.items()}], []
     groups = [COMPUTATIONS[kind].group for kind in steps(record)]
     if len(groups) - (CONVERSION in groups) > 1 or groups[0] not in (ELEMENTWISE, CONVERSION, MOVEMENT):
         half = 2.0 ** -(element.mantissa_bits + 1)
         changed += [{key: x if key in exactly else x + sign * (-1) ** place * half * np.abs(x)
                      for place, (key, x) in enumerate(values.items())} for sign in (1, -1)]
+        taken, attributes = [name for step in flow(record) for name in step.inputs], any(step.attributes for step in flow(record))
+        slips = [half, -half] if attributes or len(taken) > len(set(taken)) else []     # the changes of one operand can cancel out
     steady = np.ones(np.shape(exact), bool)
-    for operands in changed:
-        other = meaning(record, operands, sizes, elements)[name]
+    for operands, slip in [*((one, 0.0) for one in changed), *((values, slip) for slip in slips)]:
+        other = meaning(record, operands, sizes, elements, slip)[name]
         steady &= within(other, exact, {key: part / 2 for key, part in tolerance.items()}, element)
     return steady
 

@@ -169,7 +169,7 @@ def lowers(target, operation, row, sizes, options=None):
     """Whether the hardware takes these sizes, with the operands placed one after the other."""
     try:
         one = use(target, operation, row, completed(target.operations[operation], sizes), options=options)
-        required_registers(target.isa, one)
+        target.file.configure({}, required_registers(target.isa, one))
         for command in commands(target.design, one):
             words(target, command)
         return True
@@ -227,7 +227,7 @@ def _largest(legal, step, start):
 
 def short(extent, sizes):
     """Whether results of these sizes are compared. Larger ones are only turned into commands."""
-    return all(sizes[name] <= max(SHORT * e.tile, e.step) for name, e in extent.items())
+    return all(e.values or sizes[name] <= max(SHORT * e.tile, e.step) for name, e in extent.items())
 
 
 def shapes(target, operation, row, extent):

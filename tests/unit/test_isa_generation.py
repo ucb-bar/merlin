@@ -160,7 +160,7 @@ def test_sizes_come_from_what_can_be_lowered():
 
 
 @pytest.mark.parametrize("name, only, skipped", [
-    ("gemmini", None, {"store_max_pool", "loop_matmul", "loop_residual_add", "loop_convolution", "loop_depthwise_convolution"}),
+    ("gemmini", None, {"loop_matmul", "loop_residual_add", "loop_convolution", "loop_depthwise_convolution"}),
     ("atlas", None, set()),
     ("mx_gemmini", ["loop_matmul", "vpu_adds", "requantize"], set())])
 def test_every_case_can_be_lowered_and_other_formats_are_refused(name, only, skipped):
@@ -251,7 +251,7 @@ def test_an_image_carries_operands_over_every_memory_and_knows_no_names():
         assert [list(fields.values()) for _, fields in other] == [list(fields.values()) for _, fields in program]
 
 
-@pytest.mark.parametrize("kind", ["bitcast", "ctlz", "bitwise_not", "reshape", "diagonal"])
+@pytest.mark.parametrize("kind", ["bitcast", "ctlz", "bitwise_not", "reshape", "masked_select"])
 def test_a_kind_without_a_computed_result_is_refused(kind):
     target = design("atlas")
     isa = deepcopy(target.isa)

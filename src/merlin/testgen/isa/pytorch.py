@@ -329,34 +329,20 @@ class _Builder:
         return self.product(kind, operands, target, choice, letters,
                             {"n": n, "H": rows, "W": columns, "c": channel, "f": channel}, attributes)
 
-    def windows(self, step, operands, choice, attributes):
-        """A pooling along plain indices."""
+    def pooling(self, step, operands, choice, attributes):
         kind, name = step.kind, operands[0]
-        have, letters = self.maps[name], [axis for axis in COMPUTATIONS[step.kind].operands[0]]
+        letters, channel = COMPUTATIONS[kind].operands[0], list(step.axes)[-1]
+        many = [index for index in self.maps[name] if index not in (*step.changed, channel)]
+        if len(many) > 1:
+            raise Unsupported(f"{kind} has more than one index besides its windows")
         entry = self.pick(self.fitting(kind, [name], attributes, self.type_of[name] in RANGE), choice, kind)
         role = next(role for role in entry["arguments"].values() if "operand" in role)
-        given = dict(zip(letters, ["1"] * (len(letters) - len(have)) + have))
+        given = dict(zip(letters, [*(many or ["1"]), *step.changed, channel]))
         name = self.ordered(name, [given[axis] for axis in role["axes"]])
         order = [step.changed.get(given[axis], given[axis]) for axis in entry["result_axes"]]
         name = self.use(entry, [name], attributes, maps=order, dtype=self.type_of[name])
         return self.apply("extract", [name], {"axis": order.index("1"), "index": 0}, dtype=self.type_of[name],
                           maps=[index for index in order if index != "1"]) if "1" in order else name
-
-    def pooling(self, kind, operands, target, choice):
-        (rows, columns, channel), (first, second, _) = self.maps[target], self.maps[operands[0]]
-        (height, stride, _), (width, _, _) = _window(first, rows), _window(second, columns)
-        # PyTorch pads with the smallest value, on both sides.
-        self.when |= {name: 0 for expression in (first, second) for name in terms(expression)[1]}
-        attributes = {"window": [{"size": height}, {"size": width}], **({"strides": [{"size": stride}] * 2} if stride else {})}
-        name, dtype = operands[0], self.type_of[operands[0]]
-        entry = self.pick(self.fitting(kind, [name], attributes, dtype in RANGE), choice, kind)
-        role = next(role for role in entry["arguments"].values() if "operand" in role)
-        name = self.ordered(name, [{"n": "1", "H": first, "W": second, "c": channel}[axis] for axis in role["axes"]])
-        order = [{"n": "1", "H": rows, "W": columns, "c": channel}[axis] for axis in entry["result_axes"]]
-        name = self.use(entry, [name], attributes, maps=order, dtype=dtype)
-        name = self.apply("extract", [name], {"axis": order.index("1"), "index": 0}, dtype=dtype,
-                          maps=[index for index in order if index != "1"])
-        return self.ordered(name, self.maps[target])
 
     def movement(self, operands, target, choice):
         name, want, wanted = operands[0], self.maps[target], self.type_of[target]
@@ -432,7 +418,7 @@ class _Builder:
             elif group == ELEMENTWISE:
                 name = self.elementwise(kind, operands, shape, choice, attributes)
             elif group == POOLING:
-                name = self.windows(step, operands, choice, attributes) if attributes else self.pooling(kind, operands, last, choice)
+                name = self.pooling(step, operands, choice, attributes)
             elif kind in LOOKUPS:
                 name = self.lookup(step, operands, choice)
             elif kind in PLACED:

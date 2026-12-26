@@ -37,16 +37,17 @@ def gap(record):
     return None
 
 
-def meaning(record, values, sizes, elements=None):
+def meaning(record, values, sizes, elements=None, slip=0.0):
     """The exact results of an operation on numbers: {result: float64}. ``elements`` has the type of each result, which is what
     a ``quantize`` step rounds to. Every operand is an array with the indices that the operation gives it. A sum starts from 0
-    without its ``init``."""
+    without its ``init``. ``slip`` changes every value between two steps by this part of it, up and down in turn, and
+    one that the type of the result does not have is unknown."""
     maps, names, init = record["operands"], record["results"], record.get("init")
     loops = list(dict.fromkeys(name for axes in maps.values() for index in axes for name in terms(index)[0]))
     numbers = {**record.get("constants", {}), **values}
     held = {name: _on_loops(np.asarray(x, float), maps[name], loops, sizes) for name, x in numbers.items()}
     scalars = {name: float(x) for name, x in numbers.items() if not maps[name]}
-    for step in flow(record):
+    for number, step in enumerate(flow(record)):
         operands, goal = [held[name] for name in step.inputs], step.result if step.result in names else names[-1]
         if COMPUTATIONS[step.kind].group in (CONTRACTION, CONVOLUTION) and init in held:
             operands.append(held[init])
@@ -56,11 +57,13 @@ def meaning(record, values, sizes, elements=None):
         if COMPUTATIONS[step.kind].group == CONVERSION:
             found = _converted(step.kind, operands, (elements or {}).get(goal))
         elif COMPUTATIONS[step.kind].group == MOVEMENT:
-            found = _moved(step, operands, attributes, loops, sizes)
+            found = _moved(step, operands, attributes, loops)
         else:
             found = _computed(step, operands, attributes, loops, summed)
         for old, new in step.changed.items():
             found = np.swapaxes(found, loops.index(old), loops.index(new or old))
+        if slip and step.result not in names and step.kind not in ("argmax", "argmin", "argsort"):
+            found = np.where(np.abs(found) > elements[goal].max, np.nan, found * (1 + slip * (-1) ** number))
         held[step.result] = found
     return {name: _result(held[name], maps[name], loops, sizes) for name in names}
 
@@ -75,8 +78,6 @@ def _computed(step, operands, attributes, loops, summed):
     kind, function, x = step.kind, COMPUTATIONS[step.kind], operands[0]
     if function.group in (CONTRACTION, CONVOLUTION):
         return np.sum(x * operands[1], summed, keepdims=True) + (operands[2] if len(operands) > 2 else 0)
-    if function.group == POOLING and not attributes:
-        return getattr(np, kind.rpartition("_")[2])(x, summed, keepdims=True)
     if function.group == POOLING:
         places = [loops.index(index) for index in step.changed]
         last = tuple(range(-len(places), 0))
@@ -96,7 +97,7 @@ def _computed(step, operands, attributes, loops, summed):
     return np.asarray(np.expand_dims(REFERENCES[kind](x.astype(bool) if kind in TRUTH else x, summed), summed), float)
 
 
-def _moved(step, operands, attributes, loops, sizes):
+def _moved(step, operands, attributes, loops):
     kind, x, axis = step.kind, operands[0], attributes.pop("axis", ())
     along = [loops.index(index) for index in ([axis] if isinstance(axis, str) else axis)]
     if kind in PLACED:
@@ -106,7 +107,7 @@ def _moved(step, operands, attributes, loops, sizes):
     if kind == "extract":
         return np.take(x, [attributes["index"]], along[0])
     if kind == "slice":
-        return _slice(x, along[0], count=sizes.get(step.changed[axis]), **attributes)
+        return _slice(x, along[0], **attributes)
     if kind in PADDED:
         for index, ends in attributes["amounts"].items():
             x = _pad(x, loops.index(index), ends, PADDED[kind], attributes.get("value"))
@@ -118,16 +119,15 @@ def _moved(step, operands, attributes, loops, sizes):
 
 
 def _look_up(table, index, place):
-    table = np.moveaxis(table[..., None], place, -1)
+    table = np.swapaxes(table[..., None], place, -1)
     shape, size = np.broadcast_shapes(table.shape[:-1], index.shape), table.shape[-1]
     at = np.broadcast_to(np.where(np.isnan(index), -1, index).astype(np.int64), shape)
     found = np.take_along_axis(np.broadcast_to(table, (*shape, size)), np.clip(at, 0, size - 1)[..., None], -1)[..., 0]
     return np.where((at >= 0) & (at < size), found, np.nan)
 
 
-def _slice(x, place, count, start=None, stop=None, step=None):
-    first, step = start or 0, step or 1
-    at = first + step * np.arange(count if stop is None else -((first - stop) // step))
+def _slice(x, place, start=0, stop=None, step=1):
+    at = np.arange(start, x.shape[place] if stop is None else stop, step)
     inside = (at >= 0) & (at < x.shape[place])
     return np.where(inside.reshape([-1 if axis == place else 1 for axis in range(x.ndim)]),
                     np.take(x, np.where(inside, at, 0), place), np.nan)
@@ -147,7 +147,7 @@ def _on_loops(x, axes, loops, sizes):
     places = []
     for factors, subtracted in map(terms, axes):
         if any(sizes[name] for name in subtracted):
-            raise Unsupported("an index with padding inside of it has no meaning here. A step can pad")
+            raise Unsupported("an index with padding inside of it has no meaning here")
         places.append(sum(grid[index] * (sizes[factor] if factor else 1) for index, factor in factors.items()))
     return x[tuple(places)] if places else x
 

@@ -10,7 +10,7 @@ from functools import lru_cache
 import re
 
 from .computations import (
-    COMPUTATIONS, CONTRACTION, CONVERSION, CONVOLUTION, ELEMENTWISE, POOLING, REDUCTION, TRUTH,
+    COMPUTATIONS, CONTRACTION, CONVERSION, CONVOLUTION, ELEMENTWISE, MOVEMENT, POOLING, REDUCTION, TRUTH,
 )
 from .effect_expression import EffectError, Expr
 
@@ -73,6 +73,12 @@ def flow(operation):
     return found
 
 
+def steady(operation):
+    """The steps of an operation without a pad that its arguments can turn off."""
+    return [step for step in flow(operation) if step.kind != "pad" or any(
+        type(leaf) is int and leaf for name, leaf in _leaves(step.attributes) if name == "amounts")]
+
+
 def _leaves(attributes):
     """Every value in the attributes of a step, except the names of indices."""
     for name, value in attributes.items():
@@ -88,7 +94,7 @@ def _operands_in(row, operands):
 def _shape(kind, inputs, attributes, goal):
     """({index: size} of a value, ``Step.changed``). ``goal`` has the indices of the result."""
     group, given = COMPUTATIONS[kind].group, attributes.get("axes", attributes.get("axis"))
-    if group in (CONTRACTION, CONVOLUTION) or group == POOLING and not attributes:
+    if group in (CONTRACTION, CONVOLUTION):
         return {index: index for index in goal}, {}
     if None in inputs or not inputs:
         return None, {}
@@ -110,11 +116,11 @@ def _shape(kind, inputs, attributes, goal):
 
 
 def _resized(kind, axes, attributes):
-    """The new size of each axis that a step makes longer or shorter. None stands for as many as the result has."""
+    """The new size of each axis that a step makes longer or shorter."""
     axis = attributes.get("axis")
     if kind == "slice":
-        start, stop, step = (attributes.get(name, other) for name, other in (("start", 0), ("stop", None), ("step", 1)))
-        return {axis: None if stop is None else f"(({stop}) - ({start}) + ({step}) - 1) // ({step})"}
+        start, stop, step = (attributes.get(name, other) for name, other in (("start", 0), ("stop", axes.get(axis)), ("step", 1)))
+        return {axis: f"(({stop}) - ({start}) + ({step}) - 1) // ({step})"}
     if kind == "repeat":
         return {axis: f"({axes.get(axis)}) * ({attributes['repeats']})"}
     if kind in RESIZED:
@@ -183,9 +189,9 @@ def options(operation):
         for name, leaf in _leaves(step.attributes):
             if isinstance(leaf, str):
                 values = {value for trial in trials[name] for value in (trial if isinstance(trial, (list, tuple)) else [trial])
-                          if type(value) is int}
+                          if type(value) is int} or {0, 1}
                 for argument in known & set(re.findall(r"[A-Za-z_]\w*", leaf)):
-                    found[argument] = sorted({*found.get(argument, ()), *values})
+                    found[argument] = sorted(values & {*found.get(argument, values)} or values)
     return found
 
 
@@ -193,14 +199,14 @@ def check(operation, rows, names):
     """Raise ValueError for steps that do not fit together. ``rows`` has the element classes of the operands in each format
     row (f, i, b, or "" for any), ``names`` what an expression may use."""
     operands, results = operation["operands"], operation["results"]
-    for row in _listed(operation):
-        if isinstance(row, dict):
-            if not set(row) <= FIELDS:
-                raise ValueError(f"a step has no {sorted(set(row) - FIELDS)}")
-            _check_attributes(row["kind"], row.get("attributes", {}), operands, names)
+    listed = [step if isinstance(step, dict) else {"kind": step} for step in _listed(operation)]
+    for row in listed:
+        if not set(row) <= FIELDS:
+            raise ValueError(f"a step has no {sorted(set(row) - FIELDS)}")
+        _check_attributes(row["kind"], row.get("attributes", {}), operands, names)
     held = {name: {index: index for index in operands[name]} for name in operands if name not in (*results, operation.get("init"))}
-    classes = [dict(row) for row in rows]
-    unread, given = {*held} - set().union(*(_operands_in(row, operands) for row in _listed(operation) if isinstance(row, dict))), []
+    classes, unread, given = [dict(row) for row in rows], {*held}, []
+    unread -= set().union(*(_operands_in(row, operands) for row in listed))
     for step in flow(operation):
         function, count = COMPUTATIONS[step.kind], len(step.inputs)
         if unknown := [name for name in step.inputs if name not in held]:
@@ -209,9 +215,6 @@ def check(operation, rows, names):
             raise ValueError(f"{step.kind} takes {len(function.operands)} operands, not {count}")
         if step.result in held or step.result in operands and step.result not in results:
             raise ValueError(f"{step.result} has a value before {step.kind} gives it")
-        if (COMPUTATIONS[step.kind].group == POOLING) and "window" not in step.attributes and all(
-                map(str.isidentifier, held[step.inputs[0]])):
-            raise ValueError(f"{step.kind} needs its window, or an operand indexed by windows")
         axis = step.attributes.get("axes", step.attributes.get("axis"))
         for index in [axis] if isinstance(axis, str) else [*(axis or ()), *step.attributes.get("amounts", ())]:
             if index not in held[step.inputs[0]]:
@@ -237,8 +240,10 @@ def _check_attributes(kind, attributes, operands, names):
         raise ValueError(f"{kind} has no {unknown[0]}")
     for name, values in trials.items():
         needed = not callable(values) and values[0] is not None and (kind, name) not in SHOWN
-        if needed and name not in attributes and COMPUTATIONS[kind].group != POOLING:
+        if needed and name not in attributes:
             raise ValueError(f"{kind} needs its {name}")
+        if name in NAMED and name in attributes and isinstance(attributes[name], list) != isinstance(values[-1], list):
+            raise ValueError(f"the {name} of {kind} is {'a list of indices' if isinstance(values[-1], list) else 'one index'}")
     if (amounts := attributes.get("amounts")) is not None and (not isinstance(amounts, dict) or any(
             not isinstance(ends, (list, tuple)) or len(ends) != 2 for ends in amounts.values())):
         raise ValueError(f"the amounts of {kind} are {{index: [before, after]}}")
@@ -259,10 +264,10 @@ def _check_attributes(kind, attributes, operands, names):
 
 def _check_classes(step, function, known):
     """``known`` has the class of each value and gets the one of this step."""
-    wanted = "bi" if function.elements == "b" else function.elements
+    wanted = "fib" if function.group in (CONVERSION, MOVEMENT) else "bi" if function.elements == "b" else function.elements
     for name, role in zip(step.inputs, function.operands):
         have, needs = known[name], {"bool": "bi", "index": "i"}.get(role.partition(":")[2].partition(" ")[0], wanted)
-        if have and have not in needs and function.group != CONVERSION:
+        if have and have not in needs:
             raise ValueError(f"{step.kind} cannot take {name}, which holds "
                              f"{dict(f='numbers with a fraction', i='integers', b='truth values')[have]}")
     values = [known[name] for name, role in zip(step.inputs, function.operands) if ":" not in role or ":number" in role]
