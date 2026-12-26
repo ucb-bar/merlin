@@ -530,7 +530,7 @@ def _grade_images(args) -> int:
             # one round can draw several times
             name = "-".join(filter(None, ("programs", args.only and args.only.replace(",", "-"),
                                           args.max_dim and f"to-{args.max_dim}", baseline and "speed")))
-            out = args.out or execution.default_out("device-images-operations", 0) / name
+            out = args.out or execution.unused(execution.default_out("device-images-operations", 0) / name)
             result = image_panel.grade_operations(
                 _repo(args), args.design, evaluator_path("checker"), evaluator_path("runner"), out, count=args.operations,
                 seed=args.seed, max_dim=args.max_dim, only=tuple(filter(None, (args.only or "").split(","))),
@@ -540,7 +540,8 @@ def _grade_images(args) -> int:
         mode = "interlocked" if args.interlocked else "strict"
         tier = "speed" if baseline else "correctness"
         panel = evaluator_path("panel")         # one round can grade several panels
-        out = args.out or execution.default_out(f"device-images-{mode}-{tier}", 0) / f"panel-{sha256_file(panel)[:8]}"
+        out = args.out or execution.unused(
+            execution.default_out(f"device-images-{mode}-{tier}", 0) / f"panel-{sha256_file(panel)[:8]}")
         result = image_panel.grade(_repo(args), panel, args.design, evaluator_path("checker"),
                                    evaluator_path("runner"), out,
                                    baseline=baseline, interlocked=args.interlocked, timeout=args.timeout,
@@ -577,7 +578,7 @@ def _grade_rv64_panel(args) -> int:
         if args.baseline_env and not baseline:
             raise ValueError(f"set {args.baseline_env} to a checked baseline receipt")
         label = "speed" if baseline else "correctness"
-        out = args.out or execution.default_out(f"{args.panel_env.lower()}-{label}", 0) / "panel"
+        out = args.out or execution.unused(execution.default_out(f"{args.panel_env.lower()}-{label}", 0)) / "panel"
         result = rv64_panel.grade(_repo(args), Path(panel), Path(sims), out, design=args.design,
                                  baseline=baseline, timeout=args.timeout)
     except (OSError, ValueError, KeyError, ToolsMissing) as exc:

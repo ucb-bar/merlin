@@ -13,6 +13,7 @@ from merlin.compiler.interface.product import Product
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile
 from merlin.infra.toolchains import ToolNotFound
+from merlin.oot import cli
 from merlin.oot.grading import image_panel, operation_programs
 from merlin.oot.repository.image_receipt import publish
 from merlin.oot.repository.manifest import PLACED
@@ -70,7 +71,8 @@ def test_the_author_runs_its_own_program(tmp_path, monkeypatch, capsys, words):
     assert [bytes.fromhex(value) for value in goldens] == [evaluate_virtual_tile(design, MAPPING, *arguments)]
 
 
-def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatch):
+def _compiler_of_operations(tmp_path, monkeypatch):
+    """A repository and a folder with a checker and a runner. The programs are drawn, and all of them count as right."""
     repo, evaluator = tmp_path / "repo", tmp_path / "evaluator"
     create(repo, target="atlas", flavor="xdsl", levels=None, design=SPEC, input=PLACED, output="device_image")
     path = repo / "merlin-oot.json"
@@ -83,6 +85,11 @@ def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatc
     monkeypatch.setattr(image_panel.Evaluator, "run", lambda self, name, source, *rest: (
         sources.append(source), {"passed": True, "summary": "right", "cycles": 10})[1])
     monkeypatch.setattr(image_panel, "_each", lambda run, names: {name: run(name) for name in names})
+    return repo, evaluator, sources
+
+
+def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatch):
+    repo, evaluator, sources = _compiler_of_operations(tmp_path, monkeypatch)
 
     def grade(out, **options):
         return image_panel.grade_operations(repo, SPEC, evaluator / "checker.py", evaluator / "runner", tmp_path / out, count=2,
@@ -96,6 +103,19 @@ def test_a_baseline_counts_for_the_same_drawn_programs_only(tmp_path, monkeypatc
         grade("other", seed=2, only=("matmul",), baseline=baseline)
     with pytest.raises(ValueError, match="does not list sub"):
         grade("missing", seed=1, only=("sub",))
+
+
+def test_a_round_can_be_graded_again(tmp_path, monkeypatch):
+    repo, evaluator, _ = _compiler_of_operations(tmp_path, monkeypatch)
+    monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setenv("MERLIN_LOOP_ROUND", "0")
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    grade = ["grade-images", str(repo), "--design", str(SPEC), "--checker", str(evaluator / "checker.py"), "--runner",
+             str(evaluator / "runner"), "--operations", "1", "--no-sandbox"]
+    interrupted = tmp_path / "run/oot-run/round-000-device-images-operations-seed0/programs"
+    interrupted.mkdir(parents=True)
+    assert [cli.main(grade), cli.main(grade)] == [0, 0]
+    assert len(list((tmp_path / "run/oot-run").glob("round-000-*/*/verification.json"))) == 2
 
 
 def test_a_dead_process_ends_the_grading(monkeypatch):

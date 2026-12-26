@@ -61,6 +61,7 @@ toolchain they are linked with is :class:`~merlin.runtime.toolchain.Tools`.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import os
@@ -673,6 +674,12 @@ def default_out(engine: str, seed: int, part: str = "") -> Path:
     else:
         tag = time.strftime("%Y%m%d-%H%M%S")
     return Path(run_dir) / "oot-run" / "-".join(filter(None, (tag, engine, f"seed{seed}", part)))
+
+
+def unused(first: Path) -> Path:
+    """``first``, or the same name with a number when a round is graded again and the first folder is in use."""
+    names = itertools.chain([first], (first.with_name(f"{first.name}-again{n}") for n in itertools.count(1)))
+    return next(out for out in names if not out.is_dir() or not any(out.iterdir()))
 
 
 def baseline_repo(given: Path | None, from_env: bool, variable: str | None = None) -> Path | None:

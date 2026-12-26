@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import itertools
 import json
 import math
 import os
@@ -214,14 +213,10 @@ PLACED_ORACLE = f"the arithmetic of the placed functions on the stored inputs: i
 
 
 def _default_out(bundle: Path, engine, fidelity, *, paired: bool = False) -> Path:
-    """A folder named after the bundle, with a number when a round is graded again and the first one is in use.
-    A paired measurement goes on in its folder."""
+    """A folder named after the bundle. A paired measurement goes on in its folder."""
     digest = hashlib.sha256((load_bundle(bundle).path / "bundle.json").read_bytes()).hexdigest()
     first = execution.default_out(f"phase-{engine or fidelity or 'cycle-accurate'}", int(digest[:8], 16))
-    if paired:
-        return first
-    names = itertools.chain([first], (first.with_name(f"{first.name}-again{n}") for n in itertools.count(1)))
-    return next(out for out in names if not out.is_dir() or not any(out.iterdir()))
+    return first if paired else execution.unused(first)
 
 
 def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fidelity=None, sandbox=False, out=None,

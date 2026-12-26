@@ -235,7 +235,9 @@ class Evaluator:
         self.controls = hooks.load(self.repo, self.manifest)
         self.prohibited = forbidden(self.design)
         self.interlocked, self.timeout, self.sandbox = interlocked, timeout, sandbox
-        self.out.mkdir(parents=True, exist_ok=False)
+        if self.out.is_dir() and any(self.out.iterdir()):
+            raise FileExistsError(f"the output folder is in use: {self.out}")
+        self.out.mkdir(parents=True, exist_ok=True)
         self.protected = (self.out, self.adapter.parent, self.runner.parent, *protected)
 
     def run(self, name, source, recipe, arguments, goldens=None, tolerance=None):
