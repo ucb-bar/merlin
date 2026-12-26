@@ -38,19 +38,28 @@ MARGIN = 4096
 TIMING_SCOPE = "requests"
 
 
-def number(row, key, where, least=0, step=1, default=None):
+def number(row, key, where, least=0, most=(1 << 32) - 1, step=1, default=None):
     """An integer of abi.json, after a check of its range."""
     value = row.get(key, default)
-    if type(value) is not int or value < least or value % step:
-        raise ValueError(f"{where}: {key} is {value!r}, but has to be {f'a multiple of {step}' if step > 1 else 'an integer'} from {least} on")
+    if type(value) is not int or not least <= value <= most or value % step:
+        raise ValueError(f"{where}: {key} is {value!r}, but has to be {f'a multiple of {step}' if step > 1 else 'an integer'} from {least} "
+                         f"to {most}")
     return value
+
+
+def objects(row, key, where):
+    """The list of objects under a key of abi.json, each with its name for messages."""
+    found = row.get(key, [])
+    if not isinstance(found, list) or not all(isinstance(one, dict) for one in found):
+        raise ValueError(f"{where}: {key} has to be a list of objects")
+    return [(one, f"{key}[{position}]" if where == "abi.json" else f"{where}.{key}[{position}]") for position, one in enumerate(found)]
 
 
 class Buffer:
     """A part of memory that abi.json declares."""
 
     def __init__(self, row, where):
-        self.where, self.address = where, number(row, "address", where, MEMORY[0], ALIGNMENT)
+        self.where, self.address = where, number(row, "address", where, MEMORY[0], step=ALIGNMENT)
         self.size = number(row, "bytes", where, 1)
         if self.address + self.size > MEMORY[1]:
             raise ValueError(f"{where} ends behind the last address {MEMORY[1] - 1:#x}")
@@ -70,13 +79,13 @@ class Constant(Buffer):
 class Tensor(Buffer):
     """An input or an output in memory."""
 
-    def __init__(self, row, where, types, output):
+    def __init__(self, row, where, types, *, output):
         super().__init__(row, where)
         self.index, kind = number(row, "index", where), "output" if output else "input"
         if self.index >= len(types):
             raise ValueError(f"{where}: the program has no {kind} {self.index}. It has {len(types)}")
         self.shape, self.bits = types[self.index].get_shape(), types[self.index].element_type.width.data
-        self.dtype, self.fill = np.dtype(f"<i{self.bits // 8}"), number(row, "fill", where, -128, default=0) & 0xFF
+        self.dtype, self.fill = np.dtype(f"<i{self.bits // 8}"), number(row, "fill", where, -128, 255, default=0) & 0xFF
         self.layout = row.get("layout")
         if self.layout not in ("strided", "kernels")[:1 if output else 2]:
             raise ValueError(f"{where}: {self.layout!r} is no layout of an {kind}")
@@ -88,22 +97,23 @@ class Tensor(Buffer):
     def _strided(self, row, output):
         """``places`` gets the offset of every element, and ``copies`` the distances at which it is repeated."""
         stored = number(row, "bits", self.where, default=self.bits)
-        if stored not in ({self.bits} if output else {self.bits, 16}) or output and "repeat" in row:
-            raise ValueError(f"{self.where}: an output has no repeat, and only an input of int8 can have other bits, 16. This is "
-                             f"int{self.bits} with {stored} bits")
+        if stored != self.bits and (output or stored != 16):
+            raise ValueError(f"{self.where}: {stored} bits for int{self.bits}. Only inputs can have other bits than the tensor, which are 16")
+        if output and "repeat" in row:
+            raise ValueError(f"{self.where}: an output has no repeat")
         self.stored, self.places, self.copies = np.dtype(f"<i{stored // 8}"), np.zeros(self.shape, np.int64), np.zeros(1, np.int64)
-        for position, term in enumerate(row.get("terms", ())):
-            where = f"{self.where}, term {position}"
+        for term, where in objects(row, "terms", self.where):
             axis = number(term, "axis", where)
             if axis >= len(self.shape):
                 raise ValueError(f"{where}: the tensor has the shape {list(self.shape)} and no axis {axis}")
             steps = np.arange(self.shape[axis]) // number(term, "divide", where, 1, default=1)
-            steps = steps % number(term, "modulo", where, 1, default=1 << 32) * number(term, "stride", where)
+            steps = steps % number(term, "modulo", where, 1, default=(1 << 32) - 1) * number(term, "stride", where)
             self.places += steps.reshape([-1 if one == axis else 1 for one in range(len(self.shape))])
-        for position, one in enumerate(row.get("repeat", ())):
-            where = f"{self.where}, repeat {position}"
-            steps = np.arange(number(one, "count", where, 1)) * number(one, "stride", where)
-            self.copies = (self.copies[:, None] + steps).ravel()
+        for one, where in objects(row, "repeat", self.where):
+            count, stride = number(one, "count", where, 1), number(one, "stride", where)
+            if self.places.size * len(self.copies) * count > self.size:
+                raise ValueError(f"{where}: so many copies do not fit into {self.size} bytes")
+            self.copies = (self.copies[:, None] + np.arange(count) * stride).ravel()
         end = int(self.places.max() + self.copies.max()) + self.stored.itemsize
         if end > self.size:
             raise ValueError(f"{self.where}: its last element ends at byte {end}, but it has {self.size} bytes")
@@ -121,7 +131,7 @@ class Tensor(Buffer):
             if (lost := np.argwhere(owner[self._bytes(byte)] != elements)).size:
                 place = int(self._bytes(byte)[tuple(lost[0])])
                 one, other = ([int(i) for i in np.unravel_index(element, self.shape)] for element in (lost[0][0], owner[place]))
-                raise ValueError(f"{self.where}: the elements {one} and {other} both have byte {place}")
+                raise ValueError(f"{self.where}: the elements {one} and {other} both use byte {place}")
 
     def _kernels(self, row):
         self.axes, rank = row.get("axes"), len(self.shape)
@@ -155,15 +165,10 @@ def buffers(abi, signature):
     if abi.get("schema") != SCHEMA:
         raise ValueError(f"abi.json needs the schema {SCHEMA}")
 
-    def rows(key, make):
-        found = abi.get(key, [])
-        if not isinstance(found, list) or not all(isinstance(row, dict) for row in found):
-            raise ValueError(f"abi.json: {key} has to be a list of objects")
-        return [make(row, f"{key}[{position}]") for position, row in enumerate(found)]
-
-    inputs = rows("inputs", lambda row, where: Tensor(row, where, signature.inputs.data, False))
-    outputs = rows("outputs", lambda row, where: Tensor(row, where, signature.outputs.data, True))
-    constants, scratch = rows("constants", Constant), rows("scratch", Buffer)
+    inputs = [Tensor(*one, signature.inputs.data, output=False) for one in objects(abi, "inputs", "abi.json")]
+    outputs = [Tensor(*one, signature.outputs.data, output=True) for one in objects(abi, "outputs", "abi.json")]
+    constants = [Constant(*one) for one in objects(abi, "constants", "abi.json")]
+    scratch = [Buffer(*one) for one in objects(abi, "scratch", "abi.json")]
     if missing := set(range(len(signature.inputs.data))) - {buffer.index for buffer in inputs}:
         raise ValueError(f"abi.json: no entry of inputs has the index {min(missing)}")
     if sorted(buffer.index for buffer in outputs) != list(range(len(signature.outputs.data))):
