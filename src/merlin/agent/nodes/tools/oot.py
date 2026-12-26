@@ -4,7 +4,7 @@ The broker serves these actions through :func:`register`: ``check`` is ``merlin 
 own subcommand; ``probe``, ``offload`` and ``run`` are bounded for the agent. All compile under
 ``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
 agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
-executes at most :data:`MAX_COUNT` small programs (:data:`MAX_RTL_COUNT` on the RTL), at any fidelity level the design declares below
+executes at most :data:`MAX_COUNT` small programs or :data:`MAX_LAYERS` of the size of a layer (:data:`MAX_RTL_COUNT` on the RTL), at any fidelity level the design declares below
 ``fpga-sim`` (``cycle-approx`` gives estimated cycles mid-turn; graded cycles come from
 ``cycle-accurate``), or on one declared engine by name; ``fpga-sim`` is refused, since the
 machine's one FPGA serves final tiers only. Only the design's own declarations are used: the
@@ -35,6 +35,7 @@ from merlin.common import cpu_pool
 
 MAX_COUNT, MAX_DIM, TIMEOUT_S = 40, 32, 120.0
 MAX_RTL_COUNT = 4
+MAX_LAYERS, MAX_LAYER = 4, 4096       # programs with larger products, whose rows, columns and depth end here
 RTL_TIMEOUT_S = 900.0  # the RTL needs minutes for a program that Spike finishes in a second
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
@@ -106,7 +107,9 @@ TOOLS = (
                           "(default 2)"),
                     Param("seed", "int", f"which programs (default {PUBLIC_SEED}); the same seed draws the same ones"),
                     Param("families", "str", "program families, comma-separated (default: the manifest's)"),
-                    Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16)"),
+                    Param("max_dim", "int", f"largest m, k or n, at most {MAX_DIM} (default 16), or above 96 for one large matrix "
+                          f"product in a program, at most {MAX_LAYER} and {MAX_LAYERS} programs"),
+                    Param("only", "str", "with families=dispatch_operation: draw from these ISA operations only, comma-separated"),
                     Param("isa", "str", "spike --isa, e.g. rv64gcv for vector code"),
                     Param("out", "out", "new workspace directory for harness, compile artifacts and logs, such as .tmp/replay"),
                 ),
@@ -308,15 +311,17 @@ def _images(args) -> int:
 
 
 def _run(args) -> int:
-    from merlin.oot.cli import _families
+    from merlin.oot.cli import _families, _only
     from merlin.oot.grading import run as execution
 
-    if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= MAX_DIM:
-        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}")
+    if not (1 <= args.count <= MAX_COUNT and 1 <= args.max_dim <= MAX_DIM
+            or 1 <= args.count <= MAX_LAYERS and 96 < args.max_dim <= MAX_LAYER and _families(args) == ("dispatch_operation",)):
+        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{MAX_DIM}, or for large products of dispatch_operation "
+              f"1..{MAX_LAYERS} and 97..{MAX_LAYER}")
         return 2
 
     def work(repo, *, priority, **options):
-        report = execution.run(repo, count=args.count, families=_families(args), max_dim=args.max_dim, isa=args.isa,
+        report = execution.run(repo, count=args.count, families=_families(args), max_dim=args.max_dim, only=_only(args), isa=args.isa,
                                priority=priority, **options)
         return report, execution.verdict(report)
 

@@ -175,6 +175,7 @@ def offload(
     out: Path | None = None,
     timeout_s: float = 300.0,
     max_dim: int = 16,
+    only: tuple[str, ...] = (),
     isa: str | None = None,
     max_host_fraction: float = HOST_FRACTION,
     tools: Tools | None = None,
@@ -188,7 +189,7 @@ def offload(
         raise ToolsMissing(f"no spike in {tools.bin}")
     seed = eval_seed(seed)
     programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
-                    manifest=manifest)
+                    manifest=manifest, only=only)
     out = (out or default_out("offload", seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = Report(manifest.target, seed, max_host_fraction, [p.describe() for p in programs], out=str(out))

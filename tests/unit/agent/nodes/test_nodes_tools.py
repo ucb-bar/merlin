@@ -309,3 +309,7 @@ def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
     text, error = broker.call("oot_run", {"baseline": str(tmp_path / "seed")})
     assert error and text.startswith("refused: unknown arguments")
     assert len(seen) == 2
+    layer = {"max_dim": 2048, "only": "matmul", "engine": "verilator", "count": 1}
+    assert broker.call("oot_run", layer)[1]         # other program families have no such sizes
+    text, error = broker.call("oot_run", layer | {"families": "dispatch_operation"})
+    assert not error and seen[-1]["max_dim"] == 2048 and seen[-1]["only"] == ("matmul",), text

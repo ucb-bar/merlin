@@ -357,6 +357,7 @@ def run(
     priority: int | None = None,
     deny: tuple[Path, ...] = (),
     drawn_for: Path | None = None,
+    only: tuple[str, ...] = (),
 ) -> RunReport:
     """Compile, link and execute ``count`` fresh programs on the chosen engine; check every output element.
 
@@ -378,7 +379,7 @@ def run(
     seed = eval_seed(seed)
     accepts = load(drawn_for) if drawn_for else manifest
     programs = draw(count, seed, kinds=tuple(families or accepts.accepts), max_dim=max_dim, unit=manifest.target,
-                    manifest=accepts, design=design)
+                    manifest=accepts, design=design, only=only)
     out = (out or default_out(runner.name, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(out))
@@ -439,7 +440,7 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
              max_dim: int = 96, sandbox: bool = False, timeout_s: float = 300.0, isa: str | None = None,
              tools: Tools | None = None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
              jobs: int | None = None, priority: int | None = None, deny: tuple[Path, ...] = (),
-             drawn_for: Path | None = None) -> RunReport:  # fmt: skip
+             drawn_for: Path | None = None, only: tuple[str, ...] = ()) -> RunReport:  # fmt: skip
     """Run again on ``fidelity`` each program ``report``'s engine read no result for (a trap, crash or hang).
 
     For an engine that may reject code the hardware runs (chipyard's Gemmini Spike model crashed on
@@ -447,7 +448,8 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
     guard for any other gap): such a program is judged by ``fidelity`` instead of failing. Its
     outcome keeps no cycles (they would come from another engine), so it counts as correct or wrong
     but is left out of the geomean and the speedup (``metrics.untimed``); its profile says ``escalated``.
-    The programs are drawn again as ``report`` drew them (same count, seed, families, bound and ``drawn_for``).
+    The programs are drawn again as ``report`` drew them (same count, seed, families, bound, ``drawn_for`` and
+    ``only``).
     """
     crashed = [i for i, r in enumerate(report.results)
                if not r.passed and r.cycles is None and any(m in r.detail for m in NO_RESULT)]  # fmt: skip
@@ -458,7 +460,7 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
     choice = select(manifest.target, fidelity=fidelity, tools=tools, unpinned=unpinned, sims=sims, design=design)
     accepts = load(drawn_for) if drawn_for else manifest
     programs = draw(count, report.seed, kinds=tuple(families or accepts.accepts), max_dim=max_dim,
-                    unit=manifest.target, manifest=accepts, design=design)  # fmt: skip
+                    unit=manifest.target, manifest=accepts, design=design, only=only)  # fmt: skip
     out = Path(report.out) / f"escalated-{choice.engine.name}"
     jail = _jail(deny) if sandbox else None
     env = tools.compile_env()

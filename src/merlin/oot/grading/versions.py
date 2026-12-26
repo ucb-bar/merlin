@@ -386,6 +386,7 @@ def grade(
     out: Path | None = None,
     timeout_s: float = 300.0,
     max_dim: int = 96,
+    only: tuple[str, ...] = (),
     isa: str | None = None,
     tools: Tools | None = None,
     unpinned: bool = False,
@@ -412,7 +413,7 @@ def grade(
 
     def grade_them(versions: list[Version], out: Path) -> Grading:
         return _grade(versions, out, engine=engine, fidelity=fidelity, count=count, seed=seed, families=families,
-                      sandbox=sandbox, timeout_s=timeout_s, max_dim=max_dim, isa=isa, tools=tools, unpinned=unpinned,
+                      sandbox=sandbox, timeout_s=timeout_s, max_dim=max_dim, only=only, isa=isa, tools=tools, unpinned=unpinned,
                       sims=sims, design=design, keep=keep, jobs=jobs, priority=priority)  # fmt: skip
 
     return together(specs, out, grade_them, baseline=baseline)
@@ -452,7 +453,7 @@ def engine_for(versions: list[Version], *, fidelity, engine, tools, unpinned, si
     return manifests, choice
 
 
-def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed, families, sandbox, timeout_s, max_dim,
+def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed, families, sandbox, timeout_s, max_dim, only,
            isa, tools, unpinned, sims, design, keep, jobs, priority) -> Grading:  # fmt: skip
     manifests, choice = engine_for(versions, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned,
                                    sims=sims, design=design)  # fmt: skip
@@ -464,7 +465,7 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
         key = (kinds, getattr(manifest, "tile_mappings", ()), manifest.target if "dispatch_tile" in kinds else None)
         if key not in drawn:
             drawn[key] = draw(count, seed, kinds=kinds, max_dim=max_dim, unit=manifest.target,
-                                manifest=manifest, design=design)
+                                manifest=manifest, design=design, only=only)
             costs[key] = execution.expected_costs(drawn[key])
         programs = drawn[key]
         lane_out = out / version.label

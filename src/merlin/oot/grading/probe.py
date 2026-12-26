@@ -66,7 +66,7 @@ from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import COMPILE_SCHEMA, CompileSandbox
 from merlin.oot.repository.driver import check_compile_record as _check_record
 from merlin.oot.repository.driver import run_command as _run
-from merlin.oot.repository.manifest import PLACED_INPUTS, Manifest, load
+from merlin.oot.repository.manifest import PLACED_INPUTS, Manifest, ManifestError, load
 from merlin.runtime.artifact import ABIS
 
 if TYPE_CHECKING:
@@ -190,9 +190,10 @@ PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmu
 
 
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
-         unit: str = "unit", manifest=None, design=None, profile=None) -> list[Program]:
+         unit: str = "unit", manifest=None, design=None, profile=None, only: tuple[str, ...] = ()) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
-    ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
+    ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit).
+    ``only`` names the ISA operations to draw from, by default all that the manifest lists."""
     tile_mappings = getattr(manifest, "tile_mappings", ())
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
     if unknown or not kinds:
@@ -219,6 +220,10 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             raise ValueError("tile probe targets a mapping outside the selected design")
     if "dispatch_operation" in kinds and not (outlined and manifest.isa_operations):
         raise ValueError("probes of ISA operations need an outlined target compiler with isa_operations")
+    operations = getattr(manifest, "isa_operations", ())
+    if missing := set(only) - set(operations):
+        raise ManifestError(f"isa_operations does not list {', '.join(sorted(missing))}")
+    operations = tuple(only) or operations
     if set(kinds) & families.FAMILIES.keys():
         from merlin.common.digest import canonical_sha256
         from merlin.testgen.workload.families import grading_profile
@@ -232,7 +237,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             from merlin.oot.grading import operation_programs
 
             label, text, shape, arguments, expected, tolerance = operation_programs.draw(
-                selected, manifest.isa_operations, i // len(kinds), seed, max_dim)
+                selected, operations, i // len(kinds), seed, max_dim)
             programs.append(Program(f"{kind}_{label}_{i}", text, shape, kind, design=design, interface=True,
                                     arguments=arguments, expected=expected, tolerance=tolerance))
             continue

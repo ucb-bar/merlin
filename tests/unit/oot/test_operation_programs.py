@@ -77,6 +77,15 @@ def test_a_drawn_product_accepts_what_an_array_gives(largest, monkeypatch):
                                       TensorType(bf16, found.shape)) is None
 
 
+def test_programs_of_named_operations():
+    manifest = SimpleNamespace(tile_mappings=(), outlined_dispatches=True, isa_operations=("exp", "matmul"))
+    drawn = [probe.draw(2, 5, kinds=("dispatch_operation",), unit="atlas", manifest=manifest, design=DESIGNS / "atlas/spec", only=names)
+             for names in (("matmul",), ())]
+    assert [["matmul" in program.name for program in programs] for programs in drawn] == [[True, True], [False, True]]
+    with pytest.raises(ValueError, match="nosuch"):
+        probe.draw(1, 5, kinds=("dispatch_operation",), unit="atlas", manifest=manifest, design=DESIGNS / "atlas/spec", only=("nosuch",))
+
+
 @pytest.mark.parametrize(("tolerance", "wanted", "change", "accepted"), [
     ({"relative": 0.02, "absolute": 0.0}, [100.0, np.nan, 3.0], 1.01, True),
     ({"relative": 0.02, "absolute": 0.0}, [100.0, np.nan, 3.0], 1.04, False),

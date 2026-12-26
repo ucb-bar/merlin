@@ -35,6 +35,7 @@ SITE_MAX_MACS = 1 << 21  # qualify's default bound on a contraction site
 JOBS_HELP = (f"at most this many programs worked on at once (default: ${execution.JOBS_ENV}, else the CPU "
              "allowance; the host's CPU pool is the real limit); an engine that batches (FireSim) still executes "
              "one group at a time")  # fmt: skip
+ONLY_HELP = "draw programs of ISA operations from these ones only, comma-separated (default: all of the manifest)"
 PRIORITY_HELP = (f"the CPU pool priority of this run's work (default: ${cpu_pool.PRIORITY_ENV}, else grade); "
                  "'check' for an author's self-check, served after grading")  # fmt: skip
 
@@ -119,6 +120,11 @@ def _families(args) -> tuple[str, ...] | None:
     """``--families a,b``; None means the manifest's ``accepts``."""
     names = [n.strip() for n in (args.families or "").split(",") if n.strip()]
     return tuple(names) or None
+
+
+def _only(args) -> tuple[str, ...]:
+    """``--only a,b``: the ISA operations to draw from; none means all that the manifest lists."""
+    return tuple(n.strip() for n in (args.only or "").split(",") if n.strip())
 
 
 def _probe(args) -> int:
@@ -357,7 +363,8 @@ def _run(args) -> int:
         return _run_versions(args)
     options = dict(
         count=args.count, seed=probe.eval_seed(args.seed), families=_families(args), sandbox=args.sandbox,
-        timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args),
+        timeout_s=args.timeout, max_dim=args.max_dim, only=_only(args), isa=args.isa, keep=args.keep, jobs=args.jobs,
+        **_simulator(args),
     )  # fmt: skip
     report = None
     try:
@@ -375,7 +382,7 @@ def _run(args) -> int:
             baseline = execution.run(base, out=out / "baseline", deny=private + ((candidate,) if opposed else ()),
                                      drawn_for=candidate, **options)
         if args.escalate:  # programs the engine read no result for are judged on another fidelity
-            again = {k: options[k] for k in ("count", "families", "max_dim", "sandbox", "timeout_s", "isa", "unpinned",
+            again = {k: options[k] for k in ("count", "families", "max_dim", "only", "sandbox", "timeout_s", "isa", "unpinned",
                                              "sims", "design", "jobs")}  # fmt: skip
             for repo, other, one in ((candidate, base, report), (base, candidate, baseline)):
                 if one is not None:
@@ -604,7 +611,8 @@ def _run_versions(args) -> int:
     specs = [str(r) for r in args.repo]
     options = dict(
         count=args.count, seed=probe.eval_seed(args.seed), families=_families(args), sandbox=args.sandbox,
-        timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa, keep=args.keep, jobs=args.jobs, **_simulator(args),
+        timeout_s=args.timeout, max_dim=args.max_dim, only=_only(args), isa=args.isa, keep=args.keep, jobs=args.jobs,
+        **_simulator(args),
     )  # fmt: skip
     try:
         base = execution.baseline_repo(args.baseline, args.baseline_from_env, args.baseline_env)
@@ -942,7 +950,7 @@ def _offload(args) -> int:
     try:
         report = offload.offload(
             _repo(args), count=args.count, seed=probe.eval_seed(args.seed), families=_families(args),
-            sandbox=args.sandbox, out=args.out, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
+            sandbox=args.sandbox, out=args.out, timeout_s=args.timeout, max_dim=args.max_dim, only=_only(args), isa=args.isa,
             max_host_fraction=args.max_host_fraction,
         )  # fmt: skip
     except ManifestError as exc:
@@ -967,6 +975,7 @@ def _register_offload(commands) -> None:
     of.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
     of.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
     of.add_argument("--max-dim", type=int, default=16, help="largest m, k or n drawn")
+    of.add_argument("--only", metavar="A,B", help=ONLY_HELP)
     of.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per Spike run")
     of.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
     of.add_argument("--max-host-fraction", type=float, default=HOST_FRACTION,
@@ -1143,6 +1152,7 @@ def register(commands) -> None:
     ex.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
     ex.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
     ex.add_argument("--max-dim", type=int, default=96, help="largest m, k or n drawn")
+    ex.add_argument("--only", metavar="A,B", help=ONLY_HELP)
     ex.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per engine run")
     ex.add_argument("--jobs", type=int, help=JOBS_HELP)
     ex.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
