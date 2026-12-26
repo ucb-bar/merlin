@@ -46,6 +46,9 @@ def _shape(value):
 
 
 def _flattened_source(value):
+    """The tensor before a static row-major reshape."""
+    if isinstance(value.owner, tensor.CollapseShapeOp):
+        return value.owner.src
     expand = value.owner
     if not isinstance(expand, tensor.ExpandShapeOp) or expand.dynamic_output_shape:
         return None
@@ -53,7 +56,7 @@ def _flattened_source(value):
     if (isinstance(collapse, tensor.CollapseShapeOp) and len(_shape(expand.src)) == 1
             and prod(_shape(collapse.src)) == prod(_shape(value))):
         return collapse.src
-    return None
+    return expand.src
 
 
 def reshape_source(value, shape):
@@ -77,7 +80,7 @@ def match(lhs, rhs, result):
     shape = _shape(result)
     if len(shape) != 2 or any(ir.element_type(v.type) != "i8" for v in (lhs, rhs)):
         return None
-    return _packed_windows(lhs, rhs, shape) or _affine_windows(lhs, rhs, shape)
+    return _packed_windows(lhs, rhs, shape) or _affine_windows(lhs, rhs, shape) or _row_windows(lhs, rhs, shape)
 
 
 def direct_regions(design, ops, regions):
@@ -119,6 +122,38 @@ def direct_regions(design, ops, regions):
                                       "scale": 1.0}}
 
 
+def _gathered(value):
+    """The tensor and the index map of a loop that only copies numbers, or None."""
+    loop = value.owner
+    if (not isinstance(loop, GenericOp) or len(loop.inputs) != 1 or len(loop.outputs) != 1 or len(loop.results) != 1
+            or {it.data.value for it in loop.iterator_types} != {"parallel"}
+            or loop.indexing_maps.data[-1].data != AffineMap.identity(len(_shape(value)))
+            or len(loop.body.block.ops) != 1 or loop.body.block.last_op.name != "linalg.yield"
+            or list(loop.body.block.last_op.operands) != [loop.body.block.args[0]]):
+        return None
+    return loop.inputs[0], loop.indexing_maps.data[0].data
+
+
+def _steps(affine, axis, spatial, tap):
+    """Stride and dilation of an axis with the index ``spatial * stride + tap * dilation``. A loop with one step may be None.
+
+    Both sides are simplified, so that the order of the terms does not matter. Samples only recover the numbers and never prove
+    the relation."""
+    term, loops = affine.results[axis], affine.num_dims
+    if (not term.is_pure_affine() or any(
+            (isinstance(node, AffineDimExpr) and not 0 <= node.position < loops)
+            or isinstance(node, AffineSymExpr)
+            or isinstance(node, AffineBinaryOpExpr) and node.kind not in (AffineBinaryOpKind.Add, AffineBinaryOpKind.Mul)
+            for node in term.dfs())):
+        return None
+    term, expected, found = term.simplify(loops, affine.num_symbols), AffineExpr.constant(0), []
+    for loop in (spatial, tap):
+        step = 1 if loop is None else term.eval(tuple(int(i == loop) for i in range(loops)), ())
+        expected = expected if loop is None else expected + AffineExpr.dimension(loop) * step
+        found.append(step)
+    return tuple(found) if min(found) >= 1 and term == expected.simplify(loops, affine.num_symbols) else None
+
+
 def _affine_windows(lhs, rhs, shape):
     filters, positions = shape
     owner = rhs.owner
@@ -131,43 +166,18 @@ def _affine_windows(lhs, rhs, shape):
     if (min(channels, kh, kw, batch, oh, ow, filters) <= 0
             or _shape(rhs) != (channels * kh * kw, positions) or positions != batch * oh * ow):
         return None
-    gather = patches.owner
-    if (not isinstance(gather, GenericOp) or len(gather.inputs) != 1
-            or len(gather.outputs) != 1 or len(gather.results) != 1
-            or [it.data.value for it in gather.iterator_types] != ["parallel"] * 6
-            or gather.indexing_maps.data[-1].data != AffineMap.identity(6)
-            or len(gather.body.block.ops) != 1 or gather.body.block.last_op.name != "linalg.yield"
-            or list(gather.body.block.last_op.operands) != [gather.body.block.args[0]]):
+    if (gathered := _gathered(patches)) is None:
         return None
+    activation, affine = gathered
     b, c, ky, kx, y, x = (AffineExpr.dimension(i) for i in (3, 0, 1, 2, 4, 5))
-    affine = gather.indexing_maps.data[0].data
     if (affine.num_dims, affine.num_symbols, affine.results[:2]) != (6, 0, (b, c)) or len(affine.results) != 4:
         return None
 
-    def coefficients(term, spatial, tap):
-        if (not term.is_pure_affine() or any(
-                (isinstance(node, AffineDimExpr) and not 0 <= node.position < affine.num_dims)
-                or isinstance(node, AffineSymExpr)
-                or isinstance(node, AffineBinaryOpExpr) and node.kind not in (
-                    AffineBinaryOpKind.Add, AffineBinaryOpKind.Mul)
-                for node in term.dfs())):
-            return None
-        # Normalize both sides so commuted or distributed affine terms have
-        # the same identity. Samples only recover coefficients, never prove
-        # the indexing relation.
-        term = term.simplify(affine.num_dims, affine.num_symbols)
-        step, dilation = (term.eval(dims, ()) for dims in (
-            tuple(int(i == part.position) for i in range(6)) for part in (spatial, tap)))
-        expected = (spatial * step + tap * dilation).simplify(affine.num_dims, affine.num_symbols)
-        return (step, dilation) if min(step, dilation) >= 1 and term == expected else None
-
-    vertical = coefficients(affine.results[2], y, ky)
-    horizontal = coefficients(affine.results[3], x, kx)
+    vertical, horizontal = _steps(affine, 2, 4, 1), _steps(affine, 3, 5, 2)
     if vertical is None or horizontal is None:
         return None
     sh, dh = vertical
     sw, dw = horizontal
-    activation = gather.inputs[0]
     if len(_shape(activation)) != 4:
         return None
     pn, pc, _, _ = _shape(activation)
@@ -198,6 +208,51 @@ def _affine_windows(lhs, rhs, shape):
     return Convolution(window, image if image is not None else activation, hwio if hwio is not None else weight,
                        (0, 2, 3, 1) if image is None else None, (2, 3, 1, 0) if hwio is None else None,
                        filters, True)
+
+
+def _row_windows(lhs, rhs, shape):
+    """Recognize one row of ``lhs`` for each pixel of the result, which is how Merlin writes a convolution that a program keeps
+    whole. Loops with one step are left out there."""
+    positions, filters = shape
+    patches = lhs if isinstance(lhs.owner, GenericOp) else _flattened_source(lhs)
+    if patches is None or (gathered := _gathered(patches)) is None:
+        return None
+    (activation, affine), sizes = gathered, _shape(patches)
+    split = next((axis for axis in range(len(sizes) + 1) if prod(sizes[:axis]) == positions), None)
+    if split is None or affine.num_symbols or len(affine.results) != 4 or (padded := _remove_padding(activation)) is None:
+        return None
+    image, padding = padded
+    used = [sorted({node.position for node in term.dfs() if isinstance(node, AffineDimExpr)}) for term in affine.results]
+    pixel = [[loop for loop in loops if loop < split] for loops in used]
+    tap = [[loop for loop in loops if loop >= split] for loops in used]
+    if [loop for loops in (*pixel, *tap) for loop in loops] != list(range(len(sizes))) or max(map(len, (*pixel, *tap))) > 1:
+        return None
+    steps = [_steps(affine, axis, *(loops[0] if loops else None for loops in (pixel[axis], tap[axis]))) for axis in range(4)]
+    batch, one, oh, ow = (prod(sizes[loop] for loop in loops) for loops in pixel)
+    only, channels, kh, kw = (prod(sizes[loop] for loop in loops) for loops in tap)
+    n, c, height, width = _shape(image)
+    weight = _oihw(rhs, (filters, channels, kh, kw))
+    if None in steps or steps[:2] != [(1, 1)] * 2 or (one, only) != (1, 1) or (n, c) != (batch, channels) or weight is None:
+        return None
+    try:
+        window = Window2D((batch, height, width, channels), (kh, kw), *zip(*steps[2:], strict=True), padding)
+    except ValueError:
+        return None
+    if window.output_spatial != (oh, ow):
+        return None
+    return Convolution(window, image, weight, (0, 2, 3, 1), (2, 3, 1, 0), filters, False)
+
+
+def _oihw(value, shape):
+    """The weights with this shape behind a matrix with a column for each filter, or None."""
+    if shape[0] == 1:
+        return reshape_source(value, shape)
+    for turned in (value, _flattened_source(value)):
+        if turned is not None and isinstance(turned.owner, TransposeOp):
+            source = transpose_source(turned, (*range(1, len(_shape(turned))), 0))
+            if source is not None:
+                return source if _shape(source) == shape else reshape_source(source, shape)
+    return None
 
 
 def _remove_padding(value):

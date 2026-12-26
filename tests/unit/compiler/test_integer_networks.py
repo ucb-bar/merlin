@@ -79,6 +79,23 @@ def test_a_convolution_with_its_bias_limit_and_scale_is_one_product_and_pooling_
     assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])
 
 
+@pytest.mark.parametrize("image, kernel, output, step", [
+    ((2, 3, 9, 8), (3, 2), (2, 4, 4, 4), 2), ((1, 1, 5, 4), (3, 3), (1, 4, 3, 2), 1), ((1, 3, 5, 3), (3, 3), (1, 1, 3, 1), 1)])
+def test_a_whole_convolution_keeps_its_window(image, kernel, output, step):
+    shapes = image, (output[1], image[1], *kernel), output
+    kinds = [f"tensor<{'x'.join(map(str, shape))}x{kind}>" for shape, kind in zip(shapes, ("i8", "i8", "i32"), strict=True)]
+    source, _, module = placed(f"""func.func @forward(%x: {kinds[0]}, %w: {kinds[1]}) -> {kinds[2]} {{
+      {convolution("%c", ("%x", kinds[0]), ("%w", kinds[1]), kinds[2], [
+          f"affine_map<(n, f, h, w, c, y, x) -> (n, c, h * {step} + y, w * {step} + x)>",
+          "affine_map<(n, f, h, w, c, y, x) -> (f, c, y, x)>", "affine_map<(n, f, h, w, c, y, x) -> (n, f, h, w)>"], 3)}
+      return %c : {kinds[2]} }}""")
+    product, = outlined.dispatches(module)
+    window = product.window().window
+    assert (window.kernel, window.stride) == (kernel, (step, step))
+    arguments = [np.random.default_rng(1).integers(-128, 128, shape, np.int8) for shape in shapes[:2]]
+    assert np.array_equal(evaluate(source, arguments)[0], evaluate(module, arguments)[0])
+
+
 def test_a_depthwise_convolution_is_a_batch_of_products_and_a_residual_sum_is_scaled_at_once():
     image, wide, narrow = "tensor<1x4x6x6xi8>", "tensor<1x4x4x4xi32>", "tensor<1x4x4x4xi8>"
     source, products, module = placed(f"""func.func @forward(%x: {image}, %w: tensor<4x1x3x3xi8>, %b: {narrow}) -> {narrow} {{

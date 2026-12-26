@@ -56,7 +56,7 @@ def test_registry_search_and_design_obligations(tmp_path):
     assert family_cases["aten.conv2d.default"]["interface"]["host_ops"] > 0
     assert family_cases["aten.linalg_multi_dot.default"]["interface"]["host_ops"] == 0
     assert family_cases["aten.dot.default"]["interface_exact"]
-    assert family_cases["aten.dot.default"]["interface"]["dispatches"] == {}
+    assert family_cases["aten.dot.default"]["interface"]["dispatches"] == {design.name: 1}
     assert family_cases["aten.einsum.default"]["interface_exact"]
     assert family_cases["aten.einsum.default"]["interface"]["dispatches"] == {design.name: 1}
     assert (

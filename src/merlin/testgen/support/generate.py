@@ -154,7 +154,8 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
         if float_policy is not None:
             row["mlir_comparison"] = [compare(a, b, float_policy) for a, b in zip(observed, wanted, strict=True)]
         stage = "discovery"
-        space = analyze_dispatch(design, converted.mlir_text, converted.original_aten_sites)
+        text = _imported(converted.mlir_text)
+        space = analyze_dispatch(design, text, converted.original_aten_sites)
         report = space["candidates"]
         interface = None
         refusal = None
@@ -189,7 +190,7 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
     from merlin.testgen.workload.aten_source import write_declaration
 
     write_declaration(exported, folder / "program.py")
-    (folder / "program.mlir").write_text(converted.mlir_text)
+    (folder / "program.mlir").write_text(text)
     _write(folder / "candidates.json", report)
     _write(folder / "placement.json", space)
     if interface is not None:
@@ -205,7 +206,7 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
         status="checked",
         arguments=len(args),
         outputs=len(wanted),
-        mlir_sha256=hashlib.sha256(converted.mlir_text.encode()).hexdigest(),
+        mlir_sha256=hashlib.sha256(text.encode()).hexdigest(),
         groups=[{"parameters": g["parameters"], "sites": g["original_sites"], "exit": g["exit"]}
                 for g in report.get("grouped_products", ()) if g["mapping"] == mapping],
         regions=[
@@ -221,6 +222,15 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
     if refusal is not None:
         row.update(status="frontend_refused", reason=refusal)
     return row
+
+
+def _imported(text):
+    """The program with its integer products as Merlin imports them. A convolution is one."""
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.normalize.factors import narrow_integer_products
+
+    module = reference.parse(text)
+    return ir.print_generic(module) if narrow_integer_products(module) else text
 
 
 def _family_interface(root, design, converted, wanted, index):
