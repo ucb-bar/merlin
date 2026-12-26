@@ -1,0 +1,284 @@
+{
+  "name": "mx-gemmini-compiler-from-spec-functional",
+  "loop": "compiler",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "tools": [
+      "oot"
+    ],
+    "paths": {
+      "DESIGN": "../../spec"
+    },
+    "tool_inputs": {
+      "oot": {
+        "bundle": "$MERLIN_MODULES_PUBLIC"
+      }
+    }
+  },
+  "oot": {
+    "target": "mx_gemmini",
+    "flavor": "xdsl",
+    "input": "merlin.placed",
+    "design_input": "DESIGN",
+    "accepts": [
+      "dispatch_operation"
+    ],
+    "isa_operations": [
+      "matmul",
+      "vpu_add",
+      "vpu_sub",
+      "vpu_mul",
+      "vpu_adds",
+      "vpu_muls",
+      "vpu_exp",
+      "vpu_rcp",
+      "vpu_rsqrt",
+      "vpu_rmax",
+      "vpu_rsum",
+      "vpu_ramax",
+      "vpu_max",
+      "vpu_expsub",
+      "vpu_expsum",
+      "vpu_add_broadcast",
+      "vpu_sub_broadcast",
+      "vpu_mul_broadcast",
+      "vpu_max_broadcast",
+      "vpu_expsub_broadcast",
+      "vpu_expsum_broadcast",
+      "move_in_then_move_out"
+    ],
+    "author_lowering": true,
+    "host_compilation": "merlin",
+    "levels": [
+      "tile",
+      "isa"
+    ]
+  },
+  "experiment": {
+    "level": 1,
+    "feedback_level": "checks"
+  },
+  "codex": {
+    "runner": "claude",
+    "command": [
+      "claude"
+    ],
+    "model": "claude-sonnet-5-6",
+    "effort": "medium",
+    "thread": "continue",
+    "cli_version": "2.1.354",
+    "helpers": 0
+  },
+  "grader": {
+    "snapshot": true,
+    "private_inputs": [
+      "$MERLIN_MODULES",
+      "$MERLIN_MODULES_FINAL",
+      "$MERLIN_REFERENCE_COMPILER"
+    ],
+    "tiers": [
+      {
+        "name": "format",
+        "timeout_s": 600,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "check",
+          "--input",
+          "merlin.placed",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "operations",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "48",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "products",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "16",
+          "--only",
+          "matmul",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "large-products",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "4",
+          "--only",
+          "matmul",
+          "--max-dim",
+          "2048",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "modules",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--whole-phase",
+          "--placed-arithmetic",
+          "--fidelity",
+          "functional",
+          "--bundle-env",
+          "MERLIN_MODULES",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "offload",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "offload",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "24",
+          "--timeout",
+          "240",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "operations-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "96",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "products-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "32",
+          "--only",
+          "matmul",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "large-products-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "4",
+          "--only",
+          "matmul",
+          "--max-dim",
+          "4096",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "modules-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--whole-phase",
+          "--placed-arithmetic",
+          "--fidelity",
+          "functional",
+          "--bundle-env",
+          "MERLIN_MODULES_FINAL",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      }
+    ]
+  },
+  "budget": {
+    "max_rounds": 12,
+    "min_rounds": 1,
+    "round_timeout_s": 5400,
+    "plateau_rounds": 4
+  }
+}

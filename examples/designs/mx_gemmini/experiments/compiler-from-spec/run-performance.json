@@ -1,0 +1,77 @@
+{
+  "extends": "run-functional.json",
+  "name": "mx-gemmini-compiler-from-spec-performance",
+  "task": {
+    "prompt_file": "task-performance.md"
+  },
+  "seed": {
+    "from": "$MERLIN_SEED_COMPILER"
+  },
+  "oot": {
+    "author_lowering": false
+  },
+  "experiment": {
+    "feedback_level": "performance"
+  },
+  "grader": {
+    "tiers": {
+      "speed": {
+        "timeout_s": 1800,
+        "measure": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "48",
+          "--fidelity",
+          "cycle-approx",
+          "--baseline-env",
+          "MERLIN_REFERENCE_COMPILER",
+          "--seed",
+          "11",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      "speed-final": {
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "48",
+          "--fidelity",
+          "cycle-approx",
+          "--baseline-env",
+          "MERLIN_REFERENCE_COMPILER",
+          "--seed",
+          "12",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      }
+    }
+  },
+  "objective": {
+    "tier": "speed",
+    "metric": "speedup",
+    "min_gain": 0.02
+  },
+  "budget": {
+    "max_rounds": 8,
+    "plateau_rounds": 3
+  }
+}

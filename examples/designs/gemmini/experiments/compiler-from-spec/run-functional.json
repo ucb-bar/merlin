@@ -1,0 +1,284 @@
+{
+  "name": "gemmini-compiler-from-spec-functional",
+  "loop": "compiler",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "tools": [
+      "oot"
+    ],
+    "paths": {
+      "DESIGN": "../../spec"
+    },
+    "tool_inputs": {
+      "oot": {
+        "bundle": "$MERLIN_MODULES_PUBLIC"
+      }
+    }
+  },
+  "oot": {
+    "target": "gemmini",
+    "flavor": "xdsl",
+    "input": "merlin.placed",
+    "design_input": "DESIGN",
+    "accepts": [
+      "dispatch",
+      "dispatch_bias",
+      "dispatch_scale",
+      "dispatch_bias_scale",
+      "dispatch_relu_scale",
+      "dispatch_bias_relu_scale",
+      "dispatch_batched",
+      "dispatch_batched_bias",
+      "dispatch_batched_scale",
+      "dispatch_batched_bias_scale",
+      "dispatch_batched_relu_scale",
+      "dispatch_batched_bias_relu_scale",
+      "dispatch_operation"
+    ],
+    "isa_operations": [
+      "move_in_scaled",
+      "move_in_scaled_2",
+      "move_in_scaled_3",
+      "accumulate",
+      "accumulate_2",
+      "accumulate_3",
+      "store_scaled",
+      "store_scaled_relu",
+      "accumulate_then_store_scaled",
+      "accumulate_then_store_scaled_relu",
+      "accumulate_2_then_store_scaled",
+      "accumulate_2_then_store_scaled_relu",
+      "accumulate_3_then_store_scaled",
+      "accumulate_3_then_store_scaled_relu",
+      "store_max_pool",
+      "move_in_then_move_out"
+    ],
+    "author_lowering": true,
+    "host_compilation": "merlin",
+    "levels": [
+      "tile",
+      "isa"
+    ]
+  },
+  "experiment": {
+    "level": 1,
+    "feedback_level": "checks"
+  },
+  "codex": {
+    "runner": "claude",
+    "command": [
+      "claude"
+    ],
+    "model": "claude-sonnet-5-6",
+    "effort": "medium",
+    "thread": "continue",
+    "cli_version": "2.1.354",
+    "helpers": 0
+  },
+  "grader": {
+    "snapshot": true,
+    "private_inputs": [
+      "$MERLIN_MODULES",
+      "$MERLIN_MODULES_FINAL",
+      "$MERLIN_REFERENCE_COMPILER"
+    ],
+    "tiers": [
+      {
+        "name": "format",
+        "timeout_s": 600,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "check",
+          "--input",
+          "merlin.placed",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "operations",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "40",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "products",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch,dispatch_bias,dispatch_scale,dispatch_bias_scale,dispatch_relu_scale,dispatch_bias_relu_scale,dispatch_batched,dispatch_batched_bias,dispatch_batched_scale,dispatch_batched_bias_scale,dispatch_batched_relu_scale,dispatch_batched_bias_relu_scale",
+          "--count",
+          "24",
+          "--max-dim",
+          "96",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "large-products",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch,dispatch_bias_relu_scale",
+          "--count",
+          "4",
+          "--max-dim",
+          "384",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "modules",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--whole-phase",
+          "--fidelity",
+          "functional",
+          "--bundle-env",
+          "MERLIN_MODULES",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "offload",
+        "timeout_s": 1800,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "offload",
+          "--families",
+          "dispatch_operation,dispatch,dispatch_bias,dispatch_scale,dispatch_bias_scale,dispatch_relu_scale,dispatch_bias_relu_scale,dispatch_batched,dispatch_batched_bias,dispatch_batched_scale,dispatch_batched_bias_scale,dispatch_batched_relu_scale,dispatch_batched_bias_relu_scale",
+          "--count",
+          "24",
+          "--timeout",
+          "240",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "operations-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch_operation",
+          "--count",
+          "80",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "products-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch,dispatch_bias,dispatch_scale,dispatch_bias_scale,dispatch_relu_scale,dispatch_bias_relu_scale,dispatch_batched,dispatch_batched_bias,dispatch_batched_scale,dispatch_batched_bias_scale,dispatch_batched_relu_scale,dispatch_batched_bias_relu_scale",
+          "--count",
+          "48",
+          "--max-dim",
+          "96",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "large-products-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "run",
+          "--families",
+          "dispatch,dispatch_bias_relu_scale",
+          "--count",
+          "4",
+          "--max-dim",
+          "512",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      },
+      {
+        "name": "modules-final",
+        "timeout_s": 1800,
+        "final": true,
+        "argv": [
+          "{python}",
+          "-m",
+          "merlin.oot",
+          "qualify",
+          "--whole-phase",
+          "--fidelity",
+          "functional",
+          "--bundle-env",
+          "MERLIN_MODULES_FINAL",
+          "--timeout",
+          "600",
+          "--sandbox",
+          "--verdict"
+        ]
+      }
+    ]
+  },
+  "budget": {
+    "max_rounds": 12,
+    "min_rounds": 1,
+    "round_timeout_s": 5400,
+    "plateau_rounds": 4
+  }
+}

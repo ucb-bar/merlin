@@ -1,0 +1,116 @@
+{
+  "schema": "merlin.oot.rtl_checks_protocol",
+  "about": "How MX-Gemmini's RoCC commands decode for merlin oot rtl-checks. The commands and the configuration protocol are those of Gemmini, with the vector unit and the scale and codebook commands added. Every bound comes from the RTL facts. The hardware loops store results by themselves, so output_store_coverage cannot be decided for them.",
+  "target": "mx_gemmini",
+  "opcode": 123,
+  "classes": {
+    "CONFIG_CMD": "CONFIG",
+    "LOAD_CMD": "MVIN",
+    "LOAD2_CMD": "MVIN2",
+    "LOAD3_CMD": "MVIN3",
+    "STORE_CMD": "MVOUT",
+    "COMPUTE_AND_FLIP_CMD": "COMPUTE_PRELOADED",
+    "COMPUTE_AND_STAY_CMD": "COMPUTE_ACCUMULATE",
+    "PRELOAD_CMD": "PRELOAD",
+    "FLUSH_CMD": "FLUSH"
+  },
+  "config_class": "CONFIG",
+  "config_types": {
+    "0": "CONFIG_EX",
+    "1": "CONFIG_LD",
+    "2": "CONFIG_ST",
+    "3": "CONFIG_NORM"
+  },
+  "transfers": {
+    "MVIN": [
+      {
+        "register": "rs2",
+        "blocks": "load"
+      }
+    ],
+    "MVIN2": [
+      {
+        "register": "rs2",
+        "blocks": "load"
+      }
+    ],
+    "MVIN3": [
+      {
+        "register": "rs2",
+        "blocks": "load"
+      }
+    ],
+    "MVOUT": [
+      {
+        "register": "rs2",
+        "blocks": "store"
+      }
+    ],
+    "PRELOAD": [
+      {
+        "register": "rs1"
+      },
+      {
+        "register": "rs2"
+      }
+    ],
+    "COMPUTE_PRELOADED": [
+      {
+        "register": "rs1"
+      },
+      {
+        "register": "rs2"
+      }
+    ],
+    "COMPUTE_ACCUMULATE": [
+      {
+        "register": "rs1"
+      },
+      {
+        "register": "rs2"
+      }
+    ]
+  },
+  "uses": {
+    "COMPUTE_PRELOADED": [
+      "CONFIG_EX"
+    ],
+    "COMPUTE_ACCUMULATE": [
+      "CONFIG_EX"
+    ],
+    "MVIN": [
+      "CONFIG_LD#0"
+    ],
+    "MVIN2": [
+      "CONFIG_LD#1"
+    ],
+    "MVIN3": [
+      "CONFIG_LD#2"
+    ],
+    "MVOUT": [
+      "CONFIG_ST"
+    ],
+    "LOOP_WS": [
+      "LOOP_WS_CONFIG_BOUNDS",
+      "CONFIG_EX"
+    ]
+  },
+  "stores": [
+    "MVOUT",
+    "STORE_SPAD_CMD",
+    "LOOP_WS",
+    "LOOP_CONV_WS"
+  ],
+  "unmodelled_stores": [
+    "STORE_SPAD_CMD",
+    "LOOP_WS",
+    "LOOP_CONV_WS"
+  ],
+  "acc_bit": 31,
+  "accumulate_bit": 30,
+  "full_row_bit": 29,
+  "funct_port": "inst_funct",
+  "scratchpad_path": "/spad_mems_",
+  "accumulator_path": "/acc_mems_",
+  "mesh_unit": "MacUnit"
+}
