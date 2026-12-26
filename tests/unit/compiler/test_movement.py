@@ -112,3 +112,15 @@ def test_a_movement_is_on_the_device_only_if_the_device_has_its_operand_and_read
     image, = split(module, atlas)
     assert [row.mapping for row in outlined.dispatches(ir.parse(image.interface))] == ["pack", *2 * ["transpose"], *3 * ["matmul"]]
     assert ir.print_generic(module).count("linalg.transpose") == 1
+
+
+def test_an_empty_part_of_a_concatenation_is_left_out():
+    program = FrontendProgram.from_prepared_ir("forward", """
+    func.func @forward(%x: tensor<0x4xi8>, %y: tensor<3x4xi8>) -> tensor<3x4xi8> {
+      %all = tensor.concat dim(0) %x, %y : (tensor<0x4xi8>, tensor<3x4xi8>) -> tensor<3x4xi8>
+      return %all : tensor<3x4xi8>
+    }""")
+    manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("move_in_then_move_out",))
+    lowered = lower_prepared(program, [DESIGNS["gemmini"]], supports_region=lambda region: forms.supports_region(manifest, region))
+    arguments = [np.empty((0, 4), np.int8), np.arange(12, dtype=np.int8).reshape(3, 4)]
+    np.testing.assert_array_equal(arguments[1], evaluate(ir.parse(lowered.text), arguments)[0])

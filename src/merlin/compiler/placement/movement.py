@@ -98,10 +98,13 @@ class _Moves:
 
     def concat(self, op):
         kind, axis = op.results[0].type, op.dim.value.data
-        if len(op.operands) == 1 or (INSERT, str(kind.element_type)) not in self.offers:
+        parts = [part for part in op.operands if prod(shape_of(part))]
+        if len(parts) == 1:
+            return parts[0]
+        if not parts or (INSERT, str(kind.element_type)) not in self.offers:
             return None
         value, offset = self.add(tensor.EmptyOp([], kind)), 0
-        for part in op.operands:
+        for part in parts:
             offsets = tuple(offset if place == axis else 0 for place in range(len(kind.get_shape())))
             value = reshaped(self.add, self.part(INSERT, kind.get_shape(), offsets, shape_of(part), [part, value]), kind.get_shape())
             offset += shape_of(part)[axis]
