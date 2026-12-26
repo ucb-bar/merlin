@@ -83,10 +83,10 @@ def register_operand(target, operation, operand):
 
 
 def _end(target, operation, formats, given, name, start):
-    """The first local row after an operand, from what the operation takes of a memory. None if it does not say."""
+    """The first local row after an operand, from what the operation takes of a memory at two addresses. None if it does not say."""
     def at(row):
         return taken(target.design, Use(operation, formats, given | {name: row}))
-    for step in (16, 64, 256, 1024, 4096):       # an address may have to be a multiple of something
+    for step in (16, 64, 256, 1024, 4096):
         try:
             return next((amount for (_, amount, _), (_, moved, _) in zip(at(start), at(start + step))
                          if None not in (amount, moved) and amount != moved), None)

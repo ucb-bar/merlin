@@ -101,7 +101,7 @@ def _row_cases(target, operation, row, tiles):
                                profiles(target, operation, row, wide)).items():
             yield Case("values", operation, row, profile, wide if profile == "every code" else tile.sizes, turns)
     for option, record in options(target.isa, operation, row).items():
-        if record.get("maximum", 1):       # a reserved field only takes 0
+        if record.get("maximum", 1):
             value = next((value for value in (1, 2, 4, 8, 16) if lowers(
                 target, operation, row, tile.sizes, {option: value})), 1)
             yield Case("option", operation, row, option, tile.sizes, options={option: value})

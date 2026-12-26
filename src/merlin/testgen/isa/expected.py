@@ -34,13 +34,12 @@ from .sizes import Unsupported, renamed, terms, undecided
 
 # region 1. Which operations have a known result
 
-# Moves whose result has the numbers of the operand at the places that the indices of the operation give.
 PLACED = {"copy", "transpose", "broadcast", "fill"}
 
 
 def computes(kind):
-    """Whether ``meaning`` has the result of a kind. It works on numbers and on the indices of the operands. It has no bits, no
-    truth values, and no parameter that is not an operand."""
+    """Whether ``meaning`` has the result of a kind: of a move, if the indices of the operands give the place of every number, and
+    else of a computation on numbers that takes no parameter besides its operands."""
     found = COMPUTATIONS[kind]
     if found.group == MOVEMENT:
         return kind in PLACED
