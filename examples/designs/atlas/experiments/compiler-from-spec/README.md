@@ -15,7 +15,7 @@ The tiers with `-final` in their names run once after the last round, with other
 ## Setup
 
 1. Install Merlin in `.venv`, and [model2MLIR](https://github.com/ucb-bar/model2MLIR) with its `coverage` extra and PyTorch in an environment for captures.
-2. Build Penguin from [`2bfb6b41`](https://github.com/ucb-ee194-tapeout/penguin-perfmodel/tree/2bfb6b41e91940bfbea4ce596a665b2ccf669636) with `NPU_CONFIG=atlas cargo build --release --features rtl-numerics`.
+2. Build Penguin from [`2bfb6b41`](https://github.com/ucb-ee194-tapeout/penguin-perfmodel/tree/2bfb6b41e91940bfbea4ce596a665b2ccf669636) with `cargo build --release --features rtl-numerics`.
 3. Install the Claude Code CLI that `run-functional.json` pins, and the Codex CLI, whose sandbox holds the graded compilers.
 4. Capture three sets of modules: for the examples, the graded tier and the final tier. `ATEN` is the table of `merlin design aten`.
 
