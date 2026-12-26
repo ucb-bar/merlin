@@ -3,7 +3,7 @@
 A program has one operation, or several different ones in a row that share no value, since an operation can be wrong only after
 another one has left its settings behind. Sizes are drawn around the tile of the device: smaller, equal, and several tiles with a
 rest. Where the ISA takes a whole tensor, a program may give one row, one number for each row, or a number, as Merlin's placement
-does (:mod:`merlin.compiler.interface.operation`).
+does, for either operand (:mod:`merlin.compiler.interface.operation`).
 
 Operands and results are those of the ISA tests (:mod:`merlin.testgen.isa.expected`): special numbers, numbers of similar size,
 and any codes. The device may be as far off as the design says. Some results cannot be judged, such as the small difference of two
@@ -33,8 +33,12 @@ def _forms(offer, rng, plain):
     whole, constants = offer.operands[0][1], dict(offer.constants)
     known = {whole: WHOLE, whole[:1]: GROUP, whole[1:]: ELEMENT, (): None}
     forms = [None if place in constants else known[tuple(index)] for place, (_, index) in enumerate(offer.operands)]
-    if not plain and len(forms) > 1 and forms[1] == WHOLE:
-        forms[1] = [WHOLE, GROUP, ELEMENT, None][rng.integers(4)]
+    free = [place for place, loops in enumerate(forms) if loops == WHOLE]
+    if not plain and len(forms) > 1:
+        for place in free:
+            forms[place] = [WHOLE, GROUP, ELEMENT, None][rng.integers(4)]
+        if {loop for loops in forms for loop in loops or ()} != set(WHOLE):     # together they have to give the whole result
+            forms[free[0]] = WHOLE
     return forms
 
 

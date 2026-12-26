@@ -7,6 +7,7 @@ import struct
 import subprocess
 import tempfile
 from importlib.util import module_from_spec, spec_from_file_location
+from multiprocessing import get_context
 from pathlib import Path
 
 from merlin.api import load_bundle
@@ -319,9 +320,22 @@ class Evaluator:
 
 
 def _each(run, names):
-    """The results by name. Compilers and simulators run in processes of their own, so several programs run at once."""
+    """The results by name. Several programs run at once, in forks of this process, since much of the work is reading IR."""
     names = list(names)
-    return dict(zip(names, execution.ordered(run, names, execution.jobs_for(len(names))), strict=True))
+    jobs = execution.jobs_for(len(names))
+    if jobs == 1:
+        return {name: run(name) for name in names}
+    with get_context("fork").Pool(jobs, _inherit, (run,)) as pool:
+        return dict(zip(names, pool.map(_inherited, names, chunksize=1), strict=True))
+
+
+def _inherit(run):
+    global _run
+    _run = run
+
+
+def _inherited(name):
+    return _run(name)
 
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
@@ -341,10 +355,11 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
                           sandbox=sandbox, protected=(
                               panel, *((Path(baseline).parent,) if baseline else ()),
                               *(path for interface, bundle, _ in cases.values() for path in (interface, bundle))))
+    captures = {bundle: load_bundle(bundle) for bundle in {bundle for _, bundle, _ in cases.values()}}
 
     def run(name):
         interface, bundle, program = cases[name]
-        load_bundle(bundle).program(program)
+        captures[bundle].program(program)
         data = load_program(bundle, program, io_only=True)
         return evaluator.run(name, interface.read_text(), hooks.recipe_of(bundle), [value.tobytes() for value in data.arguments],
                              None if record["cases"][name].get("expected") == "placed" else
