@@ -14,12 +14,12 @@ import concurrent.futures
 from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
-import struct
 import subprocess
 import tempfile
 
 import numpy as np
 
+from cmod import ATOM, Trace, kernels
 from merlin.contracts import load_design
 from merlin.contracts.isa.csr import CsrFile
 from merlin.contracts.isa.encoding import encode
@@ -30,7 +30,7 @@ from merlin.testgen.isa.meaning import meaning
 
 SPEC = Path(__file__).resolve().parents[1] / "spec"
 BLOCKS = "GLB MCIF CDMA CSC CMAC_A CMAC_B CACC SDP_RDMA SDP PDP_RDMA PDP CDP_RDMA CDP".split()
-ATOM, FREE, FIRST_ADDRESS = 8, 0xA5, 0x80000000
+FREE, FIRST_ADDRESS = 0xA5, 0x80000000
 DONE = {"sdp_group": "sdp_done_status", "pdp_group": "pdp_done_status"}
 
 
@@ -99,13 +99,6 @@ def cube(values, line, pitch):
     for row in range(rows):
         image[:, row * line:row * line + columns * ATOM * width] = lines[:, row]
     return image.tobytes()
-
-
-def kernels(values):
-    """Weights [lines, columns, channels, kernels] in groups of eight kernels, without gaps."""
-    parts = [values[:, :, c:c + ATOM, first:first + ATOM].transpose(0, 1, 3, 2).tobytes()
-             for first in range(0, values.shape[3], ATOM) for c in range(0, values.shape[2], ATOM)]
-    return b"".join(parts).ljust(-(-values.size // ATOM) * ATOM, b"\0")
 
 
 class Memory:
@@ -187,43 +180,21 @@ def shape_of(index, sizes):
     return [sizes[part] if part.isidentifier() else sizes["x_rows" if part.startswith("row") else "x_columns"] for part in index]
 
 
-class Trace:
-    """The trace.bin commands that sims/cmod_player.cpp reads."""
-
-    def __init__(self, design):
-        self.modes, self.data = design.isa["instructions"], bytearray()
-
-    def load(self, address, image):
-        self.data += struct.pack("<BII", 5, address, len(image)) + image
-
-    def issue(self, name, operands):
-        request = encode(self.modes, name, operands)
-        self.data += struct.pack("<BII", 2, request & 0xFFFF, request >> 16 & 0xFFFFFFFF)
-
-    def poll(self, name, **bits):
-        mode = next(mode for mode in self.modes if mode["id"] == name)
-        request = encode(self.modes, name, {row["name"]: bits.get(row["name"], 0) for row in mode["operands"]})
-        self.data += struct.pack("<BIII", 3, request & 0xFFFF, request >> 16 & 0xFFFFFFFF, request >> 16 & 0xFFFFFFFF)
-
-    def dump(self, address, size, path):
-        path = str(path).encode()
-        self.data += struct.pack("<BII", 4, address, size) + bytes(size) + struct.pack("<I", len(path)) + path
-
-    def end(self):
-        return bytes(self.data) + b"\xff"
-
-
 def build_trace(design, layers, directory):
     """Each layer is configured as soon as its register groups are idle, while the one before it runs. Returns the trace and the results
     to compare: {file: (bytes, 0 for each byte that can be anything, tolerance)}"""
-    trace, memory, live = Trace(design), Memory(), None
-    trace.poll("CDMA_READ_S_CBUF_FLUSH_STATUS", flush_done=1)
-    groups, busy, results, status = {}, {}, {}, {f"{block}_done_status{group}": 0 for block in (
-        "sdp", "cdp", "pdp", "bdma", "rubik", "cdma_dat", "cdma_wt", "cacc") for group in (0, 1)}
+    trace, memory, live, modes = Trace(), Memory(), None, {mode["id"]: mode for mode in design.isa["instructions"]}
+
+    def access(name, **fields):
+        blank = {row["name"]: 0 for row in modes[name]["operands"]}
+        trace.request(encode(design.isa["instructions"], name, blank | fields))
+
+    access("CDMA_READ_S_CBUF_FLUSH_STATUS", flush_done=1)
+    groups, busy, results = {}, {}, {}
 
     def finish(bit):
-        trace.poll("GLB_READ_S_INTR_STATUS", **{bit: 1})
-        trace.issue("GLB_S_INTR_STATUS", {**status, bit: 1})
+        access("GLB_READ_S_INTR_STATUS", **{bit: 1})
+        access("GLB_S_INTR_STATUS", **{bit: 1})
         for key in [key for key, waited in busy.items() if waited == bit]:
             del busy[key]
 
@@ -237,7 +208,7 @@ def build_trace(design, layers, directory):
                 finish(busy[key])
         commands, live = lower(design, [placed.use], live)
         for command in commands:
-            trace.issue(command.instruction, command.fields)
+            access(command.instruction, **command.fields)
         bit = next(f"{done}{used[name]}" for name, done in DONE.items() if name in used)
         busy |= dict.fromkeys(used.items(), bit)
         groups |= {name: 1 - value for name, value in used.items()}
