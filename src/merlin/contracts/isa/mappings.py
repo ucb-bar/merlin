@@ -7,6 +7,8 @@ that bring the operands to it, and one that stores the sum in the way of the rea
     product(design, "matmul")       the operation that computes the tile, or None
     is_tile(design, "matmul")       whether the host can also have the sums of the tile as they are
     readouts(design, "matmul")      the readout bindings that operations do
+
+``STORES`` gives the computations of the operation that does the steps of a readout in ``nums.py``.
 """
 
 from __future__ import annotations
@@ -21,7 +23,6 @@ from .operations import Use, csr_values, fields, format_rows, layouts, operation
 from .policy import forbidden
 
 HOST = "host"
-# What an operation computes that does the steps of a readout in nums.py.
 STORES = {(): ("copy",), tuple(SCALED): ("mul", "quantize")}
 
 
@@ -61,10 +62,11 @@ def is_tile(design, name):
 
 
 def readouts(design, name):
-    """The readout bindings of a mapping that operations do. A bias and a relu are left out of one if no operation does them."""
+    """The readout bindings of a mapping that operations do. A bias and a relu are left out of one if no operation does them.
+    There are none without an operation that adds to earlier sums, because a longer sum goes on in the next tile."""
     bindings = design.software.get("readout_bindings", {}).get(name, {})
     operation = product(design, name) if bindings else None
-    if operation is None or "init" not in operations(design.isa)[operation]:        # a longer sum goes on in the next tile
+    if operation is None or "init" not in operations(design.isa)[operation]:
         return {}
     rows, found, sums = _rows(design), {}, design.software["mappings"][name]["result_storage"]
     for key, binding in bindings.items():

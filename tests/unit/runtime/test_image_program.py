@@ -50,9 +50,10 @@ def run(module, arguments):
 
 
 def test_device_calls_share_an_image_until_they_need_the_host(design):
+    """The second call reads b again, and the image gets it once."""
     joined, = split(program(design, negate=False), design)
     assert joined.interface.count("func.call") == 2
-    assert joined.arguments == (0, 1)       # the second call reads b again, and the image gets it once
+    assert joined.arguments == (0, 1)
     assert len(split(program(design, negate=False), design, limit=1)) == 2
     assert len(split(program(design, negate=True), design)) == 2
 
