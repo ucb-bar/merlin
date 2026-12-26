@@ -14,7 +14,7 @@ An author writes a compiler from placed MLIR to MX-Gemmini commands, for product
 | `speed` | estimated cycles of 8 products of 128 to 512 against those of another compiler | performance |
 | `speed-operations` | the same for 48 small products, vector operations and movements | performance |
 
-The tiers with `-final` in their names run once after the last round, with more or larger programs, other seeds and another set of modules. A round takes about TODO minutes for a finished compiler on six cores.
+The tiers with `-final` in their names run once after the last round, with more or larger programs, other seeds and another set of modules. A round takes about twelve minutes for a finished compiler on six cores.
 
 ## What to set
 

@@ -34,7 +34,7 @@ from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.common import cpu_pool
 
 MAX_COUNT, MAX_DIM, TIMEOUT_S = 40, 96, 120.0
-MAX_PRODUCT_DIM, LARGE_TIMEOUT_S = 2048, 900.0      # for images with large matrix products
+MAX_PRODUCT_DIM, LARGE_TIMEOUT_S = 2048, 900.0
 MAX_RTL_COUNT = 4
 MAX_LAYERS, MAX_FORM, MAX_LAYER = 4, 512, 4096
 RTL_TIMEOUT_S = 900.0  # the RTL needs minutes for a program that Spike finishes in a second
