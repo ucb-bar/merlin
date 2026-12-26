@@ -49,6 +49,8 @@ The standard host compiler evaluates strict scalar FP32 exponentials in FP64
 and rounds each result back to FP32. The same rule applies to host code in a
 mixed program. It reduces platform differences before an INT8 rounding
 boundary and keeps the surrounding arithmetic in FP32.
+A clamped rounding to an integer of at most 32 bits is clamped before it is rounded. The codes are the
+same for every input, and the CPU needs no branch-heavy float clamp.
 [Host math lowering](../src/merlin/runtime/host_math.py)
 
 ## Running a captured session
@@ -102,17 +104,26 @@ For an interface-input compiler Merlin uses the selected dispatch forms. For a p
 
 Both session commands write `assembly.json` after linking. It gives relative paths and SHA-256 digests for each phase's exact native MLIR input, its schedule and lowering proofs when available, the chosen link input and its renamed object. It records the checked bare-pointer parameters, input layouts, first-invocation and recurrent producers, repeat counts, harness, argument image, and ELF. `session.json` links to this receipt. Readback returns the last invocation of the last phase. Annotated Spike's timing and command counts cover the whole session and every repeated invocation inside its counter window. [Assembly and execution](../src/merlin/runtime/native.py)
 
-A compiler repository may supply `runtime/host.json` for the native session.
+A compiler repository may supply `runtime/host.json` for the native session. `merlin oot new` writes one when the
+design's `sw.py` lists the control CPU's instruction-set extensions under `host`, so LLVM can use them.
 Its `target_triple`, `compatible_triples` and `object_flags` apply to LLVM
 emission for both host and OOT phases. `expand_bf16` enables the MLIR cast
-expansion for host phases. Set `optimize_host_ir` to opt into upstream LLVM's
-`default<O2>` pipeline before host object generation. It preserves the selected
-target and IR arithmetic flags. `contraction_lanes` selects scalar output blocking
+expansion for host phases. Host code runs through upstream LLVM's `default<O2>`
+pipeline before object generation, which preserves the selected target and IR
+arithmetic flags. Set `optimize_host_ir` to `false` to skip it. Merlin also cancels
+the transposes that meet between two device calls, by carrying them through the
+host operations in between, reshapes that merge whole axes included, when that leaves the host fewer
+elements to visit. Elementwise operations and transposes the device did not take then run as one loop
+per chain, with constant operands read as scalars. `contraction_lanes` selects scalar output blocking
 for host contractions with an explicit ordered FMA loop, a contiguous output axis,
 and a shared input load. Each output keeps its own accumulator and reduction order.
 The default is `1`. Supported widths range from `1` to `8`. [Contraction legality](../lib/transformations/global-opt/host_contraction.py)
 
-Set `reuse_host_temporaries` to `true` to reuse aligned space in the bufferized host graph's scratch arena. Merlin follows the aliases of each static allocation through casts, subviews and reshapes. Two buffers can share bytes when their entire chains have disjoint lifetimes. Buffers passed to external calls or used through nested or opaque operations keep separate storage. The compile receipt records the selected scratch size. The default preserves the original allocation policy.
+Buffers of the host graph whose lifetimes do not overlap share space in its scratch arena, which keeps a long
+network's intermediate results inside the last-level cache. Merlin follows each static allocation through casts,
+subviews and reshapes. A device call is synchronous, so it has finished with its buffers when it returns. Buffers used
+through nested or opaque operations keep separate storage. The compile receipt records the scratch size. Set
+`reuse_host_temporaries` to `false` to give every buffer its own space.
 
 The optional `toolchain` selects the assembler and
 link driver (`cc`), the symbol tool (`objcopy`), and their bin directory

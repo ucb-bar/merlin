@@ -59,7 +59,7 @@ Run the notebooks from a checkout to regenerate the artifacts linked in their ou
 2. [Experiment preparation](examples/tutorials/02-experiment-prep.ipynb) · [RTL and numerical checks](examples/tutorials/02a-rtl-and-numerical-validation.ipynb) · [Dispatch and native checks](examples/tutorials/02b-dispatch-and-native-validation.ipynb) · [Coverage and handoff](examples/tutorials/02c-coverage-and-study-handoff.ipynb) · [Operand shapes](examples/tutorials/02d-operand-shapes.ipynb)
 3. [Agentic loop](examples/tutorials/03-agentic-loop-experiment.ipynb)
 4. [Fusion and dispatches](examples/tutorials/04-fusion-and-dispatches.ipynb)
-5. [Scheduling dialect](examples/tutorials/05-scheduling-dialect.ipynb)
+5. [Scheduling dialect](examples/tutorials/05-scheduling-dialect.ipynb) · [Scheduling experiment and artifact evaluation](examples/tutorials/05-experiment-scheduling-dialect.ipynb)
 6. [Transformation library](examples/tutorials/06-transformations-lib.ipynb)
 7. [Kernel lifting with CCA](examples/tutorials/07-cca.ipynb)
 8. [Host and device assembly](examples/tutorials/08-host-device-ensamble.ipynb)

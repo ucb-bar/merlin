@@ -81,9 +81,27 @@ Individual candidates still need checks for the actual operands, resources and
 target implementation. An agent can query the same catalog with the
 `transformations_list` action when granted `transformations` separately.
 
-Pass `--strategies systolic` to view the checked entry points for that
-architecture family. Each entry identifies the callable symbol, required
-arguments, implementation digest and refusal fallback. The catalog reads the
+The listing also carries the library catalog
+([`lib/transformations/catalog.json`](../lib/transformations/catalog.json)).
+Each entry maps an id to the traits it requires, a callable
+(`module:function`), the checker that judges its output, a proof status, a
+test, and when to use it and what it does. The listing splits the entries into
+those that apply to the design and those that do not, each with its reason.
+Without `--strategies` the applicable rows are brief (id, family, proof,
+callable, when to use it) so the listing stays inside the agent broker's output
+cap; naming an entry, global passes included, gives its full record. A
+family is refused for missing traits and for its own admission; the systolic
+family, for example, refuses designs whose contractions have no signed integer
+operand and accumulator formats, and `merlin oot check` reports the same
+reason. The mechanisms in `lib/prompts/mechanisms/catalog.json` name the
+entries that implement them. `tests/unit/test_library.py` resolves every call
+and checker and runs every entry's test.
+
+Pass `--strategies NAME` to narrow the answer to a family, a subpackage or
+module (`shared_operands`, `shared_rhs`), or one entry by catalog id or
+function name; an unknown name is answered with the nearest ones. Each
+admission entry point identifies the callable symbol, required arguments,
+implementation digest and refusal fallback. The catalog reads the
 reviewed module roster and the admission declarations that the compiler uses
 at runtime. It describes which inputs to provide. An individual strategy
 retires storage, proves equivalence or selects a device command only after its
@@ -99,6 +117,6 @@ The panel path preserves the full tensor strides and raw accumulator
 outputs. It needs separate scaled-readout support to implement a fused
 narrowing. On refusal, Gemmini keeps its ordinary shared-RHS tile stream.
 
-[Panel schedule and checks](../lib/transformations/target/systolic/shared_operands/shared_rhs.py) · [Counted-loop renderer](../src/merlin/compiler/schedule/kernel_ir/codegen.py)
+[Panel schedule and checks](../lib/transformations/target/systolic/shared_operands/shared_rhs.py) · [Counted-loop C renderer](../src/merlin/compiler/lower/command_c.py)
 
 [Scheduling notebook](../examples/tutorials/05-scheduling-dialect.ipynb) · [Transformation notebook](../examples/tutorials/06-transformations-lib.ipynb) · [Source provenance](library-sources.json)

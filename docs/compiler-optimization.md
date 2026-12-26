@@ -27,6 +27,57 @@
 3. Follow a CCA finding to its load and consumer events and its memory/configuration evidence. Compare like computations and preserve numerical and completion obligations when turning a finding into a compiler policy. Confirm the change on the candidate's linked binary and independently generated outputs.
 4. Inspect `program-schedule-lowering.json` where the backend uses Merlin's canonical call ABI. Merlin reconstructs the host graph from the original payload, checks each ordered call, and binds the verified graph to the device code identity. Backends that rewrite host arithmetic must establish the rewritten payload before issuing this proof. Native sessions link each phase's proof and object through `assembly.json`. Annotated Spike measures the linked session as one counter window and reports aggregate commands.
 
+## Schedule a device region and check what ran
+
+```text
+placed Linalg/SCF whole program
+  +-- host/device graph and ordered SSA results -> host connector
+  +-- one outlined contraction + target facts
+        -> schedule.plan (block geometry, storage bases, issue order)
+        -> checked counted command construction
+        -> commands.mlir (SCF loops, Arith indices, Func command calls)
+        -> target emitter -> linked executable
+        -> independent reference and command trace
+```
+
+`schedule.commands` builds and checks a `CommandSchedule` for a placed
+dispatch. It models counted loops, command operands, storage and completion.
+`schedule.machine` models the hardware resources used to check that schedule.
+The authoring input is `schedule.plan`, and the native emitter consumes
+`commands.mlir`. Receipts save `command-plan.txt` so Merlin can replay the
+SCF bridge. Numerical and command checks run on the linked program.
+[Counted schedules](../src/merlin/compiler/schedule/commands/ir.py) · [SCF lowering and replay](../lib/transformations/target/common/loops/scf_commands.py)
+
+The registered scheduling operations have compiler consumers. SCF supplies
+branches and loops in program schedules. Use the Gemmini
+standalone experiments to compare one scheduling decision, a frozen rule on
+fresh inputs, and agent authoring as distinct results. [Gemmini experiments](../examples/designs/gemmini/experiments/compiler/scheduling.md) · [Notebook 05](../examples/tutorials/05-scheduling-dialect.ipynb)
+
+A generated xDSL compiler can declare `commands,isa` as its device levels.
+The `commands` level contains one SCF routine per outlined raw matrix
+product. Target passes run in the order declared in
+`dialect/transforms/pipeline.json`. Library entries run by name and custom
+passes produce the same checked IR. The checker follows each load to its
+consumer and each K contribution to a stored output. It binds the result
+to the typed buffers of the verified host graph. Inside the compiler
+sandbox the conversion reads a portable snapshot of the selected design.
+
+The maintained Gemmini mixed compiler can apply the command-stage pass
+sequence to eligible raw products within a model. The other regions use
+the selected convolution, readout, or host lowering. The build publishes
+the checked command stages and the linked native object. The supported
+command-stage scope is static rank-two signed INT8 products with raw
+INT32 results and an addressable accumulator.
+
+The backend can replay those routines inside a linked program on pinned
+functional Spike. The checker uses the selected target encodings to derive
+the expected instructions, resolves pointer offsets against the actual call
+arguments, and compares loads, products, stores and fences inside the
+completed timing window. For a branch or loop, it evaluates the placed
+program with the supplied inputs to determine the call order and count.
+The command replay and the numerical reference cover separate properties.
+[Gemmini replay in Notebook 05](../examples/tutorials/05-scheduling-dialect.ipynb)
+
 ## Development and release gates
 
 ```text
@@ -62,10 +113,10 @@ merlin cca verify-citation "$ANALYSIS_JSON" --broker-log "$AUTHOR_LOG" --citatio
 The citation identifies the input lift, expert evidence and exact hint row. It records whether the expert catalog came from the run's bindings. It establishes the observation shown to the author. Candidate legality, changed-shape coverage and paired performance still come from the compiler and grading checks.
 
 Use `merlin cca explore` for branches on unknown values. It records each
-chosen direction and derives repeated comparisons of unchanged registers from
-those choices. A new register write reopens the comparison. Indirect jumps on
-unknown addresses stop the lift. An execution trace is needed to establish
-which path actually ran.
+chosen direction, then reuses the resulting constraint when a later branch
+compares the same values. Exact register copies preserve their identity.
+A new load creates a fresh identity. Indirect jumps on unknown addresses stop
+the lift. An execution trace establishes which path actually ran.
 
 `merlin cca analyze` accepts `--transfer --destination-spec SPEC
 --destination-program PREPARED_MLIR` with a lift from another target as expert
@@ -107,6 +158,19 @@ stays in the group ABI even when another member consumes it. Group receipts
 name the branch path and use its local SSA ports. Supply the exact harness
 inputs to trace a conditional group and check the taken call sequence,
 including an empty sequence for a branch with no group.
+
+Atlas's whole-tensor BF16 quantizer uses separate SSA results for the raw
+E4M3 bytes and the signed exponent. Its portable body reduces finite
+magnitudes in Linalg, computes the exponent in integer arithmetic, and
+broadcasts the bounded pack shift into a second Linalg region. The normal
+host compiler executes both results against the authored PyTorch operator.
+The paired-result matcher compares the actual typed SSA edges after removing
+provenance and interning equal constants. The Atlas backend uses that match to
+compile an isolated full-tile quantizer to a checked native image. Penguin
+checks both output buffers and the zero padding in the exponent's DMA prefix.
+A connected image must also prove that codes and the original exponent reach
+the same MXU consumer, with independent buffer lifetimes and restoration after
+the last reduction. [Quantization walkthrough](../examples/tutorials/01a-nums-to-torchao.ipynb)
 
 Run `merlin schedule program PLACED --group 0 --group 1 --group-ports` to inspect
 the selected group's input, exported and private value ports and their
@@ -175,6 +239,94 @@ checks the scale register at the native pack instruction.
 
 [Program walkthrough](../examples/tutorials/05-scheduling-dialect.ipynb) · [Pass walkthrough](../examples/tutorials/06-transformations-lib.ipynb) · [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
 
+The Gemmini walkthrough follows one held-out INT8 contraction from its Linalg
+and placed call to the linked executable. It checks the program schedule against
+the source, rechecks the backend's counted SCF command receipt, and verifies the
+executed operands and timing window separately. The same walkthrough runs stock
+Affine and MemRef DMA, Transform and Bufferization, and the CPU Async and Shard
+examples. Gemmini's OOT also lowers a bounded MemRef transfer region for
+contiguous, aligned INT8 rows from host memory through scratchpad. The
+lowerer uses the verified byte spans and translates each MemRef wait to a
+full platform fence. Functional replay checks the native operands, and
+gsim checks the same linked executable. Annotated Spike currently
+declines timing for scratchpad readout. The OOT exposes this transfer
+path separately from normal model placement. General Gemmini MemRef DMA
+and hardware completion across dispatches still require a broader contract.
+
+### Convolutions, biases and scaled output in the shared command pipeline
+
+A generated commands compiler accepts raw `i32` products, and products and whole convolutions that end in a bias, a
+scale and a ReLU. Merlin tries each form on the design before it writes the manifest, so a design without a scaled store
+gets a compiler that does not claim one.
+
+```sh
+merlin oot new out/commands --target gemmini --flavor xdsl \
+  --levels commands,isa --input merlin.placed --design examples/designs/gemmini/spec
+merlin oot run out/commands --families dispatch_scale,dispatch_bias_relu_scale \
+  --count 6 --seed 117 --max-dim 45 --fidelity cycle-approx \
+  --design examples/designs/gemmini --keep --out out/checks
+```
+
+One planner, `lib/transformations/target/systolic/dense/windows.py`, covers all of these. A convolution is a sum of
+matrix products, one per tap of its window. A matrix product is a window with one tap. For a 3x3 window the plan is:
+
+```text
+for a block of output positions, for a block of filters:
+    for each channel tile:
+        load it for every pixel the block reads
+        for each of the 9 taps:
+            load the tap's weights
+            for each filter tile: hold its weights, stream every pixel under this tap past them, adding to the sums
+    store the sums, scaled and clamped
+```
+
+An operand that several blocks share is loaded once, before them. `dense.overlap_loads` issues each load inside a block
+one step earlier, so it runs while the unit computes the step before.
+
+When a plan has several blocks, neighbouring blocks may use different halves of the sum rows, and of the image rows when
+each block loads its own. The unit then stores block 1 and loads block 3 while it computes block 2:
+
+```text
+compute, compute, store part of block 1, compute, compute, load part of block 3, compute, ...
+```
+
+The planner reads the tile, the two local memories and the transfer limits from the design. Every row of a transfer is a
+request to memory, so wide rows cost less: on the FPGA, moving the same bytes in rows of 64 instead of 16 took 31% fewer
+cycles for loads and 42% fewer for stores. A window of one tap keeps neighbouring filter tiles a tile's rows apart, so
+that one store writes several.
+
+The planner estimates the cycles of every block that fits and picks the fastest. For each block it takes the longer of
+the products and the transfers that overlap them, and adds a quarter of those transfers, which is about what still
+waits. On 53 plans of 14 ResNet-50 layers and two large products, the estimate was within 16% of the timing model. For
+each ResNet-50 layer it picked the fastest plan measured or one within 5% of it. For a 196x2304x256 product it picked one
+18% slower than the best: loads and products that use the same memory bank delay each other, which it does not count.
+
+Pixels outside the image are zero, so a tap skips them. A bias is loaded into the sums before the first product. Each
+output column may have its own scale when one store covers columns of one scale only.
+
+Merlin replays the final schedule and checks that every pixel under every tap reaches the right sum exactly once. The
+bias, scale and ReLU come from the placed program, so a schedule cannot change them.
+
+A sum of two byte tensors, such as a residual addition, needs no product. It runs on any unit whose loads can add to
+the memory that holds the partial sums. `lib/transformations/target/systolic/elementwise/sums.py` plans it:
+
+```text
+for each part of the tensors that fits the memory:
+    load a, widening bytes and setting the rows     (with an offset: set the rows to it, and add a below)
+    fence                                           (only if the data mover may finish loads in any order)
+    load b, adding to the same rows; store them saturated to bytes
+```
+
+A generated compiler accepts `dispatch_elementwise` when the design declares a `saturating_sum`. Merlin replays the
+schedule and checks that each row holds the same bytes of both operands, once, before it is stored.
+
+`elementwise/pools.py` plans a byte maximum pool the same way, for a unit whose stores can take the maximum over a window of rows
+(`max_pool`). It fills the pixels outside the image with the lowest byte, loads the others, and stores blocks as large as one store may
+read. Blocks take turns in the memory's banks. Merlin checks that every window holds exactly its pixels.
+
+The planner refuses a design or a shape it cannot serve and says why: a unit that keeps its sums inside, no block that
+fits, or an output that reads no pixel and has no bias to start its sum.
+
 ## Relationship to other scheduling systems
 
 | System | Useful abstraction | Role in a Merlin compiler |
@@ -192,11 +344,13 @@ For a rolling convolution, the affine window gives each output row's required in
 
 Run `merlin schedule rolling PLACED ROLLING_MLIR --compile-record MIXED_JSON --dispatch INDEX` to repeat the symbolic row, storage, and ordering checks on emitted rolling MLIR. The verifier checks the source digest, selected call and geometry. Its result lists the storage and completion premises that the backend and the binary replay must establish.
 
-Gemmini's opt-in convolution tuning compiles admissible choices for the current placed program and compares them against the same independent inputs and goldens. It checks executed commands and the counter window, pairs the timing runs, and confirms the proposed choice in fresh runs. The selection receipt pins the input, engine and selected object. Apply the same procedure to a new program before using a measured preference for its schedule. [Paired choice API](../src/merlin/compiler/placement/experiment.py) · [Transform walkthrough](../examples/tutorials/06-transformations-lib.ipynb)
+Gemmini's native `compiler.trace_commands --rolling` checks those premises for a single unconditional convolution. Merlin interprets the verified SCF row stages, read consumers, and completion effects, reconstructs the host binding, and replays the timed executable with pinned functional Spike. The backend independently checks the executed image, weight and bias addresses, local rows, tile extents, accumulator readout, and fences against those effects. Its integration run includes raw and biased INT8 windows, grouped and ungrouped staging, and a one-byte image-address mutation that must fail. This evidence covers synchronous RoCC execution. See the [Gemmini integration walkthrough](https://github.com/ucb-bar/gemmini-mlir).
+
+Gemmini's opt-in convolution tuning compiles admissible choices for the current placed program and compares them against the same independent inputs and goldens. Each rolling trial uses the same physical verifier on the traced commands before entering the timing comparison. The selector pairs the timing runs and confirms a proposed choice in fresh runs. Its receipt pins the input, engine and selected object. Apply the same procedure to a new program before using a measured preference for its schedule. [Paired choice API](../src/merlin/compiler/placement/experiment.py) · [Transform walkthrough](../examples/tutorials/06-transformations-lib.ipynb)
 
 ## Run a focused comparison
 
-The optimization pilot compares the compiler tools with the existing dispatch workflow and withholds expert inputs. The scheduling smoke gives both arms the transformation library and varies the schedule and lowering broker grants. The transformation discovery smoke shares the library source, schedule and lowering tools, and varies access to the catalog action. The CCA pilot holds the compiler tools and licensed expert sources fixed and varies the lifting and analysis grant. Each pair uses one functional seed and identical timing cases in both arms. Repeat the experiments before estimating an average effect. [Optimization study](../examples/designs/gemmini/experiments/compiler/study-optimization-pilot.json) · [Scheduling smoke](../examples/designs/gemmini/experiments/compiler/study-schedule-smoke.json) · [Transformation discovery smoke](../examples/designs/gemmini/experiments/compiler/study-transformations-smoke.json) · [CCA smoke](../examples/designs/gemmini/experiments/compiler/study-cca-smoke.json)
+The optimization pilot compares the compiler tools with the existing dispatch workflow and withholds expert inputs. The scheduling smoke gives both arms the transformation library and varies the schedule and lowering broker grants. The transformation discovery smoke shares the library source, schedule and lowering tools, and varies access to the catalog action. The CCA pilot holds the compiler tools and licensed expert sources fixed and varies the lifting and analysis grant. Each pair uses one functional seed and identical timing cases in both arms. Repeat the experiments before estimating an average effect. [Optimization study](../examples/designs/gemmini/experiments/compiler/optimization-pilot.yaml) · [Scheduling smoke](../examples/designs/gemmini/experiments/compiler/schedule-smoke.yaml) · [Transformation discovery smoke](../examples/designs/gemmini/experiments/compiler/study-transformations-smoke.json) · [CCA smoke](../examples/designs/gemmini/experiments/compiler/study-cca-smoke.json)
 
 Prepare each study with `merlin agent prepare STUDY --out PREPARATION` and its declared inputs. Use the same captured tests, qualified timing baselines, pinned engine and CPU limit in all arms. If the compiler uses CMake, configure `MLIR_DIR` or `MERLIN_MLIR_INSTALL` to an installation readable by the author. Preflight runs CMake under the author profile. The grader opens each generated compiler case in its own scratch directory while keeping the surrounding archive hidden.
 
@@ -224,7 +378,7 @@ The matched direct-convolution study varies the schedule broker grant and
 withholds CCA from both arms. It checks the assigned convolution against the
 same qualified timing baseline and requires executed direct-convolution
 evidence. The shared-projection study answers a separate performance question
-under the same functional seed. [Direct-convolution study](../examples/designs/gemmini/experiments/compiler/study-el3-schedule-convolution.json) · [Shared-projection study](../examples/designs/gemmini/experiments/compiler/study-el3-scheduling.json)
+under the same functional seed. [Direct-convolution study](../examples/designs/gemmini/experiments/compiler/schedule-convolution.yaml) · [Shared-projection study](../examples/designs/gemmini/experiments/compiler/schedule-shared-projections.yaml)
 
 If a compiler passes every numerical and execution check and misses only the per-case speed floor, the run retains its paired ratio for ranking the review snapshot. Promotion still requires every floor to pass.
 

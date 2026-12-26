@@ -16,10 +16,13 @@ parallelism from the CPU count, so together they asked for several times the mac
   priority and arrival time. A waiter takes free slots only when enough are free for every live
   waiter ahead of it too. Work is served in this order across all processes: `AGENT` (work an
   agent is waiting on), then `GRADE`, then `PREPARE`, then `CHECK` (an author's self-checks).
-  Within a class, first come, first served. A request that names no class gets
+  Within a class, Merlin considers each waiting process's oldest request before
+  its second, breaking ties by arrival time. This lets a short check join a busy queue
+  without waiting for every case in another process's batch. A request that names no class gets
   `MERLIN_CPU_PRIORITY`: a class name in any case, or its number. When that is unset, it gets
   `GRADE`. The agent sets the variable for what it starts (`merlin.agent.nodes.cpu`): `GRADE` for
-  grader tiers, `CHECK` for the broker and its helpers. `merlin oot run --priority check` sets it
+  grader tiers, `CHECK` for ordinary self-checks and `AGENT` for interactive replays
+  in early tuning and team stages. `merlin oot run --priority check` sets it
   for one run.
 - **Lowering a running process.** `MERLIN_CPU_PRIORITY_FILE` names a file holding a class. It is
   read at every request, and when it names a lower class than the request would get, the request
@@ -72,6 +75,7 @@ program. To simulate it, they take a place under the engine's declared cap, then
 it defaults to the whole allowance. Within a run, the most expensive programs start first so the
 run does not end on one long straggler. The cost is the seconds each program's last recorded
 outcome took, when every program has one, and otherwise its size (the product of its shape).
+A panel with a qualified baseline starts the cases with the largest baseline cycle counts first.
 Results keep the drawn order. An outcome's `seconds` counts the work only, not time spent waiting
 for a slot.
 

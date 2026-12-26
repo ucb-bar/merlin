@@ -28,9 +28,50 @@ The three bundled packages share one layout. Each file holds the same kind of de
 | `isa_encoding.py` | Typed fields (`OperandField`, `bits`) and `<Design>Encoding`, with one nested class per command group |
 | `isa.py` | `<Design>ISA(InstructionCatalog)`, with one method per command group in decode order; `ISA` is the built catalog |
 | `nums.py` | Formats and lane arithmetic, and `numerics(...)` |
-| `sw.py` | `<Design>Target`, whose `software(parameters)` binds operation mappings to instructions and memories |
+| `sw.py` | `target(cfg, isa)`, a `SoftwareTarget` whose matrix units are bound to instruction objects, storage and issue timing |
 | `app.py` | Workloads and reference cases, and `application(...)` |
 | `__init__.py` | `build()`, which assembles the five views and pins the configuration their layouts were derived from |
+
+### Matrix units
+
+Every `sw.py` builds the objects in `merlin.contracts.programming`, so the same question works on any design:
+
+```python
+from merlin.contracts.authored import load_target
+
+unit = load_target("examples/designs/atlas/spec").dot[0]
+unit.tile                         # (32, 32, 32), logical M, N, K
+unit.weight_slots                 # 2, weight tiles resident at once
+unit.accumulators                 # 2, tiles of partial sums live at once
+unit.first_product.instruction    # the ISA's own VMATMUL_MXU0 object
+unit.tracker.last_result_cycles   # 95, cycles from issue to the last row of sums
+```
+
+| | Gemmini | MX-Gemmini | Atlas |
+| --- | --- | --- | --- |
+| Activations `operands.A` | scratchpad | scratchpad | matrix registers |
+| Weights `operands.W` | mesh | `None`: the loop places them | weight slots |
+| Partial sums `operands.C` | accumulator rows | accumulator rows | accumulator slots |
+| Products | `first_product`, `next_product` | `loop`, one native loop | `first_product`, `next_product` |
+| `tracker` | `None`: the hardware orders commands | `None` | cycles for each wait |
+
+The slot counts are derived from the storage, and `SoftwareTarget.software` prints the `SOFTWARE` record from these objects. A mapping's `operand_storage` and `result_storage` name a memory or a register file in `ISA.state`; `Design.memory` describes both.
+
+`SOFTWARE.elementwise_mappings` offers tensor work that is not a product to the unit. A compiler receives all of it as
+`dispatch_elementwise`:
+
+- A BF16 lane mapping names its instruction and row limits.
+- `saturating_sum`, `clamp(a + b + c)` over two byte tensors, names the memory that adds loads and saturates on readout. Merlin
+  recognizes the sum by evaluating the program's scalar body on every pair of bytes, so its spelling does not matter, and binds the
+  call in whatever layout its operands share.
+- `max_pool`, the maximum over square windows of a byte tensor, names the memory whose store reads windows of rows. Which windows it
+  takes comes from the `pool` in the store's description in `isa.py`. Merlin binds the call in NHWC order.
+
+The last two have no tile: the compiler chooses one.
+
+`SOFTWARE.host` lists the control CPU's instruction-set extensions beyond its base ISA. A new compiler repository passes them to LLVM.
+
+`SOFTWARE.timing` is present when software places the waits. It gives the issue period, the cycles until another transfer can start, and the `tracker` of each mapping. The Atlas values follow from `config.py` and equal the SpecIR design's trackers for the same RTL revision. `merlin.verification.slots` checks a schedule's waits against them, and `contract.rotate_slots` orders a product's commands by them.
 
 Atlas families select on RV32 fields such as `funct3` and `funct7` and name the registers each instruction uses. Gemmini and MX-Gemmini declare RoCC commands: each one selects a `funct` value and names the `rs1` and `rs2` fields it reads (`SourceRegisters`).
 
