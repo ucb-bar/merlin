@@ -14,13 +14,15 @@ from merlin.compiler.placement.outlined import scalar_loop, supports_device_scop
 from merlin.contracts.isa.policy import forbidden, instruction_uses
 
 
-def place_branches(module, designs, plan, kinds, *, supports_region=None):
-    """Choose exact regions locally; dispatches never cross a control-flow edge."""
+def place_branches(module, designs, plan, kinds, *, supports_region=None, place_steps=None):
+    """Choose exact regions locally; dispatches never cross a control-flow edge.
+
+    ``place_steps`` places the operations of the ISA in the block of a branch. Returns the regions and the operations."""
     entry = ir.entry_function(module)
     by_name = {design.name: design for design in designs}
     order = [by_name[name] for name in plan.get("units", by_name)]
     largest = plan.get("prefer", "largest") == "largest"
-    placed = []
+    placed, operations = [], []
 
     def walk(block, path, *, in_loop=False):
         for index, op in enumerate(tuple(block.ops)):
@@ -34,6 +36,8 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                     child = region.block
                     scope = (*path, index, branch)
                     walk(child, scope, in_loop=in_loop or loop)
+                    if place_steps is not None and not (in_loop or loop) and plan.get("conditional", False):
+                        operations.extend(place_steps(child))
                     if in_loop or loop or plan.get("conditional", False):
                         admit(child, scope, in_loop=in_loop or loop)
 
@@ -80,4 +84,4 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                 eliminate_dead_block(block)
 
     walk(entry.body.block, ())
-    return placed
+    return placed, operations

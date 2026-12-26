@@ -88,9 +88,9 @@ def _inside(term):
 
 
 class _Selection:
-    def __init__(self, module, device, unit):
+    def __init__(self, module, device, unit, block=None):
         self.module, self.device, self.unit = module, device, unit
-        self.block = entry_function(module).body.block
+        self.block = block or entry_function(module).body.block
         self.element = placed.ELEMENTS[device.element] if device.element else None
         self.names = {name for name, row in COMPUTATIONS.items() if row.group == ELEMENTWISE and device.computes(name)}
         self.taken = {op.sym_name.data for op in module.ops if isinstance(op, func.FuncOp)}
@@ -782,16 +782,17 @@ def _widened(op):
     return None
 
 
-def select(module, designs, admitted=None, *, integers=False):
+def select(module, designs, admitted=None, *, integers=False, block=None):
     """Replace the steps of a program that these designs have operations for by calls: those on floats, or those on
-    ``integers``. ``admitted(design, operation)`` says which operations may be used. Returns a description of each call."""
+    ``integers``. ``admitted(design, operation)`` says which operations may be used. ``block`` is a block inside of the program, such as
+    a branch, to go through instead of the whole program. Returns a description of each call."""
     rows = []
     for design in designs:
         device = Device(design, lambda name, design=design: admitted is None or admitted(design, name))
         device.keep(integers)
         if device.offers or device.windows:
             try:
-                rows += _Selection(module, device, design.name).run()
+                rows += _Selection(module, device, design.name, block).run()
             finally:
                 read.forget()
     return rows

@@ -558,7 +558,12 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             if any(plan["placement"].get(key) for key in ("conditional", "loops", "tensor_loops")):
                 from merlin.compiler.placement.conditional import place_branches
 
-                conditional = place_branches(module, designs, plan["placement"], kinds, supports_region=supports_region)
+                def place_steps(block):
+                    return select(module, isa_designs, _admitted("operation", supports_region), block=block)
+
+                conditional, inside = place_branches(module, designs, plan["placement"], kinds, supports_region=supports_region,
+                                                     place_steps=place_steps if isa_designs else None)
+                operations += inside
         else:
             if any(plan["placement"].get(key) for key in ("conditional", "loops", "tensor_loops")):
                 raise PlanError("structured placement requires standard outlined MLIR")
