@@ -285,9 +285,10 @@ def _verify_dispatch(dispatch, design):
         ):
             raise InterfaceError("placed convolution requires a bounded signed-dot mapping with a raw readout")
         if design is not None and len(dispatch.call.operands) == 3:
+            from merlin.contracts.isa.mappings import readouts
             from merlin.contracts.numerics.readout import SCALED
 
-            bindings = design.software["readout_bindings"][mapping]
+            bindings = readouts(design, mapping)
             if (not any("bias_preload" in binding for binding in bindings.values())
                     or not any(design.numerics["readouts"][name]["steps"] == SCALED for name in bindings)):
                 raise InterfaceError("biased placed convolution requires bias preload and scaled readout")

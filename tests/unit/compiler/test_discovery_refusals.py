@@ -91,11 +91,10 @@ def test_noncanonical_and_empty_integer_contractions_are_refused(designs):
 
 
 def test_unmatched_readouts_and_designs_without_mappings_are_refused(designs):
-    shifted = deepcopy(designs["gemmini"])
-    bindings = shifted.software["readout_bindings"]["matmul"]
-    bindings["shift_rne"] = bindings.pop("scaled")
-    del bindings["raw"]
-    assert discover(shifted, PROGRAM)["refusals"][1:] == [
+    narrow = deepcopy(designs["gemmini"])
+    del narrow.software["readout_bindings"]["matmul"]["scaled"]
+    narrow.numerics["readouts"]["raw"]["output"] = narrow.isa["operations"]["store_sum"]["formats"][0]["y"] = "int20"
+    assert discover(narrow, PROGRAM)["refusals"][1:] == [
         {"root": 7, "mapping": "matmul", "code": "no_supported_readout"}]
     bare = deepcopy(designs["gemmini"])
     bare.software["readout_bindings"], bare.software["mappings"] = {}, {}
@@ -111,3 +110,11 @@ def test_placement_says_why_a_site_stays_on_the_host(designs):
     sites = {s["site"]: s for s in place(PROGRAM, [designs["mx_gemmini"], designs["atlas"]]).record()["sites"]}
     assert sites["op7"]["why"] == ("no unit has a legal region for it "
                                    "(mx_gemmini: no_readout_binding; atlas: no_readout_binding)")
+
+
+def test_a_product_is_placed_only_if_operations_do_it(designs):
+    design = deepcopy(designs["gemmini"])
+    for name in [name for name in design.isa["operations"] if name.startswith("tile_matmul")]:
+        del design.isa["operations"][name]
+    assert discover(design, PROGRAM)["refusals"][1:] == [{"root": 7, "mapping": "matmul", "code": "no_operation"}]
+    assert {site["placed"] for site in place(PROGRAM, [design]).record()["sites"]} == {"host"}

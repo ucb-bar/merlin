@@ -10,6 +10,7 @@ from xdsl.ir.affine import AffineExpr, AffineMap
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
+from merlin.contracts.isa.mappings import is_tile
 from merlin.contracts.numerics.recipes import floating_recipe
 
 
@@ -115,7 +116,7 @@ def finite_dot_candidates(design, module):
         return candidates
     for mapping in design.software["mappings"]:
         recipe = floating_recipe(design, mapping)
-        if recipe is None:
+        if recipe is None or not is_tile(design, mapping):
             continue
         for root in roots:
             try:

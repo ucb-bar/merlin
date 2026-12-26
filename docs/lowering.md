@@ -28,7 +28,7 @@ The split follows one rule. **Anything that decides what the program computes, o
 
 - **Numerics** (quantization scope, scales, integer approximations) are decided by model2MLIR from a recipe. Merlin admits or refuses them.
 - **Normalization and cleanup** change no value, and no target would decline them, so they always run.
-- **Legality** of a region on a unit comes from the unit's design description, through shared discovery (`merlin.compiler.discovery.discover`): its mappings, numerics and readout bindings. An agent that could declare a region legal could make the program compute something else.
+- **Legality** of a region on a unit comes from the unit's design description, through shared discovery (`merlin.compiler.discovery.discover`): its mappings, numerics and readout bindings, as far as the operations of its ISA view do them. An agent that could declare a region legal could make the program compute something else.
 - **Boundaries** are mechanical once placement is fixed. Their correctness is the outlining rules below, not a choice.
 - **Selectable:** the exact transforms and their order, each site's legal implementation, unit preference, and shared-operand dispatches. Ordinary contractions can run on the host. A recipe-bound tile has the route verified against its captured arithmetic contract.
 
