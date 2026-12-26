@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -427,6 +428,26 @@ def test_spike_loads_its_extension_by_path_with_the_declared_environment(tmp_pat
     job.dest.mkdir()
     (job.dest / "report.txt").write_text("model: 12 commands")
     assert engine.profile(job, "")["report"] == "model: 12 commands"
+
+
+def test_a_device_image_runs_on_its_memory_and_passes_only_if_it_ends_as_declared(tmp_path, monkeypatch):
+    runner = tmp_path / "sim"
+    runner.write_text('#!/bin/sh\ncp "$1" "$2"; echo "$3 $4" > sizes; echo "{\\"stop\\": \\"$STOP\\", \\"cycles\\": 7}" > "$5"\n')
+    runner.chmod(0o755)
+    monkeypatch.setenv("MERLIN_TEST_SIM_BIN", str(tmp_path))
+    option = _option("runs-images", driver="device-image", run={
+        "memory": "0x1000", "args": ["{memory}", "{after}", "{base}", "{bytes}", "{report}"], "expect": {"stop": "halt"}})
+    option["binaries"] = {"runner": option["binaries"]["sim"]}
+    _level(tmp_path / "sims", "functional", option)
+    engine = _engine(tmp_path / "sims", "runs-images")
+    image = tmp_path / "one.image"
+    image.with_suffix(".memory").write_bytes(b"operands")
+    for stop, passed in (("halt", True), ("max-cycles", False)):
+        monkeypatch.setenv("STOP", stop)
+        job = base.Job(image, tmp_path, "t", SimpleNamespace(profile={}))
+        engine.run_one(None, job, 60)
+        assert job.outcome.passed is passed, job.outcome.detail
+    assert image.with_suffix(".after").read_bytes() == b"operands" and (tmp_path / "sizes").read_text() == "4096 8\n"
 
 
 def test_run_limits_are_declared_per_option_checked_and_held_host_wide(tmp_path, monkeypatch, capsys):
