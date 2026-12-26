@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 DESIGNS = ROOT / "examples" / "designs"
 
 
-@pytest.mark.parametrize("name,count", [("gemmini", 27), ("atlas", 99), ("mx_gemmini", 42), ("nvdla", 58)])
+@pytest.mark.parametrize("name,count", [("gemmini", 27), ("atlas", 99), ("mx_gemmini", 42), ("nvdla", 367)])
 def test_shared_views_and_all_instruction_layouts(name, count, tmp_path):
     root = DESIGNS / name / "spec"
     design = load_design(root)

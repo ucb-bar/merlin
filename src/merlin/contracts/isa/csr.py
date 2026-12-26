@@ -15,7 +15,8 @@ An instruction, or one payload form of it, lists what it writes in ``csr_writes`
      {"csr": "formats", "fields": {"a_format": "a_format"}, "unless": {"strides_only": 1}}]
 
 A field takes the value of an instruction field (a name), a constant (an integer), or a value nobody can know before
-run time (``None``). Without ``index``, a write reaches every copy. ``unless`` names instruction field values with which
+run time (``None``). An ``index`` is an instruction field, or the number of the only copy that the instruction reaches. Without
+one, a write reaches every copy. ``unless`` names instruction field values with which
 the write does not happen. One field of one copy is a register, written ``formats.a_format`` or
 ``load_settings[1].byte_stride``. A CSR keeps its value until the next write. Reading one is an ordinary dependency on the
 instruction that wrote it last.
@@ -97,12 +98,18 @@ class CsrFile:
             if any(values[key] == value for key, value in entry.get("unless", {}).items()):
                 continue
             unsure = any(values[key] is None for key in entry.get("unless", {}))
-            index = values[entry["index"]] if "index" in entry else None
+            index = self._index(entry, values)
             unsure |= "index" in entry and index is None
             for copy in self._copies(entry["csr"], index):
                 for key, source in entry["fields"].items():
                     written[f"{copy}.{key}"] = (None if unsure else values[source] if isinstance(source, str) else source)
         return written
+
+    @staticmethod
+    def _index(entry, values):
+        """The copy that a write reaches, or None for every copy or one that is not known."""
+        index = entry.get("index")
+        return values[index] if isinstance(index, str) else index
 
     def _registers(self, instruction, form):
         """The fields of an instruction word that name a register."""
@@ -171,9 +178,9 @@ class CsrFile:
             fields[selector["field"]] = selector["value"]
         copy = _NAME.fullmatch(register)[2]
         for entry in entries:
-            if "index" in entry and copy is not None:
+            if isinstance(entry.get("index"), str) and copy is not None:
                 fields[entry["index"]] = int(copy)
-            for prefix in self._copies(entry["csr"], fields[entry["index"]] if "index" in entry else None):
+            for prefix in self._copies(entry["csr"], self._index(entry, fields)):
                 for key, source in entry["fields"].items():
                     value = required.get(f"{prefix}.{key}", live.get(f"{prefix}.{key}"))
                     if isinstance(source, str) and value is not None:
@@ -238,8 +245,8 @@ def validate_csrs(isa):
                 csr = csrs.get(entry.get("csr"))
                 if csr is None or not {"csr", "fields"} <= set(entry) <= {"csr", "fields", "index", "unless"}:
                     raise ValueError(f"{label}: a write needs a declared CSR and its fields")
-                if "index" in entry and ("count" not in csr or entry["index"] not in fields):
-                    raise ValueError(f"{label}: only a CSR with several copies takes an index, from a field")
+                if "index" in entry and ("count" not in csr or entry["index"] not in (*fields, *range(csr["count"]))):
+                    raise ValueError(f"{label}: only a CSR with several copies takes an index, a field or the number of a copy")
                 if not set(entry.get("unless", {})) <= set(fields):
                     raise ValueError(f"{label}: unknown field in a write condition")
                 for key, source in entry["fields"].items():

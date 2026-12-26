@@ -1,25 +1,27 @@
-"""NVDLA software interface: the order of register accesses that runs one layer."""
+"""How a program drives nv_small: which registers launch a layer, and what it waits for."""
 
-# The last block of the pipeline is launched first, so each block is ready before data reaches it.
-LAUNCH_ORDER = ("SDP", "CACC", "CMAC_B", "CMAC_A", "CSC", "CDMA")
+DONE = {"SDP": "sdp_done_status", "PDP": "pdp_done_status", "CDP": "cdp_done_status"}
 
 
 def software(cfg, parameters):
     return {
         "schema": "merlin.design.sw", "target": "nvdla", "configuration": parameters,
         "memories": {"cbuf": {"bytes": cfg.cbuf_bytes, "banks": cfg.cbuf_banks, "row_elements": cfg.cbuf_entry_bytes,
-                              "format": "operand", "address_unit": {"kind": "local_row", "bytes": cfg.cbuf_entry_bytes}}},
-        "address_spaces": {"csb": {"unit": "register", "bytes_per_unit": 4},
-                           "dram": {"unit": "byte", "bytes_per_unit": 1}},
+                              "format": "int8", "address_unit": {"kind": "local_row", "bytes": cfg.cbuf_entry_bytes}}},
+        "address_spaces": {"csb": {"unit": "register", "bytes_per_unit": 4}, "host": {"unit": "byte", "bytes_per_unit": 1}},
         "mappings": {},
         "programming": {
-            "ingress": "mmio_csb", "issue_order": "in_order", "hazard_policy": "software_waits_for_layer_interrupts",
-            "retirement": "interrupt_per_layer",
-            "launch_order": [f"{block}_D_OP_ENABLE" for block in LAUNCH_ORDER],
+            "ingress": "mmio_csb", "issue_order": "in_order", "hazard_policy": "software_waits_for_layers",
             "wait_instructions": ["CDMA_READ_S_CBUF_FLUSH_STATUS", "GLB_READ_S_INTR_STATUS"],
-            "register_groups": "Layer n uses group n mod 2 in every block. Hardware changes group after each layer.",
+            "before_the_first_launch": "Wait for CDMA_READ_S_CBUF_FLUSH_STATUS.flush_done.",
+            "register_groups": "A layer can be configured and launched while the one before it runs. It cannot be configured while the "
+                               "layer before that one runs, since both use the same register group: wait for its bit first.",
+            "completion": {
+                "bit": {block: f"GLB_READ_S_INTR_STATUS.{bit}<group>" for block, bit in DONE.items()},
+                "rule": "The output of a layer is in memory when the bit of its last block and register group is set: SDP for a "
+                        "convolution. GLB_S_INTR_STATUS clears a bit with a 1, which a program does before it waits for the next layer "
+                        "of the group.",
+                "data": "A layer that reads what another one writes is launched after the bit of that one is set."},
         },
-        "unresolved": ["No operation is mapped to the convolution layer yet. A matrix product is a layer with 1x1 kernels.",
-                       "The CBUF is divided by D_BANK. Software cannot address its entries.",
-                       "Register writes only take effect on an idle register group. The ISA does not express this yet."],
+        "unresolved": ["The hardware divides the CBUF by D_BANK. Software cannot address its entries."],
     }

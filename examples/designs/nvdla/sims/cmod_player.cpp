@@ -1,8 +1,11 @@
 // Plays a trace.bin on NVDLA's SystemC C model.
 //
-// The file format is the one verif/verilator/nvdla.cpp reads, so the same program runs on the
-// C model and on the Verilator build of the RTL. Exit status 0 means every register poll,
-// checksum and memory comparison matched.
+// The file format is the one verif/verilator/nvdla.cpp reads, so the same program runs on the C model and on the Verilator build of
+// the RTL. A register is polled until it has the awaited value. Exit status 0 means that every value came, and that every checksum
+// and memory comparison matched.
+//
+// Several processes of the model drive its interrupt output, so its signal takes several writers. The destructors of the model are
+// not safe to run, so the program leaves with _Exit.
 
 #include <cstdint>
 #include <cstdio>
@@ -51,9 +54,10 @@ struct Player : sc_core::sc_module {
     bool passed = true, finished = false;
 
     struct Check { uint32_t base, size, crc; bool compare; };
-    std::map<uint32_t, uint32_t> pending;  // syncpoint -> interrupt status bits
+    std::map<uint32_t, uint32_t> pending;
     std::map<uint32_t, Check> checks;
     uint32_t status_register = 0, mask_register = 0;
+    uint32_t polled = 0, awaited = 0, seen = 0;
 
     Player(sc_core::sc_module_name name, Memory &memory, std::vector<uint8_t> bytes)
         : sc_module(name), csb("csb"), interrupt("interrupt"), dram(memory), trace(std::move(bytes)) {
@@ -73,7 +77,7 @@ struct Player : sc_core::sc_module {
         return b[0] | b[1] << 8 | b[2] << 16 | uint32_t(b[3]) << 24;
     }
 
-    // `address` counts 32-bit registers, as on the CSB port.
+    // One access of the CSB port. The address counts 32-bit registers.
     uint32_t access(uint32_t address, uint32_t value, bool write) {
         tlm::tlm_generic_payload gp;
         sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
@@ -132,13 +136,9 @@ struct Player : sc_core::sc_module {
             }
             case 3: {
                 const uint32_t address = word(), mask = word(), data = word();
-                uint32_t got = 0;
-                int tries = 1000;
-                while (((got = access(address, 0, false)) & mask) != (data & mask) && --tries) wait(1, sc_core::SC_US);
-                if (!tries) {
-                    printf("FAIL: register %05x reads %08x, expected %08x\n", address << 2, got, data);
-                    passed = false;
-                }
+                polled = address << 2;
+                awaited = data;
+                while (((seen = access(address, 0, false)) & mask) != (data & mask)) wait(1, sc_core::SC_US);
                 break;
             }
             case 4: {
@@ -208,7 +208,6 @@ int sc_main(int argc, char **argv) {
     }
     std::vector<uint8_t> trace((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 
-    // Several processes of the model drive its interrupt output.
     sc_core::sc_signal<bool, sc_core::SC_UNCHECKED_WRITERS> interrupt("interrupt");
     Memory dram("dram"), sram("sram");
     NV_nvdla dla("nvdla");
@@ -220,8 +219,9 @@ int sc_main(int argc, char **argv) {
     player.interrupt(interrupt);
     sc_core::sc_start(sc_core::sc_time(10, sc_core::SC_SEC));
     const bool ok = player.finished && player.passed;
-    if (!player.finished) printf("FAIL: the trace did not finish\n");
+    if (!player.finished)
+        printf("FAIL: the trace did not finish. Register %05x reads %08x, awaited %08x\n", player.polled, player.seen, player.awaited);
     printf("*** %s\n", ok ? "PASS" : "FAIL");
     fflush(stdout);
-    _Exit(ok ? 0 : 1);  // the model's destructors are not safe to run
+    _Exit(ok ? 0 : 1);
 }

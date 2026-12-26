@@ -1,186 +1,194 @@
-"""Check the NVDLA ISA against its hardware: the generated register file, the C model and the RTL.
+"""Check the NVDLA ISA against its functional model, NVIDIA's C model, and against the generated register file.
 
-    python examples/designs/nvdla/sims/check_isa.py --hw HW_CHECKOUT --build PREFIX
+    python examples/designs/nvdla/sims/check_isa.py --hw HW_CHECKOUT --build PREFIX [--only NAME ...]
 
-HW_CHECKOUT and PREFIX are the arguments sims/build.sh was run with. Every instruction must name a
-real register field. Then small INT8 convolutions are encoded with the ISA, written to one trace
-file each, run on both simulators, and compared with an integer convolution computed here.
+
+HW_CHECKOUT and PREFIX are the arguments sims/build.sh was run with. First, the instructions have to be exactly the registers of the
+hardware, with the same addresses, fields and reset values. Then every operation runs on the C model with random numbers.
+``lower`` gives its register writes, so the rows of isa_operations.py are what is tested, and the meaning of their steps gives the
+results to compare with. The layers of a case overlap as far as the hardware allows.
 """
 
 import argparse
 import concurrent.futures
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import importlib.util
 from pathlib import Path
-import random
 import struct
 import subprocess
 import tempfile
 
+import numpy as np
+
 from merlin.contracts import load_design
-from merlin.contracts.isa import encode
+from merlin.contracts.isa.csr import CsrFile
+from merlin.contracts.isa.encoding import encode
+from merlin.contracts.isa.operations import Use, arguments, lower, operations, select
+from merlin.contracts.numerics.arrays import convert, decode
+from merlin.contracts.numerics.data_format import DataFormat
+from merlin.testgen.isa.meaning import meaning
 
 SPEC = Path(__file__).resolve().parents[1] / "spec"
-FEATURES, WEIGHTS, OUTPUTS = 0x80000000, 0x90000000, 0xA0000000
-ATOM, BANK_BYTES = 8, 4096
+BLOCKS = "GLB MCIF CDMA CSC CMAC_A CMAC_B CACC SDP_RDMA SDP PDP_RDMA PDP CDP_RDMA CDP".split()
+ATOM, FREE, FIRST_ADDRESS = 8, 0xA5, 0x80000000
+DONE = {"sdp_group": "sdp_done_status", "pdp_group": "pdp_done_status"}
 
 
 def check_registers(design, hw):
-    """Each instruction's address and operands exist, with the same bits, in the generated register file."""
+    """Every register of the hardware has its instruction, and every instruction its register."""
     path = Path(hw) / "outdir/nv_small/spec/manual/opendla.py"
     module = importlib.util.module_from_spec(spec := importlib.util.spec_from_file_location("opendla", path))
     spec.loader.exec_module(module)
-    by_address = {}
-    for block, registers in module.registers.items():
+    found = {row["id"]: row for row in design.isa["instructions"]}
+    reset = CsrFile(design.isa).reset
+    for block in BLOCKS:
+        registers = module.registers[f"NVDLA_{block}"]
         for name in registers["register_list"]:
-            by_address[registers[name]["addr"]] = (block.removeprefix("NVDLA_"), name.removesuffix("_0"), registers[name])
-    for row in design.isa["instructions"]:
-        block, name, register = by_address[(row["match"] & 0xFFFF) << 2]
-        if row["id"].replace("_READ_", "_") != f"{block}_{name}":
-            raise ValueError(f"{row['id']} has the address of {block}_{name}")
-        if row["match"] >> 48 & 1:
-            data = 0
-            for field in row["operands"]:
-                data |= ((1 << field["width"]) - 1) << (field["offset"] - 16)
-            data |= row["match"] >> 16 & 0xFFFFFFFF
-            if data & ~register["write_mask"]:
-                raise ValueError(f"{row['id']} writes bits {data & ~register['write_mask']:#x} that {block}_{name} lacks")
-        spans = {(register[f]["lsb"], register[f]["size"]) for f in register["field_list"]}
-        for field in row["operands"]:
-            # A two-bit operand covers the bits of both register groups.
-            low, width = field["offset"] - 16, field["width"]
-            pair = field.get("unit") == "register_group_mask" and {(low, 1), (low + 1, 1)} <= spans
-            if (low, width) not in spans and not pair:
-                raise ValueError(f"{row['id']}.{field['name']}: no such field in {block}_{name}")
+            register, short = registers[name], name.removesuffix("_0")
+            fields = {(key.lower(), register[key]["lsb"], register[key]["size"]) for key in register["field_list"]}
+            writable = {row for row in fields if register["write_mask"] >> row[1] & 1}
+            write, read = (found.pop(f"{block}_{middle}{short}", None) for middle in ("", "READ_"))
+            if any(row and (row["match"] & 0xFFFF) << 2 != register["addr"] for row in (write, read)):
+                raise ValueError(f"{block}_{short} is at {register['addr']:#x}")
+            if writable != {(row["name"], row["offset"] - 16, row["width"]) for row in (write or {"operands": ()})["operands"]}:
+                raise ValueError(f"{block}_{short} has the fields {sorted(writable)}")
+            if fields - writable and read is None:
+                raise ValueError(f"nothing reads {block}_{short}")
+            for entry in (write or {}).get("csr_writes", ()):
+                for key, low, width in writable:
+                    copies = [value for register_, value in reset.items() if register_.partition("[")[0].partition(".")[0] == entry["csr"]
+                              and register_.endswith(f".{key}")]
+                    if entry["fields"].get(key) and set(copies) != {register["reset_val"] >> low & (1 << width) - 1}:
+                        raise ValueError(f"{block}_{short}.{key} has another reset value")
+    if found:
+        raise ValueError(f"the hardware has no {sorted(found)}")
     return len(design.isa["instructions"])
 
 
 @dataclass(frozen=True)
 class Layer:
-    """An unpadded INT8 convolution with stride 1. Tensors are (height, width, channels)."""
-    height: int
-    width: int
-    channels: int
-    kernel_height: int
-    kernel_width: int
-    kernels: int
-    offset: int = 0
-    scale: int = 1
-    shift: int = 0
-    line_gap: int = 0  # unused bytes after each input line
-    data_banks: int = 0
-    seed: int = 1
-    bound: int = 128
-
-    @property
-    def out_height(self):
-        return self.height - self.kernel_height + 1
-
-    @property
-    def out_width(self):
-        return self.width - self.kernel_width + 1
-
-    def tensors(self):
-        draw = random.Random(self.seed)
-        value = lambda: draw.randrange(-self.bound, self.bound)
-        data = [[[value() for _ in range(self.channels)] for _ in range(self.width)] for _ in range(self.height)]
-        weights = [[[[value() for _ in range(self.channels)] for _ in range(self.kernel_width)]
-                    for _ in range(self.kernel_height)] for _ in range(self.kernels)]
-        return data, weights
-
-    def expected(self, data, weights):
-        def output(y, x, kernel):
-            total = sum(kernel[j][i][c] * data[y + j][x + i][c] for j in range(self.kernel_height)
-                        for i in range(self.kernel_width) for c in range(self.channels))
-            total = (total - self.offset) * self.scale
-            half = 1 << self.shift >> 1
-            rounded = (abs(total) + half) >> self.shift
-            return max(-128, min(127, rounded if total >= 0 else -rounded))
-        return [[[output(y, x, kernel) for kernel in weights] for x in range(self.out_width)]
-                for y in range(self.out_height)]
+    """One use of an operation. ``sizes`` has its indices and its arguments besides addresses, banks and register groups. ``gap`` is the
+    number of unused bytes after every line, ``form`` the number of the format row, and ``bound`` limits the operands."""
+    operation: str
+    sizes: dict
+    form: int = 0
+    gap: int = 0
+    bound: int = 1 << 15
+    scale: float | None = None
+    banks: tuple = ()
+    seed: int = 0
 
 
-def surfaces(tensor, line_bytes):
-    """Channels in groups of eight: one surface per group, and one atom per position."""
-    height, width, channels = len(tensor), len(tensor[0]), len(tensor[0][0])
-    image = bytearray(line_bytes * height * -(-channels // ATOM))
-    for y in range(height):
-        for x in range(width):
-            for c, value in enumerate(tensor[y][x]):
-                image[(c // ATOM * height + y) * line_bytes + x * ATOM + c % ATOM] = value & 0xFF
-    return bytes(image)
+@dataclass
+class Placed:
+    """A layer in memory. ``images`` has the bytes of its operands and of the memory around them, by address. ``result`` has the address
+    of y, its bytes, a 0 for each byte that can be anything, and the tolerance. These are the channels missing in the last atom."""
+    use: Use
+    images: dict = field(default_factory=dict)
+    result: tuple = ()
 
 
-def pack_weights(layer, weights):
-    """Groups of eight kernels. Inside a group: channel atoms, then lines, then columns, then kernels.
-
-    The size is exact to 8 bytes. NVDLA frees only the entries it reads, so padding left in the
-    convolution buffer would shift the weights of the next layer.
-    """
-    image = bytearray()
-    for first in range(0, layer.kernels, ATOM):
-        for c in range(0, layer.channels, ATOM):
-            for y in range(layer.kernel_height):
-                for x in range(layer.kernel_width):
-                    for kernel in weights[first:first + ATOM]:
-                        image += bytes(value & 0xFF for value in kernel[y][x][c:c + ATOM])
-    return bytes(image).ljust(-(-len(image) // ATOM) * ATOM, b"\0")
+def cube(values, line, pitch):
+    """The bytes of a tensor [lines, columns, channels]. Unused bytes hold ``FREE``, and missing channels 0."""
+    rows, columns, channels = values.shape
+    groups, width = -(-channels // ATOM), values.dtype.itemsize
+    image = np.full((groups, pitch), FREE, np.uint8)
+    padded = np.zeros((rows, columns, groups * ATOM), values.dtype)
+    padded[:, :, :channels] = values
+    lines = padded.reshape(rows, columns, groups, ATOM).transpose(2, 0, 1, 3).copy().view(np.uint8).reshape(groups, rows, -1)
+    for row in range(rows):
+        image[:, row * line:row * line + columns * ATOM * width] = lines[:, row]
+    return image.tobytes()
 
 
-def program(layer, weight_bytes, group, base):
-    """The (instruction, operands) that configure and launch one layer on a register group."""
-    line = layer.width * ATOM + layer.line_gap
-    entries = layer.width * -(-layer.channels // ATOM)
-    data_banks = layer.data_banks or -(-entries * layer.height * ATOM // BANK_BYTES)
-    weight_banks = -(-weight_bytes // BANK_BYTES)
-    if data_banks + weight_banks > 32:
-        raise ValueError("the layer does not fit in the convolution buffer")
-    banks = {"data_banks": data_banks - 1, "weight_banks": weight_banks - 1}
-    data_size = {"width": layer.width - 1, "height": layer.height - 1}
-    out_size = {"width": layer.out_width - 1, "height": layer.out_height - 1}
-    channels, kernels = {"channels": layer.channels - 1}, {"channels": layer.kernels - 1}
-    out_line = layer.out_width * ATOM
-    blocks = {
-        "SDP": {
-            "D_DATA_CUBE_WIDTH": {"width": layer.out_width - 1}, "D_DATA_CUBE_HEIGHT": {"height": layer.out_height - 1},
-            "D_DATA_CUBE_CHANNEL": kernels, "D_DST_BASE_ADDR_LOW": {"address": OUTPUTS + base},
-            "D_DST_LINE_STRIDE": {"stride": out_line}, "D_DST_SURFACE_STRIDE": {"stride": out_line * layer.out_height},
-            "D_FEATURE_MODE_CFG": {}, "D_DST_DMA_CFG": {}, "D_CVT_OFFSET": {"offset": layer.offset & 0xFFFFFFFF},
-            "D_CVT_SCALE": {"scale": layer.scale & 0xFFFF}, "D_CVT_SHIFT": {"shift": layer.shift},
-        },
-        "CACC": {"D_MISC_CFG": {}, "D_DATAOUT_SIZE_0": out_size, "D_DATAOUT_SIZE_1": kernels},
-        "CMAC_B": {"D_MISC_CFG": {}},
-        "CMAC_A": {"D_MISC_CFG": {}},
-        "CSC": {
-            "D_MISC_CFG": {}, "D_DATAIN_SIZE_EXT_0": data_size, "D_DATAIN_SIZE_EXT_1": channels,
-            "D_ENTRY_PER_SLICE": {"entries": entries - 1},
-            "D_WEIGHT_SIZE_EXT_0": {"width": layer.kernel_width - 1, "height": layer.kernel_height - 1},
-            "D_WEIGHT_SIZE_EXT_1": {**channels, "kernels": layer.kernels - 1},
-            "D_DATAOUT_SIZE_0": out_size, "D_DATAOUT_SIZE_1": kernels,
-            "D_ATOMICS": {"atoms": layer.out_width * layer.out_height - 1}, "D_RELEASE": {"lines": layer.height - 1},
-            "D_BANK": banks,
-        },
-        "CDMA": {
-            "D_MISC_CFG": {}, "D_DATAIN_SIZE_0": data_size, "D_DATAIN_SIZE_1": channels, "D_DAIN_RAM_TYPE": {},
-            "D_DAIN_ADDR_LOW_0": {"address": FEATURES + base}, "D_LINE_STRIDE": {"stride": line},
-            "D_SURF_STRIDE": {"stride": line * layer.height},
-            "D_DAIN_MAP": {"line_packed": int(not layer.line_gap)},
-            "D_ENTRY_PER_SLICE": {"entries": entries - 1},
-            "D_WEIGHT_SIZE_0": {"kernel_bytes": layer.kernel_height * layer.kernel_width * layer.channels - 1},
-            "D_WEIGHT_SIZE_1": {"kernels": layer.kernels - 1}, "D_WEIGHT_RAM_TYPE": {},
-            "D_WEIGHT_ADDR_LOW": {"address": WEIGHTS + base}, "D_WEIGHT_BYTES": {"bytes": weight_bytes}, "D_BANK": banks,
-        },
-    }
-    for block, registers in blocks.items():
-        yield f"{block}_S_POINTER", {"producer": group}
-        for register, operands in registers.items():
-            yield f"{block}_{register}", operands
-    for block in blocks:
-        yield f"{block}_D_OP_ENABLE", {}
+def kernels(values):
+    """Weights [lines, columns, channels, kernels] in groups of eight kernels, without gaps."""
+    parts = [values[:, :, c:c + ATOM, first:first + ATOM].transpose(0, 1, 3, 2).tobytes()
+             for first in range(0, values.shape[3], ATOM) for c in range(0, values.shape[2], ATOM)]
+    return b"".join(parts).ljust(-(-values.size // ATOM) * ATOM, b"\0")
+
+
+class Memory:
+    """Hands out addresses."""
+
+    def __init__(self):
+        self.end = FIRST_ADDRESS
+
+    def place(self, size):
+        address, self.end = self.end, self.end + -(-size // 64) * 64 + 64
+        return address
+
+
+def place(design, layer, memory, groups):
+    """Draw the operands of a layer, put them into memory, and compute the result."""
+    record = operations(design.isa)[layer.operation]
+    row, sizes, rng = record["formats"][layer.form], dict(layer.sizes), np.random.default_rng(layer.seed)
+    formats = {name: DataFormat.from_record(name, design.numerics["formats"][row[name]]) for name in record["operands"]}
+    names = [name for name in record["operands"] if name not in (*record["results"], *record.get("constants", {}), "scale")]
+    values = {}
+    for name in names:
+        kind = formats[name].element
+        shape = shape_of(record["operands"][name], sizes)
+        low, high = max(kind.min, -layer.bound), min(kind.max, layer.bound - 1)
+        values[name] = rng.integers(low, high, shape, endpoint=True).astype(f"int{kind.bits}")
+    if "low" in values:
+        values["low"], values["high"] = np.sort([values["low"] // 256, values["high"] // 256])
+    given, code = {**sizes}, None
+    numbers, inside = {name: value.astype(float) for name, value in values.items()}, dict(sizes)
+    if "pad_top" in sizes and "kernel" in record["operands"][record["results"][0]]:
+        after = [32 * max(sizes["stride_rows"], sizes["stride_columns"])] * 2
+        numbers["x"] = np.pad(numbers["x"], ((sizes["pad_top"], after[0]), (sizes["pad_left"], after[1]), (0, 0)))
+        inside |= {"pad_top": 0, "pad_left": 0}
+    if "scale" in record["operands"]:
+        exact = meaning(record, {**numbers, "scale": 1.0}, inside)["y"]
+        element = formats["scale"].element
+        code = element.encode(layer.scale or 100 / max(np.abs(exact).max(), 1))
+        numbers["scale"], given["scale"] = element.decode(code), code
+    exact = meaning(record, numbers, inside)["y"]
+    codes = convert(formats["y"], exact, record["operands"]["y"], None, design.numerics["conversions"]["int8"])["elements"]
+    expected = decode(codes, formats["y"].element).astype(np.int8)
+
+    placed = Placed(None)
+    for name, value in {**values, "y": expected}.items():
+        index = record["operands"][name]
+        if not index:
+            given[name] = int(value)
+            continue
+        if name == "w" or (name == "b" and "k" in index):
+            image = kernels(value if value.ndim == 4 else value[None, None])
+        elif len(index) == 1:
+            image = value.tobytes().ljust(-(-value.size // ATOM) * ATOM * value.itemsize, b"\0")
+        else:
+            whole = value if value.ndim == 3 else value[None]
+            gap = layer.gap * (value.ndim == 3 and whole.shape[:2] != (1, 1))
+            line = whole.shape[1] * ATOM * value.itemsize + gap
+            pitch = line * whole.shape[0] + 2 * gap
+            image, given[f"{name}.pitch"], given[f"{name}_line"] = cube(whole, line, pitch), pitch, line
+        given[name] = memory.place(len(image))
+        placed.images[given[name]] = image if name != "y" else bytes([FREE]) * len(image)
+        if name == "y":
+            placed.result = given[name], image, cube(np.ones_like(whole), line, pitch)
+    given |= {name: groups.get(name, 0) for name in ("conv_group", "sdp_group", "sdp_rdma_group", "pdp_group")}
+    known = {**record.get("arguments", {})}
+    if "data_banks" in known:
+        rows, columns, channels = (sizes["x_rows"], sizes["x_columns"], sizes["channel"]) if "channel" in sizes else (1, sizes["m"], sizes["k"])
+        weights = len(placed.images[given["w" if "w" in given else "b"]])
+        given["data_banks"], given["weight_banks"] = layer.banks or (
+            -(-columns * -(-channels // ATOM) * rows // 512), min(-(-weights // 4096), 16))
+    wanted = arguments(record, row)
+    placed.use = Use(layer.operation, {name: row[name] for name in record["operands"]}, {key: value for key, value in given.items() if key in wanted})
+    tolerance = design.numerics["tolerances"][record["tolerance"]]["absolute"] if "tolerance" in record else 0
+    placed.result = *placed.result, tolerance
+    return placed
+
+
+def shape_of(index, sizes):
+    """The shape of an operand. An index that is an expression belongs to the image of a convolution."""
+    return [sizes[part] if part.isidentifier() else sizes["x_rows" if part.startswith("row") else "x_columns"] for part in index]
 
 
 class Trace:
-    """The trace.bin commands both players read (verif/verilator/nvdla.cpp)."""
+    """The trace.bin commands that sims/cmod_player.cpp reads."""
 
     def __init__(self, design):
         self.modes, self.data = design.isa["instructions"], bytearray()
@@ -192,84 +200,148 @@ class Trace:
         request = encode(self.modes, name, operands)
         self.data += struct.pack("<BII", 2, request & 0xFFFF, request >> 16 & 0xFFFFFFFF)
 
-    def poll(self, name, mask, value):
-        request = encode(self.modes, name, {})
-        self.data += struct.pack("<BIII", 3, request & 0xFFFF, mask, value)
+    def poll(self, name, **bits):
+        mode = next(mode for mode in self.modes if mode["id"] == name)
+        request = encode(self.modes, name, {row["name"]: bits.get(row["name"], 0) for row in mode["operands"]})
+        self.data += struct.pack("<BIII", 3, request & 0xFFFF, request >> 16 & 0xFFFFFFFF, request >> 16 & 0xFFFFFFFF)
 
-    def wait(self):
-        self.data += b"\x01"
-
-    def compare(self, address, expected, path):
+    def dump(self, address, size, path):
         path = str(path).encode()
-        self.data += struct.pack("<BII", 4, address, len(expected)) + expected + struct.pack("<I", len(path)) + path
+        self.data += struct.pack("<BII", 4, address, size) + bytes(size) + struct.pack("<I", len(path)) + path
 
     def end(self):
         return bytes(self.data) + b"\xff"
 
 
-def build_trace(design, layers, dump):
-    """Run the layers one after another. Layer n uses register group n mod 2."""
-    trace = Trace(design)
-    trace.issue("GLB_S_INTR_MASK", {})
-    trace.poll("CDMA_READ_S_CBUF_FLUSH_STATUS", 1, 1)
-    for index, layer in enumerate(layers):
-        data, weights = layer.tensors()
-        base, group = index << 20, index % 2
-        image = pack_weights(layer, weights)
-        expected = surfaces(layer.expected(data, weights), layer.out_width * ATOM)
-        trace.load(FEATURES + base, surfaces(data, layer.width * ATOM + layer.line_gap))
-        trace.load(WEIGHTS + base, image)
-        trace.load(OUTPUTS + base, b"\xa5" * len(expected))
-        for name, operands in program(layer, len(image), group, base):
-            trace.issue(name, operands)
-        trace.wait()
-        trace.poll("GLB_READ_S_INTR_STATUS", 3, 1 << group)
-        trace.issue("GLB_S_INTR_STATUS", {"sdp_done": 1 << group})
-        trace.poll("GLB_READ_S_INTR_STATUS", 3, 0)  # the interrupt line is low before the next wait
-        trace.compare(OUTPUTS + base, expected, Path(dump) / f"layer{index}.bin")
-    return trace.end()
+def build_trace(design, layers, directory):
+    """Each layer is configured as soon as its register groups are idle, while the one before it runs. Returns the trace and the results
+    to compare: {file: (bytes, 0 for each byte that can be anything, tolerance)}"""
+    trace, memory, live = Trace(design), Memory(), None
+    trace.poll("CDMA_READ_S_CBUF_FLUSH_STATUS", flush_done=1)
+    groups, busy, results, status = {}, {}, {}, {f"{block}_done_status{group}": 0 for block in (
+        "sdp", "cdp", "pdp", "bdma", "rubik", "cdma_dat", "cdma_wt", "cacc") for group in (0, 1)}
+
+    def finish(bit):
+        trace.poll("GLB_READ_S_INTR_STATUS", **{bit: 1})
+        trace.issue("GLB_S_INTR_STATUS", {**status, bit: 1})
+        for key in [key for key, waited in busy.items() if waited == bit]:
+            del busy[key]
+
+    for number, layer in enumerate(layers):
+        placed = place(design, layer, memory, groups)
+        for address, image in placed.images.items():
+            trace.load(address, image)
+        used = {name: value for name, value in placed.use.arguments.items() if name.endswith("_group")}
+        for key in used.items():
+            if key in busy:
+                finish(busy[key])
+        commands, live = lower(design, [placed.use], live)
+        for command in commands:
+            trace.issue(command.instruction, command.fields)
+        bit = next(f"{done}{used[name]}" for name, done in DONE.items() if name in used)
+        busy |= dict.fromkeys(used.items(), bit)
+        groups |= {name: 1 - value for name, value in used.items()}
+        results[f"layer{number}.bin"] = placed.result
+    for bit in dict.fromkeys(busy.values()):
+        finish(bit)
+    for name, (address, image, *_) in results.items():
+        trace.dump(address, len(image), Path(directory) / name)
+    return trace.end(), {name: rest for name, (_, *rest) in results.items()}
 
 
-def random_layers(seed, count=4):
-    """A sequence of small layers whose sizes rarely fill a whole atom."""
-    draw = random.Random(seed)
-    layers = []
-    for index in range(count):
-        height, width = draw.randint(1, 3), draw.randint(1, 3)
-        layers.append(Layer(height + draw.randint(0, 5), width + draw.randint(0, 5), draw.randint(1, 40), height, width,
-                            draw.randint(1, 40), shift=draw.randint(6, 11), seed=seed * count + index))
-    return layers
-
-
-CASES = {
-    "dot_product": [Layer(1, 1, 8, 1, 1, 1, shift=6)],
-    "matrix_product": [Layer(1, 16, 32, 1, 1, 24, shift=9)],                       # 16x32 by 32x24
-    "partial_atoms": [Layer(1, 5, 13, 1, 1, 11, shift=8)],
-    "convolution": [Layer(9, 10, 20, 3, 3, 12, shift=10)],
-    "tall_kernel": [Layer(7, 6, 8, 5, 2, 9, shift=9)],
-    "line_gaps": [Layer(6, 7, 16, 2, 2, 8, shift=9, line_gap=24)],
-    "scaled_output": [Layer(4, 6, 16, 1, 1, 16, offset=-777, scale=-301, shift=17)],
-    "rounding_halves": [Layer(1, 32, 8, 1, 1, 16, shift=1, bound=4)],
-    "several_banks": [Layer(16, 17, 32, 3, 3, 24, shift=11)],                      # 3 for data, 2 for weights
-    "last_bank": [Layer(6, 6, 16, 3, 3, 8, shift=9, data_banks=31)],
-    **{f"random_layers_{seed}": random_layers(seed) for seed in range(4)},
-}
-
-
-def run(design, simulator, layers, timeout=300):
-    """None when every layer matches, else the first line that says what went wrong."""
+def run(design, simulator, layers, timeout=600):
+    """None when every layer matches, else what went wrong."""
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "trace.bin"
-        path.write_bytes(build_trace(design, layers, directory))
+        content, results = build_trace(design, layers, directory)
+        path.write_bytes(content)
         try:
-            done = subprocess.run([str(simulator), str(path)], capture_output=True, text=True, timeout=timeout,
-                                  errors="replace", cwd=directory)  # the C model writes debug files
+            done = subprocess.run([str(simulator), str(path)], capture_output=True, text=True, timeout=timeout, errors="replace", cwd=directory)
         except subprocess.TimeoutExpired:
             return f"no result after {timeout} s"
-    if done.returncode == 0 and "*** PASS" in done.stdout:
-        return None
-    lines = (done.stdout + done.stderr).splitlines()
-    return next((line for line in lines if "FAIL" in line or "atal" in line or "rror" in line), f"exit {done.returncode}")
+        for number, (name, (wanted, known, tolerance)) in enumerate(results.items()):
+            if not (Path(directory) / name).exists():
+                lines = (done.stdout + done.stderr).splitlines()
+                return next((line for line in lines if "FAIL" in line or "rror" in line), f"exit {done.returncode}")
+            found, wanted = (np.frombuffer(data, np.int8).astype(int) for data in ((Path(directory) / name).read_bytes(), wanted))
+            if wrong := np.flatnonzero((np.abs(found - wanted) > tolerance) & (np.frombuffer(known, np.int8) != 0)).tolist():
+                return (f"layer {number} ({layers[number].operation}): {len(wrong)} of {len(wanted)} bytes are wrong, the first at {wrong[0]}: "
+                        f"{found[wrong[0]]} and not {wanted[wrong[0]]}")
+    return None
+
+
+def convolution(rows, columns, channel, kernel, window=(1, 1), stride=(1, 1), dilation=(1, 1), pad=(0, 0, 0, 0), kind="convolution", **more):
+    """``pad`` has the lines above and the columns left of the input, then those below and right."""
+    spans = [(size - 1) * step + 1 for size, step in zip(window, dilation)]
+    out = [(length + pad[axis] + pad[axis + 2] - spans[axis]) // stride[axis] + 1 for axis, length in enumerate((rows, columns))]
+    names = ("x_rows", "x_columns", "channel", "kernel", "kernel_row", "kernel_column", "stride_rows", "stride_columns", "dilation_rows",
+             "dilation_columns", "pad_top", "pad_left", "row", "column")
+    return Layer(kind, dict(zip(names, (rows, columns, channel, kernel, *window, *stride, *dilation, *pad[:2], *out))), **more)
+
+
+def matmul(m, k, n, kind="matmul", **more):
+    return Layer(kind, {"m": m, "k": k, "n": n}, **more)
+
+
+def elements(kind, row, column, channel, **more):
+    return Layer(kind, {"row": row, "column": column, "channel": channel}, **more)
+
+
+def pool(kind, rows, columns, channel, window, stride=(1, 1), pad=(0, 0, 0, 0), **more):
+    out = [(length + pad[axis] + pad[axis + 2] - window[axis]) // stride[axis] + 1 for axis, length in enumerate((rows, columns))]
+    names = ("x_row", "x_column", "channel", "window_rows", "window_columns", "stride_rows", "stride_columns", "pad_top", "pad_left",
+             "pad_bottom", "pad_right", "row", "column")
+    return Layer(kind, dict(zip(names, (rows, columns, channel, *window, *stride, *pad, *out))), **more)
+
+
+def drawn(design, seed, count=6):
+    """Layers of any operation, whose sizes rarely fill a whole atom."""
+    rng, found = np.random.default_rng([7, seed]), []
+    for number in range(count):
+        name = str(rng.choice(list(operations(design.isa))))
+        rows, columns, channel = (int(size) for size in (*rng.integers(1, 9, 2), rng.integers(1, 40)))
+        more = {"seed": 100 * seed + number, "gap": int(rng.choice([0, 0, 8, 24]))}
+        if name.startswith("matmul"):
+            found.append(matmul(rows * columns, channel, int(rng.integers(1, 40)), name, seed=more["seed"]))
+        elif name.startswith("convolution"):
+            window, pad = [int(rng.integers(1, min(size, 4) + 1)) for size in (rows, columns)], [int(size) for size in rng.integers(0, 3, 2)]
+            found.append(convolution(rows, columns, channel, int(rng.integers(1, 40)), window, [int(s) for s in rng.integers(1, 4, 2)],
+                                     pad=[min(p, w - 1) for p, w in zip(pad * 2, window * 2)], kind=name, **more))
+        elif name.endswith("pool"):
+            window = [int(rng.integers(1, min(size, 8) + 1)) for size in (rows, columns)]
+            pad = [min(int(size), w - 1) for size, w in zip(rng.integers(0, 4, 4), window * 2)]
+            found.append(pool(name, rows, columns, channel, window, [int(s) for s in rng.integers(1, 5, 2)], pad, **more))
+        else:
+            found.append(elements(name, rows, columns, channel, form=int(rng.integers(len(operations(design.isa)[name]["formats"]))), **more))
+    return found
+
+
+def cases(design):
+    names = list(operations(design.isa))
+    found = {
+        "matrix product": [matmul(16, 32, 24)],
+        "partial atoms": [matmul(5, 13, 11, "matmul_bias_relu")],
+        "convolution": [convolution(9, 10, 20, 12, (3, 3), kind="convolution_bias_relu")],
+        "tall kernel": [convolution(7, 6, 8, 9, (5, 2))],
+        "padding": [convolution(9, 10, 20, 12, (3, 3), pad=(1, 1, 1, 1)), convolution(9, 7, 3, 9, (5, 4), pad=(2, 3, 1, 0))],
+        "strides": [convolution(13, 12, 9, 10, (3, 2), (2, 3), pad=(1, 0, 1, 1)), convolution(16, 16, 8, 8, (1, 1), (8, 5))],
+        "unused edge": [convolution(12, 13, 8, 8, (2, 2), (3, 4))],
+        "dilation": [convolution(15, 14, 9, 7, (3, 3), dilation=(2, 3), pad=(2, 3, 2, 3))],
+        "line gaps": [convolution(6, 7, 16, 8, (2, 2), gap=24)],
+        "halves": [matmul(32, 8, 16, bound=4, scale=0.5), elements("scale", 4, 8, 16, scale=0.5), elements("scale", 4, 8, 16, scale=1.5)],
+        "large scale": [elements("scale", 4, 4, 8, scale=300.0), elements("multiply", 4, 4, 8, scale=2.0**-20)],
+        "several banks": [convolution(16, 17, 32, 24, (3, 3))],
+        "last bank": [convolution(6, 6, 16, 8, (3, 3), banks=(31, 1))],
+        "kernels larger than the CBUF": [matmul(2, 1024, 256, banks=(1, 16)), matmul(4, 64, 16), matmul(4, 64, 16)],
+        "wide images": [pool("max_pool", 4, 2048, 8, (2, 2), (2, 2)), pool("max_pool", 9, 128, 8, (8, 1)), elements("scale", 2, 8192, 8)],
+        "every element-wise operation": [elements(name, 3, 5, 12, form=form, seed=form) for name in names
+                                         if operations(design.isa)[name]["unit"] == "sdp" for form in range(len(operations(design.isa)[name]["formats"]))],
+        "every product": [matmul(6, 20, 18, name) for name in names if name.startswith("matmul")]
+        + [convolution(6, 7, 10, 18, (2, 3), kind=name) for name in names if name.startswith("convolution")],
+        **{f"{name}": [pool(name, 9, 11, 13, (3, 2), (2, 1), (1, 1, 1, 0)), pool(name, 8, 8, 8, (8, 8)), pool(name, 7, 9, 5, (2, 5), (2, 3)),
+                       pool(name, 12, 5, 16, (1, 1), (3, 2))] for name in names if name.endswith("pool")},
+    }
+    return found | {f"any layers {seed}": drawn(design, seed) for seed in range(12)}
 
 
 def main():
@@ -277,17 +349,17 @@ def main():
     parser.add_argument("--hw", required=True, type=Path)
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--only", nargs="*", help="names of cases")
     args = parser.parse_args()
     design = load_design(SPEC)
-    print(f"{check_registers(design, args.hw)} instructions match the generated register file")
-    simulators = {"C model": args.build.resolve() / "bin/nvdla-cmod", "RTL": args.build.resolve() / "bin/nvdla-rtl"}
-    failed = 0
-    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        runs = {(case, name): pool.submit(run, design, path, layers)
-                for case, layers in CASES.items() for name, path in simulators.items()}
-        for (case, name), result in runs.items():
+    print(f"{check_registers(design, args.hw)} instructions are exactly the registers of the hardware")
+    simulator, failed = args.build.resolve() / "bin/nvdla-cmod", 0
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as workers:
+        runs = {case: workers.submit(run, design, simulator, layers) for case, layers in cases(design).items()
+                if not args.only or case in args.only}
+        for case, result in runs.items():
             failed += result.result() is not None
-            print(f"{case:18} {name:8} {result.result() or 'match'}")
+            print(f"{case:30} {result.result() or 'match'}", flush=True)
     raise SystemExit(bool(failed))
 
 

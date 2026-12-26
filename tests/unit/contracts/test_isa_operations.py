@@ -51,6 +51,27 @@ def test_a_command_writes_the_registers_it_declares():
     assert len(unknown) == 12 and set(unknown.values()) == {None}
 
 
+def test_a_launch_goes_on_with_the_other_settings():
+    """NVDLA configures one of two register groups while a layer runs on the other one."""
+    design = load_design(DESIGNS / "nvdla/spec")
+
+    def pool(group, column):
+        sizes = {"x_row": 4, "x_column": column, "channel": 8, "row": 4, "column": column, "x_line": 8 * column, "x.pitch": 32 * column,
+                 "y_line": 8 * column, "y.pitch": 32 * column, "window_rows": 1, "window_columns": 1, "stride_rows": 1, "stride_columns": 1}
+        return Use("max_pool", {"x": "int8", "y": "int8"}, {
+            "pdp_group": group, "x": 0, "y": 4096, **dict.fromkeys(("pad_top", "pad_left", "pad_bottom", "pad_right"), 0), **sizes})
+
+    def settings(program):
+        return [command.instruction for command in program if CsrFile(design.isa).writes(command)]
+
+    first, live = lower(design, [pool(0, 16)])
+    second, live = lower(design, [pool(1, 32)], live)
+    assert first[-1].fields == {"producer": 1} and set(settings(first)) == set(settings(second))
+    assert (live["pdp[0].cube_in_width"], live["pdp[1].cube_in_width"]) == (15, 31)
+    third, _ = lower(design, [pool(0, 16)], live)
+    assert not settings(third)
+
+
 def test_a_register_operand_leaves_its_contents_unknown():
     atlas = load_design(DESIGNS / "atlas/spec").isa
     file = CsrFile(atlas)

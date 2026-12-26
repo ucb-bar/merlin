@@ -7,6 +7,12 @@
 # Generated files go to HW_CHECKOUT/outdir and HW_CHECKOUT/tree.make, which the clone ignores.
 # PREFIX receives the dependencies, and bin/nvdla-cmod and bin/nvdla-rtl, which play the same trace.bin.
 # Needs g++, cmake, java, perl with XML::Simple and XML::Parser, python3 and Verilator 5 ($VERILATOR).
+#
+# Three things differ from NVIDIA's own flow:
+# - XML::Parser reads the merged register file. The default parser drops a field of it.
+# - The RTL uses the RAMs of rams/fpga/model. Those of the file list depend on the order of events without delay, which Verilator
+#   does not keep, and with them NVIDIA's own traces with several kernels fail. The list also lacks the generated FIFOs.
+# - NVIDIA's trace player waits for a register value until it comes, and not for ten reads, and does not print every access.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -16,13 +22,13 @@ prefix=$(cd "$2" && pwd)
 project=nv_small
 jobs=${JOBS:-16}
 verilator=$(command -v "${VERILATOR:-verilator}")
-systemc_commit=5fc1469339775b54b1fcc2020ac744a58be5b50e  # 2.3.4
+systemc_commit=5fc1469339775b54b1fcc2020ac744a58be5b50e
 mkdir -p "$prefix"/{bin,logs,perl5,src}
 
 log() { echo "== $1"; exec 3>"$prefix/logs/$2.log"; }
 
 log "Perl modules" perl
-fetch_perl() {  # author path, sha256
+fetch_perl() {
     local archive=$prefix/src/${1##*/}
     [ -f "$archive" ] || curl -sfL "https://cpan.metacpan.org/authors/id/$1" -o "$archive"
     echo "$2  $archive" | sha256sum -c - >&3
@@ -34,7 +40,6 @@ fetch_perl I/IN/INGY/YAML-1.31.tar.gz a0ce30381657dce8e694df9a09e95d818d13beb036
 fetch_perl D/DA/DAGOLDEN/Capture-Tiny-0.50.tar.gz ca6e8d7ce7471c2be54e1009f64c367d7ee233a2894cacf52ebe6f53b04e81e5
 fetch_perl N/NE/NEILB/IO-Tee-0.66.tar.gz 2d9ce7206516f9c30863a367aa1c2b9b35702e369b0abaa15f99fb2cc08552e0
 export PERL5LIB=$prefix/perl5
-# The default SAX parser drops a field when it reads the merged register file.
 export XML_SIMPLE_PREFERRED_PARSER=XML::Parser
 
 log "SystemC 2.3.4" systemc
@@ -71,16 +76,13 @@ g++ -std=c++14 -O2 -DSC_INCLUDE_DYNAMIC_PROCESSES -I"$release/include" -I"$prefi
     -L"$prefix/systemc/lib-linux64" -lsystemc -Wl,-rpath,"$release/lib" -Wl,-rpath,"$prefix/systemc/lib-linux64" >&3 2>&1
 
 log "RTL simulator" rtl
-# NVDLA's file list uses RAM cells that depend on zero-delay event order, which Verilator does not
-# keep: with them, NVDLA's own multi-kernel traces fail. rams/fpga/model has the same RAMs as plain
-# synchronous Verilog. The list also leaves out the generated FIFOs.
 {
     sed -e '/rams\/model\//d' -e 's#rams/synth$#rams/fpga/model#' "$hw/verif/verilator/verilator_$project.f"
     printf -- '-v %s\n' "$out"/vmod/fifos/*.v
 } > "$prefix/src/verilator.f"
 rm -rf "$out/verilator"
 mkdir -p "$out/verilator"
-cp "$hw/verif/verilator/nvdla.cpp" "$out/verilator/"
+sed -e 's/op.tries = 10;/op.tries = 1 << 30;/' -e 's/quiet = 0;/quiet = 1;/' "$hw/verif/verilator/nvdla.cpp" > "$out/verilator/nvdla.cpp"
 (cd "$hw/verif/verilator" && "$verilator" --cc --exe --no-timing -Wno-fatal -Wno-lint -Wno-style -O3 --output-split 20000 \
     -f "$prefix/src/verilator.f" --Mdir "$out/verilator" nvdla.cpp) >&3 2>&1
 make -C "$out/verilator" -f VNV_nvdla.mk VNV_nvdla OPT_FAST=-O2 OPT_SLOW=-O0 -j"$jobs" >&3 2>&1

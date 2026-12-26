@@ -41,13 +41,14 @@ def nearest(x, kind):
     return np.where(np.isfinite(x), np.rint(np.where(np.isfinite(x), x, 0) / step) * step, x)
 
 
-def encode(x, kind):
-    """The code of the nearest number, ties to even. A number beyond the largest finite one becomes that one."""
+def encode(x, kind, ties="even"):
+    """The code of the nearest number, ties to even. A number beyond the largest finite one becomes that one. An integer can have
+    its ties ``away`` from zero."""
     x = np.asarray(x, float)
     if np.isnan(x).any():
         raise ValueError("NaN has no nearest number")
     if isinstance(kind, IntegerType):
-        return np.clip(np.rint(x), kind.min, kind.max).astype(np.int64) & ((1 << kind.bits) - 1)
+        return np.clip(np.rint(x) if ties == "even" else np.trunc(x + np.copysign(0.5, x)), kind.min, kind.max).astype(np.int64) & ((1 << kind.bits) - 1)
     if kind == F32:
         return np.clip(x, -kind.max, kind.max).astype("<f4").view("<u4").astype(np.int64)
     size = 1 << (kind.exponent_bits + kind.mantissa_bits)
@@ -110,7 +111,7 @@ def convert(fmt: DataFormat, x, axes, rule=None, conversion=None, codebook=None)
     if "rounded_first_to" in conversion:
         between = FloatType(*conversion["rounded_first_to"], specials="finite")
         x = decode(encode(x, between), between)
-    codes = encode(x, fmt.element)
+    codes = encode(x, fmt.element, conversion.get("ties", "even"))
     if not conversion.get("negative_zero", True):
         codes = np.where(decode(codes, fmt.element) == 0, 0, codes)
     if fmt.codebook:

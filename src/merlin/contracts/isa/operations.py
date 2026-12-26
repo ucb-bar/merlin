@@ -69,8 +69,9 @@ scales as an argument, and software computes them.
 
 ``optional`` lists instructions that carry arguments an operation can do without. A format row may add its own
 ``instructions``, ``csr_reads``, ``limits`` and ``layout``. An instruction of an operation can also set a CSR, as one that
-loads codebooks and turns them on does. ``csr_writes`` gives registers that change without such a write, with ``None`` for
-a value the program does not know.
+loads codebooks and turns them on does. ``csr_writes`` gives registers that change without such a write: ``None`` for a value
+the program does not know, or the name of the CSR or copy whose old value they take. A launch that goes on with the other one of
+two sets of settings has ``{"settings[0]": "settings[1]", "settings[1]": "settings[0]"}``.
 """
 
 from __future__ import annotations
@@ -205,9 +206,16 @@ def reads(file, operation, row):
 
 
 def changes(file, operation, row):
-    """The registers a use leaves changed, beyond the writes of its instructions."""
-    return {register: value for name, value in {**operation.get("csr_writes", {}), **row.get("csr_writes", {})}.items()
-            for register in file.registers(name)}
+    """The registers a use leaves changed, beyond the writes of its instructions: {register: its value, or the register whose old
+    value it takes}"""
+    found = {}
+    for name, value in {**operation.get("csr_writes", {}), **row.get("csr_writes", {})}.items():
+        registers = file.registers(name)
+        values = file.registers(value) if isinstance(value, str) else [value] * len(registers)
+        if len(values) != len(registers):
+            raise ValueError(f"{name} cannot take the value of {value}")
+        found |= zip(registers, values)
+    return found
 
 
 def _instruction_writes(file, operation, row, use):
@@ -536,7 +544,8 @@ def lower(design, uses, live=None):
         program += [*setup, *body]
         for command in body:
             live = file.after(live, command)
-        live.update(changes(file, operations(isa)[use.operation], select(isa, use)))
+        live |= {register: live.get(value) if isinstance(value, str) else value
+                 for register, value in changes(file, operations(isa)[use.operation], select(isa, use)).items()}
         live = {register: value for register, value in live.items() if value is not None}
     return program, live
 
