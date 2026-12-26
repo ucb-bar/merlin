@@ -357,11 +357,13 @@ class Device:
     ``scale=True`` it says whether a conversion may come with a scale."""
 
     def __init__(self, design, admitted=None):
+        from merlin.compiler.interface.operation import written
+
         self.design = design
         single = [offer if offer.scale is None or admitted is None or admitted(offer.operation, scale=True) else offer.unscaled()
                   for offer in _offers(design)]
         found = single + [*_joined(design, [offer for offer in single if offer.exact])]
-        self.offers = sorted((offer for offer in found if admitted is None or admitted(offer.operation)),
+        self.offers = sorted((offer for offer in found if (admitted is None or admitted(offer.operation)) and written(offer)),
                              key=lambda offer: not offer.in_place)
         self.floating = [offer for offer in self.offers if not offer.exact]
         self.chains = sorted((offer for offer in self.offers if offer.exact), key=lambda offer: -len(offer.kinds))

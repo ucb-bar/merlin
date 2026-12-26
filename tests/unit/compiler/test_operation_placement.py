@@ -1,5 +1,6 @@
 """Steps of a program and products of FP8 numbers become the operations that the ISA of a design lists."""
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -422,6 +423,19 @@ def test_a_compiler_only_gets_the_operations_that_it_lists():
     manifest = SimpleNamespace(accepts=("dispatch_operation",), isa_operations=("mul", "pack", "unpack"), conversion_scales=False)
     _, placement = placed(converted(0.125, 16.0), DESIGNS["atlas"], supports_region=lambda region: forms.supports_region(manifest, region))
     assert [row["operation"] for row in placement["operations"]] == ["mul", "pack", "unpack", "mul"]
+
+
+def test_an_operation_without_a_form_in_mlir_leaves_its_step_to_the_host():
+    source = program("%x: tensor<6x40xbf16>", f"""
+      {loop("%out", [("%x", "tensor<6x40xbf16>")], ("%e", "tensor<6x40xbf16>"), [WHOLE] * 2, ("parallel",) * 2,
+            "%w = arith.extf %x0 : bf16 to f32 %c = arith.constant 0.70710678118654757 : f32 %h = arith.constant 0.5 : f32 "
+            "%o = arith.constant 1.0 : f32 %u = arith.mulf %w, %c : f32 %z = math.erf %u : f32 %p = arith.addf %z, %o : f32 "
+            "%q = arith.mulf %p, %h : f32 %t = arith.mulf %w, %q : f32 %r = arith.truncf %t : f32 to bf16")}
+      return %out : tensor<6x40xbf16>""", "tensor<6x40xbf16>")
+    atlas = DESIGNS["atlas"]
+    rows = {**atlas.isa["operations"], "gelu": {**atlas.isa["operations"]["tanh"], "kind": "gelu"}}
+    texts = [ir.print_generic(placed(source, design)[0]) for design in (atlas, replace(atlas, isa={**atlas.isa, "operations": rows}))]
+    assert "math.erf" in texts[1] and "gelu" not in texts[1]
 
 
 def test_the_body_of_an_operation_has_to_compute_what_its_attributes_say():

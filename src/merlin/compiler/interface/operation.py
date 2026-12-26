@@ -27,6 +27,7 @@ An operation can also pool an image (:mod:`merlin.compiler.interface.pooling`), 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from math import frexp, inf, isfinite
 
 from xdsl.dialects import arith, func, linalg, math, tensor
@@ -234,6 +235,19 @@ def body(step):
                             lambda inside, arguments: cast(inside, arguments[0], after)))
     block.add_op(func.ReturnOp(*results))
     return block
+
+
+@lru_cache(maxsize=None)
+def written(offer):
+    """Does an operation of the ISA (:class:`merlin.contracts.isa.realize.Offer`) have a body here?"""
+    whole, constants = offer.operands[0][1], dict(offer.constants)
+    loops = {whole: WHOLE, whole[:1]: GROUP, whole[1:]: ELEMENT, (): 1.0}
+    try:
+        operands = tuple(constants.get(place, loops[index]) for place, (_, index) in enumerate(offer.operands))
+        body(Step(offer.operation, offer.kinds, operands, 2, 2, offer.elements, offer.leading, len(offer.results) > 1))
+    except (InterfaceError, KeyError, RecursionError):      # the definitions of div and reciprocal need each other
+        return False
+    return True
 
 
 def attributes(step):
