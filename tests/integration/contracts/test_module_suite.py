@@ -69,6 +69,26 @@ def test_what_is_only_multiplied_is_stored_in_the_format_that_the_array_multipli
     assert {value.dtype for value in module(x, other)} == {vector}
 
 
+def test_a_design_that_stores_int8_gets_a_quantized_network():
+    """A product keeps its int32 sums until the bias and relu are done. Then its largest number becomes 127."""
+    class Layer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = torch.nn.Linear(8, 8)
+
+        def forward(self, x):
+            hidden = torch.relu(self.layer(x))
+            return hidden, hidden + x
+
+    network, (x,) = native(Layer().eval(), (torch.randn(4, 8),), Formats("i8", "i32", "i8"))
+    layer = network.module.layer
+    hidden, total = network(x)
+    assert {value.dtype for value in (x, layer.weight, hidden, total)} == {torch.int8} and layer.bias.dtype == torch.int32
+    exact = torch.relu(x.int() @ layer.weight.int().t() + layer.bias).float()
+    assert torch.equal(hidden, torch.round(exact * (127 / float(exact.max()))).to(torch.int8))
+    assert total.int().abs().max() == 127
+
+
 @pytest.mark.parametrize("seed", range(3))
 def test_a_batch_uses_every_operator_once_and_follows_from_its_seed(seed):
     operators = {"linear", "relu", "add.Tensor", "exp", "sum.dim_IntList:rows", "cat", "rsqrt", "matmul"}
@@ -100,7 +120,7 @@ def test_no_mix_makes_a_call_with_a_known_bug():
 
 def test_what_cannot_avoid_a_known_bug_is_left_out(monkeypatch):
     monkeypatch.setattr(known, "BUGS", {"tanh": (lambda operands, options: True, "a reason")})
-    assert {name for name, why in left_out(16, FLOATS).items() if why == "a reason"} == {"gelu_layer", "tanh"}
+    assert {name for name, why in left_out(EXAMPLES, 16, FLOATS).items() if why == "a reason"} == {"gelu_layer", "tanh"}
 
 
 def test_a_file_adds_a_module(tmp_path):
