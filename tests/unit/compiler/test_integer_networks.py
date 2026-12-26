@@ -28,7 +28,7 @@ def loop(result, inputs, output, maps, kinds, compute):
 
     numbers = ", ".join(f"%x{i}: {element(kind)}" for i, (_, kind) in enumerate(inputs))
     return f"""{result}_e = tensor.empty() : {output}
-      %{result[1:]}_0 = arith.constant {-128 if "maxsi %y" in compute else 0} : {element(output)}
+      %{result[1:]}_0 = arith.constant {-128 if "maxsi %y" in compute else "0.0" if "f" in element(output) else 0} : {element(output)}
       {result}_start = linalg.fill ins(%{result[1:]}_0 : {element(output)}) outs({result}_e : {output}) -> {output}
       {result} = linalg.generic {{indexing_maps = [{", ".join(maps)}], iterator_types = [{", ".join(f'"{kind}"' for kind in kinds)}]}}
         ins({", ".join(name for name, _ in inputs)} : {", ".join(kind for _, kind in inputs)}) outs({result}_start : {output}) {{
