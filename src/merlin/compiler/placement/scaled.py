@@ -15,7 +15,7 @@ The operations have no groups, so a batch of products or a grouped convolution b
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from math import prod
+from math import ceil, prod
 
 import numpy as np
 from xdsl.dialects import arith, linalg, tensor
@@ -122,6 +122,23 @@ def _unpadded(value):
         whole - start - size for whole, start, size in zip(shape_of(value), before, shape_of(op.source), strict=True)]
 
 
+class _Steps(_Selection):
+    """Reads the steps after a product. Its scale can be several factors in a row, if one factor gives the same results as all of them.
+    This is compared for every sum up to the one from which on both only give -128 or 127, unless that is larger than ``most``."""
+    most = 1 << 22
+
+    def scaled(self, offer, value, free):
+        """(integer, scale, nothing more) for a scaled sum, or None."""
+        value, steps = read.scaling(value)
+        factor = abs(prod(number if name == "mul" else 1 / number for name, number in steps))
+        alone = [name for name, _ in steps] == ["mul"]
+        if isinstance(value, BlockArgument) or value.owner.name != "arith.sitofp" or not alone and factor * self.most < 130:
+            return None
+        most = 0 if alone else ceil(130 / factor)
+        scale = read.one_scale(steps, np.arange(-most, most + 1))
+        return None if scale is None else (value.owner.operands[0], scale, {})
+
+
 class _Sums(Factors):
     """The products of a program, and what a device that scales them to int8 does for each."""
 
@@ -132,7 +149,7 @@ class _Sums(Factors):
             (offer for offer in device.scaled if offer.elements == ("i8", "i8")), key=lambda offer: offer.kinds[0] == "matmul")
         after = {offer.kinds[1:]: _after(offer) for offer in self.offers}
         device.chains = sorted(after.values(), key=lambda offer: -len(offer.kinds))
-        self.reader = _Selection(module, device, design.name)
+        self.reader = _Steps(module, device, design.name)
         self.added, self.rows = [], []
 
     def products(self):
