@@ -1,14 +1,41 @@
 # Atlas dispatch selection for a generated backend
 
-The [SmolVLA generation and performance report](atlas-smolvla-performance.md) covers the subsequent MXU1 workload, AtlasCore checks and measured comparison with handwritten Atlas.
-
 ## Automatic placement and host timing
 
-**Goal.** Start from a PyTorch graph, select a legal placement without a supplied plan, and reduce elapsed Shuttle and Atlas cycles for the same outputs. Keep the generated compiler (`8253346457d2`) unchanged throughout this experiment. Use a separate run to test what a newly generated compiler learns.
+**Decision for Agustin.** Should the Atlas experiment use Graham's whole-operation interface for the conversion between attention and the next projection? If so, can both compilers consume the same operation, scale and layout? Settle this before adding tests or starting another generation run.
 
-**Status.** The [phase evaluator](../examples/designs/atlas/experiments/compiler/README.md#host-and-device-timing-for-placed-programs) can outline a live quantized region, place its tiles and feed device results back to PyTorch. [Measured coverage and limits](atlas-test-coverage.md#live-graph-replay) distinguish automatic placement inside one image from the evaluator's explicit choices about grouping. A successful replay alone does not select a winning grouping or measure the host.
+The paper question is whether an agent can produce a correct, fast compiler from the design alone. Measure equal work against handwritten Atlas. Keep the compiler unchanged by hand and use elapsed host and device time when discussing application speed.
 
-The [matched RTL measurements](atlas-test-coverage.md#matched-shuttle-and-atlas-calls) give us a hypothesis. Grouping three pairs of projections by hand cut seven launches to four with the same 630 logical dispatches. Staging live inputs once saved 746,906 of the 827,198 cycles. Staging still took 62% of the grouped time. Those samples cover just 0.0124% of captured SmolVLA product MACs. The first question is whether Merlin can find the same reuse in a real graph. The second is how much time it saves including the work between calls.
+### What is already working
+
+**Softmax runs on the VPU** in the experimental branch with [`tile_vpu`](../examples/designs/atlas/spec/nums.py). The generated quantizer describes BF16 normalization and FP8 probabilities. Merlin recognizes the score product, mask, softmax and value product together. The generated compiler chooses the physical instructions. One SmolVLA denoising call ran all 16 softmax sites across 240 heads and all 148 matrix products on Atlas. Two inputs matched the quantized computation exactly. The [phase replay](atlas-test-coverage.md#live-graph-replay) excludes prefix encoding, repeated denoising and host timing.
+
+Follow the [Gemmini study](https://github.com/ucb-bar/merlin/blob/40d974445fc58a4268729a68b64911760206c431/examples/designs/gemmini/experiments/compiler/paper-comparison.md) for public tests, independent grading and frozen evaluation. Keep accuracy against FP32 separate from compiler correctness. Gemmini's [`softmax_output` policy](../examples/designs/gemmini/spec/app.py) covers the input to the following matrix product. The [frontend](https://github.com/ucb-bar/model2MLIR/blob/f19f49235fb6ac173919680ceabf1fa1426e6faa/m2m/quantize/attention.py) leaves the softmax calculation in floating point. Atlas explicitly opts into device arithmetic for that operation.
+
+### Bottlenecks in order of evidence
+
+| Observation | What it tells us |
+| --- | --- |
+| [Live attention slice](atlas-test-coverage.md#where-the-host-time-goes) with FP32 inputs | Shuttle spent 5,525,137 of 6,243,506 grouped cycles (88.5%) outside staging, instruction upload, polling and readback. That time includes scale calculation, cache assembly, mask preparation, layout changes and FP8 conversion. Their individual shares are unknown. The capture supplied already rotated Q and K. |
+| Same slice with inputs already packed | Grouping seven launches into three saved 12.9% with packed inputs and 3.5% with live inputs. A benchmark starting from packed tiles misses expensive host work. |
+| Complete denoising call, device only | Reducing physical launches from 356 to 180 saved 2.2% of AtlasCore cycles with identical logical work. More grouping alone has a weak case. |
+| Long vision attention | The frozen backend ran 32 queries with 480 keys and ran out of matrix registers at 512. This separately limits prefix coverage. |
+
+The interrupted 19-, 9- and 7-launch block trials have no timing result. The [handwritten comparison](atlas-test-coverage.md#choosing-launch-boundaries-on-shuttle) covers two small products. The importer rejected connected attention. Neither those products nor the [older window study](atlas-smolvla-performance.md) establishes a whole-model speedup.
+
+Graham's [compiler-from-spec study](https://github.com/ucb-bar/merlin/blob/14cb00f0ffd083767647e1cb046378f805a85137/docs/compiler-from-spec/report.md) reports 88–97% transfer time for its TinyLlama block even with conversions on Atlas. That result uses a different workload and simulator. It motivates measuring data movement separately from CPU conversion.
+
+### Priorities after review
+
+1. **Agree on the compiler input.** The saved denoising plan sends an attention image's BF16 column halves back to the caller. The next projection receives row-major FP8 tiles that [the caller prepared](../src/merlin/compiler/quantization/scaled.py). The backend cannot schedule a conversion it never receives. Check Graham's [operation table](https://github.com/ucb-bar/merlin/blob/14cb00f0ffd083767647e1cb046378f805a85137/examples/designs/atlas/spec/isa_operations.py) and [placement](https://github.com/ucb-bar/merlin/blob/14cb00f0ffd083767647e1cb046378f805a85137/src/merlin/compiler/placement/operations.py) first. A declared `pack` operation still needs compatible scale, rounding, storage order and compiler support. Record the first missing requirement. Avoid building a second interface.
+2. **Reuse one existing PyTorch case if the conversion is legal.** Follow [tutorial 02](../examples/tutorials/02-experiment-prep.ipynb) and [tutorial 04](../examples/tutorials/04-fusion-and-dispatches.ipynb). Feed the actual attention result to one projection. Compare host conversion and device conversion with identical inputs, scales and independent outputs. Include a saturation boundary and a changed input. Check that the intended device instructions ran. Keep the split path when there is another live use or a numerical mismatch. Drop the case if both paths perform the same host work.
+3. **Qualify one matched comparison.** Freeze the compiler to compare placements. Freeze placement to compare compilers. Use the same input bytes, numerical policy and [linked driver](../examples/tutorials/08-host-device-ensamble.ipynb) on both sides. First check correctness cheaply. Only then consider a paired RTL run on a [pinned simulator](../examples/designs/atlas/sims/cycle-accurate.json). Include work between calls, separate first and warm calls and count polling and device execution once. Report any unsupported case.
+
+**Stopping point.** Review the interface decision with Agustin first. Defer generation, new suites, broader model runs, host tuning and more fusion search. Existing attention coverage is sufficient for the softmax question.
+
+## Earlier placement investigation
+
+The following steps preserve the original reproduction and design rationale. The priorities above supersede that experiment sequence.
 
 ### 1. Reproduce the first refusal
 

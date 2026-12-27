@@ -124,6 +124,19 @@ On `prefix_encode`, Merlin outlined 186 projections and all 28 attention sites, 
 
 The optional `--long-attention` probe isolates the register problem with one query tile. It fit in 206,848 bytes, with 128 matrix tiles and 34 scale dispatches. The original 20 programs on each of development and qualification still passed both simulators. The new program failed compilation on each. A future compiler must keep the complete row reduction and arrange live scores and temporaries within the hardware limits.
 
+#### Choosing launch boundaries on Shuttle
+
+With [`placed.py --compare --soc`](../examples/designs/atlas/experiments/compiler/README.md), Merlin compared complete plans for two sibling products in one host invocation. The same 16 logical dispatches produced two outputs in each case. Each trial started from reset, checked both calls and copied each result before another image could overwrite it. These measurements use the diagnostic simulator above with packed inputs.
+
+| Development case | Warm cycles, split → grouped | Setup plus first call, split → grouped | Live bytes staged, split → grouped |
+| --- | ---: | ---: | ---: |
+| Shared activation | 96,924 → 46,306 | 160,314 → 141,385 | 24,576 → 8,192 |
+| Shared weight with a tail | 117,974 → 66,497 | 180,387 → 161,301 | 32,768 → 16,384 |
+
+Both confirmation pairs reproduced the cycle counts and selected one image. The split images assigned different arguments to the same addresses. Grouping let Shuttle keep 16,384 and 8,192 bytes of weights resident respectively. Device DMA reads fell from 32,768 to 24,576 bytes in both cases. The gain includes reuse at both levels.
+
+We also held grouping fixed at one image and compared compilers with a separate [linked driver](../src/merlin/runtime/static.py). The handwritten control used the Atlas importer at `9aa17af235ae` and `--atlas-compile` at `ae8581f850a7`. We matched the selected interface, input frames, output bytes, addresses and host copy policy. Warm cycles for handwritten versus generated were 59,311 versus 52,127 for the shared activation and 70,476 versus 67,289 for the shared weight. Both pairs repeated exactly. Compare only within each pair. The handwritten importer did not accept the connected attention interface, so these two products cannot establish a SmolVLA speedup over atlas-mlir.
+
 #### Where the host time goes
 
 The same diagnostic SoC setup as above ran a linked slice with one V projection, a cache append, a complete 50 × 163 attention head and 32 columns of its output projection. The other heads and rotated Q and K came from the capture. We changed the live input for the second call and checked every device boundary. Both choices executed 222 logical dispatches and 4,883,200 useful MACs. The slice includes the host conversion between products.
