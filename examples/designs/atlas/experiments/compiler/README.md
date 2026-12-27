@@ -97,6 +97,14 @@ By default, every ordered dispatch has its own launch and checked readback. Use 
 
 On a performance kit, `--compare` also tests launch boundaries for neighboring products that share a live operand. See `shared_lhs/launch-search.json` and `shared_rhs_tail/launch-search.json` in the output directory. Each trial keeps the full reduction and checks every output against the original golden. The selected groups identify the original ports and compiled images. These are device timings. The comparison leaves the fixed compiler score unchanged.
 
+Use `--compare --soc` for a separate comparison of those launch boundaries on Shuttle and Atlas. The compiler still has to pass the functional panel. The search runs the complete split and grouped plans in separate SoC resets and repeats a winning pair for confirmation. Each reset stages a single guarded frame. Only a stored input with an exclusive address may persist across calls. Within a call, the next image can reuse an unchanged argument at the same address. All results are copied back and checked in source order.
+
+```sh
+python "$kit/grader/placed.py" --public --compare --soc --out "$TMPDIR/atlas-launches"
+```
+
+Read the paired warm cycle counts and setup costs in each `launch-search.json`. They include the host work for the packed inputs and every image upload, wait and readback. The `selected` field counts outputs per image. For example, `2` means one launch for two outputs and `1+1` means two launches. Read the physical counts in `metrics.selected_launches`. The panel's original timing remains a device measurement. Use `--unpinned` only for diagnostic comparisons. This mode leaves ordered cover selection and the promotion score unchanged.
+
 Inspect `dispatch-egraph.mlir` for the equivalent producers and `dispatch-search.json` for their costs, skipped trials and confirmed plan. The performance kit places the other ordered results under `ordered_scale/` and `ordered_subtract/`. See `metrics.selected_covers` in the verdict. Retention samples live in `weights/shared_rhs/dispatch-search.json` and `partials/partial/dispatch-search.json`. Each `verification.json` reports physical launches and device cycles. The OOT sees the selected SSA operations. Only the four all-device covers have comparable Penguin timings. Optional AtlasCore replay checks the same images separately. Both exclude host work.
 
 ## Synthetic performance checks
