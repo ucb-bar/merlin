@@ -11,7 +11,7 @@ study=examples/experiments/pilots/compiler-smoke.yaml
 merlin agent describe "$study" --design gemmini
 ```
 
-The preview lists the effective tools and grading tiers for each arm. Add --expanded for the exact task inputs and commands. The [agentic-loop notebook](../../../examples/tutorials/03-agentic-loop-experiment.ipynb) traces a compiler through the stages.
+The preview lists the effective tools and grading tiers for each configuration. Add --expanded for the exact task inputs and commands. The [agentic-loop notebook](../../../examples/tutorials/03-agentic-loop-experiment.ipynb) traces a compiler through the stages.
 
 ## Configure the task and grading
 
@@ -25,6 +25,24 @@ A grader tier declares its command, working directory and timeout. Keep its work
 - **Final tiers** run after selection and can use a distinct evaluation seed and held-out inputs.
 
 The runner snapshots a candidate before grading. It distinguishes grader errors, such as timeouts and malformed verdicts, from a compiler that executed and failed a check. Use the `budget` section to bound rounds, time and optional estimated cost.
+
+## Triage a failed grade
+
+1. Freeze the round. Keep its snapshot, verdict, input and executable hashes,
+   seed, tool versions, logs and audit. Replay into a separate output directory.
+2. Classify the failure before spending another turn. A broken grader, invalid
+   verdict or timeout stops the required group. Reproduce it with the recorded
+   command, fix the infrastructure and run `merlin agent doctor` on the prepared
+   study in the same environment. An audit violation requires a sandbox review.
+3. For a compiler failure, follow one failing check from source IR to placement,
+   emitted commands and executed memory ranges. Check outputs, device work,
+   proof status and timing separately. Record the first failing obligation.
+   A correct output alone cannot establish device execution or a valid timing.
+4. Keep the failing input as a negative control. Add a regression that rejects
+   the original error and accepts a legal alternative. Regrade the unchanged
+   input, then change the shape or seed and run the full release group.
+5. Record the revision and both verdicts. A diagnostic repair stays separate
+   from the original experiment. Start each fresh study from its declared seed.
 
 ## Overlap grading and tuning
 
@@ -59,10 +77,19 @@ Passing it covers those traces only. Small RTL replays remain separate.
 ### Repair and provisional tuning
 
 The [development study](../../../examples/experiments/full/el3-team-no-cca.yaml)
-maps each early specialist to required correctness tiers. The first partial grade that
-satisfies a complete set of prerequisites requests a handoff. Pending grades settle first. The driver independently grades the release and at most one distinct audited
-runner-up. Each eligible specialist gets the same frozen source as the repair worker,
-a private workspace, its prerequisite checks and its own measures. Missing checks block admission.
+maps each early specialist to required correctness tiers. Inspect `workflow.json`
+for each family's `readiness` list and the full set of `release_gates`.
+A multi-family offload, proof or layer sweep remains mandatory for promotion.
+For a derived team, the first passing public device case in a family's own panel
+can start a specialist on the audited snapshot. The lead keeps fixing other cases.
+The specialist checks that case after each edit. The same execution supplies its
+local objective, one million divided by modeled cycles. An incomplete timing
+cannot win. A worker can replay additional assigned cases through the broker.
+The full performance panel runs during independent integration.
+
+Shared prerequisites require complete receipts on the same snapshot. A custom
+gate without an individual case contract retains whole-gate admission. If
+concurrent authors are unavailable, the repair stage uses settled gate results.
 
 Only a repair passing the full functional stage can advance. Merlin merges each proposal
 against the repaired compiler in order. It compares the current and combined trees on the
@@ -99,7 +126,13 @@ evaluation rosters. Preserve stricter checks where a target requires them. The
 functional coverage table records the selected test expectations separately. A host
 attention test cannot establish timed accelerator coverage.
 
-`max_concurrent_authors` limits active writers, including repair. Keep the lead first.
+The default author count is bounded by eligible assignments and the CPU pool capacity.
+`max_concurrent_authors` and the stage driver's parallel limit can lower it.
+Repair counts as a writer. Authors share simulation slots, so a single author
+can occupy every free slot when others are waiting on inference.
+`pool_samples` in the telemetry summary counts empty, saturated and queued
+observations across the shared pool. A saturated sample can also have a queue.
+Keep the lead first.
 For waiting workers, investigate missing profiles first. At each slot release,
 rerank the queue from the accepted compiler's public gates. The score is the mean
 gap between observed cycles and the largest rated service demand, multiplied by
@@ -191,6 +224,19 @@ handshakes at the stated boundary. Trace identity and consistency checks do
 not certify the monitor itself. Physical PE or deployed DRAM claims require
 appropriate board measurements. Model activity never fills absent board data.
 
+In a team study the lead keeps repairing correctness while independent families tune.
+Individual verified executions appear in `rounds/NNN/passing/`. Completed
+gates appear in `rounds/NNN/readiness/`. The scheduler starts
+its worker on that snapshot as soon as an author lane is free. Partial grades and
+tool replays cannot promote a compiler. Integration merges from each worker’s
+original base, checks the resulting compiler against the full gates and compares
+the assigned timings and previously accepted improvements.
+
+In `stages.json`, inspect the generation’s `concurrent.workers` for each family’s
+round, digest and gate completion time. After workers finish, `start_delay_s`
+includes queueing and process startup. Inspect `recovery.proposals` for the
+independent integration decision.
+
 During a turn, `development_checkpoint()` queues public cases across assigned families.
 A repeated call on unchanged sources advances to unseen cases within that session.
 Use `development_checkpoint(knob="slots", limit=6)` only if the compiler declares that
@@ -205,11 +251,21 @@ Compile counts OOT driver invocations. Link includes native object compilation.
 Simulation covers commands launched by the common engine. Elapsed intervals can
 overlap. The sums exclude uninstrumented work and do not measure host utilization.
 
+For an interrupted CLI run, use `python -m merlin.agent.telemetry --recover-usage RUN_DIR`
+on the authoring machine. This reads local Codex counters for matching worker
+threads and leaves the original receipts intact. Each attempt identifies its
+usage source. Missing counters stay unknown. A timeout can leave a lower bound
+even after recovery. Cached input is included in input, and reasoning in output.
+Measure time to a passing revision at grade completion. Report promotion and
+post-budget grading separately.
+
 Set `budget.max_rounds: null` with a positive `max_wall_s` for time-limited authoring.
 The study deadline covers workers and waiting. The agent cap counts active turn time.
 With `stagnation_rounds: 5` the brief requests a new diagnostic after two consecutive
 blocked turns or identical trees. Five identical snapshots or five blocked turns without
-progress trigger a checkpoint. Pending grades settle before the handoff.
+progress trigger a checkpoint. In early functional tuning the same limit applies
+to repeated failing checks without progress, even if each edit changes the source.
+Pending grades settle before the handoff.
 
 ## Build a compiler
 
@@ -279,7 +335,7 @@ immediately. Fresh, final, paired, witness and dedicated command checks run
 independently. Compilation and admission still run on every candidate.
 
 Set `cpu_budget` to the required CPU pool size and process affinity width.
-Set `sample_seconds` for a live `utilization.jsonl` stream. Inspect the arm
+Set `sample_seconds` for a live `utilization.jsonl` stream. Inspect the run
 directory during or after a staged study with the following command.
 
 ```bash
@@ -315,11 +371,11 @@ configs=examples/experiments/pilots
 for mode in solo delegated specialists; do
     study="$configs/coordination-$mode.yaml"
     dir="$OUT/$mode"
-    python -m merlin.agent prepare "$study" --out "$dir" "${INPUTS[@]}" || break
-    python -m merlin.agent study "$study" --out "$dir" --prepared-inputs "$dir/prep.json" \
-        --only EL3-cca --repeat 0 --continue-from "$SEED_RUN" "$COMMIT" || break
+    python -m merlin.agent prepare "$study" --design gemmini --out "$dir" "${INPUTS[@]}" || break
+    python -m merlin.agent study "$study" --design gemmini --out "$dir" --prepared-inputs "$dir/prep.json" \
+        --only EL3@profile~library --repeat 0 --continue-from "$SEED_RUN" "$COMMIT" || break
 done
-python -m merlin.agent.telemetry "$OUT"/{solo,delegated,specialists}/EL3-cca/rep-0
+python -m merlin.agent.telemetry "$OUT"/{solo,delegated,specialists}/EL3@profile~library/rep-0
 ```
 
 Read `speedup_over_seed` as seed cycles divided by final compiler cycles on

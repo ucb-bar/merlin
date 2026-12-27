@@ -2,11 +2,9 @@ extends: full.yaml
 run:
   compiler_profile: dispatch
   budget: {max_rounds: null, stagnation_rounds: 5}
-  codex:
-    jobs: 4
   task:
-    tools: [oot, development, circt]
     tool_inputs:
+      lower: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
       development:
         catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
         witness_catalog: $MERLIN_DEVELOPMENT_WITNESS_CATALOG
@@ -29,7 +27,6 @@ run:
       focus: []
       specialists: auto
       team: true
-      max_concurrent_authors: 4
       integration_lanes: 2
       reconcile_rounds: 2
       reuse_executions: true

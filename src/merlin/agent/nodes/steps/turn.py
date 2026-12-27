@@ -50,9 +50,9 @@ def run_turn(ctx: RoundContext, session: Session, prompt: str) -> TurnOutcome | 
     ctx.state.active_wall_s += outcome.duration_s
     ctx.state.add_usage(outcome.usage)
     if not outcome.usage_complete:
-        # A helper thread's usage could not be read: what was added is a lower bound.
+        # A lead or helper may have stopped before reporting all of its usage.
         ctx.state.usage_complete = False
-        log.warning("round %d: helper usage could not be read; token totals are a lower bound", ctx.index)
+        log.warning("round %d: incomplete usage, token totals are a lower bound", ctx.index)
     budget = ctx.config.budget
     if outcome.status is TurnStatus.RATE_LIMITED:
         if ctx.state.rate_limit_waits >= budget.max_rate_limit_waits:

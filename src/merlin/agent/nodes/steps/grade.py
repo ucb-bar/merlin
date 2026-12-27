@@ -38,9 +38,8 @@ and never change ``passed``, ``checks``, ``score`` or ``tier``, so they decide n
 and no plateau; a grader error in one is recorded there, not as the round's error.
 
 Measure tiers (``"measure": true``) run after the ladder only when it passed, and are recorded
-the same way in ``Verdict.measured``. They never change ``passed`` either (a tier that compares with
-a baseline fails every program the baseline failed, so it must not gate); a run's objective reads
-its score from them (:class:`merlin.agent.config.Objective`).
+the same way in ``Verdict.measured``. A measured regression affects the objective. A broken
+measurement invalidates the round and stops concurrent measurements.
 
 A tier that uses a host-wide resource only one user may hold at a time (``"exclusive": "fpga"``)
 holds :func:`merlin.common.cpu_pool.limit` of that name, with concurrency 1, while it runs: tiers of
@@ -72,9 +71,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, replace
 from itertools import groupby
 from pathlib import Path
@@ -159,6 +159,8 @@ def parse_verdict(stdout: str) -> Verdict:
         except json.JSONDecodeError:
             continue
         if isinstance(data, dict) and isinstance(data.get("passed"), bool):
+            if data.get("error"):
+                return Verdict(False, error=clip(str(data["error"]), 2000))
             checks = tuple(
                 Check(
                     str(c.get("name", f"check{i}")),
@@ -274,6 +276,9 @@ class CommandGrader:
             launch.finished(proc.pid)
         try:
             verdict = parse_verdict(stdout)
+            # A CLI may signal a valid negative verdict with exit 1.
+            if proc.returncode and (proc.returncode != 1 or verdict.passed or "Traceback (most recent call last)" in stderr):
+                raise ValueError("grader exited unsuccessfully")
         except ValueError as exc:
             detail = clip(stderr.strip() or stdout.strip(), 2000)
             return Verdict(
@@ -320,6 +325,47 @@ class Ladder:
     measure: Sequence[CommandGrader] = ()
     parallel_measures: int = 1
     parallel_gates: int = 1
+    # Only trusted development graders can publish readiness, never candidate code.
+    ready_gates: frozenset[str] = frozenset()
+    tuning_witness: tuple[str, str] | None = None
+
+    def _witness_score(self, verdict):
+        """Use one checked execution for both correctness and local search."""
+        from merlin.oot.grading.measurement import genuine_cycles
+
+        if self.complete or len(self.measure) != 1:
+            raise ValueError("a provisional worker needs exactly one local objective")
+        gate, program = self.tuning_witness
+        metrics = verdict.metrics_by_tier.get(gate, {})
+        timings = metrics.get("cycles_by_program", {})
+        checks = [c for c in verdict.checks if c.name.startswith(gate + "/")]
+        profile = metrics.get("profile_by_program", {}).get(program, {})
+        valid = (
+            len(checks) == 1 and checks[0].name == f"{gate}/{program}" and checks[0].passed
+            and metrics.get("fidelity") == "cycle-approx" and metrics.get("engine_build", {}).get("pinned")
+            and set(timings) == {program} and genuine_cycles(timings[program])
+            and profile.get("timing_complete") is True and profile.get("estimated_cycles") == timings[program]
+        )
+        if valid:
+            local = Verdict(True, (Check(program, True),), summary="Provisional single-case measurement",
+                            metrics=dict(metrics, cases_per_million_cycles=1e6 / timings[program], provisional=True))
+        else:
+            local = Verdict(False, summary="No verified single-case timing for this edit")
+        return {self.measure[0].tier.name: local.to_dict()}
+
+    def _publish(self, grader, verdict, run_dir, index):
+        name = grader.tier.name
+        if name not in self.ready_gates or index < 0:
+            return
+        launch = LAUNCH.get()
+        digest = launch.env.get("MERLIN_SNAPSHOT_DIGEST") if launch else None
+        if not digest or not verdict.passed or verdict.error or not verdict.checks or verdict.failing():
+            return
+        from merlin.agent.codex.transcript import write_json
+
+        folder = run_dir / "rounds" / f"{index:03d}" / "readiness"
+        write_json(folder / f"{self.graders.index(grader)}.json",
+                   dict(tier=name, digest=digest, checks=len(verdict.checks), completed_at=time.time()))
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         """Run tiers in order and stop after the first failed gate or group (unless ``complete``), then the measure
@@ -332,9 +378,15 @@ class Ladder:
         artifacts are concatenated.
         """
         verdict = self._ladder(workspace, round_index, run_dir)
+        if verdict.error:
+            return verdict
         if verdict.passed and self.measure:
-            measured = self._measure(workspace, round_index, run_dir)
+            measured = (self._witness_score(verdict) if self.tuning_witness
+                        else self._measure(workspace, round_index, run_dir))
             verdict = replace(verdict, measured=measured)
+            for name, row in measured.items():
+                if row.get("error"):
+                    return replace(verdict, passed=False, error=f"measurement {name}: {row['error']}")
         advisory = {g.tier.name: _advisory(g, workspace, round_index, run_dir) for g in self.advisory}
         return replace(verdict, advisory=advisory) if advisory else verdict
 
@@ -350,30 +402,25 @@ class Ladder:
             except (OSError, ManifestError):
                 parallel = False
 
-        def execute(grader):
-            start = time.monotonic()
-            try:
-                result = (self._isolated(grader, workspace, round_index, run_dir, "measure", self.measure) if parallel
-                          else _advisory(grader, workspace, round_index, run_dir))
-            except OSError as exc:
-                result = Verdict(False, tier=grader.tier.name, error=f"could not isolate measurement: {exc}").to_dict()
-            if parallel:
-                result["wall_seconds"] = round(time.monotonic() - start, 3)
-            return result
-
-        if not parallel:
-            results = [execute(grader) for grader in self.measure]
+        results = {}
+        if parallel:
+            for grader, verdict, elapsed in self._parallel_group(workspace, round_index, run_dir, self.measure,
+                                                                  "measure", self.parallel_measures):
+                row = replace(verdict, tier=grader.tier.name).to_dict()
+                results[grader.tier.name] = dict(row, wall_seconds=elapsed)
         else:
-            with ThreadPoolExecutor(max_workers=min(self.parallel_measures, len(self.measure))) as pool:
-                results = list(pool.map(
-                    lambda item: item[0].run(execute, item[1]),
-                    [(contextvars.copy_context(), grader) for grader in self.measure],
-                ))
-        return {grader.tier.name: result for grader, result in zip(self.measure, results, strict=True)}
+            for grader in self.measure:
+                row = _advisory(grader, workspace, round_index, run_dir)
+                results[grader.tier.name] = row
+                if row.get("error"):
+                    break
+        return results
 
     def _isolated(self, grader, workspace, round_index, run_dir, kind, peers):
         from merlin.oot.repository.versions import SNAPSHOT_IGNORE
 
+        if run_dir.resolve().is_relative_to(workspace.resolve()):
+            raise ValueError("isolated grading requires a run directory outside the candidate")
         directory = run_dir / kind / f"round-{round_index:03d}" / grader.tier.name
         directory.mkdir(parents=True, exist_ok=True)
         siblings = [str(directory.with_name(other.tier.name)) for other in peers if other is not grader]
@@ -384,8 +431,6 @@ class Ladder:
         with tempfile.TemporaryDirectory(dir=directory, prefix="tree-") as tmp:
             candidate = shutil.copytree(workspace, Path(tmp) / "candidate", ignore=SNAPSHOT_IGNORE, symlinks=True)
             isolated = replace(grader, env=env)
-            if kind == "measure":
-                return _advisory(isolated, candidate, round_index, directory)
             return isolated.grade(candidate, round_index, directory)
 
     def _gate_results(self, workspace, round_index, run_dir):
@@ -394,15 +439,70 @@ class Ladder:
             gates = list(peers)
             if not group or len(gates) == 1 or self.parallel_gates == 1:
                 for grader in gates:
-                    yield grader, grader.grade(workspace, round_index, run_dir), not group or grader is gates[-1]
+                    verdict = grader.grade(workspace, round_index, run_dir)
+                    self._publish(grader, verdict, run_dir, round_index)
+                    yield grader, verdict, not group or grader is gates[-1]
                 continue
 
-            with ThreadPoolExecutor(max_workers=min(self.parallel_gates, len(gates))) as pool:
-                futures = [pool.submit(contextvars.copy_context().run, self._isolated, grader,
-                                       workspace, round_index, run_dir, "gates", gates)
-                           for grader in gates]
-                for grader, future in zip(gates, futures, strict=True):
-                    yield grader, future.result(), grader is gates[-1]
+            for grader, verdict, _ in self._parallel_group(workspace, round_index, run_dir, gates,
+                                                            "gates", self.parallel_gates):
+                yield grader, verdict, grader is gates[-1]
+
+    def _parallel_group(self, workspace, round_index, run_dir, peers, kind, width):
+        """Collect all compiler failures in order, but stop peers on a broken grader."""
+        parent = LAUNCH.get() or Launch()
+        live: set[int] = set()
+        lock = threading.Lock()
+        aborted = threading.Event()
+
+        def started(pid):
+            parent.started(pid)
+            with lock:
+                if aborted.is_set():
+                    _kill_group(pid)
+                else:
+                    live.add(pid)
+
+        def finished(pid):
+            with lock:
+                live.discard(pid)
+            parent.finished(pid)
+
+        def execute(grader):
+            token = LAUNCH.set(replace(parent, started=started, finished=finished))
+            start = time.monotonic()
+            try:
+                if aborted.is_set():
+                    return None
+                verdict = self._isolated(grader, workspace, round_index, run_dir, kind, peers)
+            except Exception as exc:
+                verdict = Verdict(False, error=f"tier {grader.tier.name}: {type(exc).__name__}: {exc}")
+            finally:
+                LAUNCH.reset(token)
+            return grader, verdict, round(time.monotonic() - start, 3)
+
+        with ThreadPoolExecutor(max_workers=min(width, len(peers))) as pool:
+            # Start the checks that unblock authors first. Report the combined grade in declaration order.
+            order = list(range(len(peers)))
+            if kind == "gates":
+                order.sort(key=lambda i: peers[i].tier.name not in self.ready_gates)
+            tasks = {i: pool.submit(contextvars.copy_context().run, execute, peers[i]) for i in order}
+            futures = [tasks[i] for i in range(len(peers))]
+            for future in as_completed(futures):
+                result = future.result()
+                if result[1].error:
+                    aborted.set()
+                    for peer in futures:
+                        peer.cancel()
+                    with lock:
+                        for pid in live:
+                            _kill_group(pid)
+                    yield result
+                    return
+                if kind == "gates":
+                    self._publish(result[0], result[1], run_dir, round_index)
+            for future in futures:
+                yield future.result()
 
     def _ladder(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         checks: list[Check] = []

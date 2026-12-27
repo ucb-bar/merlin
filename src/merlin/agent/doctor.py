@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from merlin.agent.codex import version
-from merlin.agent.codex.overrides import cli_flags, helper_entries
+from merlin.agent.codex.overrides import cli_flags, config_entries
 from merlin.agent.codex.sandbox import PERMISSION_PROFILE, permission_profile
 from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.nodes import cpu
@@ -73,7 +73,10 @@ def _helpers(settings: CodexSettings) -> Check:
     command = version.binary(settings)
     if shutil.which(command[0]) is None:
         return Check(name, "skip", f"{command[0]} missing")
-    flags = cli_flags(helper_entries(settings.helpers))
+    # Render the same discovery switches as the study, without starting broker servers.
+    tools = dataclasses.replace(settings.tools, mcp=())
+    entries = config_entries(dataclasses.replace(settings, tools=tools))
+    flags = cli_flags(entries)
     for override in settings.config_overrides:
         flags += ["-c", override]
     with tempfile.TemporaryDirectory() as ws:
@@ -81,6 +84,10 @@ def _helpers(settings: CodexSettings) -> Check:
                               cwd=ws, capture_output=True, text=True, timeout=60)  # fmt: skip
     if proc.returncode != 0:
         return Check(name, "fail", (proc.stderr or proc.stdout).strip()[-300:])
+    exposed = [Path(row["path"]).parent.name for row in dict(entries)["skills.config"]
+               if f'/{Path(row["path"]).parent.name}/SKILL.md' in proc.stdout]
+    if exposed:
+        return Check(name, "fail", f"ambient skills exposed in the experiment prompt: {', '.join(exposed)}")
     offered = "spawn_agent" in proc.stdout
     if settings.helpers == 0:
         detail = "spawn_agent is still offered to the model" if offered else "spawn_agent is not offered to the model"
@@ -159,13 +166,26 @@ def _sandbox() -> Check:
     return Check("sandbox hides Merlin's source", "ok", f"{source}: Permission denied inside the sandbox")
 
 
+def _grader_probe() -> None:
+    """Exercise the symbolic input path in the exact interpreter used to grade."""
+    from merlin.runtime.abi import signature
+    from merlin.verification import reference, rows, whole_program
+
+    source = "func.func @forward(%x: tensor<2xi32>) -> tensor<2xi32> { return %x : tensor<2xi32> }"
+    inputs = whole_program.elements(signature(source))
+    _, (result,) = rows.Tensors(reference.parse(source), inputs).run()
+    if result.tolist() != [inputs.first[0], inputs.first[0] + 1] or not callable(rows.pairs):
+        raise RuntimeError("symbolic verifier lost input identity")
+    print(json.dumps({"passed": True}))
+
+
 def _grader_python() -> Check:
     from merlin.agent.config import GradeTier
     from merlin.agent.nodes.steps.grade import CommandGrader
 
     with tempfile.TemporaryDirectory() as d:
         script = Path(d) / "imports.py"
-        script.write_text("import json, merlin; print(json.dumps({'passed': True}))")
+        script.write_text("from merlin.agent.doctor import _grader_probe\n_grader_probe()\n")
         verdict = CommandGrader(GradeTier("doctor", ("{python}", str(script)), Path(d), 60)).grade(Path(d), 0, Path(d))
     return Check("graders can import Merlin", "ok" if verdict.passed else "fail", verdict.error or sys.executable)
 
@@ -209,10 +229,14 @@ def _broker_hides(
     return names, replies, (f"the agent's schema still offers {', '.join(exposed)}" if exposed else None)
 
 
-def _probe_design(spec: Path, deny: tuple[Path, ...]) -> Check:
-    """Exercise the same public path the author receives, including sandbox exclusions."""
+def _probe_design(spec: Path, deny: tuple[Path, ...], *, supplied: bool = False) -> Check:
+    """Use the same argument list and sandbox exclusions as the author."""
     name = "design_inspect reads the public compiler spec"
-    _, reply = _broker_calls("design", {}, deny, [("design_inspect", {"spec": str(spec)})])
+    bound = {"spec": spec} if supplied else {}
+    args = {} if supplied else {"spec": str(spec)}
+    _, (reply,), problem = _broker_hides("design", bound, deny, [("design_inspect", args)])
+    if problem:
+        return Check(name, "fail", problem)
     text = "".join(c.get("text", "") for c in reply.get("content", []))
     if reply.get("isError"):
         return Check(name, "fail", text.strip()[-300:])
@@ -264,6 +288,7 @@ def _probe_development(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
 
 
 PROBES: dict[str, Callable[[dict[str, Path], tuple[Path, ...]], Check]] = {
+    "design": lambda bound, deny: _probe_design(bound["spec"], deny, supplied=True),
     "circt": _probe_circt, "cca": _probe_cca, "development": _probe_development,
 }
 

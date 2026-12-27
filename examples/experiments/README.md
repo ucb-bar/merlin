@@ -1,79 +1,63 @@
 # Compiler experiments
 
-Pick **one YAML** and a design. Each file gives the starting compiler, comparison arms, CPU limit, authoring time per arm, repeats and output version. A repeat starts a new author. Grading can finish after the authoring clock stops.
+Choose one YAML and one design. Each entry in `configurations` runs once per repeat. Use `with` and `without` to change agent tools. Check the compiler profile and feedback separately. Removing the library tool alone leaves the optimized profile’s source files accessible. [Which tools does each author get?](../../docs/experiments.md)
 
-## Hardware control
+## Compare compiler levels
 
-The ISA labels every launch and setup command belonging to a hardware sequencer with ``hw_ctrl``.
-The design sets its default compiler permissions. To exclude hardware-controlled instructions
-in every arm, add one top-level setting to the study.
+| From scratch | 30 minutes, once | 4 hours, three repeats |
+|---|---|---|
+| EL1 · Native MLIR and LLVM | [Pilot](pilots/el1-native.yaml) | [Full](full/el1-native.yaml) |
+| EL2 · Generated compiler framework | [Pilot](pilots/el2-framework.yaml) | [Full](full/el2-framework.yaml) |
+| EL3 · RTL facts, replay, scheduling and transformations | [Pilot](pilots/el3-optimizer.yaml) | [Full](full/el3-optimizer.yaml) |
+| EL4 · EL3 plus expert analysis | [Pilot](pilots/el4-experts.yaml) | [Full](full/el4-experts.yaml) |
 
-```yaml
-exclude_hw_ctrl: true
-```
-
-Omitting this setting keeps the design restrictions. Setting it to false cannot re-enable a
-forbidden instruction. This leaves ordinary software loops and primitive commands available.
-Inspect ``compiler_use`` in ``merlin agent describe`` for the controlled, permitted and forbidden
-instruction IDs. A permitted instruction must still satisfy its operand and availability rules.
-
-## Full studies
-
-### Compare compiler levels
-
-Choose a single level. Each file runs three independent repeats from scratch with the same task, workload panels, grader, 15 CPUs and four hours per repeat. The score measures the share of hardware peak. Running all four files produces twelve runs. To interleave the levels, run the same repeat index for each file before advancing to the next index.
-
-| Study | Compiler and tools |
-|---|---|
-| [EL1 · Native](full/el1-native.yaml) | Upstream MLIR and LLVM, no Merlin broker tools |
-| [EL2 · Framework](full/el2-framework.yaml) | Generated dialect, placed IR, frontend and host runtime |
-| [EL3 · RTL diagnosis](full/el3-rtl-diagnosis.yaml) | EL2 plus CIRCT facts and bottleneck diagnosis, with CCA disabled |
-| [EL4 · Optimization tools](full/el4-optimization-tools.yaml) | Scheduling, library feedback, development replay and CCA with a verified expert catalog |
-
-### Develop a compiler or compare team policies
-
-These studies measure speedup against a qualified baseline. For example, el3-no-cca runs one staged development trial. Use el3-rtl-diagnosis for the matched comparison above.
-
-All start from a fresh scaffold with 15 CPUs and four hours **per arm per repeat**. The compiler-panel evaluator currently runs on Gemmini.
-
-| File | Question | Runs |
-|---|---|---:|
-| [el3-no-cca](full/el3-no-cca.yaml) | How well does a fresh compiler do without expert kernels? | 1 |
-| [el3-team-no-cca](full/el3-team-no-cca.yaml) | What can a team do when it can tune passing families early? | 1 |
-| [el3-fixed-allocation](full/el3-fixed-allocation.yaml) and [el3-adaptive-allocation](full/el3-adaptive-allocation.yaml) | With up to three authors, does reassigning work help? | 1 each |
-| [el3-add-tools](full/el3-add-tools.yaml) | What changes as we add scheduling, transformations, then expert access? | 4 |
-
-The level number selects a base set of tools. Each arm can add or remove tools and select a compiler environment. For example, `{level: 3, without: [cca]}` removes expert access. Logs abbreviate this as `EL3-cca`. The levels use the current compiler infrastructure. Historical paper numbers require a separate comparison.
+Each author has 15 CPUs. Compare the same repeat across levels before starting the next repeat. The four levels share a grader and score performance as a share of hardware peak. The pilots run each configuration once for quick feedback. Use the full runs to measure repeatability.
 
 ## Focused pilots
 
-| File | Start and comparison | Minutes per arm | Runs |
-|---|---|---:|---:|
-| [compiler-smoke](pilots/compiler-smoke.yaml) | Fresh compiler, public checks, separate final cases | 15 | 1 |
-| [coordination-solo](pilots/coordination-solo.yaml), [coordination-delegated](pilots/coordination-delegated.yaml), [coordination-specialists](pilots/coordination-specialists.yaml) | Same frozen compiler with one author, two helpers or two independent authors | 3 | 1 each |
-| [cca-on-vs-off](pilots/cca-on-vs-off.yaml) | Same frozen compiler with and without expert access | 10 | 2 |
-| [scheduling-single-shape](pilots/scheduling-single-shape.yaml) | Generated compiler, time to a 10% cycle reduction on one shape | 30 | 6 |
-| [scheduling-multi-shape](pilots/scheduling-multi-shape.yaml) | Generated compiler, scheduling access across several shapes | 30 | 12 |
-| [transformation-library](pilots/transformation-library.yaml) | Generated compiler, transformation library access | 40 | 6 |
+| Question | Starting compiler | Minutes per configuration |
+|---|---|---:|
+| [Can the compiler build and run?](pilots/compiler-smoke.yaml) | Fresh | 15 |
+| [Do RTL facts and diagnosis help?](pilots/el2-rtl-diagnosis.yaml) Compare with EL2 | Fresh | 30 |
+| [Does dispatch exploration help?](pilots/el2-dispatch.yaml) Compare with EL2 plus RTL | Fresh | 30 |
+| [Time to 10% fewer cycles](pilots/scheduling-single-shape.yaml) | Generated, one public shape | 30 |
+| [Does scheduling generalize?](pilots/scheduling-multi-shape.yaml) | Generated, four public shapes | 30 |
+| [Do scheduling and the library reinforce each other?](pilots/transformation-library.yaml) | Generated, four tool combinations | 30 |
+| [Does CCA help?](pilots/cca-on-vs-off.yaml) | Frozen EL3 compiler | 10 |
+| [Solo](pilots/coordination-solo.yaml), [delegated](pilots/coordination-delegated.yaml) or [specialists](pilots/coordination-specialists.yaml) | Same frozen compiler | 3 |
 
-A generated seed measures improvement to an existing compiler. Development and held-out matrix products are listed as M×K×N. A frozen pilot requires `--continue-from RUN COMMIT` at launch. Keep that pair fixed across the comparison. CCA requires a verified `MERLIN_EXPERT_CATALOG` during preparation.
+Use the same `--continue-from RUN COMMIT` for both sides of a frozen comparison. Generated pilots derive PyTorch inputs from M×K×N triples and keep the held-out shapes private. CCA requires a verified `MERLIN_EXPERT_CATALOG`.
+
+## Team experiments
+
+These four-hour development studies use a qualified baseline by default. Choose [one staged compiler](full/el3-no-cca.yaml), [early team tuning](full/el3-team-no-cca.yaml), [fixed](full/el3-fixed-allocation.yaml) or [adaptive](full/el3-adaptive-allocation.yaml) specialist assignments. [Incremental tools](full/el3-add-tools.yaml) tests scheduling, library access and CCA in sequence.
 
 ## Preview, prepare and launch
 
-Run these commands from the repository root. The preview expands the exact settings without starting agents. The smoke study also accepts `--design atlas` and `--design mx_gemmini`. Their simulator manifests specify different evaluator interfaces. Compare arms within one design and evaluator.
-
 ```sh
-study=examples/experiments/full/el3-team-no-cca.yaml
+study=examples/experiments/pilots/el3-optimizer.yaml
 merlin agent describe "$study" --design gemmini
+merlin agent describe "$study" --design gemmini --expanded
 ```
 
-Add `--expanded` to see the full grading commands and input roles under `preparation`. Supply these with environment variables, repeated `--input NAME=PATH` options, or `--reuse-inputs` with a previous receipt. Preparation validates and pins the inputs again.
+Supply each required input with `--input NAME=PATH` or reuse the data in a preparation receipt. Merlin validates the inputs again. Reusing inputs leaves a fresh compiler empty.
 
 ```sh
 prep=$(merlin agent prepare "$study" --design gemmini --reuse-inputs "$PREVIOUS_PREP")
 merlin agent study "$study" --design gemmini --prepared-inputs "$prep" --plan
 ```
 
-Remove `--plan` to launch. The default output is `out/experiments/<design>/<study>/runs/<UTC>-<study>-v2/`. Set `output: {root: out/my-study, version: 3}` to choose another root and version. The preparation receipt binds the selected design, study, defaults, prompt and inputs.
+Remove `--plan` to launch. Use `--evaluate-frozen` after authoring for deferred final grades. The [agent reference](../../src/merlin/agent/README.md) covers continuation and grading.
 
-To define a study, copy the closest YAML and change its controls. The filename becomes the study name. The [task](../../src/merlin/agent/prompts/turns/compiler.md), [evaluator selection](../../src/merlin/agent/experiments/recipes.py) and grading commands are shared. A missing evaluator stops preparation. The [agent guide](../../src/merlin/agent/README.md) explains how the broker and grader isolate each arm.
+## Hardware control
+
+To require the compiler to issue the underlying commands itself, select this study policy.
+
+```yaml
+compiler:
+  hardware_control: forbidden
+```
+
+The default is `allowed`. The preview shows affected IDs under `compiler_use`. Both setup and launch instructions are covered. Neither policy enables reserved or disabled forms. Legacy `exclude_hw_ctrl` booleans remain readable. Specifying both settings is an error.
+
+Copy one recipe to create a study. Its filename supplies the name. Set `output: {root: out/my-study, version: 3}` to choose a location. Runs use a UTC timestamp and version. The [smoke pilot](pilots/compiler-smoke.yaml) also supports Atlas and MX-Gemmini through their own evaluators.

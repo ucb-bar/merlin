@@ -37,6 +37,15 @@ def _state(*verdicts, final=None):
 # ---- levels --------------------------------------------------------------------------------
 
 
+def test_capped_feedback_includes_other_failing_tiers():
+    from merlin.agent.nodes.steps.brief import MAX_FAILURES
+
+    repeated = [Check(f"panel/op_{i}", False, "same problem") for i in range(MAX_FAILURES)]
+    other = Check("offload/detail", False, "another obligation")
+    text = build(_state(_verdict(checks=[*repeated, other])))
+    assert "another obligation" in text and "... and 1 more" in text
+
+
 def test_the_levels_are_ordered_and_checks_is_todays_brief():
     assert list(FEEDBACK_LEVELS) == ["verdict", "checks", "performance", "profile"]
     state = _state(_verdict(by_tier={"probe": PROBE}))

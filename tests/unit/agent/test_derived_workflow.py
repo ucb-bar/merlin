@@ -87,13 +87,15 @@ def test_timing_only_derivation(timing):
             return {"timing": path} if key == "development" else {}
 
         def validate(self):
-            assert len(self.tiers) == 5
+            assert len(self.tiers) == 6
 
         oot = SimpleNamespace(design_input="design")
         inputs = {"design": DESIGNS / "atlas/spec"}
 
     base = Base(
-        (GradeTier("common", ("check",), path.parent, gate_group="correctness"),)
+        (GradeTier("common", ("check",), path.parent, gate_group="correctness"),
+         GradeTier("release", ("python", "-m", "merlin.oot", "rtl-checks", "--families", "a,b"),
+                   path.parent, gate_group="correctness"))
     )
     items = [
         dict(tiers=["common"], early_tuning=True),
@@ -102,6 +104,18 @@ def test_timing_only_derivation(timing):
     ]
     extended, stages, r = workflow.derive(base, items)
     assert list(stages[1]["specialists"]) == ["vpu-activation", "vpu-tail"]
+    assert "release" in r["release_gates"]
+    assert all("release" in stage["tiers"] for stage in stages)
+    from merlin.agent.nodes.steps.grade import Check, Verdict
+    from merlin.agent.recovery import readiness
+
+    # The second family lacks any positive evidence. Only the first can start.
+    verdict = Verdict(False, (Check("common/one", True), Check("vpu-activation-ready/one", True),
+                              Check("release/b", False)))
+    requirements = stages[0]["early_specialists"]
+    assert readiness(requirements, verdict) == {"vpu-activation": [], "vpu-tail": ["vpu-tail-ready"]}
+    broken = Verdict(False, verdict.checks, error="grader exception")
+    assert all(readiness(requirements, broken).values())
     for name, role in stages[1]["specialists"].items():
         assert "aten.relu.default" in role["goal"]
         assert stages[0]["early_specialists"][name] == ["common", name + "-ready"]
@@ -109,6 +123,17 @@ def test_timing_only_derivation(timing):
         assert r["families"][name]["witnesses"] == 1
     assert sum("--catalog-baseline" in t.argv for t in extended.tiers) == 2
     assert sum("--development-family" in t.argv for t in extended.tiers) == 2
+
+    from merlin.agent.config import Objective
+    for stage in items[1:]:
+        stage["objective"]["metric"] = "peak_percent"
+    peak, stages, _ = workflow.derive(base, items)
+    assert all("--catalog-baseline" not in t.argv for t in peak.tiers)
+    team = Objective(**stages[1]["objective"])
+    assert team.tiers == ("vpu-activation-speed", "vpu-tail-speed")
+    assert not team.minimums
+    assert team.for_tier(team.tiers[1]).tiers == ("vpu-tail-speed",)
+    assert Objective(**stages[2]["objective"]).tiers == ("model", *team.tiers)
 
 
 def test_priority_keeps_lead_and_resume_order():

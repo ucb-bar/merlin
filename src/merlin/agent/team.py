@@ -17,6 +17,7 @@ from merlin.agent.nodes.steps.brief import TEAM_FEEDBACK
 from merlin.agent.nodes.steps.grade import Verdict
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.study import Job, in_processes
+from merlin.common import cpu_pool
 from merlin.oot.repository import versions
 
 log = logging.getLogger("merlin.agent")
@@ -28,8 +29,12 @@ def run_generation(driver, stage, state, generation, seed) -> str:
 
 
 def author_width(driver, stage, workers):
-    """Bound both regular and provisional teams. Repair counts as one author."""
-    return min(driver.parallel or workers, stage.max_concurrent_authors or workers, workers)
+    """Allow one writer per disjoint assignment, including the repair lead.
+
+    The CPU allowance is an upper bound on authors. Simulator jobs share
+    the whole pool and can borrow otherwise unused slots between turns.
+    """
+    return min(driver.parallel or workers, stage.max_concurrent_authors or workers, workers, cpu_pool.capacity())
 
 
 def integration_width(stage, baseline):
@@ -175,7 +180,7 @@ class Team:
         brief = driver._brief(stage, self.state, self.seed, generation=self.generation["index"], arm=index,
                               replay=bool(public), witnesses=public.get("timing", ()), dense_cases=public.get("cases", ()))
         assigned = stage.case_tiers[index]
-        objective = dataclasses.replace(stage.objective, tier=assigned[0], minimums={})
+        objective = stage.objective.for_tier(assigned[0])
         tiers = tuple(tier for tier in config.tiers if not tier.measure or tier.name in assigned)
         config = dataclasses.replace(config, stage_brief=brief, tiers=tiers, objective=objective,
                                      grade_seed=False, prioritize_checks=True,
@@ -215,10 +220,10 @@ class Team:
                 if row.same_as is not None and run.round(row.same_as).commit in self.proposals:
                     continue
                 grade = row.verdict_obj
-                objective = dataclasses.replace(self.stage.objective, minimums={})
+                objective = self.stage.objective
                 if not row.audit.get("clean", True) or not grade.passed or grade.error:
                     continue
-                scores = {name: stages.metric(grade, dataclasses.replace(objective, tier=name))
+                scores = {name: stages.metric(grade, objective.for_tier(name))
                           for name in self.stage.case_tiers[index]}
                 if self.stage.keep_verified_improvements:
                     scores = {name: value for name, value in scores.items()
@@ -348,7 +353,7 @@ class Team:
             cfg = stages.stage_config(driver.plan, stage, path, seed=driver._seed(self.incumbent),
                                       brief="\n".join(prompts), budget={"max_rounds": stage.reconcile_rounds,
                                       "min_rounds": 1})
-            objective = dataclasses.replace(stage.objective, tier=next(iter(best)), minimums={})
+            objective = stage.objective.for_tier(next(iter(best)))
             cfg = driver._with_deadlines(dataclasses.replace(cfg, objective=objective, grade_seed=False))
             job = Job("reconcile", path, status, stages._run_arm,
                       (cfg, status == "resume", driver._others(path, keep=[evidence]), driver.architect))
@@ -376,7 +381,7 @@ class Team:
         stage = self.stage
         objective = stage.objective
         error = stages.grade_error(grade, objective)
-        scores = {name: stages.metric(grade, dataclasses.replace(objective, tier=name, minimums={}))
+        scores = {name: stages.metric(grade, objective.for_tier(name))
                   if grade.measured.get(name, {}).get("passed") else None
                   for name in dict.fromkeys((*objective.tiers, *sum(stage.case_tiers, ())))}
         if proposal is None:

@@ -235,7 +235,8 @@ def test_the_broker_removes_its_scratch_when_the_session_ends(tmp_path):
 # ---- CPU classes ------------------------------------------------------------------------------
 
 
-def test_priority_is_read_by_name_or_number_and_passed_or_held():
+def test_priority_is_read_by_name_or_number_and_passed_or_held(tmp_path, monkeypatch):
+    monkeypatch.setenv(cpu_pool.POOL_ENV, str(tmp_path / "pool"))
     assert cpu.priority(environ={"MERLIN_CPU_PRIORITY": "check"}) == cpu_pool.CHECK
     assert cpu.priority(environ={"MERLIN_CPU_PRIORITY": "0"}) == cpu_pool.AGENT
     assert cpu.priority(cpu_pool.PREPARE, environ={"MERLIN_CPU_PRIORITY": "nonsense"}) == cpu_pool.PREPARE
@@ -264,6 +265,7 @@ def test_the_agents_blocking_run_takes_a_check_slot_in_the_session_scratch(tmp_p
         return execution.RunReport("spike-timing", options["seed"], [], [])
 
     monkeypatch.setattr(execution, "run", fake_run)
+    monkeypatch.setenv(cpu_pool.POOL_ENV, str(tmp_path / "pool"))
     monkeypatch.setenv(SCRATCH_ENV, str(tmp_path))
     monkeypatch.setenv("MERLIN_CPU_PRIORITY", "CHECK")
     broker = Broker([TOOLS["oot"]], _workspace(tmp_path), [], None)

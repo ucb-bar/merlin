@@ -943,17 +943,15 @@ class StageDriver:
             if stage.grade_seed:
                 grades = self._grades(stage, st, [seed.relabel("seed")])
                 seed_grade = grades["seed"]
-                timing_required = stage.objective is not None and (stage.team or stage.objective.target is not None)
                 missing = None
-                if qualifying and stage.team:
-                    for name in (name for group in stage.case_tiers for name in group):
+                if qualifying and seed_grade.passed and stage.objective:
+                    for name in stage.objective.tiers:
                         result = seed_grade.measured.get(name) or {}
-                        objective = dataclasses.replace(stage.objective, tier=name, minimums={})
+                        objective = stage.objective.for_tier(name)
                         if not result.get("passed") or result.get("error") or metric(seed_grade, objective) is None:
                             missing = name
                             break
-                if qualifying and (self._grader_error(stage, grades) or not seed_grade.passed or missing
-                                   or (timing_required and metric(seed_grade, stage.objective) is None)):
+                if qualifying and (self._grader_error(stage, grades) or not seed_grade.passed or missing):
                     measure = (seed_grade.measured.get(missing or stage.objective.tier) or {}) if stage.objective else {}
                     detail = seed_grade.error or measure.get("error") or measure.get("summary") or seed_grade.summary
                     if missing:
@@ -1044,18 +1042,28 @@ class StageDriver:
             bound = config.bound("development")
             public = json.loads(bound["assignment"].read_text()) if "assignment" in bound else {}
             brief = self._brief(stage, st, seed, generation=g, arm=k, assignment=assignment,
-                                replay="assignment" in bound, witnesses=public.get("timing", ()),
+                                replay="assignment" in bound, witnesses=(*public.get("functional", ()), *public.get("timing", ())),
                                 dense_cases=public.get("cases", ()))
             config = dataclasses.replace(config, stage_brief=brief, seed_grade=self._seed_grade(stage, st, seed))
             deny = self._others(run_dir, planned=arm_dirs)
             jobs.append(Job(f"{stage.name} gen {g} arm {k}", run_dir, status, _run_arm,
                             (config, status == "resume", deny, self.architect)))  # fmt: skip
-        failed = self._launch(jobs, min(self.parallel or stage.arms, stage.arms))
+        if stage.early_tuning and stage.early_specialists:
+            from merlin.agent.early import launch
+
+            failed = launch(self, stage, gen, jobs, arm_dirs[0])
+        else:
+            failed = self._launch(jobs, min(self.parallel or stage.arms, stage.arms))
         for arm, run_dir in zip(gen["arms"], arm_dirs, strict=True):
             arm.update(self._outcome(run_dir, f"arm-{arm['arm']}"))
         for job, why in failed:
             log.error("%s failed: %s", job.name, why)
+            if job.run_dir not in arm_dirs:
+                gen["concurrent"]["workers"][job.name]["error"] = why
+                return "interrupted"
             next(a for a in gen["arms"] if a["run_dir"] == str(job.run_dir))["error"] = why
+        if failed and gen.get("concurrent"):
+            return "interrupted"
         if any(a["status"] != "done" for a in gen["arms"]) and not self._grading_expired():
             log.error("stage %s gen %d: an arm did not finish; starting again with --resume resumes it", stage.name, g)
             return "interrupted"
@@ -1082,10 +1090,10 @@ class StageDriver:
             self._save()
         label = gen["selection"]["winner"]
         winner = Candidate.from_dict(gen["candidates"][label]) if label else None
-        if winner is None and stage.early_specialists and not self._grading_expired():
+        if stage.early_specialists and (winner is None or gen.get("concurrent", {}).get("workers")) and not self._grading_expired():
             from merlin.agent.recovery import recover
 
-            winner = recover(self, stage, st, gen)
+            winner = recover(self, stage, st, gen, winner)
             if winner == "interrupted":
                 return "interrupted"
         if winner is not None:
@@ -1135,9 +1143,15 @@ class StageDriver:
                                        for case in record["families"][family]})
             if set(cases).intersection(timing):
                 raise ConfigError("dense and timing assignments need distinct case identifiers")
-            if cases or timing:
+            from merlin.agent.public_cases import assignments
+
+            functional = assignments(self.plan.base, {row["family"] for row in timing.values()})
+            if functional.keys() & (set(cases) | set(timing)):
+                raise ConfigError("public functional and timing cases need distinct identifiers")
+            if cases or timing or functional:
                 path = config.run_dir / "development-assignment.json"
                 write_json(path, {"panel_sha256": sha256_file(inputs["panel"]) if dense else None, "cases": cases, "timing": timing,
+                                  "functional": functional,
                                   "timing_sha256": sha256_file(inputs["timing"]) if timing else None})
                 bound += (BoundInput("development", "assignment", "stage assignment", path),)
         return dataclasses.replace(config, optimization_guides=guides, tool_inputs=bound)
@@ -1482,6 +1496,10 @@ class StageDriver:
             env["MERLIN_EXECUTION_RECEIPTS"] = str(executions)
         for grader in (*ladder.graders, *ladder.measure, *ladder.advisory):
             grader.env.update(env)
+            if seed is not None and "--baseline-from-env" in grader.tier.argv:
+                # The controller compiles both trees. The paired evaluator hides each
+                # tree from the other when it builds their separate sandboxes.
+                grader.env["MERLIN_LOOP_DENY"] = os.pathsep.join(str(p) for p in deny if p != baseline.resolve())
             if grader.tier.final:  # a held-out tier: the run's evaluation seed, as the architect's final grade
                 grader.env["MERLIN_FINAL"] = "1"
                 if held_out:

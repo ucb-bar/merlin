@@ -126,6 +126,7 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
         check_inputs(dense, study, environment)
     phase_inputs = {name: _phase_inputs(load_bundle(environment[name])) for name in bundles}
     bundle_digests = {name: sha256_file(Path(environment[name]) / "bundle.json") for name in bundles}
+    target = read_settings(study).get("design")
     files = {}
     for name, filename in roles["files"].items():
         path = Path(environment[name])
@@ -137,7 +138,7 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
 
             validate(path)
         if name in PANEL_VARIABLES and PANEL_VARIABLES[name] == filename:
-            files[name] = _panel_digest(name, path, bundle_digests.get(roles.get("development")))
+            files[name] = _panel_digest(name, path, bundle_digests.get(roles.get("development")), target=target)
         elif filename is None and path.is_dir():
             from merlin.common.cache import tree_digest
 
@@ -177,7 +178,7 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
             "compiler_preflight_passed": doctor_exit == 0 and free_bytes >= minimum and distinct is not False}
 
 
-def _panel_digest(variable, path, development_bundle):
+def _panel_digest(variable, path, development_bundle, *, target=None):
     leaf = PANEL_VARIABLES[variable]
     catalog = path / leaf if leaf else path
     digest = sha256_file(catalog)
@@ -188,6 +189,12 @@ def _panel_digest(variable, path, development_bundle):
         panel = json.loads(catalog.read_text())
         if panel.get("schema") != SCHEMA or not panel.get("families"):
             raise ValueError("expected a prepared study timing panel")
+        if target:
+            from merlin.contracts import load_design
+            from merlin.oot.grading.input import design_path
+
+            if panel.get("target") != target or panel.get("design_sha256") != load_design(design_path(target)).sha256:
+                raise ValueError(f"{variable} does not match the selected design spec. Regenerate the timing panel.")
         public = variable == "MERLIN_DEVELOPMENT_TIMING_WITNESSES"
         if bool(panel.get("development")) != public:
             raise ValueError(f"{variable}: timing panel has the wrong development status")
@@ -234,7 +241,9 @@ def _prompt_digests(path, *, variant=None):
              for key in ("prompt_file", "instructions_file") if key in settings}
     if raw.get("loop") == "compiler" and not (settings.get("prompt") or settings.get("prompt_file")):
         files["compiler"] = sha256_bytes(text("turns/compiler").encode())
-    if raw.get("exclude_hw_ctrl"):
+    from .config import excludes_hardware_control
+
+    if excludes_hardware_control(raw):
         files["controller_policy"] = sha256_bytes(text("developer/controller-policy").encode())
     if "development" in settings.get("tools", ()):
         from merlin.agent.nodes.tools.development import guides_for

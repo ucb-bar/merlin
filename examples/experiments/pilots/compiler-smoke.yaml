@@ -1,7 +1,7 @@
 # Check compilation, exact results and a separate held-out panel.
 experiment: smoke
 start: fresh
-arms:
+configurations:
   - {level: 2}
 cpu_budget: 15
 authoring_seconds: 900

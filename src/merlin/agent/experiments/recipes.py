@@ -7,10 +7,10 @@ import os
 from pathlib import Path
 
 from merlin.agent.config import (
-    DEFAULT_FEEDBACK_LEVEL, ConfigError, _merge_settings, _settings_stack, run_variants, validate_feedback,
+    DEFAULT_FEEDBACK_LEVEL, ConfigError, _merge_settings, _read_settings, _settings_stack, excludes_hardware_control, run_variants, validate_feedback,
 )
 from merlin.agent.nodes.tools import TOOLS
-from merlin.agent.experiments import resolve
+from merlin.agent.experiments import LEVELS, resolve
 from merlin.common.paths import repo_root
 
 _DEFAULTS = Path(__file__).with_name("defaults")
@@ -24,7 +24,7 @@ _STARTS = {
     "scheduling-ablation": "generated",
     "library": "generated",
 }
-_CONTROLS = {"arms", "cpu_budget", "authoring_seconds", "repeats", "output"}
+_CONTROLS = {"configurations", "cpu_budget", "authoring_seconds", "repeats", "output"}
 
 
 def _validate(raw):
@@ -34,10 +34,9 @@ def _validate(raw):
     required = _CONTROLS | {"experiment", "start"}
     if _STARTS[kind] == "generated":
         required.update(("development", "held_out"))
-    optional = {"team": {"allocation"}, "coordination": {"authors"}}.get(kind, set())
-    optional.add("exclude_hw_ctrl")
-    if type(raw.get("exclude_hw_ctrl", False)) is not bool:
-        raise ConfigError("exclude_hw_ctrl must be true or false")
+    optional = {"team": {"allocation", "score"}, "coordination": {"authors"}}.get(kind, set())
+    optional.update(("compiler", "exclude_hw_ctrl"))
+    excludes_hardware_control(raw)
     if missing := required - raw.keys():
         raise ConfigError(f"missing experiment fields {sorted(missing)}")
     if extra := raw.keys() - required - optional:
@@ -47,22 +46,33 @@ def _validate(raw):
     for field in ("cpu_budget", "authoring_seconds", "repeats"):
         if type(raw[field]) is not int or raw[field] < 1:
             raise ConfigError(f"{field} must be a positive integer")
-    if not isinstance(raw["arms"], list) or not raw["arms"]:
-        raise ConfigError("arms must be a nonempty list")
-    for arm in raw["arms"]:
+    if not isinstance(raw["configurations"], list) or not raw["configurations"]:
+        raise ConfigError("configurations must be a nonempty list")
+    for arm in raw["configurations"]:
         keys = {"level", "with", "without", "run", "feedback", "feedback_level"}
         if not isinstance(arm, dict) or type(arm.get("level")) is not int or arm.keys() - keys:
-            raise ConfigError(f"invalid experiment arm {arm}")
+            raise ConfigError(f"invalid experiment configuration {arm}")
         for field in ("with", "without", "feedback"):
             values = arm.get(field, [])
             if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
                 raise ConfigError(f"{field} must be a list of names")
             if len(set(values)) != len(values):
-                raise ConfigError(f"duplicate name in arm.{field}")
+                raise ConfigError(f"duplicate name in configuration.{field}")
+        if kind == "levels":
+            if arm["level"] not in LEVELS:
+                raise ConfigError(f"unknown level {arm['level']}")
+            if arm["level"] >= 3 and arm.get("run") != "optimized":
+                raise ConfigError("EL3 and EL4 require the optimized compiler profile")
+            if arm["level"] == 2 and arm.get("run") not in ("framework", "informed", "explorer"):
+                raise ConfigError("EL2 requires the framework, informed or explorer compiler profile")
+            if arm["level"] == 1 and arm.get("run") is not None:
+                raise ConfigError("EL1 requires the native compiler profile")
     if raw.get("authors", "solo") not in ("solo", "delegated", "specialists"):
         raise ConfigError("authors must be solo, delegated or specialists")
     if raw.get("allocation", "adaptive") not in ("fixed", "adaptive"):
         raise ConfigError("allocation must be fixed or adaptive")
+    if raw.get("score", "speedup") not in ("speedup", "peak_percent"):
+        raise ConfigError("score must be speedup or peak_percent")
     return kind
 
 
@@ -141,7 +151,7 @@ def _dense(settings, raw, spec):
 
 
 def treatments(settings):
-    """Resolve each arm against its own task tools before any inputs are materialized."""
+    """Resolve each configuration against its own task tools before any inputs are materialized."""
     variants = run_variants(settings)
     seen = set()
     for arm in settings["arms"]:
@@ -166,17 +176,17 @@ def treatments(settings):
         )
         key = (grant.level.number, frozenset(grant.names), grant.feedback_level, frozenset(grant.feedback))
         if key in seen:
-            raise ConfigError(f"duplicate experiment arm {grant.id}, use repeats for independent trials")
+            raise ConfigError(f"duplicate experiment configuration {grant.id}, use repeats for independent trials")
         seen.add(key)
         yield run, grant
 
 
 def preview(settings):
     """Summarize the effective grants and gates without reading private inputs."""
-    arms = []
+    configurations = []
     for run, grant in treatments(settings):
         tiers = run["grader"]["tiers"]
-        arms.append({
+        configurations.append({
             "id": grant.id,
             "tools": list(grant.names),
             "stages": {s["name"]: s["tiers"] for s in run["stages"]},
@@ -186,11 +196,12 @@ def preview(settings):
     from merlin.contracts.isa.policy import restrictions
 
     design = load_design(repo_root() / "examples/designs" / settings["design"] / "spec")
-    exclude = settings["run"].get("exclude_hw_ctrl", False)
+    exclude = excludes_hardware_control(settings["run"])
     blocked = {rule.instruction for rule in restrictions(design, exclude_hw_ctrl=exclude)}
     rows = design.isa["instructions"]
     return {
         "compiler_use": {
+            "hardware_control": "forbidden" if exclude else "allowed",
             "exclude_hw_ctrl": exclude,
             "hw_ctrl": [row["id"] for row in rows if row.get("hw_ctrl")],
             "forbidden": [row["id"] for row in rows if row["id"] in blocked],
@@ -198,8 +209,8 @@ def preview(settings):
         },
         "study": settings["name"], "design": settings["design"], "start": settings["start"],
         "authoring_seconds": settings["authoring_seconds"], "cpu_budget": settings["cpu_budget"],
-        "repeats": settings["repeats"], "runs": len(arms) * settings["repeats"],
-        "output": settings["output"], "arms": arms,
+        "repeats": settings["repeats"], "runs": len(configurations) * settings["repeats"],
+        "output": settings["output"], "configurations": configurations,
         "model": settings["run"]["codex"]["model"],
         "effort": settings["run"]["codex"]["effort"],
     }
@@ -211,9 +222,30 @@ def expand(path, raw):
     template = "full" if kind == "compiler" else kind
     if evaluation["suite"] != "compiler-panels":
         template = "pilot"
-    settings, sources = _settings_stack(_DEFAULTS / f"{template}.yaml")
+    peak_team = template == "team" and raw.get("score") == "peak_percent"
+    name = "team-peak" if peak_team else template
+    settings, sources = _settings_stack(_DEFAULTS / f"{name}.yaml")
+    if template == "coordination":
+        # A focused continuation grades only its declared stage. Inherited full-study
+        # tiers would otherwise require unrelated reference compilers and timings.
+        grader = settings["run"]["grader"]
+        active = set(settings["run"]["stages"][0]["tiers"])
+        grader["tiers"] = [tier for tier in grader["tiers"] if tier["name"] in active]
+    if peak_team:
+        # Both the single-author and team studies use the same peak measurements.
+        peak = _DEFAULTS / "peak.yaml"
+        overlay = _read_settings(peak)
+        overlay.pop("extends")
+        settings = _merge_settings(settings, overlay)
+        sources = (*sources, peak)
+        for stage in settings["run"]["stages"]:
+            if "objective" in stage:
+                stage["objective"].pop("minimums", None)
     spec = os.path.relpath(file.parents[1] / "spec", path.parent)
     bindings = {"@spec": spec, "@library": os.path.relpath(repo_root() / "lib/transformations", path.parent),
+                "@compiler_interface": os.path.relpath(
+                    _DEFAULTS.parent.parent / "prompts/developer/compiler-interface.md", path.parent
+                ),
                 "@rtl": evaluation.get("rtl")}
 
     def bind(value):
@@ -225,14 +257,20 @@ def expand(path, raw):
 
     settings = bind(settings)
     settings.update({key: raw[key] for key in sorted(_CONTROLS)}, name=path.stem, design=target)
+    settings["arms"] = settings.pop("configurations")
     # A standalone level exposes only its selected compiler and tool bindings.
-    if kind == "levels" and len(raw["arms"]) == 1:
+    if "runs" in settings and len(raw["configurations"]) == 1:
         (selected, _), = treatments(settings)
         settings["run"] = selected
         settings.pop("runs")
-        settings["arms"] = [{k: v for k, v in raw["arms"][0].items() if k != "run"}]
+        settings["arms"] = [{k: v for k, v in raw["configurations"][0].items() if k != "run"}]
     run = settings["run"] = _configure_authors(settings["run"], raw)
-    run.update(name=path.stem, design=target, exclude_hw_ctrl=raw.get("exclude_hw_ctrl", False))
+    if template == "team":
+        from merlin.agent.nodes.tools.checkpoint import MAX_REPLAYS
+
+        # One interactive lane alongside a bounded batch of independent public checks.
+        run["codex"]["jobs"] = min(raw["cpu_budget"], MAX_REPLAYS + 1)
+    run.update(name=path.stem, design=target, exclude_hw_ctrl=excludes_hardware_control(raw))
     for variant in (run, *settings.get("runs", {}).values()):
         if "oot" in variant:
             variant["oot"]["target"] = target
@@ -246,6 +284,8 @@ def expand(path, raw):
     if "rtl" not in evaluation and template in ("team", "full", "smoke", "coordination"):
         raise ConfigError("the evaluator must name an RTL confirmation engine")
     for _, grant in treatments(settings):
+        if "design" in grant.names:
+            task.setdefault("tool_inputs", {})["design"] = {"spec": spec}
         if "cca" in grant.names:
             inputs = task.setdefault("tool_inputs", {})
             inputs["cca"] = dict(target=spec, facts="$MERLIN_RTL_FACTS", expert_catalog="$MERLIN_EXPERT_CATALOG")
@@ -254,4 +294,7 @@ def expand(path, raw):
             task.setdefault("tool_inputs", {})["schedule"] = {"design": spec}
         if "transformations" in grant.names:
             task.setdefault("tool_inputs", {})["transformations"] = {"spec": spec}
-    return settings, (path, *sources, file, Path(__file__))
+    # A changed grant must invalidate old preparation receipts even when the YAML is unchanged.
+    definitions = Path(__file__).parent
+    grants = [definitions / "__init__.py", *sorted(definitions.glob("level*.py"))]
+    return settings, (path, *sources, file, *grants, Path(__file__))

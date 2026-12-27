@@ -127,7 +127,12 @@ def _arg(tier, flag):
 
 
 def _readiness(tiers, families):
-    """Use the family of a dedicated correctness panel, never its filename."""
+    """Only a family's own probes and shared prerequisites can admit provisional work.
+
+    Whole-compiler sweeps test unrelated programs together. Keep them in the
+    release ladder and out of worker-local decisions. Custom checks without
+    declared coverage stay prerequisites for every family.
+    """
     shared, dedicated = [], {}
     for t in tiers:
         if t.measure or t.final or t.advisory or t.exclusive or not t.gate_group:
@@ -144,6 +149,11 @@ def _readiness(tiers, families):
             dedicated.setdefault(kind, []).append(t.name)
         elif kind == "performance":
             dedicated.setdefault(_arg(t, "--family"), []).append(t.name)
+        elif (_arg(t, "merlin.oot") in ("rtl-checks", "offload", "run")
+              and (sweep := _arg(t, "--families")) and ("," in sweep or sweep == "layer")):
+            # Generated probe sweeps cover compiler-wide paths, unlike the
+            # pinned, per-family panels used for provisional tuning.
+            continue
         else:
             shared.append(t.name)
     return shared, dedicated
@@ -162,6 +172,8 @@ def _public_gate(name, example):
             "--family",
             name,
             "--development-family",
+            "--fidelity",
+            "cycle-approx",
             "--panel-env",
             "MERLIN_DEVELOPMENT_TIMING_WITNESSES",
             "--runtime-evidence",
@@ -212,6 +224,9 @@ def derive(base, items):
         )
     functional, team, model = map(dict, items)
     allocation = "fixed" if team.get("specialists") == "auto-fixed" else "adaptive"
+    peak = team["objective"].get("metric") == "peak_percent"
+    if peak != (model["objective"].get("metric") == "peak_percent"):
+        raise ConfigError("team and model stages must use the same scoring protocol")
     inputs = base.bound("development")
     if not base.oot or "timing" not in inputs:
         raise ConfigError("prepare the spec and public development witnesses")
@@ -276,7 +291,7 @@ def derive(base, items):
     roles, early = {}, {}
     for name, details in groups.items():
         if name not in measures:
-            # Generic family baselines are produced alongside the private timing catalog.
+            # Only speedup studies need a baseline for each discovered family.
             tier = GradeTier(
                 f"{name}-speed",
                 (
@@ -290,7 +305,7 @@ def derive(base, items):
                     name,
                     "--runtime-evidence",
                     "--require-reusable-plan",
-                    "--catalog-baseline",
+                    *(() if peak else ("--catalog-baseline",)),
                     "--fidelity",
                     "cycle-approx",
                     "--timeout",
@@ -335,9 +350,13 @@ def derive(base, items):
             )
         ]
 
-    def floors(item, names):
-        declared = item["objective"].get("minimums", {})
-        return {n: declared.get(n, 0.99) for n in names}
+    def objective(item, primary, others):
+        declared = item["objective"]
+        if peak:
+            # Percentage points do not have a neutral value of 1.0 as speedup does.
+            return dict(declared, tier=primary, minimums={}, also=others)
+        floors = declared.get("minimums", {})
+        return dict(declared, tier=primary, minimums={n: floors.get(n, 0.99) for n in others})
 
     functional.update(tiers=gates, early_specialists=early)
     team.update(
@@ -345,18 +364,15 @@ def derive(base, items):
         specialists=roles,
         focus=[],
         tiers=gates + scores,
-        objective={
-            **team["objective"],
-            "tier": scores[0],
-            "minimums": floors(team, scores[1:]),
-        },
+        objective=objective(team, scores[0], scores[1:]),
     )
     model.update(
         tiers=gates + scores + [model["objective"]["tier"]],
-        objective={**model["objective"], "minimums": floors(model, scores)},
+        objective=objective(model, model["objective"]["tier"], scores),
     )
     report.update(
         allocation=allocation,
+        release_gates=gates,
         families=groups,
         public_sha256=sha256_file(inputs["timing"]),
         dense_sha256=sha256_file(inputs["panel"]) if dense else None,

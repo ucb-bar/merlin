@@ -10,3 +10,5 @@ With `merlin.placed` input, resolve each device call to its private `func.func` 
 - `oot_run(..., wait=false)` submits the same run as a background job. It compiles a snapshot of your repository at submission. Use `oot_status(job)` to check progress and `oot_result(job, wait_s)` to collect the result. A few jobs run at once and later ones wait their turn. Collect results before your turn ends.
 
 Use the artifact format and ABI declared by the repository and runner. Preserve operand order, layout, result buffers and completion requirements. Verify that the emitted artifact implements the final stage and that every live result matches the independent reference.
+
+For a dispatch with direct buffer checks, trace each transfer back to its ABI port in the emitted code. Verify the selected path on a public witness. Copying an input to host scratch or storing into a private temporary and then copying to the result can produce correct numbers while failing the direct transfer contract.

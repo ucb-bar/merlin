@@ -1,6 +1,7 @@
 """Invalid treatments and dense cohorts must fail before preparing a study."""
 
 import json
+import os
 
 import pytest
 import yaml
@@ -45,10 +46,10 @@ def test_disjoint_cohorts_and_supported_arithmetic(pilot):
 
 def test_grants_cannot_silently_collapse(pilot):
     document, reject = pilot
-    base = document["arms"][0]
-    reject("duplicate name", arms=[{**base, "without": ["cca", "cca"]}])
-    reject("duplicate experiment arm", arms=[base, base])
-    reject("duplicate experiment arm", arms=[
+    base = document["configurations"][0]
+    reject("duplicate name", configurations=[{**base, "without": ["cca", "cca"]}])
+    reject("duplicate experiment configuration", configurations=[base, base])
+    reject("duplicate experiment configuration", configurations=[
         {**base, "with": ["schedule", "transformations"]},
         {**base, "with": ["transformations", "schedule"]},
     ])
@@ -56,7 +57,18 @@ def test_grants_cannot_silently_collapse(pilot):
 
 def test_feedback_requires_valid_level_and_bound_tools(pilot):
     document, reject = pilot
-    base = document["arms"][0]
-    reject("unknown experiment.feedback_level", arms=[{**base, "feedback_level": False}])
-    reject("unknown experiment.feedback", arms=[{**base, "feedback": ["typo"]}])
-    reject("cca-brief requires", arms=[{"level": 3}, {**base, "feedback": ["cca-brief"]}])
+    base = document["configurations"][0]
+    reject("unknown experiment.feedback_level", configurations=[{**base, "feedback_level": False}])
+    reject("unknown experiment.feedback", configurations=[{**base, "feedback": ["typo"]}])
+    reject("cca-brief requires", configurations=[{"level": 3}, {**base, "feedback": ["cca-brief"]}])
+
+
+def test_refuse_a_stale_timing_panel_before_authoring(pilot, tmp_path):
+    from merlin.agent.preflight import _panel_digest
+    from merlin.testgen.workload.study_timing import SCHEMA
+
+    target = os.environ["MERLIN_EXPERIMENT_DESIGN"]
+    stale = dict(schema=SCHEMA, target=target, design_sha256="0" * 64, families={"example": ["case"]})
+    (tmp_path / "panel.json").write_text(json.dumps(stale))
+    with pytest.raises(ValueError, match="selected design spec"):
+        _panel_digest("MERLIN_STUDY_TIMING_PANEL", tmp_path, None, target=target)

@@ -19,6 +19,8 @@ def witnesses(assignment, family=None):
     groups = defaultdict(list)
     for case in assignment["cases"]:
         groups["dense"].append(case)
+    for case, row in assignment.get("functional", {}).items():
+        groups[row["family"]].append(case)
     for case, row in assignment.get("timing", {}).items():
         groups[row["family"]].append(case)
     if family is not None:
@@ -59,7 +61,7 @@ def submit(broker, tool, arguments):
     explore = arguments.get("explore", False)
     if type(explore) is not bool or (explore and knob is not None):
         raise ValueError("choose either explore=true or one explicit knob")
-    limit = arguments.get("limit", min(4, MAX_REPLAYS))
+    limit = arguments.get("limit", min(MAX_REPLAYS, max(4, broker.jobs.limit - 1)))
     if type(limit) is not int or not 1 <= limit <= MAX_REPLAYS:
         raise ValueError(f"choose a replay limit between 1 and {MAX_REPLAYS}")
     if any(x is not None and not isinstance(x, str) for x in (family, knob)):

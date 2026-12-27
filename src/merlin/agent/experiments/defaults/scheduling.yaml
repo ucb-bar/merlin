@@ -31,7 +31,6 @@ run:
   task:
     paths:
       DESIGN: *spec
-    tools: [oot]
     public_tests_env: MERLIN_PUBLIC_STUDY_TESTS
     tool_inputs:
       design: {spec: *spec}

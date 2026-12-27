@@ -256,9 +256,15 @@ class Jobs:
             with self._cond:
                 if self._closed:
                     return
+                spare = None
                 while self.queue and self._running() < self.limit:
-                    if self.jobs[self.queue[0]].speculative and not self._spare_capacity():
-                        break
+                    if self.jobs[self.queue[0]].speculative:
+                        if spare is None:
+                            spare = self._spare_capacity()
+                        if spare <= 0:
+                            break
+                        # A just-started child may not have taken its CPU lease yet.
+                        spare -= 1
                     self._start(self.jobs[self.queue.pop(0)])
                 live = [j for j in self.jobs.values() if j.state == "running"]
             for job in live:
@@ -267,18 +273,19 @@ class Jobs:
                 if not self._closed:
                     self._cond.wait(0.2)
 
-    def _spare_capacity(self) -> bool:
-        """Use spare slots, keeping one local lane available for interactive checks."""
+    def _spare_capacity(self) -> int:
+        """Bound new starts by both local lanes and unleased CPUs, without counting live jobs twice."""
         active = self._running()
-        if active >= max(1, self.limit - 1):
-            return False
+        local = max(1, self.limit - 1) - active
+        if local <= 0:
+            return 0
         try:
             pool = cpu_pool.status()
         except OSError:
-            return active == 0
-        free = pool["capacity"] - pool["held_cpus"]
-        # Recently started jobs can still be initializing without a CPU reservation.
-        return not pool["queued"] and active < free
+            return int(active == 0)
+        if pool["queued"]:
+            return 0
+        return min(local, max(0, pool["capacity"] - pool["held_cpus"]))
 
     def _start(self, job: Job) -> None:
         env = {**os.environ, SCRATCH_ENV: str(job.dir), **cpu.env(cpu_pool.CHECK if job.speculative else self.priority)}

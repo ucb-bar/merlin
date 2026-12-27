@@ -393,7 +393,7 @@ def test_plan_lists_every_run_by_grant_and_repeat(tmp_path):
         ("EL1-public-check", 1),
     ]
     assert all(r.status == "new" for r in runs) and runs[1].run_dir == tmp_path / "out" / "EL1" / "rep-1"
-    assert problems == ["2 repeats per arm: too few to tell arms apart (use at least 3)"]
+    assert problems == ["2 runs per configuration: exploratory results only"]
 
 
 def test_plan_reports_what_makes_a_study_invalid(tmp_path):
@@ -443,7 +443,7 @@ def test_interrupted_runs_are_resumed(tmp_path):
 
 def test_a_study_needs_arms(tmp_path):
     (tmp_path / "study.json").write_text(json.dumps({"name": "empty", "arms": []}))
-    with raises(ConfigError, contains="at least one arm"):
+    with raises(ConfigError, contains="at least one configuration"):
         load_study(tmp_path / "study.json")
 
 
@@ -504,7 +504,7 @@ def test_plan_warns_about_weak_studies_without_blocking(tmp_path):
     run["grader"]["tiers"].append({**run["grader"]["tiers"][0], "name": "final", "final": True})
     study.run_config.write_text(json.dumps(run))
     problems = plan(study)[1]
-    assert any("no eval_seed" in p for p in problems) and any("1 repeats per arm" in p for p in problems)
+    assert any("no eval_seed" in p for p in problems) and any("1 runs per configuration" in p for p in problems)
     run_study(study, architect=FakeArchitect)  # warnings only
 
 
@@ -583,11 +583,11 @@ def test_the_report_notes_feedback_levels_and_warns_when_tools_differ_too(tmp_pa
     assert results["feedback_levels"] == {"EL1": "checks", "EL1@verdict": "verdict"}
     assert results["arms"][1]["runs"][0]["settings"]["feedback_level"] == "verdict"
     md = (study.out / "results.md").read_text()
-    assert "Feedback levels differ between arms (EL1: checks; EL1@verdict: verdict)." in md
+    assert "Feedback levels differ between configurations (EL1: checks; EL1@verdict: verdict)." in md
     assert "**Warning:** Feed" not in md
     # Both arms were handed a starter that compiles: the table says so wherever it is read.
     assert results["arms"][0]["runs"][0]["settings"]["starts_from"] == "template"
-    assert "**Reference arms:** these started from a compiler that already compiled programs (EL1: template; " in md
+    assert "**Reference configurations:** these started from a compiler that already compiled programs (EL1: template; " in md
     (tmp_path / "b").mkdir()
     arms = [{"level": 1}, {"level": 1, "without": ["public-check"], "feedback_level": "verdict"}]
     both = _study(tmp_path / "b", arms)

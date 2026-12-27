@@ -1,6 +1,8 @@
 # Measure schedule access across development and held-out shapes.
 experiment: scheduling-ablation
 start: generated
+compiler:
+  hardware_control: forbidden
 development:
   - matmul:16x2048x2048
   - matmul:24x256x259
@@ -13,10 +15,10 @@ held_out:
   - matmul:1x704x113
   - matmul:65x225x80
   - matmul:5x384x17
-arms:
-  - {level: 3, without: [cca], feedback_level: performance}
-  - {level: 3, without: [cca], feedback_level: performance, with: [schedule]}
+configurations:
+  - {level: 2, feedback_level: performance}
+  - {level: 2, feedback_level: performance, with: [schedule]}
 cpu_budget: 15
 authoring_seconds: 1800
-repeats: 6
-output: {version: 2}
+repeats: 1
+output: {version: 3}

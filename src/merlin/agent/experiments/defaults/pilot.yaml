@@ -30,10 +30,6 @@ run:
       tier: speed
       metric: speedup
   task:
-    tools:
-    - oot
-    - development
-    - circt
     tool_inputs:
       development:
         catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG

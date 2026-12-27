@@ -139,7 +139,7 @@ def test_merlin_source_is_hidden_from_every_session(tmp_path):
 def test_a_tool_that_cannot_be_served_refuses_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr("merlin.agent.architect.unavailable", lambda t: "cca is broken" if t.name == "cca" else None)
     with raises(RunError, contains="cca is broken"):
-        make(tmp_path, [], experiment=Experiment(3))
+        make(tmp_path, [], experiment=Experiment(4))
 
 
 def test_review_loop_feeds_findings_into_the_next_brief(tmp_path):
@@ -469,7 +469,7 @@ def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
     arch, runners = make(tmp_path / "a", steps, experiment=treated, tool_calls=[{"merlin.design_inspect": 2}])
     assert arch.run().grant.id == "EL2~unused-tools"
     prompt = runners["author"].requests[1].prompt
-    assert "Granted Merlin tools you did not call last round: `frontend`." in prompt
+    assert "Granted Merlin tools you did not call last round: `frontend`, `oot`." in prompt
     grant = json.loads((arch.run_dir / "grant.json").read_text())
     assert grant["feedback"] == ["unused-tools"] and grant["id"] == "EL2~unused-tools"
     control, runners = make(tmp_path / "b", steps, experiment=Experiment(2), tool_calls=[{"merlin.design_inspect": 2}])

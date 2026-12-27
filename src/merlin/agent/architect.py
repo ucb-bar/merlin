@@ -386,6 +386,10 @@ class Architect:
         self.grader = grader or ladder_from_tiers([t for t in config.tiers if not t.final],
                                                  parallel_measures=config.grading.parallel_measures,
                                                  parallel_gates=config.grading.parallel_gates)
+        if config.tuning_witness:
+            self.grader.tuning_witness = config.tuning_witness
+        if config.concurrent_tuning:
+            self.grader.ready_gates = frozenset(name for group in config.early_gates for name in group)
         self.final_grader = final_grader or (
             ladder_from_tiers(self.final_tiers, complete=True) if self.final_tiers else None
         )

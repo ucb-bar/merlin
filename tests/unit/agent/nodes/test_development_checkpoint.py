@@ -197,13 +197,17 @@ def test_per_child_accounting_with_concurrent_jobs(tmp_path, monkeypatch):
     assert totals["compile"]["count"] == 2 and totals["link"]["cpu_s"] > 0
 
 
-def test_author_limit_caps_current_workers_without_dropping_future_roles():
+def test_author_limit_caps_current_workers_without_dropping_future_roles(monkeypatch):
     from types import SimpleNamespace
 
     from merlin.agent.team import author_width
 
-    stage = SimpleNamespace(max_concurrent_authors=4)
+    monkeypatch.setenv("MERLIN_CPUS", "15")
+    stage = SimpleNamespace(max_concurrent_authors=None)
     driver = SimpleNamespace(parallel=None)
+    assert author_width(driver, stage, 6) == 6
+    assert author_width(driver, stage, 25) == 15
+    stage.max_concurrent_authors = 4
     assert author_width(driver, stage, 2) == 2
     assert author_width(driver, stage, 9) == 4
     driver.parallel = 3
@@ -223,3 +227,133 @@ def test_order_uses_observed_costs_only_for_complete_valid_history(tmp_path):
         assert panel._functional_costs(record, names, tmp_path) == ([10, 1], "input")
     (tmp_path / sha256_text("b")).write_text('{"seconds": 2}')
     assert panel._functional_costs(record, names, tmp_path) == ([0.1, 2], "measured")
+
+
+def test_checkpoint_counts_live_cpu_leases_once(monkeypatch):
+    pool = dict(capacity=15, held_cpus=10, queued=0)
+    monkeypatch.setattr(cpu_pool, "status", lambda: pool)
+    jobs = object.__new__(Jobs)
+    jobs.limit = 13
+    jobs._running = lambda: 7
+    assert jobs._spare_capacity() == 5
+    pool["held_cpus"] = 7
+    assert jobs._spare_capacity() == 5  # Leave one local lane for interactive checks.
+    pool["queued"] = 1
+    assert jobs._spare_capacity() == 0
+
+
+def test_family_needs_all_receipts_on_one_audited_snapshot(tmp_path):
+    from merlin.agent.early import ready_rounds
+    from merlin.agent.state import RoundRecord, RunState
+
+    state = RunState(name="lead")
+    requirements = {"family": ("math", "offload")}
+    for i, tier in enumerate(requirements["family"]):
+        row = RoundRecord(i, "ok", None, {}, {"clean": True}, None, None, 0, digest=str(i), pending=True)
+        state.rounds.append(row)
+        folder = tmp_path / "rounds" / f"{i:03d}" / "readiness"
+        folder.mkdir(parents=True)
+        receipt = dict(digest=row.digest, tier=tier, checks=1, completed_at=i)
+        (folder / "0.json").write_text(json.dumps(receipt))
+    state.save(tmp_path)
+    assert not list(ready_rounds(tmp_path, requirements))
+    for digest, checks in [("0", 1), ("1", 0), ("1", 1)]:
+        data = dict(digest=digest, tier="math", checks=checks, completed_at=3)
+        (folder / "1.json").write_text(json.dumps(data))
+        assert bool(list(ready_rounds(tmp_path, requirements))) == (digest == "1" and checks > 0)
+    row.audit["clean"] = False
+    state.save(tmp_path)
+    assert not list(ready_rounds(tmp_path, requirements))
+
+
+def test_first_pass_starts_only_its_owner_before_the_rest_of_the_panel(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.agent.early import _triggers
+    from merlin.agent.state import RoundRecord, RunState
+
+    row = RoundRecord(0, "ok", None, {}, {"clean": True}, None, None, 0, digest="abc", pending=True)
+    state = RunState(name="lead", rounds=[row])
+    state.save(tmp_path)
+    folder = tmp_path / "rounds" / "000"
+    monkeypatch.setenv("MERLIN_ROUND_DIR", str(folder))
+    monkeypatch.setenv("MERLIN_PROGRESS_TIER", "panel")
+    requirements = {"owner": ("shared", "panel", "sibling"), "peer": ("shared", "other")}
+    families = {"owner": {"evidence_tiers": ["panel", "sibling"]}, "peer": {"evidence_tiers": ["other"]}}
+    engine = SimpleNamespace(engine=SimpleNamespace(fidelity="cycle-approx"), engine_build=dict(pinned=True))
+    result = SimpleNamespace(passed=True, program="good")
+    monkeypatch.setenv("MERLIN_SNAPSHOT_DIGEST", "old")
+    panel._publish_case(engine, 0, result)
+    monkeypatch.setenv("MERLIN_SNAPSHOT_DIGEST", "abc")
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    panel._publish_case(engine, 1, result)
+    monkeypatch.delenv("MERLIN_FINAL")
+    panel._publish_case(engine, 2, SimpleNamespace(passed=False, program="bad"))
+    panel._publish_case(engine, 3, result)
+    assert not list(_triggers(tmp_path, requirements, families))
+    ready = folder / "readiness"
+    ready.mkdir()
+    (ready / "0.json").write_text(json.dumps(dict(digest="abc", tier="shared", checks=1, completed_at=0)))
+    (name, snapshot, _, trigger), = _triggers(tmp_path, requirements, families)
+    assert name == "owner" and snapshot.pending and trigger["program"] == "good"
+    assert len(list((folder / "passing").glob("*.json"))) == 2
+    row.audit["clean"] = False
+    state.save(tmp_path)
+    assert not list(_triggers(tmp_path, requirements, families))
+
+
+def test_worker_scores_one_execution_without_running_the_siblings(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from merlin.agent.nodes.steps.grade import Ladder
+
+    ladder = Ladder([], measure=[SimpleNamespace(tier=SimpleNamespace(name="perf"))],
+                    tuning_witness=("gate", "case"))
+    metrics = dict(fidelity="cycle-approx", engine_build={"pinned": True}, cycles_by_program={"case": 500},
+                   profile_by_program={"case": {"timing_complete": True, "estimated_cycles": 500}})
+    result = Verdict(True, (Check("gate/case", True),), metrics_by_tier={"gate": metrics})
+    monkeypatch.setattr(ladder, "_ladder", lambda *_: result)
+    measured = ladder.grade(tmp_path, 0, tmp_path).measured["perf"]
+    assert measured["metrics"]["cases_per_million_cycles"] == 2000
+    assert measured["metrics"]["provisional"] and "speedup" not in measured["metrics"]
+    for invalid in ({}, {"case": 0}, {"case": 100}, {"other": 500}, {"case": 500, "other": 600}):
+        metrics["cycles_by_program"] = invalid
+        assert not ladder.grade(tmp_path, 0, tmp_path).measured["perf"]["passed"]
+    metrics["cycles_by_program"] = {"case": 500}
+    metrics["engine_build"]["pinned"] = False
+    assert not ladder.grade(tmp_path, 0, tmp_path).measured["perf"]["passed"]
+
+
+def test_broker_matches_both_published_operands_and_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.agent.public_cases import assignments, selected
+    from merlin.testgen.workload import public_tests
+
+    (tmp_path / "sample").mkdir()
+    declared = {}
+    for name in ("input.mlir", "inputs.npz"):
+        path = tmp_path / "sample" / name
+        path.write_bytes(name.encode())
+        declared[f"sample/{name}"] = sha256_file(path)
+    (tmp_path / public_tests.INDEX).write_text(json.dumps(dict(schema=public_tests.SCHEMA, files=declared)))
+    bundle, gate = tmp_path / "bundle.json", tmp_path / "gate.json"
+    argv = ("grade-panel", "--kind", "functional", "--panel-env", "TEST_PANEL", "--require-dispatch", "exact")
+    tier = SimpleNamespace(argv=argv, measure=False, final=False, advisory=False)
+    config = SimpleNamespace(tiers=[tier], public_tests=tmp_path)
+    monkeypatch.setenv("TEST_PANEL", str(gate))
+    for changed in ("model.mlir", "inputs.npz", None):
+        files = {src: dict(sha256="0" * 64 if src == changed else declared[f"sample/{dst}"])
+                 for src, dst in [("model.mlir", "input.mlir"), ("inputs.npz", "inputs.npz")]}
+        bundle.write_text(json.dumps(dict(programs=[dict(name="sample", files=files)])))
+        binding = dict(path=bundle.name, sha256=sha256_file(bundle))
+        row = dict(family="group", program="sample", artifacts={"bundle": binding})
+        gate.write_text(json.dumps(dict(schema="merlin.functional_gate.v1", replay={"ok": True},
+                                        selected=["sample"], full_cases={"sample": row})))
+        cases = assignments(config, {"group"})
+        assert bool(cases) == (changed is None)
+    assert not assignments(config, {"other"})
+    assert selected({"functional": cases}, "sample") == (gate, "exact")
+    gate.write_text("{}")
+    with pytest.raises(ValueError, match="changed after assignment"):
+        selected({"functional": cases}, "sample")

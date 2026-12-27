@@ -1,5 +1,13 @@
 # Run each coordination study with --continue-from RUN COMMIT on the same qualified compiler.
-extends: team.yaml
+extends: team-peak.yaml
+# Compare each revision to the same measured seed. No external compiler is needed.
+preparation:
+  files:
+    MERLIN_CONVOLUTION_TIMING_BASELINE: false
+    MERLIN_DENSE_TIMING_BASELINE: false
+    MERLIN_INT8_READOUT_TIMING_BASELINE: false
+    MERLIN_SHARED_PROJECTION_TIMING_BASELINE: false
+    MERLIN_MODEL_BLOCK_TIMING_BASELINE: false
 grading_drain_seconds: 300
 qualify_seed_before_authoring: true
 sample_seconds: 5
@@ -10,12 +18,12 @@ run:
     tiers:
       dense-speed:
         argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense, --fidelity, cycle-approx,
-               --runtime-evidence, --qualified-baseline-env, MERLIN_DENSE_TIMING_BASELINE,
+               --runtime-evidence,
                --case, "matmul:15x64x64", --case, "matmul:16x64x64", --case, "matmul:17x64x64",
                --case, "matmul:1x2048x17", --verdict]
       int8-readout-speed:
         argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
-               --runtime-evidence, --family, int8-readout, --qualified-baseline-env, MERLIN_INT8_READOUT_TIMING_BASELINE,
+               --runtime-evidence, --family, int8-readout,
                --case, int8_matmul_16x16x16, --case, int8_matmul_15x15x15, --verdict]
   stages:
     - name: performance
@@ -31,4 +39,4 @@ run:
       integration: false
       integration_lanes: 2
       experiment: {feedback_level: profile}
-      objective: {tier: dense-speed, minimums: {int8-readout-speed: 0}, min_gain: 0.02}
+      objective: {metric: peak_percent, tier: dense-speed, also: [int8-readout-speed], min_gain: 0.02}

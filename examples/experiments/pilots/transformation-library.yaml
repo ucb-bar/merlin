@@ -1,6 +1,8 @@
-# Measure library access with one generated starting compiler.
+# Cross access to schedule checks with library access on the same generated compiler.
 experiment: library
 start: generated
+compiler:
+  hardware_control: forbidden
 development:
   - matmul:48x96x80
   - matmul:1x1536x96
@@ -17,15 +19,12 @@ held_out:
   - matmul:300x640x48
   - matmul:130x130x130
   - matmul:512x768x96
-arms:
-  - {level: 3, without: [cca], with: [ablation], feedback_level: profile}
-  - level: 3
-    without: [cca]
-    with: [ablation, transformations]
-    feedback_level: profile
-    feedback: [library]
-    run: library
+configurations:
+  - {level: 2, with: [ablation], feedback_level: profile}
+  - {level: 2, with: [ablation, schedule], feedback_level: profile}
+  - {level: 2, with: [ablation, transformations], run: library, feedback: [library], feedback_level: profile}
+  - {level: 2, with: [ablation, schedule, transformations], run: library, feedback: [library], feedback_level: profile}
 cpu_budget: 15
-authoring_seconds: 2400
-repeats: 3
-output: {version: 2}
+authoring_seconds: 1800
+repeats: 1
+output: {version: 4}

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
 from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
+from merlin.agent.public_cases import selected as functional_case
 
 if TYPE_CHECKING:
     from merlin.library import Prompt
@@ -44,7 +45,7 @@ TOOLS = (
                    (), (Param("family", "str", "assigned family, omitted to interleave families"),
                         Param("explore", "bool", "automatically select a declared knob for a complete comparison"),
                         Param("knob", "str", "compare selected value to alternatives in its declared domain"),
-                        Param("limit", "int", "total replays, 1 to 12, default 4")),
+                        Param("limit", "int", "total replays, 1 to 12, default scales with available job lanes")),
                    job="checkpoint", requires_bound=REPLAY_INPUTS),
             Action("development_status", "Inspect development jobs, sanitized failure graphs and provisional timings.", (),
                    (Param("job", "str", "job ID, omitted to list all jobs"),), job="status",
@@ -228,9 +229,13 @@ def _witness(args):
     try:
         assignment = json.loads(args.assignment.read_text())
         timing = _timing_case(args, assignment)
-        if timing is None:
-            raise ValueError("choose a public timing witness from this worker's assignment")
-        (_, program, _), = load_cases(args.timing, "performance", family=timing["family"], names=[args.case])
+        functional = functional_case(assignment, args.case)
+        if functional:
+            (_, program, _), = load_cases(functional[0], "functional", names=[args.case])
+        elif timing:
+            (_, program, _), = load_cases(args.timing, "performance", family=timing["family"], names=[args.case])
+        else:
+            raise ValueError("choose a public witness from this worker's assignment")
         manifest = load(args.repo)
         design = load_design(design_path(manifest.target))
         prepared = FrontendProgram.from_prepared_ir(program.name, program.text, captured=program.captured)
@@ -257,10 +262,13 @@ def _replay(args):
     try:
         assignment = json.loads(args.assignment.read_text())
         timing = _timing_case(args, assignment)
-        if timing is None and args.case not in assignment["cases"]:
+        functional = functional_case(assignment, args.case)
+        if not functional and timing is None and args.case not in assignment["cases"]:
             print("Choose a case from this worker's assignment.")
             return 2
-        if timing is None and (args.panel is None or args.bundle is None or sha256_file(args.panel) != assignment["panel_sha256"]):
+        if not functional and timing is None and (
+            args.panel is None or args.bundle is None or sha256_file(args.panel) != assignment["panel_sha256"]
+        ):
             print("The development catalog changed after assignment.")
             return 2
         saved = getattr(args, "out", None)
@@ -272,7 +280,10 @@ def _replay(args):
               _without(HIDDEN_ENV)):
             common = {"names": [args.case], "fidelity": "cycle-approx", "timeout_s": 240, "jobs": 1,
                       "strict_timing": True, "runtime_evidence": True, "keep_artifacts": saved is not None}
-            if timing is None:
+            if functional:
+                result = panel.grade(args.repo, functional[0], "functional", Path(tmp),
+                                     require_dispatch=functional[1], **common)
+            elif timing is None:
                 result = panel.grade(args.repo, args.panel, "dense", Path(tmp), dense=args.bundle, **common)
             else:
                 result = panel.grade(args.repo, args.timing.parent, "performance", Path(tmp), witness=True,

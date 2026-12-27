@@ -20,6 +20,7 @@ import threading
 import time
 from pathlib import Path
 
+from merlin.agent.codex.accounting import metered_turns
 from merlin.agent.codex.events import AgentEvent, EventKind, ItemKind, completed_items, count_tool_calls, from_exec_json
 from merlin.agent.codex.helpers import add_helpers
 from merlin.agent.codex.overrides import cli_flags, config_entries, toml_value
@@ -150,7 +151,20 @@ class CodexExecRunner:
             usage = thread_usage - request.thread_usage
         else:
             usage = None  # resumed without a known baseline: unknown, not the whole thread
+        complete = usage is not None
+        if usage is None and thread_id:
+            # Interrupted CLI turns may omit turn.completed. Preserve a lower
+            # bound and the resume baseline without charging the thread twice.
+            readings = metered_turns(codex_home(), thread_id)
+            recent = [row for row in readings if row.started_at >= started_at]
+            if len(recent) == 1:
+                row = recent[0]
+                if thread_usage is None or row.total == thread_usage:
+                    usage = row.usage
+                    thread_usage = row.total
+                    complete = completed and row.completed and usage is not None
         outcome = TurnOutcome(
+            usage_complete=complete,
             status=status,
             thread_id=thread_id,
             events=events,

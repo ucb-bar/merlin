@@ -7,6 +7,7 @@ import numpy as np
 from merlin.api import load_bundle
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.contracts import load_design
+from merlin.contracts.applications import require_model_quality
 from merlin.contracts.numerics.recipes import recipe
 from merlin.testgen.workload.held_out import check_interface_cases
 from merlin.verification.design_quality import _metrics, score_reference_metrics
@@ -17,6 +18,7 @@ def _workload(design, name):
     declared = next((item for item in design.application["workloads"] if item["id"] == name), None)
     if declared is None:
         raise ValueError(f"{name}: unknown application workload for {design.name}")
+    require_model_quality(declared)
     phase, = declared["phases"]
     if declared.get("repeats", {}).get(phase, 1) != 1:
         raise ValueError("qualification requires a single-invocation capture")

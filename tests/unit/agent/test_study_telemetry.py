@@ -43,15 +43,23 @@ def test_summary_weights_resumes_and_keeps_pending_out_of_promotions(tmp_path):
     worker = tmp_path / "stages/tuning/gen-0/arm-0"
     worker.mkdir(parents=True)
     (worker / "state.json").write_text(
-        json.dumps({"rounds": [{"index": 0, "pending": True}]})
+        json.dumps({"rounds": [
+            {"index": 0, "pending": True},
+            {"index": 1, "tool_calls": {"merlin.schedule_verify": 2},
+             "verdict": {"checks": [{"passed": False, "detail": "not run: no declared passes"}]}},
+        ]})
     )
     with (tmp_path / "utilization.jsonl").open("w") as stream:
         for pid, elapsed, cpu in [(10, 0, 0), (10, 1, 2), (10, 2, 3), (20, 1, 0)]:
-            row = {"pid": pid, "elapsed_s": elapsed, "cpu_s": cpu, "capacity": 2}
+            row = {"pid": pid, "elapsed_s": elapsed, "cpu_s": cpu, "capacity": 2,
+                   "held": elapsed, "queued": int(elapsed == 2)}
             stream.write(json.dumps(row) + "\n")
         stream.write('{"pid":')
     summary = telemetry.summarize(tmp_path)
     assert summary["cpu_fraction"] == 0.5
+    assert summary["pool_samples"] == {"samples": 4, "idle": 1, "saturated": 1, "queued": 1}
+    assert summary["attempts"][1]["tool_calls"] == {"merlin.schedule_verify": 2}
+    assert summary["attempts"][1]["untested"] == 1
     assert summary["attempts"][0]["passed"] is None and summary["promotions"] == []
 
 
@@ -185,6 +193,9 @@ def test_coordination_pilots_share_evaluator_and_aggregate_budget():
         run = config["run"]
         (stage,) = run["stages"]
         assert config["qualify_seed_before_authoring"] and stage["grade_seed"]
+        assert stage["objective"]["metric"] == "peak_percent"
+        assert {tier["name"] for tier in run["grader"]["tiers"]} == set(stage["tiers"])
+        assert all("--qualified-baseline-env" not in tier["argv"] for tier in run["grader"]["tiers"])
         assert stage.get("arms", 1) == authors and run["codex"]["helpers"] == helpers
         assert run["budget"]["max_total_tokens"] * authors == 2_000_000
         assert config["authoring_seconds"] == 180 and config["cpu_budget"] == 15
@@ -223,3 +234,44 @@ def test_fresh_el3_controls_share_the_qualified_block_roster_and_budget():
         assert "cycle-approx" in tiers["layer-forms"]["argv"]
     assert all(panel == panels[0] for panel in panels)
     assert panels[0][panels[0].index("--sites") + 1] == "4"
+
+
+def test_interrupted_turn_recovery_uses_each_counter_once(tmp_path):
+    root = tmp_path / "run"
+    worker = root / "stages/tune/gen-0/arm-0"
+    worker.mkdir(parents=True)
+    (root / "stages.json").write_text(json.dumps({"status": "done", "stages": []}))
+    home = tmp_path / "home"
+    log = home / "sessions/2026/12/27/rollout-test-lead.jsonl"
+    log.parent.mkdir(parents=True)
+    total = {"input_tokens": 20, "cached_input_tokens": 5, "output_tokens": 4}
+    count = {"type": "token_count", "info": {"total_token_usage": total}}
+    events = [
+        {"type": "task_started", "turn_id": "a"},
+        count, count,
+        {"type": "turn_aborted", "turn_id": "a"},
+        {"type": "task_started", "turn_id": "b"},
+        {"type": "token_count", "info": {"total_token_usage": dict(total, input_tokens=30)}},
+        {"type": "task_complete", "turn_id": "b"},
+    ]
+    meta = {"type": "session_meta", "payload": {"id": "lead"}}
+    with log.open("w") as f:
+        print(json.dumps(meta), file=f)
+        for i, event in enumerate(events):
+            print(json.dumps({"timestamp": f"2026-12-27T20:00:0{i}Z", "type": "event_msg", "payload": event}), file=f)
+    rows = [{"index": i, "thread_id": "lead", "turn_status": status, "usage_complete": False}
+            for i, status in enumerate(("timed_out", "completed"))]
+    state = worker / "state.json"
+    state.write_text(json.dumps({"rounds": rows}))
+    assert not telemetry.summarize(root)["usage"]
+    recovered = telemetry.summarize(root, session_home=home)
+    assert not recovered["usage_complete"]
+    assert recovered["usage"]["input_tokens"] == 30 and recovered["usage"]["output_tokens"] == 4
+    assert [r["usage"]["input_tokens"] for r in recovered["attempts"]] == [20, 10]
+    # Existing totals are authoritative. Inconsistent history must never be grafted onto a run.
+    rows[0]["usage"] = total
+    state.write_text(json.dumps({"rounds": rows, "usage": total}))
+    assert telemetry.summarize(root, session_home=home)["usage"] == recovered["usage"]
+    rows[0]["usage"] = {"input_tokens": 99}
+    state.write_text(json.dumps({"rounds": rows, "usage": rows[0]["usage"]}))
+    assert telemetry.summarize(root, session_home=home)["usage"] == {"input_tokens": 99}

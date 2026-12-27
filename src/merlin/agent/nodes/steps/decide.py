@@ -94,6 +94,21 @@ def stagnation(records):
     return blocked, identical
 
 
+def repeated_failures(records):
+    """Count settled rounds with the same failing obligations despite source edits."""
+    previous = None
+    count = 0
+    for row in reversed(records):
+        if row.pending or row.verdict.get("error") or not row.audit.get("clean", True):
+            break
+        failures = sorted(c.name for c in row.verdict_obj.failing())
+        if not failures or (previous is not None and previous != failures):
+            break
+        previous = failures
+        count += 1
+    return count
+
+
 def before_round(state: RunState, budget: Budget, price: Price | None = None) -> StopReason | None:
     """Budgets checked before paying for another turn."""
     if budget.max_rounds is not None and state.next_round >= budget.max_rounds:
@@ -281,7 +296,8 @@ class Decide:
             reason = after_round(ctx.state, ctx.config.budget, record, objective)
             if reason is None:
                 restore_best(ctx)
-        if ctx.config.early_gates and reason is None and not record.verdict_obj.passed:
+        if (ctx.config.early_gates and not getattr(ctx.config, "concurrent_tuning", False)
+                and reason is None and not record.verdict_obj.passed):
             from merlin.agent.recovery import passed_gates
 
             verified = passed_gates(record.verdict_obj)
@@ -291,8 +307,10 @@ class Decide:
         if limit and reason is None and ctx.index + 1 >= ctx.config.budget.min_rounds:
             rows = [r for r in ctx.state.rounds if r.index <= ctx.index]
             blocked, identical = stagnation(rows)
-            if identical >= limit or (blocked >= limit and ctx.state.stalled_rounds >= limit - 1):
+            repeated = repeated_failures(rows) if getattr(ctx.config, "early_tuning", False) and objective is None else 0
+            if identical >= limit or (max(blocked, repeated) >= limit and ctx.state.stalled_rounds >= limit - 1):
                 reason = StopReason.STAGNATED
-                log.warning("checkpoint after %d blocked decisions, %d identical snapshots", blocked, identical)
+                log.warning("checkpoint after %d blocked decisions, %d identical snapshots, %d repeated failures",
+                            blocked, identical, repeated)
         ctx.state.save(ctx.run_dir)
         return reason

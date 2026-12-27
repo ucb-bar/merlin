@@ -4,6 +4,8 @@ Use `development_choices()` when it is listed to inspect the prepared developmen
 
 Study configurations may supply public dispatch examples through this tool. Use their program names to inspect native INT8 readout, shared weights, and direct convolution. `requires_backend_support` lists discovered regions whose lowering still needs to be implemented.
 
+Use the same public case ID for inspection and replay. The source in `public-tests/` precedes placement. Check the outlined function in `development_witness(case=...)` and compare its ABI with your emitted loads and stores. For a collapsed view, the reassociation groups describe exactly which axes are merged. Flatten each group separately to preserve untouched axes. A plain contraction cannot verify a biased or narrowed result. Replay the actual biased case and check command evidence.
+
 For an isolated replay, set `placement.automatic.covers[program_key][component_first_site]` to a returned `option` ID in the trial snapshot. Record which arithmetic, layouts, and storage conditions make it legal, and which workload shapes benefit.
 
 For promotion, remove the replay overrides and publish reusable transforms and placement rules in the repository's shared pipeline and fusion policy, or in its combined `global-opt/plan.json`. Use `placement.automatic.fusion` to prioritize supported region types under shape and reuse constraints. Run the normal compiler on fresh captures and compare correct whole-program results on the pinned engine. For weight reuse, check which weight loads and fences the executable issues.
@@ -16,6 +18,6 @@ cases from the same snapshot. Use `family=...` for a focused pass or `knob=...` 
 one declared parameter on identical inputs. With `explore=true` the broker chooses
 the least explored declared parameter that fits the budget. It compares the selected
 value with each discrete alternative or the endpoints of a numeric range. It uses
-spare CPU slots and never changes the workspace or promotes a result. The default limit is four replays, at most twelve.
+spare CPU slots and never changes the workspace or promotes a result. The default batch scales with the session’s job lanes, from four to twelve replays.
 Collect each job with `development_result(job=...)` before ending the turn. Implement a
 winning policy in the compiler and submit the source for independent grading.

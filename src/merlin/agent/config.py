@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from string import Template
 
@@ -157,6 +157,10 @@ class Objective:
     def tiers(self) -> tuple[str, ...]:
         """Every measure tier the score depends on."""
         return tuple(dict.fromkeys((self.tier, *self.also, *self.minimums)))
+
+    def for_tier(self, tier: str) -> "Objective":
+        """Score a specialist on its assigned measurement alone."""
+        return replace(self, tier=tier, minimums={}, also=())
 
     def __setstate__(self, state: dict) -> None:
         # A running study may spawn a worker with an Objective pickled before
@@ -354,6 +358,10 @@ class RunConfig:
     # Expose provisional timing only for explicitly enabled development stages.
     early_tuning: bool = False
     early_gates: tuple[tuple[str, ...], ...] = ()
+    # The stage controller watches the grader while the original author continues repair.
+    concurrent_tuning: bool = False
+    # Internal only. A provisional worker scores its own gate execution, never a release grade.
+    tuning_witness: tuple[str, str] | None = None
 
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
@@ -702,6 +710,24 @@ def _merge_settings(base: dict, patch: dict) -> dict:
     return merged
 
 
+def excludes_hardware_control(raw: dict) -> bool:
+    """Resolve a study or standalone run to the broker and grader policy."""
+    if "compiler" in raw:
+        if "exclude_hw_ctrl" in raw:
+            raise ConfigError("choose compiler.hardware_control or legacy exclude_hw_ctrl, not both")
+        compiler = raw["compiler"]
+        if not isinstance(compiler, dict) or set(compiler) != {"hardware_control"}:
+            raise ConfigError("compiler expects a hardware_control setting")
+        policy = compiler["hardware_control"]
+        if policy not in ("allowed", "forbidden"):
+            raise ConfigError("compiler.hardware_control must be allowed or forbidden")
+        return policy == "forbidden"
+    legacy = raw.get("exclude_hw_ctrl", False)
+    if type(legacy) is not bool:
+        raise ConfigError("exclude_hw_ctrl must be true or false")
+    return legacy
+
+
 def read_settings(path: Path) -> dict:
     """Resolve sibling overlays and patch named grader tiers or stages in order."""
     return _settings_stack(path)[0]
@@ -849,7 +875,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
             private_inputs.append(resolved)
     for tier in grader.get("tiers", ()):
         argv = tier.get("argv", ())
-        for option in ("--qualified-baseline-env", "--paper-reference-env"):
+        for option in ("--qualified-baseline-env", "--paper-reference-env", "--bundle-env", "--panel-env"):
             if option in argv:
                 binding = argv[argv.index(option) + 1]
                 if value := config_env(binding):
@@ -859,9 +885,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         from .prompts import text as template
 
         prompt = template("turns/compiler")
-    exclude_hw_ctrl = raw.get("exclude_hw_ctrl", False)
-    if type(exclude_hw_ctrl) is not bool:
-        raise ConfigError("exclude_hw_ctrl must be true or false")
+    exclude_hw_ctrl = excludes_hardware_control(raw)
     config = RunConfig(
         exclude_hw_ctrl=exclude_hw_ctrl,
         name=name,
@@ -881,7 +905,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         task_tools=tuple(str(t) for t in task.get("tools", ())),
         inputs={k: Path(v) for k, v in paths.items()},
         tool_inputs=_tool_inputs(task.get("tool_inputs", {}), rel),
-        private_inputs=tuple(private_inputs),
+        private_inputs=tuple(dict.fromkeys(private_inputs)),
         public_tests=rel(config_env(task["public_tests_env"])) if task.get("public_tests_env") else None,
         compiler_profile=raw.get("compiler_profile"),
         native_target=raw.get("design") if raw.get("compiler_profile") == "native" else None,
@@ -926,9 +950,12 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
     if "feedback" not in experiment and config.objective and config.loop == "compiler":
         from dataclasses import replace
 
+        from merlin.agent.experiments import level_tools
         from merlin.agent.nodes.steps.cca import qualified_feedback
 
-        if selected := qualified_feedback(config):
+        arm = config.experiment
+        enabled = (set(level_tools(arm.level)) | set(config.task_tools) | set(arm.add)) - set(arm.drop)
+        if selected := qualified_feedback(config, enabled):
             config = replace(config, experiment=replace(config.experiment, feedback=selected))
     config.validate()
     return config

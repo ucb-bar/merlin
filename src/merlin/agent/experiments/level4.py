@@ -1,11 +1,5 @@
-"""EL4, RTL-informed: EL3 plus hardware facts extracted from the RTL with CIRCT."""
+"""The same optimizer with access to expert implementations through CCA."""
 
 from merlin.agent.experiments import Level
 
-LEVEL = Level(
-    number=4,
-    name="RTL-informed",
-    adds=("circt",),
-    parent=3,
-    note="Grants the RTL facts tool. The comparison keeps the same task and grading tiers across levels.",
-)
+LEVEL = Level(number=4, name="Expert analysis", parent=3, adds=("cca",))

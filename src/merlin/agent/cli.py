@@ -6,7 +6,7 @@ Experiment flags on ``run`` and ``tools`` override the config, so an ablation
 study is one config and a list of flag sets::
 
     python -m merlin.agent run loop.json --level 3
-    python -m merlin.agent run loop.json --level 3 --without cca   # out/experiments/<design>/<name>/runs/<id>
+    python -m merlin.agent run loop.json --level 4 --without cca   # out/experiments/<design>/<name>/runs/<id>
     python -m merlin.agent run staged.json --parallel 3   # a config with "stages": runs them in order
     python -m merlin.agent run staged.json --stage performance   # runs or resumes one stage of the newest run
     python -m merlin.agent study study.json --plan     # every run, its directory and status; runs nothing
@@ -87,6 +87,8 @@ def _describe(args):
         load_study(args.study)
     if "start" in settings and not args.expanded:
         settings = preview(settings)
+    elif "start" in settings:
+        settings["configurations"] = settings.pop("arms")
     print(json.dumps(settings, indent=2))
     return 0
 
@@ -301,7 +303,7 @@ def _run_study(args: argparse.Namespace) -> int:
     selected = [run for run in runs if (not args.only or run.grant == args.only)
                 and (args.repeat is None or run.repeat == args.repeat)]
     if args.only and not selected:
-        raise RunError(f"no arm has grant {args.only}; see --plan")
+        raise RunError(f"no configuration has grant {args.only}; see --plan")
     continuation = None
     if args.continue_from:
         from merlin.agent.config import Seed
@@ -491,10 +493,10 @@ def register(commands) -> None:
     run.add_argument("--stage", metavar="NAME", help="a config with stages: run or resume only this stage (earlier "
                      "stages must have finished; default run directory: this config's newest)")  # fmt: skip
     run.add_argument("--parallel", type=_positive, metavar="N",
-                     help="a config with stages: arms at once, each in its own process (default: all of a stage's)")  # fmt: skip
+                     help="a config with stages: authors at once, each in its own process (default: all of a stage's)")  # fmt: skip
     _experiment_flags(run)
     run.set_defaults(func=_run)
-    study = commands.add_parser("study", help="run every arm of a study, resuming where it stopped")
+    study = commands.add_parser("study", help="run every configuration of a study, resuming where it stopped")
     study.add_argument("study", type=Path)
     study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
     study.add_argument("--continue-from", nargs=2, metavar=("RUN", "REF"),
@@ -502,7 +504,7 @@ def register(commands) -> None:
     study.add_argument("--prepared-inputs", type=Path, help="use the pinned environment from a passing prep.json")
     study.add_argument("--report", action="store_true", help="rebuild the results from finished runs; run nothing")
     study.add_argument("--evaluate-frozen", action="store_true", help="evaluate promoted tags after authoring has stopped")
-    study.add_argument("--only", metavar="GRANT", help="run only the arm with this grant id, e.g. EL3-cca")
+    study.add_argument("--only", metavar="GRANT", help="run only the configuration with this grant id, e.g. EL3@performance~library")
     study.add_argument("--repeat", type=int, metavar="INDEX", help="run only this zero-based repeat")
     study.add_argument("--out", type=Path, help="override the study's output directory (default: the newest unfinished "
                        "run of this study under out/experiments/<design>/<name>/runs/, else a new one)")  # fmt: skip
@@ -549,7 +551,7 @@ def register(commands) -> None:
     loops = commands.add_parser("loops", help="list the loops with their steps and roles")
     loops.set_defaults(func=_loops)
     doctor = commands.add_parser("doctor", help="check this machine (and a run config) before spending tokens")
-    doctor.add_argument("config", type=Path, nargs="?", help="a run config, or a study file (checks every arm)")
+    doctor.add_argument("config", type=Path, nargs="?", help="a run config, or a study file (checks every configuration)")
     doctor.add_argument(
         "--level", type=int, action="append", default=[], help="check the tool inputs at this level (repeatable)"
     )

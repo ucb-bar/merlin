@@ -124,8 +124,8 @@ def test_transformations_mcp_grant_is_separate_and_binds_the_selected_design(tmp
     spec = DESIGN.parent.parent / "atlas" / "spec"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    control = resolve(4, add=["schedule", "lower"])
-    treatment = resolve(4, add=["schedule", "lower", "transformations"])
+    control = resolve(3, drop=["transformations"])
+    treatment = resolve(3)
     assert set(treatment.names) - set(control.names) == {"transformations"}
     launch = BrokerLaunch(workspace, (spec,), tmp_path / "calls.jsonl",
                           bindings={"transformations": {"spec": spec}})

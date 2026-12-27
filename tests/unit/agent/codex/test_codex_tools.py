@@ -59,6 +59,24 @@ def test_user_overrides_come_after_the_toolset(tmp_path):
     assert argv.index("features.goals=true") > argv.index("features.goals=false")
 
 
+def test_ambient_skills_are_disabled_by_file_and_grants_stay_local(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    external = [_skill(tmp_path / root, "one") for root in ("config/skills", ".agents/skills")]
+    toolset = Toolset(skills=(external[0],))
+    granted, = install_skills(toolset, tmp_path / "workspace")
+    settings = CodexSettings(tools=toolset)
+    disabled = sdk_config(settings)["skills"]["config"]
+    assert disabled == [{"path": str(p / "SKILL.md"), "enabled": False} for p in sorted(external)]
+    assert (granted / "SKILL.md").is_file()
+    argv = CodexExecRunner(settings, tmp_path, "").build_argv(
+        TurnRequest("p", "resume", tmp_path, 1), tmp_path / "output"
+    )
+    entry = next(arg for arg in argv if arg.startswith("skills.config="))
+    assert all(str(p / "SKILL.md") in entry for p in external)
+    assert str(granted) not in entry
+
+
 def test_skills_are_installed_by_name_and_replaced(tmp_path):
     src = _skill(tmp_path / "src", "lint")
     ws = tmp_path / "ws"

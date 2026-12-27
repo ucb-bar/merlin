@@ -85,7 +85,7 @@ log = logging.getLogger("merlin.agent")
 # end-of-run compression (disk.finish_run) leaves it alone while it is still being written.
 CONSOLE = "console.txt"
 # Problems that make a study weak rather than invalid: it still runs.
-ADVISORY = ("is not pinned", "no eval_seed", "repeats per arm")
+ADVISORY = ("is not pinned", "no eval_seed", "runs per configuration")
 # Settings every run of a study should share; the report flags any that differ.
 CONSTANT = ("model", "effort", "codex_cli", "eval_seed")
 
@@ -229,7 +229,7 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
         for arm in raw.get("arms", ())
     )
     if not arms:
-        raise ConfigError(f"{path}: a study needs at least one arm")
+        raise ConfigError(f"{path}: a study needs at least one configuration")
     run = raw.get("run", "run.json")
     if not isinstance(run, (dict, str)) or not run:
         raise ConfigError(f"{path}: run must be a settings mapping or a path")
@@ -240,17 +240,17 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
             continue
         filename = arm["run"]
         if not isinstance(filename, str) or experiment in arm_configs:
-            raise ConfigError(f"{path}: an arm's run needs one settings filename or a named inline overlay")
+            raise ConfigError(f"{path}: a configuration's run needs one settings filename or a named inline overlay")
         if variants:
             if filename not in variants:
                 raise ConfigError(f"{path}: unknown inline run {filename!r}")
             arm_configs[experiment] = RunSource(path, filename)
             continue
         if Path(filename).name != filename or Path(filename).suffix not in SETTINGS_SUFFIXES:
-            raise ConfigError(f"{path}: an arm can override its run with one sibling settings file")
+            raise ConfigError(f"{path}: a configuration can override its run with one sibling settings file")
         source = (path.parent / filename).resolve()
         if source.parent != path.parent or source == path:
-            raise ConfigError(f"{path}: an arm's run must be a different sibling settings file")
+            raise ConfigError(f"{path}: a configuration's run must be a different sibling settings file")
         arm_configs[experiment] = RunSource(source)
     repeats = int(raw.get("repeats", 1))
     if repeats < 1:
@@ -289,7 +289,7 @@ def load_study(path: Path, *, out: Path | None = None, latest: bool = False) -> 
     if type(sample) is not int or sample < 0 or (sample and not full_stages):
         raise ConfigError("sample_seconds requires a staged study and nonnegative integer")
     if cpus is not None and (type(cpus) is not int or cpus <= 0 or parallel != 1 or not full_stages):
-        raise ConfigError("cpu_budget requires a positive integer and one staged arm at a time")
+        raise ConfigError("cpu_budget requires a positive integer and one staged configuration at a time")
     return Study(
         name,
         path,
@@ -347,14 +347,14 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
         try:
             grant = resolve_grant(config)
         except RunError as exc:
-            problems.append(f"arm {experiment}: {exc}")
+            problems.append(f"configuration {experiment}: {exc}")
             continue
         if grant.id in seen:
-            problems.append(f"arms {seen[grant.id]} and {experiment} grant the same tools ({grant.id})")
+            problems.append(f"configurations {seen[grant.id]} and {experiment} grant the same tools ({grant.id})")
             continue
         seen[grant.id] = experiment
         problems += [p for p in map(unavailable, grant.tools) if p]
-        problems += [f"arm {grant.id}: {p}" for p in tool_input_problems(config, grant)]
+        problems += [f"configuration {grant.id}: {p}" for p in tool_input_problems(config, grant)]
         for k in range(study.repeats):
             tools = tuple(t.name for t in grant.tools)
             runs.append(PlannedRun(grant.id, k, experiment, study.out / grant.id / f"rep-{k}", tools,
@@ -376,9 +376,9 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
     if base.codex.effort is None:
         problems.append("codex.effort is not pinned: runs use Codex's default reasoning effort")
     if any(t.final for t in base.tiers) and base.eval_seed is None:
-        problems.append("final tiers draw programs but no eval_seed is set: arms are graded on different programs")
+        problems.append("final tiers draw programs but no eval_seed is set: configurations are graded on different programs")
     if study.repeats < 3:
-        problems.append(f"{study.repeats} repeats per arm: too few to tell arms apart (use at least 3)")
+        problems.append(f"{study.repeats} runs per configuration: exploratory results only")
     return runs, sorted(set(problems))
 
 
@@ -461,7 +461,8 @@ class Job:
 
 
 def in_processes(jobs: list[Job], width: int, *, select: Callable[[list[Job]], Job] | None = None,
-                 progress: Callable[[], None] | None = None) -> list[tuple[Job, str]]:
+                 progress: Callable[[], None] | None = None,
+                 discover: Callable[[], list[Job]] | None = None, stop_on_error: bool = False) -> list[tuple[Job, str]]:
     """Up to ``width`` jobs at once, each in a spawned process, started in order; returns the failed ones.
 
     Each process's stdout, stderr and log go to ``<run dir>/console.txt``. A job that fails is reported
@@ -471,7 +472,12 @@ def in_processes(jobs: list[Job], width: int, *, select: Callable[[list[Job]], J
     context = multiprocessing.get_context("spawn")
     pending, live, failed = list(jobs), {}, []
     try:
-        while pending or live:
+        while True:
+            # Poll once after the last exit too, in case a short job published work just before exit.
+            if discover is not None:
+                pending.extend(discover())
+            if not pending and not live:
+                break
             while pending and len(live) < width:
                 job = select(pending) if select else pending[0]
                 pending.remove(job)
@@ -481,16 +487,21 @@ def in_processes(jobs: list[Job], width: int, *, select: Callable[[list[Job]], J
                 log.info("started %s (%s); console: %s", job.name, job.status, job.run_dir / CONSOLE)
             if progress is not None:
                 progress()
-            for sentinel in multiprocessing.connection.wait(list(live), timeout=1 if progress is not None else None):
+            for sentinel in multiprocessing.connection.wait(list(live), timeout=1 if progress or discover else None):
                 proc, job, started = live.pop(sentinel)
                 proc.join()
                 took = f"{(time.monotonic() - started) / 60:.1f} min"
                 if proc.exitcode == 0:
-                    log.info("finished %s in %s: %s", job.name, took, _stopped(job.run_dir))
+                    reason = _stopped(job.run_dir)
+                    log.info("finished %s in %s: %s", job.name, took, reason)
+                    if stop_on_error and reason in ("grader_error", "audit_failed"):
+                        failed.append((job, reason))
                 else:
                     failed.append((job, f"exit {proc.exitcode} after {took}: {_last_line(job.run_dir)}"))
                     log.info("failed %s in %s; see %s", job.name, took, job.run_dir / CONSOLE)
                 _compress_console(job.run_dir)
+                if failed and stop_on_error:
+                    return failed
     finally:
         for proc, _, _ in live.values():  # interrupted: stop what is still running; it resumes next time
             proc.terminate()
@@ -780,11 +791,11 @@ def _feedback_note(runs: list[PlannedRun]) -> str | None:
     if len(set(levels.values())) < 2:
         return None
     listed = "; ".join(f"{g}: {level}" for g, level in levels.items())
-    note = f"Feedback levels differ between arms ({listed})."
+    note = f"Feedback levels differ between configurations ({listed})."
     tools = {(r.experiment.level, r.experiment.add, r.experiment.drop) for r in runs}
     if len(tools) > 1:
         note = (
-            f"**Warning:** {note} The arms also differ in the tools granted, so a difference between two arms "
+            f"**Warning:** {note} The configurations also differ in the tools granted, so a difference between two configurations "
             "that differ in both cannot be attributed to either."
         )
     return note
@@ -796,8 +807,8 @@ def _start_note(rows: list[dict[str, Any]]) -> str | None:
     listed = "; ".join(f"{grant}: {', '.join(sorted(kinds))}" for grant, kinds in given.items() if kinds)
     if not listed:
         return None
-    return (f"**Reference arms:** these started from a compiler that already compiled programs ({listed}). Their results "
-            "are not their authors' work alone: do not report them beside arms that started from nothing.")
+    return (f"**Reference configurations:** these started from a compiler that already compiled programs ({listed}). Their results "
+            "are not their authors' work alone: do not report them beside configurations that started from nothing.")
 
 
 def _build_id(build: Any) -> str | None:
@@ -1045,12 +1056,12 @@ def _table(
         for r in rows:
             cells = "; ".join(f"{k}: {_spread_cell(q, '{:,.0f}')}" for k, q in r["cycles"].items()) or "-"
             lines.append(f"| {r['grant']} | {cells} |")
-    lines += ["", "Totals marked + are lower bounds: a turn in that arm ended without reporting usage."]
+    lines += ["", "Totals marked + are lower bounds: a turn in that run ended without reporting usage."]
     if feedback:
         lines.append(f"\n{feedback}")
     for key, by_grant in differs.items():
         values = "; ".join(f"{g}: {', '.join(v)}" for g, v in by_grant.items())
-        lines.append(f"\n**Warning: {key} differs between runs** ({values}); the arms are not comparable.")
+        lines.append(f"\n**Warning: {key} differs between runs** ({values}); the configurations are not comparable.")
     if not study.full_stages:
         lines += ["", "![checks passed per round, median across repeats](progress.svg)", ""]
     return "\n".join(lines)

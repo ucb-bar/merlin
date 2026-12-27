@@ -9,6 +9,7 @@ tiers (:data:`MARK`) that fail when the kernel holds ``# <tier>-fail``.
 
 import json
 import os
+from dataclasses import replace
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from time import time
@@ -225,7 +226,7 @@ def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monke
     from merlin.agent.study import _stage_driver
 
     p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
-    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT, RIGHT],
+    script(tmp_path, {"functional/gen-0/arm-0": [scored(1.0), scored(1.0)],
                       "performance/gen-0/arm-0": [scored(1.2), scored(1.4)]})
     assert driver(p).run(only="functional") == "done"
     commit = record(p)["stages"][0]["commit"]
@@ -247,6 +248,15 @@ def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monke
     grades = run_dir / "stages/performance/grades"
     assert not (grades / f"{commit}.json").exists()
     assert json.loads((grades / f"{commit}.seed-refusal.json").read_text())["summary"] == "simulator unavailable"
+    def failed_measurement(stage, record, candidates):
+        return {"seed": Verdict(True, measured={"perf": {
+            "passed": False, "summary": "comparison failed", "metrics": {"speedup": 1.0},
+        }})}
+
+    monkeypatch.setattr(d, "_grades", failed_measurement)
+    assert d.run(resume=True, **options) == "interrupted"
+    assert "authoring_deadline" not in d.record
+    assert "comparison failed" in d.record["stages"][0]["seed_qualification_error"]
     monkeypatch.setattr(d, "_grades", grade)
     assert d.run(resume=True, **options) == "done"
     stage = d.record["stages"][0]
@@ -357,6 +367,23 @@ FULL_MODEL = {"name": "full-model", "tiers": ["public", "strict", "whole", "perf
 
 
 # ---- advancing through the stages ---------------------------------------------------------------------
+
+
+def test_only_paired_grader_can_read_the_designated_baseline(tmp_path, monkeypatch):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    d = driver(p)
+    baseline, private = tmp_path / "baseline", tmp_path / "private"
+    monkeypatch.setattr(stages, "hidden_paths", lambda *_: (baseline, private))
+    monkeypatch.setattr(d, "_baseline", lambda *args, **kwargs: baseline)
+    seed = stages.Candidate("seed", str(tmp_path), "abc")
+    state = {"select_seed": 0, "seed": seed.to_dict()}
+    perf = p.tier("perf")
+    paired = replace(perf, argv=(*perf.argv, "--baseline-from-env"))
+    ladder = d._ladder(p.stages[1], state, [p.tier("public"), paired], tmp_path)
+
+    denied = ladder.graders[0].env["MERLIN_LOOP_DENY"].split(os.pathsep)
+    assert set(denied) == {str(baseline), str(private)}
+    assert ladder.measure[0].env["MERLIN_LOOP_DENY"] == str(private)
 
 
 def test_the_stages_advance_from_functional_to_performance_to_full_model(tmp_path, monkeypatch):
@@ -930,8 +957,8 @@ def test_a_config_without_stages_runs_as_before(tmp_path, capsys):
     assert not (tmp_path / "plain" / "stages.json").exists()
 
 
-@pytest.mark.parametrize("gain", [1.2, 0.9])
-def test_repair_and_specialist_use_one_partial_seed_and_regrade_before_promotion(tmp_path, gain):
+@pytest.mark.parametrize("gain, repair_ok", [(1.2, True), (0.9, True), (1.2, False)])
+def test_repair_and_specialist_use_one_partial_seed_and_regrade_before_promotion(tmp_path, gain, repair_ok):
     """A specialist's best edit still fails the strict gate until combined with the repair."""
     import dataclasses
 
@@ -948,15 +975,18 @@ def test_repair_and_specialist_use_one_partial_seed_and_regrade_before_promotion
     base = scored(1.0) + "\n# strict-fail\n"
     script(tmp_path, {
         "functional/gen-0/arm-0": [base],
-        "functional/gen-0/recovery/repair": [scored(1.0)],
+        "functional/gen-0/recovery/repair": [scored(1.0) if repair_ok else base],
         "functional/gen-0/recovery/dense": [scored(gain) + "\n# strict-fail\n"],
     })
     d = driver(p)
     d._open(False, None)
     st = d.record["stages"][0]
-    assert d._stage(first, st, None) == "done"
+    assert d._stage(first, st, None) == ("done" if repair_ok else "failed")
     recovery = st["generations"][0]["recovery"]
     assert recovery["workers"] == ["repair", "dense"]
+    if not repair_ok:
+        assert not st.get("commit") and not recovery["proposals"]
+        return
     assert recovery["proposals"]["dense"].get("accepted", False) == (gain > 1)
     assert tree(p, "functional") == scored(max(gain, 1.0))
 
@@ -1083,3 +1113,84 @@ def test_reserved_model_window_carries_only_a_verified_compiler(tmp_path):
     assert second["commit"] == first["commit"]
     assert second["score"] is None and not second["performance_qualified"]
     assert run._remaining_authoring() > 0
+
+
+@pytest.mark.parametrize("individual", [False, True])
+def test_specialist_can_finish_before_an_unrelated_gate_and_merge_on_a_later_tree(tmp_path, monkeypatch, individual):
+    """The slow gate requires evidence from a separate author before it will finish."""
+    from dataclasses import replace
+
+    monkeypatch.setenv("MERLIN_CPUS", "2")
+    monkeypatch.setenv("MERLIN_CPU_POOL", str(tmp_path / "pool"))
+    functional = FUNCTIONAL | {"tiers": ["public", "strict"], "budget": {"max_rounds": 2}}
+    performance = PERFORMANCE | {
+        "specialists": {"dense": {"measures": ["perf"], "goal": "Improve compute."}},
+        "team": True, "integration": False, "repair": False, "budget": {"max_rounds": 1},
+    }
+    p = plan(tmp_path, [functional, performance])
+    first = replace(p.stages[0], early_tuning=True, early_specialists={"dense": ("public",)},
+                    early_budget={"max_rounds": 1, "round_timeout_s": 60})
+    tiers = tuple(replace(t, gate_group="checks") if t.name in first.tiers else t for t in p.base.tiers)
+    base = replace(p.base, tiers=tiers, snapshot=True, grading=replace(p.base.grading, background=True, parallel_gates=2))
+    p = replace(p, base=base, stages=(first, p.stages[1]))
+    if individual:
+        # Hold the rest of this panel open until a specialist starts. The slow
+        # sibling then fails. The repair author alone fixes it on the next tree.
+        panel = tmp_path / "graders" / "panel.py"
+        panel.write_text("""
+import json, os, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from merlin.oot.grading.panel import _publish_case
+
+worker = "--case" in sys.argv
+text = (Path(os.environ["MERLIN_LOOP_WORKSPACE"]) / "kernel.py").read_text()
+checks = [dict(name="one", passed=True)]
+if not worker:
+    _publish_case(SimpleNamespace(engine=SimpleNamespace(fidelity="cycle-approx"),
+                                  engine_build=dict(pinned=True)), 0, SimpleNamespace(passed=True, program="one"))
+    if "# strict-fail" in text:
+        calls = Path(os.environ["MERLIN_TEST_STAGE_SCRIPTS"]).with_name("calls.jsonl")
+        end = time.monotonic() + 12
+        while "recovery/dense" not in calls.read_text():
+            assert time.monotonic() < end, "worker waited for the rest of its own panel"
+            time.sleep(.05)
+    checks.append(dict(name="two", passed="# strict-fail" not in text))
+metrics = dict(fidelity="cycle-approx", engine_build=dict(pinned=True), cycles_by_program={"one": 500},
+               profile_by_program={"one": dict(estimated_cycles=500, timing_complete=True)})
+print(json.dumps(dict(passed=all(c["passed"] for c in checks), checks=checks, metrics=metrics)))
+""")
+        tiers = tuple(replace(t, argv=("{python}", str(panel), "grade-panel")) if t.name == "public" else t
+                      for t in base.tiers)
+        p = replace(p, base=replace(base, tiers=tiers), workflow={"allocation": "fixed",
+                    "families": {"dense": {"evidence_tiers": ["public"]}}})
+    marker = tmp_path / "graders" / "mark.py"
+    marker.write_text(MARK.replace("bad = ", """
+import time
+from pathlib import Path
+if "# strict-fail" in text:
+    calls = Path(os.environ["MERLIN_TEST_STAGE_SCRIPTS"]).with_name("calls.jsonl")
+    end = time.monotonic() + 12
+    while "recovery/dense" not in calls.read_text():
+        assert time.monotonic() < end, "specialist blocked by a different gate"
+        time.sleep(.05)
+bad = """))
+    partial = scored(1.0) + "\n# strict-fail\n"
+    script(tmp_path, {
+        "functional/gen-0/arm-0": [partial, scored(1.0)],
+        "functional/gen-0/recovery/dense": [scored(1.2) + "\n# strict-fail\n"],
+    })
+    d = driver(p)
+    d._open(False, None)
+    st = d.record["stages"][0]
+    assert d._stage(first, st, None) == "done"
+    gen = st["generations"][0]
+    worker = gen["concurrent"]["workers"]["dense"]
+    if individual:
+        assert worker["trigger"]["program"] == "one"
+        score = RunState.load(p.run_dir / "stages/functional/gen-0/recovery/dense").rounds[0].verdict_obj
+        assert score.measured["perf"]["metrics"]["provisional"]
+    assert worker["round"] == 0
+    assert worker["base"] == gen["recovery"]["proposals"]["dense"]["base"]
+    assert gen["recovery"]["proposals"]["dense"]["accepted"]
+    assert tree(p, "functional") == scored(1.2)

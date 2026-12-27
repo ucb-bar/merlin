@@ -32,6 +32,27 @@ def test_parse_verdict_defaults_score_to_check_fraction():
     assert v.score == 0.5 and v.n_passed == 1
 
 
+def test_broken_verifier_stops_running_gates(tmp_path):
+    tree = tmp_path / "candidate"
+    tree.mkdir()
+    marker = tmp_path / "slow-finished"
+    slow = _tier(tmp_path, "slow", f"import time; time.sleep(9); open({str(marker)!r}, 'w').close(); " + PASS)
+    broken = _tier(tmp_path, "broken", _prints({"passed": False, "error": "broken verifier"}))
+    for tier in (slow, broken):
+        tier.tier = replace(tier.tier, gate_group="correctness")
+    never = _tier(tmp_path, "later", "raise AssertionError('not reached')")
+    result = Ladder([slow, broken, never], parallel_gates=2).grade(tree, 0, tmp_path)
+    assert not marker.exists()
+    assert result.error == "broken verifier" and not result.passed and not result.checks
+    negative = _tier(tmp_path, "negative", HALF + "\nraise SystemExit(1)")
+    assert negative.grade(tree, 0, tmp_path).error is None
+    crashed = _tier(tmp_path, "crash", PASS + "\nraise SystemExit(2)")
+    assert "exit 2" in crashed.grade(tmp_path, 1, tmp_path).error
+    measured = Ladder([_tier(tmp_path, "ok", PASS)], measure=[slow, crashed], parallel_measures=2).grade(tree, 1, tmp_path)
+    assert not marker.exists()
+    assert not measured.passed and "measurement crash" in measured.error
+
+
 def test_ladder_stops_at_first_failing_tier(tmp_path):
     never = _tier(tmp_path, "never", "raise SystemExit('should not run')")
     v = Ladder([_tier(tmp_path, "fast", PASS), _tier(tmp_path, "slow", HALF), never]).grade(tmp_path, 0, tmp_path)

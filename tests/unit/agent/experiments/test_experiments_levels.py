@@ -31,24 +31,24 @@ def test_every_level_names_only_known_tools():
 
 
 def test_grant_ids_describe_the_ablation():
-    grant = resolve(3, add=["web_search"], drop=["cca"])
-    assert grant.id == "EL3+web_search-cca"
-    assert grant.names == ("design", "frontend", "web_search")
+    grant = resolve(3, add=["web_search"], drop=["schedule"])
+    assert grant.id == "EL3+web_search-schedule"
+    assert set(grant.names) == (set(level_tools(3)) - {"schedule"}) | {"web_search"}
     last = grant.to_dict()["tools"][-1]
     assert last["name"] == "web_search" and last["transport"] == "codex" and "switch" in last["enforced_by"]
 
 
 def test_a_feedback_treatment_is_part_of_the_grant_id_but_grants_no_tool():
-    treated = resolve(3, drop=["cca"], feedback=["unused-tools"])
-    assert treated.id == "EL3-cca~unused-tools" and treated.to_dict()["feedback"] == ["unused-tools"]
-    assert treated.names == resolve(3, drop=["cca"]).names
+    treated = resolve(4, drop=["cca"], feedback=["unused-tools"])
+    assert treated.id == "EL4-cca~unused-tools" and treated.to_dict()["feedback"] == ["unused-tools"]
+    assert treated.names == resolve(4, drop=["cca"]).names
 
 
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
-        ({"add": ["cca"]}, "already grants"),
-        ({"drop": ["circt"]}, "does not grant"),
+        ({"add": ["schedule"]}, "already grants"),
+        ({"drop": ["cca"]}, "does not grant"),
         ({"add": ["nope"]}, "unknown tool"),
     ],
 )

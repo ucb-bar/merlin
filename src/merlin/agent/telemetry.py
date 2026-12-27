@@ -161,7 +161,7 @@ def phase_totals(root: Path) -> dict:
     return totals
 
 
-def summarize(root: Path) -> dict:
+def summarize(root: Path, *, session_home: Path | None = None) -> dict:
     """Read live or completed study evidence. Keep local scores separate from promotions."""
     record = json.loads((root / "stages.json").read_text())
     candidates = []
@@ -177,9 +177,21 @@ def summarize(root: Path) -> dict:
         state = json.loads(path.read_text())
         complete &= state.get("usage_complete", True)
         usage.update(state.get("usage", {}))
+        readings = {}
+        if session_home is not None:
+            from merlin.agent.codex.accounting import reconcile_rounds
+
+            readings = reconcile_rounds(session_home, state)
         for row in state["rounds"]:
+            reading = readings.get(row["index"])
+            tokens = row.get("usage")
+            source = "worker" if tokens is not None else None
+            if tokens is None and reading and reading.usage:
+                tokens = reading.usage.to_dict()
+                usage.update(tokens)
+                source = "session"
             calls.update(row.get("tool_calls", {}))
-            complete &= row.get("usage_complete", False)
+            complete &= tokens is not None and row.get("usage_complete", False)
             verdict = row.get("verdict") or {}
             checks = verdict.get("checks", [])
             candidates.append(
@@ -191,9 +203,17 @@ def summarize(root: Path) -> dict:
                     "helper_threads": row.get("helper_threads", 0),
                     "turn_status": row.get("turn_status"),
                     "author_s": row.get("duration_s"),
+                    "started_at": reading.started_at if reading else None,
+                    "ended_at": reading.ended_at if reading else None,
+                    "usage": tokens,
+                    "usage_source": source,
+                    "usage_complete": tokens is not None and row.get("usage_complete", False),
+                    "clean": (row.get("audit") or {}).get("clean"),
                     "graded_at": row.get("graded_at"),
                     "passed": verdict.get("passed"),
+                    "tool_calls": row.get("tool_calls", {}),
                     "checks": len(checks),
+                    "untested": sum((c.get("detail") or "").startswith("not run:") for c in checks),
                     "correct": sum(c["passed"] for c in checks),
                     "pending": row.get("pending", False),
                     "grade_s": row.get("grade_s"),
@@ -208,11 +228,18 @@ def summarize(root: Path) -> dict:
             )
     samples = root / "utilization.jsonl"
     runs = []
+    pressure = Counter()
     if samples.is_file():
         for line in samples.read_text().splitlines(keepends=True):
             if not line.endswith("\n"):
                 continue  # Writer is still appending this sample.
             sample = json.loads(line)
+            # Pool occupancy is shared, sampled and distinct from process CPU time.
+            if "held" in sample and "queued" in sample:
+                pressure["samples"] += 1
+                pressure["idle"] += int(sample["held"] == 0 and sample["queued"] == 0)
+                pressure["saturated"] += int(sample["held"] >= sample["capacity"])
+                pressure["queued"] += int(sample["queued"] > 0)
             if (
                 runs
                 and runs[-1]["pid"] == sample["pid"]
@@ -229,6 +256,7 @@ def summarize(root: Path) -> dict:
         "cpu_seconds": cpu_seconds if runs else None,
         "subprocesses": phase_totals(root),
         "cpu_fraction": round(cpu_seconds / total, 5) if total else None,
+        "pool_samples": dict(pressure) or None,
         "latest_sample": runs[-1] if runs else None,
         "attempts": candidates,
         "usage": dict(usage),
@@ -405,10 +433,22 @@ if __name__ == "__main__":
         nargs="+",
         help="one live run or matched completed continuations",
     )
-    roots = parser.parse_args().run
+    parser.add_argument(
+        "--recover-usage", action="store_true",
+        help="Supplement one run with local counters for interrupted CLI turns.",
+    )
+    args = parser.parse_args()
+    roots = args.run
+    home = None
+    if args.recover_usage:
+        if len(roots) != 1:
+            parser.error("--recover-usage expects a single run")
+        from merlin.agent.codex.sandbox import codex_home
+
+        home = codex_home()
     print(
         json.dumps(
-            summarize(roots[0]) if len(roots) == 1 else compare_continuations(roots),
+            summarize(roots[0], session_home=home) if len(roots) == 1 else compare_continuations(roots),
             indent=2,
         )
     )

@@ -1,57 +1,32 @@
-extends: panel.yaml
+extends: peak.yaml
 parallel: 1
 balance_arms: true
 full_stages: true
 defer_final: true
 eval_seed: 1
+sample_seconds: 15
 grading_drain_seconds: 3600
-preparation:
-  files:
-    MERLIN_UNSEEN_BUNDLE: bundle.json
-    # No reference compilers: the score is the share of the hardware peak.
-    MERLIN_CONVOLUTION_TIMING_BASELINE: false
-    MERLIN_DENSE_TIMING_BASELINE: false
-    MERLIN_INT8_READOUT_TIMING_BASELINE: false
-    MERLIN_SHARED_PROJECTION_TIMING_BASELINE: false
-    MERLIN_MODEL_BLOCK_TIMING_BASELINE: false
-
 run:
   task:
     paths: {DESIGN: "@spec"}
+    instructions_file: "@compiler_interface"
   compiler_profile: native
   codex:
     cli_version: "0.178.0"
     helpers: 2
+    ignore_user_config: true
+  budget: {round_timeout_s: 420}
   grader:
     background: true
     lanes: 2
     ahead: 1
-    tiers:  # scored against the hardware peak, so no reference compiler
-      dense-speed:  # a speed counts only for a binary proved to compute what its source says, for every input
-        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense, --fidelity, cycle-approx,
-               --runtime-evidence, --prove, --verdict]
-      convolution-speed:
-        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
-               --runtime-evidence, --family, convolution, --timeout, "600", --verdict]
-      int8-readout-speed:
-        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
-               --runtime-evidence, --family, int8-readout, --timeout, "600", --verdict]
-      shared-projection-speed:
-        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
-               --runtime-evidence, --family, shared-projection, --timeout, "600", --verdict]
-      model-development:
-        argv: ["{python}", -m, merlin.oot, qualify, --blocks, --bundle-env, MERLIN_BUNDLE_RESNET50, --runtime-evidence,
-               --sites, "2", --seed, "20261212", --fidelity, cycle-approx, --sandbox, --timeout, "900", --verdict]
-      layers-heldout:  # the final score on programs nobody tuned against: no other tier or study draws this seed
-        timeout_s: 7200
-        argv: ["{python}", -m, merlin.oot, run, --families, layer, --count, "28", --seed, "20261226", --sandbox,
-               --timeout, "300", --verdict]
-        final: true
-      model-unseen:  # a whole network that no author, panel or other tier has: other blocks, weights and layer shapes
-        timeout_s: 21600
-        argv: ["{python}", -m, merlin.oot, qualify, --whole-phase, --bundle-env, MERLIN_UNSEEN_BUNDLE,
-               --runtime-evidence, --fidelity, cycle-approx, --sandbox, --timeout, "18000", --verdict]
-        final: true
+    parallel_gates: 4
+    parallel_measures: 4
+    tiers:
+      functional-panel: {gate_group: correctness}
+      offload: {gate_group: correctness}
+      rtl-checks: {gate_group: correctness}
+      layer-forms: {gate_group: correctness}
   stages:
     - name: construction
       tiers: [functional-panel, offload, rtl-checks, layer-forms, dense-speed, convolution-speed,
@@ -64,10 +39,8 @@ run:
 
 runs:
   framework:
-    name: paper-framework
     compiler_profile: dispatch
     task:
-      tools: [oot]
       tool_inputs:
         frontend: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
     oot:
@@ -79,21 +52,16 @@ runs:
       host_compilation: merlin
       outlined_dispatches: true
       accepts: [dispatch, dispatch_bias, dispatch_scales, dispatch_relu_scales, dispatch_bias_scales,
-                dispatch_bias_relu_scales]
+                dispatch_bias_relu_scales, dispatch_batched]
       dispatch_schedules: [direct_convolution]
   informed:
     extends: framework
-    name: paper-informed
     task:
       tool_inputs:
         circt: {facts: $MERLIN_RTL_FACTS}
-  optimized:
+  explorer:
     extends: informed
-    name: paper-optimized
-    compiler_profile: optimized
     task:
-      paths: {TRANSFORMATIONS: "@library"}
-      tools: [oot, development, schedule, lower]
       tool_inputs:
         lower: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
         development:
@@ -102,3 +70,8 @@ runs:
           panel: $MERLIN_PERFORMANCE_PANEL
           bundle: $MERLIN_DENSE_PANEL_BUNDLE
           timing: $MERLIN_DEVELOPMENT_TIMING_WITNESSES
+  optimized:
+    extends: explorer
+    compiler_profile: optimized
+    task:
+      paths: {TRANSFORMATIONS: "@library"}

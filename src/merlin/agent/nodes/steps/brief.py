@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any
 from merlin.agent import prompts
 from merlin.agent.codex.transcript import clip
 from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS, Objective, RunConfig
-from merlin.agent.nodes.steps.decide import score, stagnation
+from merlin.agent.nodes.steps.decide import repeated_failures, score, stagnation
 from merlin.agent.nodes.steps.grade import Check, Verdict
 from merlin.agent.state import RunState
 
@@ -297,7 +297,11 @@ def _budget_lines(state: RunState, config: RunConfig, index: int) -> list[str]:
     lines = []
     if config.early_tuning:
         lines.append(f"- This turn has at most {b.round_timeout_s:g} s. Submit a coherent compiler change as soon "
-                     "as one family works. Independent grading overlaps the next turn.")
+                     "as one device case works. Independent grading overlaps the next turn.")
+        if getattr(config, "concurrent_tuning", False):
+            lines.append("- End the turn to publish the snapshot. The controller starts a performance worker for "
+                         "each family after its first verified public device case. Continue correctness work. "
+                         "Avoid duplicating their tuning.")
     if b.max_rounds is not None:
         left = max(0, b.max_rounds - index)
         lines.append(f"- Budget left: {left} round{'' if left == 1 else 's'}, this one included.")
@@ -425,12 +429,21 @@ def _check_lines(failing, *, group: bool = False) -> list[str]:
     for check in failing:
         key = (check.name.partition("/")[0], check.detail) if group and check.detail else (check.name, "")
         groups.setdefault(key, []).append(check)
+    ordered = list(groups.values())
+    if len(ordered) > MAX_FAILURES:
+        # Give each failing tier a turn before repeating diagnostics from the same tier.
+        from itertools import zip_longest
+
+        tiers = {}
+        for checks in ordered:
+            tiers.setdefault(checks[0].name.partition("/")[0], []).append(checks)
+        ordered = [checks for layer in zip_longest(*tiers.values()) for checks in layer if checks]
     lines = []
-    for checks in list(groups.values())[:MAX_FAILURES]:
+    for checks in ordered[:MAX_FAILURES]:
         first, *rest = checks
         entry = f"- `{first.name}`" + (f": {clip(first.detail, DETAIL_CAP)}" if first.detail else "")
         lines.append(entry + (f" ({len(rest)} more with this diagnostic)" if rest else ""))
-    remaining = sum(len(checks) for checks in list(groups.values())[MAX_FAILURES:])
+    remaining = sum(len(checks) for checks in ordered[MAX_FAILURES:])
     if remaining:
         lines.append(f"- ... and {remaining} more")
     return lines
@@ -738,11 +751,14 @@ class Brief:
         parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
         parts.append(ctx.config.stage_brief)
         if ctx.config.budget.stagnation_rounds:
-            blocked, identical = stagnation(ctx.state.rounds[:ctx.state.decided])
-            if max(blocked, identical) >= 2:
+            settled = ctx.state.rounds[:ctx.state.decided]
+            blocked, identical = stagnation(settled)
+            repeated = repeated_failures(settled) if ctx.config.early_tuning else 0
+            if max(blocked, identical, repeated) >= 2:
                 parts.append(
-                    f"## Change strategy\n{blocked} consecutive blocked decisions and {identical} "
-                    "consecutive identical snapshots. Preserve the strongest compiler. State a new hypothesis, "
+                    f"## Change strategy\n{blocked} consecutive blocked decisions, {identical} identical "
+                    f"snapshots and {repeated} rounds with the same failing checks. "
+                    "Preserve the strongest compiler. State a new hypothesis, "
                     "test it on a public counterexample and inspect the failing dataflow. "
                     "If the evidence contradicts the grader, report the discrepancy. Avoid repeating the same edit."
                 )

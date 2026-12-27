@@ -194,11 +194,9 @@ def automatic(ctx):
         return None
 
 
-def qualified_feedback(config):
+def qualified_feedback(config, enabled):
     """Select the automatic default only for a checked, public, retained dense or convolution grade."""
-    experiment = config.experiment
-    if ("cca" in experiment.drop or (experiment.level != 3 and "cca" not in experiment.add)
-            or experiment.feedback_level == "verdict"):
+    if "cca" not in enabled or config.experiment.feedback_level == "verdict":
         return ()
     inputs = config.bound("cca")
     if set(inputs) != {"facts", "target", "expert_catalog"}:
@@ -217,5 +215,5 @@ def qualified_feedback(config):
             except (KeyError, ValueError, OSError, TypeError):
                 return ()
             if isinstance(experts, dict) and len(experts) == 1:
-                return ("cca-brief", "cca-admission") if "transformations" in experiment.add else ("cca-brief",)
+                return ("cca-brief", "cca-admission") if "transformations" in enabled else ("cca-brief",)
     return ()
