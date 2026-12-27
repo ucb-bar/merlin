@@ -82,7 +82,21 @@ def coverage(program, study, sites, calls):
     }
 
 
-def evaluate(repo, bundle, name, out, *, group_heads=False, group_projections=False):
+def calibration_inputs(program, inputs, calibration):
+    """Bind a second prepared observation of the same graph and stored weights."""
+    other = load_bundle(calibration).program(program.name)
+    study, _ = study_for(calibration, other)
+    files = {"model.mlir", *(arg.tensor.file for arg in program.arguments if arg.kind != "input")}
+    if program.arguments != other.arguments or any(program.file_sha256(f) != other.file_sha256(f) for f in files):
+        raise ValueError("calibration needs the same graph and weights")
+    _, samples = check_source(other, load_program(calibration, program.name, io_only=True))
+    if all(exact_words(a.numpy(), b.numpy()) for a, b in zip(inputs, samples, strict=True)):
+        raise ValueError("calibration and evaluation use the same inputs")
+    return samples, study["bundle_sha256"]
+
+
+def evaluate(repo, bundle, name, out, *, group_heads=False, group_projections=False, window_projections=False,
+             calibration=None):
     program = load_bundle(bundle).program(name)
     study, pin = study_for(bundle, program)
     design = load_design(placed.ROOT / "spec")
@@ -90,16 +104,23 @@ def evaluate(repo, bundle, name, out, *, group_heads=False, group_projections=Fa
     if design.sha256 != study["design_sha256"] or sha256_file(runner) != pin:
         raise ValueError("phase needs the prepared design and runner")
     private = json.loads((placed.ROOT / "run.json").read_text())["codex"]["deny_read"]
-    protected = (bundle, out, placed.ROOT / "grader", runner.parent, *(placed.ROOT / path for path in private))
-    configure_replay([bundle])
+    captures = [bundle, calibration] if calibration else [bundle]
+    protected = (*captures, out, placed.ROOT / "grader", runner.parent, *(placed.ROOT / path for path in private))
+    configure_replay(captures)
     import torch
     from m2m.quantize.authored import rewrite
 
+    from merlin.compiler.quantization.scaled import PackedProducts
+
     data = load_program(bundle, name, io_only=True)
     source, inputs = check_source(program, data)
+    if calibration:
+        samples, calibration_sha = calibration_inputs(program, inputs, calibration)
+    else:
+        samples, calibration_sha = inputs, study["bundle_sha256"]
     quantizer = run_path(str(placed.ROOT / "starter/frontend/torchao_quantizer.py"))["quantizer"]
     policy = study["quantization"]
-    rule = quantizer(placed.SEEDED, calibration_samples=[inputs], recipe=policy["recipe"])
+    rule = quantizer(placed.SEEDED, calibration_samples=[samples], recipe=policy["recipe"])
     if rule.product.source != policy:
         raise ValueError("generated quantizer differs from the prepared policy")
     out.mkdir(parents=True)
@@ -119,7 +140,7 @@ def evaluate(repo, bundle, name, out, *, group_heads=False, group_projections=Fa
 
     images, calls, totals = {}, [], Counter()
 
-    def execute(device, args, goldens):
+    def launch(device, args, goldens):
         # Reuse a compiled program, never its live frame, readbacks or verdict.
         key = device.program_key()
         if key not in images:
@@ -144,6 +165,15 @@ def evaluate(repo, bundle, name, out, *, group_heads=False, group_projections=Fa
                       "verification_sha256": sha256_file(destination / "verification.json")})
         return tuple(torch.from_numpy(words).view(torch.bfloat16) for words in placed.readbacks(image, design, destination))
 
+    def execute(device, args, goldens):
+        if not window_projections or not isinstance(device, PackedProducts):
+            return launch(device, args, goldens)
+        outputs = []
+        for part, operands in device.windows(args, study["storage_bytes"]):
+            start = len(outputs)
+            outputs.extend(launch(part, operands, goldens[start:start + len(part.chains)]))
+        return tuple(outputs)
+
     actual = replay_outlined(graph, inputs, devices, execute)
     outputs = []
     for value, golden, original in zip(actual, expected, data.goldens, strict=True):
@@ -155,8 +185,10 @@ def evaluate(repo, bundle, name, out, *, group_heads=False, group_projections=Fa
     if not calls:
         raise ValueError("phase produced no checked device calls")
     report = {"program": name, "bundle_sha256": study["bundle_sha256"], "quantization": policy,
+              "calibration_sha256": calibration_sha,
               "panel_sha256": sha256_file(placed.ROOT / "grader/workload/panel.json"),
               "group_heads": group_heads, "group_projections": group_projections,
+              "window_projections": window_projections,
               "quantized_exact": True, "outputs": outputs, "images": len(images),
               "coverage": coverage(program, study, sites, calls), "device_only": dict(totals), "calls": calls}
     write_pretty_json(out / "summary.json", report)
@@ -166,14 +198,18 @@ def evaluate(repo, bundle, name, out, *, group_heads=False, group_projections=Fa
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--calibration", type=Path, help="calibrate on a different prepared observation")
     parser.add_argument("--program", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--group-heads", action="store_true", help="share proven common key, value and mask panels")
     parser.add_argument("--group-projections", action="store_true", help="share live inputs across adjacent projections")
+    parser.add_argument("--window-projections", action="store_true", help="split large projections at output boundaries")
     args = parser.parse_args()
     repo = Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve()
     report = evaluate(repo, args.bundle.resolve(), args.program, args.out.resolve(),
-                      group_heads=args.group_heads, group_projections=args.group_projections)
+                      group_heads=args.group_heads, group_projections=args.group_projections,
+                      window_projections=args.window_projections,
+                      calibration=args.calibration.resolve() if args.calibration else None)
     print(json.dumps({k: v for k, v in report.items() if k != "calls"}))
 
 

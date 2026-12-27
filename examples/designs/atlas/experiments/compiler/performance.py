@@ -235,14 +235,17 @@ def source_mask(inputs, replay, shape, width):
 
 
 def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
-    """Only packed Q, K, V, mask and two scale columns cross the input boundary."""
+    """Pack one or more queries with one shared key, value and live mask."""
     import torch
     from m2m.quantize.authored import rewrite
 
     from merlin.verification.numerical import FloatPolicy, compare
     from merlin.verification.tile import exact_words
 
-    rows, width = q.shape
+    if q.ndim not in (2, 3) or not q.size:
+        raise ValueError("expected a query matrix or a nonempty group of queries")
+    rows, width = q.shape[-2:]
+    heads = 1 if q.ndim == 2 else len(q)
     keys, channels = v.shape
     scale = 1 / math.sqrt(width)
     if type(recipe["probability"]) is not int:
@@ -254,6 +257,11 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
 
     class Head(torch.nn.Module):
         def forward(self, query, key_t, value, keep):
+            def repeat(x):
+                return x[None, None].expand(1, heads, *x.shape).reshape(heads, *x.shape)
+
+            if query.ndim == 3:
+                key_t, value = repeat(key_t), repeat(value)
             scores = torch.where(keep, (query @ key_t) * scale, torch.finfo(query.dtype).min)
             return scores.softmax(-1) @ value
 
@@ -262,10 +270,11 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
     tiles, actual, scales = _scaled_tiles(design, directory / "pytorch", Head(), inputs, rule, count=3,
                                           decompositions={"aten.view.dtype": view_dtype})
     graph, _ = rewrite(torch.export.load(directory / "pytorch/source.pt2"), rule)
-    device, = rule.outline_attention(graph)
-    if device.product.source != recipe or not exact_words(graph(*inputs).numpy(), actual):
+    device, = rule.outline_attention(graph, group=True)
+    if device.count != heads or device.product.source != recipe or not exact_words(graph(*inputs).numpy(), actual):
         raise ValueError("outlined attention differs from the selected numerical recipe")
-    arguments = device.pack(*inputs)
+    query, key_t, value, keep = inputs
+    arguments = device.pack(query if heads > 1 else query.reshape(rows, width), key_t, value, keep)
     observed = iter(tiles)
     multipliers = iter(scales)
 
@@ -288,33 +297,39 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
                 out[i:i+32, j:j+32] = result
         return a, w, 2. ** (sa + sw), out[:len(lhs), :rhs.shape[1]]
 
-    a, k, qk, scores = product(q, kt, "qk")
-    probs = bf16_tree32_q12(scores * scale, mask)
-    _, w, pv, expected = product(probs, v, "pv")
+    # The authored graph computes all scores before the first PV product.
+    queries, keys_t, qk, scores = zip(*(product(x, kt, "qk") for x in q.reshape(heads, rows, width)), strict=True)
+    probs = (bf16_tree32_q12(y * scale, mask) for y in scores)
+    _, values, pv, outputs = zip(*(product(p, v, "pv") for p in probs), strict=True)
+    expected = np.stack(outputs).reshape(*q.shape[:-1], channels)
     if next(observed, None) is not None or next(multipliers, None) is not None or not exact_words(actual, expected):
         raise ValueError("authored attention differs from the independent BF16 reference")
     accuracy = compare(expected, Head()(*inputs).numpy(), FloatPolicy())
-    factors = qk * scale, pv
+    factors = (*(factor * scale for factor in qk), pv[0])
 
     # Check the live device inputs even when a zero operand hides an incorrect scale.
     def blocks(x):
         return x.reshape(len(x)//32, 32, -1, 32).transpose(0, 2, 1, 3).reshape(-1, 32, 32)
 
-    a[rows:] = a[0]
+    panels = []
+    for a in queries:
+        a[rows:] = a[0]
+        panels.extend(blocks(a))
+    k, w = keys_t[0], values[0]
     keep = torch.from_numpy(np.where(padded(mask, repeat=True), np.inf, -np.inf)).bfloat16()
-    panels = [*blocks(a), *blocks(k), *blocks(w), *blocks(keep.view(torch.uint16).numpy())]
-    for arg, panel in zip(arguments[:-2], panels, strict=True):
+    panels.extend((*blocks(k), *blocks(w), *blocks(keep.view(torch.uint16).numpy())))
+    for arg, panel in zip(arguments[:-len(factors)], panels, strict=True):
         np.testing.assert_array_equal(arg.view(torch.uint8).numpy(), panel.view(np.uint8), strict=True)
-    for column, factor in zip(arguments[-2:], factors, strict=True):
+    for column, factor in zip(arguments[-len(factors):], factors, strict=True):
         if not torch.all(column == factor):
             raise ValueError("packed attention scale differs from the independent scale")
-    goldens = tuple(torch.from_numpy(x).bfloat16() for x in blocks(padded(expected, repeat=True)))
-    chains = len(a) // 32 * ((len(k) + len(w)) // 32)
+    goldens = tuple(torch.from_numpy(x).bfloat16() for y in outputs for x in blocks(padded(y, repeat=True)))
+    chains = heads * ((rows + 31) // 32) * ((len(k) + len(w)) // 32)
     count, retained = _place(design, directory, name, device, arguments, goldens, chains, True)
     scale_bytes = len(factors) * 32 * 32 * 2
-    size = sum(x.numel() * x.element_size() for x in (*arguments[:-2], *goldens))
-    return {"program": name, "role": "attention", "shape": [rows, width, keys, channels],
-            "useful_macs": rows * keys * (width + channels),
+    size = sum(x.nbytes for x in (*arguments[:-len(factors)], *goldens))
+    return {"program": name, "role": "attention", "shape": [rows, width, keys, channels], "heads": heads,
+            "useful_macs": heads * rows * keys * (width + channels),
             "tiles": count, "retained": retained, "restored": True, "scale_bytes": scale_bytes,
             "payload_bytes": size + scale_bytes, "resident_inputs": [],
             "fp32_comparison": {k: accuracy[k] for k in ("cosine", "rel_l2", "max_abs")}}
@@ -474,11 +489,17 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
         # Thirty equal logits distinguish the BF16 reciprocal from correctly rounded FP32.
         q[0] = 0
         mask[0] = np.arange(keys) < n - 2
+        if panel["kind"] != "heldout":
+            # Shared K and V do not imply a shared query exponent.
+            heads = design.configuration["constants"]["ACCUMULATORS"]
+            others = rng.standard_normal((heads - 1, rows, width), dtype=np.float32) * .125
+            q = np.concatenate((q[None], others))
         head = capture_head(design, destination / "attention", "attention", quantizer,
                             panel["quantization"], q, kt, v, mask)
         if head["payload_bytes"] > geometry["storage_bytes"]:
             raise ValueError("connected attention exceeds the verified storage capacity")
-        cases["attention"] = {"role": "attention", "source_shapes_mkn": [[rows, width, keys], [rows, keys, width]],
+        cases["attention"] = {"role": "attention", "heads": head["heads"],
+                              "source_shapes_mkn": [[rows, width, keys], [rows, keys, width]],
                               "padded_storage_bytes": head["payload_bytes"], "cost": head["tiles"]}
         programs.append({**head, "score_group": "attention", "soc_probe": True})
     probes = _write_study(destination, panel, programs, {})

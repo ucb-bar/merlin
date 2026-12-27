@@ -251,17 +251,49 @@ def _arguments(node, count):
 class PackedProducts(torch.nn.Module):
     """A device call with shared operand panels and an optional scale per completed product."""
 
-    def __init__(self, identity, chains, columns=()):
+    def __init__(self, identity, chains, columns=(), *, source_sites=()):
         super().__init__()
         if not chains or not all(chains) or (columns and len(columns) != len(chains)):
             raise ValueError("expected nonempty products and at most one scale per result")
         self.identity = identity
         self.chains = tuple(tuple(chain) for chain in chains)
         self.columns = tuple(columns)
+        self.source_sites = tuple(source_sites)
 
     def program_key(self):
         """The complete tile graph. Live panel bytes and multipliers are arguments."""
         return self.identity, self.chains, self.columns
+
+    def windows(self, arguments, capacity):
+        """Split only between outputs, retaining each full K chain and its scale."""
+        a, w = self.chains[0][0]
+        output = 2 * len(arguments[a]) * len(arguments[w])  # One BF16 tile.
+        sizes = [output if x.ndim == 1 else x.nbytes for x in arguments]
+
+        def window(start, stop, ports):
+            indices = sorted(ports)
+            local = {index: i for i, index in enumerate(indices)}
+            chains = [[(local[a], local[w]) for a, w in chain] for chain in self.chains[start:stop]]
+            columns = [local[i] for i in self.columns[start:stop]]
+            part = PackedProducts(self.identity, chains, columns, source_sites=self.source_sites)
+            return part, tuple(arguments[i] for i in indices)
+
+        start = used = 0
+        ports = set()
+        for i, chain in enumerate(self.chains):
+            inputs = {port for pair in chain for port in pair}
+            if self.columns:
+                inputs.add(self.columns[i])
+            extra = output + sum(sizes[j] for j in inputs - ports)
+            if used and used + extra > capacity:
+                yield window(start, i, ports)
+                start, used, ports = i, 0, set()
+                extra = output + sum(sizes[j] for j in inputs)
+            if extra > capacity:
+                raise ValueError("one complete reduction exceeds the storage budget")
+            used += extra
+            ports.update(inputs)
+        yield window(start, len(self.chains), ports) if start else (self, arguments)
 
     def forward(self, *args):
         outputs = []
@@ -276,7 +308,7 @@ class PackedProducts(torch.nn.Module):
 class _Linear(torch.nn.Module):
     """Keep bias and output views outside the packed, calibrated reduction."""
 
-    def __init__(self, product, x, width, scales):
+    def __init__(self, product, x, width, scales, sites):
         super().__init__()
         self.product = product
         rows = x.numel() // x.shape[-1]
@@ -293,7 +325,7 @@ class _Linear(torch.nn.Module):
             a = i if activation is None else 0
             w = j if len(shifts) > 1 else 0
             columns.append(start + a * len(shifts) + w)
-        self.device = PackedProducts(product.identity, chains, columns)
+        self.device = PackedProducts(product.identity, chains, columns, source_sites=sites)
 
     def forward(self, x, weight, bias=None, *, scales):
         product = self.product
@@ -502,8 +534,9 @@ class ModelQuantizer(AuthoredQuantizer):
             x = first.args[0]
             weights = tuple(n.args[1] for n in run)
             scales = first.kwargs["scales"][0], tuple(s for n in run for s in n.kwargs["scales"][1])
-            layer = _Linear(self.product, x.meta["val"], sum(len(w.meta["val"]) for w in weights), scales)
-            layer.device.source_sites = tuple(n.meta["m2m_authored_annotation"]["site"] for n in run)
+            width = sum(len(w.meta["val"]) for w in weights)
+            sites = [n.meta["m2m_authored_annotation"]["site"] for n in run]
+            layer = _Linear(self.product, x.meta["val"], width, scales, sites)
             model.set_submodule(first.target, layer)
             devices.append(layer.device)
             if len(run) > 1:
