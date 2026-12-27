@@ -6,6 +6,8 @@ The [SmolVLA generation and performance report](atlas-smolvla-performance.md) co
 
 **Goal.** Start from a PyTorch graph, select a legal placement without a supplied plan, and reduce elapsed Shuttle and Atlas cycles for the same outputs. Keep the generated compiler (`8253346457d2`) unchanged throughout this experiment. Use a separate run to test what a newly generated compiler learns.
 
+**Status.** The [phase evaluator](../examples/designs/atlas/experiments/compiler/README.md#host-and-device-timing-for-placed-programs) can outline a live quantized region, place its tiles and feed device results back to PyTorch. [Measured coverage and limits](atlas-test-coverage.md#live-graph-replay) distinguish automatic placement inside one image from the evaluator's explicit choices about grouping. A successful replay alone does not select a winning grouping or measure the host.
+
 The [matched RTL measurements](atlas-test-coverage.md#matched-shuttle-and-atlas-calls) give us a hypothesis. Grouping three pairs of projections by hand cut seven launches to four with the same 630 logical dispatches. Staging live inputs once saved 746,906 of the 827,198 cycles. Staging still took 62% of the grouped time. Those samples cover just 0.0124% of captured SmolVLA product MACs. The first question is whether Merlin can find the same reuse in a real graph. The second is how much time it saves including the work between calls.
 
 ### 1. Reproduce the first refusal
@@ -22,7 +24,13 @@ merlin oot lower "$MERLIN_LOOP_WORKSPACE" --design "$kit/spec" --bundle "$head/b
   --out "$trial/automatic"
 ```
 
-On the frozen baseline the replay passes with eight matrix tiles and four scale dispatches. The last command fails at Merlin intake with `C06`. Compare the same inputs at each boundary before changing the compiler.
+Before the intake change, the single-query replay passed with eight matrix tiles and four scale dispatches. The last command failed with `C06`. Now compare the automatic interface with the saved one. The two-query development case has 16 matrix tiles and eight scale dispatches.
+
+```sh
+cmp "$head/placed/attention/interface.mlir" "$trial/automatic/attention/interface.mlir"
+```
+
+The following observations describe the original baseline.
 
 | Input | Plan | Observation on the 50 × 163 head |
 | --- | --- | --- |

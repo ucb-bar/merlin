@@ -290,7 +290,7 @@ def _cached(out, tier, identity, generate):
     write_pretty_json(out / "grader" / f"{tier}-cache.json", {"key": entry.name, "inputs": identity})
 
 
-def paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe, soc):
+def paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe, soc, long_attention):
     from merlin.api import load_bundle
     from merlin.oot.grading.image_panel import (
         IMAGE_PANEL,
@@ -349,7 +349,8 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
             # The bias + ReLU cuts already exercise both individual operations.
             for stage in sorted(bf16_vector_recipes(design, MAPPING).keys() - {"bias", "relu", "bias_relu"}):
                 cases.extend(ordered_capture(design, root / stage, public, seed, quantizer, epilogue=stage))
-            probes = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer, recipe=recipe)
+            probes = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer,
+                                    recipe=recipe, long_attention=long_attention)
             cases.extend(probes)
             if public:
                 for name, interface, *_ in probes:
@@ -363,7 +364,7 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         if source:
             load_bundle(source)
             source_key = hash_tree(source)["sha256"]
-        identity = {"ordered": ordered, "seed": seed, "source": source_key}
+        identity = {"ordered": ordered, "seed": seed, "source": source_key, "long_attention": long_attention}
         panels.append(seal(tier, identity, partial(training, seed=seed, source=source)))
     check_split(*panels)
     if soc:
@@ -448,8 +449,10 @@ each row, subtract, exponentiate, and reduce each panel's row sum. Add sums in
 key order, multiply by the reciprocal, then pack at exponent {probability}. Use the native
 BF16 row reductions, VPU arithmetic and device conversion. The expanded math
 specifies the rounding. Never pass BF16 column halves directly as row-major FP8.
-Only the final scaled PV results may leave Atlas. This connected kernel is an
-additional timing group. Derive all panel counts and dependencies from the IR.
+Only the final scaled PV results may leave Atlas. Derive panel counts from the IR.
+Fully masked SDPA rows produce zero. When scores exceed the register budget,
+VMEM can hold live BF16 panels between the row reductions. The pressure case,
+when present, checks correctness only. The short attention case is timed.
 """
 
 
@@ -588,7 +591,7 @@ def add_shared_schedule(out, functional):
 
 
 def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workload=None, atlas_core=None,
-            shared_schedule=False, sweep=False, recipe=None, soc=False):
+            shared_schedule=False, sweep=False, recipe=None, soc=False, long_attention=False):
     """Prepare the original product or the placed programs from the same design and facts."""
     if performance:
         bundles, ordered = bundles or [], True
@@ -598,6 +601,8 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
         raise ValueError("--recipe requires --performance")
     if soc and not performance:
         raise ValueError("--soc requires --performance")
+    if long_attention and (not performance or recipe != "tile_vpu"):
+        raise ValueError("--long-attention requires --performance --recipe tile_vpu")
     if out.exists():
         raise FileExistsError(out)
     out.mkdir(parents=True)
@@ -650,7 +655,8 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
     subprocess.run([*cli, "oot", "check", starter, "--design", spec], check=True)
     if bundles is not None:
         workloads = [workload] if isinstance(workload, Path) else (workload or [])
-        return paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe, soc)
+        return paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe, soc,
+                      long_attention)
     write_pretty_json(out / "run.json", functional)
     write_pretty_json(out / "staged.json", staged_config(functional))
     design = load_design(spec)
@@ -695,6 +701,8 @@ if __name__ == "__main__":
     parser.add_argument("--performance", action="store_true",
                         help="grade hardware-sized synthetic kernels, including shared weights and ordered covers")
     parser.add_argument("--recipe", help="MXU1 scale recipe for performance probes from the numerical spec")
+    parser.add_argument("--long-attention", action="store_true",
+                        help="require connected SDPA at the BF16 score register limit with --recipe tile_vpu")
     parser.add_argument("--sweep", action="store_true", help="evaluate the private shape sweep after selection")
     parser.add_argument("--soc", action="store_true", help="optimize placed probes on pinned Shuttle and Atlas RTL")
     parser.add_argument("--workload", type=Path, action="append", metavar="BUNDLE",
@@ -712,4 +720,4 @@ if __name__ == "__main__":
         configure_replay(args.workload)
     prepare(args.out.resolve(), args.facts.resolve(), args.shared_rhs, args.ordered, performance=args.performance,
             workload=args.workload, atlas_core=args.atlas_core, shared_schedule=args.shared_schedule, sweep=args.sweep,
-            recipe=args.recipe, soc=args.soc)
+            recipe=args.recipe, soc=args.soc, long_attention=args.long_attention)

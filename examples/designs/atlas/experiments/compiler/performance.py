@@ -234,7 +234,7 @@ def source_mask(inputs, replay, shape, width):
     return mask
 
 
-def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
+def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask, *, sdpa=False):
     """Pack one or more queries with one shared key, value and live mask."""
     import torch
     from m2m.quantize.authored import rewrite
@@ -252,7 +252,7 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
         raise ValueError("connected attention requires a fixed probability exponent")
     if (recipe.get("softmax") != "bf16_tree32_q12" or recipe["tile_mnk"] != [32, 32, 32]
             or kt.shape != (width, keys) or mask.shape != (rows, keys) or mask.dtype != np.bool_
-            or not mask.any(axis=1).all() or not math.log2(scale).is_integer()):
+            or (not sdpa and not mask.any(axis=1).all()) or not math.log2(scale).is_integer()):
         raise ValueError("expected tree32 attention with a power-of-two scale and at least one key per row")
 
     class Head(torch.nn.Module):
@@ -262,6 +262,9 @@ def capture_head(design, directory, name, quantizer, recipe, q, kt, v, mask):
 
             if query.ndim == 3:
                 key_t, value = repeat(key_t), repeat(value)
+            if sdpa:
+                return torch.nn.functional.scaled_dot_product_attention(
+                    query, key_t.transpose(-1, -2), value, attn_mask=keep)
             scores = torch.where(keep, (query @ key_t) * scale, torch.finfo(query.dtype).min)
             return scores.softmax(-1) @ value
 
@@ -446,7 +449,22 @@ def _sweep(geometry):
     return cases
 
 
-def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="development", recipe=None):
+def _attention_shapes(design, panel, long_attention):
+    """Two score panels per row, an unseen tail, or enough BF16 scores to fill all MREGs."""
+    if "softmax" not in panel["quantization"] or panel["kind"] == "sweep":
+        return
+    m, k, n = panel["tile_mkn"]
+    if panel["kind"] == "heldout":
+        yield "attention", 1, m + 1, 2 * k, 3 * n + 1
+    else:
+        constants = design.configuration["constants"]
+        yield "attention", constants["ACCUMULATORS"], m, 2 * k, 2 * n - 1
+        if long_attention:
+            yield "attention_pressure", 1, m, 2 * k, (constants["MREGS"] // 2) * n
+
+
+def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="development", recipe=None,
+                   long_attention=False):
     """Generate a fixed panel from the machine. No application shapes or tensors are inputs."""
     geometry = timing_geometry(design, facts, MAPPING, commands=ATLAS / "cca.json")
     m, _, n = geometry["tile_mkn"]
@@ -478,10 +496,7 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
         programs.append(record)
     panel = {**geometry, "source": "synthetic", "seed": seed, "performance_candidates": cases, "kind": panel}
     panel["quantization"] = scaled_recipe(design, MAPPING, recipe=recipe)
-    if "softmax" in panel["quantization"] and panel["kind"] != "sweep":
-        # Force both a cross-panel reduction and a masked tail. Change the grid after selection.
-        rows, keys = (m + 1, 3 * n + 1) if panel["kind"] == "heldout" else (m, 2 * n - 1)
-        width = 2 * geometry["tile_mkn"][1]
+    for name, heads, rows, width, keys in _attention_shapes(design, panel, long_attention):
         q, kt, v = (rng.standard_normal(shape, dtype=np.float32)
                     for shape in ((rows, width), (width, keys), (keys, width)))
         mask = rng.random((rows, keys)) > .2
@@ -489,19 +504,23 @@ def emit_synthetic(design, facts, destination, seed, quantizer, *, panel="develo
         # Thirty equal logits distinguish the BF16 reciprocal from correctly rounded FP32.
         q[0] = 0
         mask[0] = np.arange(keys) < n - 2
-        if panel["kind"] != "heldout":
+        if heads > 1:
             # Shared K and V do not imply a shared query exponent.
-            heads = design.configuration["constants"]["ACCUMULATORS"]
             others = rng.standard_normal((heads - 1, rows, width), dtype=np.float32) * .125
             q = np.concatenate((q[None], others))
-        head = capture_head(design, destination / "attention", "attention", quantizer,
-                            panel["quantization"], q, kt, v, mask)
+        sdpa = name == "attention_pressure"
+        if sdpa:
+            mask[-1] = False
+        head = capture_head(design, destination / name, name, quantizer,
+                            panel["quantization"], q, kt, v, mask, sdpa=sdpa)
         if head["payload_bytes"] > geometry["storage_bytes"]:
             raise ValueError("connected attention exceeds the verified storage capacity")
-        cases["attention"] = {"role": "attention", "heads": head["heads"],
-                              "source_shapes_mkn": [[rows, width, keys], [rows, keys, width]],
-                              "padded_storage_bytes": head["payload_bytes"], "cost": head["tiles"]}
-        programs.append({**head, "score_group": "attention", "soc_probe": True})
+        cases[name] = {"role": "attention", "heads": head["heads"],
+                       "source_shapes_mkn": [[rows, width, keys], [rows, keys, width]],
+                       "padded_storage_bytes": head["payload_bytes"], "cost": head["tiles"]}
+        if name == "attention":
+            head.update(score_group=name, soc_probe=True)
+        programs.append(head)
     probes = _write_study(destination, panel, programs, {})
     if "partial" in cases:
         # The same two-panel source also has a legal cut at its rounded BF16 result.

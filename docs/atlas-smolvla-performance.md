@@ -1,5 +1,7 @@
 # Atlas backend generation and SmolVLA
 
+For the subsequent experiment with an unchanged generated compiler, see [live graph replay](atlas-test-coverage.md#live-graph-replay). Its phase totals and Shuttle timings use different scopes from this window study.
+
 This earlier run used SmolVLA windows during optimization. The [current experiment](../examples/designs/atlas/experiments/compiler/README.md#synthetic-performance-checks) uses hardware-sized synthetic kernels and reserves the application for evaluation after compiler selection.
 
 The generated compiler took **40.8% fewer AtlasCore cycles** than optimized atlas-mlir on the same SmolVLA product placements. Both matched the quantized reference on all 20,051 program starts. This compares accelerator work for one synthetic observation. Host processing, chip-level timing and policy accuracy are separate questions.

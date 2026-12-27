@@ -224,7 +224,7 @@ def test_timing_windows_keep_depth_and_shared_sources():
 
 def test_synthetic_grids_cross_real_boundaries_without_repeating_programs():
     import pytest
-    from performance import ATLAS, _shapes
+    from performance import ATLAS, _attention_shapes, _shapes
 
     from merlin.contracts import load_design
     from merlin.testgen.workload.study_panel import synthetic_cases
@@ -247,6 +247,12 @@ def test_synthetic_grids_cross_real_boundaries_without_repeating_programs():
         assert row["padded_storage_bytes"] == inputs + (rows * columns + 1) * 2 * m * n
     assert public["partial"]["shape_mkn"] == (m, k + 1, n)
     assert public["reduction"]["cost"] * 2 == constants["MREGS"] + 2
+    panel = {**geometry, "kind": "development", "quantization": {"softmax": "bf16_tree32_q12"}}
+    short, pressure = _attention_shapes(design, panel, True)
+    assert pressure == ("attention_pressure", 1, m, 2 * k, constants["MREGS"] // 2 * n)
+    assert list(_attention_shapes(design, panel, False)) == [short]
+    assert not list(_attention_shapes(design, {**panel, "kind": "sweep"}, True))
+    assert not list(_attention_shapes(design, {**panel, "quantization": {}}, False))
     assert public["shared_lhs"]["grid_mkn"] == (1, 8, 2)
     assert public["shared_rhs_tail"]["grid_mkn"] == (2, 8, 1)
     assert all(d % t for d, t in zip(public["shared_rhs_tail"]["shape_mkn"], (m, k, n), strict=True))
@@ -673,6 +679,12 @@ def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_p
     assert not np.array_equal(data.arguments[-3], data.arguments[-2])
     assert not np.array_equal(data.goldens[0], data.goldens[1])
     assert paired["payload_bytes"] == 24 * 1024
+
+    mask[-1] = False
+    sdpa = tmp_path / "sdpa"
+    capture_head(design, sdpa, "head", quantizer, recipe, q, kt, v, mask, sdpa=True)
+    out, = load_program(sdpa / "bundle", "head", io_only=True).goldens
+    assert not out[len(mask) - 1].any()
 
 
 def _sample_products(tmp_path, model, args, tile, *, capacity=65536):
