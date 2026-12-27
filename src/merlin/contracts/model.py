@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from .applications import validate_workloads
 from .hardware.facts import TRANSFER_DIRECTIONS, TRANSFER_LIMITS
 from .numerics.arithmetic import validate_scalar
 from .isa.policy import validate as validate_forbidden
@@ -24,17 +25,24 @@ def configuration_digest(config):
     return hashlib.sha256(canonical(geometry)).hexdigest()
 
 
-def assemble(*, config, instructions, state, numerics, software, application, unresolved):
+def assemble(*, config, instructions, numerics, software, application, unresolved,
+             state=None, stream=None, xlen=None):
     """Bind the instruction layout and software view to the same selected hardware."""
+    host_width = config["constants"].get("XLEN", xlen)
+    if host_width is None or xlen is not None and xlen != host_width:
+        raise ValueError("instruction register width must agree with the configuration")
     isa = dict(
         schema="merlin.design.isa",
         target=config["target"],
-        xlen=config["constants"]["XLEN"],
+        xlen=host_width,
         instructions=instructions,
-        state=state,
         unresolved=list(unresolved),
         configuration_sha256=configuration_digest(config),
     )
+    if state is not None:
+        isa["state"] = state
+    if stream is not None:
+        isa["stream"] = stream
     return dict(config=config, isa=isa, nums=numerics, sw=software.software(config["parameters"]), app=application)
 
 
@@ -85,7 +93,8 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "storage_resources", "elementwise_mappings", "timing", "host"},
+            "sw": {"readout_bindings", "storage_resources", "elementwise_mappings", "timing", "host", "move_mappings",
+                   "row_programs"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256", "state"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
@@ -211,6 +220,15 @@ class Design:
         _positive(self.isa["xlen"], "host register width")
         if self.isa["xlen"] > 64:
             raise ValueError("host register width exceeds the supported domain")
+        from .numerics.quantizer import SymmetricQuantization
+
+        def check_policy(policy):
+            if not isinstance(policy, dict):
+                raise ValueError("expected an arithmetic policy")
+            if "quantization" in policy:
+                SymmetricQuantization.from_record(policy["quantization"])
+
+        check_policy(self.numerics["policy"])
         validate_modes(self.isa["instructions"])
         if "stream" in self.isa:
             stream_rules(self.isa)
@@ -221,6 +239,8 @@ class Design:
                 raise ValueError(f"{name}: invalid reduction fields")
             if "policy" in reduction and (not isinstance(reduction["policy"], dict) or not reduction["policy"].get("model")):
                 raise ValueError(f"{name}: reduction policy requires an arithmetic model")
+            if "policy" in reduction:
+                check_policy(reduction["policy"])
             for role in ("operand", "partial_sum", "accumulator", "result"):
                 if reduction[role] not in self.numerics["formats"]:
                     raise ValueError(f"{name}: unknown numerical format")
@@ -304,11 +324,13 @@ class Design:
                 or any(not isinstance(name, str) or not name.isidentifier() for name in host["extensions"])):
             raise ValueError("host lists the instruction-set extensions of the control CPU")
         from .numerics.readout import validate_readouts
-        from .numerics.elementwise import validate_elementwise
+        from .numerics.elementwise import validate_elementwise, validate_moves, validate_row_programs
 
         validate_operands(self.isa, memories, self.numerics["formats"])
         validate_readouts(self)
         validate_elementwise(self, instructions)
+        validate_row_programs(self, instructions)
+        validate_moves(self, instructions)
         seen = set()
         generators = self.application.get("reference_kernels", {})
         if not isinstance(generators, dict):
@@ -337,6 +359,7 @@ class Design:
                 raise ValueError("test seed must be a nonnegative integer")
         if generators.keys() - seen:
             raise ValueError("authored input generator references an unknown case")
+        validate_workloads(self.application["workloads"], seen)
         canonical(self.record())
 
     def reduction_policy(self, mapping):

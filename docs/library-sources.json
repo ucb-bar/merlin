@@ -314,6 +314,13 @@
    "module": "merlin.compiler.target.systolic.elementwise.fusion"
   },
   {
+   "path": "lib/transformations/target/systolic/elementwise/pointwise_source.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/elementwise/pointwise_source.py",
+   "donor_sha256": "599e16e70e906dfc2daec22e71942260364b43693e3f97a233371a2c95f7d02a",
+   "module": "merlin.compiler.target.systolic.elementwise.pointwise_source"
+  },
+  {
    "path": "lib/transformations/target/systolic/elementwise/row_softmax_checks.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/schedule/elementwise/row_softmax_checks.py",

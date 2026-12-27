@@ -700,11 +700,10 @@ def test_controller_uses_operand_references_and_rejects_missing_or_ambiguous_ban
 
 def test_design_has_one_hardware_binding_and_no_cca_provider():
     from merlin.contracts.isa.command_binding import binding_path
-    from merlin.contracts.providers import identity
 
     spec = GEMMINI / "spec"
     assert binding_path(GEMMINI) == binding_path(spec) == spec / "isa.py"
-    assert identity("gemmini", "publication") is None
+    assert not (GEMMINI / "providers").exists()
     for path in (GEMMINI / "cca.json", GEMMINI / "circt.json", spec / "cca.json", spec / "cca"):
         assert not path.exists() and not path.is_symlink()
 

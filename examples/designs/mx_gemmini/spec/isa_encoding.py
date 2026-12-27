@@ -1,7 +1,9 @@
 """MX-Gemmini instruction layouts grouped by the commands that use them."""
 
-from merlin.contracts.isa import rocc
-from merlin.contracts.isa.rocc import OperandField, SourceRegisters, bits, flags, halfwords, limit, packed, prefixed, whole, words
+from merlin.contracts.isa.rocc import (
+    Command, OperandField, SourceRegisters, bits, flags, halfwords, limit, packed, prefixed,
+    whole, word, words,
+)
 
 from .config import ROCC_OPCODE, XLEN
 
@@ -42,25 +44,72 @@ loop_halves = (bits("b_half", 17, 16), bits("a_half", 19, 18))
 
 
 class MxGemminiEncoding:
-    none = SourceRegisters()
+    """Bind each function code to its operand layout for the selected geometry."""
 
-    def __init__(self, row_bits, scratchpad_rows, codebook_tables, opcode=ROCC_OPCODE):
-        if row_bits not in (14, 15) or opcode not in (0x7B, 0x5B):
+    @classmethod
+    def for_config(cls, cfg, opcode=ROCC_OPCODE):
+        if cfg.row_bits not in (14, 15) or opcode not in (0x7B, 0x5B):
             raise ValueError("unsupported MX row-address width or RoCC opcode")
-        self.rocc = rocc.word(opcode)
-        self.tiles = self.Tiles(row_bits)
-        self.vector = self.Vector(row_bits)
-        self.matrix_loop = self.MatrixLoop(scratchpad_rows)
-        self.scale_memory = self.ScaleMemory(codebook_tables)
-        # rs1 is A's first row. rs2 is B's exclusive end row: the loop derives B's start from it.
-        self.scratchpad_bounds = SourceRegisters(
-            (OperandField("a", 0, XLEN, maximum=scratchpad_rows - 1),),
-            (OperandField("b", 0, XLEN, maximum=scratchpad_rows),))
+        tiles = cls.Tiles(cfg.row_bits)
+        matrix = cls.MatrixLoop(cfg.scratchpad_rows)
+        conv = cls.ConvolutionLoop
+        scales = cls.ScaleMemory(cfg.codebook_tables)
+        mixed = cls.MixedPrecisionLoop
+        vector = cls.Vector(cfg.row_bits)
 
-    @staticmethod
-    def host_pair(rs1, rs2):
-        """A whole host register in each of rs1 and rs2."""
-        return SourceRegisters(whole(rs1), whole(rs2))
+        def scale_pair(funct, left, right):
+            return Command(funct, rs1=limit(whole(left), left, step=SCALE_WORD_BYTES),
+                           rs2=limit(whole(right), right, step=SCALE_WORD_BYTES))
+
+        class Commands:
+            rocc = word(opcode, xlen=XLEN)
+            CONFIG = Command(0)
+            MVIN2 = Command(1, tiles.move_in)
+            MVIN = Command(2, tiles.move_in)
+            MVOUT = Command(3, tiles.move_out)
+            COMPUTE_PRELOADED = Command(4, tiles.compute)
+            COMPUTE_ACCUMULATE = Command(5, tiles.compute)
+            PRELOAD = Command(6, tiles.preload)
+            FLUSH = Command(7, cls.Control.flush)
+
+            LOOP_WS = Command(8, matrix.launch)
+            LOOP_WS_CONFIG_BOUNDS = Command(9, matrix.bounds)
+            LOOP_WS_CONFIG_ADDRS_AB = Command.pair(10, "a", "b")
+            LOOP_WS_CONFIG_ADDRS_DC = Command.pair(11, "d", "c")
+            LOOP_WS_CONFIG_STRIDES_AB = Command.pair(12, "a_stride", "b_stride")
+            LOOP_WS_CONFIG_STRIDES_DC = Command.pair(13, "d_stride", "c_stride")
+            MVIN3 = Command(14, tiles.move_in)
+
+            LOOP_CONV_WS = Command(15, conv.launch)
+            LOOP_CONV_WS_CONFIG_1 = Command(16, conv.tensor_shape)
+            LOOP_CONV_WS_CONFIG_2 = Command(17, conv.pool_bounds)
+            LOOP_CONV_WS_CONFIG_3 = Command(18, conv.kernel_bounds)
+            LOOP_CONV_WS_CONFIG_4 = Command(19, conv.tensor_strides)
+            LOOP_CONV_WS_CONFIG_5 = Command.pair(20, "weights", "output")
+            LOOP_CONV_WS_CONFIG_6 = Command.pair(21, "bias", "input")
+
+            CLKGATE_EN = Command(22, cls.Control.clock_gate)
+            STORE_SPAD = Command(23, tiles.store_scratchpad)
+            LOOP_WS_CONFIG_SPAD_AB = Command(24, matrix.scratchpad_bounds)
+            LOOP_WS_CONFIG_SPAD_C = Command(25, SourceRegisters())
+            CONFIG_SCALE_MEM = Command(26, scales.configure)
+            MX_LOAD_SCALES = Command(27, scales.load_scales)
+            MX_READ_SMEM = Command(28, scales.read_bf16)
+            MX_LOAD_LUT = Command(29, scales.load_lut)
+            MX_LUT_DISABLE = Command(30, SourceRegisters())
+            LOOP_WS_CONFIG_SCALES = scale_pair(31, "a", "b")
+            LOOP_WS_CONFIG_SCALE_STRIDES = scale_pair(32, "a_stride", "b_stride")
+            VPU_EXEC = Command(33, vector.execute)
+            SPAD_REQUANT = Command(34, vector.requantize)
+            LOOP_WS_CONFIG_LUTS = Command.pair(35, "a", "b")
+            LOOP_WS_CONFIG_KMIX = Command(36, mixed.select_b)
+            LOOP_WS_CONFIG_KMASK = Command.pair(37, "low64", "high64")
+            MX_SCALE_FMT = Command(38, scales.format)
+            LOOP_WS_CONFIG_KMIX_A = Command(39, mixed.select_a)
+            QUEUE_FREE = Command(125, SourceRegisters())
+            COUNTER_OP = Command(126, cls.Control.counter)
+
+        return Commands
 
     class Config:
         """CONFIG forms, selected by the low two bits of rs1."""
@@ -128,6 +177,11 @@ class MxGemminiEncoding:
                  bits("inc_acc_address", 8), bits("spad_only", 9), bits("reuse_tiled", 10),
                  bits("lut_per_k_block", 12), bits("c_spad_row", 63, 32, maximum=scratchpad_rows - 1)))
             self.bounds = SourceRegisters(prefixed("pad", loop_bounds), loop_bounds)
+            # A names the first row. B names the exclusive end row.
+            self.scratchpad_bounds = SourceRegisters(
+                (OperandField("a", 0, XLEN, maximum=scratchpad_rows - 1),),
+                (OperandField("b", 0, XLEN, maximum=scratchpad_rows),),
+            )
 
     class ConvolutionLoop:
         # The selected build forces weight rotation, the transposes, pooling and input dilation off.

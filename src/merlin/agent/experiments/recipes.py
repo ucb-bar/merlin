@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 
-from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, ConfigError, _merge_settings, _settings_stack, run_variants
+from merlin.agent.config import (
+    DEFAULT_FEEDBACK_LEVEL, ConfigError, _merge_settings, _settings_stack, run_variants, validate_feedback,
+)
 from merlin.agent.nodes.tools import TOOLS
 from merlin.agent.experiments import resolve
 from merlin.common.paths import repo_root
@@ -27,7 +29,7 @@ _CONTROLS = {"arms", "cpu_budget", "authoring_seconds", "repeats", "output"}
 
 def _validate(raw):
     kind = raw["experiment"]
-    if kind not in _STARTS:
+    if not isinstance(kind, str) or kind not in _STARTS:
         raise ConfigError(f"unknown experiment {kind!r}. Choose from {', '.join(_STARTS)}")
     required = _CONTROLS | {"experiment", "start"}
     if _STARTS[kind] == "generated":
@@ -55,6 +57,8 @@ def _validate(raw):
             values = arm.get(field, [])
             if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
                 raise ConfigError(f"{field} must be a list of names")
+            if len(set(values)) != len(values):
+                raise ConfigError(f"duplicate name in arm.{field}")
     if raw.get("authors", "solo") not in ("solo", "delegated", "specialists"):
         raise ConfigError("authors must be solo, delegated or specialists")
     if raw.get("allocation", "adaptive") not in ("fixed", "adaptive"):
@@ -122,15 +126,14 @@ def _configure_authors(run, raw):
     return _merge_settings(run, {"stages": {"performance": stage}})
 
 
-def _dense(settings, raw):
+def _dense(settings, raw, spec):
+    from merlin.agent.dense_inputs import validate_dense_inputs
+    from merlin.contracts import load_design
+
     cases = settings["preparation"]["dense_cases"]
     for split in ("development", "held_out"):
-        values = raw[split]
-        if not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values):
-            raise ConfigError(f"{split} requires a nonempty list of matrix products")
-        cases[split]["cases"] = values
-    if set(raw["development"]) & set(raw["held_out"]):
-        raise ConfigError("development and held_out must be disjoint")
+        cases[split]["cases"] = raw[split]
+    validate_dense_inputs(cases, load_design(spec))
     for tier in settings["run"]["grader"]["tiers"]:
         argv = tier["argv"]
         if "@anchor" in argv:
@@ -140,6 +143,7 @@ def _dense(settings, raw):
 def treatments(settings):
     """Resolve each arm against its own task tools before any inputs are materialized."""
     variants = run_variants(settings)
+    seen = set()
     for arm in settings["arms"]:
         variant = arm.get("run")
         if "run" in arm and (not isinstance(variant, str) or variant not in variants):
@@ -154,6 +158,16 @@ def treatments(settings):
             )
         except (KeyError, ValueError) as exc:
             raise ConfigError(str(exc)) from exc
+        validate_feedback(
+            grant.feedback, grant.feedback_level,
+            cca_bound="cca" in grant.names,
+            design_input=bool(run.get("oot", {}).get("design_input")),
+            compiler_profile=run.get("compiler_profile"),
+        )
+        key = (grant.level.number, frozenset(grant.names), grant.feedback_level, frozenset(grant.feedback))
+        if key in seen:
+            raise ConfigError(f"duplicate experiment arm {grant.id}, use repeats for independent trials")
+        seen.add(key)
         yield run, grant
 
 
@@ -227,7 +241,7 @@ def expand(path, raw):
     if template == "pilot":
         settings["preparation"], run["grader"] = _panel(evaluation, spec)
     if raw["start"] == "generated":
-        _dense(settings, raw)
+        _dense(settings, raw, file.parents[1] / "spec")
     settings["start"] = raw["start"]
     if "rtl" not in evaluation and template in ("team", "full", "smoke", "coordination"):
         raise ConfigError("the evaluator must name an RTL confirmation engine")

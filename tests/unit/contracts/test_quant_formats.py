@@ -79,3 +79,46 @@ def test_float_encodings_and_block_scaled_storage():
     fp6 = next(p for p in mx["projections"] if p["name"] == "fp6")
     assert fp6["operand"]["bits"] == 6 and fp6["stored_bits_per_element"] == 4
     assert not mx["integer_grids"] and atlas["static_int8_adapter"]["limitation"]
+
+
+def test_quantization_declaration_controls_capture_testgen_and_compiler():
+    from merlin.oot.repository.hooks import admit_recipe
+    from merlin.oot.repository.scheme_contracts import design_schemes
+    from merlin.testgen.workload.study_precision import integer_recipe_pairs
+
+    design = load_design(DESIGNS / "gemmini/spec")
+    original = recipe(design, "matmul", calibration_count=4)
+    assert original["activation"]["observer"] == "histogram"
+    assert original["weight"]["channels_per_scale"] == 16
+    policy = design.numerics["policy"]["quantization"]
+    policy["activation"]["observers"] = ["minmax"]
+    policy["weight"]["groups"] = ["channel"]
+    design.validate()
+    changed = recipe(design, "matmul", calibration_count=4)
+    assert changed["activation"]["observer"] == "minmax"
+    assert changed["weight"]["channels_per_scale"] == 1
+    trials = integer_recipe_pairs(design, "matmul", 4)
+    assert trials
+    schemes = design_schemes(design)
+    assert admit_recipe(schemes, original)
+    for trial in trials.values():
+        assert trial["parameters"]["observer"] == "minmax"
+        assert trial["parameters"]["weight_scale_columns"] == 1
+        assert not admit_recipe(schemes, trial["recipe"])
+    with raises(ValueError, contains="observer"):
+        recipe(design, "matmul", observer="histogram", calibration_count=4)
+    with raises(ValueError, contains="group width"):
+        recipe(design, "matmul", weight_scale_columns=16, calibration_count=4)
+
+
+def test_signed_quantization_validation_and_missing_policy():
+    design = load_design(DESIGNS / "gemmini/spec")
+    for change in (dict(zero_point=1), dict(rounding="truncate"), dict(zero_point=False)):
+        bad = deepcopy(design)
+        bad.numerics["policy"]["quantization"].update(change)
+        with raises(ValueError, contains="signed quantization"):
+            bad.validate()
+    del design.numerics["policy"]["quantization"]
+    assert mapping_formats(design, "matmul")["integer_grids"]
+    with raises(ValueError, contains="No static signed quantizer"):
+        recipe(design, "matmul", calibration_count=4)

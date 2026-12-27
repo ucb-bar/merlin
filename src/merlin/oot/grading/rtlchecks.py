@@ -46,6 +46,7 @@ from merlin.oot.grading.probe import (
     _run,
     draw,
     eval_seed,
+    kinds_for,
 )
 from merlin.oot.grading.run import (
     Param,
@@ -385,7 +386,7 @@ def rtl_checks(
     tools = tools or Tools.find(repo=repo)
     spike(tools)  # raises ToolsMissing before any work
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
+    programs = draw(count, seed, kinds=kinds_for(families, manifest), max_dim=max_dim, unit=manifest.target,
                     manifest=manifest, design=design)
     if passes and {"matmul", "dispatch"} & set(families or manifest.accepts):
         from merlin.oot.grading.pass_checks import chosen

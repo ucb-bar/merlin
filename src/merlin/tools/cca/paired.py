@@ -5,7 +5,6 @@ from pathlib import Path
 from merlin.common.digest import canonical_sha256
 from merlin.contracts import load_design
 from merlin.tools.cca import api
-from merlin.tools.cca.ports import hooks
 
 
 def _check(ok, detail):
@@ -28,11 +27,11 @@ def verify(*, target, facts, **options):
         from .rolling import rolling
 
         return rolling(target=target, facts=facts, **options)
-    service = hooks(binding.spec)
-    if "emitter" in options and service.bind_image:
+    spec = binding.spec or {}
+    if "emitter" in options and spec.get("word_image"):
         return _dma(target=target, facts=facts, **options)
-    if "publication" in options and service.replay_arm:
-        return _residency(service.replay_arm, target=target, facts=facts, **options)
+    if "publication" in options and spec.get("block_object"):
+        return _residency(target=target, facts=facts, **options)
     raise ValueError("target does not declare a paired verifier")
 
 
@@ -63,8 +62,10 @@ def _dma(*, before, after, target, facts, emitter, out):
                     timing=delta["paired_timing"], limitation="the pair may include other scheduling changes")
 
 
-def _residency(verify_arm, *, publication, before, after, target, facts, before_trace, after_trace, out):
+def _residency(*, publication, before, after, target, facts, before_trace, after_trace, out):
     """Compare a reload control with resident assembly, binding both to a checked publication."""
+    from .block_object import verify_arm
+
     reference = api.lift(elf=publication / "declared-layout.elf", target=target, facts=facts, compile_dir=publication,
                          entry="main", out=out / "reference", html=False)
     design = load_design(Path(reference["target"]["spec"]["path"]))
@@ -73,7 +74,7 @@ def _residency(verify_arm, *, publication, before, after, target, facts, before_
         from .block_scaled import analyze
 
         lift = api.lift(elf=folder / "pair.elf", target=target, facts=facts, out=out / label, html=False,
-                        entry="main", shared_only=True)
+                        entry="main")
         status = lift["status"]
         _check(status["reason"] == "returned from the entry" and not status["assumptions"]
                and not status["truncated"] and not status["external_calls"]

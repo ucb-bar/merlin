@@ -136,7 +136,7 @@ def register(commands) -> None:
                         "check of results only the accelerator wrote; PC@N for its N-th execution only; "
                         "reported with the lift (repeatable)")
     p.add_argument("--budget", type=int, default=1_000_000_000, help="maximum scalar instructions")
-    p.add_argument("--shared-only", action="store_true", help="use shared ISA analysis without design CCA providers")
+    p.add_argument("--shared-only", action="store_true", help="use only ISA effects and omit compiler artifact bindings")
     p.add_argument("--max-events", type=int, default=5_000, help="commands kept individually")
     p.add_argument("--compile-dir", type=Path, help="bind a device symbol to a checked OOT commands and ISA compile")
     p.add_argument("--compile-input", type=Path, help="original placed MLIR when saved outside the compile directory")

@@ -285,7 +285,7 @@ def _cca_page(repository, target, cca):
     design = design_root() / target
     from merlin.contracts.isa.command_binding import binding_path
 
-    entries = [(p.name, p) for p in (binding_path(design), design / "spec/build-sources.json") if p.is_file()]
+    entries = [(p.name, p) for p in (binding_path(design), design / "provenance/build-sources.json") if p.is_file()]
     if cca is not None:
         base = Path(cca).resolve(strict=True)
         artifact = batch_index(base, target)

@@ -5,21 +5,12 @@ to high. An omitted register is unused. The ISA defines command behavior.
 """
 
 from merlin.contracts.isa.rocc import (
-    Command,
-    OperandField,
-    SourceRegisters,
-    bits,
-    flags,
-    halfwords,
-    packed,
-    prefixed,
-    whole,
-    word,
-    words,
+    Command, OperandField, SourceRegisters, bits, flags, halfwords, packed, prefixed,
+    whole, word, words,
 )
 
 from .config import CONFIG as cfg
-from .config import POOL_BITS, ROCC_OPCODE
+from .config import POOL_BITS, ROCC_OPCODE, XLEN
 
 ROW_BITS = max(1, (max(cfg.scratchpad.rows, cfg.accumulator.rows) - 1).bit_length())
 COUNT_BITS = cfg.mesh_dim.bit_length()
@@ -29,7 +20,7 @@ SCRATCHPAD_IDS = packed("b_scratchpad", "a_scratchpad", width=2, offset=16)
 class GemminiEncoding:
     """A RoCC word selects a command. CONFIG also checks the low two bits of rs1."""
 
-    rocc = word(ROCC_OPCODE)
+    rocc = word(ROCC_OPCODE, xlen=XLEN)
     CONFIG = Command(0)
 
     class Config:
@@ -123,28 +114,31 @@ class GemminiEncoding:
             "advance_accumulator", "scratchpad_only",
         )
         LOOP_WS = Command(
-            8,
+            8, description="Launch a weight-stationary matrix or residual loop.",
             rs1=options + SCRATCHPAD_IDS,
             rs2=(*control, bits("c_scratchpad_address", 63, 32)),
         )
         LOOP_WS_CONFIG_BOUNDS = Command(
-            9,
+            9, description="Set matrix tile counts and padding.",
             rs1=halfwords("pad_i", "pad_j", "pad_k"),
             rs2=halfwords("max_i", "max_j", "max_k"),
         )
-        LOOP_WS_CONFIG_ADDRS_AB = Command(10, rs1=whole("a_address"), rs2=whole("b_address"))
-        LOOP_WS_CONFIG_ADDRS_DC = Command(11, rs1=whole("d_address"), rs2=whole("c_address"))
-        LOOP_WS_CONFIG_STRIDES_AB = Command(12, rs1=whole("a_stride"), rs2=whole("b_stride"))
-        LOOP_WS_CONFIG_STRIDES_DC = Command(13, rs1=whole("d_stride"), rs2=whole("c_stride"))
+        LOOP_WS_CONFIG_ADDRS_AB = Command.pair(10, "a_address", "b_address")
+        LOOP_WS_CONFIG_ADDRS_DC = Command.pair(11, "d_address", "c_address")
+        LOOP_WS_CONFIG_STRIDES_AB = Command.pair(12, "a_stride", "b_stride")
+        LOOP_WS_CONFIG_STRIDES_DC = Command.pair(13, "d_stride", "c_stride")
 
         first_bits = max(1, (cfg.scratchpad.rows - 1).bit_length())
         end_bits = cfg.scratchpad.rows.bit_length()
         LOOP_WS_CONFIG_SPAD_AB = Command(
-            24,
+            24, description="Set local A start and exclusive B end.",
             rs1=(bits("a_start", first_bits - 1, 0, unit="scratchpad_row"),),
             rs2=(bits("b_end", end_bits - 1, 0, unit="scratchpad_row"),),
         )
-        LOOP_WS_CONFIG_SPAD_C = Command(25, SourceRegisters())
+        LOOP_WS_CONFIG_SPAD_C = Command(
+            25, SourceRegisters(), description="Consume the selector.",
+            reserved="This selector has no payload or configuration update.",
+        )
 
     class ConvolutionLoop:
         transforms = flags(
@@ -152,33 +146,33 @@ class GemminiEncoding:
             "transpose_weight_0132", "transpose_input_3120", "depthwise",
         )
         LOOP_CONV_WS = Command(
-            15,
+            15, description="Launch a weight-stationary convolution.",
             rs1=(*transforms, bits("max_pixels_per_row", 15, 8), *SCRATCHPAD_IDS),
             rs2=(*flags("no_pool", "downsample", "input_dilated"), bits("activation", 4, 3)),
         )
         LOOP_CONV_WS_CONFIG_1 = Command(
-            16,
+            16, description="Set tensor geometry.",
             rs1=halfwords("batch", "input_rows", "input_channels", "output_channels"),
             rs2=packed(output_rows=16, pool_output_rows=16, output_columns=16, stride=8, padding=8),
         )
         LOOP_CONV_WS_CONFIG_2 = Command(
-            17,
+            17, description="Set pooling geometry and loop bounds.",
             rs1=packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_dim=16),
             rs2=halfwords("channels", "columns", "rows", "batches"),
         )
         LOOP_CONV_WS_CONFIG_3 = Command(
-            18,
+            18, description="Set kernel bounds and input padding.",
             rs1=halfwords("left_padding", "kernel_channels", "kernel_columns", "kernel_rows"),
             rs2=packed(input_columns=16, pool_left_padding=8, down_padding=8, up_padding=16, right_padding=16),
         )
         LOOP_CONV_WS_CONFIG_4 = Command(
-            19,
+            19, description="Set bounds, dilation and tensor strides.",
             rs1=packed(kernel_dilation=10, pool_down_padding=11, pool_up_padding=11,
                        pool_right_padding=16, output_rows=16),
             rs2=halfwords("output_columns", "output_stride", "weight_stride", "input_stride"),
         )
-        LOOP_CONV_WS_CONFIG_5 = Command(20, rs1=whole("weight_address"), rs2=whole("output_address"))
-        LOOP_CONV_WS_CONFIG_6 = Command(21, rs1=whole("bias_address"), rs2=whole("input_address"))
+        LOOP_CONV_WS_CONFIG_5 = Command.pair(20, "weight_address", "output_address")
+        LOOP_CONV_WS_CONFIG_6 = Command.pair(21, "bias_address", "input_address")
 
     class Control:
         FLUSH = Command(7, rs1=(bits("skip", 0),))

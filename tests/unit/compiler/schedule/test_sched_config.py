@@ -26,7 +26,6 @@ from merlin.compiler.schedule.commands.ir import Var
 from merlin.compiler.schedule.commands.ir import check_structure
 from merlin.compiler.schedule.commands.primitives import Cursor, NotApplicable, hoist_config, proof_of
 
-pytestmark = pytest.mark.target("gemmini", "atlas", "muon")
 
 ARG = (TensorArg("a", (8,), "i8", "read"),)
 

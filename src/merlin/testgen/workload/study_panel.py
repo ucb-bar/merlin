@@ -345,8 +345,23 @@ def write_dense_panel(design, report, destination):
     })
 
 
+def validate_dense_cases(design, cases):
+    """Check the same arithmetic contract before preview and PyTorch capture."""
+    mappings = design.software["mappings"]
+    if not cases:
+        raise ValueError("no dense probes were selected")
+    for key, (mapping, (m, k, n)) in cases.items():
+        spec = mappings.get(mapping)
+        if spec is None:
+            raise ValueError(f"{key}: unknown mapping {mapping!r}")
+        if min(m, k, n) < 1 or spec["operation"] != "matmul" or not bounded_signed_dot(design, mapping, k):
+            raise ValueError(f"{key}: expected a positive shape and a bounded signed matmul")
+
+
 def emit_dense_cases(design, cases, destination, *, seed=None):
     """Capture explicit or derived signed integer matmuls through the same frontend."""
+    validate_dense_cases(design, cases)
+
     import numpy as np
     import torch
 
@@ -356,13 +371,6 @@ def emit_dense_cases(design, cases, destination, *, seed=None):
     mappings = design.software["mappings"]
     reductions = design.numerics["reductions"]
     formats = design.numerics["formats"]
-    if not cases:
-        raise ValueError("no dense probes were selected")
-    for key, (mapping, (m, k, n)) in cases.items():
-        spec = mappings.get(mapping)
-        if (min(m, k, n) < 1 or spec is None or spec["operation"] != "matmul"
-                or not bounded_signed_dot(design, mapping, k)):
-            raise ValueError(f"{key}: expected a positive shape and a bounded signed matmul")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
     model = Witness(torch.ops.aten._int_mm.default, False, "raw", (None, None))

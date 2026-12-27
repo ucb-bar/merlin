@@ -29,6 +29,12 @@ def bundled(directory):
     return root.name == "spec" and root.parent.parent == _DESIGNS and (root / "__init__.py").is_file()
 
 
+def bundled_designs():
+    """Enumerate the names of checked-in specs, excluding directory aliases."""
+    return tuple(p.parent.name for p in sorted(_DESIGNS.glob("*/spec")) if p.is_dir()
+                 and not p.is_symlink() and not p.parent.is_symlink() and bundled(p))
+
+
 class _Sources(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     """Import one design package from the exact bytes that were hashed."""
 
@@ -61,7 +67,10 @@ def _call_bundled(root, function, **options):
     paths = sorted(root.glob("*.py"))
     if any(path.is_symlink() or not path.is_file() for path in paths):
         raise ValueError(f"{root}: expected ordinary design source files")
+    from .structure import check_structure
+
     sources = {path.name: path.read_bytes() for path in paths}
+    check_structure(root, sources)
     name = f"_merlin_design_{root.parent.name}"
     return _call_package(root, name, sources, function, options)
 

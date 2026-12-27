@@ -53,16 +53,20 @@ def test_no_target_names():
 
 
 def test_design_files_have_one_owner():
+    root = ROOT / "examples/designs"
+    assert DESIGNS and set(DESIGNS) == {p for p in root.iterdir() if p.is_dir() and p.name != "__pycache__"}
     for design in DESIGNS:
         spec = design / "spec"
         assert not (design / "experiments").exists()
-        for name in ("experiments", "sims", "references", "study", "provenance", "kernels"):
+        assert not (design / "references").exists()
+        assert not (design / "providers").exists()
+        for name in ("experiments", "sims", "references", "study", "provenance", "kernels", "publication", "tiles", "providers"):
             assert not (spec / name).exists(), spec / name
         for path in design.rglob("*"):
             assert not path.is_symlink(), path
             if path.suffix in {".py", ".c", ".h", ".cpp", ".sh", ".lean", ".S"}:
                 assert path.relative_to(design).parts[0] in {
-                    "spec", "references", "sims"
+                    "spec", "sims"
                 }, path
             if path.is_file() and "provenance" in path.relative_to(design).parts:
                 assert path.suffix == ".json" or "license" in str(path.relative_to(design)).lower(), path

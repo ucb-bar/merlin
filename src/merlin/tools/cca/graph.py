@@ -117,7 +117,7 @@ def graph_coverage(source, compile_dir=None, *, design=None, facts=None, probe_s
     spec = design_path(design)
     declared = load_design(spec)
     if declared.name != design:
-        raise ValueError("graph design differs from the selected provider")
+        raise ValueError("graph design differs from the selected design")
     return coverage(root, text, declared, spec, facts, probe_steps)
 
 

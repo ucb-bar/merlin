@@ -180,6 +180,16 @@ def test_prospective_export_is_separate_and_has_closed_dialect_dependencies(tmp_
     assert "merlin.compiler.target.systolic.dense.plans" in manifest["public_modules"]
     env = dict(os.environ, PYTHONPATH=str(exported))
     imports = """
+import importlib
+import json
+from pathlib import Path
+
+root = Path("export").resolve()
+manifest = json.loads((root / "shared-library.json").read_text())
+for name in manifest["public_modules"]:
+    assert Path(importlib.import_module(name).__file__).resolve().is_relative_to(root), name
+from merlin.compiler.dialects.schedule import get_dialect
+assert sorted(op.name for op in get_dialect().operations) == manifest["scheduling_capabilities"]["operations"]
 from merlin.compiler.target.systolic.dense.plans import parse_dense_schedule_plan
 from merlin.compiler.schedule.commands.ir import CommandSchedule
 from merlin.compiler.schedule.commands.parse import parse_command_schedule
@@ -190,7 +200,11 @@ schedule = CommandSchedule("dispatch", (), ())
 assert parse_command_schedule(schedule.text()) == schedule
 assert callable(command_c.emit_c_function)
 assert callable(encoded_loops.plan)
-assert shared_library_sources()
+identities = shared_library_sources()
+members = {item["module"]: item["sha256"] for item in manifest["members"]}
+assert identities and identities == {key: members[key] for key in identities}
+for name in identities:
+    assert Path(importlib.import_module(name).__file__).resolve().is_relative_to(root), name
 """
     subprocess.run(
         [sys.executable, "-c", imports],

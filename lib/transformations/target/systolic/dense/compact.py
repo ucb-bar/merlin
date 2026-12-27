@@ -319,6 +319,14 @@ def _first(group, local):
     return select(group.var, 0, select(local, 0, 0, 1), 1)
 
 
+def _bound_effect(bindings, call):
+    """Only an original call from this projection carries a checked effect."""
+    try:
+        return bindings[id(call)]
+    except KeyError as exc:
+        raise ValueError("command has no effect binding in this projection") from exc
+
+
 def _static_calls(body):
     for statement in body:
         if isinstance(statement, Loop):

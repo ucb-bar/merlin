@@ -2,10 +2,10 @@
 
 import torch
 
-from merlin.contracts.providers import require
+from merlin.compiler.quantization import block
 from merlin.common.digest import canonical_sha256
 from merlin.compiler.interface.tiles import reference_recipe
-from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.contracts.dialects.virtual import is_anchored, virtual_tile_signatures
 from merlin.contracts.numerics.recipes import floating_recipe
 
 
@@ -19,13 +19,6 @@ def pack_finite_fp8(value, profile):
     return to_fp8_saturated(normal_or_zero, torch.float8_e4m3fn)
 
 
-def _encode_mx(signature, scale, operands, lhs, rhs):
-
-    if signature.packed_format:
-        return operands.encode_packed(signature, scale, lhs, rhs)[0]
-    return operands.encode_fp8(signature, scale, lhs, rhs)
-
-
 # Export keeps the host packer explicit and type-checked. Device tile lowering
 # starts at its two physical payloads, which can also be captured independently.
 _encoders = {}
@@ -33,15 +26,15 @@ _encoders = {}
 
 @torch.library.custom_op("merlin_quantization::mx_operands", mutates_args=())
 def mx_operands(lhs: torch.Tensor, rhs: torch.Tensor, contract: str) -> tuple[torch.Tensor, torch.Tensor]:
-    signature, scale, operands = _encoders[contract]
+    _, encoder = _encoders[contract]
     if any(not torch.isfinite(operand).all() for operand in (lhs, rhs)):
         raise ValueError("the selected MX operand encoder requires finite inputs")
-    return _encode_mx(signature, scale, operands, lhs, rhs)
+    return encoder(lhs, rhs)
 
 
 @mx_operands.register_fake
 def _abstract_mx_operands(lhs, rhs, contract):
-    signature, _, _ = _encoders[contract]
+    signature, _ = _encoders[contract]
     a, w, _ = signature.shapes
     return lhs.new_empty(a, dtype=torch.int8), rhs.new_empty(w, dtype=torch.int8)
 
@@ -52,8 +45,8 @@ class FloatingTileQuantization(torch.nn.Module):
     def __init__(self, design, mapping):
         super().__init__()
         self.signature = virtual_tile_signatures(design).get(mapping)
-        if self.signature is None or self.signature.result != "bf16" or self.signature.seeded:
-            raise ValueError(f"{design.name}.{mapping} needs a separate numerical provider")
+        if self.signature is None or self.signature.result != "bf16" or is_anchored(design, mapping):
+            raise ValueError(f"{design.name}.{mapping} requires a different numerical contract")
         self.recipe = reference_recipe(design, mapping)
         self.identity = (design.name, mapping, design.sha256, self.recipe["contract_sha256"])
         self.profile = floating_recipe(design, mapping)
@@ -64,12 +57,12 @@ class FloatingTileQuantization(torch.nn.Module):
                 raise ValueError("the selected MX operand encoder requires unshifted E8M0 scales")
             if self.signature.packed_format and self.signature.packed_format != "fp4":
                 self.encoding = canonical_sha256({"tile": self.identity, "scale": self.scale})
-                _encoders[self.encoding] = (self.signature, self.scale.copy(),
-                                           require(design.name, "references", "operands")())
-            else:
-                DirectTileOperands = require(design.name, "references", "block")().DirectTileOperands
+                from merlin.compiler.quantization.codebooks import PairedCodebooks
 
-                self.direct_operands = DirectTileOperands(self.signature, self.scale)
+                _encoders[self.encoding] = self.signature, PairedCodebooks(
+                    design, mapping, self.signature, self.scale, block)
+            else:
+                self.direct_operands = block.DirectTileOperands(self.signature, self.scale)
         elif self.profile is None:
             raise ValueError(f"{design.name}.{mapping} has no executable floating operand encoder")
 

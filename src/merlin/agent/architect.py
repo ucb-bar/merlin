@@ -218,10 +218,9 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
         for folder in (root / "examples", root / "out"):
             if folder.is_dir():
                 references.extend(library_hidden(folder, given))
-        # Keep evaluator services and expert inputs private even when a design path is granted.
-        private = ("publication", "cca", "study", "references", "experiments", "sims", "provenance", "kernels")
-        references.extend(spec.parent / name for name in private if (spec.parent / name).is_dir())
-        references.extend(spec / name for name in private if (spec / name).is_dir())
+        # Grant the spec alone. A new sibling directory cannot silently become an author input.
+        if spec.parent.is_dir():
+            references.extend(path for path in spec.parent.iterdir() if path != spec)
         library = root / "lib/transformations"
         if config.compiler_profile == "planner":
             from merlin.oot.repository.scaffold import PLANNER_SOURCES

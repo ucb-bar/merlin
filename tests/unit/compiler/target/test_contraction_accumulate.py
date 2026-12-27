@@ -79,8 +79,13 @@ def test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact(name, 
 def test_a_unit_without_the_capability_is_refused_by_name():
     atlas, mx = (load_design(DESIGNS / name / "spec") for name in ("atlas", "mx_gemmini"))
     seeded = product(64, 32, 64, mapping="mxu0_matmul", seeded=True)
+    mappings = atlas.software["mappings"]
+    stages = [stage for stage in mappings["mxu0_matmul"]["stages"] if stage["role"] != "load_seed"]
+    unseeded = replace(atlas, software=atlas.software | {
+        "mappings": mappings | {"mxu0_matmul": mappings["mxu0_matmul"] | {"stages": stages}}})
     with raises(AccumulationError, contains="mxu0_matmul cannot load an initial value"):
-        accumulate(seeded, atlas)
+        accumulate(seeded, unseeded)
+    accumulate(seeded, atlas)
     accumulate(seeded.replace("mxu0", "mxu1"), atlas)
     with raises(AccumulationError, contains="mappings.projection.partials.live_tiles is unknown"):
         accumulate(product(64, 32, 64, mapping="projection"), mx)

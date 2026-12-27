@@ -1,40 +1,13 @@
 """How a RoCC accelerator declares its commands: the instruction word, the fields in rs1 and rs2, and the catalog."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from .encoding import validate_modes
+from .encoding import encode_payload, validate_modes
+from .fields import OperandField, bits
 from .operands import behavior
 
 XLEN = 64  # bits in a source register
-
-
-@dataclass(frozen=True)
-class OperandField:
-    """One contiguous field of the instruction word or a source register."""
-    name: str
-    offset: int
-    width: int
-    unit: str | None = None
-    maximum: int | None = None
-    minimum: int | None = None
-    step: int = 1
-
-    @classmethod
-    def bits(cls, name, high, low=None, *, unit=None, maximum=None, minimum=None):
-        """Inclusive (high, low) bits. A single bit omits low."""
-        low = high if low is None else low
-        return cls(name, low, high - low + 1, unit, maximum, minimum)
-
-    def renamed(self, name):
-        return replace(self, name=name)
-
-    def record(self):
-        extra = {key: value for key, value in (("unit", self.unit), ("minimum", self.minimum),
-                                               ("maximum", self.maximum)) if value is not None}
-        return {"name": self.name, "offset": self.offset, "width": self.width, "step": self.step, **extra}
-
-
-bits = OperandField.bits
 
 
 def packed(*names, width=None, offset=0, **widths):
@@ -58,8 +31,8 @@ def limit(layout, *names, **bound):
 
 
 def whole(name):
-    """A field spanning the whole source register."""
-    return (OperandField(name, 0, XLEN),)
+    """Defer the width until the word binds this layout to an XLEN."""
+    return (OperandField(name, 0, None),)
 
 
 @dataclass(frozen=True)
@@ -76,9 +49,11 @@ class SourceRegisters:
     def selected(cls, field, value, *, rs1, rs2):
         return cls((field, *rs1), rs2, (field.name, value))
 
-    def records(self):
-        return [{"register": name, "fields": [field.record() for field in layout], "width": XLEN}
-                for name, layout in (("rs1", self.rs1), ("rs2", self.rs2)) if layout is not None]
+    def records(self, xlen=XLEN):
+        return [
+            {"register": name, "fields": [field.record(xlen=xlen) for field in layout], "width": xlen}
+            for name, layout in (("rs1", self.rs1), ("rs2", self.rs2)) if layout is not None
+        ]
 
     def selector_record(self):
         return None if self.selector is None else {"register": "rs1", "field": self.selector[0],
@@ -104,6 +79,7 @@ class InstructionForm:
     opcode: int
     selector: OperandField
     registers: tuple
+    xlen: int = XLEN
 
     def operands(self):
         fields = [field for register in self.registers for field in (register.field, register.enable)]
@@ -117,14 +93,17 @@ class InstructionForm:
         return ((1 << field.width) - 1) << field.offset | 0x7F, funct << field.offset | self.opcode
 
 
-
-def word(opcode):
+def word(opcode, *, xlen=XLEN):
     """The RISC-V custom word: funct, and rs1, rs2 and rd with the bits that enable them."""
+    if type(opcode) is not int or not 0 <= opcode < 128:
+        raise ValueError("a RoCC opcode must fit seven bits")
+    if xlen not in (32, 64) or type(xlen) is not int:
+        raise ValueError("RoCC source registers must be 32 or 64 bits")
     return InstructionForm(opcode, bits("funct", 31, 25), (
         HostRegister(bits("rd", 11, 7), "write", bits("xd", 14)),
         HostRegister(bits("rs1", 19, 15), "read", bits("xs1", 13)),
         HostRegister(bits("rs2", 24, 20), "read", bits("xs2", 12)),
-    ))
+    ), xlen=xlen)
 
 
 def flags(*names):
@@ -149,8 +128,8 @@ class Form:
     availability: str | None = None
     requirement: str | None = None
 
-    def record(self):
-        row = {"name": self.name, "effect": self.effect, "registers": self.registers.records(),
+    def record(self, xlen=XLEN):
+        row = {"name": self.name, "effect": self.effect, "registers": self.registers.records(xlen),
                "selector": self.registers.selector_record(), "requirement": self.requirement, **self.behavior}
         if self.availability:
             row["availability"] = self.availability
@@ -182,7 +161,7 @@ class Instruction:
             "id": self.name, "priority": priority, "encoding": "word", "width": 32, "mask": mask, "match": match,
             "operands": [field.record() for field in self.form.operands()], "operand_domains": [],
             "register_operands": [register.record() for register in self.form.registers],
-            "payloads": [payload.record() for payload in self.payloads],
+            "payloads": [payload.record(self.form.xlen) for payload in self.payloads],
         }
         if self.hw_ctrl:
             row["hw_ctrl"] = True
@@ -198,16 +177,24 @@ class Command:
     with several selected forms. Pass SourceRegisters() for an empty payload.
     """
 
-    def __init__(self, funct, registers=None, *, rs1=None, rs2=None):
+    def __init__(self, funct, registers=None, *, rs1=None, rs2=None, description=None, reserved=None):
         if type(funct) is not int or funct < 0:
             raise ValueError("expected a nonnegative function code")
         if rs1 is not None or rs2 is not None:
             if registers is not None:
                 raise ValueError("supply either a layout or named source registers")
             registers = SourceRegisters(rs1, rs2)
+        self.description = description
+        self.reserved = reserved
         self.funct = funct
         self.registers = registers
         self.name = None
+
+    @classmethod
+    def pair(cls, funct, first, second):
+        """A settings command that assigns two full-width registers."""
+        return cls(funct, rs1=whole(first), rs2=whole(second),
+                   description=f"Set {first} and {second}.")
 
     def __set_name__(self, owner, name):
         if self.name is not None or not name.isupper():
@@ -221,6 +208,34 @@ class InstructionFamily:
     def __init__(self, form, *, catalog, hw_ctrl=False):
         self.form, self.catalog, self.hw_ctrl = form, catalog, hw_ctrl
 
+    def setting(self, command, effect, *, requirement=None):
+        """Latch the entire payload until the next write, with no bank or conditional updates."""
+        if not isinstance(command, Command) or command.registers is None:
+            raise ValueError("a setting needs one command with a register layout")
+
+        def latch():
+            pass
+
+        latch.__doc__ = effect
+        self(command, name=command.name.lower(), requirement=requirement)(latch)
+
+    def variants(self, *variants):
+        """Bind a shared behavior to (command, setting) pairs in decode order."""
+        if not variants:
+            raise ValueError("expected at least one command variant")
+
+        for command, setting in variants:
+            if not isinstance(command, Command) or command.registers is None or setting is None:
+                raise ValueError("each variant needs a fixed layout and a setting")
+            if command.registers != variants[0][0].registers:
+                raise ValueError("command variants must share a register layout")
+
+        def register(function):
+            for command, setting in variants:
+                self(command, setting=setting)(function)
+
+        return register
+
     def __call__(self, mnemonic, effect=None, *, funct=None, operands=None, hw_ctrl=None, **options):
         """Declare a command. With an effect it has fields only; else a function below it says what it does.
 
@@ -229,11 +244,17 @@ class InstructionFamily:
         if isinstance(mnemonic, Command):
             if funct is not None or operands is not None or not mnemonic.name:
                 raise ValueError("use the named command without overriding its encoding")
+            if mnemonic.reserved:
+                if not effect:
+                    raise ValueError(f"{mnemonic.name}: a reserved command cannot define behavior")
+                options.update(availability="reserved", requirement=mnemonic.reserved)
             mnemonic, funct, operands = mnemonic.name, mnemonic.funct, mnemonic.registers
         if type(funct) is not int:
             raise ValueError(f"{mnemonic}: missing function code")
         if effect and operands is None:
             raise ValueError(f"{mnemonic}: missing source register layout")
+        if self.hw_ctrl and hw_ctrl is False:
+            raise ValueError("a command cannot opt out of its hardware-controlled family")
         controlled = self.hw_ctrl if hw_ctrl is None else hw_ctrl
         if type(controlled) is not bool:
             raise ValueError("hw_ctrl must be a boolean")
@@ -246,13 +267,60 @@ class InstructionFamily:
         return instruction
 
 
+@dataclass(frozen=True)
+class _Family:
+    layout: type
+    declare: Callable
+    forms: Command | None
+    hw_ctrl: bool
+
+
+def family(layout, *, forms=None, hw_ctrl=False):
+    """Register a family in class definition order, separately for each catalog instance.
+
+    A family declares whole commands, or selected forms of one command.
+    """
+    if not isinstance(layout, type):
+        raise ValueError("expected a class declaring register layouts")
+    if forms is not None and (not isinstance(forms, Command) or forms.registers is not None):
+        raise ValueError("forms requires a command with no fixed register layout")
+    if type(hw_ctrl) is not bool:
+        raise ValueError("hw_ctrl must be a boolean")
+    return lambda declare: _Family(layout, declare, forms, hw_ctrl)
+
+
+def fields_only(layout, *, hw_ctrl=False):
+    """Register commands with known encodings but no modeled behavior."""
+    def declare(command, group):
+        for entry in vars(group).values():
+            if not isinstance(entry, Command):
+                continue
+            if not entry.description:
+                raise ValueError(f"{entry.name}: missing command description")
+            command(entry, entry.description)
+
+    return family(layout, hw_ctrl=hw_ctrl)(declare)
+
+
 class InstructionCatalog:
     """Instructions in first-match decode order."""
 
+    encoding = None
+    hardware_control = None
+
     def __init__(self, *, hardware_control=None, encoding=None):
         self.instructions = []
-        self.hardware_control = hardware_control
-        self.encoding = encoding
+        if hardware_control is not None:
+            self.hardware_control = hardware_control
+        if encoding is not None:
+            self.encoding = encoding
+        for group in vars(type(self)).values():
+            if isinstance(group, _Family):
+                if self.encoding is None:
+                    raise ValueError("a decorated family needs a catalog encoding")
+                commands = self.family(self.encoding.rocc, hw_ctrl=group.hw_ctrl)
+                register = commands(group.forms) if group.forms is not None else commands
+                group.declare(register, group.layout)
 
     def family(self, form, *, hw_ctrl=False):
         """A controller family includes its setup commands as well as its launches."""
@@ -261,6 +329,17 @@ class InstructionCatalog:
     def __getitem__(self, name):
         """The instruction a mapping binds."""
         return {instruction.name: instruction for instruction in self.instructions}[name]
+
+    def step(self, name, form=None, **controls):
+        """Bind a programming step. A command with several forms needs an explicit selection."""
+        from ..programming import Step
+
+        op = self[name]
+        if form is None and len(op.payloads) == 1:
+            form = op.payloads[0].name
+        if not any(payload.name == form for payload in op.payloads):
+            raise ValueError(f"{name}: select one of {[p.name for p in op.payloads]}")
+        return Step(op, form, **controls)
 
     def _check_encoding(self):
         """Every named encoding must be declared once and have a reachable decoder."""
@@ -304,3 +383,42 @@ class InstructionCatalog:
                 for priority, instruction in enumerate(self.instructions)]
         validate_modes(rows)
         return rows
+
+
+@dataclass(frozen=True)
+class RoCCCommand:
+    instruction: dict
+    rs1: int
+    rs2: int
+
+    @property
+    def mnemonic(self):
+        return self.instruction["id"]
+
+
+def command(catalog, mnemonic, *, form=None, rs1=None, rs2=None):
+    """Pack fields with the architectural catalog. Unspecified control bits are zero."""
+    instruction = next((row for row in catalog if row["id"] == mnemonic), None)
+    if instruction is None:
+        raise ValueError(f"unknown RoCC instruction {mnemonic!r}")
+    forms = instruction["payloads"]
+    if form is None and len(forms) != 1:
+        raise ValueError(f"{mnemonic} requires a payload form")
+    payload = next((row for row in forms if row["name"] == form), None) if form else forms[0]
+    if payload is None:
+        raise ValueError(f"{mnemonic}: unknown form {form!r}")
+    if payload.get("availability") in ("disabled", "reserved", "unresolved"):
+        raise ValueError(f"{mnemonic}: {payload.get('requirement') or payload['availability']}")
+    supplied = {name: value for name, value in (("rs1", rs1), ("rs2", rs2)) if value is not None}
+    operands = {}
+    for register in payload["registers"]:
+        name = register["register"]
+        values = {field["name"]: 0 for field in register["fields"]}
+        selector = payload.get("selector")
+        if selector and selector["register"] == name:
+            values.pop(selector["field"])
+        operands[name] = values | supplied.pop(name, {})
+    if supplied:
+        raise ValueError(f"{mnemonic} does not consume {', '.join(supplied)}")
+    values = encode_payload(instruction, payload["name"], operands)
+    return RoCCCommand(instruction, values.get("rs1", 0), values.get("rs2", 0))

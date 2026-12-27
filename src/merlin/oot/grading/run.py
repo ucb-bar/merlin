@@ -99,6 +99,7 @@ from merlin.oot.grading.probe import (
     _run,
     draw,
     eval_seed,
+    kinds_for,
 )
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import PLACED_INPUTS, load
@@ -390,7 +391,7 @@ def run(
                 or confirmation.engine.fidelity != "cycle-accurate" or not confirmation.engine_build.get("pinned")):
             raise ValueError("runtime confirmation requires a pinned cycle model and pinned RTL engine")
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
+    programs = draw(count, seed, kinds=kinds_for(families, manifest), max_dim=max_dim, unit=manifest.target,
                     manifest=manifest, design=design)
     out = (out or default_out(runner.name, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -494,7 +495,7 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
     manifest, plan = load(repo), resolve(repo)
     tools = tools or Tools.find(repo=repo)
     choice = select(manifest.target, fidelity=fidelity, tools=tools, unpinned=unpinned, sims=sims, design=design)
-    programs = draw(count, report.seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim,
+    programs = draw(count, report.seed, kinds=kinds_for(families, manifest), max_dim=max_dim,
                     unit=manifest.target, manifest=manifest, design=design)  # fmt: skip
     out = Path(report.out) / f"escalated-{choice.engine.name}"
     jail = _jail(deny) if sandbox else None

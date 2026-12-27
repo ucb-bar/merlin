@@ -7,7 +7,7 @@ from merlin.agent.config import ConfigError
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.contracts import load_design
 from merlin.testgen.workload.public_tests import publish
-from merlin.testgen.workload.study_panel import emit_dense_cases
+from merlin.testgen.workload.study_panel import emit_dense_cases, validate_dense_cases
 
 PUBLIC_TESTS = "MERLIN_PUBLIC_STUDY_TESTS"
 
@@ -45,6 +45,15 @@ def _cohorts(config):
             seen.add(signature)
             cases[case] = mapping, signature
         yield split, row, cases
+
+
+def validate_dense_inputs(config, design):
+    """Validate both cohorts without allocating tensors or accessing private inputs."""
+    for split, _, cases in _cohorts(config):
+        try:
+            validate_dense_cases(design, cases)
+        except ValueError as exc:
+            raise ConfigError(f"dense_cases.{split}: {exc}") from exc
 
 
 def generated_files(config):

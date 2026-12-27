@@ -16,6 +16,13 @@ class BankedMemory:
         if self.size % (self.banks * self.row_bytes):
             raise ValueError("each local memory bank must contain whole rows")
 
+    @classmethod
+    def from_lanes(cls, size, banks, lanes, bits, *, rtl):
+        """Dense rows of equal-width elements, including packed sub-byte formats."""
+        if not all(type(n) is int and n > 0 for n in (lanes, bits)) or lanes * bits % 8:
+            raise ValueError("a positive number of lanes must fill whole bytes")
+        return cls(size, banks, lanes * bits // 8, rtl)
+
     @property
     def rows(self):
         return self.size // self.row_bytes
@@ -48,7 +55,22 @@ class DMA:
             raise ValueError("DMA dimensions must be positive integers")
 
 
-def configuration_record(target, *, parameters, domains, memories, queues, unresolved, dma=None, **constants):
+@dataclass(frozen=True)
+class Domain:
+    """The role and discrete choices of a configuration parameter."""
+
+    role: str
+    values: tuple = ()
+
+    def __post_init__(self):
+        if self.role not in ("architectural", "microarchitectural", "derived"):
+            raise ValueError(f"unknown parameter role {self.role}")
+        if self.role == "derived" and self.values:
+            raise ValueError("derived parameters cannot declare independent choices")
+
+
+def configuration_record(target, *, parameters, domains, unresolved, memories=None, queues=None,
+                         dma=None, export_parameters=None, **constants):
     """Expand architectural choices and derived bank geometry into a data-only snapshot."""
     if dma is not None:
         constants.update(
@@ -58,22 +80,29 @@ def configuration_record(target, *, parameters, domains, memories, queues, unres
             dma_aligned_to=dma.aligned_to,
         )
     parameters = dict(parameters)
-    choices = {name: dict(role="architectural", values=list(values)) for name, values in domains.items()}
-    for name, memory in memories.items():
+    choices = {}
+    for name, domain in domains.items():
+        if not isinstance(domain, Domain):
+            domain = Domain("architectural", domain)
+        if name not in parameters or domain.values and parameters[name] not in domain.values:
+            raise ValueError(f"{name} must select a declared parameter value")
+        choices[name] = dict(role=domain.role, values=list(domain.values))
+    for name, memory in (memories or {}).items():
         parameters[name + "_banks"] = memory.banks
         parameters[name + "_bank_rows"] = memory.bank_rows
         choices[name + "_bank_rows"] = dict(role="derived", values=[])
         constants[name + "_bytes"] = memory.size
         constants[name + "_rows"] = memory.rows
         constants[name + "_address_bits"] = (memory.rows - 1).bit_length()
-    for name, queue in queues.items():
+    for name, queue in (queues or {}).items():
         constants[name + "_queue_depth"] = queue.depth
         constants[name + "_reservation_entries"] = queue.reservations
+    exported = parameters if export_parameters is None else {k: parameters[k] for k in export_parameters}
     return dict(
         schema="merlin.design.config",
         target=target,
         parameters=parameters,
-        constants={k.upper(): v for k, v in (constants | parameters).items()},
+        constants={k.upper(): v for k, v in (constants | exported).items()},
         domains=choices,
         unresolved=list(unresolved),
     )
@@ -119,9 +148,18 @@ class RTL:
     top: str
     commands: tuple[str, ...]
     controller: ControllerStream | None = None
+    register_arrays: tuple[str, ...] = ()
+    packed_inputs: tuple[str, ...] = ()
+    env_target: str | None = None
 
     def record(self):
         data = dict(name=self.name, top=self.top, commands=list(self.commands))
         if self.controller is not None:
             data["controller_stream"] = self.controller.record()
+        if self.register_arrays:
+            data["register_arrays"] = list(self.register_arrays)
+        if self.packed_inputs:
+            data["packed_inputs"] = list(self.packed_inputs)
+        if self.env_target is not None:
+            data["env_target"] = self.env_target
         return data

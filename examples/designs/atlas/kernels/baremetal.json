@@ -1,0 +1,20 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/ucb-bar/atlas-npu",
+  "branch": "main",
+  "revision": "eee27e2113e832ea9678500b1f33fb89fc29d569",
+  "license": "BSD-3-Clause",
+  "license_file": "LICENSE",
+  "license_sha256": "f191cbe8fa21d9de0cde2fec85fa97d2bdb904de272699e0b8e5da3b5e7fb713",
+  "source_directory": "baremetal/assembly",
+  "pattern": "*.S",
+  "build": {
+    "kind": "words",
+    "assembler": "baremetal/atlas_asm.py",
+    "dependency": {
+      "repository": "https://github.com/ucb-ee194-tapeout/npu_model",
+      "revision": "337e9f249f938a1dff007ddf8a763e5cd4b3aa2b"
+    }
+  },
+  "availability": "Requires read access to the pinned repositories. Build outputs are generated locally by Tutorial 07."
+}

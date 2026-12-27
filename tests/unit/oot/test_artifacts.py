@@ -15,6 +15,8 @@ from merlin.oot.artifacts import export
 from merlin.runtime.program import flat_image
 from merlin.tools.cca.placed import publish
 
+from tests.fixtures.tiles import tile_mappings
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -54,9 +56,8 @@ def test_program_preserves_gaps_and_bss(wide):
             flat_image(invalid)
 
 
-@pytest.mark.parametrize("target,mapping", [("atlas", "mxu0_matmul"), ("mx_gemmini", "projection")])
-def test_placed_program_and_artifacts(target, mapping, tmp_path):
-    design = load_design(ROOT / "examples/designs" / target / "spec")
+@pytest.mark.parametrize(("design", "mapping"), tuple(tile_mappings()))
+def test_placed_program_and_artifacts(design, mapping, tmp_path):
     source = tmp_path / "input.mlir"
     source.write_text(tile_program(design, mapping, seeded=False, outlined=True))
     cca = tmp_path / "cca"

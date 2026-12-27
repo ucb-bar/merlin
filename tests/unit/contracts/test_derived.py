@@ -22,10 +22,12 @@ def design():
     return load_design(DESIGNS / "gemmini/spec")
 
 
-@pytest.mark.parametrize("target,count", [("gemmini", 27), ("atlas", 99)])
-def test_machine_floor(tmp_path, target, count):
-    dest = tmp_path / target
-    generate_machine(load_design(DESIGNS / target / "spec"), dest)
+@pytest.mark.parametrize("spec", sorted(DESIGNS.glob("*/spec")), ids=lambda p: p.parent.name)
+def test_machine_floor(tmp_path, spec):
+    design = load_design(spec)
+    count = len(design.isa["instructions"])
+    dest = tmp_path / design.name
+    generate_machine(design, dest)
     summary = check(dest)
     assert summary["modes"] == count
     assert summary["accepted_boundaries"] > count
@@ -198,6 +200,16 @@ def test_shared_rhs_partitions(design):
     assert discover(design, computed, regions_only=True)["regions"][-1]["parameters"] == {"retain": "rhs"}
 
 
+def test_model_dataset_is_a_portable_content_pin(design):
+    from merlin.contracts.applications import Dataset
+
+    for workload in design.application["workloads"]:
+        if "dataset" in workload:
+            Dataset(**workload["dataset"])
+    with raises(ValueError, contains="SHA-256"):
+        Dataset(manifest_sha256="missing")
+
+
 def test_pinned_quality_cohort(design, tmp_path):
     import hashlib
 
@@ -266,6 +278,10 @@ def test_pinned_quality_cohort(design, tmp_path):
     manifest = tmp_path / "selection.json"
     manifest.write_text(json.dumps(selection))
     assert score(app, "resnet50", manifest)["ok"]
+    other = dict(selection["evaluation_manifest"], sha256="0" * 64)
+    manifest.write_text(json.dumps(dict(selection, evaluation_manifest=other)))
+    with raises(ValueError, contains="evaluation roster"):
+        score(app, "resnet50", manifest)
     extra = json.loads(capture.read_text())
     extra["programs"][0]["results"].append({"key": "out1", "shape": [8], "dtype": "i32"})
     incomplete = tmp_path / "two-results.json"

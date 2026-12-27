@@ -30,6 +30,13 @@ EXCLUDE_HW_CTRL = "MERLIN_EXCLUDE_HW_CTRL"
 POLICIES = ("allowed", "forbidden")
 
 
+def allow(reason: str) -> dict:
+    """Explicitly permit a family, subject to the study and instruction constraints."""
+    if not reason.strip():
+        raise ValueError("allowed hardware control needs a reason")
+    return dict(policy="allowed", reason=reason)
+
+
 def forbid(reason: str) -> dict:
     """Retain the instruction for decoding while prohibiting compiler emission."""
     if not reason.strip():
@@ -112,6 +119,14 @@ def instruction_uses(design, mapping: str | None = None, exit: str | None = None
     for name, row in (sw.get("elementwise_mappings") or {}).items():
         if "instruction" in row and (mapping is None or name == mapping):
             uses.setdefault(row["instruction"]["id"], []).append(f"software.elementwise_mappings.{name}")
+    for name, row in sw.get("move_mappings", {}).items():
+        if mapping is None or name == mapping:
+            for instruction in row["instructions"]:
+                uses.setdefault(instruction, []).append(f"software.move_mappings.{name}")
+    for name, program in sw.get("row_programs", {}).items():
+        if mapping is None or name == mapping:
+            for index, stage in enumerate(program["stages"]):
+                uses.setdefault(stage[1], []).append(f"software.row_programs.{name}.stages[{index}]")
     for name, forms in (sw.get("readout_bindings") or {}).items():
         if mapping is not None and name != mapping:
             continue

@@ -55,6 +55,7 @@ def read_safetensors(path: Path) -> dict[str, np.ndarray]:
         size = struct.unpack("<Q", stream.read(8))[0]
         header = json.loads(stream.read(size))
     header.pop("__metadata__", None)
+    data = np.memmap(path, mode="r")[8 + size:]  # one map, since each holds a file descriptor
     tensors = {}
     for key, entry in header.items():
         start, end = entry["data_offsets"]
@@ -63,8 +64,7 @@ def read_safetensors(path: Path) -> dict[str, np.ndarray]:
         if end == start:
             tensors[key] = np.zeros(entry["shape"], dtype)
             continue
-        tensors[key] = np.memmap(path, dtype=dtype, mode="r", offset=8 + size + start,
-                                 shape=tuple(entry["shape"]))
+        tensors[key] = data[start:end].view(dtype).reshape(entry["shape"])
     return tensors
 
 

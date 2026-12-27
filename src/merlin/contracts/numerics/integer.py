@@ -1,9 +1,11 @@
 """Typed signed reductions. Capture the equation once for both evaluation and export."""
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
 from inspect import Parameter, signature
 
+from . import numerical_contract
 from .arithmetic import ScalarEvaluator, signed, signed_bounds
 from .readout import INTEGER_SHIFTS, SCALED
 
@@ -47,6 +49,27 @@ def equation(function):
     return ScalarEvaluator(record)
 
 
+@dataclass(frozen=True)
+class SerialDot(ABC):
+    """Evaluate one MAC per lane in order, including every intermediate rounding boundary."""
+    lanes: int
+
+    def __post_init__(self):
+        if type(self.lanes) is not int or self.lanes <= 0:
+            raise ValueError("a dot product needs a positive lane count")
+
+    @abstractmethod
+    def mac(self, a, b, previous):
+        """Apply one step with the arithmetic declared by the target."""
+
+    def dot(self, a, b, seed=0):
+        if len(a) != self.lanes or len(b) != self.lanes:
+            raise ValueError(f"both operands must have {self.lanes} lanes")
+        for lhs, rhs in zip(a, b):
+            seed = self.mac(lhs, rhs, seed)
+        return seed
+
+
 class Readout(Enum):
     RAW = ()
     SHIFT_EVEN = tuple(INTEGER_SHIFTS[0])
@@ -58,7 +81,8 @@ class Readout(Enum):
         return dict(input="accumulator", output=output, steps=list(self.value))
 
 
-def signed_reduction(*, target, name, mac, add, readout, exits, elementwise, unresolved, shift_when=None):
+def signed_reduction(*, target, name, mac, add, readout, exits, elementwise, unresolved,
+                     quantization, shift_when=None):
     """Derive formats from function signatures and check the recurrence at both widths."""
     functions = {role: fn.record() for role, fn in (("mac", mac), ("add", add), ("readout", readout))}
     for role, fn in functions.items():
@@ -94,6 +118,7 @@ def signed_reduction(*, target, name, mac, add, readout, exits, elementwise, unr
         rounding["output_stationary"] = dict(shift_when=shift_when, saturate_to_signed_bits=partial)
     policy = dict(
         model=dict(engine="integer_reference"),
+        quantization=quantization.record(),
         operand_dtype=f"int{operand}",
         accumulator_dtype=f"i{acc}",
         readout_dtype=f"i{acc}",
@@ -107,8 +132,7 @@ def signed_reduction(*, target, name, mac, add, readout, exits, elementwise, unr
         readout=rounding,
         overflow="wrap_internal_mac",
     )
-    return dict(
-        schema="merlin.design.nums",
+    return numerical_contract(
         target=target,
         formats=formats,
         functions=functions,

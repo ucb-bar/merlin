@@ -49,7 +49,7 @@ def test_connected_elf_projection(tmp_path, case, count, end):
     assert (vector["operation"],vector["logical_elements_per_command"])==("muls",4096)
     witness, = candidate["block_scaled"]["witnesses"]
     assert (witness["producer"], witness["consumer"], witness["scale_bytes"]) == (82, end, 128)
-    ports = candidate["compiler"]["rtl_port_projection"]
+    ports, = candidate["compiler"]["rtl_port_projections"]
     assert ports["distinct_write_cycles"] == 264
     assert ports["simultaneous_write_cycles"] == {"codes+resident_scales":8, "codes+host_scales":0,
                                                    "host_scales+resident_scales":4}

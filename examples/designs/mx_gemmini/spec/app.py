@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 from math import exp, fsum, isfinite
 
+from merlin.contracts.applications import Matmul as MatrixCase, workloads
+
 # region 1. Decoder layer inputs and projection shapes
 
 @dataclass(frozen=True)
@@ -153,23 +155,23 @@ def application(applications, quality_metric):
         "revision": {"unresolved": "Pin model checkpoint and revision."},
         "dataset": {"unresolved": "Pin corpus, preprocessing and token policy."},
     } for layer in applications.decoder_layers]
-    return {
-        "schema": "merlin.design.app", "target": "mx_gemmini",
-        "matmuls": [{"name": "query_projection", "mapping": "projection", "m": query.m, "k": query.k,
-                     "n": query.n, "input_bound": None, "seed": query.generator.seed}],
-        "workloads": [*decoders, {
-            "id": expert.name, "phases": ["router", "top_k", "expert_swiglu", "weighted_sum"],
-            "expert": asdict(expert),
-            "routing": "Top four biased logits; ties by expert index; normalize exponentials over selected experts.",
-            "activation": "Clamp gate above 7 and up to [-7,7]; gate * sigmoid(1.702*gate) * (up+1).",
-        }],
-        "acceptance": {"kind": "unresolved",
-                       "scope": "Exact BF16 kernel bits require the selected independent golden. Whole-model "
-                                "perplexity acceptance remains unbound."},
-        "unresolved": ["FP32 mathematical workload definitions do not establish equivalence to the MX quantized "
-                       "implementation.",
-                       "No native FP4/FP6/FP8 numerical test is generated without an independently checked MX "
-                       "arithmetic evaluator."],
-    }
-
-# endregion
+    matrix = MatrixCase("query_projection", m=query.m, k=query.k, n=query.n,
+                        mapping="projection", seed=query.generator.seed, input_bound=None)
+    routing = dict(
+        id=expert.name,
+        phases=["router", "top_k", "expert_swiglu", "weighted_sum"],
+        expert=asdict(expert),
+        routing="Top four biased logits; ties by expert index; normalize exponentials over selected experts.",
+        activation="Clamp gate above 7 and up to [-7,7]; gate * sigmoid(1.702*gate) * (up+1).",
+    )
+    return workloads(
+        "mx_gemmini",
+        matmuls=(matrix,),
+        probes=(*decoders, routing),
+        acceptance=dict(kind="unresolved", scope="Exact BF16 kernel bits require the selected independent golden. "
+                        "Whole-model perplexity acceptance remains unbound."),
+        unresolved=(
+            "FP32 mathematical workload definitions do not establish equivalence to the MX quantized implementation.",
+            "No native FP4/FP6/FP8 numerical test is generated without an independently checked MX arithmetic evaluator.",
+        ),
+    )

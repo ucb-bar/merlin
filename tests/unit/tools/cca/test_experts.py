@@ -1,9 +1,11 @@
 """A catalog must never silently accept an unpinned or mislocated binary."""
 import hashlib
+import json
+import subprocess
 
 import pytest
 
-from merlin.tools.cca.experts import prepare
+from merlin.tools.cca.experts import export_sources, prepare
 
 
 def test_check_collection_before_lifting(tmp_path):
@@ -42,3 +44,32 @@ def test_local_paths_cannot_change_pins_or_escape_bundle(tmp_path):
     elf.write_bytes(b"different")
     with pytest.raises(ValueError, match="digest differs"):
         verify(elf.name)
+
+
+def test_source_collection_reads_pinned_files_and_license(tmp_path):
+    repo = tmp_path / "sources"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+    git("init", "-q")
+    (repo / "LICENSE").write_bytes(b"license")
+    (repo / "src").mkdir()
+    kernel = repo / "src/example.S"
+    kernel.write_text("ret")
+    git("add", "src", "LICENSE")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "snapshot")
+    kernel.write_text("uncommitted edit")
+    pins = dict(schema="merlin.cca_sources.v1", revision=git("rev-parse", "HEAD"),
+                source_directory="src", pattern="*.S", license_file="LICENSE",
+                license_sha256=hashlib.sha256(b"license").hexdigest())
+    manifest = tmp_path / "collection.json"
+    manifest.write_text(json.dumps(pins))
+    out = tmp_path / "inventory"
+    export_sources(manifest, repo, out)
+    assert (out / "example.S").read_text() == "ret"
+    assert (out / "LICENSE").read_bytes() == b"license"
+    manifest.write_text(json.dumps(dict(pins, license_sha256="0" * 64)))
+    with pytest.raises(ValueError, match="license differs"):
+        export_sources(manifest, repo, tmp_path / "invalid")

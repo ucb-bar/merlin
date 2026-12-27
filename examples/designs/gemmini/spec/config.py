@@ -3,12 +3,7 @@
 from dataclasses import dataclass
 
 from merlin.contracts.hardware.configuration import (
-    DMA,
-    RTL,
-    BankedMemory,
-    ControllerStream,
-    Queue,
-    configuration_record,
+    DMA, RTL, BankedMemory, ControllerStream, Queue, configuration_record,
 )
 
 from .nums import ACCUMULATOR_BITS, OPERAND_BITS
@@ -40,13 +35,15 @@ class GemminiConfig:
 
     @property
     def scratchpad(self):
-        row_bytes = self.mesh_dim * OPERAND_BITS // 8
-        return BankedMemory(self.scratchpad_bytes, self.scratchpad_banks, row_bytes, "storage.ScratchpadBank.mem")
+        return BankedMemory.from_lanes(
+            self.scratchpad_bytes, self.scratchpad_banks, self.mesh_dim, OPERAND_BITS, rtl="storage.ScratchpadBank.mem"
+        )
 
     @property
     def accumulator(self):
-        row_bytes = self.mesh_dim * ACCUMULATOR_BITS // 8
-        return BankedMemory(self.accumulator_bytes, self.accumulator_banks, row_bytes, "storage.TwoPortSyncMem.mem")
+        return BankedMemory.from_lanes(
+            self.accumulator_bytes, self.accumulator_banks, self.mesh_dim, ACCUMULATOR_BITS, rtl="storage.TwoPortSyncMem.mem"
+        )
 
     def memories(self):
         return dict(scratchpad=self.scratchpad, accumulator=self.accumulator)

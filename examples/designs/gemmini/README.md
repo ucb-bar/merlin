@@ -27,6 +27,24 @@ Follow a value across six files. For example, the 16-lane mesh reads a row of
 | [sw.py](spec/sw.py) | `target(cfg, isa)` binds memory, transfers, products and completion | Each bound field must exist on its instruction form |
 | [app.py](spec/app.py) | `application()` groups each model's phases, repeated calls, calibration and metrics | Dependencies and observable output indices must refer to declared phases |
 
+### Evaluation inputs
+
+The model workloads pin a roster by SHA-256. The evaluation record supplies its
+location in `evaluation_manifest.path`, relative to that record. Merlin verifies
+both the declared hash and the file bytes. The matrix probes need no dataset.
+
+The [source record](provenance/sources.json) lists paths at a historical Git
+revision. To inspect the roster in a checkout with that history, run
+
+```sh
+git show e7df771e8d21a51d4a21a6eeaa50c1baa17a0006:examples/gemmini/numerics/MANIFEST.json | sha256sum
+```
+
+The historical selection YAML has a different digest from the one recorded in
+the roster. Use it only for context. The roster identifies samples and expected
+hashes. Evaluating the models also requires the corresponding inputs, weights
+and recorded outputs.
+
 ### Trace one instruction
 
 The encoding gives `MVOUT` function code 3. Its first source register
@@ -45,8 +63,9 @@ def mvout(host: Host[last.store], source: Local):
     host[:] = source
 ```
 
-The separate `bind_stores` function checks which writes the RTL trace can
-explain. For a plain store, it counts complete mesh-width blocks and a
+The shared [row effect builder](../../../src/merlin/contracts/isa/row_effects.py)
+reads the store cases, register widths and software readout flags. It rejects
+inconsistent layouts. For a plain store, it counts complete mesh-width blocks and a
 final block of 1 to 16 columns. A 16-column full-width store writes 64 bytes
 per row. The corresponding scaled store writes 16 bytes. A pooled store
 does not satisfy that guard.

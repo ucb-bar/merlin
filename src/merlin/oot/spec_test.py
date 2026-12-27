@@ -59,19 +59,19 @@ class Result:
     detail: str = ""
 
 
-def words(isa, command, fields):
-    """The instruction word and source-register values of one command. Bits that the spec leaves out are random: the
-    hardware must ignore them."""
+def words(isa, command, fields, *, perturb_unused=True):
+    """Encode one command. Perturb unnamed payload bits to test whether the engine ignores them."""
     name, _, form = command.partition(".")
     row = next(r for r in isa["instructions"] if r["id"] == name)
     if not form:
         raise ValueError(f"{command}: only commands that take host registers can be issued by a host program")
     registers = next(p for p in row["payloads"] if p["name"] == form)["registers"]
     values = encode_payload(row, form, {r["register"]: {f["name"]: fields[f["name"]] for f in r["fields"]} for r in registers})
-    noise = random.Random(repr((command, sorted(fields.items()))))
-    for r in registers:
-        named = sum((1 << f["width"]) - 1 << f["offset"] for f in r["fields"])
-        values[r["register"]] |= noise.getrandbits(r["width"]) & ~named
+    if perturb_unused:
+        noise = random.Random(repr((command, sorted(fields.items()))))
+        for r in registers:
+            named = sum((1 << f["width"]) - 1 << f["offset"] for f in r["fields"])
+            values[r["register"]] |= noise.getrandbits(r["width"]) & ~named
     operands = {o["name"]: 0 for o in row["operands"]}
     for i, name in enumerate(sorted(values)):
         operand = next(o for o in row["register_operands"] if o["field"] == name)
@@ -79,15 +79,18 @@ def words(isa, command, fields):
     return encode(isa["instructions"], row["id"], operands), [values[name] for name in sorted(values)]
 
 
-def source(isa, case, inputs, *, wait=True):
+def source(isa, case, inputs, *, wait=True, perturb_unused=True):
     """The C program that runs one case and compares the output region.
 
     With `wait`, each step finishes before the next starts, so the case shows what one command does. Without it, the
     host waits only where the spec says it must, and the hardware has to keep the other steps in order.
     """
-    steps = [[words(isa, command, fields) for command, fields in step] for step in case.steps]
+    steps = [[words(isa, command, fields, perturb_unused=perturb_unused) for command, fields in step]
+             for step in case.steps]
     count = max(len(values) for step in steps for _, values in step)
     size = max(case.expected) + 1 + MARGIN
+    if size > OUTPUT_BYTES:
+        raise ValueError("the checked output and its guard exceed the reserved region")
     want = (case.expected.get(at, SENTINEL) for at in range(size))
     issued = ["\n".join(f"  ISSUE({word:#x}, {', '.join(f'{v:#x}ul' for v in values + [0] * (count - len(values)))});"
                         for word, values in step) for step in steps]
@@ -105,16 +108,18 @@ def generator(design, seed):
 
 
 def run(design, target: str, out: Path, *, seed=0, each=8, fidelity="cycle-accurate", engine=None, jobs=16, timeout_s=120.0, only=None,
-        wait=True, cases=None):
+        wait=True, cases=None, perturb_unused=True, choice=None):
     """A Result for every generated case, in order. Raises ToolsMissing when this host lacks the engine."""
-    tools, chosen = Tools.find(), select(target, fidelity=None if engine else fidelity, engine=engine).engine
+    tools = Tools.find()
+    chosen = (choice or select(target, fidelity=None if engine else fidelity, engine=engine)).engine
     out, made = Path(out).resolve(), generator(design, seed)  # the simulators run in their own folders
-    cases = [case for case in cases or made.cases(each) if only is None or re.search(only, case.name)]
+    programs = made.cases(each) if cases is None else cases
+    cases = [case for case in programs if only is None or re.search(only, case.name)]
 
     def one(at):
         case, dest = cases[at], out / f"{at:03d}"
         dest.mkdir(parents=True, exist_ok=True)
-        (dest / "case.c").write_text(source(design.isa, case, made.inputs, wait=wait))
+        (dest / "case.c").write_text(source(design.isa, case, made.inputs, wait=wait, perturb_unused=perturb_unused))
         elf, outcome = dest / "case.elf", Outcome(case.name, "spec", {}, False)
         places = [f"-Wl,--section-start=.case_input={INPUT_AT:#x}", f"-Wl,--section-start=.case_output={OUTPUT_AT:#x}"]
         if error := tools.link([dest / "case.c", *places], elf):

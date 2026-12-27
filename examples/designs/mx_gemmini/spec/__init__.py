@@ -1,8 +1,6 @@
 """Assemble Merlin's MX-Gemmini contract from the standalone authored views."""
 
-import hashlib
-
-from merlin.contracts.model import canonical
+from merlin.contracts.model import assemble
 
 
 def target():
@@ -23,26 +21,21 @@ def build(profile=None):
     decoder_schedule = sw.DecoderSchedule.derive(applications.selected_decoder, cfg, projection)
     configuration = config.configuration(cfg, decoder_schedule=decoder_schedule.record(),
                                          native_projection=mapping.parameters())
-    record = {
-        "config": configuration,
-        "isa": {
-            "schema": "merlin.design.isa", "target": "mx_gemmini", "xlen": config.XLEN, "instructions": isa.ISA,
-            "unresolved": ["Hardware lifecycle, command effects and optional-feature legality are not bound "
-                           "to public executable equations."],
-        },
-        "nums": nums.numerics(cfg.dim, projection),
-        "sw": target().software(configuration["parameters"]),
-        "app": app.application(applications, nums.QUALITY_METRIC),
-    }
+    record = assemble(
+        config=configuration,
+        instructions=isa.ISA,
+        numerics=nums.numerics(cfg.dim, projection),
+        software=target(),
+        application=app.application(applications, nums.QUALITY_METRIC),
+        unresolved=(("Hardware lifecycle, command effects and optional-feature legality are not bound "
+                     "to public executable equations."),),
+    )
     if profile is not None:
         sw.bind_scalar_vpu(record, cfg, profile)
-    # The instruction layouts above were derived from this configuration.
-    geometry = {key: record["config"][key] for key in ("constants", "parameters", "domains")}
-    record["isa"]["configuration_sha256"] = hashlib.sha256(canonical(geometry)).hexdigest()
     return record
 
 
 def command_binding():
-    from .controller import command_binding
+    from . import isa, sw
 
-    return command_binding()
+    return sw.command_binding(isa)

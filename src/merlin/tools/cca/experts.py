@@ -123,10 +123,57 @@ def prepare(design, pins, bundle, facts, out, variants, *, verify_only=False, lo
     return write_json(out / "index.json", {"sources": "sources/provenance.json", "kernels": receipts})
 
 
+def export_sources(collection, checkout, out):
+    """Inventory one immutable Git tree. Never run a build step supplied by a collection."""
+    import subprocess
+
+    pins = json.loads(collection.read_text())
+    revision = pins["revision"]
+    if (pins.get("schema") != "merlin.cca_sources.v1" or len(revision) != 40
+            or any(c not in "0123456789abcdef" for c in revision)):
+        raise ValueError("expected an exact source revision")
+    directory = Path(pins["source_directory"])
+    pattern = pins["pattern"]
+    if (directory.is_absolute() or ".." in directory.parts or not directory.parts
+            or Path(pattern).name != pattern or pattern.startswith(".")):
+        raise ValueError("expected a repository-relative directory and a local file pattern")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", checkout, *args])
+
+    listing = git("ls-tree", "-z", revision + ":" + directory.as_posix()).split(b"\0")
+    records = {}
+    for entry in filter(None, listing):
+        meta, name = entry.decode().split("\t", 1)
+        if not Path(name).match(pattern):
+            continue
+        mode, kind, oid = meta.split()
+        if mode not in ("100644", "100755") or kind != "blob" or not Path(name).stem.isidentifier():
+            raise ValueError(f"expected a named regular kernel: {name}")
+        records[name] = oid
+    if not records:
+        raise ValueError("no kernels match the declared source pattern")
+    license_data = git("show", revision + ":" + pins["license_file"])
+    if hashlib.sha256(license_data).hexdigest() != pins["license_sha256"]:
+        raise ValueError("the pinned license differs")
+    files = {}
+    out.mkdir(parents=True, exist_ok=True)
+    for name, oid in sorted(records.items()):
+        path = _file(out, name)
+        data = git("cat-file", "blob", oid)
+        with path.open("xb") as stream:
+            stream.write(data)
+        files[name] = hashlib.sha256(data).hexdigest()
+    with (out / "LICENSE").open("xb") as stream:
+        stream.write(license_data)
+    return write_json(out / "provenance.json", dict(collection=pins, files=files))
+
+
 def register(commands):
     parser = commands.add_parser("experts", help="verify a collection of pinned kernels or lift selected entries")
     parser.add_argument("collection", type=Path, help="a design's kernels/<collection>.json")
     source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--checkout", type=Path, help="export pinned source files from an existing Git repository")
     source.add_argument("--bundle", type=Path, help="local root containing the collection")
     source.add_argument("--locations", type=Path, help="JSON with a bundle path relative to this file")
     source.add_argument("--fetch-sources", action="store_true", help="verify public archive sources only")
@@ -139,6 +186,11 @@ def register(commands):
 
 def run(args):
     pins = json.loads(args.collection.read_text())
+    if args.checkout:
+        if args.variant or args.verify_only or args.facts:
+            raise ValueError("--checkout exports source files only")
+        print(export_sources(args.collection, args.checkout, args.out))
+        return 0
     if pins.get("schema") != "merlin.cca_collection.v1":
         raise ValueError("expected merlin.cca_collection.v1")
     if args.fetch_sources:

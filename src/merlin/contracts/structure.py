@@ -1,6 +1,7 @@
 """Check authored design conventions without importing the design or executing user code."""
 
 import ast
+from functools import lru_cache
 from pathlib import Path
 
 ENTRY_POINTS = {
@@ -14,11 +15,9 @@ ENTRY_POINTS = {
 }
 
 
-def _view(path):
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"{path}: expected an ordinary source file")
+def _view(path, source):
     try:
-        tree = ast.parse(path.read_bytes(), filename=str(path))
+        tree = ast.parse(source, filename=str(path))
     except SyntaxError as error:
         raise ValueError(f"{path}:{error.lineno}: {error.msg}") from error
     functions = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
@@ -46,6 +45,11 @@ def _check_catalog(path, tree):
         isinstance(base, ast.Name) and base.id == "InstructionCatalog" for base in catalogs[0].bases
     ):
         raise ValueError(f"{path}: declare one <Target>ISA(InstructionCatalog)")
+    imports = [node for node in tree.body if isinstance(node, ast.ImportFrom)
+               and node.module in {"merlin.contracts.isa.rocc", "merlin.contracts.isa.rv32"}
+               and any(a.name == "InstructionCatalog" and not a.asname for a in node.names)]
+    if len(imports) != 1 or any(isinstance(n, ast.ClassDef) and n.name == "InstructionCatalog" for n in tree.body):
+        raise ValueError(f"{path}: import InstructionCatalog from a shared ISA module")
     catalog = catalogs[0]
     prefix = catalog.name.removesuffix("ISA")
     encoding = prefix + "Encoding"
@@ -57,19 +61,32 @@ def _check_catalog(path, tree):
     ]
     if encoding not in imports:
         raise ValueError(f"{path}: import {encoding} from .isa_encoding")
-    methods = {node.name for node in catalog.body if isinstance(node, ast.FunctionDef)}
-    used = {node.id for node in ast.walk(catalog) if isinstance(node, ast.Name)}
-    if encoding not in used:
+    methods = [node for node in catalog.body if isinstance(node, ast.FunctionDef)]
+    decorated = [method for method in methods if any(
+        isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id == "family"
+        for d in method.decorator_list
+    )]
+    fields_only = any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "fields_only"
+        for node in ast.walk(catalog)
+    )
+    if decorated or fields_only:
+        if any(len(m.args.args) != 2 or m.args.posonlyargs or m.args.kwonlyargs
+               or m.args.vararg or m.args.kwarg for m in decorated):
+            raise ValueError(f"{path}: each @family needs a registrar and a register layout")
+        if any(method.name == "__init__" for method in methods):
+            raise ValueError(f"{path}: do not override initialization of decorated families")
+        selected = _assignment(catalog, "encoding")
+        if len(selected) != 1 or not isinstance(selected[0].value, ast.Name) or selected[0].value.id != encoding:
+            raise ValueError(f"{path}: bind encoding = {encoding} on the catalog")
+    elif not any(isinstance(node, ast.Name) and node.id == encoding for node in ast.walk(catalog)):
         raise ValueError(f"{path}: use {encoding} inside {catalog.name}")
-    calls = [node.func for node in ast.walk(catalog) if isinstance(node, ast.Call)]
-    if "__init__" not in methods or not any(
-        isinstance(fn, ast.Attribute)
-        and fn.attr == "family"
-        and isinstance(fn.value, ast.Name)
-        and fn.value.id == "self"
-        for fn in calls
-    ):
-        raise ValueError(f"{path}: initialize the catalog and declare commands with self.family()")
+    elif not (any(method.name == "__init__" for method in methods) and any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "family" and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
+        for node in ast.walk(catalog)
+    )):
+        raise ValueError(f"{path}: declare commands with @family or self.family()")
     exports = _assignment(tree, "ISA")
     call = exports[0].value if len(exports) == 1 else None
     match call:
@@ -130,10 +147,24 @@ def _check_declarations(path, tree):
                 raise ValueError(f"{path}:{node.lineno}: use a typed declaration for {name}")
 
 
-def check_structure(directory, *, declarations=True):
-    """Check source organization separately from semantic validation of the generated records."""
+def check_structure(directory, sources=None):
+    """Lint the exact bytes used by the trusted importer or read them for standalone lint."""
     root = Path(directory)
-    views = {file: _view(root / file) for file in ENTRY_POINTS}
+    unexpected = {p.name for p in root.iterdir()} - ENTRY_POINTS.keys() - {"__pycache__"}
+    if unexpected:
+        raise ValueError(f"{root}: unexpected spec entries {sorted(unexpected)}")
+    files = []
+    for name in ENTRY_POINTS:
+        path = root / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{path}: expected an ordinary source file")
+        files.append(sources[name] if sources is not None else path.read_bytes())
+    return _check_views(root, tuple(files))
+
+
+@lru_cache(maxsize=32)
+def _check_views(root, files):
+    views = {name: _view(root / name, source) for name, source in zip(ENTRY_POINTS, files, strict=True)}
     prefix = _check_catalog(root / "isa.py", views["isa.py"])
     for file, suffix in (("config.py", "Config"), ("isa_encoding.py", "Encoding")):
         classes = [node.name for node in views[file].body if isinstance(node, ast.ClassDef)]
@@ -145,7 +176,6 @@ def check_structure(directory, *, declarations=True):
         for n in ast.walk(software)
     ):
         raise ValueError(f"{root / 'sw.py'}: target(cfg, isa) must construct a SoftwareTarget")
-    if declarations:
-        for file, tree in views.items():
-            _check_declarations(root / file, tree)
+    for file, tree in views.items():
+        _check_declarations(root / file, tree)
     return prefix

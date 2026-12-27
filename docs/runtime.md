@@ -8,6 +8,10 @@ The [runtime and execution notebook](../examples/tutorials/10-runtime-and-execut
 
 A compiler that implements the native `merlin.c` ABI writes a `compile.json` containing the conversion passes, intermediate stages, and final LLVM-dialect MLIR. The generated OOT driver sets `"abi": "merlin.c"`. The last stage names the file that defines `forward`. Arguments are pointers to dense input arrays followed by pointers to caller-owned results in signature order. The device must finish writing the results before returning. The [OOT format](oot-repository-format.md) describes the stage and ABI checks.
 
+The host regions of a static driver can take one list of pointers from the workspace instead, so that a region with thousands of tensors needs no large stack. [`list_pointers`](../src/merlin/runtime/host_phase.py) gives a bufferized region this form, `compile_host` records it as `merlin.c.list`, and the `pointer_lists` option of `static_driver` passes it. A driver that writes a table of pointers, for such a region or for the arguments of a callback, needs a workspace below 4 GiB. An OOT compiler still returns `merlin.c`.
+
+The outputs of a static driver change only once no call can fail any more. By default it copies every result at the end, one after another, so a state and its update can share one buffer. An output may not overlap the workspace or an input that a later copy still reads. With the `results_in_place` option of `static_driver`, a host region after the last callback writes each nonempty result that the program returns once into its output without that copy, and other results are still copied. The driver returns `-1` if an output that is written this way overlaps the workspace or an input that is still read. No two outputs may overlap, which the driver does not check. [`static_driver`](../src/merlin/runtime/static.py)
+
 Merlin validates the returned stages, translates LLVM-dialect MLIR, checks the entry signature, emits an object for the selected toolchain and links the executable. An OOT that emits a relocatable object or assembly can return its path in the same record. In that case the compiler is responsible for the binary calling convention. A device with its own instruction format supplies an adapter that binds its compiled image and ABI to an executable graph region. [Artifact handling](../src/merlin/runtime/artifact.py) · [Native linker](../src/merlin/runtime/toolchain.py)
 
 For a self-checking RV64 ELF, `merlin runtime trace-grouped-elf ELF PLACED BUILD
@@ -108,7 +112,9 @@ A compiler repository may supply `runtime/host.json` for the native session. `me
 design's `sw.py` lists the control CPU's instruction-set extensions under `host`, so LLVM can use them.
 Its `target_triple`, `compatible_triples` and `object_flags` apply to LLVM
 emission for both host and OOT phases. `expand_bf16` enables the MLIR cast
-expansion for host phases. Host code runs through upstream LLVM's `default<O2>`
+expansion for host phases. If the expanded module neither computes with BF16
+nor passes it to a function, its BF16 values move as 16-bit integers.
+Host code runs through upstream LLVM's `default<O2>`
 pipeline before object generation, which preserves the selected target and IR
 arithmetic flags. Set `optimize_host_ir` to `false` to skip it. Merlin also cancels
 the transposes that meet between two device calls, by carrying them through the
@@ -119,11 +125,24 @@ for host contractions with an explicit ordered FMA loop, a contiguous output axi
 and a shared input load. Each output keeps its own accumulator and reduction order.
 The default is `1`. Supported widths range from `1` to `8`. [Contraction legality](../lib/transformations/global-opt/host_contraction.py)
 
+Set `data_cache` to the first data cache of the host core, for example
+`{"bytes": 16384, "line_bytes": 64}`. In a phase that reaches `compile_host`
+bufferized, a static permute that would load its cache lines more than once is
+then tiled with upstream `transform.structured.tile_using_for`. One block covers
+whole cache lines of both operands. The default leaves every loop as it is.
+[Block sizes](../lib/transformations/global-opt/host_permute.py)
+
 Buffers of the host graph whose lifetimes do not overlap share space in its scratch arena, which keeps a long
 network's intermediate results inside the last-level cache. Merlin follows each static allocation through casts,
 subviews and reshapes. A device call is synchronous, so it has finished with its buffers when it returns. Buffers used
 through nested or opaque operations keep separate storage. The compile receipt records the scratch size. Set
 `reuse_host_temporaries` to `false` to give every buffer its own space.
+
+Set `join_in_place` to `true` to write each part of a nested static join into its final place. The host phase
+then canonicalizes before bufferization, removes empty tensors and folds the copy of a part onto itself, and
+`outline_host(..., join_in_place=True)` rewrites the joins and slices of a region the same way. The host regions
+of an image graph are always written so. The default leaves the host pipeline as it is.
+[Joins and slices](../lib/transformations/global-opt/host_slices.py)
 
 The optional `toolchain` selects the assembler and
 link driver (`cc`), the symbol tool (`objcopy`), and their bin directory
@@ -170,6 +189,20 @@ placed source and compile receipt. Merlin checks the source identity and
 requires the declaration and compiled entry to have exactly the same
 argument and result types. Host declarations can be bound when the graph
 is loaded.
+
+`PlacedProgram.image_graph(selection)` builds such a graph from placed MLIR.
+The selection maps each run of adjacent placed calls on one unit to an image
+symbol. An image can hold independent calls, and each external SSA value gets
+one input port in first-use order. The backend must check physical capacity.
+Bare-pointer groups still require connectivity and preserve repeated operands.
+Each slice is placed MLIR with its call's tensor types and port order,
+so the OOT compiler builds one image per slice. A slice names its functions by
+call position and leaves source sites and provenance to the program, so equal
+images have equal slices and can share one compile. Each host span between calls
+becomes an `outline_host` region. `link_runtime_calls` checks each binding on
+its own, so it accepts two same-typed images bound in swapped order. After
+linking, `verify_image_graph` rebuilds the canonical graph and refuses a call,
+receipt, or return that differs from it. [Image graph tests](../tests/unit/oot/test_image_graph.py)
 
 `image_binder` reads `runtime/device-image.json` from the OOT repository. Its `adapter` is a repo-relative Python file defining `bind_image(image, signature, *, design, **options)`. The adapter checks the typed signature against the generated buffer layout and returns a synchronous call accepting live argument bytes and a runtime context.
 

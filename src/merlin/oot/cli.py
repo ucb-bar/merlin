@@ -132,7 +132,7 @@ def _probe(args) -> int:
         passed = sum(c["passed"] for c in checks)
         summary = f"{passed}/{len(checks)} unseen programs compiled through every level (seed {report.seed})"
         print(json.dumps({"passed": report.passed, "summary": summary, "checks": checks, "seed": report.seed,
-                          "programs": report.programs}))  # fmt: skip
+                          "programs": report.programs, "not_drawn": report.not_drawn}))  # fmt: skip
         return 0
     print(json.dumps(report.to_dict(), indent=2))
     return 0 if report.passed else 1
@@ -900,7 +900,8 @@ def _spec_test(args) -> int:
     if design is None:
         print(f"error: {args.target} has no design spec", file=sys.stderr)
         return 2
-    options = dict(seed=args.seed, each=args.count, fidelity=args.fidelity, engine=args.engine, timeout_s=args.timeout)
+    options = dict(seed=args.seed, each=args.count, fidelity=args.fidelity, engine=args.engine,
+                   timeout_s=args.timeout, perturb_unused=not args.zero_unused)
     try:
         results = spec_test.run(design, args.target, args.out / "spec", only=args.only, wait=not args.no_wait, **options)
         right = results and all(result.passed for result in results)
@@ -908,6 +909,9 @@ def _spec_test(args) -> int:
     except execution.ToolsMissing as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if not results:
+        print("no command programs matched the selection", file=sys.stderr)
+        return 1
     print("\n".join(spec_test.report(results)))
     for outcome in ("also right", "no difference", "noticed") if changed else ():
         facts = [what for what, found in changed if found == outcome]
@@ -1472,6 +1476,7 @@ def register(commands) -> None:
     st.add_argument("--engine", help="a declared engine, instead of the first usable one of --fidelity")
     st.add_argument("--only", help="a pattern for case names")
     st.add_argument("--alter", action="store_true", help="then change each fact of the spec on purpose, and list those that the hardware does not contradict")
+    st.add_argument("--zero-unused", action="store_true", help="leave unnamed payload bits zero instead of testing whether the engine ignores them")
     st.add_argument("--no-wait", action="store_true", help="do not wait between steps, so overlapping commands must be kept in order")
     st.add_argument("--timeout", type=float, default=120.0)
     st.set_defaults(func=_spec_test)

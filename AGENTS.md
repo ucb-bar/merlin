@@ -13,10 +13,10 @@
   `examples/designs/<accelerator>/spec/`. This includes encodings, address and
   bank functions, hazards, timings, layout and numerical policies, ABI and
   image formats and special interpretation of receipts.
-  Keep these declarative where possible. A trusted adapter for an external
-  format belongs with its spec. Keep evaluator-only reference providers in
-  the design's sibling `references/` package. Keep simulator launchers, expert
-  inputs and study recipes in `sims/`, `kernels/` and `experiments/` respectively.
+  Declare these as data. Shared readers validate ABIs and numerical contracts.
+  Do not load sibling Python packages for effects, tile admission, publication
+  or numerical replay. Keep simulator launchers and expert manifests in
+  `sims/` and `kernels/`. Keep experiments in `examples/experiments/`.
   Use ordinary files, with one canonical path each. Never load code from a candidate or a report.
 - Shared compiler, CCA, grading, model capture, agent, recipes and libraries
   must select capabilities from the spec. Do not branch on an accelerator
@@ -29,7 +29,7 @@
   verdicts, workload identities or expected expert traces in a hardware spec.
 - Tests, docs and experiment invocations may identify the design and record
   measured evidence. They must not provide hidden semantics or implementation
-  hints to the compiler. Control arms must not read evaluator-only providers.
+  hints to the compiler. Control arms must not read evaluator-only inputs.
 - Run the target-boundary tests on every change. Do not increase allowlists,
   hide violations with spelling changes, skip checks or claim portability from
   one target. Include a renamed/independent design and a negative control for

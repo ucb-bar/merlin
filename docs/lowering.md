@@ -53,6 +53,8 @@ A plan is data that an agent experiment or a person writes:
 - `placement.prefer`: `largest` (the default) absorbs as many operations as a legal region allows; `smallest` takes the bare contraction.
 - `placement.shared_operands`: replaces two bare products that retain one operand with one dispatch.
 - `placement.sites`: per-site overrides, either `"host"` or `{unit, variant}`. A variant indexes that site's legal alternatives on that unit, as `placement.json` lists them.
+- `placement.shared_tiles`: gives equal bound tiles of straight code one definition with a call for each. The default keeps one definition for each tile.
+- `placement.trace_origins`: an operation that fusion or common-subexpression elimination makes from several names every source site that came into it in `prov.original_sites`, and the copy of a shared setup operation inside a dispatch names none. The default keeps the sites of the operation that survives.
 
 Anything else is refused by name: an unknown pass, an option of the wrong type, an unknown site, a unit that was not given, or a variant outside the legal menu. Without a plan, no transforms run and every site takes its largest legal region on the first unit.
 
@@ -103,7 +105,11 @@ Each placed program has a `program-schedule.mlir` alongside its
 `interface.mlir`. A `schedule.program` binds the entry symbol and the digest of
 the placed payload. Host steps preserve operation order, effects, and captured
 SSA values. A device step has a checked unit, mapping, and ordered argument and
-result ports. Every outlined device function has one lexical call site.
+result ports. Every outlined device function has one lexical call site. With
+`placement.shared_tiles`, equal bound tiles share one definition instead. Each
+call of a shared definition is directly in the entry block, never inside
+`scf.if` or `scf.for`. Placement shares definitions only when the entry has no
+such operation and no tile is placed on the host.
 
 Opt-in structured placement admits checked operations inside `scf.if` and
 eligible `scf.for` loops. New schedule artifacts use the same upstream SCF

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from merlin.common.digest import sha256_file
-from merlin.tools.cca import api, oracle, ports
+from merlin.tools.cca import api, oracle
 from merlin.tools.cca.lifting import load_elf
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples/designs"
@@ -19,14 +19,16 @@ def shared(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("loaded a CCA provider during shared analysis")
 
-    monkeypatch.setattr(ports, "provider", forbidden)
+    from merlin.tools.cca import compiler, word_image
+    monkeypatch.setattr(compiler, "bind", forbidden)
+    monkeypatch.setattr(word_image, "bind", forbidden)
 
     def analyze(name, facts, **inputs):
         source, = inputs.values()
         directory = tmp_path / source.parent.name / source.stem
         lift = api.lift(target=DESIGNS / name / "spec", facts=facts, out=directory,
                         shared_only=True, html=False, **inputs)
-        assert {"cca_provider_sha256", "publication_sha256"}.isdisjoint(lift["target"]["spec"])
+        assert {"block_object", "word_image"}.isdisjoint(lift["target"]["spec"])
         observation = api.analyze(directory, directory)["candidate"]
         assert observation["path"]["complete"] and not observation["path"]["assumptions"]
         assert observation["schedule"]["coverage"]["unknown_operands"] == 0
@@ -161,3 +163,15 @@ def test_portable_controller_has_the_same_bound_effects_without_plugins(tmp_path
     assert original.effect_identity == portable.effect_identity
     assert original.spec["sha256"] == portable.spec["sha256"]
     assert original.roles == portable.roles
+
+
+def test_rtl_selector_width_must_match_isa():
+    from merlin.contracts.isa.command_binding import CommandBindingError, binding_document, load_command_binding
+    from merlin.tools.circt.facts import FactSet
+
+    spec = DESIGNS / "gemmini/spec"
+    facts = FactSet.read(retained("MERLIN_GEMMINI_FACTS") / "facts.json")
+    command = binding_document(spec)["commands"]
+    facts.get(command["catalog"]).value["field_width"] += 1
+    with pytest.raises(CommandBindingError, match="RTL selector width"):
+        load_command_binding(spec, facts)

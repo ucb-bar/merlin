@@ -1,5 +1,6 @@
 """Study controls apply to a pinned inline evaluator and an isolated run directory."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,18 +12,30 @@ from merlin.common import experiment, paths
 
 
 ROOT = Path(__file__).resolve().parents[3] / "examples/experiments"
+SIMS = sorted((ROOT.parent / "designs").glob("*/sims/cycle-approx.json"))
+SMOKE_SUITES = {"compiler-panels", "image-panels", "profiled-panels"}
 
 
-@pytest.mark.parametrize("design", ["atlas", "mx_gemmini", "gemmini"])
-def test_same_smoke_recipe_resolves_each_spec(tmp_path, monkeypatch, design):
+def suite_of(sim):
+    return json.loads(sim.read_text()).get("evaluation", {}).get("suite")
+
+
+@pytest.mark.parametrize("sim", SIMS, ids=lambda path: path.parents[1].name)
+def test_same_smoke_recipe_resolves_each_spec(tmp_path, monkeypatch, sim):
+    design = sim.parents[1].name
+    suite = suite_of(sim)
     monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", design)
     path = ROOT / "pilots/compiler-smoke.yaml"
+    if suite not in SMOKE_SUITES:
+        with pytest.raises(ConfigError, match="compatible evaluator"):
+            read_settings(path)
+        return
     assert experiment.source_of(path) == (design, "compiler-smoke")
     study = load_study(path, out=tmp_path)
     config = load_config(study.run_config)
     assert config.inputs["DESIGN"] == ROOT.parent / "designs" / design / "spec"
     assert config.oot.target == design
-    if design != "gemmini":
+    if suite != "compiler-panels":
         with pytest.raises(ConfigError, match="compatible evaluator"):
             read_settings(ROOT / "full/el3-no-cca.yaml")
 
@@ -112,20 +125,27 @@ def test_launch_respects_the_declared_start(capsys):
     assert "start: fresh" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("design,controlled,blocked", [("gemmini", 15, 15), ("mx_gemmini", 21, 0), ("atlas", 0, 0)])
-def test_controller_policy_is_a_study_restriction(monkeypatch, tmp_path, design, controlled, blocked):
+@pytest.mark.parametrize("design", [sim.parents[1] for sim in SIMS if suite_of(sim) in SMOKE_SUITES],
+                         ids=lambda path: path.name)
+def test_controller_policy_is_a_study_restriction(monkeypatch, tmp_path, design):
     from merlin.agent.experiments.recipes import preview
+    from merlin.contracts import load_design
 
-    monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", design)
+    rows = load_design(design / "spec").isa["instructions"]
+    commands = {op["id"] for op in rows}
+    controlled = {op["id"] for op in rows if op.get("hw_ctrl")}
+    blocked = {op["id"] for op in rows if op.get("compiler_use", {}).get("policy") == "forbidden"}
+    monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", design.name)
     path = ROOT / "pilots/compiler-smoke.yaml"
     default = preview(read_settings(path))["compiler_use"]
-    assert len(default["hw_ctrl"]) == controlled
-    assert len(default["forbidden"]) == blocked
+    assert set(default["hw_ctrl"]) == controlled
+    assert set(default["forbidden"]) == blocked
+    assert set(default["allowed"]) == commands - blocked
     custom = tmp_path / "software-only.yaml"
     custom.write_text(path.read_text() + "\nexclude_hw_ctrl: true\n")
     limited = preview(read_settings(custom))["compiler_use"]
-    assert limited["forbidden"] == default["hw_ctrl"]
-    assert not set(limited["allowed"]) & set(limited["hw_ctrl"])
+    assert set(limited["forbidden"]) == blocked | controlled
+    assert set(limited["allowed"]) == commands - blocked - controlled
     cfg = load_config(custom)
     assert cfg.exclude_hw_ctrl
     from merlin.agent.nodes.tools import BrokerLaunch

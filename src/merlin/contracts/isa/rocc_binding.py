@@ -1,83 +1,9 @@
 """Connect a RoCC word layout to command ports and bounded memory effects."""
 
-import ast
 from dataclasses import dataclass, field
 
+from ..formulas import Formula
 from .rocc import InstructionForm
-
-
-@dataclass(frozen=True, eq=False)
-class Formula:
-    """Build an expression for the existing checked effect evaluator."""
-
-    node: ast.expr
-
-    @classmethod
-    def symbol(cls, name):
-        root, *attrs = name.split(".")
-        if (root != "{bank}" and not root.isidentifier()) or not all(part.isidentifier() for part in attrs):
-            raise ValueError(f"invalid effect symbol {name!r}")
-        node = ast.Name(id=root, ctx=ast.Load())
-        for attr in attrs:
-            node = ast.Attribute(value=node, attr=attr, ctx=ast.Load())
-        return cls(node)
-
-    def __bool__(self):
-        raise TypeError("use all_of() and negate() for symbolic conditions")
-
-    def __str__(self):
-        # Emit flat conjunctions for the portable effect record.
-        if isinstance(self.node, ast.BoolOp) and isinstance(self.node.op, ast.And):
-            return " and ".join(map(ast.unparse, self.node.values))
-        return ast.unparse(self.node)
-
-    def _binary(self, op, other):
-        return Formula(ast.BinOp(self.node, op, _node(other)))
-
-    def _compare(self, op, other):
-        return Formula(ast.Compare(self.node, [op], [_node(other)]))
-
-    def __eq__(self, other):
-        return self._compare(ast.Eq(), other)
-
-    def __le__(self, other):
-        return self._compare(ast.LtE(), other)
-
-    def __gt__(self, other):
-        return self._compare(ast.Gt(), other)
-
-    def __add__(self, other):
-        return self._binary(ast.Add(), other)
-
-    def __sub__(self, other):
-        return self._binary(ast.Sub(), other)
-
-    def __mul__(self, other):
-        return self._binary(ast.Mult(), other)
-
-    def __floordiv__(self, other):
-        return self._binary(ast.FloorDiv(), other)
-
-    def __mod__(self, other):
-        return self._binary(ast.Mod(), other)
-
-
-def _node(value):
-    if isinstance(value, Formula):
-        return value.node
-    if type(value) is int:
-        return ast.Constant(value)
-    raise TypeError("an effect operand must be a named field or integer")
-
-
-def all_of(*values):
-    if len(values) < 2:
-        raise ValueError("a conjunction needs at least two conditions")
-    return Formula(ast.BoolOp(ast.And(), [_node(v) for v in values]))
-
-
-def negate(value):
-    return Formula(ast.UnaryOp(ast.Not(), _node(value)))
 
 
 class Fields:

@@ -59,7 +59,6 @@ def write(folder, lift, schedule, source, *, opportunities=None, advice=None, de
     data = {
         "mlir": stages.publish(folder, lift, schedule),
         "lift_sha256": lift_sha256 or (advice or {}).get("lift_sha256"),
-        "publication_sha256": (lift["target"].get("spec") or {}).get("publication_sha256"),
         "schema": "merlin.cca_phase.v1", "source": source, "source_sha256": sha256_file(folder / source),
         "program_sha256": lift["program"]["sha256"], "command_ir_sha256": compiler.get("commands_sha256"),
         "target": lift["target"].get("effect_identity"), "contract": (advice or compiler).get("contract") or declared,

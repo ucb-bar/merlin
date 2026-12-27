@@ -4,7 +4,7 @@
 
 ## The design boundary
 
-All accelerator-specific implementation lives under `examples/designs/<accelerator>/spec/`.
+The six views in `spec/` declare the design. CCA interprets those declarations in shared code.
 The host interpreter follows a supported instruction stream. The design describes how
 to interpret a device instruction, including instructions that launch a controller.
 The field names and configuration paths below refer to files in this repository.
@@ -16,8 +16,8 @@ The field names and configuration paths below refer to files in this repository.
 | `nums.py` and reduction policies | Formats, packing, accumulation, scales, rounding, clipping, readout and domains of validity |
 | `config.py` and extracted facts | Independent storage and command evidence and any disagreements |
 | The ISA and its controller declarations | Host machine and reset assumptions, instruction-to-RTL joins, ranges read or written, controller state and launch effects |
-| Optional `spec/publication/` readers | Verify an external compiler's files, image map, ABI and trace against the emitted program |
-| Optional `spec/tiles/`, `references/` and `provenance/` | Special ABI admission, numerical providers and archived measurement identities |
+| Publication ABI in `sw.py` | Image format, named outputs, address spaces and completion evidence |
+| `kernels/` and `provenance/` | Expert source pins, licenses and measurement identities |
 
 Pass the spec directory as the target. The command `merlin design export`
 also writes a portable `command-binding.json` under the chosen output directory.
@@ -47,12 +47,21 @@ and [register history](../src/merlin/tools/cca/registers.py) with different name
 A new storage protocol needs corresponding shared semantics or independent RTL
 evidence. Encoding bits alone cannot distinguish an enqueue from a completion.
 
-For external compiler evidence, the [provider loader](../src/merlin/contracts/providers.py)
-pins the bundled reader separately from the design and facts. The saved path
-cannot select executable code. The [reader interface](../src/merlin/tools/cca/ports.py)
-is limited to image binding, timing, connected publication binding and trace replay.
-It has no operation, dependency, comparison or optimization callbacks.
-The author sandbox hides evaluator services even when the library is available.
+For external compiler evidence, the declared format selects a shared
+[word image](../src/merlin/tools/cca/word_image.py) or
+[block object](../src/merlin/tools/cca/block_object.py) reader. A publication cannot
+supply Python callbacks. Unsupported formats need a reader and verification tests.
+
+To inspect the exact source inputs before building, point the CLI at a local checkout.
+It reads the pinned Git objects, verifies the license and writes a digest for each file.
+
+```sh
+merlin cca experts examples/designs/atlas/kernels/baremetal.json --checkout "$ATLAS_NPU" --out out/experts/atlas
+merlin cca experts examples/designs/mx_gemmini/kernels/micro-mx.json --checkout "$NPU_EXPLORATION" --out out/experts/mx
+```
+
+Source inventory, successful assembly and complete lifting are separate counts.
+Tutorial 07 records the source, machine input and lift for each built fixture.
 
 Run `python -m pytest -q tests/unit/test_no_target_names.py tests/unit/tools/cca/test_stage_boundary.py`.
 The first check covers shared code, catalogs, agent prompts and tutorial helpers. It
@@ -143,7 +152,7 @@ The first graph uses the shared placed-program verifier. Branch and loop scopes 
 
 The third command checks the direct convolution contract against the placed body, including geometry, bias, the pointwise view, scale groups and ReLU. With `--facts`, CCA also follows each direct entry in the verified device object. This follows jumps into shared routines. The instruction budget applies per entry. `evidence.probe` counts commands and unknown operands across the observed path, even when the lifter retains only 128 detailed events. Addresses come from synthetic ABI buffers. A `direct_contract` stays in `uncovered_symbols` until its physical schedule has independent verification. Rolling schedules require raw output or unit scaling without ReLU.
 
-The Atlas run directory is a Penguin `run-0` or `run-1` beside `compiled/` with a common parent experiment's `results.json`. The [timeline reader](../examples/designs/atlas/spec/publication/timeline.py) checks the image, dynamic PCs, delay slots, DMA addresses, waits and cycle totals. For this two-product harness, it regenerates the selected input, checks the index maps and numerical policies, evaluates both products with ordered BF16 rounding and checks the unity-scale normal FP8 pack. The entire DRAM image must match, including the intermediates, gaps and 4 KiB guard. A pair also requires identical output image digests. The count of half-open DMA and compute interval intersections measures neither stall cycles nor speed. Timing reports rely on the evaluator's simulator identity.
+The Atlas run directory is a Penguin `run-0` or `run-1` beside `compiled/` with a common parent experiment's `results.json`. The [timeline reader](../src/merlin/tools/cca/timeline.py) checks the image, dynamic PCs, delay slots, DMA addresses, waits and cycle totals. For this harness, it follows the graph dependencies, reads the tiled input bytes and evaluates ordered BF16 products and unity-scale FP8 packing under the declared policies. The entire DRAM image must match, including the intermediates, gaps and 4 KiB guard. A pair also requires identical output image digests. The count of half-open DMA and compute interval intersections measures neither stall cycles nor speed. Timing reports rely on the evaluator's simulator identity.
 
 ### Workload identity
 

@@ -43,7 +43,10 @@ def _source(trips=3):
 
 def _effects(call, domains):
     role = call.arg("stream").value
-    extent = next(n for name, n in domains if name in ("i", "j"))
+    extents = [n for name, n in domains if name in ("i", "j")]
+    if len(extents) != 1:
+        raise ValueError("stream command requires one enclosing iteration domain")
+    extent = extents[0]
     return CompletionEffectEnvelope(
         (*call.stages, Stage(f"output{role}", 0, extent + 1, writes=call.instr != "fetch"),
          Stage(f"input{role}", 0, extent + 1)),

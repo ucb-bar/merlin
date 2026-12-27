@@ -3,11 +3,14 @@
 from merlin.contracts.model import assemble
 
 from . import app, config, isa, nums, sw
-from .isa import command_binding as command_binding
 
 
 def target():
     return sw.target(config.CONFIG, isa.gemmini)
+
+
+def command_binding():
+    return isa.command_binding(target())
 
 
 def build():

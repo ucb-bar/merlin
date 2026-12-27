@@ -27,6 +27,7 @@ class Case:
     steps: list     # each step: the settings one command reads, then that command, as (command, field values)
     expected: dict  # output offset -> byte, or None where the spec gives no number
     waits: set      # the steps before which the host must wait, because an earlier load into the same rows may still run
+    target_step: int  # the last command in this step is under test, even when setup uses the same command
 
 
 class Memory(Machine):
@@ -196,7 +197,7 @@ class Generator:
         self.program(key, case, extra)
         op = f" ({case['op'] or 'undescribed'})" if len({c["op"] for c in self.isa.forms[key]["cases"]}) > 1 else ""
         name = f"{key}{op}" + (f" with {extra[0]} {', '.join(f'{k}={v}' for k, v in extra[1].items())}" if extra else "")
-        return Case(name, self.steps, self.predict(self.steps), self.waits)
+        return Case(name, self.steps, self.predict(self.steps), self.waits, self.target_step)
 
     def predict(self, steps):
         """Output offset -> byte, as the spec says, when each step waits for the one before. Notes which waits it needs."""
@@ -242,6 +243,7 @@ class Generator:
             self.host(draft, host, local[-1][0], *shape, out=host is into, null=host["null_is_zero"])
         for memory, first, count in local:
             self.transfer(memory, first, count, out=False)
+        self.target_step = len(self.steps)  # after any recursively generated producers
         self.steps.append(list(draft.commands(extra)))
         if into is not host:
             self.transfer(*local[-1], out=True)

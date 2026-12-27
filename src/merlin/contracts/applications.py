@@ -1,6 +1,7 @@
 """Application declarations for model captures, tensor probes and their acceptance criteria."""
 
 from dataclasses import asdict, dataclass
+from string import ascii_letters, digits, hexdigits
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,23 @@ class Phase:
     invocations: int = 1
     capture: str | None = None
 
+    def observe(self, tensor):
+        """Bind an observed result by tensor, even if its position changes."""
+        indices = [i for i, item in enumerate(self.outputs) if item == tensor]
+        if len(indices) != 1:
+            raise ValueError(f"{self.id}: expected exactly one output for {tensor.name}")
+        return self.id, indices[0]
+
+    def carries(self, consumer, *tensors, label):
+        """Declare an edge only when both phases agree on each passed tensor."""
+        if not tensors:
+            raise ValueError("a phase dependency must carry at least one tensor")
+        for tensor in tensors:
+            self.observe(tensor)
+            if consumer.inputs.count(tensor) != 1:
+                raise ValueError(f"{consumer.id}: expected exactly one input for {tensor.name}")
+        return self.id, consumer.id, label
+
     def record(self):
         def tensors(items):
             return [dict(name=t.name, dtype=t.dtype, shape=list(t.shape)) for t in items]
@@ -38,10 +56,14 @@ class Phase:
 
 @dataclass(frozen=True)
 class Dataset:
-    source: str
-    inputs: str
+    """The run supplies a manifest path. The design pins its contents."""
+
     manifest_sha256: str
-    selection: str
+
+    def __post_init__(self):
+        digest = self.manifest_sha256
+        if not isinstance(digest, str) or len(digest) != 64 or not set(digest) <= set(hexdigits.lower()):
+            raise ValueError("expected an evaluation manifest SHA-256 digest")
 
 
 @dataclass(frozen=True)
@@ -139,7 +161,7 @@ class Matmul:
     k: int
     n: int
     seed: int
-    input_bound: int
+    input_bound: int | None
     mapping: str = "matmul"
     generator: str | None = None
     inputs: tuple[str, str] = ("a", "b")
@@ -169,7 +191,7 @@ def attention(*, queries, keys, head_dim, operand, score, result, seed, maximum_
     )
 
 
-def workloads(target, *, dataset, models, matmuls, probes, acceptance, unresolved):
+def workloads(target, *, matmuls, probes, acceptance, unresolved, dataset=None, models=()):
     names = [*(m.id for m in models), *(m.name for m in matmuls), *(probe["id"] for probe in probes)]
     if len(names) != len(set(names)):
         raise ValueError("model, case and probe names must be unique")
@@ -179,8 +201,115 @@ def workloads(target, *, dataset, models, matmuls, probes, acceptance, unresolve
         schema="merlin.design.app",
         target=target,
         matmuls=cases,
-        reference_kernels=references,
+        **({"reference_kernels": references} if references else {}),
         workloads=[*(model.record(dataset) for model in models), *probes],
         acceptance=acceptance,
         unresolved=list(unresolved),
     )
+
+
+def _named(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_observations(row):
+    """Recheck serialized observations, including snapshots loaded without the Python declarations."""
+    observations = row.get("observed_phases", [])
+    if not isinstance(observations, list) or any(not isinstance(p, dict) for p in observations):
+        raise ValueError("expected a list of observed phases")
+    if "observed_phases" in row and [p.get("id") for p in observations] != row["phases"]:
+        raise ValueError("observed phases must match the ordered program phases")
+    arity = {}
+    for phase in observations:
+        name = phase["id"]
+        if set(phase) != {"id", "invocations", "inputs", "outputs"}:
+            raise ValueError(f"{name}: invalid observed phase fields")
+        count = phase["invocations"]
+        if type(count) is not int or count != row.get("repeats", {}).get(name, 1):
+            raise ValueError(f"{name}: inconsistent invocation count")
+        for key in ("inputs", "outputs"):
+            tensors = phase[key]
+            if not isinstance(tensors, list):
+                raise ValueError(f"{name}: expected a tensor list")
+            names = set()
+            for tensor in tensors:
+                if (not isinstance(tensor, dict) or set(tensor) != {"name", "dtype", "shape"}
+                        or not _named(tensor["name"]) or not _named(tensor["dtype"])
+                        or not isinstance(tensor["shape"], list) or tensor["name"] in names):
+                    raise ValueError(f"{name}: invalid or duplicate {key} tensor")
+                names.add(Tensor(**tensor).name)
+        arity[name] = len(phase["outputs"])
+    quality = row.get("quality", {})
+    if not isinstance(quality, dict) or not isinstance(quality.get("outputs", []), list):
+        raise ValueError("invalid quality declaration")
+    for output in quality.get("outputs", []):
+        if not isinstance(output, dict) or set(output) != {"program", "output"}:
+            raise ValueError("invalid quality output")
+        program, index = output["program"], output["output"]
+        if not _named(program) or type(index) is not int or not 0 <= index < arity.get(program, 0):
+            raise ValueError(f"{program}: quality references a missing output")
+
+
+def _validate_attention(row):
+    name = row["id"]
+    shapes = [row.get(key) for key in ("query_shape", "key_shape", "value_shape")]
+    if any(not isinstance(s, list) or len(s) != 2 or any(type(n) is not int or n <= 0 for n in s)
+           for s in shapes):
+        raise ValueError(f"{name}: expected three positive rank-two attention shapes")
+    query, key, value = shapes
+    if query[1] != key[1] or key[0] != value[0] or len(row["phases"]) != 1:
+        raise ValueError(f"{name}: incompatible attention operands or phases")
+    if (not all(_named(row.get(k)) for k in ("operand_dtype", "score_dtype", "result_dtype"))
+            or any(type(row.get(k)) is not int or row[k] < 1 for k in ("operand_bits", "score_bits"))
+            or type(row.get("seed")) is not int or row["seed"] < 0):
+        raise ValueError(f"{name}: attention requires operand formats, score precision and a seed")
+
+
+_WORKLOAD_FIELDS = {
+    "id", "phases", "capture", "capture_phases", "observed_phases", "dependencies", "repeats",
+    "revision", "dataset", "quality", "quantization", "kind", "frontend", "role", "seed",
+    "decoder", "expert", "activation", "routing", "query_shape", "key_shape", "value_shape",
+    "operand_dtype", "operand_bits", "score_dtype", "score_bits", "result_dtype",
+}
+
+
+def validate_workloads(rows, matrix_names):
+    """Enforce the same workload contract at design import and snapshot replay."""
+    if not isinstance(rows, list):
+        raise ValueError("expected a workload list")
+    names = set(matrix_names)
+    for row in rows:
+        if not isinstance(row, dict) or not _named(row.get("id")):
+            raise ValueError("expected a named workload")
+        name = row["id"]
+        if name in names or name in {".", ".."} or not set(name) <= set(ascii_letters + digits + "._-"):
+            raise ValueError(f"expected a unique local workload name, got {name!r}")
+        names.add(name)
+        if unknown := row.keys() - _WORKLOAD_FIELDS:
+            raise ValueError(f"{name}: unknown workload fields {sorted(unknown)}")
+        phases = row.get("phases")
+        if not isinstance(phases, list) or not phases or not all(map(_named, phases)):
+            raise ValueError(f"{name}: expected named phases")
+        for key in ("capture_phases", "repeats"):
+            values = row.get(key, {})
+            if not isinstance(values, dict) or values.keys() - set(phases):
+                raise ValueError(f"{name}: {key} references an unknown phase")
+        if not _named(row.get("capture", name)) or not all(map(_named, row.get("capture_phases", {}).values())):
+            raise ValueError(f"{name}: invalid capture name")
+        if any(type(n) is not int or n <= 0 for n in row.get("repeats", {}).values()):
+            raise ValueError(f"{name}: invalid phase repeat count")
+        edges = row.get("dependencies", [])
+        if not isinstance(edges, list) or any(
+            not isinstance(edge, list) or len(edge) != 3 or not all(map(_named, edge))
+            or edge[0] not in phases or edge[1] not in phases for edge in edges
+        ):
+            raise ValueError(f"{name}: invalid phase dependency")
+        if "dataset" in row:
+            dataset = row["dataset"]
+            if isinstance(dataset, dict) and set(dataset) == {"manifest_sha256"}:
+                Dataset(**dataset)
+            elif not isinstance(dataset, dict) or set(dataset) != {"unresolved"} or not _named(dataset["unresolved"]):
+                raise ValueError(f"{name}: expected a dataset pin or an explicit unresolved reason")
+        if {"query_shape", "key_shape", "value_shape"} & row.keys():
+            _validate_attention(row)
+        _validate_observations(row)

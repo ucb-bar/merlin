@@ -111,7 +111,8 @@ def recipe_members(recipe):
     return tuple(members)
 
 
-def verify_tile(op, design, *, attributes=None):
+def verify_tile(op, design, *, attributes=None, expected=None):
+    """Check one tile. ``expected`` holds the pins already computed in the caller's pass, by unit and mapping."""
     if attributes is None and (ir.op_name(op) not in (SOURCE, TILE) or op.regions or op.successors):
         raise InterfaceError("a bound tile has two operands, an optional seed and no regions or successors")
     if len(op.operands) not in (2, 3) or len(op.results) != 1:
@@ -119,7 +120,11 @@ def verify_tile(op, design, *, attributes=None):
     metadata = op.attributes if attributes is None else attributes
     attrs = {k: getattr(metadata.get(k), "data", None) for k in PINS}
     mapping = attrs["mapping"]
-    if mapping not in design.software["mappings"] or attrs != _pins(design, mapping):
+    expected = {} if expected is None else expected
+    key = (design.name, mapping)
+    if mapping in design.software["mappings"] and key not in expected:
+        expected[key] = _pins(design, mapping)
+    if attrs != expected.get(key):
         raise InterfaceError("tile mapping, unit or contract digest differs from the selected design")
     from merlin.contracts.isa.policy import forbidden, instruction_uses, refuse
 
@@ -272,6 +277,7 @@ def source_tiles(module, designs, recipe, mappings=None):
     units = {d.name: d for d in designs}
     pins = PINS[1:]
     authorized = [tuple(row.get(k) for k in pins) for row in recipe_members(recipe)]
+    expected = {}
     for op in module.walk():
         if ir.op_name(op) != SOURCE:
             continue
@@ -279,7 +285,7 @@ def source_tiles(module, designs, recipe, mappings=None):
         design = units.get(attrs["unit"])
         if design is None:
             raise InterfaceError("source tile requires a configured design")
-        verify_tile(op, design)
+        verify_tile(op, design, expected=expected)
         if mappings is not None and attrs["mapping"] not in mappings:
             raise InterfaceError("source tile mapping is unavailable from the selected compiler")
         if tuple(attrs[k] for k in pins) not in authorized:

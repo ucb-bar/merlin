@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from merlin.contracts.providers import require
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -13,7 +12,7 @@ import numpy as np
 from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
 from merlin.compiler.interface.tiles import reference_recipe
 from merlin.contracts import load_design
-from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.contracts.dialects.virtual import is_anchored, virtual_tile_signatures
 from merlin.testgen.quantization.floating import capture
 from merlin.testgen.workload.contraction_tiles import capture_contraction_case, captured_contraction
 from merlin.testgen.workload.tile_references import reference_module, reference_source, register_tile
@@ -38,8 +37,8 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     if out.exists():
         raise FileExistsError(out)
     signature = virtual_tile_signatures(design).get(mapping)
-    if signature is None or signature.seeded or signature.packed_format:
-        raise ValueError(f"{design.name}.{mapping} does not expose an unseeded matrix tile")
+    if signature is None or is_anchored(design, mapping) or signature.packed_format:
+        raise ValueError(f"{design.name}.{mapping} does not expose an unanchored matrix tile")
     formats = signature.element, signature.result, signature.transposed
     integer = formats == ("i8", "i32", False) and not signature.lane_precision
     transposed_fp8 = formats == ("f8E4M3FN", "bf16", True) and not signature.lane_precision
@@ -63,7 +62,7 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     cpu_reference = {"kind": reference_kind, "unit": design.name, "output_shape": [m, n]}
     runtime = nullcontext()
     if mx:
-        upstream_source = require(design.name, "references", "upstream")()
+        from merlin.testgen.quantization import mxquant as upstream_source
 
         if mxq is None:
             raise ValueError("MXFP8 requires a pinned MXQuant archive or checkout")
@@ -81,7 +80,7 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
         elif transposed_fp8:
             evaluate = reference.ordered_fp8_tile
         else:
-            encode_fp8 = require(design.name, "references", "operands")().encode_fp8
+            from merlin.testgen.quantization.block_reference import encode_fp8
 
             evaluate = reference.mx_fp8_tile(signature.lane_precision)
             scale = design.numerics["policy"]["operand_scale"]

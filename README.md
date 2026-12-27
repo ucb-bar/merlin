@@ -36,6 +36,7 @@ export PATH="$MERLIN_MLIR_INSTALL/bin:$PATH"
 
 | Task | Where to start |
 | --- | --- |
+| Check compiler contracts and authoring rules | [Test guide](tests/README.md) |
 | Describe an accelerator and compare its spec with RTL | [Design format](docs/design-format.md) |
 | Generate dialects, numerical tests, and proof capsules | [Artifact derivation](docs/design-derivation.md) · [Proof capsules](docs/derivation-capsules.md) |
 | Choose shared transformations, fusion, and dispatches | [Transformation library](docs/library.md) · [Dispatch selection](docs/dispatch-selection.md) |

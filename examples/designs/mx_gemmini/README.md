@@ -2,6 +2,10 @@
 
 The [MX-Gemmini ISA](spec/isa.py) lists each command by family, and [isa_encoding.py](spec/isa_encoding.py) declares the mixed-precision layouts. Merlin loads the [design package](../../../docs/design-format.md) in `spec/` directly. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
 
+The [software view](spec/sw.py) connects commands to memory
+ranges for trace analysis. Its [hardware assumptions](../../../docs/mx-controller-effects.md) cover
+scale state, mode changes and loop expansion. Emission permissions remain in the ISA.
+
 ### Select the Rocket scalar VPU profile
 
 ```sh
@@ -52,3 +56,10 @@ merlin circt extract --design examples/designs/mx_gemmini --fir path/to/MxGemmin
 The two 16-lane reductions apply product truncation and per-lane rounding, scale each window's partial and accumulate the partials in BF16. Products larger than 448 saturate to 448 in every format. The reference requires finite operands and lane intermediates, combined scales in the normal exponent range, and normal-or-zero BF16 partials and outputs. The backend's `mx_gemmini_support.prep_oot` installs Rocket lowering. Direct FP6, additional scale codecs and an external multi-block accumulator seed have separate semantics. For Verilator checks of packed cases and FP8 weight reuse against independent host goldens, see [Notebook 02a](../../tutorials/02a-rtl-and-numerical-validation.ipynb) and [Notebook 02b](../../tutorials/02b-dispatch-and-native-validation.ipynb).
 
 Source commits, file hashes and hardware/workload pins are retained in `provenance/sources.json`. The upstream notices are under `provenance/licenses/`.
+
+## Expert kernels
+
+The [source manifest](kernels/micro-mx.json) selects a Git revision, source files and build dependencies.
+Set `MERLIN_CCA_MX_SOURCE` to an existing checkout for [Tutorial 07](../../tutorials/07-cca.ipynb).
+Set `MERLIN_CCA_MX_ROCC_TESTS` to the pinned header repository in the manifest. The ladder generator imports its Python reference.
+See [source verification](../../../docs/cca.md#the-design-boundary) for the inventory command.

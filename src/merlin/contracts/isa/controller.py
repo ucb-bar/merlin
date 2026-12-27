@@ -167,3 +167,52 @@ def controller_binding(doc, design, layouts):
                                                       design.software["memories"], doc["local_addresses"]["row"])
     return dict(doc, config_banks={f"{cmd}.{form}": key for form, (cmd, key) in selectors.items()},
                 roles=roles, command_effects=effects, memory_reads=reads, memory_writes=writes)
+
+
+def immediate_rows(cases, *, memories, row_width, selector, disabled, formats, operations):
+    """Derive row effects and selector values for scalar-immediate vector instructions.
+
+    Accept an ISA case only when its positive selector implies every other
+    selector test, the mode is disabled, and all cases use the same row ports.
+    """
+    def field(expr):
+        if not isinstance(expr, list) or len(expr) != 2 or expr[0] != "this":
+            raise ValueError("expected a direct instruction field")
+        return expr[1]
+
+    def region(tile):
+        if (tile["format"] not in formats or tile["memory"] not in memories
+                or any(tile.get(k) for k in ("transposed", "accumulate", "aligned", "null_is_zero"))
+                or any(tile.get(k) is not None for k in ("columns", "stride", "block_stride", "copy", "through"))):
+            raise ValueError("unsupported immediate row layout")
+        return dict(memory=memories[tile["memory"]], row=field(tile["at"]), rows=field(tile["rows"]),
+                    columns=row_width)
+
+    choices, signatures = [], []
+    for case in cases:
+        if case["op"] not in operations:
+            raise ValueError("unsupported immediate operation")
+        tests, guarded = [], False
+        for expr, truth in case["when"]:
+            if expr == ["this", disabled] and truth is False:
+                guarded = True
+            elif (len(expr) == 3 and expr[0] == "==" and expr[1] == ["this", selector]
+                  and type(expr[2]) is int and type(truth) is bool):
+                tests.append((expr[2], truth))
+            else:
+                raise ValueError("unsupported immediate guard")
+        code, = [value for value, truth in tests if truth]
+        if not guarded or code in choices or (code, False) in tests:
+            raise ValueError("ambiguous or missing immediate guard")
+        choices.append(code)
+        source, scalar = case["reads"]
+        dest, = case["writes"]
+        if source["format"] != dest["format"] or source["rows"] != dest["rows"]:
+            raise ValueError("inconsistent immediate row transfer")
+        signatures.append((region(source), region(dest), field(scalar)))
+    if not choices:
+        raise ValueError("missing immediate operation")
+    read, write, immediate = _unique(signatures, "immediate row operands")
+    condition = " or ".join(f"{selector} == {code}" for code in choices)
+    effect = dict(requires=f"not {disabled} and ({condition})", reads=[read], writes=[write])
+    return effect, {selector: choices, disabled: [0]}, immediate

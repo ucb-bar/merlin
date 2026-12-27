@@ -16,6 +16,8 @@ The choice among legal alternatives is the plan's (``merlin.plan``, ``placement`
      "prefer": "largest",             # or "smallest": how many operations a dispatch absorbs
      "shared_operands": false,        # merge two bare products that retain one operand
      "bound_tiles": "device",        # select "host" to use verified host bodies by default
+     "shared_tiles": false,           # give equal bound tiles of straight code one definition
+     "trace_origins": false,          # name on a fused or shared operation every site that came into it
      "sites": {"matmul_7": "host", "matmul_9": {"unit": "unit_a", "variant": 0}}}
 
 A plan can only choose from the menu; any other choice is refused. Float contractions are
@@ -32,7 +34,8 @@ from merlin.compiler.frontend import ir
 HOST = "host"
 PREFERENCES = ("largest", "smallest")
 TRIAL_PRIORITIES = ("round_robin", "device_first")
-PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic", "bound_tiles", "conditional", "loops", "tensor_loops"}
+PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic", "bound_tiles", "conditional", "loops", "tensor_loops",
+                  "shared_tiles", "trace_origins"}
 
 
 class PlacementError(ValueError):
@@ -43,7 +46,7 @@ class PlacementError(ValueError):
 class Site:
     site: str
     op: int
-    kind: str  # integer | float | bound_tile | elementwise
+    kind: str  # integer | float | bound_tile | elementwise | move
     shape: list[int]
     alternatives: list[dict[str, Any]] = field(default_factory=list)
     unit: str = HOST
@@ -110,8 +113,9 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError(f"prefer must be one of {PREFERENCES}")
     if type(plan.get("shared_operands", False)) is not bool:
         raise PlacementError("shared_operands is true or false")
-    if any(type(plan.get(key, False)) is not bool for key in ("conditional", "loops", "tensor_loops")):
-        raise PlacementError("conditional, loops and tensor_loops are true or false")
+    if any(type(plan.get(key, False)) is not bool
+           for key in ("conditional", "loops", "tensor_loops", "shared_tiles", "trace_origins")):
+        raise PlacementError("conditional, loops, tensor_loops, shared_tiles and trace_origins are true or false")
     if not isinstance(plan.get("sites", {}), dict):
         raise PlacementError("sites maps a site name to 'host' or {unit, variant}")
     bound_tiles = plan.get("bound_tiles", "device")
@@ -170,19 +174,25 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         bound[position] = attrs
         if supports_host(design, attrs["mapping"]):
             host_tiles.add(position)
-    discovered = [(design, discover(design, module, regions_only=True)) for design in designs]
+    discovered = [(design, discover(design, module, regions_only=True, limit=None)) for design in designs]
+    moved = [row["ops"] for _, report in discovered for row in report.get("moves", ()) if elementwise]
+    move_regions, claimed = {row[-1] for row in moved}, {i for row in moved for i in row}
+    for _, report in discovered:  # An operation of a marked region belongs to no other candidate.
+        for key in {"regions", "elementwise", "direct_convolutions", "grouped_products"} & report.keys():
+            report[key] = [row for row in report[key] if claimed.isdisjoint(row["ops"])]
     scalar_regions = ({row["ops"][-1] for _, report in discovered for row in report.get("elementwise", ())}
                       if elementwise else set())
     indices = [i for i, op in enumerate(ops)
-               if i in bound or i in integer or i in scalar_regions or ir.float_contraction(op)]
+               if i in bound or i in integer or i in scalar_regions or i in move_regions or ir.float_contraction(op)]
     site_name = _site_names(ops, indices)
     sites = {}
     refusals = []
     menus: dict[int, dict[str, list[dict[str, Any]]]] = {i: {} for i in indices}
     for i in indices:
         op = ops[i]
-        if i in scalar_regions:
-            sites[i] = Site(site_name[i], i, "elementwise", list(op.results[0].type.get_shape()))
+        if i in scalar_regions or i in move_regions:
+            sites[i] = Site(site_name[i], i, "move" if i in move_regions else "elementwise",
+                            list(op.results[0].type.get_shape()))
         else:
             kind = "bound_tile" if i in bound else "integer" if i in integer else "float"
             inputs = op.operands if i in bound else op.inputs
@@ -228,7 +238,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         for region in admitted(found.get("direct_convolutions", ())):
             menus[region["ops"][0]].setdefault(design.name, []).append(region)
         if elementwise:
-            for region in admitted(found.get("elementwise", ())):
+            for region in (*admitted(found.get("elementwise", ())), *admitted(found.get("moves", ()))):
                 menus[region["ops"][-1]].setdefault(design.name, []).append(region)
     for index, site in sites.items():
         site.alternatives = [

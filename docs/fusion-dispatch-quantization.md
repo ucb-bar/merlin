@@ -25,7 +25,10 @@ The calibrated tests and candidate reports are under `tests/capsules/calibration
 
 ## Use an OOT quantizer for a PyTorch section
 
-A backend can supply `global-opt/quantization/capture.py` with three functions. `recipe_for(design, mapping)` returns an admitted policy carrying `design_sha256` and `mapping`. `capture_section(oot, design, mapping, lhs, rhs, directory)` writes the captured section and its `recipe.json`. A backend that can capture a complete reduction can also implement `capture_full_reduction` with the same arguments. The caller supplies logical operands and the backend's Python dependencies.
+Merlin derives the recipe from the selected mapping and checks it against the OOT's
+[`schemes.json` contract](../src/merlin/oot/repository/quantization.py).
+The capture uses shared arithmetic and logical operands. The compiler under test
+cannot supply its own reference function.
 
 ```sh
 spec=examples/designs/atlas/spec

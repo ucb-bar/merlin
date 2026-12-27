@@ -188,6 +188,31 @@ FEEDBACK_LEVELS = {
 DEFAULT_FEEDBACK_LEVEL = "checks"
 
 
+def validate_feedback(
+    feedback: tuple[str, ...], feedback_level: str, *, cca_bound: bool, design_input: bool, compiler_profile: str | None,
+) -> None:
+    """Check feedback against the effective arm, both at recipe expansion and at launch."""
+    unknown = [f for f in feedback if f not in FEEDBACK]
+    if "cca-admission" in feedback and "cca-brief" not in feedback:
+        raise ConfigError("cca-admission requires cca-brief")
+    if "cca-brief" in feedback and (feedback_level == "verdict" or not cca_bound):
+        raise ConfigError("cca-brief requires checks or higher and bound CCA expert_catalog, target and facts")
+    if unknown:
+        raise ConfigError(f"unknown experiment.feedback {unknown}; known: {', '.join(FEEDBACK)}")
+    if {"diagnosis", "library"} & set(feedback) and (
+        not design_input or feedback_level not in ("performance", "profile")
+    ):
+        raise ConfigError("experiment.feedback diagnosis and library need oot.design_input, and feedback_level "
+                          "performance or profile")
+    if "library" in feedback and compiler_profile != "optimized":
+        raise ConfigError("experiment.feedback library needs compiler_profile optimized: the author reads the library")
+    if not isinstance(feedback_level, str) or feedback_level not in FEEDBACK_LEVELS:
+        raise ConfigError(
+            f"unknown experiment.feedback_level {feedback_level!r}; "
+            f"known: {', '.join(FEEDBACK_LEVELS)}"
+        )
+
+
 @dataclass(frozen=True)
 class Experiment:
     """Which level the agent works at, the ablation applied to it, and how much feedback it gets."""
@@ -388,29 +413,12 @@ class RunConfig:
             raise ConfigError("grader.lanes, grader.ahead and grader.parallel_measures must be at least 1")
         if g.background and not self.snapshot:
             raise ConfigError("grader.background needs grader.snapshot: a grade cannot run on a workspace being edited")
-        unknown = [f for f in self.experiment.feedback if f not in FEEDBACK]
-        if "cca-admission" in self.experiment.feedback and "cca-brief" not in self.experiment.feedback:
-            raise ConfigError("cca-admission requires cca-brief")
-        if "cca-brief" in self.experiment.feedback and (
-            self.experiment.feedback_level == "verdict" or
-            not {"expert_catalog", "target", "facts"} <= self.bound("cca").keys()
-        ):
-            raise ConfigError("cca-brief requires checks or higher and bound CCA expert_catalog, target and facts")
-        if unknown:
-            raise ConfigError(f"unknown experiment.feedback {unknown}; known: {', '.join(FEEDBACK)}")
-        if {"diagnosis", "library"} & set(self.experiment.feedback) and (
-            self.oot is None or not self.oot.design_input
-            or self.experiment.feedback_level not in ("performance", "profile")
-        ):
-            raise ConfigError("experiment.feedback diagnosis and library need oot.design_input, and feedback_level "
-                              "performance or profile")
-        if "library" in self.experiment.feedback and self.compiler_profile != "optimized":
-            raise ConfigError("experiment.feedback library needs compiler_profile optimized: the author reads the library")
-        if self.experiment.feedback_level not in FEEDBACK_LEVELS:
-            raise ConfigError(
-                f"unknown experiment.feedback_level {self.experiment.feedback_level!r}; "
-                f"known: {', '.join(FEEDBACK_LEVELS)}"
-            )
+        validate_feedback(
+            self.experiment.feedback, self.experiment.feedback_level,
+            cca_bound={"expert_catalog", "target", "facts"} <= self.bound("cca").keys(),
+            design_input=bool(self.oot and self.oot.design_input),
+            compiler_profile=self.compiler_profile,
+        )
         if not self.task.strip():
             raise ConfigError("task prompt is empty")
         b = self.budget

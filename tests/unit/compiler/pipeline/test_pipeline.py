@@ -32,16 +32,23 @@ def _dispatches(text):
     return dispatches(ir.parse(text))
 
 
+@pytest.mark.parametrize("spec", sorted((ROOT / "examples/designs").glob("*/spec")), ids=lambda p: p.parent.name)
 @pytest.mark.parametrize("fixture", ["int8", "attention-int8", "session-int8", "fp32"])
-def test_every_contraction_a_unit_admits_is_dispatched_and_the_program_is_bit_exact(fixture):
-    for result in lower(FIXTURES / fixture, [GEMMINI]):
+def test_every_contraction_a_unit_admits_is_dispatched_and_the_program_is_bit_exact(spec, fixture):
+    design = load_design(spec)
+    for result in lower(FIXTURES / fixture, [design]):
         assert "merlin_iface" not in result.text
         census = verify(ir.parse(result.text))
         sites = result.placement["sites"]
-        on_unit = [s for s in sites if s["placed"] == "gemmini"]
-        assert census["contractions"].get("gemmini", 0) == len(on_unit)
-        assert all(s["kind"] == "integer" for s in on_unit)
-        assert all(s["placed"] == "host" and s["why"] for s in sites if s["kind"] == "float")
+        on_unit = [s for s in sites if s["placed"] == design.name]
+        assert census["contractions"].get(design.name, 0) == len(on_unit)
+        for site in sites:
+            variants = [v for v in site["alternatives"] if v["unit"] == design.name]
+            if variants:
+                assert site["placed"] == design.name
+                assert site["variant"] in {v["variant"] for v in variants}
+            else:
+                assert site["placed"] == "host" and site["why"]
         assert result.record["check"]["final"]["ok"]
         assert result.record["phases"][0] == "intake" and result.record["phases"][-1] == "check"
 

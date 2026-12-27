@@ -14,7 +14,11 @@ from merlin.tools.cca.applicability import applicability
 from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target, load_words
 from merlin.tools.cca.lifting import lift as lift_program
 
-_NORMAL_HALTS = {"ecall", "ebreak", "ran past the last instruction"}
+def completed_path(reason):
+    """Classify the stopping condition independently of command coverage."""
+    return reason in {"ecall", "ebreak", "ran past the last instruction"} or reason.startswith(
+        ("returned from the entry", "the program called ")
+    )
 
 
 def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
@@ -73,10 +77,6 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
         raise ValueError("a native run requires an emitter-verified image")
     if image is not None:
         from .images import load_image
-        from .ports import hooks
-
-        service = hooks(tgt.spec) if image_emitter else None
-
         if (elf or words or source or place or compile_timing or compile_inputs
                 or (tgt.spec or {}).get("image_format") != "raw-le32"):
             raise ValueError("an image requires a native image decoder and no ELF, source or mixed replay options")
@@ -92,11 +92,12 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
                           path=path, buffers=buffers)
     lifted["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
     if image_emitter:
-        if not service.bind_image or image_run is not None and not service.timing:
-            raise ValueError("missing publication reader")
-        lifted["compiler"] = service.bind_image(lifted, tgt, compile_dir, emitter=image_emitter, compile_input=compile_input)
+        from .word_image import bind
+        from .timeline import image_timing
+
+        lifted["compiler"] = bind(lifted, tgt, compile_dir, emitter=image_emitter, compile_input=compile_input)
         if image_run is not None:
-            lifted["compiler"]["timeline"] = service.timing(lifted, image_run)
+            lifted["compiler"]["timeline"] = image_timing(lifted, image_run)
     elif compile_dir is not None:
         from .compiler import bind
 
@@ -200,7 +201,7 @@ def lift_batch(inputs, *, target, facts, out, kind, sources=None, registers=None
             "commands": status["commands"],
             "events_kept": status["events_kept"],
             "hardware_loops": sum(status["hardware_loops"].values()),
-            "complete": reason in _NORMAL_HALTS or reason.startswith(("returned from the entry", "the program called ")),
+            "complete": completed_path(reason),
             "stop_pc": f"0x{status['pc']:x}",
             "stop": reason,
             "unknown": status.get("unknown", []),

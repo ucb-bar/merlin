@@ -5,12 +5,13 @@ from pathlib import Path
 
 from merlin.common import paths
 from merlin.common.digest import sha256_file
-from merlin.contracts import load_design, providers
+from merlin.contracts import load_design
+from merlin.contracts.authored import bundled_designs
 from merlin.oot import designs
 
 from ..artifacts import Run, read_json
 
-TARGETS = providers.designs()
+TARGETS = bundled_designs()
 
 
 def prep_run(root, *, requires):
@@ -60,9 +61,6 @@ class Frontend:
         self.python = Path(paths.env("MERLIN_TUTORIAL_M2M_PYTHON") or root / ".venv/frontend/bin/python")
         self.model2mlir = paths.model2mlir_dir() or root.parent / "model2mlir"
         packages = [paths.python_source_dir(), self.model2mlir]
-        for target in TARGETS:
-            if subdir := getattr(providers.provider(target, "references"), "python_path", None):
-                packages.append(backend_source(root, target) / subdir)
         self.env = {
             "PYTHONPATH": os.pathsep.join(map(str, packages)),
             "ATEN_CPU_CAPABILITY": "default",

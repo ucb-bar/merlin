@@ -25,7 +25,7 @@ SPEC = ROOT / "examples/designs/gemmini/spec"
 def app(phases, repeats=None):
     design = load_design(SPEC)
     workload = {"id": "application", "capture": "tiny_session", "phases": phases,
-                "capture_phases": {"initial": "encode"}, "repeats": repeats or {}}
+                "capture_phases": {"initial": "encode"} if "initial" in phases else {}, "repeats": repeats or {}}
     return replace(design, application={**design.application, "workloads": [workload]})
 
 

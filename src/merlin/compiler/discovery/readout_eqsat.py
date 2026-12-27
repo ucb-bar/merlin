@@ -55,7 +55,7 @@ def readout_graph(lower, upper, seed=("round_even", "lower", "upper")):
             owner = equivalence.ClassOp(result)
             classes.append(owner)
         else:
-            owner.operands = (*owner.operands, result)
+            owner.set_operands((*owner.operands, result))
         owners[key] = owner
         return owner, True
 

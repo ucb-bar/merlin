@@ -23,6 +23,13 @@ class Memory:
     unit_bytes: int | None = None   # None: one row
     bank_mapping: str | None = None
 
+    @classmethod
+    def from_banks(cls, name, memory, *, lanes, format, **options):
+        """Use the bank geometry from the hardware configuration."""
+        if type(lanes) is not int or lanes <= 0:
+            raise ValueError("expected a positive number of elements per row")
+        return cls(name, memory.size, memory.row_bytes, lanes, format, memory.banks, **options)
+
     def tiles(self, rows, columns):
         """How many rows x columns tiles fit, each starting on its own row."""
         return self.bytes // self.row_bytes // (rows * -(-columns // self.row_elements))
@@ -202,6 +209,14 @@ class Mover:
     channels: int | None = None         # set when software selects one
     unordered: tuple[str, ...] = ()     # directions that later moves do not wait for in host memory
 
+    @classmethod
+    def symmetric(cls, name, dma, *, minimum_bytes=0, **options):
+        """Same limits in both directions. Some movers always support at least one local row."""
+        if type(minimum_bytes) is not int or minimum_bytes < 0:
+            raise ValueError("minimum transfer capacity must be a nonnegative integer")
+        limit = TransferLimit(max(dma.max_bytes, minimum_bytes), dma.aligned_to, dma.aligned_to)
+        return cls(name, limit, limit, **options)
+
     def record(self):
         return {"load": self.load.record(), "store": self.store.record(),
                 **({"channels": self.channels} if self.channels else {}),
@@ -254,6 +269,111 @@ class RowTransfer:
     gain: str
     repeat: str
     unused_operand: str
+
+
+@dataclass(frozen=True)
+class _RowOp:
+    instruction: str
+    operands: tuple
+
+
+@dataclass(frozen=True)
+class _RowValue:
+    program: object
+    name: str
+
+
+class RowProgram:
+    """Record dependencies as named stages. Only assigned values can be read."""
+
+    def __init__(self, instructions, inputs):
+        self._instructions = instructions
+        self._values = {key: _RowValue(self, key) for key in inputs}
+        self._stages = []
+
+    def __getattr__(self, name):
+        if name in self._values:
+            return self._values[name]
+        if name not in self._instructions:
+            raise AttributeError(f"unknown row instruction or value {name}")
+
+        def apply(*args):
+            if len(args) not in (1, 2):
+                raise ValueError("a row instruction requires one or two operands")
+            operands = []
+            for value in args:
+                if isinstance(value, _RowValue) and value.program is self:
+                    operands.append(value.name)
+                elif type(value) is int and 0 <= value < 65536:
+                    operands.append(value)
+                else:
+                    raise TypeError("expected a local row value or a 16-bit literal")
+            return _RowOp(self._instructions[name], tuple(operands))
+        return apply
+
+    def __setattr__(self, name, value):
+        if name.startswith("_"):
+            return super().__setattr__(name, value)
+        if name in self._values or name in self._instructions:
+            raise ValueError(f"duplicate row name {name}")
+        if not isinstance(value, _RowOp):
+            raise TypeError("assign the result of an instruction")
+        self._stages.append([name, value.instruction, *value.operands])
+        self._values[name] = _RowValue(self, name)
+
+
+class RowPrograms:
+    """Bind operation names once and trace straight-line programs against the live catalog."""
+
+    def __init__(self, isa, **instructions):
+        self.instructions = {key: isa[name].name for key, name in instructions.items()}
+        self.records = {}
+
+    def __call__(self, function):
+        from inspect import signature
+
+        context, *inputs = signature(function).parameters
+        if not inputs or function.__name__ in self.records or self.instructions.keys() & set(inputs):
+            raise ValueError("expected a distinct row program with named inputs")
+        row = RowProgram(self.instructions, inputs)
+        if function(row, *row._values.values()) is not None or not row._stages:
+            raise ValueError("assign at least one named row result")
+        self.records[function.__name__] = dict(inputs=inputs, stages=row._stages)
+        return function
+
+
+def tagged_dma(*, ingress, wait, ready_region, scalar_halt, host_visibility):
+    """Scalar issue is in order. A wait retires the selected DMA channel only."""
+    if not wait or not all(isinstance(s, str) and s.strip() for s in (ingress, ready_region, host_visibility)):
+        raise ValueError("tagged DMA requires ingress, a wait, a ready region and host visibility")
+    return dict(
+        ingress=ingress,
+        issue_order="in_order",
+        hazard_policy="software_scheduled",
+        retirement="scalar_issue_with_asynchronous_engine_completion",
+        wait_instructions=[instruction.name for instruction in wait],
+        completion=dict(
+            buffers="tagged_dma_retirement",
+            result_ready=dict(region=ready_region),
+            scalar_halt=scalar_halt,
+            visibility=dict(unresolved=dict(subject="platform_memory_contract", reason=host_visibility)),
+        ),
+    )
+
+
+def fenced_queues(*, ingress, store_state, host_visibility):
+    """Hardware orders dependent commands. The host must fence before observing stores."""
+    if any(not isinstance(text, str) or not text.strip() for text in (ingress, store_state, host_visibility)):
+        raise ValueError("fenced queues require ingress, store ordering and host visibility")
+    return dict(
+        ingress=ingress,
+        issue_order="dependency_ready_per_queue",
+        hazard_policy="reservation_station",
+        wait_instructions=[],
+        store_state=store_state,
+        retirement="fence_before_host_observation",
+        completion=dict(unresolved=host_visibility),
+    )
 
 
 def reservation_station(*, rows: RowTransfer, ingress, load_ready, store_ready, host_visibility):

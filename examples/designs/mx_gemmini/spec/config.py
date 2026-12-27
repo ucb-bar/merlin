@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from merlin.contracts.hardware.configuration import RTL, configuration_record
+
 # Rocket's RoCC interface: 64-bit source registers and the custom-3 opcode.
 XLEN = 64
 ROCC_OPCODE = 0x7B
@@ -92,39 +94,32 @@ class MxGemminiConfig:
 
 def configuration(cfg, *, decoder_schedule, native_projection):
     """Selected parameters, named constants and the source parameter domain."""
-    return {
-        "schema": "merlin.design.config",
-        "target": "mx_gemmini",
-        "parameters": {
-            "mesh_dim": cfg.dim, "projection": PROJECTION, "model": MODEL, "scale_block": SCALE_BLOCK,
-            "scratchpad_rows": cfg.scratchpad_rows, "row_address_bits": cfg.row_bits,
-            "accumulator_rows": cfg.accumulator_rows, "decoder_schedule": decoder_schedule,
-            "native_projection": native_projection,
-        },
-        "constants": {
-            "MESH_DIM": cfg.dim, "XLEN": XLEN, "ROCC_OPCODE": ROCC_OPCODE, "SCALE_BLOCK": SCALE_BLOCK,
-            "DMA_MAX_BYTES": DMA_MAX_BYTES, "DMA_ALIGNED_TO": DMA_ALIGNED_TO,
-            "SCRATCHPAD_BYTES": cfg.scratchpad_bytes, "SCRATCHPAD_BANKS": cfg.scratchpad_banks,
-            "SCRATCHPAD_ROWS": cfg.scratchpad_rows, "SCRATCHPAD_BANK_BYTES": cfg.bank_bytes,
-            "ROW_ADDRESS_BITS": cfg.row_bits, "VECTOR_LANES": cfg.vector_lanes,
-            "SCRATCHPAD_ADDRESS_BITS": cfg.scratchpad_address_bits, "CODEBOOK_TABLES": cfg.codebook_tables,
-            "CODEBOOKS_PER_HALF": cfg.codebooks_per_half, "MIXED_PRODUCTS": cfg.mixed_products,
-            "SIGNIFICAND_FRAGMENT_BITS": cfg.significand_fragment_bits,
-            "ACCUMULATOR_BYTES": cfg.accumulator_bytes, "ACCUMULATOR_ROWS": cfg.accumulator_rows,
-            "ACCUMULATOR_ROW_BYTES": cfg.accumulator_row_bytes, "BF16_RESULTS_PER_ROW": cfg.bf16_results_per_row,
-            "PROJECTION": PROJECTION, "MODEL": MODEL,
-        },
-        "domains": {"mesh_dim": {"role": "architectural", "values": [4, 8, 16, 32]}},
-        "unresolved": ["Instruction field widths describe this selected snapshot. "
-                       "Regenerate and qualify the catalog before selecting another configuration."],
-    }
+    geometry = dict(
+        mesh_dim=cfg.dim, projection=PROJECTION, model=MODEL, scale_block=SCALE_BLOCK,
+        scratchpad_rows=cfg.scratchpad_rows, row_address_bits=cfg.row_bits,
+        accumulator_rows=cfg.accumulator_rows,
+    )
+    return configuration_record(
+        "mx_gemmini",
+        parameters=dict(geometry, decoder_schedule=decoder_schedule, native_projection=native_projection),
+        export_parameters=geometry,
+        domains=dict(mesh_dim=(4, 8, 16, 32)),
+        xlen=XLEN, rocc_opcode=ROCC_OPCODE, dma_max_bytes=DMA_MAX_BYTES, dma_aligned_to=DMA_ALIGNED_TO,
+        scratchpad_bytes=cfg.scratchpad_bytes, scratchpad_banks=cfg.scratchpad_banks,
+        scratchpad_bank_bytes=cfg.bank_bytes, vector_lanes=cfg.vector_lanes,
+        scratchpad_address_bits=cfg.scratchpad_address_bits, codebook_tables=cfg.codebook_tables,
+        codebooks_per_half=cfg.codebooks_per_half, mixed_products=cfg.mixed_products,
+        significand_fragment_bits=cfg.significand_fragment_bits, accumulator_bytes=cfg.accumulator_bytes,
+        accumulator_row_bytes=cfg.accumulator_row_bytes, bf16_results_per_row=cfg.bf16_results_per_row,
+        unresolved=(("Instruction field widths describe this selected snapshot. "
+                     "Regenerate and qualify the catalog before selecting another configuration."),),
+    )
 
 
-# RTL cut points used to extract independent hardware evidence.
-CIRCT = {
-  "name": "gemmini-mx",
-  "top": "Gemmini",
-  "commands": ["Gemmini:io_cmd_bits_*"],
-  "packed_inputs": ["Gemmini/mx_requantizer/quantLut:io_lut_write_*"],
-  "env_target": "gemmini_mx"
-}
+CIRCT = RTL(
+    name="gemmini-mx",
+    top="Gemmini",
+    commands=("Gemmini:io_cmd_bits_*",),
+    packed_inputs=("Gemmini/mx_requantizer/quantLut:io_lut_write_*",),
+    env_target="gemmini_mx",
+)

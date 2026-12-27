@@ -101,7 +101,9 @@ decides whether the final program is right.
 A shared-host placed compiler can return a grouped call in `compile.json`.
 Each entry in `dispatch_groups` names consecutive placed dispatch indices and
 one defined LLVM symbol. Indices follow lexical order across the entry and its
-structured regions. A group's members share one block. `program_bindings`
+structured regions. A group's members share one block. Members can be bound
+tiles, which keep their call operand order, elementwise calls, moves, and dense
+products. Members with layout adapters or a residency edge are refused. `program_bindings`
 maps remaining singleton indices to symbols, and `dispatch_lowerings` records
 the specialized singletons. Merlin
 reconstructs the host graph from the placed input and selected design, checks
@@ -116,16 +118,18 @@ and numerical correctness require execution evidence.
 
 `merlin oot index-study-tests` links a functional gate, measured performance gate, Lean certificates and native application receipts from `tests/study/`. Operator and layer indexes link the editable PyTorch sources, CPU goldens, and cached interfaces. Native entries identify the compiler input, compiled object and simulator receipt by digest. [Generate the gates](../examples/experiments/README.md)
 
-The optional raw tile check requires `references.translation`.
+The optional historical raw tile check requires a separate evaluator checkout.
 The shared rolling verifier uses `programming.row_transfer` and the declared matrix and readout
 bindings. A missing binding fails the physical check. A structural row transport proof alone establishes neither
 physical fence counts nor an executed speedup.
 
 ### Standalone historical replay
 
-Outside experiments, `compiler-provider.json` can select a published compiler
-through `MERLIN_<TARGET>_OOT_SOURCE` or the sibling checkout. This mode can
-use the archive's `verification/translation.py` to reproduce a past proof.
+Point `$OOT` directly at the published compiler to reproduce its build.
+Merlin rejects compiler redirection through `compiler-provider.json` in all modes.
+For standalone validation, set `MERLIN_<TARGET>_OOT_SOURCE` to an independent
+checkout containing `verification/translation.py`. Compiler construction cannot
+import that verifier.
 
 ```sh
 merlin oot compile "$OOT" "$INTERFACE" --out "$BUILD"
@@ -154,7 +158,7 @@ The ATen suite runs each Python declaration and its saved PyTorch export on the 
 
 ## Compiler input and receipt
 
-`merlin.placed` uses private tensor functions and standard host calls. The definitions carry checked placement attributes. Declare accepted forms in `accepts`. A regular form begins with `dispatch` and lists any features in this order: `batched`, `shared`, `bias`, `relu`, then `scale` or `scales`. `scale` multiplies every output column by one factor. `scales` has one factor per group of columns, as many columns as the target stores under one factor (`scale_columns` in the spec's readout binding), and includes `scale`. A direct convolution that applies ReLU or a factor other than one takes the `scales` form; its contract lists them under `readout`. An unqualified `dispatch` denotes a two-dimensional signed int8 product with int32 accumulation. `dispatch_tile` uses a declared `tile_mappings` contract. Repositories that take `merlin.prepared` declare accepted workload families instead.
+`merlin.placed` uses private tensor functions and standard host calls. The definitions carry checked placement attributes. Declare accepted forms in `accepts`. A regular form begins with `dispatch` and lists any features in this order: `batched`, `shared`, `bias`, `relu`, then `scale` or `scales`. `scale` multiplies every output column by one factor. `scales` has one factor per group of columns, as many columns as the target stores under one factor (`scale_columns` in the spec's readout binding), and includes `scale`. A direct convolution that applies ReLU or a factor other than one takes the `scales` form; its contract lists them under `readout`. An unqualified `dispatch` denotes a two-dimensional signed int8 product with int32 accumulation. `dispatch_tile` uses a declared `tile_mappings` contract. `dispatch_move` holds static moves of one element type into complete tiles of a declared `move_mappings` row. Merlin offers one only for [moves that the backend marked](design-format.md#shared-design-descriptions). Repositories that take `merlin.prepared` declare accepted workload families instead.
 
 A recipe-bound tile keeps its declared arithmetic, operand layouts and result type on the host and on its pinned device. The shared plan can select `host` for one site or set `placement.bound_tiles` to `host` as a reusable policy. Merlin also considers the verified host body when the backend's `accepts` or `tile_mappings` cannot consume the device form. `placement.json` records the selected route and the same numerical contract digest. [Placement implementation](../src/merlin/compiler/placement/__init__.py)
 

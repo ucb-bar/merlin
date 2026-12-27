@@ -126,8 +126,9 @@ def test_library_study_can_query_transformations_without_naming_private_spec(tmp
     config = load_config(REPO / "examples/experiments/pilots/transformation-library.yaml", run_dir=REPO / "out/tests/library")
     spec = config.bound("design")["spec"]
     hidden = hidden_paths(config)
-    for module in REPO.glob("examples/designs/*/spec/publication/__init__.py"):
-        assert any(root in module.parents for root in hidden)
+    for folder in ("kernels", "sims", "provenance"):
+        path = Path(spec).resolve().parent / folder
+        assert path.is_dir() and any(root == path or root in path.parents for root in hidden)
     assert config.bound("transformations") == {"spec": spec}
     broker = Broker([TOOLS["transformations"]], tmp_path, [spec], None,
                     {"transformations": config.bound("transformations")})

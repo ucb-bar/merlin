@@ -237,9 +237,6 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
     """
     from merlin.contracts.io import load_design
 
-    from merlin.contracts.authored import bundled
-    from merlin.contracts.providers import identity
-
     root = description.parent
     if root.name != "spec" or spec["path"] != "spec":
         root = root / spec["path"]
@@ -270,8 +267,6 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
             "names": {p.name: layouts[p.name].spec for p in patterns if p.name in layouts and layouts[p.name].spec != p.name}}
     if shared_only:
         info["shared_only"] = True
-    elif bundled(root) and (digest := identity(design.name, "publication")):
-        info["publication_sha256"] = digest
     # Keep the spec snapshot with the lift. Reopening a recorded path during
     # analysis could silently substitute another revision of the design.
     info["semantics"] = {
@@ -345,6 +340,8 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
     cmd = doc["commands"]
     catalog = facts.get(cmd["catalog"])
     low, width = cmd["field"]
+    if doc["schema"] == "merlin.isa_effects.v1" and catalog.value.get("field_width", width) != width:
+        raise CommandBindingError(f"{catalog.id}: RTL selector width differs from the instruction encoding")
     fixed_mask = fixed_match = 0
     if cmd.get("opcode") is not None:
         fixed_mask, fixed_match = 0x7F, cmd["opcode"]
@@ -420,6 +417,10 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
         raise CommandBindingError(f"{description}: {error}") from None
     if local is not None:
         spec_info["local_memories"] = {mem.name: mem.to_json() for mem in local.memories}
+    if spec_info is not None and not shared_only:
+        for abi in ("word_image", "block_object"):
+            if abi in doc:
+                spec_info[abi] = doc[abi]
     if "register_storage" in doc:
         spec_info["register_storage"] = doc["register_storage"]
     if "image_format" in doc:

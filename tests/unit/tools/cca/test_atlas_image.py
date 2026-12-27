@@ -13,7 +13,7 @@ from merlin.contracts.isa.command_binding import _spec_layout
 from merlin.contracts.isa.command_effects import command_effects
 from merlin.contracts.isa.effect_memory import EffectError, LocalMemory
 from merlin.contracts.isa.host import HostMachine
-from examples.designs.atlas.spec.publication import image as atlas
+from merlin.tools.cca import word_image as atlas
 
 
 DESIGN = Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec"
@@ -36,7 +36,8 @@ def test_branch_slot_and_stalls_are_checked_against_words():
     machine = HostMachine(xlen=32, pc_unit="word", delay_slots=1, extensions="")
     catalog = design.isa["instructions"]
     names = [isa.decode(catalog, w)[0] for w in words]
-    target = SimpleNamespace(machine=machine, layouts={n: SimpleNamespace(spec=n) for n in names},
+    from merlin.contracts.isa.command_binding import binding_document
+    target = SimpleNamespace(spec=binding_document(DESIGN), machine=machine, layouts={n: SimpleNamespace(spec=n) for n in names},
                              classify=lambda w: SimpleNamespace(name=isa.decode(catalog, w)[0]))
     ops, entries = [], []
     for pc, kind in enumerate(["branch", "alu_imm", "delay", "trap"]):

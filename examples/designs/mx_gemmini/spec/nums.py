@@ -3,33 +3,24 @@
 from dataclasses import asdict, dataclass
 from math import frexp, isfinite, ldexp
 
-from merlin.contracts import floating, unsigned
+from merlin.contracts.numerics import numerical_contract
+from merlin.contracts.numerics.declarations import BinaryFloat, external_reduction
+from merlin.contracts import unsigned
 
 from .config import SCALE_BLOCK
 from .isa_encoding import MX_FP4, MX_FP6, MX_FP8
 
 
-# region 1. Block formats and workload assignments
-
-@dataclass(frozen=True)
-class FloatFormat:
-    name: str
-    bits: int
-    exponent_bits: int
-    fraction_bits: int
-    bias: int
-
-
 @dataclass(frozen=True)
 class ProjectionFormat:
     name: str
-    operand: FloatFormat
+    operand: BinaryFloat
     config_code: int
     elements_per_byte: int
     decoder_meshes: tuple[int, ...]
     codebook_entries: int = 0
     codebook_log2_rows: int = 0
-    alternate: FloatFormat | None = None
+    alternate: BinaryFloat | None = None
 
     def storage_offset(self, role, row, column, row_pitch_bytes):
         """Byte offset and low-bit position in the packed host matrix."""
@@ -65,13 +56,13 @@ class ProjectionFormat:
         return row
 
 
-E4M3 = FloatFormat("fp8.e4m3.raw", 8, exponent_bits=4, fraction_bits=3, bias=7)
-E5M2 = FloatFormat("e5m2", 8, exponent_bits=5, fraction_bits=2, bias=15)
-E3M2 = FloatFormat("e3m2", 6, exponent_bits=3, fraction_bits=2, bias=3)
-E2M3 = FloatFormat("e2m3", 6, exponent_bits=2, fraction_bits=3, bias=1)
-E2M1 = FloatFormat("e2m1", 4, exponent_bits=2, fraction_bits=1, bias=1)
-BF16 = FloatFormat("bf16.raw", 16, exponent_bits=8, fraction_bits=7, bias=127)
-FP32 = FloatFormat("fp32.raw", 32, exponent_bits=8, fraction_bits=23, bias=127)
+E4M3 = BinaryFloat("fp8.e4m3.raw", exponent_bits=4, fraction_bits=3, bias=7)
+E5M2 = BinaryFloat("e5m2", exponent_bits=5, fraction_bits=2, bias=15)
+E3M2 = BinaryFloat("e3m2", exponent_bits=3, fraction_bits=2, bias=3)
+E2M3 = BinaryFloat("e2m3", exponent_bits=2, fraction_bits=3, bias=1)
+E2M1 = BinaryFloat("e2m1", exponent_bits=2, fraction_bits=1, bias=1)
+BF16 = BinaryFloat("bf16.raw", exponent_bits=8, fraction_bits=7, bias=127)
+FP32 = BinaryFloat("fp32.raw", exponent_bits=8, fraction_bits=23, bias=127)
 E8M0_BIAS, E8M0_EXPONENT_BITS = 127, 8
 
 FP8_SINGLE = ProjectionFormat("fp8", E4M3, MX_FP8, 1, (8, 16, 32), alternate=E5M2)
@@ -109,21 +100,10 @@ class BlockScale:
 E8M0_SCALE = BlockScale()
 
 
-# endregion
-
-# region 2. BF16 vector arithmetic
-
 # VpuMath.scala implements ADDS as a*1+b and MULS as a*b with HardFloat
 # rounding once to BF16. These are strict operations, including subnormals.
-SCALAR_VPU_ARITHMETIC = {
-    "format": BF16,
-    "rounding": "nearest_even",
-    "operations": ("add", "multiply"),
-}
+SCALAR_VPU_ARITHMETIC = dict(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
 
-# endregion
-
-# region 3. Numerical realization and evaluation
 
 def lane_precision(dim):
     """(Exponent bits, fraction bits) in reduction order for the profiled meshes."""
@@ -142,9 +122,9 @@ def select_projection(name):
 
 
 FORMATS = {
-    "operand": floating(E4M3.name, E4M3.bits),
-    "fp6": floating(E3M2.name, E3M2.bits), "fp4": floating(E2M1.name, E2M1.bits),
-    "bf16": floating(BF16.name, BF16.bits), "reference": floating(FP32.name, FP32.bits),
+    "operand": E4M3.record(),
+    "fp6": E3M2.record(), "fp4": E2M1.record(),
+    "bf16": BF16.record(), "reference": FP32.record(),
     # Storage words do not imply integer arithmetic for the packed operands.
     "packed_byte": unsigned(8), "scale_byte": unsigned(8),
     "lane_storage": unsigned(16),
@@ -154,37 +134,41 @@ PACKED_BLOCK = "The block-scaled recurrence is evaluated by the typed tile refer
 QUALITY_METRIC = "token-weighted perplexity ratio against the same reference evaluation"
 
 
+def block(operand, engine, reason, **arithmetic):
+    """All three reductions restore the paired scale and accumulate tiles in BF16."""
+    policy = dict(
+        model=dict(engine=engine, version=1),
+        scale_domain="paired_exponent_in_normal_range",
+        output_domain="normal_or_zero_bf16",
+        **arithmetic,
+    )
+    return external_reduction(
+        operand=operand, partial_sum="lane_storage", accumulator="bf16", result="bf16",
+        unsupported=reason, policy=policy,
+    )
+
+
 def packed_block(name, operand, projection, product):
-    return {
-        "operand": operand, "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
-        "mac": None, "add": None, "readout": None, "unsupported": PACKED_BLOCK,
-        "policy": {
-            "model": {"engine": "mx_packed_block_reference", "version": 1},
-            "format": name, "execute_format": projection.config_code,
-            "codebook_bytes_per_pair": projection.codebook_bytes, "product": product,
-            "layout": "codes_then_e8m0_then_codebook",
-            "activation_pairs": "rows", "weight_pairs": "columns",
-            "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16",
-        },
-    }
+    return block(
+        operand, "mx_packed_block_reference", PACKED_BLOCK,
+        format=name, execute_format=projection.config_code,
+        codebook_bytes_per_pair=projection.codebook_bytes, product=product,
+        layout="codes_then_e8m0_then_codebook", activation_pairs="rows", weight_pairs="columns",
+    )
 
 
-REDUCTIONS = {
-    "mx_fp8": {
-        "operand": "operand", "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
-        "mac": None, "add": None, "readout": None,
-        "unsupported": "MX block-scaled arithmetic uses the selected packed block contract. "
-                       "The scalar integer reference does not evaluate it.",
-        "policy": {"model": {"engine": "mx_fp8_block_reference", "version": 1},
-                   "activation": "e4m3_codes_with_final_e8m0_column",
-                   "weight": "e4m3_codes_with_final_e8m0_row", "result": "bf16",
-                   "product": "truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
-                   "input_domain": "finite_e4m3_codes_and_finite_e8m0_scales",
-                   "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"},
-    },
-    "mx_fp4": packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
-    "mx_fp6_lut": packed_block("fp6_lut", "fp6", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
-}
+REDUCTIONS = dict(
+    mx_fp8=block(
+        "operand", "mx_fp8_block_reference",
+        "MX block-scaled arithmetic uses the selected packed block contract. "
+        "The scalar integer reference does not evaluate it.",
+        activation="e4m3_codes_with_final_e8m0_column", weight="e4m3_codes_with_final_e8m0_row",
+        result="bf16", product="truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
+        input_domain="finite_e4m3_codes_and_finite_e8m0_scales",
+    ),
+    mx_fp4=packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
+    mx_fp6_lut=packed_block("fp6_lut", "fp6", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
+)
 
 
 def numerical_spec(dim, projection):
@@ -241,13 +225,15 @@ def numerical_spec(dim, projection):
 
 
 def numerics(dim, projection):
-    return {
-        "schema": "merlin.design.nums", "target": "mx_gemmini",
-        "formats": FORMATS, "functions": {}, "reductions": REDUCTIONS,
-        "policy": numerical_spec(dim, projection),
-        "unresolved": ["Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
-                       "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need "
-                       "independent numerical qualification."],
-    }
-
-# endregion
+    return numerical_contract(
+        "mx_gemmini",
+        formats=FORMATS,
+        functions={},
+        reductions=REDUCTIONS,
+        policy=numerical_spec(dim, projection),
+        unresolved=(
+            "Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
+            "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need "
+            "independent numerical qualification.",
+        ),
+    )

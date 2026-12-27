@@ -29,7 +29,7 @@ from merlin.compiler.schedule.commands.ir import (
     check_structure,
 )
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
-from merlin.compiler.target.systolic.dense.compact import DenseLoopAdapter, DenseLoopStorage, _static_calls
+from merlin.compiler.target.systolic.dense.compact import DenseLoopAdapter, DenseLoopStorage, _bound_effect, _static_calls
 from merlin.compiler.target.systolic.dense.verification import (
     DenseVerificationUnavailable,
     _project,
@@ -509,7 +509,7 @@ def verify_compact_dense_group(
         remaining = int((deadline - time.monotonic()) * 1000)
         if remaining <= 0:
             raise DenseVerificationUnavailable("shared LHS verification budget exhausted")
-        member_adapter = replace(adapter, project=lambda call: operations[id(call)])
+        member_adapter = replace(adapter, project=lambda call: _bound_effect(operations, call))
         contract = contracts[index]
         if contract is not None:
             _, member_adapter = contract.dense.bind(

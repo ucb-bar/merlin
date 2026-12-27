@@ -215,14 +215,24 @@ class _Way:
         return {"when": record(self.tests), "op": op, "reads": record(reads), "writes": [record(into)]}
 
 
-def describe(function):
+def describe(function, *, setting=None):
     """The cases of a command: under which tests on its fields it does which operation, from where to where. Then the
     uses that the hardware forbids: under which tests, and why."""
     global _way
     if not __debug__:
         raise RuntimeError("specs use `assert`, which python -O removes")
-    operands = [p.annotation(name) if p.annotation is not p.empty else getattr(own, name)
-                for name, p in inspect.signature(function).parameters.items()]
+    operands = []
+    for name, param in inspect.signature(function).parameters.items():
+        annotation = param.annotation
+        if annotation is param.empty:
+            operand = getattr(own, name)
+        elif setting is None:
+            operand = annotation(name)
+        elif isinstance(annotation, type) and issubclass(annotation, Operand):
+            operand = annotation(name, setting=setting)
+        else:
+            raise ValueError(f"{name}: a variant needs an operand without a prebound setting")
+        operands.append(operand)
     cases, forbidden, todo = [], [], [[]]
     while todo:
         _way = way = _Way(todo.pop())
@@ -242,7 +252,7 @@ def describe(function):
     return cases, forbidden
 
 
-def behavior(function, *, bank=None, then=()):
+def behavior(function, *, bank=None, then=(), setting=None):
     """The record fields for what a command does; empty when it has no function.
 
     ``bank`` is the field that picks which copy of a setting the command writes. ``then`` names the instructions that
@@ -250,7 +260,7 @@ def behavior(function, *, bank=None, then=()):
     """
     if function is None:
         return {}
-    cases, forbidden = describe(function)
+    cases, forbidden = describe(function, setting=setting)
     return {"cases": cases, "forbidden": forbidden, "bank": bank, "then": list(then)}
 
 

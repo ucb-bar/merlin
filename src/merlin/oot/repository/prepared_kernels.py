@@ -69,10 +69,10 @@ def _fixture(source, destination, expected=None):
 
 
 def batch_index(run, target):
-    """The per-kernel results of a target's batch lift in one CCA run."""
+    """A pinned input manifest, separate from the batch execution report."""
     if not target.isidentifier():
         raise ValueError("invalid CCA target")
-    return run / "batch" / target.replace("_", "-") / "index.json"
+    return run / "batch" / target.replace("_", "-") / "fixtures.json"
 
 
 def record_fixtures(run, target, source, objects):
@@ -80,16 +80,27 @@ def record_fixtures(run, target, source, objects):
     root = run.resolve(strict=True)
     if not objects or not source.is_file():
         raise ValueError("expected a source and at least one assembled object")
-    source = source.resolve(strict=True).relative_to(root)
+    return record_batch(root, target, {
+        name: dict(source=source, input=obj, lift=obj.parent / "lifted.json") for name, obj in objects.items()
+    })
+
+
+def record_batch(run, target, fixtures):
+    """Pin each file at creation time, leaving no path guessing for the OOT publisher."""
+    root = run.resolve(strict=True)
     rows = []
-    for name, obj in objects.items():
-        obj = obj.resolve(strict=True)
-        lift = obj.parent / "lifted.json"
-        if not name.isidentifier() or not obj.is_file() or not lift.is_file():
-            raise ValueError("expected a named object and its saved CCA lift")
-        rows.append({"name": name, "source": str(source), "input": str(obj.relative_to(root)),
-                     "lift": str(lift.relative_to(root)), "source_sha256": sha256_file(root / source),
-                     "lift_sha256": sha256_file(lift)})
+    for name, files in fixtures.items():
+        if (not name.isidentifier() or not {"input", "source", "lift"} <= files.keys()
+                or files.keys() - {"input", "source", "lift", "data", "license"}):
+            raise ValueError(f"invalid fixture {name!r}")
+        row = {"name": name}
+        for key, path in files.items():
+            path = path.resolve(strict=True)
+            row[key] = path.relative_to(root).as_posix()
+            row[key + "_sha256"] = sha256_file(path)
+        rows.append(row)
+    if not rows:
+        raise ValueError("cannot publish an empty CCA batch")
     index = batch_index(run, target)
     index.parent.mkdir(parents=True, exist_ok=True)
     write_pretty_json(index, {"target": target, "fixtures": rows})
@@ -97,17 +108,19 @@ def record_fixtures(run, target, source, objects):
 
 
 def _fixture_rows(run, target):
-    from merlin.contracts.providers import require
+    from merlin.tools.cca.api import completed_path
 
     index = batch_index(run, target)
     record = json.loads(index.read_text())
-    if isinstance(record, list):
-        return require(target, "references", "fixtures")(run, index)
-    if record["target"] != target or not record["fixtures"]:
+    if not isinstance(record, dict) or record.get("target") != target or not record["fixtures"]:
         raise ValueError("expected a nonempty CCA index for the selected target")
     root = run.resolve()
     for row in record["fixtures"]:
-        for key in ("source", "input", "lift"):
+        for key in ("source", "input", "lift", "data", "license"):
+            if key not in row and key in ("data", "license"):
+                continue
+            if not row.get(key + "_sha256"):
+                raise ValueError(f"missing CCA fixture digest for {key}")
             path = Path(row[key])
             if path.is_absolute() or not (root / path).resolve(strict=True).is_relative_to(root):
                 raise ValueError(f"CCA fixture {key} escapes the run")
@@ -115,9 +128,13 @@ def _fixture_rows(run, target):
         lift = json.loads(row["lift"].read_text())
         if not row["name"].isidentifier() or not row.get("source_sha256") or not row.get("lift_sha256"):
             raise ValueError("expected pinned CCA fixtures with valid names")
-        if lift["target"]["design"] != target:
+        spec = lift["target"].get("spec") or {}
+        if spec.get("target", lift["target"].get("design")) != target:
             raise ValueError("CCA lift does not match the target")
-        row["input_sha256"] = lift["program"]["sha256"]
+        if reason := lift.get("status", {}).get("reason"):
+            row.update(stop=reason, complete=completed_path(reason), spec_sha256=spec.get("sha256"))
+        if row["input_sha256"] != lift["program"]["sha256"]:
+            raise ValueError("CCA input differs from the lifted digest")
     return record["fixtures"]
 
 
@@ -129,8 +146,8 @@ def publish_kernels(repository, target, run):
 
     result = {}
     text = ["# Lifted kernel fixtures", "", KERNEL_FIXTURE_POLICY, "",
-            "| Kernel | Source | Fixture data | CCA input | Lift |",
-            "| --- | --- | --- | --- | --- |"]
+            "| Kernel | Source | Fixture data | CCA input | Lift | License |",
+            "| --- | --- | --- | --- | --- | --- |"]
     for row in rows:
         name = Path(row["name"]).stem
         if name in ("", ".", "..") or name in result:
@@ -139,9 +156,9 @@ def publish_kernels(repository, target, run):
         folder.mkdir(exist_ok=True)
         files = {}
         links = []
-        for key in ("source", "data", "input", "lift"):
+        for key in ("source", "data", "input", "lift", "license"):
             source = row.get(key)
-            if source is None or (key == "data" and not source.is_file()):
+            if source is None:
                 links.append("—")
                 continue
             path = folder / source.name

@@ -26,6 +26,7 @@ merlin = "src/merlin"
 "merlin._optimization_prompts" = "lib/prompts"
 
 [tool.pytest.ini_options]
+addopts = "--strict-config --strict-markers"
 pythonpath = ["."]
 testpaths = ["tests"]
 

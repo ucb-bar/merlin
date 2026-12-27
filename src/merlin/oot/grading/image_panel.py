@@ -153,12 +153,25 @@ def write_panel(schema, design_path, cases, destination, **metadata):
 
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120):
-    repo, panel, out = (Path(path).resolve() for path in (repo, panel, out))
+    panel = Path(panel).resolve()
+    record, cases = load_panel(panel)
+
+    def inputs(bundle, program):
+        load_bundle(bundle).program(program)
+        return load_program(bundle, program, io_only=True), hooks.recipe_of(bundle)
+
+    return grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, inputs,
+                       baseline=baseline, interlocked=interlocked, timeout=timeout)
+
+
+def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, inputs, *,
+                baseline=None, interlocked=False, timeout=120):
+    """Shared image checks for a captured workload or freshly generated evaluator inputs."""
+    repo, out = Path(repo).resolve(), Path(out).resolve()
     design_path = Path(design_path).resolve(strict=True)
     design = load_design(design_path)
     prohibited = forbidden(design)
     manifest = load(repo)
-    record, cases = load_panel(panel)
     if record.get("design_sha256") != design.sha256 or design.name != manifest.target:
         raise ValueError("image panel, compiler and spec name different targets")
     adapter, runner = (Path(path).resolve(strict=True) for path in (adapter, runner))
@@ -182,9 +195,8 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
         destination = out / name
         destination.mkdir()
         try:
-            load_bundle(bundle).program(program)
-            data = load_program(bundle, program, io_only=True)
-            context = hooks.context(controls, recipe=hooks.recipe_of(bundle), designs={design.name: str(design_path)})
+            data, recipe = inputs(bundle, program)
+            context = hooks.context(controls, recipe=recipe, designs={design.name: str(design_path)})
             with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
                 work = Path(scratch)
                 source = work / "input.mlir"

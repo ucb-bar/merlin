@@ -14,7 +14,8 @@ import operator
 
 _BINARY = {ast.Add: ("addi", operator.add), ast.Sub: ("subi", operator.sub),
            ast.Mult: ("muli", operator.mul), ast.BitAnd: ("andi", operator.and_),
-           ast.BitOr: ("ori", operator.or_), ast.BitXor: ("xori", operator.xor)}
+           ast.BitOr: ("ori", operator.or_), ast.BitXor: ("xori", operator.xor),
+           ast.RShift: ("shrsi", operator.rshift)}
 _COMPARE = {ast.Lt: ("slt", operator.lt), ast.LtE: ("sle", operator.le),
             ast.Gt: ("sgt", operator.gt), ast.GtE: ("sge", operator.ge),
             ast.Eq: ("eq", operator.eq), ast.NotEq: ("ne", operator.ne)}
@@ -44,7 +45,29 @@ def floating(name: str, bits: int) -> dict:
     return {"kind": "floating", "name": name, "bits": bits}
 
 
-def scalar(name: str, arguments, result, expression: str, constants=None) -> dict:
+def word_equation(function):
+    """Trace annotated storage words to the same checked integer IR as scalar()."""
+    from inspect import Parameter, signature
+    from merlin.contracts.formulas import Formula
+
+    def port(annotation):
+        if not isinstance(annotation, dict) or annotation.get("kind") not in ("signed_integer", "unsigned_integer"):
+            raise TypeError("word ports require signed(width) or unsigned(width)")
+        return annotation["bits"], annotation["kind"] == "signed_integer"
+
+    sig = signature(function)
+    args = []
+    for p in sig.parameters.values():
+        if p.kind != Parameter.POSITIONAL_OR_KEYWORD or p.default is not Parameter.empty:
+            raise TypeError("word ports must be positional without defaults")
+        args.append((p.name, *port(p.annotation)))
+    result = function(*(Formula.symbol(name) for name in sig.parameters))
+    if not isinstance(result, Formula):
+        raise TypeError("return an equation over the declared ports")
+    return scalar(function.__name__, args, port(sig.return_annotation), result.node)
+
+
+def scalar(name: str, arguments, result, expression: str | ast.expr, constants=None) -> dict:
     """Capture a single pure integer expression into the shared scalar format."""
     if not isinstance(name, str) or not name.isidentifier():
         raise ValueError("scalar function requires an identifier")
@@ -77,12 +100,13 @@ def scalar(name: str, arguments, result, expression: str, constants=None) -> dic
             return ["select", ["compare", "slt" if node.func.id == "min" else "sgt", left, right], left, right]
         raise ValueError(f"unsupported scalar expression: {ast.dump(node, include_attributes=False)}")
 
-    if not isinstance(expression, str) or len(expression) > 8192:
-        raise ValueError("scalar expression must be a string of at most 8192 characters")
-    tree = ast.parse(expression, mode="eval")
-    if sum(1 for _ in ast.walk(tree)) > 512:
+    if isinstance(expression, str) and len(expression) <= 8192:
+        expression = ast.parse(expression, mode="eval").body
+    if not isinstance(expression, ast.expr):
+        raise ValueError("expected a scalar expression of at most 8192 characters")
+    if sum(1 for _ in ast.walk(expression)) >= 512:
         raise ValueError("scalar expression is too large")
-    record = {"name": name, "arguments": args, "result": list(result), "expression": capture(tree.body)}
+    record = {"name": name, "arguments": args, "result": list(result), "expression": capture(expression)}
     validate_scalar(record)
     return record
 
@@ -110,6 +134,8 @@ def validate_scalar(record: dict) -> None:
             return
         if op in {v[0] for v in _BINARY.values()} and len(args) == 2:
             children = args
+            if op == "shrsi" and list(args[1]) not in [["const", amount] for amount in range(64)]:
+                raise ValueError("a scalar shift takes a constant amount from 0 to 63")
         elif op == "select" and len(args) == 3:
             children = args
         elif op == "compare" and len(args) == 3 and args[0] in {v[0] for v in _COMPARE.values()}:

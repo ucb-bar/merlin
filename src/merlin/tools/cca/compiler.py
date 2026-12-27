@@ -50,15 +50,12 @@ def _profile(schedule, limit):
 def bind(lifted, target, directory, *, compile_input=None, compile_timing=None, compile_inputs=None, max_events):
     """Check one bounded device call through placed input, schedule, generated ISA and binary."""
     root = Path(directory).resolve(strict=True)
-    from .ports import hooks
+    if (target.spec or {}).get("block_object") and (root / "object/compile_manifest.json").is_file():
+        from .block_object import bind_connected
 
-    service = hooks(target.spec)
-    if service.bind_connected:
-        connected = service.bind_connected(lifted, target, root, max_events=max_events,
-                                           compile_input=compile_input, compile_timing=compile_timing,
-                                           compile_inputs=compile_inputs)
-        if connected is not None:
-            return connected
+        if compile_input or compile_timing or compile_inputs:
+            raise ValueError("a linked object supplies its own input and execution records")
+        return bind_connected(lifted, target, root, max_events=max_events)
     program, status = lifted["program"], lifted["status"]
     symbol = program["entry"]
     if (status["reason"] != "returned from the entry" or status["truncated"] or status["assumptions"]

@@ -50,6 +50,14 @@ def replay(source, dest, facts):
             (path / "commit.log.gz").write_bytes(gzip.compress(trace.stderr, mtime=0))
             check = dict(elf_sha256=expected["elf_sha256"], passes=True, output=log.decode().splitlines(),
                          log="declared-layout.log")
+            # Explicit observations of this historical evaluation harness. Never inferred by CCA.
+            old["observed_outputs"] = {
+                "c1_bf16_observed": dict(reference="c1_bf16", launch=0),
+                "c1_scales": dict(reference="c1_scales_ref", launch=0),
+                "c1_tiled": dict(reference="c1_codes_ref", launch=0),
+                "c2_scales": dict(reference="c2_scales_ref", launch=1),
+                "c2_tiled": dict(reference="c2_codes_ref", launch=1),
+            }
             write_pretty_json(path / "result.json", old | pins | {"checks": {"declared-layout": check}})
             expected.pop("negative_checks", None)
             write_pretty_json(path / "checked-commands.json", expected | pins | {"trace_sha256": sha256_bytes(trace.stderr)})

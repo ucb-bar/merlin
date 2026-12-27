@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import dataclasses
 
-import pytest
-
 from tests.assertions import raises
 
 from merlin.compiler.schedule.commands.verify import KINDS, Bound, price
@@ -20,7 +18,6 @@ from merlin.compiler.schedule.commands.ir import CommandSchedule, TensorArg, cal
 from merlin.compiler.schedule.machine import Latency, Machine, Unit
 from merlin.compiler.schedule.commands.primitives import Cursor, NotApplicable, pipeline, place
 
-pytestmark = pytest.mark.target("gemmini", "atlas", "muon")
 
 ARG = (TensorArg("a", (8,), "i8", "read"),)
 UNITS = (Unit(name="dma", kind="dma", queue="q"), Unit(name="mesh", kind="systolic", queue="q"))

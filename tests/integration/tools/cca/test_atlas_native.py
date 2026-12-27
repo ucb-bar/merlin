@@ -13,7 +13,7 @@ import pytest
 
 from merlin.tools.cca import analysis, api
 from merlin.tools.cca.registers import compare_schedules
-from examples.designs.atlas.spec.publication import image as atlas
+from merlin.tools.cca import word_image as atlas
 
 
 @pytest.mark.parametrize("width", [64, 288])
@@ -30,7 +30,7 @@ def test_atlas_native_graph_pair(tmp_path, width):
         kwargs = {"target": target, "facts": facts, "image": compiled / "program.bin",
                       "compile_dir": compiled, "image_emitter": emit, "html": False}
         lift = api.lift(**kwargs, image_run=compiled.parent/"run-0", out=tmp_path / pipeline)
-        from examples.designs.atlas.spec.publication.timeline import _connected_memory, atlas_timing
+        from merlin.tools.cca.timeline import _connected_memory, image_timing
         run = lift["compiler"]["timeline"]
         assert run["checked_bytes"] == (18432 if width == 64 else 57344)
         if width == 64 and pipeline == "mandatory":
@@ -41,13 +41,13 @@ def test_atlas_native_graph_pair(tmp_path, width):
                 with pytest.raises(ValueError, match="guards"):
                     _connected_memory(lift, run["case"], corrupt if memory is inputs else inputs,
                                       corrupt if memory is dram else dram)
-        assert atlas_timing(lift,compiled.parent/"run-1")["command_count"] == run["command_count"]
+        assert image_timing(lift,compiled.parent/"run-1")["command_count"] == run["command_count"]
         assert run["product_examples"][0]["issue"] == (1656 if pipeline=="mandatory" else 1616)
         if width == 64:
             assert run["dma_channel_intersections"].get("compute",0)==(0 if pipeline=="mandatory" else 10)
         if lifts:
             with pytest.raises(ValueError,match="program identity"):
-                atlas_timing(lifts[0],compiled.parent/"run-0")
+                image_timing(lifts[0],compiled.parent/"run-0")
         compiler = lift["compiler"]
         assert compiler["declared_pipeline"] == pipeline and compiler["timing"]["static_delay_slots"] == 29
         assert compiler["timing"]["static_control"]["conditional_direct"] == 3

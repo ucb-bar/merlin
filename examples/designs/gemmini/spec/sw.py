@@ -1,18 +1,8 @@
 """Bind matrix products, DMA, readout and completion to Gemmini instructions."""
 
 from merlin.contracts.programming import (
-    PRODUCT_INDEXING,
-    MatrixCapability,
-    MatrixOperands,
-    Memory,
-    Mover,
-    RegisterFile,
-    RowTransfer,
-    SoftwareTarget,
-    Step,
-    TransferLimit,
-    reservation_station,
-    signed_result,
+    PRODUCT_INDEXING, MatrixCapability, MatrixOperands, Memory, Mover, RegisterFile,
+    RowTransfer, SoftwareTarget, reservation_station, signed_result,
 )
 
 from .config import TARGET
@@ -20,24 +10,23 @@ from .nums import ACCUMULATOR_BITS
 
 
 def memories(cfg):
-    sp, acc = cfg.scratchpad, cfg.accumulator
     return (
-        Memory("scratchpad", sp.size, sp.row_bytes, cfg.mesh_dim, "operand", sp.banks,
-               bank_mapping="contiguous_rows"),
-        Memory("accumulator", acc.size, acc.row_bytes, cfg.mesh_dim, "accumulator", acc.banks),
+        Memory.from_banks("scratchpad", cfg.scratchpad, lanes=cfg.mesh_dim,
+                          format="operand", bank_mapping="contiguous_rows"),
+        Memory.from_banks("accumulator", cfg.accumulator, lanes=cfg.mesh_dim, format="accumulator"),
     )
 
 
 def matrix_unit(cfg, isa, scratchpad, accumulator):
     """PRELOAD selects the weights and output. The product uses no second input tile."""
     weights = RegisterFile("mesh", isa.mesh)
-    preload = Step(
-        isa["PRELOAD"], "preload",
+    preload = isa.step(
+        "PRELOAD",
         destination_accumulate="accumulate_destination",
         destination_is_accumulator=1,
     )
-    product = Step(
-        isa["COMPUTE_PRELOADED"], "compute",
+    product = isa.step(
+        "COMPUTE_PRELOADED",
         b_row=cfg.scratchpad.rows - 1,
         b_garbage=1, b_read_full=1, b_accumulate=1, b_is_accumulator=1,
     )
@@ -50,24 +39,17 @@ def matrix_unit(cfg, isa, scratchpad, accumulator):
         load_weights=preload,
         first_product=product,
         next_product=product,
-        readout=Step(isa["MVOUT"], "mvout", source_is_accumulator=1, source_read_full=1),
+        readout=isa.step("MVOUT", source_is_accumulator=1, source_read_full=1),
         retained=("rhs",),
         indexing=PRODUCT_INDEXING,
     )
 
 
-def dma(cfg, *memories):
-    """One command must fit at least one local row. Overlapping host accesses need a fence."""
-    width = max(cfg.dma.max_bytes, *(memory.row_bytes for memory in memories))
-    limit = TransferLimit(width, cfg.dma.aligned_to, cfg.dma.aligned_to)
-    return Mover("dma", limit, limit, unordered=("load", "store"))
-
-
 def readouts(cfg, isa, unit):
     """Raw i32 and scaled i8 share the store instruction and differ in one control bit."""
-    bias = Step(isa["MVIN"], "move_in", destination_is_accumulator=1)
-    narrow = Step(isa["MVOUT"], "mvout", source_read_full=0)
-    store = Step(isa["CONFIG"], "store", activation=1, accumulator_scale_bits="scale")
+    bias = isa.step("MVIN", destination_is_accumulator=1)
+    narrow = isa.step("MVOUT", source_read_full=0)
+    store = isa.step("CONFIG", "store", activation=1, accumulator_scale_bits="scale")
     return dict(
         raw=dict(
             bias_preload=bias.binding("destination_is_accumulator"),
@@ -84,9 +66,9 @@ def readouts(cfg, isa, unit):
 
 def programming(isa):
     """A store retires at dispatch. Host visibility requires a separate synchronization rule."""
-    load = Step(isa["CONFIG"], "load")
-    execute = Step(isa["CONFIG"], "execute")
-    store = Step(isa["CONFIG"], "store")
+    load = isa.step("CONFIG", "load")
+    execute = isa.step("CONFIG", "execute")
+    store = isa.step("CONFIG", "store")
     rows = RowTransfer(
         flush=isa["FLUSH"].name,
         host_pitch=load.field("host_stride_bytes", store),
@@ -108,13 +90,17 @@ def programming(isa):
 def target(cfg, isa):
     scratchpad, accumulator = memories(cfg)
     unit = matrix_unit(cfg, isa, scratchpad, accumulator)
+    dma = Mover.symmetric(
+        "dma", cfg.dma, minimum_bytes=max(scratchpad.row_bytes, accumulator.row_bytes),
+        unordered=("load", "store"),
+    )
     lanes = ("byte_sum", "byte_pool")
     return SoftwareTarget(
         name=TARGET,
         isa=isa,
         memories=(scratchpad, accumulator),
         dot=(unit,),
-        movers=(dma(cfg, scratchpad, accumulator),),
+        movers=(dma,),
         programming=programming(isa),
         unresolved=("Bind the platform host-memory visibility event before claiming completed device execution.",),
         extra=dict(

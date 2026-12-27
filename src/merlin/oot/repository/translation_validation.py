@@ -10,12 +10,7 @@ from merlin.oot import designs
 def evaluator(design, *, candidate=None):
     """Resolve the maintained verifier independently of candidate manifests and imports."""
     if designs.constructing_compiler():
-        from merlin.contracts.providers import require
-
-        verifier = require(design.name, "references", "translation")
-        if not callable(getattr(verifier, "validate", None)):
-            raise ValueError("the design's independent translation verifier must implement validate")
-        return verifier
+        raise ValueError("compiler construction requires an independent translation proof")
     root = designs.backend_source(design.name).resolve()
     if candidate is not None:
         candidate = Path(candidate).resolve()
@@ -36,6 +31,6 @@ def evaluator(design, *, candidate=None):
 
 def validate(design_path, facts, binding, source, build, destination, *, lean_project, lake="lake", candidate=None):
     """Run the selected backend verifier on staged artifacts."""
-    provider = evaluator(load_design(design_path), candidate=candidate)
-    return provider.validate(design_path, facts, binding, source, build, destination,
+    verifier = evaluator(load_design(design_path), candidate=candidate)
+    return verifier.validate(design_path, facts, binding, source, build, destination,
                              lean_project=lean_project, lake=lake)

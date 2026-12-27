@@ -30,7 +30,6 @@ from merlin.compiler.schedule.commands.primitives import (
     proof_of,
 )
 
-pytestmark = pytest.mark.target("gemmini", "atlas", "muon")
 
 ARG = (TensorArg("a", (8,), "i8", "read"),)
 UNITS = (Unit(name="dma", kind="dma", queue="q"), Unit(name="mesh", kind="systolic", queue="q"))

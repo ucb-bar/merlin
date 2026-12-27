@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from importlib import import_module
@@ -117,7 +118,7 @@ def _propagate(module, *, pointwise_only, reduction_channel_block, maximum_added
     return {"rewrites": report.requested, "detail": report.to_dict()}
 
 
-def _cleanup(module) -> dict[str, Any]:
+def _cleanup(module, *, trace_origins=False) -> dict[str, Any]:
     """Exact simplification every program gets after its transforms, with the rewrites each step made.
 
     No target would decline these, so a plan cannot select or skip them. Invariants leave their loops
@@ -132,7 +133,7 @@ def _cleanup(module) -> dict[str, Any]:
     function = ir.entry_function(module)
     record: dict[str, Any] = {"canonicalize": canonicalize(function)}
     hoisted = hoist_scalar_invariants(module)
-    record["eliminate-common"] = eliminate_common(function)
+    record["eliminate-common"] = eliminate_common(function, trace_origins=trace_origins)
     removed = eliminate_scalar_redundancy(module)
     record["eliminate-dead"] = eliminate_dead(function)
     return {**record, "hoist-scalar-invariants": len(hoisted), "eliminate-scalar-redundancy": len(removed),
@@ -208,7 +209,7 @@ class Lowered:
 
 
 def _run(
-    text: str, arguments: list[np.ndarray], *, dialects=(), evaluate_bound=None
+    text: str, arguments: list[np.ndarray], *, dialects=(), evaluate_bound=None, tile_runs=None, share_runs=False
 ) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
     """Outputs and every recorded int8 conversion, including those committed inside dispatches."""
     from merlin.verification import reference
@@ -231,14 +232,16 @@ def _run(
             record(op, results[0])
 
     return reference.evaluate(reference.parse(text, dialects=dialects), arguments, observe=observe,
-                              evaluate_bound=evaluate), conversions
+                              evaluate_bound=evaluate, tile_runs=tile_runs, share_runs=share_runs), conversions
 
 
 def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None,
           evaluate_bound=None) -> dict[str, Any]:
     """``text`` (on the normalized signature) against the prepared program, bit for bit."""
     from merlin.compiler.normalize.check import _arguments, read_conversions
+    from merlin.verification.tile import answers_source_tiles_only
 
+    share_runs = evaluate_bound is None or answers_source_tiles_only(evaluate_bound)
     if evaluate_bound is None:
         arguments = _arguments(bundle_dir, prepared.name)
     else:
@@ -249,7 +252,7 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
         arguments = golden.arguments
     options = {"dialects": prepared.dialects, "evaluate_bound": evaluate_bound}
     before = before or _run(prepared.prepared_text, arguments, **options)
-    after = _run(text, normalized.bind(arguments), **options)
+    after = _run(text, normalized.bind(arguments), tile_runs=(tile_runs := Counter()), share_runs=share_runs, **options)
     if evaluate_bound is None:
         outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
                    for a, b in zip(before[0], after[0], strict=True)]
@@ -258,18 +261,21 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
         outputs = [exact_words(a, b) for a, b in zip(before[0], after[0], strict=True)]
         against_golden = [exact_words(a, b) and exact_words(a, c)
                           for a, b, c in zip(golden.goldens, before[0], after[0], strict=True)]
-    read = read_conversions(prepared.prepared_text, dialects=prepared.dialects)
+    read = read_conversions(prepared.prepared_text, dialects=prepared.dialects) if before[1] else set()
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
     return {"ok": all(outputs) and not differing and (against_golden is None or all(against_golden)),
             "outputs_bit_exact": outputs,
             **({"cpu_golden_bit_exact": against_golden} if against_golden is not None else {}),
             "conversions_compared": len(read | (set(after[1]) & set(before[1]))),
-            "differing_conversions": differing[:20]}
+            "differing_conversions": differing[:20],
+            # A program whose calls each ran alone has the record that it had before tiles could share a run.
+            **({"tile_runs": dict(tile_runs)} if tile_runs["shared"] else {})}
 
 
 def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, reference, *,
-                        evaluate_bound=None, designs=(), tile_recipe=None, structured=False, outlined=False):
+                        evaluate_bound=None, designs=(), tile_recipe=None, structured=False, outlined=False,
+                        trace_origins=False, shared_tiles=False):
     from merlin.compiler.interface import verify
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.normalize.check import _arguments
@@ -280,11 +286,11 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
         nonlocal reference
         trial = ir.parse(text, dialects=prepared.dialects)
         outline(ir.entry_function(trial), candidate.regions, kinds, structured=structured,
-                module=trial if outlined else None)
+                module=trial if outlined else None, trace_origins=trace_origins)
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles, stamp as stamp_outlined
 
-            tiles = materialize_tiles(trial, designs, tile_recipe, host=candidate.host_tiles)
+            tiles = materialize_tiles(trial, designs, tile_recipe, host=candidate.host_tiles, shared_tiles=shared_tiles)
             stamp_outlined(trial, candidate.units, tiles)
         else:
             if evaluate_bound is not None:
@@ -292,12 +298,12 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
 
                 materialize_tiles(trial, designs, tile_recipe, host=candidate.host_tiles)
             stamp(trial, prepared.name, candidate.units)
-        trial.verify()
         if outlined:
             from merlin.compiler.placement.outlined import verify as verify_outlined
 
-            verify_outlined(trial, designs)
+            verify_outlined(trial, designs)  # also runs the standard MLIR verifier
         else:
+            trial.verify()
             verify(trial)
         trial_text = ir.print_generic(trial)
         pin = hashlib.sha256(trial_text.encode()).hexdigest()
@@ -434,7 +440,9 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         stages: dict[str, str] = {}
         units = plan["placement"].get("units", [design.name for design in designs])
         elementwise_designs = [design for design in designs if outlined and design.name in units]
-        normalized = normalize(prepared, elementwise_designs=elementwise_designs,
+        # A plan may ask that a fused or shared operation names every site that came into it.
+        trace_origins = plan["placement"].get("trace_origins", False)
+        normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs,
                                supports_region=supports_region)
         lap("normalize")
         if keep_stages:
@@ -482,7 +490,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                 if not report["ok"]:
                     raise ValueError(f"{prepared.name}: {name} changed a value: {report}")
         lap("transform")
-        cleanup = _cleanup(module)
+        cleanup = _cleanup(module, trace_origins=trace_origins)
         function = ir.entry_function(module)
         text = ir.print_generic(module)
         lap("cleanup")
@@ -496,7 +504,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         if dispatch_runner is not None:
             benchmark = _dispatch_benchmark(dispatch_runner, bundle, prepared, normalized, text, kinds, reference,
                                             evaluate_bound=evaluate_bound, designs=designs, tile_recipe=tile_recipe,
-                                            structured=structured, outlined=outlined)
+                                            structured=structured, outlined=outlined, trace_origins=trace_origins,
+                                            shared_tiles=plan["placement"].get("shared_tiles", False))
         identity = None
         if plan["placement"].get("automatic") is not None:
             from merlin.common.digest import sha256_file
@@ -507,14 +516,16 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                           elementwise=outlined)
         _refuse_forbidden(placement, designs)
         lap("place")
-        outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None)
+        outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None,
+                trace_origins=trace_origins)
         if keep_stages and outlined:
             stages["outlined"] = ir.print_generic(module)
         conditional = []
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles as place_tiles, stamp as stamp_outlined
 
-            tiles = place_tiles(module, designs, tile_recipe, host=placement.host_tiles)
+            tiles = place_tiles(module, designs, tile_recipe, host=placement.host_tiles,
+                                shared_tiles=plan["placement"].get("shared_tiles", False))
             stamp_outlined(module, placement.units, tiles)
             if any(plan["placement"].get(key) for key in ("conditional", "loops", "tensor_loops")):
                 from merlin.compiler.placement.conditional import place_branches
@@ -568,14 +579,15 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                 placement.search["tile_reuse_candidates"] = options
                 placement.search["selected_tile_reuse"] = selected_reuse
                 placement.search["tile_reuse_search"] = study
-        module.verify()
+        if not outlined:
+            module.verify()
         lap("materialize")
         schedule = None
         if outlined:
             from merlin.compiler.placement.outlined import verify as verify_outlined
             from merlin.compiler.schedule import program as program_schedule
 
-            census = verify_outlined(module, designs)
+            census = verify_outlined(module, designs, tiles=tiles)  # also runs the standard MLIR verifier
             schedule = program_schedule.build(module, verified=True)
         else:
             census = verify_interface(module, designs)

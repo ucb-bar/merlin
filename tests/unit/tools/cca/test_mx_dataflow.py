@@ -11,7 +11,7 @@ from merlin.contracts import load_design
 from merlin.tools.cca import analysis
 from merlin.tools.cca.lifting import Program, lift, load_target
 from merlin.tools.cca.block_scaled import analyze as analyze_mx
-from examples.designs.mx_gemmini.spec.publication.connected import _ports, _project
+from merlin.tools.cca.block_object import _ports, _project
 from merlin.tools.circt.facts import Fact, FactSet
 from tests.unit.tools.cca.test_mx_hardware_loops import RTL_NAMES, storage
 
@@ -151,14 +151,14 @@ def test_port_projection_checks_all_three_address_sets_and_retirement(target):
           "ports": {"codes": [[2 + i, 128 + i] for i in range(64)], "host_scales": [[65, 0x9000]],
                     "resident_scales": [[66 + i, i * 8] for i in range(4)]}}
     doc = {"complete": True, "transactions": [tx]}
-    assert _ports(doc, event, witness)["ports"]["resident_scales"]["writes"] == 4
+    assert _ports(doc, event, witness, target.spec["block_object"])["ports"]["resident_scales"]["writes"] == 4
     tx["ports"]["codes"][5][1] -= 1
     with pytest.raises(ValueError, match="codes port"):
-        _ports(doc, event, witness)
+        _ports(doc, event, witness, target.spec["block_object"])
     tx["ports"]["codes"][5][1] += 1
     tx["reservation_retired"] = 68
     with pytest.raises(ValueError, match="resident_scales port"):
-        _ports(doc, event, witness)
+        _ports(doc, event, witness, target.spec["block_object"])
 
 
 def test_physical_projection_checks_words_and_shifted_operands(target):
@@ -180,7 +180,7 @@ def test_physical_projection_checks_words_and_shifted_operands(target):
 
 
 def test_dma_trace_checks_directions_addresses_and_data():
-    from examples.designs.mx_gemmini.spec.publication.connected import _transfers
+    from merlin.tools.cca.block_object import _transfers
 
     event = {"seq": 1, "reads": {"ranges": [[0, 1]]}, "memory": {"ranges": [[4, 6]]}}
     writes = {}

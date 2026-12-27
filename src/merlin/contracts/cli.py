@@ -13,6 +13,10 @@ from .io import load_design
 def register(subparsers):
     from merlin.testgen.workload import contraction_case, corpus, functional_gate, study_panel, study_quantization, study_readiness
 
+    references = subparsers.add_parser("import-numerics", help="check and cache pinned unary data by digest")
+    references.add_argument("spec", type=Path)
+    references.add_argument("directory", type=Path)
+    references.set_defaults(func=_checked(_import_numerics))
     lint = subparsers.add_parser("lint", help="check the structure of an authored design without executing it")
     lint.add_argument("spec", type=Path)
     lint.set_defaults(func=_checked(_lint))
@@ -93,7 +97,7 @@ def register(subparsers):
     study.add_argument("--m2m-python", required=True, type=Path)
     study.add_argument("--format", help="logical grid from quant-formats (default: full port width)")
     study.add_argument("--oot", type=Path, help="require the selected OOT to admit this numerical policy")
-    study.add_argument("--observer", default="histogram", help="activation observer for PT2E calibration")
+    study.add_argument("--observer", help="activation observer for PT2E calibration")
     study.add_argument("--calibration-count", type=int, help="override the workload calibration sample count")
     study.add_argument("--set", action="append", default=[])
     study.add_argument("--out", required=True, type=Path)
@@ -369,11 +373,11 @@ def _recipe(args):
 
     design = load_design(args.spec)
     if args.oot is not None:
-        from merlin.oot.repository.quantization import QuantizationProvider
+        from merlin.oot.repository.quantization import tile_recipe
 
         if args.workload or args.calibration_count is not None or args.format is not None:
-            raise ValueError("an OOT recipe takes its numerical policy from the selected provider")
-        print(json.dumps(QuantizationProvider(args.oot, design).recipe(args.mapping), indent=2))
+            raise ValueError("an OOT recipe takes its numerical policy from the design")
+        print(json.dumps(tile_recipe(args.oot, design, args.mapping), indent=2))
         return
     profile = floating_recipe(design, args.mapping)
     if profile is not None:
@@ -387,13 +391,13 @@ def _recipe(args):
 
 def _quant_section(args):
     import numpy as np
-    from merlin.oot.repository.quantization import QuantizationProvider
+    from merlin.oot.repository.quantization import capture_section
 
-    provider = QuantizationProvider(args.oot, load_design(args.spec))
+    design = load_design(args.spec)
     with np.load(args.inputs, allow_pickle=False) as inputs:
         if not {"lhs", "rhs"} <= set(inputs.files):
             raise ValueError("section inputs must contain lhs and rhs")
-        provider.capture(args.mapping, inputs["lhs"], inputs["rhs"], args.out, full_reduction=args.full_reduction)
+        capture_section(args.oot, design, args.mapping, inputs["lhs"], inputs["rhs"], args.out, full_reduction=args.full_reduction)
     print(args.out / "recipe.json")
 
 
@@ -405,6 +409,13 @@ def _workload(args):
 def _machine(args):
     from .dialects.machine import generate_machine
     generate_machine(_generation_design(args), args.out)
+
+
+def _import_numerics(args):
+    from .numerics.elementwise import import_numerics
+
+    count = import_numerics(load_design(args.spec), args.directory)
+    print(f"Verified {count} unary references")
 
 
 def _lint(args):

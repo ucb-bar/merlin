@@ -1,4 +1,4 @@
-"""Pin external publication readers independently of shared command analysis."""
+"""Keep shared command analysis independent of external code."""
 import json
 
 import pytest
@@ -7,34 +7,27 @@ from xdsl.dialects.builtin import Builtin
 from xdsl.parser import Parser
 
 from merlin.common.digest import sha256_file
-from merlin.contracts import authored, providers
-from merlin.tools.cca import ports, stages
+from merlin.contracts import authored
+from merlin.tools.cca import stages
 from merlin.tools.cca.contracts import Observation
 from merlin.tools.cca.ranking import Candidate, rank
 
 
-def test_renamed_provider_is_pinned_and_report_paths_cannot_supply_code(tmp_path, monkeypatch):
+def test_renamed_design_ignores_executable_siblings(tmp_path, monkeypatch):
+    from pathlib import Path
+    import shutil
+    from merlin.contracts.isa.command_binding import binding_document
+
+    original = Path(__file__).resolve().parents[4] / "examples/designs/mx_gemmini/spec"
+    expected = binding_document(original)
+    spec = tmp_path / "third_array/spec"
+    shutil.copytree(original, spec)
     monkeypatch.setattr(authored, "_DESIGNS", tmp_path)
-    monkeypatch.setattr(providers, "_DESIGNS", tmp_path)
-    package = tmp_path / "third_array/spec/publication"
-    package.mkdir(parents=True)
-    (package.parent / "__init__.py").touch()
-    (package / "__init__.py").write_text(
-        "from merlin.tools.cca.ports import Hooks\nfrom .mapping import coordinates\n"
-        "def provide(): return Hooks(bind_image=coordinates)\n")
-    code = package / "mapping.py"
-    code.write_text("def coordinates(tile): return tile // 3\n")
-    spec = {"target": "third_array", "publication_sha256": providers.identity("third_array", "publication")}
-    assert ports.hooks(spec).bind_image(8) == 2
-    assert ports.hooks({"path": str(package), "target": "unknown"}).bind_image is None
-    with pytest.raises(ValueError, match="changed"):
-        ports.hooks(spec | {"target": "../third_array"})
-    code.write_text("raise AssertionError('untrusted source executed')\n")
-    with pytest.raises(ValueError, match="changed"):
-        ports.hooks(spec)
-    (package / "indirect.py").symlink_to(code)
-    with pytest.raises(ValueError, match="indirect"):
-        providers.identity("third_array", "publication")
+    for name in ("effects", "tiles", "numerics", "publication"):
+        package = spec.parent / "providers" / name
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("raise AssertionError('foreign code executed')")
+    assert binding_document(spec) == expected
 
 
 def test_mlir_has_ssa_edges_and_preserves_dynamic_issue_ids(tmp_path):
@@ -123,4 +116,4 @@ def test_bundled_designs_have_no_legacy_analysis_providers():
     for spec in designs.glob("*/spec"):
         for path in (spec.parent / "cca.json", spec / "cca.json", spec / "cca"):
             assert not path.is_symlink() and not path.exists(), path
-    assert set(ports.Hooks.__annotations__) == {"bind_image", "bind_connected", "timing", "replay_arm"}
+        assert not (spec.parent / "providers").exists()

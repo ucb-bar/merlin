@@ -4,7 +4,8 @@ from collections import Counter
 from itertools import zip_longest
 from math import prod
 
-from merlin.compiler.frontend import ir
+from xdsl.dialects.builtin import TensorType
+
 from merlin.contracts.isa.encoding import decode, decode_payload, encode_payload
 from merlin.contracts.isa.policy import forbidden
 from merlin.contracts.numerics.readout import SCALED, scale_bits
@@ -27,8 +28,10 @@ def _readout(design, dispatch, conv):
     """Bind the emitter's ABI to a checked, exact structured window body."""
     # The checked native host graph materializes canonical NHWC and tap-major
     # weights and restores any source result transpose after the device call.
-    inputs = [ir.element_type(value.type) for value in dispatch.call.operands]
-    output = [ir.element_type(value.type) for value in dispatch.call.results]
+    def elements(values):
+        return [str(v.type.element_type) if isinstance(v.type, TensorType) else None for v in values]
+
+    inputs, output = elements(dispatch.call.operands), elements(dispatch.call.results)
     if (inputs, output) == (["i8", "i8"], ["i32"]):
         return "raw"
     if ((inputs, output) == (["i8", "i8", "i32"], ["i8"])

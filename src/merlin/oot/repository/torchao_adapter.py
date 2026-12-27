@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-from merlin.contracts.providers import require
 from merlin.contracts import load_design
 from merlin.contracts.numerics.recipes import recipe
 
@@ -29,7 +28,7 @@ def _floating(design, mapping, options):
 def _block_scaled(design, options):
     if "projection_formats" not in design.numerics["policy"]:
         raise ValueError("the design does not declare block-scaled operands")
-    BlockScaledMatmul = require(design.name, "references", "block")().BlockScaledMatmul
+    from merlin.compiler.quantization.block import BlockScaledMatmul
 
     return BlockScaledMatmul(design, **options)
 
@@ -46,11 +45,11 @@ def quantization_profile(spec, mapping, *, design_sha256, **options):
         return {"scope": "logical_host_arithmetic", "activation": adapter.activation.element,
                 "weight": adapter.weight.element, "scale": "f8E8M0FNU", "block_size": adapter.activation.block_size}
     if design.reduction_policy(mapping).get("model", {}).get("engine") == "anchored_integer_dot":
-        calibrated = require(design.name, "references", "calibrated")()
+        from merlin.compiler.quantization import anchored as calibrated
 
         if options:
             raise ValueError("anchored numerical parameters come from the spec and calibration operands")
-        return {"recipe": calibrated.recipe(design), "policy": design.reduction_policy(mapping)}
+        return {"recipe": calibrated.recipe(design, mapping), "policy": design.reduction_policy(mapping)}
     adapter = _floating(design, mapping, options)
     return {"recipe": adapter.recipe, "cast": adapter.profile, "operand_scale": adapter.scale,
             "packed_format": adapter.signature.packed_format, "lane_precision": adapter.signature.lane_precision}
@@ -75,10 +74,10 @@ def build_quantizer(spec, mapping, *, design_sha256, model=None, calibration_inp
         return _block_scaled(design, options).quantizer()
 
     if design.reduction_policy(mapping).get("model", {}).get("engine") == "anchored_integer_dot":
-        CalibratedMatmul = require(design.name, "references", "calibrated")().CalibratedMatmul
+        from merlin.compiler.quantization.anchored import CalibratedMatmul
 
         if calibration_inputs is None or options:
             raise ValueError("the anchored quantizer requires a logical calibration operand pair")
-        return CalibratedMatmul(design, *calibration_inputs).quantizer()
+        return CalibratedMatmul(design, mapping, *calibration_inputs).quantizer()
 
     return _floating(design, mapping, options).quantizer()

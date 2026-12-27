@@ -4,9 +4,9 @@ from math import prod
 from pathlib import Path
 
 from xdsl.dialects import builtin, func, memref
-from xdsl.parser import Parser
 from xdsl.rewriter import Rewriter
 
+from merlin.common.xdsl_parse import DenseFloatParser
 from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.canonical import eliminate_dead
 from merlin.compiler.normalize.cse import eliminate_common
@@ -34,7 +34,7 @@ def _reserve_globals(text):
                 line = line.replace(' <{nontemporal = false}>', '')
             other.append(line)
             continue
-        op = Parser(context, line).parse_operation()
+        op = DenseFloatParser(context, line).parse_operation()
         if not isinstance(op, memref.GlobalOp) or op.sym_name.data in globals_:
             raise ValueError("a host constant must have one tracked global declaration")
         globals_[op.sym_name.data] = op.type, line
@@ -91,14 +91,14 @@ def merge_loops(function):
 
 
 def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes=1,
-              reuse_host_temporaries=False, timeout=300):
+              reuse_host_temporaries=False, join_in_place=False, timeout=300):
     """Keep fixed host temporaries in a caller-owned arena and lower all remaining host IR."""
     from merlin.infra.mlir import tensor_to_llvm
     from merlin.infra.processes import run
     from merlin.compiler.global_opt.host_contraction import block_host_contractions
     from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.artifact import llvm_tool
-    from merlin.runtime.host_math import clamp_before_rounding, widen_strict_exp
+    from merlin.runtime.host_math import clamp_before_rounding, move_bf16_as_integers, widen_strict_exp
     from merlin.runtime.host_phase import place_host_temporaries
     from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
@@ -119,7 +119,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     module.verify()
     source.write_text(ir_text(module))
 
-    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=expand_bf16, fuse_host=True)
+    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=expand_bf16, fuse_host=True, join_in_place=join_in_place)
     boundary = "buffer-deallocation-pipeline,"
     ahead, tail = pipeline.split(boundary, 1)
     buffered = directory / "buffers.mlir"
@@ -157,6 +157,8 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     final = directory / "host.llvm.mlir"
     run([tool, buffered, f"--pass-pipeline=builtin.module({tail}", "-o", final],
         timeout=timeout, log=directory / "host-lowering.log")
+    if expand_bf16:
+        final.write_text(move_bf16_as_integers(final.read_text()))
     if temporary_bytes and public is not None and public.data != "public":
         raise ValueError("a native entry using scratch must be public")
     return final, temporary_bytes
@@ -180,7 +182,8 @@ def compile_host_graph(module, directory: Path, tools, *, timeout=300):
     profile = tools.profile or HostProfile()
     final, scratch = bufferize(module, directory / "host.mlir", directory, expand_bf16=profile.expand_bf16,
                                contraction_lanes=profile.contraction_lanes,
-                               reuse_host_temporaries=profile.reuse_host_temporaries, timeout=timeout)
+                               reuse_host_temporaries=profile.reuse_host_temporaries,
+                               join_in_place=profile.join_in_place, timeout=timeout)
     name = "forward_with_scratch" if scratch else "forward"
     host = assemble_llvm(final, directory / "host.o", parameter_count=count + bool(scratch), entry=name,
                          target_triple=profile.target_triple, object_flags=profile.object_flags,

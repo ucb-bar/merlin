@@ -6,7 +6,7 @@ from math import prod
 from merlin.common.digest import canonical_sha256
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot
 from merlin.contracts.numerics.formats import mapping_formats
-from merlin.contracts.numerics.recipes import ACTIVATION_OBSERVERS, recipe
+from merlin.contracts.numerics.recipes import recipe
 from merlin.testgen.workload.study_geometry import (
     AXES, attention_batch_cases, attention_candidates, contraction_shape_cases, convolution_candidates, physical_shape_cases,
 )
@@ -73,12 +73,12 @@ def integer_recipe_pairs(design, mapping, capture_count):
     full = next(grid for grid in formats["integer_grids"] if grid["full_port_width"])
     if full["format"] not in accepted:
         return {}
-    exit_name = formats["static_int8_adapter"]["readout"]
-    width = formats["readouts"][exit_name]["binding"]["scale_columns"]
-    defaults = {"observer": ACTIVATION_OBSERVERS[0], "quant_format": full["format"], "weight_scale_columns": width}
+    observers = formats["static_int8_adapter"]["activation_observers"]
+    widths = formats["static_int8_adapter"]["weight_scale_columns"]
+    defaults = {"observer": observers[0], "quant_format": full["format"], "weight_scale_columns": widths[0]}
     arms = [defaults]
-    arms.extend(defaults | {"observer": other} for other in ACTIVATION_OBSERVERS[1:])
-    arms.append(defaults | {"weight_scale_columns": 1})
+    arms.extend(defaults | {"observer": other} for other in observers[1:])
+    arms.extend(defaults | {"weight_scale_columns": width} for width in widths[1:])
     # The extreme supported widths exercise a changed range in each operand independently.
     grids = [row for row in formats["integer_grids"] if row["format"] in accepted]
     for role, other in (("weight_bits", "activation_bits"), ("activation_bits", "weight_bits")):

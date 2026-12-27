@@ -22,7 +22,6 @@ from merlin.infra import phase_usage
 from merlin.common.digest import sha256_text, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.infra.toolchains import ToolNotFound
-from merlin.oot.designs import constructing_compiler
 from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED_INPUTS, MANIFEST, OUTPUT, load
 from merlin.runtime.artifact import check_artifact
 
@@ -83,7 +82,12 @@ def _own_folders(jail: CompileSandbox | None, values: dict):
     with contextlib.ExitStack() as stack:
         if jail is not None:
             own = jail.writable or (Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="merlin-confined-"))),)
-            jail = replace(jail, writable=(*([Path(values["out"]).resolve()] if "out" in values else []), *own))
+            # A second writable mount below scratch would shadow the empty output
+            # directory with sandbox placeholders, preventing atomic publication.
+            output = Path(values["out"]).resolve() if "out" in values else None
+            if output and not any(output.is_relative_to(path.resolve()) for path in own):
+                own = (output, *own)
+            jail = replace(jail, writable=own)
         yield jail
 
 
@@ -96,8 +100,8 @@ def _compile_env(repo, values, env, *, temporary_parent=None):
     for name in (phase_usage.LOG_ENV, "MERLIN_PROGRESS_TIER", "MERLIN_ROUND_DIR", "MERLIN_SNAPSHOT_DIGEST", "MERLIN_DEVELOPMENT_PROGRESS"):
         environment.pop(name, None)
     descriptor = repo / "compiler-provider.json"
-    if constructing_compiler(environment) and descriptor.exists():
-        raise ValueError("this experiment requires the agent's target lowering in its own repository")
+    if descriptor.exists() or descriptor.is_symlink():
+        raise ValueError("a compiler must implement target lowering in its own repository")
     if environment.get("MERLIN_COMPILER_PROFILE") == "native":
         environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
         environment.pop("PYTHONPATH", None)
@@ -105,17 +109,6 @@ def _compile_env(repo, values, env, *, temporary_parent=None):
         return
     design = environment.get("MERLIN_OOT_DESIGN")
     environment.pop("MERLIN_DISPATCH_CANDIDATES", None)
-    if descriptor.is_file():
-        from merlin.oot.designs import backend_source
-
-        provider = json.loads(descriptor.read_text())
-        target = load(repo).target
-        if provider != {"schema": "merlin.oot.compiler_provider.v1", "target": target}:
-            raise ValueError("compiler provider descriptor differs from the repository target")
-        root = backend_source(target)
-        if not root.is_dir():
-            raise ValueError(f"backend checkout is unavailable: {root}")
-        environment["PYTHONPATH"] = os.pathsep.join(filter(None, (str(root), environment.get("PYTHONPATH"))))
     if not design or "input" not in values or "context" in values:
         yield environment
         return

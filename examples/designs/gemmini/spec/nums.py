@@ -1,25 +1,24 @@
 """Signed mesh arithmetic. Port annotations are signed bit widths."""
 
-from dataclasses import dataclass
-
 from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 from merlin.contracts.numerics.integer import (
-    Readout,
-    equation,
-    saturate,
-    scale_binary32,
-    shift_even,
-    signed_reduction,
+    Readout, SerialDot, equation, saturate, scale_binary32, shift_even, signed_reduction,
 )
+from merlin.contracts.numerics.quantizer import SymmetricQuantization
 
 OPERAND_BITS, PARTIAL_SUM_BITS, ACCUMULATOR_BITS = 8, 20, 32
 
+# q = clamp(round_even(x / scale), lo, hi). Activations use the full signed
+# range. Weights omit the unpaired minimum. First choice in each list is the default.
+QUANTIZATION = SymmetricQuantization(
+    activation_observers=("histogram", "minmax"),
+    weight_observer="minmax",
+    weight_groups=("readout", "channel"),
+)
 
-@dataclass(frozen=True)
-class GemminiNumerics:
+
+class GemminiNumerics(SerialDot):
     """A MAC wraps at 20 bits. The accumulator adds signed 32-bit partial results."""
-
-    lanes: int
 
     @equation
     def mac(a: OPERAND_BITS, b: OPERAND_BITS, previous: PARTIAL_SUM_BITS) -> PARTIAL_SUM_BITS:
@@ -32,13 +31,6 @@ class GemminiNumerics:
     @equation
     def full_readout(accumulator: ACCUMULATOR_BITS) -> ACCUMULATOR_BITS:
         return accumulator
-
-    def dot(self, a, b, seed=0):
-        if len(a) != self.lanes or len(b) != self.lanes:
-            raise ValueError("both operands must span the mesh")
-        for lhs, rhs in zip(a, b):
-            seed = self.mac(lhs, rhs, seed)
-        return seed
 
     @staticmethod
     def shifted_cell_output(value, shift, propagate, previous_propagate):
@@ -61,6 +53,7 @@ def numerics(target):
     return signed_reduction(
         target=target,
         name="raw_i8",
+        quantization=QUANTIZATION,
         mac=GemminiNumerics.mac,
         add=GemminiNumerics.accumulator_add,
         readout=GemminiNumerics.full_readout,

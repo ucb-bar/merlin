@@ -35,6 +35,7 @@ from merlin.compiler.target.systolic.dense.compact import (
     _emit_lhs_panel,
     _Group,
     _groups,
+    _bound_effect,
     _static_calls,
 )
 from merlin.compiler.target.systolic.dense.plans import (
@@ -688,7 +689,7 @@ def schedule_dense_shared_rhs_panels(
         original_calls = dict(zip((id(op) for op in _static_calls(proof_body)), _static_calls(part.body), strict=True))
 
         def project_proof(call):
-            return operations[id(call)]
+            return _bound_effect(operations, call)
 
         # Derive completion groups on the panel-local proof, then restore
         # every original full-ABI instruction operand before emission.
@@ -700,7 +701,7 @@ def schedule_dense_shared_rhs_panels(
             return None
         report = verify_dense_shared_rhs(
             proof, local, blocks, resources, storages, adapter,
-            project_member=lambda call: operations[id(call)],
+            project_member=project_proof,
             retention_law=retention_law, dtypes=dtypes, static_budget=static_budget,
             external_buffers_disjoint=external_buffers_disjoint, timeout_ms=verification_timeout_ms,
             epoch_admission=epoch_admission, epoch_law=epoch_law,

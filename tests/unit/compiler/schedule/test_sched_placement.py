@@ -21,7 +21,6 @@ from merlin.compiler.schedule.commands.ir import CommandSchedule, Stage, TensorA
 from merlin.compiler.schedule.machine import Machine, Memory, Unit
 from merlin.compiler.schedule.commands.primitives import Cursor, NotApplicable, PrimitiveError, bind_bank, proof_of, stage_mem
 
-pytestmark = pytest.mark.target("gemmini", "muon")
 
 ARG = (TensorArg("a", (8,), "i8", "read"),)
 UNITS = (Unit(name="mesh", kind="systolic", queue="q"), Unit(name="simt", kind="simt", queue="q"))

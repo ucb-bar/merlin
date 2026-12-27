@@ -4,7 +4,7 @@ import pytest
 
 from merlin import library
 from merlin.tools.cca import feedback, inverse, semantic
-from examples.designs.atlas.spec.publication.timeline import _kanata
+from merlin.tools.cca.timeline import _kanata
 
 
 def test_mixed_radix_product_order_checks_every_tile():

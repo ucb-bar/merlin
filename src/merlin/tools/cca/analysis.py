@@ -346,8 +346,6 @@ def analyze(lifted, *, schedule_only=False):
     from . import block_scaled, registers
 
     spec = target.get("spec") or {}
-    if compiler and spec.get("publication_sha256"):
-        result["publication_sha256"] = spec["publication_sha256"]
     if "register_storage" in spec:
         result["register_dependencies"] = registers.register_dependencies(lifted)
     if graph := block_scaled.analyze(lifted):
@@ -596,10 +594,6 @@ def compare_observations(a, b):
             expert_copies[relation, key].append(observed)
     same_target = bool(a["target"]["spec_sha256"] and a["target"].get("facts_sha256")
                        and a["target"].get("binding_sha256") and a["target"] == b["target"])
-    different_readers = (a.get("compiler") and b.get("compiler")
-                         and a.get("publication_sha256") != b.get("publication_sha256"))
-    if different_readers:
-        same_target = False
     spatial_patterns = [row for row in b["observations"] if row["kind"] == "spatial_staging"]
     for proposed in a["observations"]:
         relation = {"repeated_copy": "retained_copy", "adjacent_transfers": "multi_block_transfer"}.get(proposed["kind"])
@@ -708,8 +702,6 @@ def compare_observations(a, b):
         hints.extend(schedule.mechanisms(a,b,contracts[0]))
     identity_gaps = [name for name in ("spec_sha256", "facts_sha256", "binding_sha256")
                      if not a["target"].get(name) or a["target"].get(name) != b["target"].get(name)]
-    if different_readers:
-        identity_gaps.append("publication_sha256")
     return {"schema": "merlin.cca_analysis", "candidate": a, "expert": b, "contract_comparison": comparison,
             **specific, "contract_differences": differences, "schedule_comparison": schedule.compare(a, b),
             "target_identity_gaps": identity_gaps,

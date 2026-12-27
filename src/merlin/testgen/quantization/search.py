@@ -8,7 +8,7 @@ from merlin.api import load_bundle, verify
 from merlin.common.digest import write_pretty_json
 from merlin.compiler.quantization.capture import check_capture
 from merlin.contracts.numerics.formats import mapping_formats, select_grid
-from merlin.contracts.numerics.recipes import ACTIVATION_OBSERVERS, recipe
+from merlin.contracts.numerics.recipes import recipe
 from merlin.oot.repository import hooks
 from merlin.oot.repository.quantization import schemes_for
 from merlin.testgen.support.dispatch import report_bundles
@@ -73,7 +73,7 @@ def compare_profiles(
         root.mkdir()
         variants = []
         baseline = None
-        for grid, observer in product(grids, ACTIVATION_OBSERVERS):
+        for grid, observer in product(grids, formats["static_int8_adapter"]["activation_observers"]):
             policy = recipe(
                 design,
                 mapping,
