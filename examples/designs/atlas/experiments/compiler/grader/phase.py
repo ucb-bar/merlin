@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from collections import Counter
+from math import prod
 from pathlib import Path
 from runpy import run_path
 
@@ -64,7 +65,24 @@ def compile_call(repo, design, device, args, expected, directory, protected):
     return image, signature, interface
 
 
-def evaluate(repo, bundle, name, out, *, group_heads=False):
+def coverage(program, study, sites, calls):
+    """Count each source product once, even if its heads run in separate images."""
+    seen = {site for call in calls for site in call["sites"]}
+    products = [s for s in sites if s["site"] in seen and s.get("role") != "softmax"]
+    candidates = [r for r in study["performance_candidates"].values() if r["program"] == program.name]
+    source = program.record["census"]["float_contractions"]
+    if sum(len(r["application_sites"]) for r in candidates) != source:
+        raise ValueError("incomplete source product census")
+    return {
+        "source_products": source,
+        "device_products": len(products),
+        "source_macs": sum(prod(r["shape_mkn"]) * r["batch"] * len(r["application_sites"]) for r in candidates),
+        "device_macs": sum(prod(map(int, s["result"]["shape"])) * int(s["args"][0]["shape"][-1]) for s in products),
+        "device_softmax": sum(s["site"] in seen and s.get("role") == "softmax" for s in sites),
+    }
+
+
+def evaluate(repo, bundle, name, out, *, group_heads=False, group_projections=False):
     program = load_bundle(bundle).program(name)
     study, pin = study_for(bundle, program)
     design = load_design(placed.ROOT / "spec")
@@ -90,7 +108,9 @@ def evaluate(repo, bundle, name, out, *, group_heads=False):
         write_pretty_json(out / "sites.json", sites)
         # Check the entire transformation against the original quantized computation.
         expected = torch.utils._pytree.tree_leaves(graph(*(x.clone() for x in inputs)))
-        devices = rule.outline_attention(graph, group=group_heads) + rule.outline_linears(graph)
+        capacity = study["storage_bytes"] if group_projections else 0
+        devices = rule.outline_attention(graph, group=group_heads)
+        devices.extend(rule.outline_linears(graph, group_bytes=capacity))
     if not devices:
         raise ValueError("no device computations in the selected phase")
 
@@ -119,7 +139,8 @@ def evaluate(repo, bundle, name, out, *, group_heads=False):
         if "rtl_cycles" in profile:
             totals["atlas_core_cycles"] += profile["rtl_cycles"]
         totals["penguin_cycles"] += row["cycles"]
-        calls.append({"image": interface.relative_to(out).parts[0], "compile_sha256": image.compile_sha256,
+        calls.append({"sites": device.source_sites, "image": interface.relative_to(out).parts[0],
+                      "compile_sha256": image.compile_sha256,
                       "verification_sha256": sha256_file(destination / "verification.json")})
         return tuple(torch.from_numpy(words).view(torch.bfloat16) for words in placed.readbacks(image, design, destination))
 
@@ -135,8 +156,9 @@ def evaluate(repo, bundle, name, out, *, group_heads=False):
         raise ValueError("phase produced no checked device calls")
     report = {"program": name, "bundle_sha256": study["bundle_sha256"], "quantization": policy,
               "panel_sha256": sha256_file(placed.ROOT / "grader/workload/panel.json"),
-              "group_heads": group_heads, "quantized_exact": True, "outputs": outputs, "images": len(images),
-              "device_only": dict(totals), "calls": calls}
+              "group_heads": group_heads, "group_projections": group_projections,
+              "quantized_exact": True, "outputs": outputs, "images": len(images),
+              "coverage": coverage(program, study, sites, calls), "device_only": dict(totals), "calls": calls}
     write_pretty_json(out / "summary.json", report)
     return report
 
@@ -147,9 +169,11 @@ def main():
     parser.add_argument("--program", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--group-heads", action="store_true", help="share proven common key, value and mask panels")
+    parser.add_argument("--group-projections", action="store_true", help="share live inputs across adjacent projections")
     args = parser.parse_args()
     repo = Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve()
-    report = evaluate(repo, args.bundle.resolve(), args.program, args.out.resolve(), group_heads=args.group_heads)
+    report = evaluate(repo, args.bundle.resolve(), args.program, args.out.resolve(),
+                      group_heads=args.group_heads, group_projections=args.group_projections)
     print(json.dumps({k: v for k, v in report.items() if k != "calls"}))
 
 
