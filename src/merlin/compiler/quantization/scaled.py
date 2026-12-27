@@ -254,7 +254,13 @@ class PackedProducts(torch.nn.Module):
         super().__init__()
         if not chains or not all(chains) or (columns and len(columns) != len(chains)):
             raise ValueError("expected nonempty products and at most one scale per result")
-        self.identity, self.chains, self.columns = identity, chains, columns
+        self.identity = identity
+        self.chains = tuple(tuple(chain) for chain in chains)
+        self.columns = tuple(columns)
+
+    def program_key(self):
+        """The complete tile graph. Live panel bytes and multipliers are arguments."""
+        return self.identity, self.chains, self.columns
 
     def forward(self, *args):
         outputs = []

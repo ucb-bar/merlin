@@ -25,6 +25,10 @@ class PackedHead(torch.nn.Module):
         self.count = count
         self.rows, self.depth, self.keys, self.channels = ((n + 31) // 32 for n in shape)
 
+    def program_key(self):
+        """Only the probability exponent is constant inside the exported head."""
+        return self.product.identity, self.shape, self.count, self.product.source["probability"]
+
     def pack(self, q, kt, v, keep):
         """Recompute each exponent over its entire logical operand on every call."""
         product = self.product

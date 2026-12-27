@@ -3,6 +3,10 @@
 Adapted from the authored export and CPU replay in incremental-migration at 1f0e21cce.
 """
 
+import json
+import os
+from copy import deepcopy
+
 import numpy as np
 
 from merlin.common.digest import write_pretty_json
@@ -15,6 +19,21 @@ from merlin.compiler.interface.tiles import (
 from merlin.compiler.quantization.capture import convert_tiles
 from merlin.verification.reference import evaluate, storage_dtype
 from merlin.verification.tile import evaluator, exact_words
+
+
+def configure_replay(captures):
+    """Match model2MLIR capture and the corpus CLI before importing Torch."""
+    profiles = {json.loads((path / "bundle.json").read_text())["environment"]["cpu_capability"] for path in captures}
+    if len(profiles) != 1:
+        raise ValueError("all workload captures must use the same ATen CPU capability")
+    profile, = profiles
+    os.environ.setdefault("ATEN_CPU_CAPABILITY", profile)
+    import torch
+
+    if torch.backends.cpu.get_cpu_capability().lower() != profile:
+        raise ValueError(f"replay these captures with ATEN_CPU_CAPABILITY={profile}")
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
 
 
 def _replay(program, arguments, observe):
@@ -34,7 +53,7 @@ def _replay(program, arguments, observe):
 
 
 def check_source(program, data, *, observe=None):
-    """Replay a pinned m2m phase and optionally observe inputs at its original ATen sites."""
+    """Check a pinned m2m phase and return its export and original user inputs."""
     import torch
 
     if "source.pt2" not in program.record["files"]:
@@ -50,10 +69,43 @@ def check_source(program, data, *, observe=None):
         if tensor is None or not exact_words(tensor.detach().numpy(), value):
             raise ValueError(f"{program.name}: PyTorch {arg.kind} {arg.target} differs from its capture")
 
-    outputs = _replay(source, arguments, observe)
+    outputs = _replay(source, [x.clone() for x in arguments], observe)
     for actual, expected in zip(outputs, data.goldens, strict=True):
         if not exact_words(actual.numpy(), expected):
             raise ValueError(f"{program.name}: saved PyTorch phase differs from its capture")
+    return source, tuple(arguments)
+
+
+def replay_outlined(model, inputs, devices, execute):
+    """Feed live device readbacks through the surrounding PyTorch graph.
+
+    The untouched device module supplies each call's reference. Give the
+    evaluator a hook-free copy to export, including on repeated invocations.
+    """
+    import torch
+
+    def bind(device):
+        program = deepcopy(device)
+
+        def replace(_, args, expected):
+            actual = execute(program, args, expected)
+            for value, golden in zip(actual, expected, strict=True):
+                if (value.dtype != golden.dtype or value.shape != golden.shape
+                        or not torch.equal(value.contiguous().view(torch.uint8), golden.contiguous().view(torch.uint8))):
+                    raise ValueError("device readback differs from the quantized computation")
+            return actual
+
+        return device.register_forward_hook(replace)
+
+    handles = []
+    try:
+        for device in devices:
+            handles.append(bind(device))
+        with torch.no_grad():
+            return torch.utils._pytree.tree_leaves(model(*inputs))
+    finally:
+        for handle in handles:
+            handle.remove()
 
 
 def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, count, observe=None, **options):
