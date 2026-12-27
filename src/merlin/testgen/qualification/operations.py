@@ -1,0 +1,66 @@
+"""Read the operation/format relation from the same contracts used by placement."""
+
+from dataclasses import asdict, dataclass
+
+from merlin.common.digest import canonical_sha256
+from merlin.contracts.dialects.virtual import virtual_tile_signatures
+from merlin.contracts.isa.operands import commands, references
+
+
+@dataclass(frozen=True)
+class Operation:
+    family: str
+    operations: tuple[str, ...]
+    formats: dict
+    semantics: str
+    semantics_sha256: str
+    instructions: tuple[str, ...]
+    geometry: tuple[int, ...]
+
+
+def operations(design):
+    """Mapping names identify implementations. Semantics refer back to the numerical contract."""
+    signatures = virtual_tile_signatures(design)
+    formats = design.numerics["formats"]
+    for name, mapping in design.software["mappings"].items():
+        key = mapping["reduction"]
+        reduction = design.numerics["reductions"][key]
+        shape = ()
+        if name in signatures:
+            m, n, k = signatures[name].mnk
+            shape = (m, k, n)
+        yield name, Operation(
+            "product", (mapping["operation"],),
+            {role: formats[reduction[role]] for role in ("operand", "partial_sum", "accumulator", "result")},
+            key, canonical_sha256(reduction), tuple(s["instruction"] for s in mapping["stages"]), shape)
+    for name, mapping in design.software.get("elementwise_mappings", {}).items():
+        key = mapping["semantics"]
+        rule = design.numerics["elementwise"][key]
+        instruction = mapping.get("instruction", {}).get("id")
+        yield name, Operation(
+            "elementwise", tuple(rule["operations"]), {"lane": formats[rule["format"]]},
+            key, canonical_sha256(rule), (instruction,) if instruction else (),
+            (mapping["max_rows"], mapping["columns"]) if "columns" in mapping else ())
+    for name, mapping in design.software.get("move_mappings", {}).items():
+        yield name, Operation("move", (name,), {key: formats[key] for key in mapping["formats"]},
+                              name, canonical_sha256(mapping), tuple(mapping["instructions"]), tuple(mapping["tile"]))
+
+
+def catalog(design):
+    """Preserve unmapped ISA forms and distinguish missing effects from stateless execution."""
+    rows, by_instruction = {}, {}
+    for name, op in operations(design):
+        if name in rows:
+            raise ValueError(f"ambiguous mapping name {name}")
+        rows[name] = asdict(op)
+        for instruction in set(op.instructions):
+            by_instruction.setdefault(instruction, []).append(name)
+    forms = {}
+    for key, _, _, form in commands(design.isa):
+        cases = form.get("cases", ())
+        forms[key] = {
+            "mappings": sorted(by_instruction.get(key.split(".")[0], ())),
+            "effects": sorted({case["op"] or "unknown" for case in cases}),
+            "persistent_reads": [ref[1:] for ref in references(cases) if ref[0] == "last"] if cases else None,
+        }
+    return {"design_sha256": design.sha256, "mappings": rows, "forms": forms}
