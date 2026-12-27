@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import math
 import secrets
 import shutil
 import subprocess
@@ -53,7 +52,7 @@ def staged_config(functional):
             ]}
 
 
-def placed_stages(functional, *, evaluation=(), soc=False):
+def placed_stages(functional, *, evaluation=()):
     """Keep the exact panels as gates while measuring the same cuts against a frozen compiler."""
     tiers = functional["grader"]["tiers"]
     gates = [tier["name"] for tier in tiers if not tier.get("final")]
@@ -63,16 +62,11 @@ def placed_stages(functional, *, evaluation=(), soc=False):
                "argv": [*timed["argv"], "--qualification"]}
     # Only the staged runner grades these, once, after the final compiler has been selected.
     final = [dict(confirm, name=name, argv=["{python}", "placed.py", f"--{name}"]) for name in evaluation]
-    measures, confirmations = [timed], [confirm]
-    if soc:
-        measures.append(dict(timed, name="soc-speed", timeout_s=4800, argv=[*timed["argv"], "--soc"]))
-        confirmations.append(dict(confirm, name="soc-confirm", timeout_s=4800, argv=[*confirm["argv"], "--soc"]))
-    return {**functional, "grader": {**functional["grader"], "tiers": [*tiers, *measures, *confirmations, *final]},
+    return {**functional, "grader": {**functional["grader"], "tiers": [*tiers, timed, confirm, *final]},
             "stages": [
                 {"name": "functional", "tiers": gates, "confirm": ["qualification"], "budget": {"max_rounds": 4}},
-                {"name": "performance", "tiers": [*gates, *(m["name"] for m in measures)],
-                 "confirm": [t["name"] for t in confirmations],
-                 "objective": {"tier": measures[-1]["name"], "metric": "speedup", "min_gain": 0.02},
+                {"name": "performance", "tiers": [*gates, "speed"], "confirm": ["confirm"],
+                 "objective": {"tier": "speed", "metric": "speedup", "min_gain": 0.02},
                  "arms": 2, "generations": 2, "experiment": {"feedback_level": "profile"},
                  "focus": ["Overlap independent operations and derive the shortest safe issue gaps.",
                            "Reduce transfers and keep live operands resident within the selected boundaries."],
@@ -104,8 +98,7 @@ def shared_capture(design, root, public, seed, source, quantizer, *, score=False
     for name, result, selection in (("separate", baseline, plan), ("retained", retained, replay)):
         write([result], root / name, selection)
         interface = root / name / result.name / "interface.mlir"
-        options = {"plan": root / name / "selected-plan.json",
-                   "useful_macs": 2 * math.prod(design.software["mappings"][MAPPING]["tile"])}
+        options = {"plan": root / name / "selected-plan.json"}
         if score and result is retained:
             options["score_group"] = "retained_weight"
         cases.append((name, interface, bundle, result.name, options))
@@ -119,10 +112,13 @@ def _continuation(design, bundle, model, quantizer, directory):
     import torch
 
     from merlin.common.digest import sha256_bytes
-    from merlin.compiler.quantization.capture import view_dtype
     from merlin.contracts.numerics.recipes import ordered_matrix_recipe
     from merlin.testgen.quantization.authored import capture_tiles
-    from merlin.testgen.quantization.floating import _model, _quantized_bytes
+    from merlin.testgen.quantization.floating import (
+        _model,
+        _quantized_bytes,
+        view_dtype,
+    )
     from merlin.verification.design_reference import bf16_bias, bf16_relu, ordered_fp8
     from merlin.verification.numerical import load_program
     from merlin.verification.tile import exact_words
@@ -188,18 +184,13 @@ def ordered_capture(design, root, public, seed, quantizer, *, epilogue="bias_rel
                     if path.exists() and path.read_text() != part:
                         path = public / f"{prefix}-{sites}.mlir"
                     path.write_text(part)
-        options = {"plan": cover / "selected-plan.json", "graph": True,
-                   "useful_macs": m * n * k * (2 if chain else 1)}
+        options = {"plan": cover / "selected-plan.json", "graph": True}
         if chain:
             options["continuation"] = _continuation(design, root / "ordered", form, quantizer,
                                                      root / "pytorch")
             options["score_group"] = "matrix_vector_chain"
         if score and fused:
             options["score_group"] = "fused_bias_relu"
-            # The synthetic projection changes x while W and its column stay fixed.
-            dispatch, = [op for op in block.ops if ir.op_name(op) == DISPATCH]
-            options["resident_inputs"] = list(range(1, len(dispatch.operands)))
-            options["soc_probe"] = True
         cases.append((cover.name, cover / "interface.mlir", root / "ordered", form, options))
     if len(cases) != (1 if chain else len(recipe["dispatches"])):
         raise ValueError(f"unexpected number of ordered {epilogue} covers: {len(cases)}")
@@ -290,7 +281,7 @@ def _cached(out, tier, identity, generate):
     write_pretty_json(out / "grader" / f"{tier}-cache.json", {"key": entry.name, "inputs": identity})
 
 
-def paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe, soc, long_attention):
+def paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe):
     from merlin.api import load_bundle
     from merlin.oot.grading.image_panel import (
         IMAGE_PANEL,
@@ -329,13 +320,11 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         record, _ = load_panel(selection)
         selection.unlink()
         # These belong to this run. Reusing frontend work must never reuse a simulator result.
-        evidence = ["facts/facts.json", "cca.json", "grader/grade.py", "grader/placed.py", "grader/speed.py", "grader/host.c",
+        evidence = ["facts/facts.json", "cca.json", "grader/grade.py", "grader/placed.py",
                     "sims/functional.json", "sims/cycle-accurate.json"]
-        if tier == "workload":
-            evidence.extend(["grader/phase.py", "starter/frontend/torchao_quantizer.py"])
         record.setdefault("evidence", []).extend(panel_member(root, out / path) for path in evidence)
         panel = root / "panel.json"
-        write_pretty_json(panel, {**record, "runner_sha256": runner, "seed": identity.get("seed", 0)})
+        write_pretty_json(panel, {**record, "runner_sha256": runner})
         pins[tier] = sha256_file(panel)
         return panel
 
@@ -349,8 +338,7 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
             # The bias + ReLU cuts already exercise both individual operations.
             for stage in sorted(bf16_vector_recipes(design, MAPPING).keys() - {"bias", "relu", "bias_relu"}):
                 cases.extend(ordered_capture(design, root / stage, public, seed, quantizer, epilogue=stage))
-            probes = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer,
-                                    recipe=recipe, long_attention=long_attention)
+            probes = emit_synthetic(design, out / "facts", root / "performance", seed, quantizer, recipe=recipe)
             cases.extend(probes)
             if public:
                 for name, interface, *_ in probes:
@@ -364,14 +352,9 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         if source:
             load_bundle(source)
             source_key = hash_tree(source)["sha256"]
-        identity = {"ordered": ordered, "seed": seed, "source": source_key, "long_attention": long_attention}
+        identity = {"ordered": ordered, "seed": seed, "source": source_key}
         panels.append(seal(tier, identity, partial(training, seed=seed, source=source)))
     check_split(*panels)
-    if soc:
-        public, private = (json.loads(path.read_text())["cases"] for path in panels)
-        if any((row.get("soc_probe"), row.get("resident_inputs")) !=
-               (private[key].get("soc_probe"), private[key].get("resident_inputs")) for key, row in public.items()):
-            raise ValueError("inconsistent SoC probes across development and qualification")
     evaluation = []
     if performance:
         from performance import emit_synthetic, emit_workload
@@ -426,53 +409,10 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         functional["name"] = "atlas-performance"
         gate["timeout_s"] = 1200
         task += PERFORMANCE_TASK
-        if "softmax" in inputs["quantization"]:
-            task += ATTENTION_TASK.format(**inputs["quantization"])
-    if soc:
-        task += SOC_TASK
     tiers.append({**gate, "name": "qualification", "final": True, "argv": [*gate["argv"], "--qualification"]})
     (out / "task.md").write_text(task + (HERE / "scheduling.md").read_text())
     write_pretty_json(out / "run.json", functional)
-    write_pretty_json(out / "staged.json", placed_stages(functional, evaluation=evaluation, soc=soc))
-
-
-ATTENTION_TASK = """
-## Connected attention
-
-For prov.softmax = "{softmax}" the entire function is one required image.
-Follow the SSA from the scaled MXU1 score tiles, through the row operations,
-to the FP8 operands of the second MXU1 products. Query heads can share the same
-key, value and mask operands. Each score scale includes its own query exponent
-and the attention factor. BF16 matrix inputs are live +infinity/-infinity masks in
-column halves. Take the minimum, reduce the maximum across all key panels of
-each row, subtract, exponentiate, and reduce each panel's row sum. Add sums in
-key order, multiply by the reciprocal, then pack at exponent {probability}. Use the native
-BF16 row reductions, VPU arithmetic and device conversion. The expanded math
-specifies the rounding. Never pass BF16 column halves directly as row-major FP8.
-Only the final scaled PV results may leave Atlas. Derive panel counts from the IR.
-Fully masked SDPA rows produce zero. When scores exceed the register budget,
-VMEM can hold live BF16 panels between the row reductions. The pressure case,
-when present, checks correctness only. The short attention case is timed.
-"""
-
-
-SOC_TASK = """
-## Shuttle and Atlas timing
-
-The performance objective is the geometric mean of paired SoC RTL speedups for
-the fused MXU0 bias and ReLU, the shared-input projection, the scaled MXU1 grid
-and any connected attention head.
-Penguin probes still have their own confirmation. Both tiers require a 2% gain
-on independent operands with no regression on any scored program.
-
-Read the soc-speed profiles. Stage refreshes live inputs, including both sides
-of attention and its scale. Stored weights and bias stay in host DRAM.
-Upload writes the emitted words to IMEM. Launch_wait
-includes synchronization and all Atlas DMA and compute. Readback copies the
-returned tensors. The sum of these four phases on the repeated call is scored.
-Setup and the first call are reported separately. Optimize the emitted program,
-including code size, reuse and overlap. The grader owns all host code.
-"""
+    write_pretty_json(out / "staged.json", placed_stages(functional, evaluation=evaluation))
 
 
 ORDERED_TASK = """
@@ -511,12 +451,10 @@ For an unselected edge read out the BF16 partial with VMATPOP_BF16_MXU1 and
 reload that pair with VMATPUSH_ABF16_MXU1 before the accumulating product.
 Leave independently returned chains free to interleave.
 The layout and slot rules above apply to every argument and result in signature order.
-The host has already encoded and padded the operands. Return the selected BF16
-results. If a tile feeds a scale dispatch, apply the shared column once after
-the final K panel, in the same image. Leave other readouts unscaled. Only final
-results may be written to DRAM. A host operation between programs is a hard boundary.
+The host has already encoded and padded the operands. Return the raw unscaled BF16
+results. A host operation between programs is a hard boundary.
 
-Every check must pass. Five base kernels contribute equally to the geometric mean of strict
+Every check must pass. Five kernels contribute equally to the geometric mean of strict
 Penguin device speedups. They are the retained MXU0 pair, fully fused bias and ReLU,
 a long MXU1 reduction, shared activations and shared weights. The other placements,
 DMA wrap and bank capacity are correctness checks. Optimize movement, operand residency
@@ -525,8 +463,6 @@ and issue order. Never choose a schedule from tensor values or hard-code grid si
 The DRAM slot stride is not the required VMEM footprint. Reductions can outlive
 a bank's worth of operands. Recycle staging space after the last use and DMA
 completion, including when a later consumer needs the same input again.
-Use the work and DMA profiles to distinguish logical dispatches from device
-launches and repeated reads. Padded MACs do not increase the useful work.
 """
 
 
@@ -591,7 +527,7 @@ def add_shared_schedule(out, functional):
 
 
 def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workload=None, atlas_core=None,
-            shared_schedule=False, sweep=False, recipe=None, soc=False, long_attention=False):
+            shared_schedule=False, sweep=False, recipe=None):
     """Prepare the original product or the placed programs from the same design and facts."""
     if performance:
         bundles, ordered = bundles or [], True
@@ -599,21 +535,13 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
         raise ValueError("--workload and --sweep require --performance")
     if recipe is not None and not performance:
         raise ValueError("--recipe requires --performance")
-    if soc and not performance:
-        raise ValueError("--soc requires --performance")
-    if long_attention and (not performance or recipe != "tile_vpu"):
-        raise ValueError("--long-attention requires --performance --recipe tile_vpu")
     if out.exists():
         raise FileExistsError(out)
     out.mkdir(parents=True)
     shutil.copyfile(HERE / "instructions.md", out / "instructions.md")
     for name in ("grader", "sims", "facts"):
         (out / name).mkdir()
-    graders = ["grade.py", "speed.py", "host.c"]
-    if bundles is not None:
-        graders.append("placed.py")
-    if workload:
-        graders.append("phase.py")
+    graders = ("grade.py", "speed.py", "mxu0_host.c") if bundles is None else ("grade.py", "placed.py")
     for name in graders:
         shutil.copyfile(HERE / "grader" / name, out / "grader" / name)
     for name in ("functional.json", "cycle-accurate.json"):
@@ -632,14 +560,7 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
         functional["codex"]["deny_read"].append(str(atlas_core.resolve()))
     # The public-check broker can start without the operator's simulator environment.
     penguin = declarations.option(out / "sims", "penguin-functional")
-    variables = set(penguin.variables())
-    if soc:
-        from merlin.runtime.toolchain import Tools
-
-        simulator = declarations.option(out / "sims", "verilator-atlas")
-        declarations.check(build(simulator), Tools.find())
-        variables.update((*simulator.variables(), "MERLIN_EXT_CHIPYARD", "RISCV"))
-    write_env(out / ".env", {key: str(Path(value).resolve()) for key in sorted(variables)
+    write_env(out / ".env", {key: str(Path(value).resolve()) for key in penguin.variables()
                              if (value := designs.env(key, ATLAS))})
     declarations.check(build(penguin), None)
     spec, starter = out / "spec", out / "starter"
@@ -655,8 +576,7 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
     subprocess.run([*cli, "oot", "check", starter, "--design", spec], check=True)
     if bundles is not None:
         workloads = [workload] if isinstance(workload, Path) else (workload or [])
-        return paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe, soc,
-                      long_attention)
+        return paired(out, spec, functional, bundles, penguin, ordered, performance, workloads, sweep, recipe)
     write_pretty_json(out / "run.json", functional)
     write_pretty_json(out / "staged.json", staged_config(functional))
     design = load_design(spec)
@@ -701,10 +621,7 @@ if __name__ == "__main__":
     parser.add_argument("--performance", action="store_true",
                         help="grade hardware-sized synthetic kernels, including shared weights and ordered covers")
     parser.add_argument("--recipe", help="MXU1 scale recipe for performance probes from the numerical spec")
-    parser.add_argument("--long-attention", action="store_true",
-                        help="require connected SDPA at the BF16 score register limit with --recipe tile_vpu")
     parser.add_argument("--sweep", action="store_true", help="evaluate the private shape sweep after selection")
-    parser.add_argument("--soc", action="store_true", help="optimize placed probes on pinned Shuttle and Atlas RTL")
     parser.add_argument("--workload", type=Path, action="append", metavar="BUNDLE",
                         help="evaluate a private FP32 capture after selection, repeat for additional workloads")
     args = parser.parse_args()
@@ -715,9 +632,9 @@ if __name__ == "__main__":
     if (args.ordered or args.atlas_core) and args.shared_rhs is None and not args.performance:
         parser.error("--ordered and --atlas-core require --shared-rhs or --performance")
     if args.workload:
-        from merlin.testgen.quantization.authored import configure_replay
+        from performance import configure_replay
 
         configure_replay(args.workload)
     prepare(args.out.resolve(), args.facts.resolve(), args.shared_rhs, args.ordered, performance=args.performance,
             workload=args.workload, atlas_core=args.atlas_core, shared_schedule=args.shared_schedule, sweep=args.sweep,
-            recipe=args.recipe, soc=args.soc, long_attention=args.long_attention)
+            recipe=args.recipe)

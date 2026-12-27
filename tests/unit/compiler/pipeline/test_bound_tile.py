@@ -127,7 +127,6 @@ def test_selected_weight_edge_needs_the_same_ssa_weight_and_dynamic_push():
     from merlin.compiler.interface.materialize import stamp
     from merlin.compiler.interface.tiles import reuse_options, select_reuse, tile_op
     from merlin.compiler.placement import PlacementError
-    from merlin.compiler.schedule.program import tile_plans
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
     mapping = "mxu0_matmul"
@@ -144,12 +143,6 @@ def test_selected_weight_edge_needs_the_same_ssa_weight_and_dynamic_push():
     stamp(module, "forward", {design.name: design.sha256})
     options = reuse_options(fn, [design], "program")
     edge, = options
-    joined, split = tile_plans(module, design)
-    assert joined[0].module is module
-    assert [part.inputs for part in split] == [(0, 2), (1, 2)]
-    select_reuse(module, options, [edge["id"]])
-    assert not tile_plans(module, design)  # Splitting would discard the selected push.
-    select_reuse(module, options, [])
     key = edge["id"]
     for invalid in ([key, key], [reuse_options(fn, [design], "other")[0]["id"]]):
         with pytest.raises(PlacementError, match="unknown or duplicate"):
@@ -175,74 +168,6 @@ def test_selected_weight_edge_needs_the_same_ssa_weight_and_dynamic_push():
     tiles[1].operands[1] = left
     with pytest.raises(InterfaceError, match="legal residency edge"):
         verify(module, [design])
-
-
-def test_launch_choices_follow_shared_operands_and_preserve_the_whole_reduction():
-    from xdsl.dialects import builtin, func, tensor
-    from xdsl.ir import Block, Region
-
-    from merlin.compiler.interface.materialize import stamp
-    from merlin.compiler.interface.tiles import (
-        REUSE,
-        reuse_options,
-        select_reuse,
-        tile_op,
-    )
-    from merlin.compiler.placement.experiment import TrialUnavailable
-    from merlin.compiler.schedule.program import compare_tile_plans, tile_plans
-
-    design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    mapping = "mxu1_matmul"
-    tile = ir.entry_function(ir.parse(tile_program(design, mapping)))
-    a, w = tile.function_type.inputs
-    inputs = [a, a, w, w, w, w]
-    block = Block(arg_types=inputs)
-    results = []
-    for i in (2, 3, 4, 5):
-        first = tile_op(design, mapping, [block.args[0], block.args[i]])
-        last = tile_op(design, mapping, [block.args[1], block.args[i], first.results[0]])
-        block.add_ops([first, last])
-        results.append(last.results[0])
-    block.add_op(func.ReturnOp(*results))
-    fn = func.FuncOp("forward", (inputs, [v.type for v in results]), Region(block))
-    module = builtin.ModuleOp([fn])
-    stamp(module, "forward", {design.name: design.sha256})
-    options = reuse_options(fn, [design], "program")
-    select_reuse(module, options, [e["id"] for e in options if e["kind"] == "retain_rounded_partial"])
-    original = ir.print_generic(module)
-    plans = tile_plans(module, design)
-    assert [len(plan) for plan in plans] == [1, 2, 4]
-    assert plans[1][1].inputs == (0, 1, 4, 5)
-    for plan in plans:
-        assert [i for g in plan for i in g.outputs] == list(range(4))
-        for g in plan:
-            assert verify(g.module, [design])["dispatches"]["atlas"] == 2 * len(g.outputs)
-            assert len(g.module.attributes[REUSE]) == len(g.outputs)
-    assert original == ir.print_generic(module)
-
-    def measure(plan):
-        if len(plan) == 1:
-            raise TrialUnavailable("insufficient instruction memory")
-        return {"cycles": len(plan)}
-
-    winner, report = compare_tile_plans(plans, measure)
-    assert winner is plans[1] and report["status"] == "confirmed_on_runner"
-    assert "instruction memory" in report["comparisons"][0]["refusal"]
-    winner, _ = compare_tile_plans(plans, lambda _: {"cycles": 1})
-    assert winner is plans[-1]
-    winner, report = compare_tile_plans(plans, lambda plan: {"cycles": len(plan), "passed": len(plan) == 4})
-    assert winner is plans[-1] and report["status"] == "no_comparable_measurement"
-    # Never split across a host action, reorder returns or treat matching types as shared SSA.
-    block.last_op.operands = tuple(reversed(results))
-    assert not tile_plans(module, design)
-    block.last_op.operands = results
-    barrier = tensor.EmptyOp([], results[0].type)
-    block.insert_op_after(barrier, results[0].owner)
-    assert not tile_plans(module, design)
-    block.erase_op(barrier)
-    for i, op in enumerate(list(block.ops)[:-1]):
-        op.operands[0] = block.args[2 + i // 2]
-    assert not tile_plans(module, design)
 
 
 def test_seeded_contract_domain_and_ordered_probe_routing():

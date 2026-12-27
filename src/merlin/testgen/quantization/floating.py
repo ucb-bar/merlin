@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 
-from merlin.compiler.quantization.capture import write_capture
 from merlin.contracts.dialects.tile_runner import run
 from merlin.contracts.dialects.virtual import tile_product, virtual_files
 from merlin.contracts.numerics.recipes import (
@@ -90,6 +89,36 @@ def capture_shared_rhs(design, mapping, directory, seed, *, quantizer=None):
     converted = convert(export, inputs)
     converted.module.verify()
     write_capture(directory, "shared_rhs", converted, expected, recipe=recipe, export=export)
+
+
+def write_capture(directory, name, converted, outputs, *, recipe=None, export=None):
+    """Keep typed arguments and independent CPU results in the standard frontend bundle."""
+    from m2m.bundle import validate_bundle, write_manifest, write_program
+    from m2m.inspect import census
+
+    from merlin.common.digest import sha256_file, write_pretty_json
+
+    entry = write_program(directory / "programs" / name, mlir_text=converted.mlir_text,
+                          arguments=converted.arguments, outputs=outputs)
+    if export is not None:
+        import torch
+
+        path = directory / "programs" / name / "program.pt2"
+        torch.export.save(export, path)
+        entry["files"][path.name] = {"sha256": sha256_file(path), "bytes": path.stat().st_size}
+    manifest = {
+        "format": "as_authored", "workload": {"name": name},
+        "programs": [{"name": name, "dir": f"programs/{name}", **entry,
+                      "census": census(converted.module), "aten_ops": converted.aten_ops,
+                      "original_aten_sites": converted.original_aten_sites,
+                      "deployed_aten_sites": converted.original_aten_sites}],
+    }
+    if recipe:
+        write_pretty_json(directory / "recipe.json", recipe)
+        manifest["quantization"] = {"recipe": {"path": "recipe.json", "schema": recipe["schema"],
+                                               "sha256": sha256_file(directory / "recipe.json")}}
+    write_manifest(directory, manifest)
+    validate_bundle(directory)
 
 
 def floating_witness(design, mapping, form, shape, seed):
@@ -313,6 +342,20 @@ def _model(recipe, *, raw=False, stages=(), logical=False):
             return a, b, ordered_product(a, b if recipe["transpose_weights"] else b.T)
 
     return OrderedProduct()
+
+
+def view_dtype(operands, meta, node_name):
+    """model2MLIR decomposition for the equal-width views used by the BF16 readout."""
+    from m2m.ir.decompositions import _pointwise
+    from xdsl.dialects import arith
+
+    def bitcast(args, dtype):
+        if {str(args[0].type), str(dtype)} != {"f32", "i32"}:
+            raise ValueError(f"{node_name}: expected a binary32 word view")
+        op = arith.BitcastOp(args[0], dtype)
+        return [op], op.result
+
+    return _pointwise(operands, meta, bitcast, family="bitcast")
 
 
 def _inputs(recipe):

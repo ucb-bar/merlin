@@ -24,13 +24,9 @@ def _single_reader(node):
     return next(iter(node.users)) if len(node.users) == 1 else None
 
 
-def attention_products(graph, *, admit=None, include_softmax=False):
+def attention_products(graph, *, admit=None):
     """Identify an explicit QK, softmax, PV pair, keeping the original mask and scale."""
     from m2m.quantize.attention import softmax_produced
-
-    def one_consumer(value):
-        # Export can insert a shape/dtype assertion before the cast to the PV dtype.
-        return sum(_op(user) != "aten._assert_tensor_metadata.default" for user in value.users) == 1
 
     products = {"aten.matmul.default", "aten.bmm.default"}
     roles = {}
@@ -38,14 +34,11 @@ def attention_products(graph, *, admit=None, include_softmax=False):
         if _op(node) not in products or not softmax_produced(node.args[0]):
             continue
         score = node.args[0]
-        private = include_softmax and one_consumer(score)
         while _op(score) not in ("aten.softmax.int", "aten._softmax.default"):
             score = score.args[2 if _op(score) == "aten.where.ScalarSelf" else 0]
-            private = private and one_consumer(score)
         shape = _float_shape(score)
         if len(shape) < 2 or score.args[1] not in (-1, len(shape) - 1):
             continue
-        normalizer = score
         score = score.args[0]
         # Follow only the score path. Do not infer attention from two nearby
         # products, or cross into another product supplying the mask.
@@ -57,8 +50,6 @@ def attention_products(graph, *, admit=None, include_softmax=False):
         if (_op(score) in products and _float_shape(score) == shape and _float_shape(node.args[0]) == shape
                 and (admit is None or (admit(score) and admit(node)))):
             roles[score], roles[node] = "qk", "pv"
-            if private:
-                roles[normalizer] = "softmax"
     return roles
 
 

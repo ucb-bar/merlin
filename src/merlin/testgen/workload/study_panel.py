@@ -76,33 +76,28 @@ def _cover(candidates, obligations):
 
 
 def window_indices(size, step, *, complete=False, reuse=False):
-    """Keep the tail when sampling a pair of adjacent output tiles."""
+    """Keep full rows for a connected product, otherwise isolate alignment, reuse or a tail."""
     count = (size + step - 1) // step
     if complete:
         return range(count)
-    width = min(count, 2 if reuse else 1)
-    start = count - width if size % step else 0
-    return range(start, start + width)
+    if reuse:
+        return range(min(2, count))
+    last = count - 1 if size % step else 0
+    return range(last, last + 1)
 
 
-def _window_cost(shapes, tile, *, complete, reuse_rows=False, reuse_columns=False):
+def _window_cost(shapes, tile, *, complete, reuse):
     """Count the actual tile work and storage, charging shared inputs only once."""
     tm, tk, tn = tile
     cost, footprints = 0, []
     for i, (m, k, n) in enumerate(shapes):
-        rows = len(window_indices(m, tm, complete=complete, reuse=reuse_rows))
-        cols = len(window_indices(n, tn, complete=complete, reuse=reuse_columns))
+        rows = len(window_indices(m, tm, complete=complete, reuse=reuse))
+        cols = len(window_indices(n, tn, complete=complete))
         depth = (k + tk - 1) // tk
         cost += rows * cols * depth
         lhs = rows * tm * depth * tk if complete or i == 0 else 0
         footprints.append(lhs + cols * tn * depth * tk + 2 * rows * cols * tm * tn)
     return cost, max(footprints) if complete else sum(footprints)
-
-
-def window_macs(windows):
-    """Count unpadded multiply-accumulates, once per distinct output window."""
-    return sum((row["rows"][1] - row["rows"][0]) * (row["columns"][1] - row["columns"][0]) * row["logical_k"]
-               for row in windows)
 
 
 def _candidates(programs, tile, capacity):
@@ -128,28 +123,14 @@ def _candidates(programs, tile, capacity):
                 selection.append(row["shared_lhs"][0])
             shapes = [products[i]["shape_mkn"] for i in selection]
             tails = [a for a, x, t in zip("mkn", shape, tile, strict=True) if x % t]
-            # Sibling products already share their left operand. For a single dense
-            # product, expose the same reuse across columns if both outputs fit.
-            reuse_rows = not tails and len(selection) == 1 and m > tile[0]
-            reuse_columns = not batched and len(selection) == 1 and n > tile[2]
-            cost, peak = _window_cost(shapes, tile, complete="parent" in row,
-                                      reuse_rows=reuse_rows, reuse_columns=reuse_columns)
-            # Leave room for a BF16 scale per output. Extra columns must not
-            # force a host readout that the original sample could avoid.
-            scale_bytes = 2 * tile[0] * tile[2]
-            outputs = (2 if reuse_rows else 1) * (2 if reuse_columns else 1)
-            if reuse_columns and peak + outputs * scale_bytes > capacity:
-                reuse_columns = False
-                cost, peak = _window_cost(shapes, tile, complete=False, reuse_rows=reuse_rows)
-            if reuse_rows and not reuse_columns and peak + 2 * scale_bytes > capacity:
-                reuse_rows = False
-                cost, peak = _window_cost(shapes, tile, complete=False)
+            reuse = not tails and len(selection) == 1
+            cost, peak = _window_cost(shapes, tile, complete="parent" in row, reuse=reuse)
             candidates[key] = {
                 "phase": phase, "program": program.name, "shape_mkn": shape, "batch": batch, "batched": batched,
                 "application_sites": sites, "application_occurrences": len(sites) * repeats,
                 "source_operations": selection, "shared_lhs": "shared_lhs" in row,
                 "host_boundary": "parent" in row,
-                "source_shapes_mkn": shapes, "tails": tails, "reuse_rows": reuse_rows, "reuse_columns": reuse_columns,
+                "source_shapes_mkn": shapes, "tails": tails, "reuse_rows": reuse,
                 "window_bytes": peak, "window_fits": peak <= capacity,
                 "padded_storage_bytes": footprint, "fits": footprint <= capacity,
                 "macs": prod(shape) * len(sites) * batch * repeats,
@@ -229,7 +210,7 @@ def synthetic_cases(geometry, shapes, *, distinct_grids=True):
         if distinct_grids and grid in grids:
             raise ValueError(f"{name} repeats a padded tile grid")
         grids.add(grid)
-        cost, size = _window_cost([shape], tile, complete=True)
+        cost, size = _window_cost([shape], tile, complete=True, reuse=False)
         if size > geometry["storage_bytes"]:
             raise ValueError(f"{name} exceeds the verified storage capacity")
         cases[name] = {"shape_mkn": shape, "grid_mkn": grid, "cost": cost, "padded_storage_bytes": size}
@@ -255,7 +236,6 @@ def plan(design, facts_path, bundle, mapping, *, commands=None):
     panel = {
         **geometry,
         "application": app["id"], "workload": bundle.manifest["workload"],
-        "source_product_macs": sum(row["macs"] for row in candidates.values()),
         "bundle_sha256": sha256_file(bundle.path / "bundle.json"),
         "performance_obligations": requirements, "performance_cover": cover, "performance_candidates": candidates,
     }
@@ -263,7 +243,7 @@ def plan(design, facts_path, bundle, mapping, *, commands=None):
 
 
 def _bridge(program, start, stop):
-    """Capture the computation and external inputs between two batched products."""
+    """Capture the existing host operations between two batched products, including masks."""
     import numpy as np
 
     from merlin.compiler.frontend.residuals import dependency_slice
@@ -274,31 +254,29 @@ def _bridge(program, start, stop):
     source = ops[start].results[0]
     output = ops[stop].inputs[0]
     members = dependency_slice(output.owner, start + 1, position)
-    inputs = {}
-    scores = None
+    values = {}
 
     def record(index, results, env):
-        nonlocal scores
         if index == start:
-            scores = results[0]
-        if index == stop and not np.array_equal(replay(scores[0]), env[id(output)][0]):
-            raise ValueError("replay differs from the captured input")
+            values[id(source)] = results[0]
+        if index == stop and not np.array_equal(replay(values[id(source)][0]), env[id(output)][0]):
+            raise ValueError("host replay differs from the captured input")
         if index in members:
             for step in ops[index].walk():
                 for operand in step.operands:
                     if id(operand) in env and position.get(id(operand.owner), -1) < start:
-                        inputs[id(operand)] = env[id(operand)]
+                        values[id(operand)] = env[id(operand)]
 
     def replay(head):
-        live = scores.copy()
-        live[0] = head
-        frame = {**inputs, id(source): live}
+        scores = values[id(source)].copy()
+        scores[0] = head
+        frame = {**values, id(source): scores}
         for i in members:
             results = reference.evaluate_op(ops[i], frame)
             frame.update((id(v), x) for v, x in zip(ops[i].results, results, strict=True))
         return frame[id(output)][0]
 
-    return record, replay, inputs.values()
+    return record, replay
 
 
 def _occurrences(row, products):
@@ -407,7 +385,6 @@ def _source_samples(program, phase, source, data, live):
                 sites["module", op.attributes["prov.fqn"].data].append(i)
 
     pending, samples, origins, roles, peaks = {}, {}, {}, {}, {}
-    stored = set()
     heads = None
     seen = set()
 
@@ -436,12 +413,6 @@ def _source_samples(program, phase, source, data, live):
                 role = "conv"
                 # A stride can omit the largest input from the im2col matrix.
                 peaks[index] = float(args[0].abs().amax())
-            # An RHS is not necessarily a parameter. In attention both sides
-            # change at inference time. Admit only directly stored tensors.
-            position = 2 if str(node.target) in ("aten.addmm.default", "aten.baddbmm.default") else 1
-            if (role not in ("qk", "pv") and len(node.args) > position
-                    and getattr(node.args[position], "op", None) == "get_attr"):
-                stored.add(index)
             for row, choices in zip(phase, groups, strict=True):
                 if not any(index in group for group in choices):
                     continue
@@ -449,7 +420,7 @@ def _source_samples(program, phase, source, data, live):
                 origins[index] = node.name
                 roles[index] = role
                 if live(a, b, role=role, input_peak=peaks.get(index),
-                        complete=row["host_boundary"], reuse_rows=row["reuse_rows"], reuse_columns=row["reuse_columns"]):
+                        complete=row["host_boundary"], reuse=row["reuse_rows"]):
                     pending[index] = (a.copy(), b.copy())
                 else:
                     choices[:] = [group for group in choices if index not in group]
@@ -458,7 +429,6 @@ def _source_samples(program, phase, source, data, live):
                         row["source_operations"] = group
                         row["pytorch_sites"] = [origins[i] for i in group]
                         row["product_roles"] = [roles[i] for i in group]
-                        row["stored_weights"] = [i in stored for i in group]
                         if any(i in peaks for i in group):
                             row["input_peaks"] = [peaks.get(i) for i in group]
                         samples.update((i, pending[i]) for i in group)
@@ -496,8 +466,7 @@ def live_products(panel, bundle, prepared, *, live):
         for key in selected:
             case = cases[key]
             if name == case["program"] and case["host_boundary"]:
-                record, replay, inputs = _bridge(program, *case["source_operations"])
-                bridges[key] = replay, inputs
+                record, bridges[key] = _bridge(program, *case["source_operations"])
                 records.append(record)
 
         def observe(op, index, results, env, *, records=records, samples=samples, name=name):

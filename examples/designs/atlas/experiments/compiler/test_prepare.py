@@ -52,14 +52,6 @@ def test_placed_performance_requires_qualification_and_separate_confirmation(tmp
     for name in ("heldout", "sweep", "workload"):
         assert plan.tier(name).final and plan.tier(name).argv[-1] == f"--{name}"
         assert all(name not in stage.tiers and name not in stage.confirm for stage in plan.stages)
-    path.write_text(json.dumps(placed_stages(functional, soc=True)))
-    plan = stages.load(path, load_config(path, run_dir=tmp_path / "run"))
-    first, perf = plan.stages
-    assert first.confirm == ("qualification",)
-    assert perf.objective.tier == "soc-speed" and perf.confirm == ("confirm", "soc-confirm")
-    assert plan.tier("soc-speed").measure and plan.tier("soc-confirm").final
-    for tier in ("speed", "confirm"):
-        assert list(plan.tier("soc-" + tier).argv) == [*plan.tier(tier).argv, "--soc"]
 
 
 def test_shared_schedule_reaches_atlas_isa_in_isolated_starter(tmp_path):
@@ -103,36 +95,26 @@ from xdsl.context import Context
 from xdsl.dialects.builtin import Builtin, IntegerAttr, ModuleOp
 from xdsl.parser import Parser
 
-# m2 stays busy until cycle 35. m34 can write the same bank once the load drains.
+# The one loaded register stays busy until cycle 35. Fill one free slot with ADDI.
 load = call("vload", destination=2, rs1=0, immediate=0)
-scale = call("vmul_bf16", destination=34, lhs=8, rhs=10)
 store = call("vstore", source=2, rs1=0, immediate=256)
 add = call("addi", rd=1, rs1=0, immediate=1)
+block = Kernel("lsu", (), (load, store, add))
 def project(op):
     if op.instr == "delay":
         return t.TimedEffects("delay", op.arg("cycles").value + 1)
     if op == add:
         return t.TimedEffects("addi", 1)
-    if op == scale:
-        return t.TimedEffects("scale", 66, resources=(t.ResourceUse("write2", 2, 34), t.ResourceUse("write3", 34, 66)))
     reg = EncodedAccess("mreg", 2048, 1024, writes=op == load)
-    ports = (t.ResourceUse("write2", 3, 35),) if op == load else ()
-    return t.TimedEffects(op.instr, 35, (t.TimedAccess(reg, 0, 35),), ports)
+    return t.TimedEffects(op.instr, 35, (t.TimedAccess(reg, 0, 35),))
 
 model = dict(model_identity="LSU fixture", clock="scalar")
-resources = {"write2": 1, "write3": 1}
-conflict = Kernel("ports", (), (load, scale))
-auto = t.schedule_fixed_block(conflict, project=project, capacities=resources, issue_gap=lambda op: 1, **model)
-assert t.verify_timing_plan(conflict, auto, project=project, capacities=resources, **model)[0] == (0, 33)
-
-# Fill one free slot in the load-to-store gap with ADDI.
-block = Kernel("lsu", (), (load, store, add))
 plan = t.make_timing_plan(block, (0, 35, 1), drain=70, overlaps=[(0, 2, "require")], **model)
 ctx = Context()
 ctx.load_dialect(Builtin)
 ctx.load_dialect(get_dialect())
 plan = Parser(ctx, str(ModuleOp([plan]))).parse_module().body.block.first_op
-emission = t.materialize_timing_plan(block, plan, project=project, capacities=resources, **model,
+emission = t.materialize_timing_plan(block, plan, project=project, capacities={}, **model,
     issue_gap=lambda op: op.arg("cycles").value + 1 if op.instr == "delay" else 1,
     delay=lambda slots: (call("delay", cycles=slots - 1),))
 ops = [isa.Start.create(result_types=[isa.State()])]
@@ -209,22 +191,20 @@ def test_timing_windows_keep_depth_and_shared_sources():
     from merlin.testgen.workload.study_panel import _cover, _window_cost, window_indices
 
     assert list(window_indices(50, 32)) == [1]
-    assert list(window_indices(65, 32, reuse=True)) == [1, 2]
     assert list(window_indices(96, 32, reuse=True)) == [0, 1]
     assert list(window_indices(65, 32, complete=True)) == [0, 1, 2]
     # Two K tiles, a shared activation, two weights and two BF16 outputs.
-    assert _window_cost([(7, 33, 61)] * 2, (32, 32, 32), complete=False) == (4, 10 * 1024)
-    assert _window_cost([(7, 33, 61)], (32, 32, 32), complete=False, reuse_columns=True) == (4, 10 * 1024)
+    assert _window_cost([(7, 33, 61)] * 2, (32, 32, 32), complete=False, reuse=False) == (4, 10 * 1024)
     # The two sides of a host boundary can reuse the same storage.
     assert _window_cost([(7, 32, 33), (7, 33, 32)], (32, 32, 32),
-                        complete=True) == (4, 7 * 1024)
+                        complete=True, reuse=False) == (4, 7 * 1024)
     rows = {"single": {"covers": ["depth"], "cost": 4}, "pair": {"covers": ["depth", "shared"], "cost": 5}}
     assert _cover(rows, ["shared", "depth", "absent"]) == {"selected": ["pair"], "uncovered": ["absent"]}
 
 
 def test_synthetic_grids_cross_real_boundaries_without_repeating_programs():
     import pytest
-    from performance import ATLAS, _attention_shapes, _shapes
+    from performance import ATLAS, _shapes
 
     from merlin.contracts import load_design
     from merlin.testgen.workload.study_panel import synthetic_cases
@@ -234,25 +214,10 @@ def test_synthetic_grids_cross_real_boundaries_without_repeating_programs():
     m, n, k = design.software["mappings"]["mxu1_matmul"]["tile"]
     geometry = {"tile_mkn": (m, k, n), "storage_bytes": constants["VMEM_BYTES"]}
     public, held = _shapes(design, geometry)
-    assert len(public) == 8 and len(held) == 2
-    assert len({row["grid_mkn"] for row in (*public.values(), *held.values())}) == 10
-    assert public["scaled"]["grid_mkn"] == (2, 2, constants["VMEM_BANKS"])
-    assert public["pair_pressure"]["grid_mkn"][2] * 2 == constants["MREG_BANKS"]
-    assert held["grid_tail"]["grid_mkn"] == (2, 2, constants["DMA_CHANNELS"] + 1)
-    assert all(d % t for d, t in zip(held["grid_tail"]["shape_mkn"], (m, k, n), strict=True))
-    for row in (public["scaled"], public["dma_wrap"], public["pair_pressure"], held["grid_tail"]):
-        rows, depth, columns = row["grid_mkn"]
-        assert row["role"] == "qk"
-        inputs = (rows * m + columns * n) * depth * k
-        assert row["padded_storage_bytes"] == inputs + (rows * columns + 1) * 2 * m * n
+    assert len(public) == 6 and len(held) == 2
+    assert len({row["grid_mkn"] for row in (*public.values(), *held.values())}) == 8
     assert public["partial"]["shape_mkn"] == (m, k + 1, n)
     assert public["reduction"]["cost"] * 2 == constants["MREGS"] + 2
-    panel = {**geometry, "kind": "development", "quantization": {"softmax": "bf16_tree32_q12"}}
-    short, pressure = _attention_shapes(design, panel, True)
-    assert pressure == ("attention_pressure", 1, m, 2 * k, constants["MREGS"] // 2 * n)
-    assert list(_attention_shapes(design, panel, False)) == [short]
-    assert not list(_attention_shapes(design, {**panel, "kind": "sweep"}, True))
-    assert not list(_attention_shapes(design, {**panel, "quantization": {}}, False))
     assert public["shared_lhs"]["grid_mkn"] == (1, 8, 2)
     assert public["shared_rhs_tail"]["grid_mkn"] == (2, 8, 1)
     assert all(d % t for d, t in zip(public["shared_rhs_tail"]["shape_mkn"], (m, k, n), strict=True))
@@ -317,10 +282,8 @@ def test_capture_drives_shared_activations_and_host_boundary():
     assert dense["tails"] == ["m", "k", "n"] and dense["cost"] == 4
     inputs = [arg.numpy() for arg in args]
     pair, = [row for row in selected if row["host_boundary"]]
-    record, replay, external = _bridge(program, *pair["source_operations"])
+    record, replay = _bridge(program, *pair["source_operations"])
     reference.evaluate(source.module, inputs, substitute=lambda op, i, r, env: record(i, r, env))
-    mask, = external
-    np.testing.assert_array_equal(mask, inputs[-1])
     np.testing.assert_allclose(replay(np.zeros((5, 33))), (args[-1][0] * .25).softmax(-1).numpy(), atol=1e-7)
     pair["window_fits"] = False
     with pytest.raises(ValueError, match="batched-chain"):
@@ -356,10 +319,8 @@ def test_prebound_cache_does_not_require_torchao(tmp_path, monkeypatch):
     version = metadata.version
     static = _inputs(tmp_path, performance=True, quantize=False)
     live = _inputs(tmp_path, performance=True, quantize=False, recipe="tile_dynamic")
-    head = _inputs(tmp_path, performance=True, quantize=False, recipe="tile_vpu")
     assert static["quantization"]["recipe"] == "tensor"
     assert live["quantization"]["activation_rows"] == live["quantization"]["weight_rows"] == 32
-    assert "softmax" not in live["quantization"] and head["quantization"]["softmax"] == "bf16_tree32_q12"
     assert static != live
 
     def installed(name):
@@ -410,44 +371,32 @@ def test_cached_inputs_are_checked_and_per_split(tmp_path, monkeypatch):
         materialize()
 
 
-def _timing_quantizer(tmp_path):
+def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
     from runpy import run_path
 
+    import numpy as np
     import pytest
-    from performance import ATLAS
+    from performance import ATLAS, _capture
 
+    from merlin.contracts import load_design
     from merlin.oot.repository import scaffold
     from merlin.oot.repository.manifest import ENCODED_ISA, IFACE
+    from merlin.verification.numerical import load_program
 
+    torch = pytest.importorskip("torch")
     pytest.importorskip("m2m.quantize.authored")
     pytest.importorskip("torchao")
     spec = ATLAS / "spec"
     starter = tmp_path / "starter"
     scaffold.create(starter, target="atlas", flavor="xdsl", levels=["tile", "isa"],
                     design=spec, input=IFACE, output=ENCODED_ISA)
-    return run_path(str(starter / "frontend/torchao_quantizer.py"))["quantizer"]
-
-
-def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
-    import numpy as np
-    import pytest
-    from performance import ATLAS, _capture
-
-    from merlin.contracts import load_design
-    from merlin.verification.numerical import load_program
-
-    torch = pytest.importorskip("torch")
-    quantizer = _timing_quantizer(tmp_path)
-    spec = ATLAS / "spec"
+    quantizer = run_path(str(starter / "frontend/torchao_quantizer.py"))["quantizer"]
     a = np.ones((7, 33), np.float32)
     w = np.ones((33, 61), np.float32)
     # A maximum outside the selected tail must still determine the weight scale.
     w[0, 0] = 4.
-    record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer,
-                         stored_weights=(True, True), scale_budget=2048)
+    record, _ = _capture(load_design(spec), tmp_path, "probe", [(a, w), (a, 2*w)], quantizer)
     assert record["tiles"] == 4 and record["retained"] == 2
-    assert record["useful_macs"] == 2 * 7 * 33 * 29
-    assert record["resident_inputs"] == [2, 3, 4, 5] and not record["restored"]
     source = torch.export.load(tmp_path / "pytorch/0/source.pt2")
     assert any(node.target == torch.ops.aten.matmul.default for node in source.graph.nodes)
     assert [r["exponents"] for r in record["windows"]] == [[-8, -6], [-8, -5]]
@@ -455,239 +404,17 @@ def test_two_padded_products_retain_k_and_reuse_the_lhs(tmp_path):
     assert len(data.arguments) == 6
     for result in data.goldens:
         np.testing.assert_array_equal(result, np.pad(np.full((7, 29), 33 * 2**14), ((0, 25), (0, 3))))
-    # Both factors must fit. The two outputs share an activation and have different weight grids.
-    scaled, _ = _capture(load_design(spec), tmp_path / "pair", "probe", [(a, w), (a, 2*w)], quantizer,
-                         stored_weights=(True, True), scale_budget=4096)
-    assert scaled["restored"] and scaled["scale_bytes"] == 4096
-    assert scaled["resident_inputs"] == [*record["resident_inputs"], 6, 7]
-    data = load_program(tmp_path / "pair/bundle", "probe", io_only=True)
-    for factor, result, power in zip(data.arguments[-2:], data.goldens, (0, 1), strict=True):
-        np.testing.assert_array_equal(factor, np.full(32, 2. ** (power - 14)))
-        np.testing.assert_array_equal(result, np.pad(np.full((7, 29), 33 * 2**power), ((0, 25), (0, 3))))
     grouped, _ = _capture(load_design(spec), tmp_path / "group", "probe", [(a, w)], quantizer, recipe="tile_static")
     assert grouped["windows"][0]["exponents"] == [-8, -8]
-    # Adjacent columns share one live activation, including across the partial tile.
-    pair, _ = _capture(load_design(spec), tmp_path / "columns", "probe", [(a, w)], quantizer, recipe="tile_static",
-                       reuse_columns=True, stored_weights=(True,), scale_budget=4096)
-    assert pair["useful_macs"] == 7 * 33 * 61
-    assert [r["columns"] for r in pair["windows"]] == [[0, 32], [32, 61]]
-    assert [r["exponents"] for r in pair["windows"]] == [[-8, -6], [-8, -8]]
-    assert pair["resident_inputs"] == [2, 3, 4, 5, 6, 7]
-    assert "prov.softmax" not in (tmp_path / "columns/placed/probe/interface.mlir").read_text()
     # Convolution reverses the operand roles. A skipped pixel still sets the
     # static input range, while the live scale observes just the used columns.
     for recipe, value in (("tile_static", 6), ("tile_dynamic", -8)):
         conv, _ = _capture(load_design(spec), tmp_path / recipe, "probe", [(w.T, a.T)], quantizer,
-                           role="conv", recipe=recipe, input_peaks=[16384.], stored_weights=(True,), scale_budget=2048)
+                           role="conv", recipe=recipe, input_peaks=[16384.])
         assert conv["windows"][0]["exponents"] == [-8, value]
-        assert conv["restored"] and conv["scale_bytes"] == 2048
-        assert conv["resident_inputs"] == ([0, 1, 4] if recipe == "tile_static" else [0, 1])
 
 
-def test_scale_exit_rejects_unbounded_and_misreported_factors(tmp_path, monkeypatch):
-    import numpy as np
-    import performance
-    import pytest
-
-    from merlin.contracts import load_design
-
-    quantizer = _timing_quantizer(tmp_path)
-    design = load_design(performance.ATLAS / "spec")
-    a = np.array([[1024., 1024.]], np.float32)
-    w = np.array([[1024.], [-1024.]], np.float32)
-    record, _ = performance._capture(design, tmp_path / "large", "probe", [(a, w)], quantizer, scale_budget=2048)
-    assert sum(record["windows"][0]["exponents"]) > 0
-    assert not record["restored"] and record["scale_bytes"] == 0
-
-    # Cancellation hides an incorrect multiplier from the output comparison.
-    windows = performance._windows
-
-    def wrong_scale(*args):
-        tiles, output, (factor,) = windows(*args)
-        assert not np.any(output)
-        return tiles, output, [factor / 2]
-
-    monkeypatch.setattr(performance, "_windows", wrong_scale)
-    with pytest.raises(ValueError, match="authored multiplier"):
-        performance._capture(design, tmp_path / "bad", "probe", [(a, w)], quantizer, scale_budget=2048)
-
-
-def test_shared_scale_consumes_only_final_bound_readouts(tmp_path):
-    from types import SimpleNamespace
-
-    import numpy as np
-    import pytest
-    from grader.placed import check_chains, compare_launches
-    from performance import ATLAS, MAPPING, _capture
-
-    from merlin.compiler.discovery.virtual import ordered_regions
-    from merlin.compiler.frontend import ir
-    from merlin.compiler.interface import DISPATCH, InterfaceError, verify
-    from merlin.compiler.schedule.program import tile_plans
-    from merlin.contracts import load_design
-    from merlin.verification.numerical import load_program
-
-    quantizer = _timing_quantizer(tmp_path)
-    design = load_design(ATLAS / "spec")
-    a = np.ones((7, 33), np.float32)
-    w = np.ones((33, 61), np.float32)
-    record, result = _capture(design, tmp_path, "head", [(a, w)], quantizer,
-                              role="qk", recipe="tile_static", complete=True, scale_budget=2048)
-    assert record["tiles"] == 4 and record["retained"] == 2
-    assert record["restored"] and record["resident_inputs"] == []
-    np.testing.assert_array_equal(result, a @ w)
-    source = tmp_path / "placed/head/interface.mlir"
-    placed = ir.parse(source.read_text())
-    assert verify(placed, [design]) == {"dispatches": {"atlas": 6}, "contractions": {"atlas": 4}, "host_ops": 0}
-    chain = [
-        {"name": "VMATPUSH_W_MXU1", "fields": {"weight_slot": 0}},
-        {"name": "VMATMUL_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
-        {"name": "VMATMUL_ACC_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
-        {"name": "VMATPOP_BF16_MXU1", "fields": {"accumulator": 0}},
-    ]
-    scale = {"name": "VMUL_BF16"}
-    assert check_chains(placed, design, chain * 2 + [scale, scale])["scaled_readouts"] == 2
-    joined, split = tile_plans(placed, design)
-    assert joined[0].outputs == (0, 1)
-    assert [group.inputs for group in split] == [(0, 1, 2, 3, 6), (0, 1, 4, 5, 6)]
-    for group in split:
-        assert check_chains(group.module, design, [*chain, scale])["scaled_readouts"] == 1
-
-    def refuse(*args, **kwargs):
-        raise RuntimeError("unsupported split image")
-
-    # If the baseline cannot compile, the only known-good placement is the original.
-    whole = SimpleNamespace(compile_sha256="f" * 64), None
-    assert compare_launches(design, source, None, tmp_path, None, "a" * 64, 1, whole, refuse) == 1
-    search = json.loads((tmp_path / "launch-search.json").read_text())
-    assert search["status"] == "no_comparable_measurement" and search["selected"] == "2"
-    assert "unsupported split image" in search["comparisons"][0]["refusal"]
-    assert search["groups"][0]["outputs"] == [0, 1]
-    with pytest.raises(ValueError, match="completed readout"):
-        check_chains(placed, design, [scale] + chain * 2 + [scale])
-    with pytest.raises(ValueError, match="missing a selected scale"):
-        check_chains(placed, design, chain * 2 + [scale])
-    block = ir.entry_function(placed).body.block
-    first, second = [op for op in block.ops if ir.op_name(op) == DISPATCH]
-    assert first.operands[1] is second.operands[1] is block.args[-1]
-    first.operands = [block.insert_arg(first.operands[0].type, 0), first.operands[1]]
-    with pytest.raises(InterfaceError, match="bound tile readout"):
-        verify(placed, [design])
-
-    model = ir.parse((tmp_path / "bundle/programs/head/model.mlir").read_text())
-    data = load_program(tmp_path / "bundle", "head", io_only=True)
-    args = [x.view(np.uint8) for x in data.arguments[:-1]] + [data.arguments[-1].view(np.uint16)]
-    assert len(ordered_regions(design, model, args, [MAPPING])["regions"]) == 2
-    for value in (0x4000, 0x7fc0):  # Scaling up or a NaN needs a different numerical proof.
-        args[-1] = np.full(32, value, np.uint16)
-        assert not ordered_regions(design, model, args, [MAPPING])["regions"]
-
-
-def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_path):
-    import numpy as np
-    import pytest
-    from grader.placed import check_chains
-    from performance import ATLAS, MAPPING, capture_head, source_mask
-
-    from merlin.compiler.frontend import ir
-    from merlin.contracts import load_design
-    from merlin.contracts.numerics.recipes import scaled_recipe
-    from merlin.oot.repository import hooks
-    from merlin.verification.numerical import load_program
-
-    quantizer = _timing_quantizer(tmp_path)
-    design = load_design(ATLAS / "spec")
-    recipe = scaled_recipe(design, MAPPING, recipe="tile_vpu")
-    rng = np.random.default_rng(42)
-    q, kt, v = (rng.standard_normal(shape, dtype=np.float32) for shape in ((7, 64), (64, 33), (33, 32)))
-    mask = rng.random((7, 33)) < .75
-    mask[:, -1] = True
-    with pytest.raises(ValueError, match="mask"):
-        source_mask([np.ones_like(mask, np.float32)], None, mask.shape, 64)
-    with pytest.raises(ValueError, match="key per row"):
-        capture_head(design, tmp_path, "head", quantizer, recipe, q, kt, v, np.zeros_like(mask))
-    record = capture_head(design, tmp_path, "head", quantizer, recipe, q, kt, v, mask)
-    assert record["tiles"] == 6 and record["retained"] == 3
-    assert record["useful_macs"] == 7 * 33 * (64 + 32)
-    assert record["payload_bytes"] == 18 * 1024
-    assert 0 < record["fp32_comparison"]["rel_l2"] < .1
-    data = load_program(tmp_path / "bundle", "head", io_only=True)
-    # Q (2), K (4), V (2), two mask panels and two scale columns. No probabilities.
-    assert len(data.arguments) == 12 and len(data.goldens) == 1
-    module = ir.parse((tmp_path / "placed/head/interface.mlir").read_text())
-    authored = ir.parse((tmp_path / "pytorch/program.mlir").read_text())
-    # A module-wide tag belongs only to the isolated packed device region.
-    assert "prov.softmax" not in authored.attributes
-    assert module.attributes["prov.softmax"].data == recipe["softmax"]
-    # The repository must opt in before Merlin can place the BF16 exits.
-    repo = tmp_path / "starter"
-    with pytest.raises(ValueError, match="C06"):
-        hooks.lower(repo, tmp_path / "bundle", [design], tmp_path / "undeclared")
-    manifest = repo / "merlin-oot.json"
-    raw = json.loads(manifest.read_text())
-    raw["accepts"].append("dispatch_ordered")
-    manifest.write_text(json.dumps(raw))
-    automatic = tmp_path / "automatic"
-    report = hooks.lower(repo, tmp_path / "bundle", [design], automatic)
-    assert report["ok"] and report["programs"]["head"]["forms"] == {"dispatch_tile": 6, "dispatch_ordered": 3}
-    assert (automatic / "head/interface.mlir").read_bytes() == (tmp_path / "placed/head/interface.mlir").read_bytes()
-    replay = tmp_path / "replay"
-    report = hooks.lower(repo, tmp_path / "bundle", [design], replay,
-                         selected_plan=automatic / "selected-plan.json")
-    assert report["ok"]
-    assert (replay / "head/interface.mlir").read_bytes() == (tmp_path / "placed/head/interface.mlir").read_bytes()
-    # A pinned reload must still override automatic retention on exactly the same graph.
-    selection = json.loads((automatic / "selected-plan.json").read_text())
-    reuse = selection["placement"]["automatic"]["tile_reuse"]
-    key, = reuse
-    assert len(reuse[key]) == 3
-    reuse[key] = []
-    reload = tmp_path / "reload"
-    hooks.lower(repo, tmp_path / "bundle", [design], reload, selected_plan=selection)
-    assert "merlin_iface.tile_reuse" not in (reload / "head/interface.mlir").read_text()
-    chain = [
-        {"name": "VMATPUSH_W_MXU1", "fields": {"weight_slot": 0}},
-        {"name": "VMATMUL_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
-        {"name": "VMATMUL_ACC_MXU1", "fields": {"weight_slot": 0, "accumulator": 0}},
-        {"name": "VMATPOP_BF16_MXU1", "fields": {"accumulator": 0}},
-        {"name": "VMUL_BF16"},
-    ]
-    with pytest.raises(ValueError, match="device softmax"):
-        check_chains(module, design, chain * 3)
-    # Combining panels before the row reduction is legal. Each panel still
-    # needs its own exponential, row sum, normalization and conversion.
-    vpu = (["VMIN_BF16"] * 2 + ["VMAX_BF16", "VREDMAX_ROW_BF16"]
-           + ["VSUB_BF16", "VEXP", "VREDSUM_ROW_BF16"] * 2 + ["VADD_BF16", "VRECIP_BF16"]
-           + ["VMUL_BF16", "VFP8PACK"] * 2)
-    events = chain * 2 + [{"name": name} for name in vpu] + chain
-    assert check_chains(module, design, events)["softmax_panels"] == 2
-    with pytest.raises(ValueError, match="row maximum"):
-        check_chains(module, design, [e for e in events if e["name"] != "VREDMAX_ROW_BF16"])
-    with pytest.raises(ValueError, match="device softmax"):
-        check_chains(module, design, [e for e in events if e["name"] != "VEXP"])
-    with pytest.raises(ValueError, match="FP8 conversion"):
-        check_chains(module, design, [e for e in events if e["name"] != "VFP8PACK"])
-
-    shared = tmp_path / "shared"
-    queries = np.stack([q, q * -.125])
-    paired = capture_head(design, shared, "head", quantizer, recipe, queries, kt, v, mask)
-    assert paired["heads"] == 2 and paired["useful_macs"] == 2 * record["useful_macs"]
-    assert paired["tiles"] == 12 and paired["retained"] == 6
-    data = load_program(shared / "bundle", "head", io_only=True)
-    # Add only Q's two tiles and its own scale. K, V, the mask and the PV scale are shared.
-    assert len(data.arguments) == 15 and len(data.goldens) == 2
-    assert not np.array_equal(data.arguments[-3], data.arguments[-2])
-    assert not np.array_equal(data.goldens[0], data.goldens[1])
-    assert paired["payload_bytes"] == 24 * 1024
-
-    mask[-1] = False
-    sdpa = tmp_path / "sdpa"
-    capture_head(design, sdpa, "head", quantizer, recipe, q, kt, v, mask, sdpa=True)
-    out, = load_program(sdpa / "bundle", "head", io_only=True).goldens
-    assert not out[len(mask) - 1].any()
-
-
-def _sample_products(tmp_path, model, args, tile, *, capacity=65536):
+def _sample_products(tmp_path, model, args, tile):
     from types import SimpleNamespace
 
     import pytest
@@ -707,7 +434,7 @@ def _sample_products(tmp_path, model, args, tile, *, capacity=65536):
                               record={"files": {"source.pt2": {}}}, arguments=[SimpleNamespace(kind="input")] * len(args))
     data = SimpleNamespace(arguments=[a.numpy() for a in args],
                            goldens=[x.numpy() for x in torch.utils._pytree.tree_leaves(model(*args))])
-    cases = _candidates([("phase", program, 2)], tile, capacity)
+    cases = _candidates([("phase", program, 2)], tile, 65536)
     _, cover = _select(cases)
     rows = [cases[key] for key in cover["selected"]]
 
@@ -735,7 +462,6 @@ def test_workload_uses_a_live_occurrence_for_both_products(tmp_path):
     args = (lhs, padded, rhs, 2*rhs)
     (row,), samples = _sample_products(tmp_path, Products(), args, (2, 4, 4))
     assert list(samples) == row["source_operations"] == row["application_sites"][1:]
-    assert row["stored_weights"] == [False, False]
     with pytest.raises(ValueError, match="no live PyTorch input window"):
         _sample_products(tmp_path, Products(), (*args[:3], padded.clone()), (2, 4, 4))
 
@@ -756,16 +482,6 @@ def test_workload_samples_torch_before_rounding_and_rejects_an_encoded_zero_tail
     (row,), samples = _sample_products(tmp_path, Product(), args, (32, 32, 32))
     assert row["pytorch_sites"] == ["matmul"]
     np.testing.assert_array_equal(next(iter(samples.values()))[0], x.tanh().numpy(), strict=True)
-    # A second column tile is useful only if it is live and fits the same image.
-    w = torch.ones((32, 34))
-    (wide,), _ = _sample_products(tmp_path, Product(), (x, w), (32, 32, 32))
-    # With only 8 KiB the pair fits alone, but would push the scales onto the host.
-    (narrow,), _ = _sample_products(tmp_path, Product(), (x, w), (32, 32, 32), capacity=8192)
-    assert wide["reuse_columns"] and wide["window_bytes"] == 7168
-    assert not narrow["reuse_columns"] and narrow["window_bytes"] == 4096
-    w[:, 32:] = -0.
-    with pytest.raises(ValueError, match="no live PyTorch input window"):
-        _sample_products(tmp_path, Product(), (x, w), (32, 32, 32))
     x[-1] = 1e-12
     with pytest.raises(ValueError, match="no live PyTorch input window"):
         _sample_products(tmp_path, Product(), args, (32, 32, 32))
@@ -891,54 +607,6 @@ def test_column_tail_cannot_replace_the_longest_recurring_reduction():
     assert "column-tail" in candidates["tail"]["covers"]
 
 
-def test_phase_coverage_counts_source_sites_once_across_images():
-    from types import SimpleNamespace
-
-    import pytest
-    from grader.phase import coverage
-
-    program = SimpleNamespace(name="phase", record={"census": {"float_contractions": 3}})
-    row = {"program": "phase", "shape_mkn": [2, 4, 4], "batch": 3, "application_sites": [2, 7, 9]}
-    study = {"performance_candidates": {"a": row, "b": dict(row, program="other")}}
-    shape = {"shape": ["1", "3", "2", "4"]}
-    sites = [{"site": k, "role": k, "args": [shape], "result": shape} for k in ("qk", "softmax", "pv", "host")]
-    calls = [{"sites": ("qk", "softmax", "pv")}] * 3
-    assert coverage(program, study, sites, calls) == {
-        "source_products": 3, "device_products": 2, "source_macs": 288, "device_macs": 192, "device_softmax": 1,
-    }
-    row["application_sites"].pop()
-    with pytest.raises(ValueError, match="incomplete"):
-        coverage(program, study, sites, calls)
-
-
-def test_calibration_requires_matching_weights_and_distinct_live_inputs(monkeypatch):
-    from types import SimpleNamespace
-
-    import pytest
-    from grader import phase
-
-    torch = pytest.importorskip("torch")
-    files = {"model.mlir": "graph", "weights.safetensors": "weights"}
-    weight = SimpleNamespace(kind="parameter", tensor=SimpleNamespace(file="weights.safetensors"))
-    program = SimpleNamespace(name="phase", arguments=(weight,), file_sha256=files.__getitem__)
-    stored = dict(files)
-    other = SimpleNamespace(arguments=(weight,), file_sha256=stored.__getitem__)
-    monkeypatch.setattr(phase, "load_bundle", lambda path: SimpleNamespace(program=lambda name: other))
-    monkeypatch.setattr(phase, "study_for", lambda *args: ({"bundle_sha256": "calibration"}, None))
-    monkeypatch.setattr(phase, "load_program", lambda *args, **kwargs: None)
-    samples = (torch.tensor([1.]),)
-    monkeypatch.setattr(phase, "check_source", lambda *args: (None, samples))
-    live = (torch.tensor([2.]),)
-    assert phase.calibration_inputs(program, live, "capture") == (samples, "calibration")
-    with pytest.raises(ValueError, match="same inputs"):
-        phase.calibration_inputs(program, samples, "capture")
-    for key, value in files.items():
-        stored[key] = "changed"
-        with pytest.raises(ValueError, match="same graph and weights"):
-            phase.calibration_inputs(program, live, "capture")
-        stored[key] = value
-
-
 def test_workload_source_must_replay_the_captured_phase(tmp_path):
     from types import SimpleNamespace
 
@@ -957,8 +625,7 @@ def test_workload_source_must_replay_the_captured_phase(tmp_path):
     source = torch.export.export(torch.nn.ReLU(), (torch.from_numpy(x),))
     torch.export.save(source, tmp_path / "source.pt2")
     program.record["files"]["source.pt2"] = {}
-    replay, arguments = check_source(program, data)
-    assert torch.equal(replay.module()(*arguments), torch.from_numpy(data.goldens[0]))
+    check_source(program, data)
     data.goldens = [x]
     with pytest.raises(ValueError, match="differs from its capture"):
         check_source(program, data)

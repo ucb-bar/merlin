@@ -70,17 +70,6 @@ def verified_image(design, build, record):
     return encoded
 
 
-def penguin_frame(option, start, length, *, trace=False):
-    """Check the entire guarded frame, including gaps and immutable inputs."""
-    actual = "final.bin" if trace else "actual.bin"
-    args = [*option.run["args"]]
-    if trace:
-        args.extend(["--output", "trace.log"])
-    args.extend(["--dram", f"initial.bin@{start:#x}", "--dump-dram", f"{actual}@{start:#x}:{length}"])
-    outputs = [{"actual": actual, "expected": "expected.bin"}]
-    return engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
-
-
 def execute(design, image, directory, seed):
     """Run a fixed image with new inputs and check the entire guarded DRAM frame."""
     initial, expected = buffers(design, seed)
@@ -89,7 +78,10 @@ def execute(design, image, directory, seed):
     # No valid result on the finite domain can equal a BF16 NaN.
     (directory / "initial.bin").write_bytes(initial)
     option = declarations.option(ROOT / "sims", "penguin-functional")
-    engine = penguin_frame(option, A_BASE, len(expected))
+    args = [*option.run["args"], "--dram", f"initial.bin@{A_BASE:#x}",
+            "--dump-dram", f"actual.bin@{A_BASE:#x}:{len(expected)}"]
+    outputs = [{"actual": "actual.bin", "expected": "expected.bin"}]
+    engine = engines.build(replace(option, run={**option.run, "args": args, "outputs": outputs}))
     build = declarations.check(engine, None)
     m, n, k = design.software["mappings"][MAPPING]["tile"]
     outcome = engines.Outcome(MAPPING, "matmul", {"m": m, "n": n, "k": k}, False)
@@ -160,15 +152,14 @@ def issued_events(design, image, directory):
     return path["events"]
 
 
-def transfers(design, events, start, end, *, track_reads=False, outputs=()):
+def transfers(design, events, start, end, *, track_reads=False):
     """Require resolved DMA within the case's DRAM aperture and retirement before timing stops."""
     constants = design.configuration["constants"]
     beat = constants["DMA_BEAT_BYTES"]
-    totals = {"dma_read_bytes": 0, "dma_write_bytes": 0, "dma_loads": 0, "dma_stores": 0, "dma_waits": 0,
+    totals = {"dma_read_bytes": 0, "dma_write_bytes": 0, "dma_waits": 0,
               "programmed_delay_cycles": 0, "vloads": 0, "vstores": 0}
     upper = 0
     reads = set()
-    writes = set()
     for event in events:
         name, operands = event["name"], event["operands"]
         if name == "DELAY":
@@ -186,39 +177,12 @@ def transfers(design, events, start, end, *, track_reads=False, outputs=()):
                 raise ValueError("unresolved DMA or transfer outside the graded DRAM aperture")
             if address % beat or size % beat or size > constants["DMA_MAX_BYTES"]:
                 raise ValueError("timed DMA requires whole aligned beats within the declared transfer limit")
-            if name == "DMA_LOAD_ANY":
-                totals["dma_loads"] += 1
-                totals["dma_read_bytes"] += size
-                if track_reads or outputs:
-                    reads.update(range(address, address + size, beat))
-            else:
-                totals["dma_stores"] += 1
-                totals["dma_write_bytes"] += size
-                if outputs:
-                    writes.update(range(address, address + size, beat))
-    if outputs:
-        # Only final results may leave the device. No spilling a partial to
-        # an output slot and reading it back before the final commit.
-        required = {i for slot in outputs
-                    for i in range(slot["address"], slot["address"] + slot["bytes"], beat)}
-        if writes != required or reads & writes or len(writes) * beat != totals["dma_write_bytes"]:
-            raise ValueError("expected one write per result beat and no DRAM handoff")
+            totals["dma_read_bytes" if name == "DMA_LOAD_ANY" else "dma_write_bytes"] += size
+            if track_reads and name == "DMA_LOAD_ANY":
+                reads.update(range(address, address + size, beat))
     if track_reads:
         totals["dma_reread_bytes"] = totals["dma_read_bytes"] - len(reads) * beat
     return totals
-
-
-def feedback(profile):
-    """Keep related counters together in the agent's bounded per-program profile."""
-    def fields(*names):
-        return {name: profile[name] for name in names if name in profile}
-
-    return {
-        "work": fields("logical_dispatches", "launches", "useful_macs", "issued_macs", "instructions"),
-        "bytes": fields("dma_read_bytes", "dma_reread_bytes", "dma_write_bytes"),
-        "commands": fields("dma_loads", "dma_stores", "dma_waits"),
-        "cycles": fields("programmed_delay_cycles", "dma_wait_cycles", "rtl_cycles"),
-    }
 
 
 def grade_image(design, encoded, *, scratch=None, public_only=False):

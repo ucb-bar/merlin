@@ -123,8 +123,11 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
         args = tuple(torch.from_numpy(v.copy()) for v in arrays)
         model = Witness(op, False, "raw", (None, None))
     elif form in FLOATING_FORMS:
-        from merlin.compiler.quantization.capture import view_dtype
-        from merlin.testgen.quantization.floating import _model, floating_witness
+        from merlin.testgen.quantization.floating import (
+            _model,
+            floating_witness,
+            view_dtype,
+        )
 
         arrays, stored, golden = floating_witness(design, mapping, form, shape, seed)
         recipe = ordered_matrix_recipe(design, mapping) if len(shape) == 3 else None

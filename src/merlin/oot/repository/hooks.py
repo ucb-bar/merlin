@@ -492,31 +492,6 @@ def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | Non
 # ---- lowering a model for a repository ----------------------------------------------------------------
 
 
-def _tile_plan(plan, manifest, recipe, designs, bundle, dialects):
-    """Use ordered placement for a verified tile with a declared BF16 readout."""
-    from merlin.compiler.discovery.finite_dot import tile_scales
-    from merlin.compiler.frontend import ir, open_bundle
-    from merlin.compiler.interface.tiles import reference_recipe
-
-    placement = plan["placement"]
-    auto = placement.get("automatic")
-    if (not recipe or not isinstance(auto, dict) or "selections" in auto or "execution" in placement
-            or not {"dispatch_ordered", "dispatch_tile"}.issubset(manifest.accepts)):
-        return plan, bundle
-    mapping = recipe["recipe"].get("mapping")
-    design = next((d for d in designs if d.name == manifest.target), None)
-    if (design is None or mapping not in manifest.tile_mappings or mapping not in design.software["mappings"]
-            or recipe["recipe"] != reference_recipe(design, mapping)):
-        return plan, bundle
-    captured = open_bundle(bundle, dialects=dialects)
-    if captured.format == "as_authored" and all(
-        any(tile_scales(design, ir.parse(p.mlir_path.read_text(), dialects=dialects), (mapping,)))
-        for p in captured.programs
-    ):
-        plan = {**plan, "placement": {**placement, "execution": "ordered"}}
-    return plan, captured
-
-
 def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_level: str = "final",
           elements: frozenset[str] = frozenset(), dialects=(), storage_type=None, selected_plan=None) -> dict[str, Any]:
     """Lower ``bundle`` the way this repository asked, and check that it can take the result.
@@ -547,8 +522,6 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
         automatic = plan["placement"].get("automatic")
         if not isinstance(automatic, dict) or not automatic.get("selections"):
             raise HookRefusal(["expected a selected plan with pinned dispatch choices"])
-    else:
-        plan, bundle = _tile_plan(plan, manifest, recipe, designs, bundle, dialects)
     lowered = pipeline_lower(bundle, designs, plan, check_level=check_level,
                              tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
                              tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type,

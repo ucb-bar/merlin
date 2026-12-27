@@ -6,7 +6,6 @@ import shutil
 import struct
 import subprocess
 import tempfile
-from functools import partial
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -47,8 +46,6 @@ def load_panel(path, *, schema=IMAGE_PANEL):
     for name, row in record["cases"].items():
         if "score_group" in row and (not isinstance(row["score_group"], str) or not row["score_group"]):
             raise ValueError("a workload score group needs a nonempty name")
-        if "useful_macs" in row and (type(row["useful_macs"]) is not int or row["useful_macs"] <= 0):
-            raise ValueError("expected a positive count of useful MACs")
         if not name or name in {".", ".."} or Path(name).name != name:
             raise ValueError(f"invalid image panel case name {name!r}")
         manifest = _file(path.parent, row["bundle"])
@@ -145,8 +142,8 @@ def check_split(development, qualification, *, schema=IMAGE_PANEL):
             edges = module.attributes.pop(REUSE, ())
             selection = [{k: v for k, v in edge.data.items() if k != "id"} for edge in edges]
             recipe = hooks.recipe_of(bundle) or {}
-            keys[name] = (program, row.get("graph", False), row.get("score_group"), row.get("useful_macs"),
-                          "plan" in row, ir.print_generic(module), selection, recipe.get("sha256"))
+            keys[name] = (program, row.get("graph", False), row.get("score_group"), "plan" in row,
+                          ir.print_generic(module), selection, recipe.get("sha256"))
         return keys
 
     if roster(public, dev) != roster(private, held):
@@ -267,7 +264,7 @@ def compile_image(repo, interface, design, destination, context, protected, time
 
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120,
-          graph=None, compare_images=None, publish=True, deny=()):
+          graph=None, publish=True, deny=()):
     repo, panel, out = (Path(path).resolve() for path in (repo, panel, out))
     design_path = Path(design_path).resolve(strict=True)
     design = load_design(design_path)
@@ -313,25 +310,18 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
                     raise ValueError("selected dispatches require a graph evaluator in strict mode")
                 results[name] = graph(name, interface, data, destination, context, protected, timeout)
                 continue
-            compile_group = partial(compile_image, repo, design=design, context=context,
-                                    protected=protected, timeout=timeout)
-            image, signature = compile_group(interface, destination=destination)
+            image, signature = compile_image(repo, interface, design, destination, context, protected, timeout)
             with cpu_pool.slot(label=f"simulate {name} image"):
                 results[name] = module.check(image, [value.tobytes() for value in data.arguments],
                                              [value.tobytes() for value in data.goldens], destination / "execution",
                                              runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
                                              timeout=timeout, design=design, signature=signature,
                                              interface=interface)
-            # Compare only after the original placement qualifies. Keep its score unchanged.
-            if compare_images and results[name]["passed"]:
-                compare_images(name, interface, data, destination, (image, signature), compile_group, timeout)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, StopIteration, subprocess.TimeoutExpired) as exc:
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
-    for name, row in results.items():
+    for row in results.values():
         if row["passed"] and (type(row.get("cycles")) is not int or row["cycles"] <= 0):
             row.update(passed=False, summary="missing positive device cycle count", cycles=None)
-        if row["passed"] and "useful_macs" in record["cases"][name]:
-            row.setdefault("profile", {})["useful_macs"] = record["cases"][name]["useful_macs"]
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
     if baseline is not None:
         verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict, cases, record["cases"])

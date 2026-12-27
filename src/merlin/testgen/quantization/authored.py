@@ -3,10 +3,6 @@
 Adapted from the authored export and CPU replay in incremental-migration at 1f0e21cce.
 """
 
-import json
-import os
-from copy import deepcopy
-
 import numpy as np
 
 from merlin.common.digest import write_pretty_json
@@ -16,44 +12,12 @@ from merlin.compiler.interface.tiles import (
     reference_recipe,
     verified_tile_values,
 )
-from merlin.compiler.quantization.capture import convert_tiles
 from merlin.verification.reference import evaluate, storage_dtype
 from merlin.verification.tile import evaluator, exact_words
 
 
-def configure_replay(captures):
-    """Match model2MLIR capture and the corpus CLI before importing Torch."""
-    profiles = {json.loads((path / "bundle.json").read_text())["environment"]["cpu_capability"] for path in captures}
-    if len(profiles) != 1:
-        raise ValueError("all workload captures must use the same ATen CPU capability")
-    profile, = profiles
-    os.environ.setdefault("ATEN_CPU_CAPABILITY", profile)
-    import torch
-
-    if torch.backends.cpu.get_cpu_capability().lower() != profile:
-        raise ValueError(f"replay these captures with ATEN_CPU_CAPABILITY={profile}")
-    torch.set_num_threads(1)
-    torch.use_deterministic_algorithms(True)
-
-
-def _replay(program, arguments, observe):
-    """Observe operands during the same PyTorch execution used for verification."""
-    import torch
-
-    class Recorder(torch.fx.Interpreter):
-        def run_node(self, node):
-            if node.op == "call_function":
-                observe(node, *self.fetch_args_kwargs_from_env(node))
-            return super().run_node(node)
-
-    with torch.no_grad():
-        module = program.module()
-        run = Recorder(module).run if observe else module
-        return torch.utils._pytree.tree_leaves(run(*arguments))
-
-
 def check_source(program, data, *, observe=None):
-    """Check a pinned m2m phase and return its export and original user inputs."""
+    """Replay a pinned m2m phase and optionally observe inputs at its original ATen sites."""
     import torch
 
     if "source.pt2" not in program.record["files"]:
@@ -69,48 +33,25 @@ def check_source(program, data, *, observe=None):
         if tensor is None or not exact_words(tensor.detach().numpy(), value):
             raise ValueError(f"{program.name}: PyTorch {arg.kind} {arg.target} differs from its capture")
 
-    outputs = _replay(source, [x.clone() for x in arguments], observe)
+    class Recorder(torch.fx.Interpreter):
+        def run_node(self, node):
+            if node.op == "call_function":
+                observe(node, *self.fetch_args_kwargs_from_env(node))
+            return super().run_node(node)
+
+    with torch.no_grad():
+        module = source.module()
+        run = Recorder(module).run if observe else module
+        outputs = torch.utils._pytree.tree_leaves(run(*arguments))
     for actual, expected in zip(outputs, data.goldens, strict=True):
         if not exact_words(actual.numpy(), expected):
             raise ValueError(f"{program.name}: saved PyTorch phase differs from its capture")
-    return source, tuple(arguments)
 
 
-def replay_outlined(model, inputs, devices, execute):
-    """Feed live device readbacks through the surrounding PyTorch graph.
-
-    The untouched device module supplies each call's reference. Give the
-    evaluator a hook-free copy to export, including on repeated invocations.
-    """
-    import torch
-
-    def bind(device):
-        program = deepcopy(device)
-
-        def replace(_, args, expected):
-            actual = execute(program, args, expected)
-            for value, golden in zip(actual, expected, strict=True):
-                if (value.dtype != golden.dtype or value.shape != golden.shape
-                        or not torch.equal(value.contiguous().view(torch.uint8), golden.contiguous().view(torch.uint8))):
-                    raise ValueError("device readback differs from the quantized computation")
-            return actual
-
-        return device.register_forward_hook(replace)
-
-    handles = []
-    try:
-        for device in devices:
-            handles.append(bind(device))
-        with torch.no_grad():
-            return torch.utils._pytree.tree_leaves(model(*inputs))
-    finally:
-        for handle in handles:
-            handle.remove()
-
-
-def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, count, observe=None, **options):
+def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, count, **options):
     """Return the actual tile operands and results observed in the converted program."""
     import torch
+    from m2m.api import convert
     from m2m.quantize.authored import rewrite
 
     def array(value):
@@ -129,24 +70,28 @@ def capture_tiles(design, mapping, directory, model, arguments, quantizer, *, co
         raise ValueError("saved PyTorch source differs from eager execution")
     graph, sites = rewrite(source, quantizer)
     if [site["status"] for site in sites] != ["replaced"] * count:
-        raise ValueError(f"expected {count} quantized operations, got {sites}")
+        raise ValueError(f"expected {count} quantized matmuls, got {sites}")
     write_pretty_json(directory / "annotations.json", sites)
     torch.export.save(torch.export.export(graph, arguments), directory / "program.pt2")
     program = torch.export.load(directory / "program.pt2")
-    outputs = _replay(program, arguments, observe)
-    converted = convert_tiles(program, arguments, **options)
+    with torch.no_grad():
+        outputs = torch.utils._pytree.tree_leaves(program.module()(*arguments))
+    converted = convert(program, arguments, **options)
+    converted.module.verify()
+    if converted.opaque_calls:
+        raise ValueError(f"opaque calls in authored capture: {converted.opaque_calls}")
     verified_tile_values(converted.module, [design], reference_recipe(design, mapping))
     (directory / "program.mlir").write_text(converted.mlir_text)
 
     tiles = []
 
-    def collect(op, index, results, env):
+    def observe(op, index, results, env):
         if ir.op_name(op) == SOURCE:
             a, w = (env[id(v)] for v in op.operands[:2])
             tiles.append((a.view(np.uint8), w.view(np.uint8), results[0].view(np.uint16)))
 
     actual = evaluate(converted.module, [array(arg.value.detach()) for arg in converted.arguments],
-                      evaluate_bound=evaluator([design]), substitute=collect)
+                      evaluate_bound=evaluator([design]), substitute=observe)
     for result, expected in zip(actual, outputs, strict=True):
         if not exact_words(result, array(expected)):
             raise ValueError("converted quantized program differs from PyTorch")
