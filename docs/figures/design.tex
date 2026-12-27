@@ -1,8 +1,7 @@
 \input{common}
 \begin{document}
 \begin{tikzpicture}[diagram,view/.style={input,minimum width=4.32cm}]
-\fill[mist] (0,0) rectangle (15.5,-5.12);
-\node[heading] at (.35,-.38) {Describe the accelerator and its workloads};
+\fill[mist] (0,-.5) rectangle (15.5,-5.12);
 \node[view] (num) at (2.56,-1.37) {\py{nums}\\\sub{Widths, equations, rounding}};
 \node[view] (cfg) at (7.75,-1.37) {\py{config}\\\sub{Storage, queues, RTL ports}};
 \node[view] (enc) at (12.94,-1.37) {\py{isa\_encoding}\\\sub{Opcodes and register fields}};
@@ -24,8 +23,7 @@
 \draw[arrow] (isa) |- (d);
 \node[note] at (4.97,-4.61) {workload contracts};
 \node[note] at (10.7,-4.61) {instruction catalog};
-\fill[mist] (0,-7.47) rectangle (15.5,-9.86);
-\node[note] at (7.75,-9.43) {Expert binaries are an additional input to CCA. Scheduling can run independently.};
+\fill[mist] (0,-7.47) rectangle (15.5,-9.2);
 \foreach \x/\id/\style/\title/\detail in {
   2.04/dialect/generated/Target dialect/Operations and fields,
   5.85/tests/generated/Test generation/Programs and goldens,

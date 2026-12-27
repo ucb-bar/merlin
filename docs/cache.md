@@ -1,26 +1,49 @@
 # Shared cache
 
-Merlin stores reusable captures, weights, tests, and builds in `<out root>/cached` by default. Set `MERLIN_CACHE` to share the cache across checkouts. Large artifacts are content-addressed and materialized as hard links when the cache and run directories share a filesystem. Cache entries are read-only. `merlin cache where` reports the effective directory.
+Run `merlin cache where` to find the cache. The default is `<out root>/cached`.
+Set `MERLIN_CACHE` to share it across checkouts. On one filesystem, a run can
+hard-link a cached payload. Treat those files as read-only.
 
-| Area | Contents |
-| --- | --- |
-| `objects/` | Content-addressed file payloads |
-| `weights/`, `bundles/`, `tests/`, `builds/`, `checkouts/` | Reusable entries keyed by their inputs |
+| Directory | Contents |
+|---|---|
+| `objects/` | File contents keyed by digest |
+| `weights/`, `bundles/`, `tests/`, `builds/`, `checkouts/` | Entries keyed by their inputs |
 | `runs/` | Eligible compiler outcomes on pinned engines |
 | `models/`, `uv/`, `pip/`, `ccache/` | Model, package and compiler caches |
-| `leases/`, `pins.json` | Entries protected by active consumers or explicit pins |
+| `leases/`, `pins.json` | Active consumers and protected entries |
 
-Model capture reuse includes the workload, recipe, inputs and frontend identity. Compiler outcome reuse includes the compiler tree, test input, toolchain and pinned simulator. Interface-input grading, final tiers, `--keep`, and `MERLIN_OOT_FRESH=1` bypass outcome reuse. Saved receipts identify the engine and artifact used.
+## What runs again?
 
-```sh
-merlin cache where
-merlin cache du
-merlin cache gc --dry-run --max-size 300G
-merlin cache pin PATH
-```
+A capture depends on the workload, recipe, inputs and frontend. A compiler
+outcome also depends on the compiler tree, toolchain and simulator. Interface
+grading, final tiers and `--keep` bypass ordinary outcome reuse.
 
-Cache collection respects live leases, explicit pins and configured simulator paths. A run can deduplicate an existing output directory with `merlin cache dedupe DIR --dry-run` to preview the changes. See [output layout](out-layout.md) for archiving entire runs.
+Two compiler edits can produce the same executable. With
+`MERLIN_EXECUTION_RECEIPTS` set, a development grader can reuse the pinned
+Annotated Spike execution of an identical self-checking ELF. It rechecks the
+target, timing window, engine, policy, timeout and grader identities.
+Compilation, admission and post-execution checks still run. A timeout suppresses
+duplicate attempts for up to an hour and earns no score. Final grading and
+`MERLIN_OOT_FRESH=1` force fresh execution.
+[Receipt checks](../src/merlin/oot/grading/execution_receipts.py)
 
 ## Before an experiment starts
 
-Agent runs, studies and workload captures check the filesystem where they will write. `MERLIN_CACHE_BUDGET` defaults to `500G` and may trigger cache collection. `MERLIN_MIN_FREE` defaults to `200G` and controls the minimum free space for a full run. The standalone OOT grading commands cap their minimum free space check at `10G`. These settings can be configured in the environment or `.env`.
+The [disk guard](../src/merlin/common/disk.py) checks the filesystem that will
+hold the output. Set these values in the environment or `.env`.
+
+| Setting | Default | Effect |
+|---|---:|---|
+| `MERLIN_MIN_FREE` | `200G` | Minimum space for a study or capture. Standalone grading caps this floor at `10G`. |
+| `MERLIN_CACHE_BUDGET` | `500G` | Collect least recently used, unprotected entries above this size. |
+| `MERLIN_IDLE_DAYS` | 30 | Report idle experiments when free space falls below twice the minimum. |
+
+```sh
+merlin cache du
+merlin cache gc --dry-run --max-size 300G
+merlin cache dedupe "$RUN" --dry-run
+```
+
+Pin an entry with `merlin cache pin PATH`. Collection respects active leases,
+pins and configured simulator paths. Use [run archives](out-layout.md#archive-restore-and-gc)
+for whole experiments.

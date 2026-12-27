@@ -34,6 +34,8 @@ export PATH="$MERLIN_MLIR_INSTALL/bin:$PATH"
 
 ## Explore the compiler
 
+[All guides](docs/README.md) · [Experiment levels and comparisons](docs/experiments.md)
+
 | Task | Where to start |
 | --- | --- |
 | Check compiler contracts and authoring rules | [Test guide](tests/README.md) |

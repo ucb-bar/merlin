@@ -1,8 +1,7 @@
 \input{common}
 \begin{document}
 \begin{tikzpicture}[diagram]
-\fill[sky] (0,0) rectangle (15.5,-3.72);
-\node[heading] at (.32,-.4) {A\quad Program schedule};
+\fill[sky] (0,-.55) rectangle (15.5,-3.72);
 \node[box,minimum width=4.1cm] (source) at (2.46,-1.42)
   {\textbf{Placed program}\\\sub{Linalg, SCF and Func}};
 \node[tool,minimum width=4.82cm] (check) at (7.75,-1.42)
@@ -12,11 +11,9 @@
 \draw[arrow] (source) -- (check);
 \draw[arrow] (check) -- (host);
 \node[box,minimum width=4.82cm] (region) at (7.75,-2.95)
-  {\textbf{Outlined device region}\\\sub{Example signed dot product}};
+  {\textbf{Outlined device region}\\\sub{Signed dot product}};
 \draw[arrow] (check) -- (region);
-\node[note] at (2.46,-2.94) {Keep host fallbacks.\\Preserve visible intermediates.};
-\fill[blush] (0,-3.92) rectangle (15.5,-7.66);
-\node[heading] at (.32,-4.32) {B\quad Device schedule};
+\fill[blush] (0,-4.39) rectangle (15.5,-7.66);
 \node[input,minimum width=4.1cm] (target) at (2.46,-5.24)
   {\textbf{Target facts}\\\sub{Banks, queues, completion}};
 \node[author,minimum width=4.82cm] (rule) at (7.75,-5.24)
