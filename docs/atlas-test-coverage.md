@@ -70,7 +70,7 @@ The staged performance grader measured two copies of the same compiler at exactl
 
 Five attention heads survived selected-plan replay through `merlin oot lower` with identical interfaces. The SmolVLA head (50 queries, 163 keys, width 64) has 48 matrix tiles and 16 scale dispatches. Its expanded normalization runs on the VPU inside the same image. The final head matched the quantized reference exactly. Against FP32 its cosine similarity was 0.999843 and relative L2 error was 0.01785. These describe one head. Whole-model accuracy still needs evaluation.
 
-The scope of this result matters. The test generator packed the operands and requested ordered placement. The frozen compiler's default plan rejects the mixed FP8/BF16 input during Merlin intake. With ordered placement the unmodified backend accepts the packed head but cannot lower the earlier, unpacked quantized graph. A full model still needs a way to form that boundary and carry the quantizer's numerical contract through it.
+Initially, only an explicit ordered plan passed intake for the mixed FP8/BF16 inputs. With automatic intake and outlining, 31 programs reproduced their saved interfaces, including five connected heads. Two preparations gave identical receipts for all five input panels. The development and qualification attention cases now use two queries with shared K, V and mask. They require 16 matrix tiles, eight scale dispatches and four softmax panels in one launch. The development image took 4,400 AtlasCore cycles. See [live graph replay](#live-graph-replay) for the test beyond these capsules.
 
 For product, bias and ReLU, the four covers had 3, 1, 2 and 2 logical dispatches. With one image per dispatch they took 1,363, 599, 946 and 1,016 AtlasCore cycles. With `--single-image` they all emitted the same 41 instructions (`886b613c15bb`) and took 599 AtlasCore cycles. In this example the launch boundary accounts for the difference.
 
@@ -105,6 +105,41 @@ The source counts below matched an independent sum over the saved PyTorch export
 | ResNet-50 | 9,879,552 | 4,089,184,256 | 0.2416% |
 
 These runs used EE290SimConfig with `mm_magic`. The local simulator (`9c915f250915`) matched the declared FIRRTL hash but differed from the published executable. A passive Verilator monitor (`23a1da2c52cf`) counted Atlas execution from launch to halt, including DMA and stalls. This interval overlaps Shuttle polling. It fell from 402,736 to 341,888 cycles while its share of the warm total rose from 17.7% to 23.6%. The uninstrumented simulator reproduced all four phase counts on the SmolVLA head and the synthetic shared activation. These are diagnostic measurements and carry no promotion score.
+
+### Live graph replay
+
+We kept generated compiler `8253346457d2` fixed and used the [phase evaluator](../examples/designs/atlas/experiments/compiler/README.md#host-and-device-timing-for-placed-programs) with `tile_vpu`. Each call ran in strict Penguin and AtlasCore. Device results fed subsequent operations. All live outputs had to match the original quantized graph exactly. Relative L2 error and cosine similarity against FP32 were measured separately. The evaluator times device work only. PyTorch executes the remaining host graph.
+
+One `flow_denoise` call from `lerobot/smolvla_base` at `5e8d12a6e297` placed all 116 linear projections, 32 attention products and 16 softmax sites. The latter span 240 attention heads. All choices below keep 223,040 logical dispatches, 5,306,355,200 useful MACs and 6,948,519,936 issued MACs. Merlin selected the tiles automatically. We varied the allowed image boundaries explicitly.
+
+| Image grouping | Launches | Device DMA read bytes | AtlasCore cycles | Penguin cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Separate | 356 | 156,514,304 | 13,339,475 | 127,355,709 |
+| Share repeated K and V | 196 | 150,616,064 | 13,101,675 | 123,187,629 |
+| Also group adjacent projections | 180 | 149,862,400 | 13,041,243 | 122,618,613 |
+
+All 196 grouped calls also reproduced the inputs, expected bytes and device readbacks of an independent replay. The last plan reused 12 compiled images. With calibration fixed at seed 47, evaluating seed 73 changed all 180 input frames and none of the binaries. The denoising result had relative error 0.00574 and cosine 0.999984 on calibration, then 0.00587 and 0.999983 on evaluation. This covers one denoising call with a captured cache. It excludes prefix encoding, repeated denoising and policy accuracy.
+
+On `prefix_encode`, Merlin outlined 186 projections and all 28 attention sites, including 12 vision sites with boolean SDPA. This represents 125,221,072,896 of 125,825,052,672 source product MACs before compilation. The input convolution remains on the host. The frozen compiler could run 32 queries with 480 keys but ran out of matrix registers with 512 and 1,024 keys. One complete 1,024 × 1,024 vision head would also exceed the frame budget. Recognition does not establish execution.
+
+The optional `--long-attention` probe isolates the register problem with one query tile. It fit in 206,848 bytes, with 128 matrix tiles and 34 scale dispatches. The original 20 programs on each of development and qualification still passed both simulators. The new program failed compilation on each. A future compiler must keep the complete row reduction and arrange live scores and temporaries within the hardware limits.
+
+#### Where the host time goes
+
+The same diagnostic SoC setup as above ran a linked slice with one V projection, a cache append, a complete 50 × 163 attention head and 32 columns of its output projection. The other heads and rotated Q and K came from the capture. We changed the live input for the second call and checked every device boundary. Both choices executed 222 logical dispatches and 4,883,200 useful MACs. The slice includes the host conversion between products.
+
+| External values | Separate warm cycles (7 launches) | Grouped warm cycles (3 launches) | Reduction |
+| --- | ---: | ---: | ---: |
+| Already packed | 1,787,143 | 1,556,556 | 12.9% |
+| Live FP32 | 6,468,013 | 6,243,506 | 3.5% |
+
+With live FP32, staging fell from 624,835 to 473,088 cycles. Host work outside staging, upload, waiting and readback still took 5,525,137 cycles in the grouped case. Atlas was active for 109,295 cycles, down from 164,837. Active time overlaps the host wait. The packed input experiment omits real work and cannot stand in for end-to-end timing.
+
+#### Transfer checks
+
+A TinyLlama decoder block produced seven exact live outputs in both prefill and decode. All 45 images sent to the device matched byte for byte across the two runs and every input frame changed. Both took 4,599,558 AtlasCore cycles. Useful work was 99.80% of issued MACs for 32 prompt tokens and 3.12% for one decode token. Padding can dominate even when all products are placed.
+
+ResNet-50 `forward` matched its quantized reference with only the final linear on Atlas. Its 2,048,000 useful MACs out of 4,089,184,256 exclude the 53 host convolutions. Passing that output check demonstrates little offload.
 
 ### Frozen compiler replay
 

@@ -212,7 +212,9 @@ def bf16_tree32_q12(scores, mask):
         return (x.view(np.uint32) & np.uint32(0xffff0000)).view(np.float32)
 
     x = np.where(mask, rounded(scores), -np.inf)
-    centered = np.where(mask, high(x - x.max(axis=1, keepdims=True)), 0.)
+    # Boolean SDPA maps a fully masked row to zero, including after normalization.
+    peak = np.where(mask.any(axis=1, keepdims=True), x.max(axis=1, keepdims=True), 0.)
+    centered = np.where(mask, high(x - peak), 0.)
     code = (centered * 4096).astype(np.int64) * 5909 >> 12
     table = np.rint(np.exp2(np.arange(33) / 32) * 65536).astype(np.int64).clip(max=131071)
     index = code >> 7 & 31
@@ -225,6 +227,7 @@ def bf16_tree32_q12(scores, mask):
     total = sums[:, 0]
     for i in range(1, sums.shape[1]):
         total = high(total + sums[:, i])
+    total = np.maximum(total, 1.)
     exponent = np.frexp(total)[1] - 1
     mantissa = np.rint(65536 / np.ldexp(total, -exponent))
     reciprocal = high(np.ldexp(mantissa, -16 - exponent))

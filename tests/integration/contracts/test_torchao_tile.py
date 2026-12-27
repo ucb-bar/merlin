@@ -491,6 +491,37 @@ def test_additive_mask_requires_a_proven_zero_or_hidden_key(tmp_path):
         assert not rule.outline_attention(graph)
 
 
+def test_boolean_sdpa_requires_the_same_rows_and_a_zero_empty_result(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    quantizer = run_path(str(_frontend(tmp_path, "atlas") / "frontend/torchao_quantizer.py"))["quantizer"]
+    rule = quantizer("mxu1_matmul", calibration_samples=[], recipe="tile_vpu")
+
+    class Attention(torch.nn.Module):
+        def forward(self, q, k, v, mask):
+            return torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+    gen = torch.Generator().manual_seed(109)
+    q, k, v = (torch.randn(1, 2, n, 4, generator=gen) for n in (2, 5, 5))
+    mask = torch.tensor([[True, False, True, True, False], [False] * 5])
+    args = q, k, v, mask
+    source = torch.export.export(Attention(), args)
+    graph, _ = rewrite(source, rule)
+    expected = graph(*args), graph(q, k, v, ~mask)
+    assert not expected[0][:, :, 1].any()
+    assert len(rule.outline_attention(graph)) == 1
+    assert torch.equal(graph(*args), expected[0])
+    assert torch.equal(graph(q, k, v, ~mask), expected[1])
+
+    aten = torch.ops.aten
+    for target, value in ((aten.where.ScalarSelf, 1.), (aten.amax.default, [-2]), (aten.eq.Scalar, 0.)):
+        graph, _ = rewrite(source, rule)
+        guard = next(node for node in graph.graph.nodes if node.target == target)
+        guard.update_arg(1, value)
+        assert not rule.outline_attention(graph)
+
+
 def test_grouping_requires_explicit_key_value_repetition_and_a_shared_mask(tmp_path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")

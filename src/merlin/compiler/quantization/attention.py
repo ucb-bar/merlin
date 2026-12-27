@@ -19,10 +19,11 @@ def _panels(x, *, repeat=False):
 class PackedHead(torch.nn.Module):
     """One or more queries sharing a key, a value and a mask. Each query keeps its own scale."""
 
-    def __init__(self, product, shape, scale, count=1):
+    def __init__(self, product, shape, scale, count=1, *, zero_empty_rows=False):
         super().__init__()
         self.product, self.shape, self.scale = product, shape, scale
         self.count = count
+        self.zero_empty_rows = zero_empty_rows
         self.rows, self.depth, self.keys, self.channels = ((n + 31) // 32 for n in shape)
 
     def program_key(self):
@@ -38,7 +39,8 @@ class PackedHead(torch.nn.Module):
         if (q.shape != query_shape or kt.shape != (width, keys) or v.shape != (keys, channels)
                 or keep.shape != (rows, keys) or keep.dtype != torch.bool):
             raise ValueError("expected a complete attention head with its boolean mask")
-        torch._assert_async(keep.any(-1).all(), "attention requires at least one visible key per row")
+        if not self.zero_empty_rows:
+            torch._assert_async(keep.any(-1).all(), "attention requires at least one visible key per row")
         a, b, c = (product.exponent(x, policy["qkv"]) for x in (q, kt, v))
         shifts = a + b, c + policy["probability"]
         for shift in shifts:
@@ -172,13 +174,37 @@ def _match(model, pv, product, group):
     if not authored(pv, "pv", product.heads):
         return None
     softmax = private(pv.args[0])
+    # model2MLIR spells boolean SDPA with a zero result on fully hidden rows.
+    peak = None
+    if softmax is not None and softmax.target == aten.where.ScalarSelf:
+        empty, fill, probabilities = softmax.args
+        empty = private(empty)
+        if fill != 0 or empty is None or empty.target != aten.eq.Scalar or empty.args[1] != -math.inf:
+            return None
+        peak = private(empty.args[0])
+        if (peak is None or peak.target != aten.amax.default or len(peak.args) != 3
+                or tuple(peak.args[1]) != (-1,) or peak.args[2] is not True):
+            return None
+        softmax = private(probabilities)
     if (not authored(softmax, "softmax", tree_softmax)
             or softmax.args[1] not in (-1, softmax.meta["val"].ndim - 1)):
         return None
-    select = private(softmax.args[0])
+    select = softmax.args[0] if peak is not None else private(softmax.args[0])
     if select is None:
         return None
-    if select.target == aten.where.ScalarOther:
+    if peak is not None:
+        if (select.target != aten.masked_fill.Scalar or select.args[2] != -math.inf
+                or peak.args[0] is not select or set(select.users) != {peak, softmax}):
+            return None
+        interior.append(select)
+        scores = select.args[0]
+        inverse = private(select.args[1])
+        if inverse is None or inverse.target != aten.logical_not.default:
+            return None
+        keep = inverse.args[0]
+        if keep.meta["val"].dtype != torch.bool:
+            return None
+    elif select.target == aten.where.ScalarOther:
         keep, scores, masked = select.args
         if keep.meta["val"].dtype != torch.bool or masked not in (torch.finfo(torch.float32).min, -math.inf):
             return None
@@ -214,7 +240,7 @@ def _match(model, pv, product, group):
     count = 1
     if group and batch and (mask.ndim < 3 or mask.shape[-3] == 1):
         count = math.gcd(_repeated_heads(kt), _repeated_heads(v))
-    device = PackedHead(product, shape, scale, count)
+    device = PackedHead(product, shape, scale, count, zero_empty_rows=peak is not None)
     device.source_sites = tuple(n.meta["m2m_authored_annotation"]["site"] for n in (qk, softmax, pv))
     return device, (q, kt, v, keep), interior
 
