@@ -139,7 +139,7 @@ Development and qualification use the same 19 base cases with different inputs. 
 
 The [shape rules](performance.py) use the tile, register file, accumulators, weight slots, DMA channels and bank size. The shared planner checks storage and rejects duplicate padded grids. The host pads the tiles. A numerical boundary inside the long products makes a missed BF16 rounding step observable after cancellation. Preparation compares raw BF16 values against independent integer arithmetic and verifies each selected plan reproduces its interface.
 
-Use `--performance --recipe tile_vpu` to add one scored attention head. It uses the `tile_static` scales and replaces the connected row softmax in the quantized PyTorch graph. Development and qualification use 32 queries and 63 keys. The held-out case uses 33 queries and 97 keys. All three use width 64. The inputs are Q, K, V, a live mask and two scales. The generated compiler must compute the scores, masked probabilities and final product in one image. Only the final product can return to host memory.
+Use `--performance --recipe tile_vpu` to add one scored attention case. It uses the `tile_static` scales and replaces the connected row softmax in the quantized PyTorch graph. Development and qualification use two heads, one per accumulator, with 32 queries and 63 keys. The heads share K, V, a live mask and the PV scale. Each has its own Q and score scale. The held-out case uses one head with 33 queries and 97 keys. All use width 64. The compiler must compute the scores, masked probabilities and final products in one image. Only the final products can return to host memory.
 
 The numerical recipe uses BF16, 32-lane row reductions, Q12 exponential interpolation and an FP8 probability scale of 2⁻⁸. The capsule requires a power-of-two attention scale, unmasked logits in [−32, 32] and at least one visible key per row. An independent reference checks packed operands, rounded products and output bits. The separate comparison with FP32 in `timing.json` describes quantization error and does not change the grading tolerance.
 
@@ -255,8 +255,18 @@ The evaluator checks the prepared PyTorch export, calibrates on its saved inputs
 
 - `--group-heads` shares explicitly repeated keys and values with a common mask. Each query keeps its own scale.
 - `--group-projections` shares the same activation across adjacent bias-free projections. The weights must occupy complete output panels and keep their individual calibration. The padded operands, output and scale columns must fit the study's storage budget. Compilation still checks the whole image. Omit either option to measure its split control.
+- `--window-projections` cuts a large projection into consecutive groups of complete output tiles that fit that same budget. Each launch preserves all K panels and the original scale. Use this for a projection that exceeds image limits. Streaming compilers can handle some larger grids in one call, so keep the unsplit measurement when possible.
 
-Read `sites.json` for quantizer decisions, `image-*/placed/` for selected interfaces, `call-*/verification.json` for actual launches and `summary.json` for totals. `coverage` counts original products and useful MACs once per source site. `device_only` counts executed launches, logical dispatches and issued MACs including padding. Final outputs must match the quantized computation bit for bit. FP32 errors are separate diagnostics on the calibration observation. The host is untimed. This check covers one invocation of one phase. A compilation refusal or a failed check stops the run.
+Read `sites.json` for quantizer decisions, `image-*/placed/` for selected interfaces, `call-*/verification.json` for actual launches and `summary.json` for totals. `coverage` counts original products and useful MACs once per source site. `device_only` counts executed launches, logical dispatches and issued MACs including padding. Final outputs must match the quantized computation bit for bit. FP32 errors are separate diagnostics on the evaluated inputs. The host is untimed. This check covers one invocation of one phase. A compilation refusal or a failed check stops the run.
+
+For an independent observation, capture the same checkpoint with a second seed and prepare both bundles with `--workload "$bundle" --workload "$evaluation"`. Use the first capture for calibration only.
+
+```sh
+python "$kit/grader/phase.py" --bundle "$evaluation" --calibration "$bundle" \
+  --program flow_denoise --group-heads --group-projections --out "$TMPDIR/flow-transfer"
+```
+
+Both captures must have identical MLIR, signatures and weights. The evaluator checks that the live input bytes differ. Compare `sites.json` with the calibration run to verify that the fixed exponents have not changed.
 
 ## Staged RTL optimization for the single product
 

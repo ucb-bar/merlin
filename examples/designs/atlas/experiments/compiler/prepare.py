@@ -440,8 +440,9 @@ ATTENTION_TASK = """
 
 For prov.softmax = "{softmax}" the entire function is one required image.
 Follow the SSA from the scaled MXU1 score tiles, through the row operations,
-to the FP8 operands of the second MXU1 products. The first scale already includes
-the attention factor. BF16 matrix inputs are live +infinity/-infinity masks in
+to the FP8 operands of the second MXU1 products. Query heads can share the same
+key, value and mask operands. Each score scale includes its own query exponent
+and the attention factor. BF16 matrix inputs are live +infinity/-infinity masks in
 column halves. Take the minimum, reduce the maximum across all key panels of
 each row, subtract, exponentiate, and reduce each panel's row sum. Add sums in
 key order, multiply by the reciprocal, then pack at exponent {probability}. Use the native

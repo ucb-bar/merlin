@@ -88,6 +88,10 @@ class _Heads(torch.nn.Module):
         self.device = device
 
     def forward(self, q, kt, v, keep):
+        if keep.dtype != torch.bool:
+            visible = keep == 0
+            torch._assert_async((visible | (keep <= torch.finfo(keep.dtype).min)).all(), "expected a zero or masked key")
+            keep = visible
         keep = keep.expand(*q.shape[:-1], kt.shape[-1])
         count = self.device.count
         queries = q.reshape(-1, *q.shape[-2:]) if count == 1 else q.reshape(-1, count, *q.shape[-2:])
@@ -126,6 +130,20 @@ def _repeated_heads(node):
     return 1
 
 
+def _additive_mask(mask):
+    """Only a causal or padding selector, never an arbitrary logit bias."""
+    aten = torch.ops.aten
+    while isinstance(mask, torch.fx.Node) and mask.target == aten.unsqueeze.default:
+        mask = mask.args[0]
+    if not isinstance(mask, torch.fx.Node) or mask.target != aten.where.self:
+        return False
+    _, visible, hidden = mask.args
+    return (mask.meta["val"].dtype == torch.float32
+            and isinstance(visible, torch.fx.Node) and visible.target == aten.zeros.default
+            and isinstance(hidden, torch.fx.Node) and hidden.target == aten.full.default
+            and hidden.args[1] in (torch.finfo(torch.float32).min, -math.inf))
+
+
 def _match(model, pv, product, group):
     """Follow only private score edges. A role annotation alone cannot place an op."""
     aten = torch.ops.aten
@@ -157,13 +175,19 @@ def _match(model, pv, product, group):
     if (not authored(softmax, "softmax", tree_softmax)
             or softmax.args[1] not in (-1, softmax.meta["val"].ndim - 1)):
         return None
-    where = private(softmax.args[0])
-    if where is None or where.target != aten.where.ScalarOther:
+    select = private(softmax.args[0])
+    if select is None:
         return None
-    keep, scores, masked = where.args
+    if select.target == aten.where.ScalarOther:
+        keep, scores, masked = select.args
+        if keep.meta["val"].dtype != torch.bool or masked not in (torch.finfo(torch.float32).min, -math.inf):
+            return None
+    elif select.target == aten.add.Tensor and select.kwargs.get("alpha", 1) == 1 and _additive_mask(select.args[1]):
+        scores, keep = select.args
+    else:
+        return None
     scaled = private(scores)
-    if (scaled is None or scaled.target not in (aten.mul.Tensor, aten.mul_.Tensor)
-            or masked not in (torch.finfo(torch.float32).min, -math.inf)):
+    if scaled is None or scaled.target not in (aten.mul.Tensor, aten.mul_.Tensor):
         return None
     qk = private(scaled.args[0])
     scale = scaled.args[1]
@@ -185,7 +209,7 @@ def _match(model, pv, product, group):
         return None
     shape = (*q.meta["val"].shape[-2:], *v.meta["val"].shape[-2:])
     mask = keep.meta["val"]
-    if mask.dtype != torch.bool or softmax.meta["val"].shape != qk.meta["val"].shape:
+    if softmax.meta["val"].shape != qk.meta["val"].shape:
         return None
     count = 1
     if group and batch and (mask.ndim < 3 or mask.shape[-3] == 1):

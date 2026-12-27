@@ -321,6 +321,23 @@ def test_outline_live_linear_in_context(tmp_path):
         panels = program.module()(*calls[1])
         assert len(panels) == 4
         assert panels[-1][0, 1].float() + model.bias[-1] == expected[1][0, -1, -1]
+        # Two K tiles per operand. One BF16 output and one expanded column per window.
+        minimum = 4 * 1024 + 2 * 2048
+        with pytest.raises(ValueError, match="complete reduction"):
+            list(device.windows(calls[1], minimum - 1))
+        windows = list(device.windows(calls[1], minimum))
+        assert len(windows) == 4
+        for (piece, args), expected_panel in zip(windows, panels, strict=True):
+            assert piece.source_sites == device.source_sites and len(args) == 5
+            assert torch.equal(piece(*args)[0], expected_panel)
+        # Charge the shared activation and any common scale once per pair.
+        budget = 6 * 1024 + (3 if recipe == "tensor" else 4) * 2048
+        pairs = list(device.windows(calls[1], budget))
+        assert [len(op.chains) for op, _ in pairs] == [2, 2]
+        assert all(torch.equal(x, y) for (op, args), ref in zip(pairs, (panels[:2], panels[2:]), strict=True)
+                   for x, y in zip(op(*args), ref, strict=True))
+        (whole, _), = device.windows(calls[1], 32 * 1024)
+        assert whole is device
 
 
 def test_sibling_projections_share_only_the_live_activation(tmp_path):
@@ -437,6 +454,41 @@ def test_outline_live_attention_in_context(tmp_path):
         before = graph.code
         assert not rule.outline_attention(graph)
         assert graph.code == before
+
+
+def test_additive_mask_requires_a_proven_zero_or_hidden_key(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    quantizer = run_path(str(_frontend(tmp_path, "atlas") / "frontend/torchao_quantizer.py"))["quantizer"]
+    rule = quantizer("mxu1_matmul", calibration_samples=[], recipe="tile_vpu")
+
+    class Attention(torch.nn.Module):
+        def __init__(self, hidden, alpha=1):
+            super().__init__()
+            self.hidden, self.alpha = hidden, alpha
+
+        def forward(self, q, k, v, valid):
+            mask = torch.where(valid, torch.zeros(()), torch.full((), self.hidden))
+            scores = torch.add((q @ k) * .5, mask.unsqueeze(0).unsqueeze(0), alpha=self.alpha)
+            return scores.softmax(-1) @ v
+
+    gen = torch.Generator().manual_seed(71)
+    q, k, v = (torch.randn(1, 2, *shape, generator=gen) for shape in ((1, 4), (4, 5), (5, 4)))
+    valid = torch.tensor([[True, False, True, True, False]])
+    args = q, k, v, valid
+    for sentinel in (-torch.inf, torch.finfo(q.dtype).min):
+        graph, _ = rewrite(torch.export.export(Attention(sentinel), args), rule)
+        expected = graph(*args), graph(q, k, v, ~valid)
+        assert len(rule.outline_attention(graph)) == 1
+        assert torch.equal(graph(*args), expected[0])
+        assert torch.equal(graph(q, k, v, ~valid), expected[1])
+        with pytest.raises(RuntimeError, match="one visible key"):
+            graph(q, k, v, torch.zeros_like(valid))
+
+    for model in (Attention(-1.), Attention(-torch.inf, 0)):
+        graph, _ = rewrite(torch.export.export(model, args), rule)
+        assert not rule.outline_attention(graph)
 
 
 def test_grouping_requires_explicit_key_value_repetition_and_a_shared_mask(tmp_path):

@@ -662,6 +662,18 @@ def test_connected_attention_requires_device_normalization_and_live_inputs(tmp_p
     with pytest.raises(ValueError, match="FP8 conversion"):
         check_chains(module, design, [e for e in events if e["name"] != "VFP8PACK"])
 
+    shared = tmp_path / "shared"
+    queries = np.stack([q, q * -.125])
+    paired = capture_head(design, shared, "head", quantizer, recipe, queries, kt, v, mask)
+    assert paired["heads"] == 2 and paired["useful_macs"] == 2 * record["useful_macs"]
+    assert paired["tiles"] == 12 and paired["retained"] == 6
+    data = load_program(shared / "bundle", "head", io_only=True)
+    # Add only Q's two tiles and its own scale. K, V, the mask and the PV scale are shared.
+    assert len(data.arguments) == 15 and len(data.goldens) == 2
+    assert not np.array_equal(data.arguments[-3], data.arguments[-2])
+    assert not np.array_equal(data.goldens[0], data.goldens[1])
+    assert paired["payload_bytes"] == 24 * 1024
+
 
 def _sample_products(tmp_path, model, args, tile, *, capacity=65536):
     from types import SimpleNamespace
@@ -885,6 +897,34 @@ def test_phase_coverage_counts_source_sites_once_across_images():
     row["application_sites"].pop()
     with pytest.raises(ValueError, match="incomplete"):
         coverage(program, study, sites, calls)
+
+
+def test_calibration_requires_matching_weights_and_distinct_live_inputs(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    from grader import phase
+
+    torch = pytest.importorskip("torch")
+    files = {"model.mlir": "graph", "weights.safetensors": "weights"}
+    weight = SimpleNamespace(kind="parameter", tensor=SimpleNamespace(file="weights.safetensors"))
+    program = SimpleNamespace(name="phase", arguments=(weight,), file_sha256=files.__getitem__)
+    stored = dict(files)
+    other = SimpleNamespace(arguments=(weight,), file_sha256=stored.__getitem__)
+    monkeypatch.setattr(phase, "load_bundle", lambda path: SimpleNamespace(program=lambda name: other))
+    monkeypatch.setattr(phase, "study_for", lambda *args: ({"bundle_sha256": "calibration"}, None))
+    monkeypatch.setattr(phase, "load_program", lambda *args, **kwargs: None)
+    samples = (torch.tensor([1.]),)
+    monkeypatch.setattr(phase, "check_source", lambda *args: (None, samples))
+    live = (torch.tensor([2.]),)
+    assert phase.calibration_inputs(program, live, "capture") == (samples, "calibration")
+    with pytest.raises(ValueError, match="same inputs"):
+        phase.calibration_inputs(program, samples, "capture")
+    for key, value in files.items():
+        stored[key] = "changed"
+        with pytest.raises(ValueError, match="same graph and weights"):
+            phase.calibration_inputs(program, live, "capture")
+        stored[key] = value
 
 
 def test_workload_source_must_replay_the_captured_phase(tmp_path):
