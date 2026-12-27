@@ -61,7 +61,7 @@ def _witness(modes, settings, key, form, case, negative):
         writer, setting = writers[0]
         fields = requested.get(ref, {}).copy()
         if setting.get("bank"):
-            fields[setting["bank"]] = ref[1]
+            fields[setting["bank"]] = requested[()].get(ref[1], 0) if isinstance(ref[1], str) else ref[1]
         for rule in setting["cases"]:
             candidate = {(): fields.copy()}
             if rule["op"] != "config" or not satisfy(rule, candidate) or len(candidate) != 1:

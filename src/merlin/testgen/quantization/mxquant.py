@@ -12,7 +12,10 @@ from shutil import copytree, ignore_patterns
 import subprocess
 import sys
 import tarfile
+from threading import RLock
 
+
+_IMPORT_LOCK = RLock()
 
 REVISION = "47f6ba3ee859c1c81a99f2e3125e33a7e7e1ee3b"
 # Digest of the extracted mxq/ tree at REVISION, independent of the workload manifest.
@@ -76,8 +79,18 @@ class MXQuantSource:
     def activate(self, root):
         """Keep one checked MXQuant tree in the interpreter during a capture."""
         package = self.unpack(root)
-        load_reference(package)
-        yield package
+        with _IMPORT_LOCK:
+            # A capture can live in a temporary directory. Do not leave lazy
+            # submodule imports bound to a tree the caller is about to remove.
+            owns_import = "mxq" not in sys.modules
+            try:
+                _load_reference(package)
+                yield package
+            finally:
+                if owns_import:
+                    for name in tuple(sys.modules):
+                        if name == "mxq" or name.startswith("mxq."):
+                            sys.modules.pop(name, None)
 
 
 def verify_package(package):
@@ -86,6 +99,11 @@ def verify_package(package):
 
 
 def load_reference(package):
+    with _IMPORT_LOCK:
+        _load_reference(package)
+
+
+def _load_reference(package):
     """Load the fixed numerical oracle without adding bundle directories to sys.path."""
     from importlib.util import module_from_spec, spec_from_file_location
 

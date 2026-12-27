@@ -75,12 +75,15 @@ def _fp4_indices(values):
     return (offsets + 8 * torch.signbit(values)).to(torch.uint8)
 
 
-def _fp6_indices(values, depth):
+def _fp6_indices(values, depth, book):
     import torch
     from mxq import lut
 
+    if (book is None or book.group_size != 2 or book.entries != 16 or book.entry_bits != 6
+            or book.activation_fit != "group" or book.weight_fit != "group"):
+        raise ValueError("the paired FP6 reference needs one 16-entry table per pair")
     fmt = "MXFP6_E3M2"
-    table = lut.tables(values[:depth], fmt, group=1, max_iters=50)
+    table = lut.tables(values[:depth], fmt, group=1, max_iters=book.max_iterations)
     padded = depth < values.shape[0]
     if padded:
         missing_zero = ~table.eq(0).any(dim=1)
@@ -120,9 +123,9 @@ def encode_packed(signature, scale, lhs, rhs):
         a, b = _fp4_indices(a), _fp4_indices(b)
         tables = b"", b""
     else:
-        a, at = _fp6_indices(a.T, depth)
+        a, at = _fp6_indices(a.T, depth, signature.codebook)
         a = a.T
-        b, bt = _fp6_indices(b, depth)
+        b, bt = _fp6_indices(b, depth, signature.codebook)
         tables = at, bt
     a_bytes = (a[::2] | (a[1::2] << 4)).numpy().tobytes()
     b_bytes = (b[:, ::2] | (b[:, 1::2] << 4)).numpy().tobytes()

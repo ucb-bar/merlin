@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 
 from merlin.common.digest import canonical_sha256
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
-from merlin.contracts.isa.operands import commands, references
+from merlin.contracts.isa.semantics import describe
 
 
 @dataclass(frozen=True)
@@ -55,12 +55,12 @@ def catalog(design):
         rows[name] = asdict(op)
         for instruction in set(op.instructions):
             by_instruction.setdefault(instruction, []).append(name)
-    forms = {}
-    for key, _, _, form in commands(design.isa):
-        cases = form.get("cases", ())
-        forms[key] = {
-            "mappings": sorted(by_instruction.get(key.split(".")[0], ())),
-            "effects": sorted({case["op"] or "unknown" for case in cases}),
-            "persistent_reads": [ref[1:] for ref in references(cases) if ref[0] == "last"] if cases else None,
-        }
+    forms = describe(design)
+    for key, form in forms.items():
+        name = key.partition(".")[0]
+        form["mappings"] = sorted(by_instruction.get(name, ()))
+        form["effects"] = sorted({out["operation"] or "unknown"
+                                  for eq in form["equations"] for out in eq["outputs"]})
+        if controller := design.isa.get("controllers", {}).get(name):
+            form["controller"] = controller
     return {"design_sha256": design.sha256, "mappings": rows, "forms": forms}

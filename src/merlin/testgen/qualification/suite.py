@@ -16,7 +16,7 @@ from merlin.contracts.dialects.virtual import sample_virtual_tile
 from merlin.contracts.isa.encoding import decode, decode_payload, encode, encode_payload
 from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 from merlin.oot.repository.forms import forms_of
-from merlin.testgen.qualification import guards, state
+from merlin.testgen.qualification import application, guards, obligations, protocols, resources, state
 from merlin.testgen.qualification.admission import Admission
 from merlin.testgen.qualification.operations import catalog
 from merlin.testgen.qualification.windows import connect
@@ -197,11 +197,18 @@ def _exercise(design, name, entry, operation, folder, rng, backend, producer=Non
     return evidence
 
 
-def generate(design, out, *, seed=0, compiler=None, command_programs=False):
+def generate(design, out, *, seed=0, compiler=None, command_programs=False, target=None, engine=None):
     """Produce one executable interface per mathematical operation and expose every gap."""
     out = Path(out)
     out.mkdir(parents=True)
     table = catalog(design)
+    table["parallelism"] = resources.describe(design)
+    if target is not None:
+        if not target.spec or target.spec["sha256"] != design.sha256:
+            raise ValueError("storage binding does not match this spec")
+        table["forms"] = {key: {**form, **target.spec["semantics"]["instructions"][key]}
+                          for key, form in table["forms"].items()}
+        table["facts_sha256"] = target.facts_sha256
     write_pretty_json(out / "operations.json", table)
     backend, refusal = None, None
     if compiler:
@@ -212,7 +219,12 @@ def generate(design, out, *, seed=0, compiler=None, command_programs=False):
     words = dict(encodings(design.isa))
     if words.keys() != table["forms"].keys():
         raise ValueError("encoding census differs from the declared ISA forms")
-    missing = [name for name, row in table["forms"].items() if not row["effects"] or "unknown" in row["effects"]]
+    protocols.padding(design.isa, words)
+    controllers = protocols.controllers(design.isa, words)
+    padding = Counter()
+    for entry in words.values():
+        for counts in entry.get("padding", {}).values():
+            padding.update(counts)
     rows = []
 
     def draw(name, entry, op, source=None):
@@ -248,22 +260,35 @@ def generate(design, out, *, seed=0, compiler=None, command_programs=False):
                 for source in producers:
                     draw(name, entry, fmt, source)
     predicates = list(guards.generate(design.isa))
+    programs = None
+    if command_programs or engine:
+        from merlin.testgen.qualification import streams
+
+        programs = streams.generate(design, out / "commands", seed=seed, engine=engine)
+    coverage = obligations.evaluate(design, table["forms"], words, controllers, predicates, target, programs)
+    write_pretty_json(out / "obligations.json", coverage)
+    missing = [key for key, row in coverage["forms"].items() if row["gaps"]]
+    examples = application.generate(design, out)
+    for row in rows:
+        if row["status"] == "blocked" and table["mappings"][row["mapping"]]["family"] == "product":
+            row["application_references"] = [e["directory"] for e in examples
+                                             if e["case"]["mapping"] == row["mapping"] and e["status"] == "evaluated"]
     settings = state.generate(design, seed=seed)
     write_pretty_json(out / "settings.json", settings)
     unresolved = {key: view["unresolved"] for key, view in design.record().items()
                   if isinstance(view, dict) and view.get("unresolved")}
     result = {"schema": "merlin.spec_probes.v1", "seed": seed, "design_sha256": design.sha256,
               "compiler": backend.identity if backend else None, "compiler_refusal": refusal,
-              "encodings": words, "guards": predicates,
+              "encodings": words, "guards": predicates, "padding": dict(padding), "controllers": controllers,
               "unresolved": unresolved, "missing_effects": missing,
+              "obligations": coverage["totals"], "obligations_sha256": sha256_file(out / "obligations.json"),
+              "applications": dict(Counter(row["status"] for row in examples)),
+              "applications_sha256": sha256_file(out / "applications.json"),
               "settings_sha256": sha256_file(out / "settings.json"),
               "cases": rows, "counts": dict(Counter(row["status"] for row in rows)),
               "scope": "encoding round trips, predicate replay and mathematical interface execution on the CPU"}
-    if command_programs:
-        from merlin.testgen.qualification import streams
-
-        report = streams.generate(design, out / "commands", seed=seed)
-        result["commands"] = {"predictions": report["predictions"],
+    if programs:
+        result["commands"] = {"predictions": programs["predictions"], "execution": programs["execution"],
                               "sha256": sha256_file(out / "commands/streams.json")}
     write_pretty_json(out / "suite.json", result)
     return result
@@ -273,21 +298,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spec")
     parser.add_argument("--compiler")
+    parser.add_argument("--facts", type=Path, help="bind storage and controller equations to a CIRCT facts directory")
     parser.add_argument("--out", required=True)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--commands", action="store_true", help="also check output predictions for ISA case programs")
+    parser.add_argument("--engine", help="run observable command programs on this simulator")
     args = parser.parse_args()
+    args.commands = args.commands or bool(args.engine)
+    target = None
+    if args.facts:
+        from merlin.contracts.isa.command_binding import load_command_binding
+        target = load_command_binding(Path(args.spec), args.facts)
     report = generate(load_design(args.spec), args.out, seed=args.seed, compiler=args.compiler,
-                      command_programs=args.commands)
+                      command_programs=args.commands, target=target, engine=args.engine)
     if args.commands:
         print(report["commands"]["predictions"], "ISA program predictions")
-    print(report["counts"], len(report["missing_effects"]), "forms with incomplete effects")
+        if args.engine:
+            print(report["commands"]["execution"], "simulator results")
+    print(report["counts"], report["obligations"])
+    print(report["applications"], "application reference cases")
     print(dict(Counter(row["status"] for row in report["guards"])), "ISA predicates")
     if args.compiler:
         print(dict(Counter(row.get("compiler_form", "blocked") for row in report["cases"])), "compiler forms")
+    print(report["padding"], "padding bits", {k: v["status"] for k, v in report["controllers"].items()}, "controllers")
     print(sum(map(len, report["unresolved"].values())), "unresolved declarations")
     incomplete = args.commands and set(report["commands"]["predictions"]) != {"complete"}
-    return int(incomplete or not report["cases"] or not report["encodings"] or bool(report["missing_effects"] or report["unresolved"])
+    if report["padding"].get("unclassified") or any(r["status"] != "checked" for r in report["controllers"].values()):
+        return 1
+    return int(incomplete or bool(report["applications"].get("blocked"))
+               or not report["cases"] or not report["encodings"] or bool(report["missing_effects"] or report["unresolved"])
                or any(row["status"] != "matched" for row in report["guards"])
                or any(row["status"] != "evaluated" or row["compiler_form"] == "refused" for row in report["cases"])
                or any(row["status"] != "checked" for row in report["encodings"].values()))

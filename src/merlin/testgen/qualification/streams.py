@@ -2,11 +2,13 @@
 
 import argparse
 from collections import Counter
+from math import lcm
 from pathlib import Path
 
 from merlin.common.digest import canonical_sha256, sha256_file, write_pretty_json
 from merlin.contracts import load_design
-from merlin.contracts.isa.operands import commands, is_setting, references
+from merlin.contracts.isa.encoding import encode
+from merlin.contracts.isa.operands import commands, is_setting, operation, references, tiles
 from merlin.oot import spec_test
 from merlin.oot.engines import select
 from merlin.verification.command_stream import Abstained, Machine, Refuted
@@ -29,6 +31,8 @@ def trace(design, program):
                 reads = []
                 for ref in dict.fromkeys(tuple(r) for r in references(case) if r[0] == "last"):
                     scope = ref[1:-1]
+                    if len(scope) == 2 and isinstance(scope[1], str):
+                        scope = (scope[0], values[scope[1]])
                     value = machine.value(list(ref), values)
                     writer_step, writer_pos = writers[scope]
                     reads.append({"setting": list(scope), "field": ref[-1], "value": value,
@@ -55,6 +59,11 @@ def _observe(generator, program):
     changed = [at for at, value in expected.items() if value is not None
                and control.get(at, spec_test.SENTINEL) not in (None, value)]
     result["distinguishing_bytes"] = len(changed)
+    if program.readbacks:
+        result["outputs"] = [{"range": [lo, hi], "distinguishing_bytes": sum(lo <= i < hi for i in changed)}
+                             for lo, hi in program.readbacks]
+        if not all(row["distinguishing_bytes"] for row in result["outputs"]):
+            result["distinguishing_bytes"] = 0
     if changed:
         at = min(changed)
         result["witness"] = {"offset": at, "expected": expected[at],
@@ -62,13 +71,39 @@ def _observe(generator, program):
     return result
 
 
+def _place_buffers(generator):
+    """Relocate prediction-only buffers for narrow absolute host address fields."""
+    isa = generator.isa
+    limits = [isa.limits[key][tile["at"][1]] for key, form in isa.forms.items() for tile in tiles(form)
+              if tile["memory"] == "host" and isinstance(tile["at"], list) and tile["at"][0] == "this"]
+    if not limits or min(limits) >= generator.output.stop - 1:
+        return
+    alignment = lcm(8, *(isa.mover[side]["address_multiple"] for side in ("load", "store")))
+    generator.input_at = alignment  # keep address zero available as a sentinel
+    first = alignment * (1 + (len(generator.inputs) + alignment - 1) // alignment)
+    generator.output = range(first, first + len(generator.output))
+
+
 def _draw(design, generator, key, index, case):
-    if not case["op"]:
+    if not case["op"] and not case.get("numerical"):
         raise Abstained("operation is undescribed")
     if not case["writes"] or not any(isinstance(r, dict) and r["memory"] != "host"
                                      for r in case["reads"] + case["writes"]):
         raise Abstained("the generator needs an addressable local tile")
     program = generator.case(key, case)
+    modes = {m["id"]: m for m in design.isa["instructions"]}
+    for step in program.steps:
+        for name, fields in step:
+            # A direct word is already concrete. Register contents and domain values
+            # still need materialization by the selected emitter.
+            mode = modes[name.partition(".")[0]]
+            if (not mode.get("payloads") and not mode["operand_domains"]
+                    and not any(r["register_file"] == "scalar_register" for r in mode.get("register_operands", ()))):
+                encode(modes.values(), name, fields)
+            for field, value in fields.items():
+                limit = generator.isa.limits[name].get(field)
+                if limit is not None and not 0 <= value <= limit:
+                    raise Abstained(f"{name}.{field}={value} exceeds operand range 0..{limit}")
     selected, actual, reads = trace(design, program)
     if (selected, actual) != (key, index):
         raise Abstained(f"requested {key}[{index}], issued {selected}[{actual}]")
@@ -87,6 +122,13 @@ def _setting_usage(isa, rows):
         for item in usage.values():
             if item["name"] in names:
                 item["consumers"].append(key)
+    for owner, rule in isa.get("controllers", {}).items():
+        if rule["kind"] != "launch":
+            continue
+        launch = next(key for key, *_ in commands(isa) if key.partition(".")[0] == owner)
+        for key, item in usage.items():
+            if key.partition(".")[0] in rule["configured_by"] and launch not in item["consumers"]:
+                item["consumers"].append(launch)
     for row in rows:
         if "selected" not in row:
             continue
@@ -95,13 +137,12 @@ def _setting_usage(isa, rows):
     return usage
 
 
-def _execute(design, out, scheduled, runnable, *, seed, engine, sims, jobs, probe_unused):
-    choice = select(design.name, engine=engine, sims=sims)
+def _execute(design, out, scheduled, runnable, *, seed, choice, jobs, probe_unused):
     if not choice.engine_build.get("pinned"):
         raise ValueError("command qualification requires a pinned simulator")
     for arm in (["canonical", "perturbed"] if probe_unused else ["canonical"]):
         results = spec_test.run(design, design.name, out / arm, seed=seed, jobs=jobs, cases=runnable,
-                                perturb_unused=arm == "perturbed", choice=choice)
+                                perturb_unused="including_reserved" if arm == "perturbed" else False, choice=choice)
         for i, (row, result) in enumerate(zip(scheduled, results, strict=True)):
             folder = out / arm / f"{i:03d}"
             row[arm] = {"matched": result.passed, "detail": result.detail, "execution": f"{arm}/{i:03d}",
@@ -119,8 +160,10 @@ def _execute(design, out, scheduled, runnable, *, seed, engine, sims, jobs, prob
     return choice.engine_build
 
 
-def generate(design, out, *, seed=0, attempts=3, engine=None, sims=None, jobs=2, probe_unused=False):
+def generate(design, out, *, seed=0, attempts=3, engine=None, sims=None, jobs=2, probe_unused=False, images=False):
     """One obligation per non-setting case, with explicit gaps and optional host simulation."""
+    if images and engine:
+        raise ValueError("select native images or host simulation")
     if probe_unused and not engine:
         raise ValueError("testing unnamed bits requires a simulator")
     if attempts < 1 or jobs < 1:
@@ -128,14 +171,18 @@ def generate(design, out, *, seed=0, attempts=3, engine=None, sims=None, jobs=2,
     out = Path(out)
     out.mkdir(parents=True)
     rows, runnable, scheduled = [], [], []
-    generator = spec_test.generator(design, seed) if len(design.software["transfers"]) == 1 else None
+    choice = select(design.name, engine=engine, sims=sims) if engine else None
+    driver = choice.engine.driver if choice else None
+    generator = spec_test.generator(design, seed, driver=driver) if len(design.software["transfers"]) == 1 else None
     if generator:
+        if not engine and not images:
+            _place_buffers(generator)
         (out / "inputs.bin").write_bytes(generator.inputs)
     for key, _, _, form in commands(design.isa):
         for index, case in enumerate(form.get("cases", ())):
             if case["op"] == "config":
                 continue
-            row = {"form": key, "case": index, "operation": case["op"], "attempts": [],
+            row = {"form": key, "case": index, "operation": operation(case, driver) or case.get("identity"), "attempts": [],
                    "prediction": "blocked", "device": "unmeasured"}
             rows.append(row)
             if not generator:
@@ -162,6 +209,10 @@ def generate(design, out, *, seed=0, attempts=3, engine=None, sims=None, jobs=2,
             path = out / f"program-{len(rows) - 1}.json"
             write_pretty_json(path, {"steps": best.steps, "waits": sorted(best.waits), "target_step": best.target_step})
             row.update(program=path.name, sha256=sha256_file(path))
+            if images and row["prediction"] == "complete":
+                from .native import export
+
+                row["image"] = export(design.isa, best, out / f"image-{len(rows) - 1}")
             if engine and row["prediction"] in ("complete", "partial"):
                 try:
                     spec_test.source(design.isa, best, generator.inputs, perturb_unused=False)
@@ -172,9 +223,11 @@ def generate(design, out, *, seed=0, attempts=3, engine=None, sims=None, jobs=2,
                 runnable.append(best)
     build = None
     if runnable:
-        build = _execute(design, out, scheduled, runnable, seed=seed, engine=engine, sims=sims,
+        build = _execute(design, out, scheduled, runnable, seed=seed, choice=choice,
                          jobs=jobs, probe_unused=probe_unused)
     report = {"schema": "merlin.command_probes.v1", "design_sha256": design.sha256, "seed": seed,
+              "inputs_base": generator.input_at if generator else None,
+              "outputs_base": generator.output.start if generator else None,
               "inputs_sha256": sha256_file(out / "inputs.bin") if generator else None, "engine": engine,
               "engine_build": build, "attempt_limit": attempts,
               "settings": _setting_usage(design.isa, rows),
@@ -193,11 +246,12 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--engine", help="declared host simulator for trusted designs")
+    parser.add_argument("--images", action="store_true", help="emit serialized native RV32 probe images and byte oracles")
     parser.add_argument("--probe-unused", action="store_true", help="repeat on a simulator with unnamed bits randomized")
     parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
     report = generate(load_design(args.spec), args.out, seed=args.seed, attempts=args.attempts,
-                      engine=args.engine, jobs=args.jobs, sims=args.spec.parent / "sims", probe_unused=args.probe_unused)
+                      engine=args.engine, jobs=args.jobs, sims=args.spec.parent / "sims", probe_unused=args.probe_unused, images=args.images)
     print(report["predictions"], report["execution"], report["unused_bits"])
     failed = (not report["cases"] or "sensitive" in report["unused_bits"]
               or any(r["prediction"] != "complete" or args.engine and r["device"] != "matched" for r in report["cases"]))
