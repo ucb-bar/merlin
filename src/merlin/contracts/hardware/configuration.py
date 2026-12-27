@@ -1,6 +1,10 @@
 """Author hardware dimensions once and derive the constants used by ISA and RTL checks."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+
+from ..views import Configuration
 
 
 @dataclass(frozen=True)
@@ -17,7 +21,7 @@ class BankedMemory:
             raise ValueError("each local memory bank must contain whole rows")
 
     @classmethod
-    def from_lanes(cls, size, banks, lanes, bits, *, rtl):
+    def from_lanes(cls, size: int, banks: int, lanes: int, bits: int, *, rtl: str) -> BankedMemory:
         """Dense rows of equal-width elements, including packed sub-byte formats."""
         if not all(type(n) is int and n > 0 for n in (lanes, bits)) or lanes * bits % 8:
             raise ValueError("a positive number of lanes must fill whole bytes")
@@ -69,8 +73,8 @@ class Domain:
             raise ValueError("derived parameters cannot declare independent choices")
 
 
-def configuration_record(target, *, parameters, domains, unresolved, memories=None, queues=None,
-                         dma=None, export_parameters=None, **constants):
+def configuration_record(target: str, *, parameters: dict, domains: dict, unresolved: tuple[str, ...], memories: dict | None = None, queues: dict | None = None,
+                         dma: DMA | None = None, export_parameters: dict | None = None, **constants: object) -> Configuration:
     """Expand architectural choices and derived bank geometry into a data-only snapshot."""
     if dma is not None:
         constants.update(

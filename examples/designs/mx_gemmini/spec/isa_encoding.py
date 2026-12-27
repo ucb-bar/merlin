@@ -1,11 +1,11 @@
 """MX-Gemmini instruction layouts grouped by the commands that use them."""
 
 from merlin.contracts.isa.rocc import (
-    Command, OperandField, SourceRegisters, bits, flags, halfwords, limit, packed, prefixed,
+    Command, ConfiguredEncoding, OperandField, SourceRegisters, bits, flags, halfwords, limit, packed, prefixed,
     whole, word, words,
 )
 
-from .config import ROCC_OPCODE, XLEN
+from .config import MxGemminiConfig, ROCC_OPCODE, XLEN
 
 VPU_OPS = (
     "add",
@@ -43,73 +43,73 @@ loop_bounds = halfwords("i", "j", "k")
 loop_halves = (bits("b_half", 17, 16), bits("a_half", 19, 18))
 
 
-class MxGemminiEncoding:
+class MxGemminiEncoding(ConfiguredEncoding):
     """Bind each function code to its operand layout for the selected geometry."""
 
     @classmethod
-    def for_config(cls, cfg, opcode=ROCC_OPCODE):
+    def for_config(cls, cfg: MxGemminiConfig, opcode: int = ROCC_OPCODE) -> "MxGemminiEncoding":
+        return cls(cfg, opcode)
+
+    def __init__(self, cfg: MxGemminiConfig, opcode: int = ROCC_OPCODE) -> None:
         if cfg.row_bits not in (14, 15) or opcode not in (0x7B, 0x5B):
             raise ValueError("unsupported MX row-address width or RoCC opcode")
-        tiles = cls.Tiles(cfg.row_bits)
-        matrix = cls.MatrixLoop(cfg.scratchpad_rows)
-        conv = cls.ConvolutionLoop
-        scales = cls.ScaleMemory(cfg.codebook_tables)
-        mixed = cls.MixedPrecisionLoop
-        vector = cls.Vector(cfg.row_bits)
+        tiles = self.Tiles(cfg.row_bits)
+        matrix = self.MatrixLoop(cfg.scratchpad_rows)
+        conv = self.ConvolutionLoop
+        scales = self.ScaleMemory(cfg.codebook_tables)
+        mixed = self.MixedPrecisionLoop
+        vector = self.Vector(cfg.row_bits)
 
-        def scale_pair(funct, left, right):
+        def scale_pair(funct: int, left: str, right: str) -> Command:
             return Command(funct, rs1=limit(whole(left), left, step=SCALE_WORD_BYTES),
                            rs2=limit(whole(right), right, step=SCALE_WORD_BYTES))
 
-        class Commands:
-            rocc = word(opcode, xlen=XLEN)
-            CONFIG = Command(0)
-            MVIN2 = Command(1, tiles.move_in)
-            MVIN = Command(2, tiles.move_in)
-            MVOUT = Command(3, tiles.move_out)
-            COMPUTE_PRELOADED = Command(4, tiles.compute)
-            COMPUTE_ACCUMULATE = Command(5, tiles.compute)
-            PRELOAD = Command(6, tiles.preload)
-            FLUSH = Command(7, cls.Control.flush)
+        self.rocc = word(opcode, xlen=XLEN)
+        self.CONFIG = Command(0)
+        self.MVIN2 = Command(1, tiles.move_in)
+        self.MVIN = Command(2, tiles.move_in)
+        self.MVOUT = Command(3, tiles.move_out)
+        self.COMPUTE_PRELOADED = Command(4, tiles.compute)
+        self.COMPUTE_ACCUMULATE = Command(5, tiles.compute)
+        self.PRELOAD = Command(6, tiles.preload)
+        self.FLUSH = Command(7, self.Control.flush)
 
-            LOOP_WS = Command(8, matrix.launch)
-            LOOP_WS_CONFIG_BOUNDS = Command(9, matrix.bounds)
-            LOOP_WS_CONFIG_ADDRS_AB = Command.pair(10, "a", "b")
-            LOOP_WS_CONFIG_ADDRS_DC = Command.pair(11, "d", "c")
-            LOOP_WS_CONFIG_STRIDES_AB = Command.pair(12, "a_stride", "b_stride")
-            LOOP_WS_CONFIG_STRIDES_DC = Command.pair(13, "d_stride", "c_stride")
-            MVIN3 = Command(14, tiles.move_in)
+        self.LOOP_WS = Command(8, matrix.launch)
+        self.LOOP_WS_CONFIG_BOUNDS = Command(9, matrix.bounds)
+        self.LOOP_WS_CONFIG_ADDRS_AB = Command.pair(10, "a", "b")
+        self.LOOP_WS_CONFIG_ADDRS_DC = Command.pair(11, "d", "c")
+        self.LOOP_WS_CONFIG_STRIDES_AB = Command.pair(12, "a_stride", "b_stride")
+        self.LOOP_WS_CONFIG_STRIDES_DC = Command.pair(13, "d_stride", "c_stride")
+        self.MVIN3 = Command(14, tiles.move_in)
 
-            LOOP_CONV_WS = Command(15, conv.launch)
-            LOOP_CONV_WS_CONFIG_1 = Command(16, conv.tensor_shape)
-            LOOP_CONV_WS_CONFIG_2 = Command(17, conv.pool_bounds)
-            LOOP_CONV_WS_CONFIG_3 = Command(18, conv.kernel_bounds)
-            LOOP_CONV_WS_CONFIG_4 = Command(19, conv.tensor_strides)
-            LOOP_CONV_WS_CONFIG_5 = Command.pair(20, "weights", "output")
-            LOOP_CONV_WS_CONFIG_6 = Command.pair(21, "bias", "input")
+        self.LOOP_CONV_WS = Command(15, conv.launch)
+        self.LOOP_CONV_WS_CONFIG_1 = Command(16, conv.tensor_shape)
+        self.LOOP_CONV_WS_CONFIG_2 = Command(17, conv.pool_bounds)
+        self.LOOP_CONV_WS_CONFIG_3 = Command(18, conv.kernel_bounds)
+        self.LOOP_CONV_WS_CONFIG_4 = Command(19, conv.tensor_strides)
+        self.LOOP_CONV_WS_CONFIG_5 = Command.pair(20, "weights", "output")
+        self.LOOP_CONV_WS_CONFIG_6 = Command.pair(21, "bias", "input")
 
-            CLKGATE_EN = Command(22, cls.Control.clock_gate)
-            STORE_SPAD = Command(23, tiles.store_scratchpad)
-            LOOP_WS_CONFIG_SPAD_AB = Command(24, matrix.scratchpad_bounds)
-            LOOP_WS_CONFIG_SPAD_C = Command(25, SourceRegisters())
-            CONFIG_SCALE_MEM = Command(26, scales.configure)
-            MX_LOAD_SCALES = Command(27, scales.load_scales)
-            MX_READ_SMEM = Command(28, scales.read_bf16)
-            MX_LOAD_LUT = Command(29, scales.load_lut)
-            MX_LUT_DISABLE = Command(30, SourceRegisters())
-            LOOP_WS_CONFIG_SCALES = scale_pair(31, "a", "b")
-            LOOP_WS_CONFIG_SCALE_STRIDES = scale_pair(32, "a_stride", "b_stride")
-            VPU_EXEC = Command(33, vector.execute)
-            SPAD_REQUANT = Command(34, vector.requantize)
-            LOOP_WS_CONFIG_LUTS = Command.pair(35, "a", "b")
-            LOOP_WS_CONFIG_KMIX = Command(36, mixed.select_b)
-            LOOP_WS_CONFIG_KMASK = Command.pair(37, "low64", "high64")
-            MX_SCALE_FMT = Command(38, scales.format)
-            LOOP_WS_CONFIG_KMIX_A = Command(39, mixed.select_a)
-            QUEUE_FREE = Command(125, SourceRegisters())
-            COUNTER_OP = Command(126, cls.Control.counter)
-
-        return Commands
+        self.CLKGATE_EN = Command(22, self.Control.clock_gate)
+        self.STORE_SPAD = Command(23, tiles.store_scratchpad)
+        self.LOOP_WS_CONFIG_SPAD_AB = Command(24, matrix.scratchpad_bounds)
+        self.LOOP_WS_CONFIG_SPAD_C = Command(25, SourceRegisters())
+        self.CONFIG_SCALE_MEM = Command(26, scales.configure)
+        self.MX_LOAD_SCALES = Command(27, scales.load_scales)
+        self.MX_READ_SMEM = Command(28, scales.read_bf16)
+        self.MX_LOAD_LUT = Command(29, scales.load_lut)
+        self.MX_LUT_DISABLE = Command(30, SourceRegisters())
+        self.LOOP_WS_CONFIG_SCALES = scale_pair(31, "a", "b")
+        self.LOOP_WS_CONFIG_SCALE_STRIDES = scale_pair(32, "a_stride", "b_stride")
+        self.VPU_EXEC = Command(33, vector.execute)
+        self.SPAD_REQUANT = Command(34, vector.requantize)
+        self.LOOP_WS_CONFIG_LUTS = Command.pair(35, "a", "b")
+        self.LOOP_WS_CONFIG_KMIX = Command(36, mixed.select_b)
+        self.LOOP_WS_CONFIG_KMASK = Command.pair(37, "low64", "high64")
+        self.MX_SCALE_FMT = Command(38, scales.format)
+        self.LOOP_WS_CONFIG_KMIX_A = Command(39, mixed.select_a)
+        self.QUEUE_FREE = Command(125, SourceRegisters())
+        self.COUNTER_OP = Command(126, self.Control.counter)
 
     class Config:
         """CONFIG forms, selected by the low two bits of rs1."""
@@ -140,7 +140,7 @@ class MxGemminiEncoding:
     class Tiles:
         # A local address names a row, then the garbage, normalization, read-full,
         # accumulate and accumulator bits of the selected RTL (LocalAddr.scala).
-        def __init__(self, row_bits):
+        def __init__(self, row_bits: int) -> None:
             address = (OperandField("row", 0, row_bits), OperandField("garbage", row_bits, 1),
                        bits("norm_command", 28, 26), bits("read_full", 29), bits("accumulate", 30),
                        bits("is_accumulator", 31))
@@ -168,7 +168,7 @@ class MxGemminiEncoding:
                                                     (*source, bits("source_bf16", 63)))
 
     class MatrixLoop:
-        def __init__(self, scratchpad_rows):
+        def __init__(self, scratchpad_rows: int) -> None:
             # The half selects stop at 2, and a scratchpad result names a scratchpad row.
             self.launch = SourceRegisters(
                 (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8, maximum=NO_ACTIVATION),
@@ -217,7 +217,7 @@ class MxGemminiEncoding:
         format = SourceRegisters(packed("a", "b", "output", width=3),
                                  packed("a_base", "b_base", "output_base", width=8))
 
-        def __init__(self, codebook_tables):
+        def __init__(self, codebook_tables: int) -> None:
             # Bits 19 to 24 of rs2 are the layouts a LOOP_WS selects in the configuration it issues. The loop keeps the
             # low five bits of lut_log2_rows.
             self.configure = SourceRegisters(
@@ -240,7 +240,7 @@ class MxGemminiEncoding:
         select_a = SourceRegisters(whole("a"), (bits("alt", 62), bits("direct_fp6", 63)))
 
     class Vector:
-        def __init__(self, row_bits):
+        def __init__(self, row_bits: int) -> None:
             self.execute = SourceRegisters(
                 packed(src1=row_bits, src2=row_bits, dst=row_bits, rows=VECTOR_ROWS_BITS),
                 (OperandField("op", 0, VPU_SELECTOR_BITS, maximum=len(VPU_OPS) - 1), bits("broadcast", 4),

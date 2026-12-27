@@ -1,30 +1,42 @@
 """Derive rectangular host transfers from typed instruction cases and bound local memories."""
 
-from .rocc_binding import Fields
-from merlin.contracts.formulas import Formula, all_of, negate
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import TypeVar
+
+from ..formulas import Formula, all_of, negate
+
+from ..programming import Memory, SoftwareTarget, Step
+from ..views import Record
+from .rocc import Form, Instruction, InstructionCatalog, SourceRegisters
+from .rocc_binding import Fields, RoCCBinding
 
 
-def _one(items, what):
-    items = list(items)
+T = TypeVar("T")
+
+
+def _one(values: Iterable[T], what: str) -> T:
+    items = list(values)
     if not items or any(item != items[0] for item in items[1:]):
         raise ValueError(f"expected one consistent {what}")
     return items[0]
 
 
-def _direct(reference):
+def _direct(reference: object) -> str:
     match reference:
         case ["this", str(name)]:
             return name
     raise ValueError(f"expected a direct operand, got {reference}")
 
 
-def _guard(terms):
+def _guard(terms: list[Formula]) -> Formula:
     if not terms:
         raise ValueError("expected at least one guard")
     return terms[0] if len(terms) == 1 else all_of(*terms)
 
 
-def _ordinary_mode(cases, config, scope):
+def _ordinary_mode(cases: list[Record], config: Form, scope: str) -> Formula:
     """Select the unique unbanked mode shared by all ordinary stores."""
     common = [test for test in cases[0]["when"] if test[0][:2] == ["last", config.name]
               and all(test in case["when"] for case in cases)]
@@ -41,7 +53,8 @@ def _ordinary_mode(cases, config, scope):
     return _guard(terms)
 
 
-def _row_layout(registers, source, *, width, prefix_format, zero_is_period):
+def _row_layout(registers: SourceRegisters, source: Record, *, width: Formula, prefix_format: str | None,
+                zero_is_period: bool) -> tuple[Formula, Formula, Formula]:
     """The last block uses the selected output format. Earlier blocks use the prefix format."""
     name = _direct(source["rows"])
     field = _one((f for layout in (registers.rs1, registers.rs2) for f in layout or () if f.name == name),
@@ -53,7 +66,7 @@ def _row_layout(registers, source, *, width, prefix_format, zero_is_period):
     columns = getattr(fields, _direct(source["columns"]))
     valid = columns > 0
     if zero_is_period:
-        period = 1 << field.width
+        period = 1 << field.bit_width
         rows = (rows + (period - 1)) % period + 1
     else:
         valid = all_of(rows > 0, valid)
@@ -65,9 +78,11 @@ def _row_layout(registers, source, *, width, prefix_format, zero_is_period):
     return valid, rows, prefix + tail * width_bytes
 
 
-def bind_row_store(binding, command, step, *, config, config_command, memories, width,
-                   prefix_format=None, zero_is_period=False):
+def bind_row_store(binding: RoCCBinding, command: str, step: Step, *, config: Form, config_command: str, memories: tuple[Memory, ...], width: Formula,
+                   prefix_format: str | None = None, zero_is_period: bool = False) -> None:
     """Check that the raw readout controls partition every plain write into two formats."""
+    if not isinstance(step.instruction, Instruction):
+        raise ValueError("row store requires a register payload")
     form, = (f for f in step.instruction.payloads if f.name == step.form)
     cases = [c for c in form.behavior["cases"] if c["op"] != "pool"]
     if not cases or not step.controls or any(v != 1 for v in step.controls.values()):
@@ -77,7 +92,7 @@ def bind_row_store(binding, command, step, *, config, config_command, memories, 
     guards = Fields(form.registers)
     full = _guard([getattr(guards, key) for key in step.controls])
     sources = []
-    outputs = {True: [], False: []}
+    outputs: dict[bool, list[str]] = {True: [], False: []}
     for case in cases:
         source, = (item for item in case["reads"] if isinstance(item, dict))
         dest, = case["writes"]
@@ -90,8 +105,8 @@ def bind_row_store(binding, command, step, *, config, config_command, memories, 
         tests = {expr[1]: truth for expr, truth in case["when"] if expr[0] == "this"}
         if not step.controls.keys() <= tests.keys():
             raise ValueError("store case does not resolve every raw readout flag")
-        raw = all(tests[key] for key in step.controls)
-        outputs[raw].append(dest["format"] or formats[source["memory"]])
+        is_raw = all(tests[key] for key in step.controls)
+        outputs[is_raw].append(dest["format"] or formats[source["memory"]])
     layout = _one(sources, "store geometry")
     raw = _one(outputs[True], "raw output format")
     narrow = _one(outputs[False], "alternate output format")
@@ -105,8 +120,8 @@ def bind_row_store(binding, command, step, *, config, config_command, memories, 
                        formats=((full, raw), (None, narrow)))
 
 
-def bind_banked_load(binding, form, *, config, repeat, width, address_bits, broadcast_zero_stride,
-                     copy_fields, selector):
+def bind_banked_load(binding: RoCCBinding, form: Form, *, config: Form, repeat: str, width: Formula, address_bits: Formula, broadcast_zero_stride: bool,
+                     copy_fields: tuple[str, ...], selector: str) -> None:
     """Derive the row count, repeat limit and copy exclusions from the load cases."""
     if not config.behavior.get("bank"):
         raise ValueError("expected a banked configuration")
@@ -127,4 +142,28 @@ def bind_banked_load(binding, form, *, config, repeat, width, address_bits, broa
         broadcast_zero_stride=broadcast_zero_stride,
         copy_when=all_of(negate(getattr(dest, selector)), negate(getattr(dest, accumulate))),
         copy_fields=tuple(getattr(bank, field) for field in copy_fields),
+    )
+
+
+def banked_rows(binding: RoCCBinding, software: SoftwareTarget, *, config: str, config_command: str,
+                load: str, store: str, load_mode: str, store_mode: str, selector: str, width: Formula,
+                address_bits: Formula, broadcast_zero_stride: bool, copy_fields: tuple[str, ...],
+                zero_is_period: bool) -> None:
+    """Bind a single array's load contexts and raw readout to its ISA cases."""
+    isa = software.isa
+    if not isinstance(isa, InstructionCatalog) or len(software.dot) != 1:
+        raise ValueError("banked rows require one array and a host-issued ISA")
+    unit, = software.dot
+    if unit.readout is None or not isinstance(unit.operands.A, Memory):
+        raise ValueError("row transfer requires a memory-backed operand")
+    forms = {form.name: form for form in isa[config].payloads}
+    ingress, = isa[load].payloads
+    bind_banked_load(
+        binding, ingress, config=forms[load_mode], repeat=software.programming["row_transfer"]["repeat"],
+        width=width, address_bits=address_bits, broadcast_zero_stride=broadcast_zero_stride,
+        selector=selector, copy_fields=copy_fields,
+    )
+    bind_row_store(
+        binding, store, unit.readout, config=forms[store_mode], config_command=config_command,
+        memories=software.memories, width=width, prefix_format=unit.operands.A.format, zero_is_period=zero_is_period,
     )

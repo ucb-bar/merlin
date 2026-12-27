@@ -1,5 +1,7 @@
 """Infer aligned DMA traffic from a symmetric pair of contiguous ISA transfers."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 
@@ -30,7 +32,8 @@ class AlignedDMA:
     address_bits: int
 
     @classmethod
-    def from_moves(cls, load, store, *, line_slice, row_bytes, beat_bytes, address_bits, reset_high):
+    def from_moves(cls, load: dict, store: dict, *, line_slice: tuple[int, int], row_bytes: str, beat_bytes: str,
+                   address_bits: int, reset_high: int) -> AlignedDMA:
         host, local = _ports(load)
         if _ports(store) != (local, host):
             raise ValueError("DMA store must reverse the load ports")
@@ -54,14 +57,14 @@ class AlignedDMA:
         return cls(local["memory"], address, count, aligned, f"bits({base}, {offset}, {bits})",
                    row_bytes, beat_bytes, address_bits)
 
-    def host_region(self):
+    def host_region(self) -> dict:
         guard = f"{self.size} > 0 and {self.aligned} and ({self.address} + {self.size}) <= 1 << {self.address_bits}"
         return dict(requires=guard, regions=[dict(name="aligned DMA host data", address=self.address, row_bytes=self.size)])
 
-    def local_write(self):
+    def local_write(self) -> dict:
         size = f"({self.size} + {self.row_bytes} - 1) // {self.row_bytes} * {self.row_bytes}"
         return dict(regions=[dict(address=f"{self.row} * {self.row_bytes}", row_bytes=size)])
 
-    def local_rows(self):
+    def local_rows(self) -> dict:
         """One aligned beat per local row."""
         return dict(memory=self.memory, row=self.row, rows=f"{self.size} // {self.beat_bytes}", columns=self.row_bytes)

@@ -1,10 +1,13 @@
 """Signed mesh arithmetic. Port annotations are signed bit widths."""
 
+from typing import Annotated
+
 from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 from merlin.contracts.numerics.integer import (
     Readout, SerialDot, equation, saturate, scale_binary32, shift_even, signed_reduction,
 )
 from merlin.contracts.numerics.quantizer import SymmetricQuantization
+from merlin.contracts.views import Numerics
 
 OPERAND_BITS, PARTIAL_SUM_BITS, ACCUMULATOR_BITS = 8, 20, 32
 
@@ -17,39 +20,50 @@ QUANTIZATION = SymmetricQuantization(
 )
 
 
+Element = Annotated[int, OPERAND_BITS]
+Partial = Annotated[int, PARTIAL_SUM_BITS]
+Accumulator = Annotated[int, ACCUMULATOR_BITS]
+
+
 class GemminiNumerics(SerialDot):
     """A MAC wraps at 20 bits. The accumulator adds signed 32-bit partial results."""
 
+    @staticmethod
     @equation
-    def mac(a: OPERAND_BITS, b: OPERAND_BITS, previous: PARTIAL_SUM_BITS) -> PARTIAL_SUM_BITS:
+    def mac(a: Element, b: Element, previous: Partial) -> Partial:
         return previous + a * b
 
+    @staticmethod
     @equation
-    def accumulator_add(lhs: ACCUMULATOR_BITS, rhs: ACCUMULATOR_BITS) -> ACCUMULATOR_BITS:
+    def accumulator_add(lhs: Accumulator, rhs: Accumulator) -> Accumulator:
         return lhs + rhs
 
+    @staticmethod
     @equation
-    def full_readout(accumulator: ACCUMULATOR_BITS) -> ACCUMULATOR_BITS:
+    def full_readout(accumulator: Accumulator) -> Accumulator:
         return accumulator
 
     @staticmethod
-    def shifted_cell_output(value, shift, propagate, previous_propagate):
+    def shifted_cell_output(value: int, shift: int, propagate: bool, previous_propagate: bool) -> int:
         if propagate != previous_propagate:
             value = shift_even(value, shift)
         return saturate(value, PARTIAL_SUM_BITS)
 
     @staticmethod
-    def narrow_readout(accumulator, scale_bits, relu):
+    def narrow_readout(accumulator: int, scale_bits: int, relu: bool) -> int:
         """Apply ReLU, multiply in binary32, round ties to even and clip to INT8."""
         value = max(0, accumulator) if relu else accumulator
         return scale_binary32(value, scale_bits, OPERAND_BITS)
 
     @staticmethod
-    def valid_scale(bits):
+    def valid_scale(bits: int) -> bool:
         return 0 < bits < 0x7F800000  # Positive, finite binary32.
 
 
-def numerics(target):
+def numerics(target: str | None = None) -> Numerics:
+    if target is None:
+        from .config import TARGET
+        target = TARGET
     return signed_reduction(
         target=target,
         name="raw_i8",

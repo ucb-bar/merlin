@@ -30,3 +30,21 @@ def test_row_effects_follow_instruction_cases_and_reject_extra_guards():
         bind([case(12), other])
     with pytest.raises(ValueError, match="ambiguous"):
         bind([case(12), case(12)])
+
+
+def test_tiled_transfer_keeps_independent_pitch_padding_and_offset_bounds():
+    from merlin.contracts.isa.effects import tiled_rows
+
+    def access(groups, tail):
+        return list(tiled_rows(
+            "input", 100, groups=groups, columns=5, tile=8, element_bytes=2,
+            row_stride=92, group_stride=6, row_tail=tail, column_tail=3,
+            burst_tiles=2, offset_limit=256, when=True,
+        ))
+
+    body, last = access(2, 3)
+    assert body["repeat"] == [[1, 96]] and body["requires"]
+    assert last["address"] == 196 and last["rows"] == 5
+    assert all(part["row_bytes"] == 74 and part["row_stride"] == 92 for part in (body, last))
+    padded, = access(3, None)
+    assert padded["repeat"] == [[3, 96]] and not padded["requires"]

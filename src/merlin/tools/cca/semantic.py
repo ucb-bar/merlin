@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from merlin.contracts.isa.operands import ELEMENTWISE, references, satisfy
+from merlin.contracts.isa.operands import ELEMENTWISE, operation, references, satisfy
 
 
 def _observed_case(cases, fields):
@@ -30,7 +30,7 @@ def decode(spec, event):
         case = _observed_case(form["cases"], event.get("fields", {}))
         if case is None:
             return name, form, None
-        return name, form | case, case["op"]
+        return name, form | case, operation(case) or case.get("identity")
     op = form.get("op")
     if isinstance(op, dict):
         field = op.get("field", [])
@@ -110,6 +110,7 @@ def selections(spec, result, events, sites):
             "pc": event["pc"],
             "first_fields": event.get("fields", {}),
             "first_operation": op,
+            "instruction_semantics": sem.get("instructions", {}).get(name + ("." + form if form else "")),
             "effect": model.get("effect"),
             "mapping_scope": "direct_operand_encoding" if fmt else "instruction_and_stage_controls",
             "operand_format": fmt,

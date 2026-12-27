@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from .io import load_design
 
 
 def register(subparsers):
-    from merlin.testgen.workload import contraction_case, corpus, functional_gate, study_panel, study_quantization, study_readiness
+    from merlin.testgen.workload import (
+        contraction_case,
+        corpus,
+        functional_gate,
+        study_panel,
+        study_quantization,
+        study_readiness,
+    )
 
     references = subparsers.add_parser("import-numerics", help="check and cache pinned unary data by digest")
     references.add_argument("spec", type=Path)
@@ -19,7 +26,13 @@ def register(subparsers):
     references.set_defaults(func=_checked(_import_numerics))
     lint = subparsers.add_parser("lint", help="check the structure of an authored design without executing it")
     lint.add_argument("spec", type=Path)
+    lint.add_argument("--python", action="store_true", help="also run Ruff and mypy (requires merlin[spec])")
+    lint.add_argument("--effects", action="store_true", help="load a trusted bundled design and check controller and DMA equations")
     lint.set_defaults(func=_checked(_lint))
+    editor = subparsers.add_parser("editor", help="export field completions and a design workspace")
+    editor.add_argument("spec", type=Path)
+    editor.add_argument("output", type=Path)
+    editor.set_defaults(func=_checked(_editor))
     corpus.configure(subparsers.add_parser("corpus", help="prepare a declared PyTorch test corpus"))
     panel = subparsers.add_parser("study-panel", help="derive application and hardware boundary test cases")
     study_panel.configure(panel)
@@ -184,6 +197,9 @@ def register(subparsers):
     inspect.add_argument("--commands", type=Path,
                          help="merlin cca target description binding RTL commands to instructions "
                               "(default: the command binding in the spec)")
+    inspect.add_argument("--control", action="store_true",
+                         help="include controller state, issue effects and compiler emission policy")
+    inspect.add_argument("--check-tables", action="store_true", help="verify every pinned unary table in the local cache")
     inspect.set_defaults(func=_checked(_inspect))
     generate = subparsers.add_parser("generate", help="construct one bounded-exact integer matrix test")
     generate.add_argument("spec", type=Path)
@@ -208,8 +224,8 @@ def _checked(callback):
 
 
 def _prove_prefix(args):
-    from merlin.compiler.discovery.dispatch_proof import prefix_certificate
     from merlin.common.digest import write_pretty_json
+    from merlin.compiler.discovery.dispatch_proof import prefix_certificate
     from merlin.testgen.capsules.proofs import ProofStore
 
     design = load_design(args.spec)
@@ -391,6 +407,7 @@ def _recipe(args):
 
 def _quant_section(args):
     import numpy as np
+
     from merlin.oot.repository.quantization import capture_section
 
     design = load_design(args.spec)
@@ -418,22 +435,52 @@ def _import_numerics(args):
     print(f"Verified {count} unary references")
 
 
+def _editor(args):
+    from .editor import write_workspace
+    print(write_workspace(args.spec, args.output))
+
+
 def _lint(args):
     from .structure import check_structure
 
     name = check_structure(args.spec)
+    if args.python:
+        from .lint import check_python
+        check_python(args.spec)
+        print(f"{name}: Ruff and mypy passed")
+    if args.effects:
+        from .authored import _call_bundled, bundled
+        if not bundled(args.spec):
+            raise ValueError("effect checks require a trusted bundled design")
+        _call_bundled(args.spec, "check_equations")
+        print(f"{name}: controller and DMA equations passed")
     print(f"{name}: authored views conform to the design layout")
 
 
 def _inspect(args):
+    from .applications import model_quality_gaps
+    from .isa.policy import control_summary
+    from .numerics.elementwise import reference_table
+
     design = _generation_design(args)
+    tables = {}
+    for name, row in design.numerics.get("elementwise", {}).items():
+        if row["rounding"] == "table":
+            if args.check_tables:
+                reference_table(row)
+            tables[name] = dict(sha256=row["sha256"], checked=args.check_tables, entries=1 << 16,
+                                sign_insensitive=row.get("sign_insensitive", False))
+    missing = {row["id"]: gaps for row in design.application["workloads"]
+               if ("revision" in row or "capture" in row) and (gaps := model_quality_gaps(row))}
     print(json.dumps({"target": design.name, "design_sha256": design.sha256,
                       "instructions": len(design.isa["instructions"]),
+                      **({"control": control_summary(design)} if args.control else {}),
                       "memories": {name: design.memory(name) for name in design.software["memories"]},
                       **({"storage_resources": design.software["storage_resources"]}
                          if "storage_resources" in design.software else {}),
                       "mappings": list(design.software["mappings"]),
                       "cases": [row["name"] for row in design.application["matmuls"]],
+                      "unary_tables": tables, "model_quality_gaps": missing,
                       "unresolved": {key: view["unresolved"] for key, view in design.record().items()
                                      if isinstance(view, dict) and "unresolved" in view},
                       **({"machine": _schedule_machine(design, args)} if args.facts else {})}, indent=2))

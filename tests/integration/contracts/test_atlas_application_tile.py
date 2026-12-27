@@ -19,7 +19,6 @@ def test_live_convolution_panels_retain_source_order_and_lower(tmp_path, monkeyp
     pytest.importorskip("m2m")
     pytest.importorskip("ml_dtypes")
     pytest.importorskip("torchao.float8.float8_utils")
-    pytest.importorskip("atlas_mlir_native.tile_reference")
     monkeypatch.setenv("ATEN_CPU_CAPABILITY", "default")
     from merlin.testgen.workload.contraction_case import build
     from merlin.testgen.workload.pytorch_corpus import package_cases
@@ -62,7 +61,6 @@ def test_mx_panel_bundle_binds_fp8_codes_and_e8m0_scales(tmp_path, monkeypatch):
     np = pytest.importorskip("numpy")
     pytest.importorskip("m2m")
     pytest.importorskip("ml_dtypes")
-    pytest.importorskip("mx_gemmini_support.tile_reference")
     archive = Path(os.environ.get("MERLIN_PREP_MXQ", ROOT / "out/tutorials/prep-dependencies/mxquant-47f6ba3.tar.gz"))
     if not archive.exists():
         pytest.skip("set MERLIN_PREP_MXQ to the pinned archive or checkout")

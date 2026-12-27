@@ -1,13 +1,15 @@
 """MX operand assignments, per-lane reduction precision and quality criteria."""
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from math import frexp, isfinite, ldexp
 
-from merlin.contracts.numerics import numerical_contract
-from merlin.contracts.numerics.declarations import BinaryFloat, external_reduction
 from merlin.contracts import unsigned
+from merlin.contracts.numerics import numerical_contract
+from merlin.contracts.numerics.declarations import BinaryFloat, Codebook, ScalarArithmetic, external_reduction
+from merlin.contracts.views import Numerics, Record
 
-from .config import SCALE_BLOCK
+from .config import CONFIG, PROJECTION, SCALE_BLOCK
 from .isa_encoding import MX_FP4, MX_FP6, MX_FP8
 
 
@@ -18,11 +20,18 @@ class ProjectionFormat:
     config_code: int
     elements_per_byte: int
     decoder_meshes: tuple[int, ...]
-    codebook_entries: int = 0
-    codebook_log2_rows: int = 0
+    native: Codebook | None = None
+    tile: Codebook | None = None
     alternate: BinaryFloat | None = None
 
-    def storage_offset(self, role, row, column, row_pitch_bytes):
+    def __post_init__(self) -> None:
+        if bool(self.native) != bool(self.tile):
+            raise ValueError("indexed operands require both native and tile layouts")
+        for layout in (self.native, self.tile):
+            if layout and (layout.entry_bits != self.operand.bits or layout.entries != 1 << (8 // self.elements_per_byte)):
+                raise ValueError("codebook disagrees with the operand or index width")
+
+    def storage_offset(self, role: str, row: int, column: int, row_pitch_bytes: int) -> tuple[int, int]:
         """Byte offset and low-bit position in the packed host matrix."""
         if min(row, column) < 0 or row_pitch_bytes < 1 or role not in ("activation", "weight"):
             raise ValueError("expected nonnegative matrix coordinates and a positive host pitch")
@@ -36,17 +45,23 @@ class ProjectionFormat:
         return row * row_pitch_bytes + column, lane * (8 // packing)
 
     @property
-    def codebook_bytes(self):
-        return self.codebook_entries * self.operand.bits // 8
+    def codebook_bytes(self) -> int:
+        return self.tile.table_bytes if self.tile else 0
 
-    def record(self):
+    @property
+    def codebook_entries(self) -> int:
+        return self.tile.entries if self.tile else 0
+
+    def record(self) -> Record:
         row = {
             "name": self.name, "operand": {"name": self.operand.name, "bits": self.operand.bits},
             "config_code": self.config_code, "elements_per_byte": self.elements_per_byte,
             "decoder_meshes": list(self.decoder_meshes), "codebook_entries": self.codebook_entries,
-            "codebook_log2_rows": self.codebook_log2_rows, "codebook_bytes": self.codebook_bytes,
+            "codebook_bytes": self.codebook_bytes,
             "stored_bits_per_element": 8 // self.elements_per_byte,
         }
+        if self.native:
+            row["native_codebook"] = self.native.record()
         if self.alternate is not None:
             row["alternate_operand"] = {"name": self.alternate.name, "bits": self.alternate.bits,
                                         "bias": self.alternate.bias,
@@ -66,8 +81,11 @@ FP32 = BinaryFloat("fp32.raw", exponent_bits=8, fraction_bits=23, bias=127)
 E8M0_BIAS, E8M0_EXPONENT_BITS = 127, 8
 
 FP8_SINGLE = ProjectionFormat("fp8", E4M3, MX_FP8, 1, (8, 16, 32), alternate=E5M2)
-FP6_LUT = ProjectionFormat("fp6", E3M2, MX_FP6, 2, (4, 8, 16), codebook_entries=16,
-                           codebook_log2_rows=4, alternate=E2M3)
+FP6_LUT = ProjectionFormat(
+    "fp6", E3M2, MX_FP6, 2, (4, 8, 16), alternate=E2M3,
+    native=Codebook(16, E3M2.bits, group_size=16, activation_fit="tensor", weight_fit="group", max_iterations=50),
+    tile=Codebook(16, E3M2.bits, group_size=2, activation_fit="group", weight_fit="group", max_iterations=50),
+)
 FP4_QUAD = ProjectionFormat("fp4", E2M1, MX_FP4, 2, (4, 8, 16))
 PROJECTIONS = (FP8_SINGLE, FP6_LUT, FP4_QUAD)
 PRODUCT_FORMAT = E4M3
@@ -82,7 +100,7 @@ class BlockScale:
     nonfinite_code: int = (1 << E8M0_EXPONENT_BITS) - 1
     exponent_shift: int = 0
 
-    def encode(self, values):
+    def encode(self, values: Sequence[float]) -> int:
         if len(values) != self.elements:
             raise ValueError(f"expected {self.elements} decoded operand values")
         if any(not isfinite(x) for x in values):
@@ -91,7 +109,7 @@ class BlockScale:
         exponent = frexp(peak)[1] - 1 - self.exponent_shift
         return min(self.nonfinite_code - 1, max(0, exponent + self.bias))
 
-    def decode_finite(self, code):
+    def decode_finite(self, code: int) -> float:
         if type(code) is not int or not 0 <= code < self.nonfinite_code:
             raise ValueError("expected a finite E8M0 scale")
         return ldexp(1.0, code - self.bias)
@@ -102,10 +120,10 @@ E8M0_SCALE = BlockScale()
 
 # VpuMath.scala implements ADDS as a*1+b and MULS as a*b with HardFloat
 # rounding once to BF16. These are strict operations, including subnormals.
-SCALAR_VPU_ARITHMETIC = dict(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
+SCALAR_VPU_ARITHMETIC = ScalarArithmetic(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
 
 
-def lane_precision(dim):
+def lane_precision(dim: int) -> tuple[tuple[int, int], ...]:
     """(Exponent bits, fraction bits) in reduction order for the profiled meshes."""
     if dim in (4, 8):
         return ((8, 7),) * dim
@@ -114,7 +132,7 @@ def lane_precision(dim):
     raise ValueError("no lane precision profile for this mesh")
 
 
-def select_projection(name):
+def select_projection(name: str) -> ProjectionFormat:
     for profile in PROJECTIONS:
         if name == profile.name:
             return profile
@@ -134,7 +152,7 @@ PACKED_BLOCK = "The block-scaled recurrence is evaluated by the typed tile refer
 QUALITY_METRIC = "token-weighted perplexity ratio against the same reference evaluation"
 
 
-def block(operand, engine, reason, **arithmetic):
+def block(operand: str, engine: str, reason: str, **arithmetic: object) -> Record:
     """All three reductions restore the paired scale and accumulate tiles in BF16."""
     policy = dict(
         model=dict(engine=engine, version=1),
@@ -148,11 +166,12 @@ def block(operand, engine, reason, **arithmetic):
     )
 
 
-def packed_block(name, operand, projection, product):
+def packed_block(name: str, operand: str, projection: ProjectionFormat, product: str) -> Record:
     return block(
         operand, "mx_packed_block_reference", PACKED_BLOCK,
         format=name, execute_format=projection.config_code,
         codebook_bytes_per_pair=projection.codebook_bytes, product=product,
+        **({"tile_codebook": projection.tile.record()} if projection.tile else {}),
         layout="codes_then_e8m0_then_codebook", activation_pairs="rows", weight_pairs="columns",
     )
 
@@ -171,10 +190,9 @@ REDUCTIONS = dict(
 )
 
 
-def numerical_spec(dim, projection):
+def numerical_spec(dim: int, projection: ProjectionFormat) -> Record:
     if projection not in PROJECTIONS or dim not in projection.decoder_meshes:
         raise ValueError("decoder projection format and mesh have no upstream workload profile")
-    group = 1 << FP6_LUT.codebook_log2_rows
     return {
         "selected_projection": projection.name,
         "projection_formats": [profile.record() for profile in PROJECTIONS],
@@ -194,10 +212,8 @@ def numerical_spec(dim, projection):
                      "round the sum to lane precision (nearest even)",
         "tile_accumulation": "scale tile sum, round to BF16, accumulate tiles in BF16",
         "fp4_rounding": "Round BF16 to E3M1 ties-to-even, then pack to saturating E2M1",
-        "fp6_lut_assignment": "BF16 normalized input to E3M2, nearest entry in the row-group codebook, "
+        "fp6_lut_assignment": "Normalized input to E3M2, nearest entry in the codebook, "
                               "ties to the lowest original index",
-        "fp6_weight_calibration": f"E3M2 codebook fit per {group} columns, up to 50 iterations",
-        "fp6_activation_calibration": f"One fitted E3M2 codebook per tensor, replicated per {group} rows",
         "attention_format": FP8_SINGLE.name,
         "kv_cache_format": FP8_SINGLE.name,
         "vpu_format": BF16.name,
@@ -217,14 +233,15 @@ def numerical_spec(dim, projection):
             "activation_bit_offset": "(row % elements_per_byte) * (8 // elements_per_byte)",
             "weight_byte_offset": "row * row_pitch_bytes + column // elements_per_byte",
             "weight_bit_offset": "(column % elements_per_byte) * (8 // elements_per_byte)",
-            "codebook_grouping": f"FP6 activation codebooks group {group} rows; weight codebooks "
-                                 f"group {group} columns.",
         },
         "optional_scale_codecs": ["E8M0", "E8M0_RNE", *(f"E{x}M{8 - x}_unsigned_relative_base" for x in range(2, 8))],
     }
 
 
-def numerics(dim, projection):
+SELECTED = select_projection(PROJECTION)
+
+
+def numerics(dim: int = CONFIG.dim, projection: ProjectionFormat = SELECTED) -> Numerics:
     return numerical_contract(
         "mx_gemmini",
         formats=FORMATS,

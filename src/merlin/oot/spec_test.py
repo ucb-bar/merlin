@@ -16,7 +16,7 @@ from itertools import islice
 from multiprocessing import get_context
 from pathlib import Path
 
-from merlin.contracts.isa.encoding import encode, encode_payload
+from merlin.contracts.isa.encoding import encode, encode_payload, unnamed
 from merlin.oot.engines import MARKER, Job, Outcome, select
 from merlin.runtime.toolchain import Tools
 from merlin.verification.command_cases import Case, Generator, altered
@@ -60,7 +60,7 @@ class Result:
 
 
 def words(isa, command, fields, *, perturb_unused=True):
-    """Encode one command. Perturb unnamed payload bits to test whether the engine ignores them."""
+    """Encode valid payloads. Only the explicit diagnostic arm may perturb reserved positions."""
     name, _, form = command.partition(".")
     row = next(r for r in isa["instructions"] if r["id"] == name)
     if not form:
@@ -70,8 +70,10 @@ def words(isa, command, fields, *, perturb_unused=True):
     if perturb_unused:
         noise = random.Random(repr((command, sorted(fields.items()))))
         for r in registers:
-            named = sum((1 << f["width"]) - 1 << f["offset"] for f in r["fields"])
-            values[r["register"]] |= noise.getrandbits(r["width"]) & ~named
+            mask = unnamed(r)
+            if perturb_unused != "including_reserved":
+                mask &= ~r.get("padding", {}).get("reserved_zero", 0)
+            values[r["register"]] |= noise.getrandbits(r["width"]) & mask
     operands = {o["name"]: 0 for o in row["operands"]}
     for i, name in enumerate(sorted(values)):
         operand = next(o for o in row["register_operands"] if o["field"] == name)
@@ -102,9 +104,9 @@ def source(isa, case, inputs, *, wait=True, perturb_unused=True):
         steps="\n".join(f"{FENCE}\n{step}" if wait or at in case.waits else step for at, step in enumerate(issued)))
 
 
-def generator(design, seed):
+def generator(design, seed, *, driver=None):
     return Generator(design, seed=seed, inputs=random.Random(seed).randbytes(INPUT_BYTES), input_at=INPUT_AT, output_at=OUTPUT_AT,
-                     output_size=OUTPUT_BYTES)
+                     output_size=OUTPUT_BYTES, driver=driver)
 
 
 def run(design, target: str, out: Path, *, seed=0, each=8, fidelity="cycle-accurate", engine=None, jobs=16, timeout_s=120.0, only=None,
@@ -112,7 +114,7 @@ def run(design, target: str, out: Path, *, seed=0, each=8, fidelity="cycle-accur
     """A Result for every generated case, in order. Raises ToolsMissing when this host lacks the engine."""
     tools = Tools.find()
     chosen = (choice or select(target, fidelity=None if engine else fidelity, engine=engine)).engine
-    out, made = Path(out).resolve(), generator(design, seed)  # the simulators run in their own folders
+    out, made = Path(out).resolve(), generator(design, seed, driver=chosen.driver)  # the simulators run in their own folders
     programs = made.cases(each) if cases is None else cases
     cases = [case for case in programs if only is None or re.search(only, case.name)]
 

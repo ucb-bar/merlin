@@ -72,7 +72,10 @@ def chosen(design) -> list[Program]:
 
 def order(repo: Path) -> list[str]:
     """The repository's own passes in the order they run."""
-    declared = hooks.load(repo, load(repo))
+    manifest = load(repo)
+    if not manifest.pipeline:  # Native compilers expose only the executable entry point.
+        return []
+    declared = hooks.load(repo, manifest)
     mine = {entry.name for entry in declared.passes}
     return [name for name in hooks.staged_pass_names(declared) if name in mine]
 
@@ -189,6 +192,13 @@ def check_passes(repo: Path, programs, design, seed: int, out: Path, *, tools, t
 
     out.mkdir(parents=True, exist_ok=True)
     built = versions(repo, out / "compilers")
+    if len(built) == 1:
+        # The main trace still checks every program, including the three boundary probes.
+        reason = "no declared passes to compare"
+        (out / "passes.json").write_text(json.dumps({
+            "unverified": {}, "programs": {p.name: [] for p in programs}, "reason": reason,
+        }, indent=1) + "\n")
+        return [command_checks.Check(RULE, "error", "not_run", reason) for _ in programs], {}
 
     def prepare(directory):
         manifest = load(directory)

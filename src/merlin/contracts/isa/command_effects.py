@@ -184,8 +184,7 @@ def _spec_registers(name, layout, bindings, memories, constants, operand_slices,
         used.add(register_file)
         memory = memories[binding["memory"]]
         if memory is None:
-            if scope != "operand_only":
-                raise EffectError(f"{name}: missing selected RTL storage for register file {register_file}")
+            # Only explicitly optional RTL selections can yield a missing memory.
             missing.add(register_file)
             continue
         rows = Expr(binding["rows"], set(constants))(constants)
@@ -306,6 +305,8 @@ def command_effects(doc, local, layouts, common, host_reads, host_writes, named_
             )
             reads += spec_reads
             writes += spec_writes
+            if missing:
+                scope = "operand_only"
         copy_fields = tuple(Expr(field, names) for field in row.get("copy_fields", ()))
         if len({expr.text.rsplit(".", 1)[-1] for expr in copy_fields}) != len(copy_fields):
             raise EffectError(f"{name}: a copy repeats a configuration field name")

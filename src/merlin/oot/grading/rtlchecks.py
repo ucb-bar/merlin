@@ -547,7 +547,8 @@ def gated(result: dict, gate: tuple[str, ...], *, advisory: bool = True) -> dict
 
     The other rules stay advisory: listed (``advisory`` true) or left out (false: an agent run below the
     tier's ``--min-level``, which gets the gated rules only). A gated rule that the spec cannot decide for
-    one program is listed as not run and counted as undecided; it fails nothing. ``decided`` gives each gated
+    one program is counted as undecided. An explicitly required whole-program proof must succeed
+    on every program. ``decided`` gives each gated
     rule's passed, failed and undecided programs, so a tier that passes without deciding shows it.
     """
 
@@ -568,7 +569,15 @@ def gated(result: dict, gate: tuple[str, ...], *, advisory: bool = True) -> dict
                + (f", passes not verified: {', '.join(result['unverified_passes'])}" if result.get("unverified_passes") else "")
                + (f", {others} advisory finding(s) in the other rules" if advisory else "")
                + f" (seed {result['seed']})")  # fmt: skip
-    return {**result, "passed": bool(keep) and not findings and not missing and not absent, "advisory": False, "gate": list(gate),
+    complete = True
+    if "program_result" in gate:
+        required = {p["name"] for p in result["programs"]}
+        proofs = Counter(c["name"].rsplit("/", 1)[0] for c in keep if rule(c) == "program_result"
+                         and c["passed"] and not c["detail"].startswith("not run:"))
+        complete = bool(required) and len(required) == len(result["programs"]) and proofs == Counter(required)
+        if not complete:
+            summary += ", whole-program proof incomplete"
+    return {**result, "passed": complete and bool(keep) and not findings and not missing and not absent, "advisory": False, "gate": list(gate),
             "decided": {name: {k: count[k] for k in ("passed", "failed", "undecided")} for name, count in states.items()},
             "summary": summary, "checks": keep}  # fmt: skip
 

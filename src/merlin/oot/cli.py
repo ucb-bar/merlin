@@ -506,6 +506,11 @@ def _grade_panel(args) -> int:
         if args.kind == "paper" and not captures:
             raise ValueError("set MERLIN_PAPER_CAPTURES or pass --captures")
         label = args.kind
+        if getattr(args, "development_case", False):
+            if args.kind != "performance" or args.development_family or len(args.case or ()) != 1:
+                raise ValueError("a development case requires one public performance witness")
+            source = Path(source).parent
+            args.witness = True
         if args.kind == "performance":
             panel.validate_family(Path(source).parent if args.development_family else Path(source), args.family)
             if args.catalog_baseline:
@@ -1310,6 +1315,7 @@ def register(commands) -> None:
     fixed.add_argument("--main-only", action="store_true", help="use the 16 main paper workloads")
     fixed.add_argument("--all-functional", action="store_true", help="grade every case in the functional gate inventory")
     fixed.add_argument("--case", action="append", help="restrict to selected case IDs for a smoke run")
+    fixed.add_argument("--development-case", action="store_true", help="check one public family witness")
     fixed.add_argument("--development-family", action="store_true",
                        help="check every public witness of one family without a timing baseline")
     fixed.add_argument("--witness", action="store_true", help="qualify one public timing witness before measuring cycles")
@@ -1476,7 +1482,7 @@ def register(commands) -> None:
     st.add_argument("--engine", help="a declared engine, instead of the first usable one of --fidelity")
     st.add_argument("--only", help="a pattern for case names")
     st.add_argument("--alter", action="store_true", help="then change each fact of the spec on purpose, and list those that the hardware does not contradict")
-    st.add_argument("--zero-unused", action="store_true", help="leave unnamed payload bits zero instead of testing whether the engine ignores them")
+    st.add_argument("--zero-unused", action="store_true", help="also leave ignored and unclassified payload bits zero")
     st.add_argument("--no-wait", action="store_true", help="do not wait between steps, so overlapping commands must be kept in order")
     st.add_argument("--timeout", type=float, default=120.0)
     st.set_defaults(func=_spec_test)

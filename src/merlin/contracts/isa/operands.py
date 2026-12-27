@@ -2,7 +2,7 @@
 
 A spec says it with a short function per command, like the pseudo-code of an ISA manual:
 
-    def mvout(host: Host[last.store], source: Local):
+    def mvout(host: Annotated[Host, last.store], source: Local):
         "Store local rows to host."
         host[:] = source
 
@@ -14,12 +14,18 @@ is known about a program that goes beyond it. :func:`describe` runs the function
 which is all that a checker sees. A command without a function has fields only; a spec can grow one command at a time.
 """
 
+from __future__ import annotations
+
 import inspect
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, fields, is_dataclass, replace
+from typing import Annotated, Any, TypedDict, get_args, get_origin
+
+from ..views import Record
 
 ELEMENTWISE = frozenset("""add sub mul minimum maximum adds muls relu exp exp2 reciprocal square cube
                            sin cos tanh log2 sqrt""".split())
-OPS = ELEMENTWISE | {"config", "move", "matmul", "rescale", "pool"}
+OPS = ELEMENTWISE | {"config", "move", "matmul", "rescale", "pool", "block_codes", "block_scales"}
 
 _way = None  # the case that `describe` is following
 
@@ -31,10 +37,12 @@ class Value:
         self.node = list(node)
 
     def __add__(self, other): return Value("+", self, other)
+    def __mul__(self, other): return Value("*", self, other)
+    def __floordiv__(self, other): return Value("//", self, other)
     def __lshift__(self, bits): return Value("<<", self, bits)
     def __eq__(self, other): return Value("==", self, other)
     def __le__(self, other): return Value("<=", self, other)
-    def low(self, bits): return Value("low", self, bits)
+    def low(self, bits: int) -> Value: return Value("low", self, bits)
     __hash__ = object.__hash__
 
     def __bool__(self):
@@ -43,41 +51,47 @@ class Value:
         return _way.test(record(self))
 
 
-class _Command:
+class Setting:
     def __init__(self, *path):
         self._path = path
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> Value:
         if name.startswith("__"):
             raise AttributeError(name)
         return Value(*self._path, name)
 
-    def __getitem__(self, bank):
-        return _Command(*self._path, bank)
+    def __getitem__(self, bank: int | str) -> Setting:
+        return Setting(*self._path, bank)
 
 
 class _Last:
-    def __getattr__(self, form):
-        return _Command("last", form)
+    def __getattr__(self, form: str) -> Setting:
+        return Setting("last", form)
 
 
-own, last = _Command("this"), _Last()  # this command's fields, and the last command of a form
+own, last = Setting("this"), _Last()  # this command's fields, and the last command of a form
 
 
 class Operand:
     """The fields of one operand: ``source.row`` is the field ``source_row``.
 
     A subclass gives the :class:`Tile` they name. It can redefine what reading or writing the operand does.
-    The annotation ``Host[last.store]`` is a ``Host`` whose ``setting`` is the last ``store`` command.
+    The annotation ``Annotated[Host, last.store]`` is a ``Host`` whose ``setting`` is the last ``store`` command.
     """
 
-    def __init__(self, name, command=own, setting=None):
-        self._name, self._command, self.setting = name, command, setting
+    def __init__(self, name: str, command: Setting = own, setting: Setting | None = None) -> None:
+        self._name, self._command, self._setting = name, command, setting
+
+    @property
+    def setting(self) -> Setting:
+        if self._setting is None:
+            raise ValueError(f"{self._name} has no bound setting")
+        return self._setting
 
     def __class_getitem__(cls, setting):
         return lambda name: cls(name, setting=setting)
 
-    def __getattr__(self, part):
+    def __getattr__(self, part: str) -> Value:
         return getattr(self._command, f"{self._name}_{part}")
 
     def read(self): return self.tile()
@@ -85,7 +99,7 @@ class Operand:
     def __setitem__(self, everything, value): self.write(value)
 
 
-def matches(operand, **values):
+def matches(operand: Operand, **values: int) -> Value:
     """True when each named field has the given value."""
     return Value("all", *([getattr(operand, name), value] for name, value in values.items()))
 
@@ -98,6 +112,19 @@ class Registers:
     lanes: int
     format: str
     wraps: bool = False
+
+
+class HostOptions(TypedDict, total=False):
+    null_is_zero: bool
+    aligned: bool | Value
+    format: str | None
+
+
+class TileOptions(TypedDict, total=False):
+    stride: int | Value
+    block_stride: int | Value
+    through: str
+    format: str
 
 
 @dataclass(frozen=True, eq=False)
@@ -133,16 +160,56 @@ class Tile:
 class Result:
     """A shared operation on tiles and numbers. Without a name, only what it depends on is described."""
 
-    def __init__(self, op, *reads, format=None):
+    def __init__(self, op: str | None, *reads: object, format: str | None = None, identity: str | None = None,
+                 scaler_driver: str | None = None, numerical: dict | None = None) -> None:
         self.op, self.reads, self.format = op, reads, format
+        self.identity, self.scaler_driver = identity, scaler_driver
+        self.numerical = numerical
 
 
-def rescale(rows, factor, *, to, relu=False):
+def write_outputs(*pairs: tuple[Tile, Result], block: dict | None = None) -> None:
+    """Concurrent (tile, result) pairs read the same input state. Distinct outputs may use different formats."""
+    if _way is None:
+        raise ValueError("outputs must be declared inside an instruction")
+    if len(pairs) < 2 or _way.writes:
+        raise ValueError("expected at least two simultaneous outputs and no prior writes")
+    for tile, result in pairs:
+        if isinstance(result, Result) and result.numerical:
+            raise ValueError("parallel outputs require shared operations")
+        if isinstance(result, Result) and result.scaler_driver:
+            raise ValueError("simulator-only scaling requires a single-output transfer")
+        _way.write(tile, result)
+    _way.parallel = True
+    _way.block = block
+
+
+def operation(case, driver=None):
+    """A scaler present only in a software model leaves a plain transfer in the hardware profile."""
+    if case.get("scaler_driver") and case["scaler_driver"] != driver:
+        return "move"
+    return case["op"]
+
+
+def results(case: Record, driver: str | None = None) -> Iterator[tuple[str | None, list[Any], Record | None]]:
+    """Return each output's operation, source slice and destination without duplicating the declared operands."""
+    if case["op"] != "parallel":
+        op = operation(case, driver)
+        yield op, case["reads"] if op == case["op"] else case["reads"][:1], next(iter(case["writes"]), None)
+        return
+    start = 0
+    for item, tile in zip(case["results"], case["writes"], strict=True):
+        end = start + item["arity"]
+        yield item["op"], case["reads"][start:end], tile
+        start = end
+
+
+def rescale(rows: Operand | Tile, factor: Value, *, to: str, relu: bool | Value = False,
+            scaler_driver: str | None = None) -> Result:
     """Multiply integers by a binary32 factor, given by its bits, round to the nearest even one and clip to a format."""
-    return Result("rescale", rows, factor, relu, format=to)
+    return Result("rescale", rows, factor, relu, format=to, scaler_driver=scaler_driver)
 
 
-def pool(pixels, *, size, stride, image, out, line, bank):
+def pool(pixels: Result, *, size: Value, stride: Value, image: tuple, out: tuple, line: object, bank: object) -> Result:
     """The maximum over square windows of a rescaled image that has one pixel in each row.
 
     ``image`` and ``out`` are heights and widths. Output pixel (y, x) is the maximum over the size x size pixels from
@@ -160,13 +227,13 @@ class _Undescribed(Exception):
     pass
 
 
-def assume(holds):
+def assume(holds: Value | bool) -> None:
     """The spec describes the command only when this holds. What it does otherwise is not known."""
     if not holds:
         raise _Undescribed
 
 
-def record(value):
+def record(value: object) -> object:
     """Plain data for the design record."""
     if isinstance(value, Value):
         return [record(v) for v in value.node]
@@ -182,6 +249,9 @@ class _Way:
 
     def __init__(self, outcomes):
         self.outcomes, self.tests, self.writes = outcomes, [], []
+        self.parallel = False
+        self.identities = []
+        self.scaler_driver = None
 
     def test(self, node):
         for seen, outcome in self.tests:
@@ -196,6 +266,11 @@ class _Way:
         value = value if isinstance(value, Result) else Result("move", value)
         reads = [r.read() if isinstance(r, Operand) else r for r in value.reads]
         reads = [replace(self.settled(r), accumulate=False) if isinstance(r, Tile) else r for r in reads]
+        if self.parallel:
+            raise ValueError("simultaneous outputs must be the only writes")
+        self.numerical = value.numerical
+        self.identities.append(value.identity)
+        self.scaler_driver = value.scaler_driver
         self.writes.append((value.op, reads, self.settled(replace(tile, format=value.format or tile.format))))
 
     def settled(self, tile):
@@ -207,15 +282,30 @@ class _Way:
     def record(self):
         if not self.writes:
             return {"when": record(self.tests), "op": "config", "reads": [], "writes": []}
+        if self.parallel:
+            if any(self.identities) or self.numerical:
+                raise ValueError("parallel outputs require shared operations")
+            return {"when": record(self.tests), "op": "parallel",
+                    **({"block": record(self.block)} if self.block else {}),
+                    "results": [{"op": op, "arity": len(args)} for op, args, _ in self.writes],
+                    "reads": record([arg for _, args, _ in self.writes for arg in args]),
+                    "writes": record([dest for _, _, dest in self.writes])}
         *loads, (op, reads, into) = self.writes  # registers may be loaded first, and stay loaded
         loaded = {tile.memory: source for _, (source,), tile in loads}
         reads = [replace(loaded.pop(r.memory), through=r.memory) if isinstance(r, Tile) and r.memory in loaded else r for r in reads]
         if loaded:
             raise ValueError(f"writes {min(loaded)} and then something that does not use it")
-        return {"when": record(self.tests), "op": op, "reads": record(reads), "writes": [record(into)]}
+        case = {"when": record(self.tests), "op": op, "reads": record(reads), "writes": [record(into)]}
+        if self.numerical:
+            case["numerical"] = record(self.numerical)
+        if self.scaler_driver:
+            case["scaler_driver"] = self.scaler_driver
+        if self.identities[-1]:
+            case["identity"] = self.identities[-1]
+        return case
 
 
-def describe(function, *, setting=None):
+def describe(function: Callable[..., None], *, setting: Setting | None = None) -> tuple[list[Record], list[Record]]:
     """The cases of a command: under which tests on its fields it does which operation, from where to where. Then the
     uses that the hardware forbids: under which tests, and why."""
     global _way
@@ -224,8 +314,14 @@ def describe(function, *, setting=None):
     operands = []
     for name, param in inspect.signature(function).parameters.items():
         annotation = param.annotation
-        if annotation is param.empty:
+        if annotation is param.empty or annotation is Value:
             operand = getattr(own, name)
+        elif get_origin(annotation) is Annotated:
+            base, *metadata = get_args(annotation)
+            if (not isinstance(base, type) or not issubclass(base, Operand) or len(metadata) != 1
+                    or not isinstance(metadata[0], Setting) or setting is not None):
+                raise ValueError(f"{name}: expected one operand and one command setting")
+            operand = base(name, setting=metadata[0])
         elif setting is None:
             operand = annotation(name)
         elif isinstance(annotation, type) and issubclass(annotation, Operand):
@@ -252,7 +348,8 @@ def describe(function, *, setting=None):
     return cases, forbidden
 
 
-def behavior(function, *, bank=None, then=(), setting=None):
+def behavior(function: Callable[..., None] | None, *, bank: str | None = None, then: tuple[str, ...] = (),
+             setting: Setting | None = None) -> Record:
     """The record fields for what a command does; empty when it has no function.
 
     ``bank`` is the field that picks which copy of a setting the command writes. ``then`` names the instructions that
@@ -264,7 +361,7 @@ def behavior(function, *, bank=None, then=(), setting=None):
     return {"cases": cases, "forbidden": forbidden, "bank": bank, "then": list(then)}
 
 
-def commands(isa):
+def commands(isa: Record) -> Iterator[tuple[str, str, set[str], Record]]:
     """(key, form name, its fields, its row) for every command form."""
     for row in isa["instructions"]:
         parts = {p for d in row["operand_domains"] for p in d["fields"]}
@@ -292,7 +389,7 @@ def pooling_rows(isa, memory):
                 if case["op"] == "pool" and case["reads"][0]["memory"] == memory), default=0)
 
 
-def references(node):
+def references(node: object) -> Iterator[list[Any]]:
     """Every field that an expression uses: ["this", field] or ["last", form, field], with a bank before the field."""
     if isinstance(node, dict):
         node = list(node.values())
@@ -309,6 +406,9 @@ def satisfy(case, values):
     Returns whether the case applies then. A value that is only known when the program runs may be any that fits its field.
     """
     def hold(node, wanted):
+        if node[0] == "low":
+            value = hold(node[1], wanted)
+            return value & ((1 << node[2]) - 1) if isinstance(value, int) else value
         fields = values.setdefault(tuple(node[1:-1]) if node[0] == "last" else (), {})
         return fields.setdefault(node[-1], wanted)
 
@@ -327,7 +427,8 @@ def satisfy(case, values):
         found = hold(field, 0 if outcome else value + 1)
         return not isinstance(found, int) or (found <= value) == outcome
 
-    return all([test(node, outcome) for node, outcome in sorted(case["when"], key=lambda t: not t[1])])  # those that fix a value first
+    ordered = sorted(case["when"], key=lambda t: (t[0][0] == "<=", not t[1]))
+    return all([test(node, outcome) for node, outcome in ordered])  # fix values before bounds
 
 
 def coverage(isa):
@@ -339,7 +440,7 @@ def coverage(isa):
     return levels
 
 
-def validate(isa, memories, formats):
+def validate(isa, memories, formats, numerics=None):
     """Every operation, field, memory and format a command names must be declared."""
     rows = [r for r in commands(isa) if "cases" in r[3]]
     forms = {name: (own, form["bank"]) for _, name, own, form in rows}
@@ -348,7 +449,48 @@ def validate(isa, memories, formats):
         if not form["cases"]:
             raise ValueError(f"{key}: no case is described")
         for case in form["cases"]:
-            if case["op"] is not None and case["op"] not in OPS:
+            if "numerical" in case:
+                binding = case["numerical"]
+                if case["op"] in ("parallel", "config") or not isinstance(binding, dict):
+                    raise ValueError(f"{key}: invalid numerical binding")
+                if numerics is not None:
+                    rule = numerics.get("elementwise", {}).get(binding["rule"]) if "rule" in binding else binding
+                    if (not rule or len(rule.get("operations", [])) != 1
+                            or rule.get("rounding") not in {"function", "table", "truncate", "nearest_even", "exact"}
+                            or rule["rounding"] == "function" and rule.get("function") not in numerics["functions"]):
+                        raise ValueError(f"{key}: missing or ambiguous numerical rule")
+            if "scaler_driver" in case and (case["op"] != "rescale" or not isinstance(case["scaler_driver"], str)
+                                             or not case["scaler_driver"]):
+                raise ValueError(f"{key}: invalid simulator scaler")
+            if "identity" in case and (not isinstance(case["identity"], str) or not case["identity"].isidentifier()):
+                raise ValueError(f"{key}: invalid mathematical identity")
+            block_ops = {"block_codes", "block_scales"}
+            if case["op"] in block_ops or ("block" in case and case["op"] != "parallel"):
+                raise ValueError(f"{key}: block results need a simultaneous output pair")
+            if case["op"] == "parallel":
+                outputs = case.get("results", [])
+                if any(o["op"] in block_ops for o in outputs) and "block" not in case:
+                    raise ValueError(f"{key}: missing block geometry")
+                if (len(outputs) < 2 or len(outputs) != len(case["writes"])
+                        or any(r["op"] not in OPS - {"config", "pool"} or type(r["arity"]) is not int
+                               or r["arity"] < 1 for r in outputs)
+                        or sum(r["arity"] for r in outputs) != len(case["reads"])
+                        or sum(t["memory"] == "host" for t in case["writes"]) > 1
+                        or any(t["memory"] == "host" and not t["format"] for t in case["writes"])):
+                    raise ValueError(f"{key}: invalid simultaneous outputs")
+                if "block" in case:
+                    block = case["block"]
+                    if ([o["op"] for o in outputs] != ["block_codes", "block_scales"]
+                            or any(type(block.get(k)) is not int or block[k] <= 0
+                                   for k in ("row_step", "elements", "multiple", "limit"))
+                            or block["limit"] < block["multiple"]
+                            or block.get("order") != "block_major" or len(case["reads"]) != 2
+                            or case["reads"][0] != case["reads"][1]
+                            or case["writes"][0]["memory"] == "host" or case["writes"][1]["memory"] != "host"):
+                        raise ValueError(f"{key}: invalid block result layout")
+            elif len(case["writes"]) != int(case["op"] != "config"):
+                raise ValueError(f"{key}: wrong number of destinations")
+            elif case["op"] is not None and case["op"] not in OPS:
                 raise ValueError(f"{key}: {case['op']} is not a shared operation")
             for tile in (t for side in ("reads", "writes") for t in case[side] if isinstance(t, dict)):
                 read = tile not in case["writes"]
@@ -358,6 +500,8 @@ def validate(isa, memories, formats):
                     raise ValueError(f"{key}: a property of {tile['memory']} has no meaning there")
         for node in references([form["cases"], form["forbidden"]]):
             scope, bank = (own, None) if node[0] == "this" else forms.get(node[1], (set(), None))
+            if node[0] == "last" and len(node) == 4 and isinstance(node[2], str) and node[2] not in own:
+                raise ValueError(f"{key}: unknown bank selector {node[2]}")
             if node[-1] not in scope or node[0] == "last" and (len(node) == 4) != (bank is not None):
                 raise ValueError(f"{key}: {'.'.join(map(str, node[1:]))} is not a field of a described command")
         for tile in tiles(form):

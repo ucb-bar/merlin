@@ -28,6 +28,8 @@ def test_another_design_needs_no_other_checker():
         run(stream, io, retained_port=1)
     with pytest.raises(Refuted, match="outside the admitted input buffers"):
         run(stream, (dict(io[0], shape=[32, 32]), *io[1:]))
+    with pytest.raises(Refuted, match="load has no input overlap"):
+        run(stream, (dict(io[0], address=io[0]["address"] + (1 << 24)), *io[1:]))
 
 
 def test_a_store_needs_a_computed_result_of_the_right_row():

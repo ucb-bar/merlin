@@ -1,10 +1,8 @@
-"""MX-Gemmini's standalone spec: the Rocket VPU profile binding and native loop packets."""
+"""MX-Gemmini's standalone spec: the Rocket VPU profile binding and native loop contracts."""
 
 from copy import deepcopy
 import hashlib
-import importlib.util
 from pathlib import Path
-import sys
 
 import pytest
 
@@ -58,23 +56,28 @@ def test_rocket_vpu_profile_rejects_mismatches(path, value, message):
         _load_bundled(SPEC, profile=profile)
 
 
-def test_native_projection_packets_are_unchanged():
-    spec = importlib.util.spec_from_file_location("_mx_gemmini_spec", SPEC / "__init__.py",
-                                                  submodule_search_locations=[str(SPEC)])
-    sys.modules[spec.name] = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(sys.modules[spec.name])
-        from _mx_gemmini_spec.app import Applications
-        from _mx_gemmini_spec.config import MxGemminiConfig
-        from _mx_gemmini_spec.isa import ISA
-        from _mx_gemmini_spec.nums import FP8_SINGLE
-        from _mx_gemmini_spec.sw import Buffers, NativeProjection
+def test_native_loop_capabilities_and_tile_packing_are_separate():
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+    from merlin.contracts.numerics.declarations import Codebook
+    from merlin.contracts.numerics.formats import mapping_formats
 
-        mapping = NativeProjection(MxGemminiConfig(), FP8_SINGLE, ISA)
-        buffers = Buffers(0x100000, 0x200000, 0x300000, 0x400000, 0x500000)
-        commands = mapping.lower(Applications.query_projection, buffers, first_loop=1)
-    finally:
-        for name in [name for name in sys.modules if name.startswith(spec.name)]:
-            del sys.modules[name]
-    trace = "".join(f"{c.instruction['match'] >> 25} {c.rs1} {c.rs2}\n" for c in commands)
-    assert hashlib.sha256(trace.encode()).hexdigest() == "d75e1a30ddf015a204ec61dfcedb21208c22ff027e59111fa3b9fd2f4fd6d036"
+    design = load_design(SPEC)
+    config = design.software["configuration"]
+    assert "decoder_schedule" not in config
+    assert not {"candidate_blocks", "double_buffering"} & config["native_projection"].keys()
+    name = "matmul_fp6_lut"
+    mapping = design.software["mappings"][name]
+    assert [stage["instruction"] for stage in mapping["stages"]][-1] == "LOOP_WS"
+    signature = virtual_tile_signatures(design)[name]
+    layouts = mapping_formats(design, name)["codebooks"]
+    assert not layouts["same_layout"]
+    assert signature.codebook.storage(32) == 192
+    native = Codebook.from_record(layouts["native"])
+    assert native.activation_fit == "tensor" and native.weight_fit == "group"
+    assert native.storage(32) == 24
+    assert signature.shapes == ((1, 736), (1, 736), (32, 32))
+    # Substituting a native codebook would silently read a different number of bytes.
+    design.reduction_policy(name)["tile_codebook"] = native.record()
+    with pytest.raises(ValueError, match="codebook"):
+        design.validate()
+    assert name not in virtual_tile_signatures(design)

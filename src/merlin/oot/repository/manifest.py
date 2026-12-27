@@ -266,7 +266,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
         global_opt = need(raw, "global_opt", "manifest")
         if not isinstance(global_opt, dict) or set(global_opt) != {"pipeline"}:
             raise ManifestError('global_opt is {"pipeline": path}; the other hooks have fixed paths')
-        pipeline = str(global_opt["pipeline"])
+        pipeline = global_opt["pipeline"]
+        if not isinstance(pipeline, str) or not pipeline.strip() or Path(pipeline) == Path("."):
+            raise ManifestError("global_opt.pipeline must name a file")
     tile_mappings = raw.get("tile_mappings", [])
     if (not isinstance(tile_mappings, list)
             or any(not isinstance(m, str) or not _name(m) for m in tile_mappings)

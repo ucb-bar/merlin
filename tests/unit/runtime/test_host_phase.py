@@ -722,6 +722,34 @@ def test_provider_startup_rebuilds_after_source_and_header_edits(tmp_path, cc):
     assert result(3) == 3
 
 
+def test_bare_metal_linker_accepts_clang_normalization_only_for_its_abi(tmp_path):
+    from merlin.runtime.artifact import assemble_llvm
+
+    try:
+        clang = llvm_tool("clang")
+        llvm_tool("mlir-translate")
+        llvm_tool("llc")
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    triple = subprocess.check_output([clang, "--target=riscv64-unknown-elf", "-print-target-triple"],
+                                     text=True).strip()
+    source = tmp_path / "final.mlir"
+    output = tmp_path / "forward.o"
+
+    def build(target):
+        source.write_text(f'module attributes {{llvm.target_triple = "{target}"}} {{\n'
+                          '  llvm.func @forward(%arg: !llvm.ptr) { llvm.return }\n}\n')
+        assemble_llvm(source, output, parameter_count=1)
+
+    for incompatible in ("riscv64-unknown-linux-gnu", "riscv32-unknown-unknown-elf"):
+        with raises(ValueError, contains="incompatible"):
+            build(incompatible)
+        assert not output.exists()
+    build(triple)
+    header = output.read_bytes()[:20]
+    assert header[:5] == b"\x7fELF\x02" and int.from_bytes(header[18:20], "little") == 243
+
+
 def test_llvm_object_uses_provider_triple_aliases_and_flags(tmp_path, monkeypatch):
     from merlin.runtime import artifact
 

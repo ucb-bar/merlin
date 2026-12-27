@@ -223,6 +223,13 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                 if supports_region is None or supports_region(region):
                     yield region
                 else:
+                    # Discovery can reject an optional epilogue while the raw product is legal.
+                    # Tell the author when the backend excluded that legal route.
+                    for i in region["ops"]:
+                        if i in site_name:
+                            codes = reasons.setdefault(i, {}).setdefault(design.name, [])
+                            if "backend_capability" not in codes:
+                                codes.insert(0, "backend_capability")
                     refusals.append({"code": "backend_capability", "unit": design.name, "ops": region["ops"],
                                      "sites": [site_name[i] for i in region["ops"] if i in site_name],
                                      "mapping": region["mapping"], "parameters": region["parameters"]})

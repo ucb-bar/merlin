@@ -3,14 +3,14 @@
 import numpy as np
 
 
-def _fit(values, grid, entries, *, tail):
+def _fit(values, grid, entries, *, iterations, tail):
     """Weighted Lloyd iterations, with ties resolved toward the smaller value."""
     levels, counts = np.unique(values.astype(np.float64), return_counts=True)
     centers = levels
     if len(levels) > entries:
         quantiles = (2 * np.arange(entries) + 1) * counts.sum()
         centers = np.unique(levels[np.searchsorted(counts.cumsum() * (2 * entries), quantiles)])
-        for _ in range(50):
+        for _ in range(iterations):
             labels = np.abs(levels[:, None] - centers).argmin(1)
             weights = np.bincount(labels, counts, minlength=len(centers))
             sums = np.bincount(labels, levels * counts, minlength=len(centers))
@@ -38,6 +38,9 @@ class PairedCodebooks:
         binding = design.software["mappings"][mapping]
         reduction = design.numerics["reductions"][binding["reduction"]]
         operand = design.numerics["formats"][reduction["operand"]]
+        self.book = signature.codebook
+        if self.book is None or self.book.record() != policy.get("tile_codebook"):
+            raise ValueError("codebook binding differs from the selected tile")
         self.bits = operand["bits"]
         self.element = block.element_types(design)[operand["name"]]
         self.signature = signature
@@ -45,7 +48,7 @@ class PairedCodebooks:
         self.block = block.BlockScaledOperand
         if (policy.get("layout") != "codes_then_e8m0_then_codebook" or policy.get("activation_pairs") != "rows"
                 or policy.get("weight_pairs") != "columns" or not 1 <= self.bits <= 8
-                or policy.get("codebook_bytes_per_pair", 0) * 8 != 16 * self.bits
+                or policy.get("codebook_bytes_per_pair", 0) != self.book.table_bytes
                 or scale["exponent_shift"] or scale["codec"] != "E8M0"):
             raise ValueError("expected paired nibble indices with unshifted scales and 16-entry codebooks")
         raw = torch.arange(1 << self.bits).to(torch.int8)
@@ -53,7 +56,7 @@ class PairedCodebooks:
         grid[grid == 0] = 0.0
         # An unshifted scale normalizes the block maximum into [1, 2). Retain both endpoints.
         self.grid = grid[np.abs(grid) <= 2]
-        if len(self.grid) < 16 or 0 not in self.grid:
+        if len(self.grid) < self.book.entries or 0 not in self.grid:
             raise ValueError("insufficient distinct normalized codebook entries")
 
     def _pack(self, value, axis):
@@ -64,8 +67,9 @@ class PairedCodebooks:
         k = self.signature.mnk[-1]
         padding = (0, k - depth) if axis else (0, 0, 0, k - depth)
         codes, scales = self.block(self.element, axis=axis, scale=self.scale)(torch.nn.functional.pad(value, padding))
-        samples = decode(codes, self.element).movedim(axis, 0).numpy().reshape(k, -1, 2)
-        tables = np.stack([_fit(group[:depth], self.grid, 16, tail=depth < k)
+        samples = decode(codes, self.element).movedim(axis, 0).numpy().reshape(k, -1, self.book.group_size)
+        tables = np.stack([_fit(group[:depth], self.grid, self.book.entries,
+                                iterations=self.book.max_iterations, tail=depth < k)
                            for group in samples.transpose(1, 0, 2)])
         indices = np.abs(samples[..., None] - tables[:, None, :]).argmin(-1).astype(np.uint8)
         nibbles = indices[..., 0] | (indices[..., 1] << 4)

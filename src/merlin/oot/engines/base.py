@@ -155,7 +155,8 @@ class Engine:
             return
         log = proc.stdout + proc.stderr
         (job.dest / f"{self.name}.log").write_text(log)
-        outcome.passed, outcome.cycles, outcome.detail = read_result(log, proc.returncode, self.name)
+        outcome.passed, outcome.cycles, outcome.detail = read_result(
+            log, proc.returncode, self.name, failure_markers=self.option.run.get("failure_markers", ()))
         outcome.profile.update(self.profile(job, log))
 
     def profile(self, job: Job, log: str) -> dict[str, Any]:
@@ -211,11 +212,14 @@ def run_limits(run: dict[str, Any], where: str = "run") -> tuple[int | None, int
     return found[0], found[1]
 
 
-def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool, int | None, str]:
+def read_result(log: str, returncode: int, engine: str = "engine", *, failure_markers=()) -> tuple[bool, int | None, str]:
     """(passed, cycles, detail) from the harness's output and the engine's exit status."""
     result = None
     first = None
     for line in log.splitlines():
+        for failure in failure_markers:
+            if failure in line:
+                return False, None, f"{engine} reported {failure}"
         _, marker, record = line.partition(f"{MARKER} ")
         if not marker:
             continue

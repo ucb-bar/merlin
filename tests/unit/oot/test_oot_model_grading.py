@@ -220,6 +220,19 @@ def test_runtime_offload_requires_observed_compute_in_the_bound_invocation(tmp_p
     assert "did not establish accelerator compute" in outcome.detail
 
 
+def test_backend_form_hint_respects_the_selected_unit_and_hides_private_data(tmp_path):
+    manifest = SimpleNamespace(target="renamed", accepts=("dispatch",))
+    search = tmp_path / "input.dispatch-search.json"
+    refusal = {"code": "backend_capability", "unit": "renamed", "parameters": {"batch": 123}}
+    search.write_text(json.dumps({"refusals": [refusal, dict(refusal, unit="other", parameters={"relu": True})]}))
+    hint = panel.missing_forms(tmp_path, manifest)
+    assert "dispatch_batched" in hint and "123" not in hint and "relu" not in hint
+    manifest.accepts += ("dispatch_batched",)
+    assert not panel.missing_forms(tmp_path, manifest)
+    search.write_text("malformed")
+    assert not panel.missing_forms(tmp_path, manifest)
+
+
 def test_dense_receipt_reuses_only_the_same_elf_and_engine(tmp_path):
     import contextlib
 

@@ -130,6 +130,7 @@ def test_scaffold_admits_only_selected_legal_tile_mappings(tmp_path):
     report = layout.check(repo, design=design)
     assert report.ok, report.findings
     assert report.manifest.tile_mappings == ("projection",)
+    assert report.manifest.accepts == ("dispatch_tile",)
     importer = (repo / "conversion/input_to_tile/__init__.py").read_text()
     assert "projection" in importer and "matmul_fp6_lut" not in importer
     assert "matmul_fp6_lut" in (repo / "dialect/tile/tile.py").read_text()

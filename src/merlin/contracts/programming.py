@@ -7,7 +7,33 @@ ISA's own instruction objects. ``SoftwareTarget.software`` prints the record Mer
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, ParamSpec, TypedDict, Unpack
+
+from .hardware.configuration import DMA, BankedMemory
+from .hardware.placement import RowLayout
+from .hardware.schedule import Buffer, Issue, Placement, Reservation, Resource, place
+from .iteration import MATMUL, Contraction, Domain, Operand
+from .numerics.declarations import ScalarArithmetic
+from .views import Record
+
+if TYPE_CHECKING:
+    from .isa import rocc, rv32
+    from .isa.operands import Registers
+
+P = ParamSpec("P")
+
+
+class MemoryOptions(TypedDict, total=False):
+    bank_mapping: str
+    unit: str
+    unit_bytes: int
+
+
+class MoverOptions(TypedDict, total=False):
+    channels: int
+    unordered: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -24,21 +50,35 @@ class Memory:
     bank_mapping: str | None = None
 
     @classmethod
-    def from_banks(cls, name, memory, *, lanes, format, **options):
+    def from_banks(cls, name: str, memory: BankedMemory, *, lanes: int, format: str,
+                   **options: Unpack[MemoryOptions]) -> Memory:
         """Use the bank geometry from the hardware configuration."""
         if type(lanes) is not int or lanes <= 0:
             raise ValueError("expected a positive number of elements per row")
         return cls(name, memory.size, memory.row_bytes, lanes, format, memory.banks, **options)
 
-    def tiles(self, rows, columns):
+    def tiles(self, rows: int, columns: int) -> int:
         """How many rows x columns tiles fit, each starting on its own row."""
         return self.bytes // self.row_bytes // (rows * -(-columns // self.row_elements))
 
+    def layout(self, *, single_bank: bool = False) -> RowLayout:
+        """Use bank boundaries only when the declared row mapping establishes them."""
+        if self.row_bytes <= 0 or self.bytes % self.row_bytes:
+            raise ValueError(f"{self.name} needs whole rows")
+        rows = self.bytes // self.row_bytes
+        if not single_bank:
+            return RowLayout(rows)
+        if self.banks == 1:
+            return RowLayout(rows, rows)
+        if self.bank_mapping != "contiguous_rows" or not self.banks or rows % self.banks:
+            raise ValueError(f"{self.name} has no known contiguous bank partition")
+        return RowLayout(rows, rows // self.banks)
+
     @property
-    def address_unit(self):
+    def address_unit(self) -> int:
         return self.unit_bytes or self.row_bytes
 
-    def record(self):
+    def record(self) -> Record:
         return {**({"bank_mapping": self.bank_mapping} if self.bank_mapping else {}),
                 "bytes": self.bytes, "banks": self.banks, "row_elements": self.row_elements, "format": self.format,
                 "address_unit": {"kind": self.unit, "bytes": self.address_unit}}
@@ -48,9 +88,9 @@ class Memory:
 class RegisterFile:
     """A file of matrix registers, declared in the ISA view's ``state``."""
     name: str
-    holds: object                   # merlin.contracts.isa.operands.Registers
+    holds: Registers
 
-    def tiles(self, rows, columns):
+    def tiles(self, rows: int, columns: int) -> int:
         return self.holds.count // (-(-rows // self.holds.rows) * -(-columns // self.holds.lanes))
 
 
@@ -60,47 +100,49 @@ class Step:
 
     An integer control is a constant. A string names a value the compiler selects.
     """
-    instruction: object
+    instruction: rocc.Instruction | rv32.Instruction
     form: str | None
-    controls: dict
+    controls: dict[str, int | str]
 
-    def __init__(self, instruction, form=None, /, **controls):
+    def __init__(self, instruction: object, form: str | None = None, /, **controls: int | str) -> None:
         for name, value in (("instruction", instruction), ("form", form), ("controls", controls)):
             object.__setattr__(self, name, value)
         for name in controls:
             self._register(name)
 
     @classmethod
-    def selecting(cls, instruction, *files):
+    def selecting(cls, instruction: rv32.Instruction, *files: RegisterFile) -> Step:
         """The compiler selects the registers this instruction names in ``files``."""
         return cls(instruction, **{operand.name: operand.name for file in files for operand in instruction.operands
                                    if getattr(operand, "register_file", None) == file.name})
 
-    def _register(self, name):
+    def _register(self, name: str) -> str | None:
         """The source register holding a field, or None for a field of the instruction word."""
         if self.form is None:
             if name in {row["name"] for operand in getattr(self.instruction, "operands", ()) for row in operand.fields()}:
                 return None
         else:
-            payload = next((p for p in self.instruction.payloads if p.name == self.form), None)
+            payload = next((p for p in getattr(self.instruction, "payloads", ()) if p.name == self.form), None)
             for register in payload.registers.records() if payload else ():
                 if name in {row["name"] for row in register["fields"]}:
-                    return register["register"]
+                    return str(register["register"])
         raise ValueError(f"{' '.join(filter(None, (self.instruction.name, self.form)))} has no field {name}")
 
-    def field(self, name, *also_in):
+    def field(self, name: str, *also_in: Step) -> str:
         """Require this field on every form that shares the binding."""
         for step in (self, *also_in):
             step._register(name)
         return name
 
-    def binding(self, name):
+    def binding(self, name: str) -> list[str | int | None]:
         """``[instruction, form, register, field]`` and the constant, when the step fixes one."""
         value = self.controls[name]
         return [self.instruction.name, self.form, self._register(name), name, *([value] if type(value) is int else [])]
 
-    def record(self, role):
-        place = lambda name: {"payload": self.form, "register": self._register(name)} if self.form else {}  # noqa: E731
+    def record(self, role: str) -> Record:
+        def place(name: str) -> Record:
+            return {"payload": self.form, "register": self._register(name)} if self.form else {}
+
         return {"role": role, "instruction": self.instruction.name, "controls": [
             {"field": name, **place(name), "constant" if type(value) is int else "selector": value}
             for name, value in self.controls.items()]}
@@ -130,14 +172,14 @@ class IssueTiming:
     row_ii: int = 1
 
     @property
-    def last_row_launch(self):
+    def last_row_launch(self) -> int:
         return (self.rows - 1) * self.row_ii
 
     @property
-    def last_result_cycles(self):
+    def last_result_cycles(self) -> int:
         return self.first_result_cycles + self.last_row_launch
 
-    def record(self):
+    def record(self) -> Record:
         return {**{name: getattr(self, name) for name in self.__dataclass_fields__},
                 "last_row_launch": self.last_row_launch, "last_result_cycles": self.last_result_cycles}
 
@@ -149,7 +191,7 @@ class MatrixCapability:
     tile: tuple[int, int, int]      # logical M, N, K
     operands: MatrixOperands
     equation: str                   # the reduction in nums.py
-    result: dict
+    result: Record
     load_weights: Step | None = None
     load_seed: Step | None = None   # loads a saved partial sum before the first product
     first_product: Step | None = None
@@ -159,26 +201,52 @@ class MatrixCapability:
     tracker: IssueTiming | None = None       # None: the hardware orders dependent commands
     transpose_weights: bool = False
     retained: tuple[str, ...] | None = None  # operands that may stay loaded between tiles
-    indexing: dict | None = None
+    indexing: Record | None = None
 
     @property
-    def weight_slots(self):
+    def domain(self) -> Domain[int]:
+        projection = MATMUL if self.indexing is None else Contraction.read_matmul(self.indexing)
+        return projection.bind(*self.tile)
+
+    def tile_shape(self, operand: Operand) -> tuple[int, int]:
+        rows, cols = self.domain.shape(operand)
+        return rows, cols
+
+    @property
+    def product_resources(self) -> tuple[Resource, ...]:
+        if self.tracker is None:
+            return ()
+        return Resource(f"{self.name}.rows"), Resource(f"{self.name}.tracker", self.tracker.tracker_depth)
+
+    def product_issue(self, name: str, start: int, *, after: tuple[str, ...] = (),
+                      uses: tuple[str, ...] = ()) -> Issue:
+        """A whole-tile dependency. The tracker retires as the last row arrives."""
+        timing = self.tracker
+        if timing is None:
+            raise ValueError(f"{self.name}: no declared product timing")
+        rows, tracker = self.product_resources
+        return Issue(name, rows.name, start, timing.last_row_launch + 1, start + timing.last_result_cycles + 1,
+                     after, uses, also=(Reservation(tracker.name, timing.last_result_cycles),))
+
+    @property
+    def weight_slots(self) -> int | None:
         """Weight tiles resident at once, or None when the hardware does not expose them."""
-        _, n, k = self.tile
-        return self.operands.W and self.operands.W.tiles(k, n)
+        return None if self.operands.W is None else self.operands.W.tiles(*self.tile_shape("rhs"))
 
     @property
-    def accumulators(self):
+    def accumulators(self) -> int | None:
         """Tiles of partial sums live at once, or None when a hardware loop places them."""
-        return None if self.loop else self.operands.C.tiles(*self.tile[:2])
+        return None if self.loop else self.operands.C.tiles(*self.tile_shape("out"))
 
     @property
-    def steps(self):
+    def steps(self) -> tuple[tuple[str, Step], ...]:
         roles = ("load_weights", "load_seed", "first_product", "next_product", "readout")
         return self.loop or tuple((role, step) for role in roles if (step := getattr(self, role)))
 
-    def record(self):
-        shared = {} if self.indexing is None else {"indexing": self.indexing, "retained_inputs": list(self.retained)}
+    def record(self) -> Record:
+        if self.indexing is not None and self.retained is None:
+            raise ValueError("indexed mappings must declare retained inputs")
+        shared = {} if self.indexing is None else {"indexing": self.indexing, "retained_inputs": list(self.retained or ())}
         return {"operation": "matmul", "tile": list(self.tile), "reduction": self.equation, **shared,
                 "operand_storage": self.operands.A.name, "result_storage": self.operands.C.name,
                 "transpose_weights": self.transpose_weights, "weight_slots": self.weight_slots,
@@ -186,7 +254,7 @@ class MatrixCapability:
 
 
 # C[m, n] = sum over k of A[m, k] * B[k, n]
-PRODUCT_INDEXING = {"loops": ["m", "n", "k"], "reduce": "k", "lhs": ["m", "k"], "rhs": ["k", "n"], "out": ["m", "n"]}
+PRODUCT_INDEXING = MATMUL.record()
 
 
 @dataclass(frozen=True)
@@ -196,7 +264,7 @@ class TransferLimit:
     size_multiple: int
     address_multiple: int
 
-    def record(self):
+    def record(self) -> Record:
         return dict(self.__dict__)
 
 
@@ -210,14 +278,14 @@ class Mover:
     unordered: tuple[str, ...] = ()     # directions that later moves do not wait for in host memory
 
     @classmethod
-    def symmetric(cls, name, dma, *, minimum_bytes=0, **options):
+    def symmetric(cls, name: str, dma: DMA, *, minimum_bytes: int = 0, **options: Unpack[MoverOptions]) -> Mover:
         """Same limits in both directions. Some movers always support at least one local row."""
         if type(minimum_bytes) is not int or minimum_bytes < 0:
             raise ValueError("minimum transfer capacity must be a nonnegative integer")
         limit = TransferLimit(max(dma.max_bytes, minimum_bytes), dma.aligned_to, dma.aligned_to)
         return cls(name, limit, limit, **options)
 
-    def record(self):
+    def record(self) -> Record:
         return {"load": self.load.record(), "store": self.store.record(),
                 **({"channels": self.channels} if self.channels else {}),
                 **({"unordered": list(self.unordered)} if self.unordered else {})}
@@ -231,19 +299,31 @@ class SoftwareTarget:
     memories: tuple[Memory, ...]
     dot: tuple[MatrixCapability, ...]
     movers: tuple[Mover, ...]
-    programming: dict
+    programming: Record
     unresolved: tuple[str, ...]
-    address_spaces: dict = field(default_factory=dict)      # beyond the host and the memories
+    address_spaces: Record = field(default_factory=dict)      # beyond the host and the memories
     issue_period: int | None = None                         # cycles between commands, when software places waits
-    transfer_cycles: dict = field(default_factory=dict)     # cycles until the next move of this kind can start
-    extra: dict = field(default_factory=dict)               # optional views, by record key
+    transfer_cycles: Record = field(default_factory=dict)     # cycles until the next move of this kind can start
+    extra: Record = field(default_factory=dict)               # optional views, by record key
 
-    def timing(self):
+    resources: tuple[Resource, ...] = ()
+
+    @property
+    def issue_resources(self) -> tuple[Resource, ...]:
+        return self.resources + tuple(r for unit in self.dot for r in unit.product_resources)
+
+    def place(self, issues: tuple[Issue, ...], buffers: tuple[Buffer, ...], *,
+              single_bank: bool = False, budget: int = 100_000) -> Placement:
+        requested = {b.memory for b in buffers}
+        layouts = {m.name: m.layout(single_bank=single_bank) for m in self.memories if m.name in requested}
+        return place(layouts, self.issue_resources, issues, buffers, budget=budget)
+
+    def timing(self) -> Record:
         units = {unit.name: unit.tracker.record() for unit in self.dot if unit.tracker}
         return {"timing": {"issue_period": self.issue_period, "transfers": self.transfer_cycles,
                            "mappings": units}} if units else {}
 
-    def software(self, parameters):
+    def software(self, parameters: Record) -> Record:
         """The ``sw`` view of the design record."""
         spaces = self.address_spaces or {
             memory.name: {"unit": memory.unit, "bytes_per_unit": memory.address_unit} for memory in self.memories}
@@ -254,6 +334,7 @@ class SoftwareTarget:
             "transfers": {mover.name: mover.record() for mover in self.movers},
             "mappings": {unit.name: unit.record() for unit in self.dot},
             "programming": self.programming, "unresolved": list(self.unresolved),
+            **({"resources": [asdict(r) for r in self.resources]} if self.resources else {}),
             **self.timing(), **self.extra,
         }
 
@@ -274,44 +355,47 @@ class RowTransfer:
 @dataclass(frozen=True)
 class _RowOp:
     instruction: str
-    operands: tuple
+    operands: tuple[str | int, ...]
 
 
 @dataclass(frozen=True)
-class _RowValue:
-    program: object
+class RowValue:
+    program: RowProgram
     name: str
+
+    def __call__(self, *args: RowValue | int) -> _RowOp:
+        if self.name not in self.program._instructions:
+            raise TypeError(f"{self.name} is a value, not an instruction")
+        if len(args) not in (1, 2):
+            raise ValueError("a row instruction requires one or two operands")
+        operands: list[str | int] = []
+        for value in args:
+            if isinstance(value, RowValue) and self.program._values.get(value.name) is value:
+                operands.append(value.name)
+            elif type(value) is int and 0 <= value < 65536:
+                operands.append(value)
+            else:
+                raise TypeError("expected a local row value or a 16-bit literal")
+        return _RowOp(self.program._instructions[self.name], tuple(operands))
 
 
 class RowProgram:
     """Record dependencies as named stages. Only assigned values can be read."""
 
-    def __init__(self, instructions, inputs):
+    def __init__(self, instructions: dict[str, str], inputs: Iterable[str]) -> None:
         self._instructions = instructions
-        self._values = {key: _RowValue(self, key) for key in inputs}
-        self._stages = []
+        self._values = {key: RowValue(self, key) for key in inputs}
+        self._stages: list[list[str | int]] = []
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> RowValue:
         if name in self._values:
             return self._values[name]
         if name not in self._instructions:
             raise AttributeError(f"unknown row instruction or value {name}")
 
-        def apply(*args):
-            if len(args) not in (1, 2):
-                raise ValueError("a row instruction requires one or two operands")
-            operands = []
-            for value in args:
-                if isinstance(value, _RowValue) and value.program is self:
-                    operands.append(value.name)
-                elif type(value) is int and 0 <= value < 65536:
-                    operands.append(value)
-                else:
-                    raise TypeError("expected a local row value or a 16-bit literal")
-            return _RowOp(self._instructions[name], tuple(operands))
-        return apply
+        return RowValue(self, name)
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: str, value: object) -> None:
         if name.startswith("_"):
             return super().__setattr__(name, value)
         if name in self._values or name in self._instructions:
@@ -319,79 +403,154 @@ class RowProgram:
         if not isinstance(value, _RowOp):
             raise TypeError("assign the result of an instruction")
         self._stages.append([name, value.instruction, *value.operands])
-        self._values[name] = _RowValue(self, name)
+        self._values[name] = RowValue(self, name)
 
 
 class RowPrograms:
     """Bind operation names once and trace straight-line programs against the live catalog."""
 
-    def __init__(self, isa, **instructions):
+    def __init__(self, isa: rv32.InstructionCatalog, **instructions: str) -> None:
         self.instructions = {key: isa[name].name for key, name in instructions.items()}
-        self.records = {}
+        self.records: dict[str, Record] = {}
 
-    def __call__(self, function):
+    def __call__(self, function: Callable[P, None]) -> Callable[P, None]:
         from inspect import signature
 
-        context, *inputs = signature(function).parameters
+        _context, *inputs = signature(function).parameters
         if not inputs or function.__name__ in self.records or self.instructions.keys() & set(inputs):
             raise ValueError("expected a distinct row program with named inputs")
         row = RowProgram(self.instructions, inputs)
-        if function(row, *row._values.values()) is not None or not row._stages:
+        trace: Callable[..., object] = function
+        if trace(row, *row._values.values()) is not None or not row._stages:
             raise ValueError("assign at least one named row result")
-        self.records[function.__name__] = dict(inputs=inputs, stages=row._stages)
+        self.records[function.__name__] = {"inputs": inputs, "stages": row._stages}
         return function
 
 
-def tagged_dma(*, ingress, wait, ready_region, scalar_halt, host_visibility):
+def tagged_dma(*, ingress: str, wait: tuple[rv32.Instruction, ...], ready_region: str, scalar_halt: Record, host_visibility: str) -> Record:
     """Scalar issue is in order. A wait retires the selected DMA channel only."""
     if not wait or not all(isinstance(s, str) and s.strip() for s in (ingress, ready_region, host_visibility)):
         raise ValueError("tagged DMA requires ingress, a wait, a ready region and host visibility")
-    return dict(
-        ingress=ingress,
-        issue_order="in_order",
-        hazard_policy="software_scheduled",
-        retirement="scalar_issue_with_asynchronous_engine_completion",
-        wait_instructions=[instruction.name for instruction in wait],
-        completion=dict(
-            buffers="tagged_dma_retirement",
-            result_ready=dict(region=ready_region),
-            scalar_halt=scalar_halt,
-            visibility=dict(unresolved=dict(subject="platform_memory_contract", reason=host_visibility)),
-        ),
-    )
+    return {
+        "ingress": ingress,
+        "issue_order": "in_order",
+        "hazard_policy": "software_scheduled",
+        "retirement": "scalar_issue_with_asynchronous_engine_completion",
+        "wait_instructions": [instruction.name for instruction in wait],
+        "completion": {
+            "buffers": "tagged_dma_retirement",
+            "result_ready": {"region": ready_region},
+            "scalar_halt": scalar_halt,
+            "visibility": {"unresolved": {"subject": "platform_memory_contract", "reason": host_visibility}},
+        },
+    }
 
 
-def fenced_queues(*, ingress, store_state, host_visibility):
+def fenced_queues(*, ingress: str, store_state: str, host_visibility: str) -> Record:
     """Hardware orders dependent commands. The host must fence before observing stores."""
     if any(not isinstance(text, str) or not text.strip() for text in (ingress, store_state, host_visibility)):
         raise ValueError("fenced queues require ingress, store ordering and host visibility")
-    return dict(
-        ingress=ingress,
-        issue_order="dependency_ready_per_queue",
-        hazard_policy="reservation_station",
-        wait_instructions=[],
-        store_state=store_state,
-        retirement="fence_before_host_observation",
-        completion=dict(unresolved=host_visibility),
-    )
+    return {
+        "ingress": ingress,
+        "issue_order": "dependency_ready_per_queue",
+        "hazard_policy": "reservation_station",
+        "wait_instructions": [],
+        "store_state": store_state,
+        "retirement": "fence_before_host_observation",
+        "completion": {"unresolved": host_visibility},
+    }
 
 
-def reservation_station(*, rows: RowTransfer, ingress, load_ready, store_ready, host_visibility):
+def reservation_station(*, rows: RowTransfer, ingress: str, load_ready: str, store_ready: str,
+                        host_visibility: str) -> Record:
     """Dependency checks are per queue. Retirement alone does not imply host visibility."""
-    return dict(
-        row_transfer=asdict(rows),
-        ingress=ingress,
-        issue_order="dependency_ready_per_queue",
-        hazard_policy="hardware_reservation_station",
-        retirement="reservation_tag_completion",
-        wait_instructions=[],
-        completion=dict(
-            buffers="platform_host_visibility",
-            result_ready=dict(unresolved=dict(subject="machine_binding", reason=host_visibility)),
-            engine=dict(region="issue.retire", load=load_ready, store=store_ready),
-        ),
-    )
+    return {
+        "row_transfer": asdict(rows),
+        "ingress": ingress,
+        "issue_order": "dependency_ready_per_queue",
+        "hazard_policy": "hardware_reservation_station",
+        "retirement": "reservation_tag_completion",
+        "wait_instructions": [],
+        "completion": {
+            "buffers": "platform_host_visibility",
+            "result_ready": {"unresolved": {"subject": "machine_binding", "reason": host_visibility}},
+            "engine": {"region": "issue.retire", "load": load_ready, "store": store_ready},
+        },
+    }
 
 
-def signed_result(bits):
-    return {role: dict(dtype="sint", bits=bits) for role in ("readout", "application")}
+def signed_result(bits: int) -> Record:
+    return {role: {"dtype": "sint", "bits": bits} for role in ("readout", "application")}
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImmediateRows:
+    """One scalar immediate per command, applied to rows in a local memory."""
+
+    command: str
+    payload: str
+    register: str
+    selector: str
+    immediate: str
+    row_count: tuple[str, str]
+    addresses: tuple[str, ...]
+    opcodes: dict[str, int]
+    live_buffers: int
+
+    def __post_init__(self) -> None:
+        if not self.addresses or type(self.live_buffers) is not int or self.live_buffers < 1:
+            raise ValueError("a row mapping needs address fields and live storage")
+        if not self.opcodes or len(set(self.opcodes.values())) != len(self.opcodes):
+            raise ValueError("each scalar operation needs its own code")
+
+    def bind(self, record: Record, *, mapping: str, semantics: str, arithmetic: ScalarArithmetic,
+             format_name: str, memory: str, columns: int, tile_rows: int) -> None:
+        """Check the selected payload and bound live tiles by both field widths and physical capacity."""
+        forms = [form for row in record["isa"]["instructions"] if row["id"] == self.command
+                 for form in row.get("payloads", ()) if form["name"] == self.payload]
+        if len(forms) != 1:
+            raise ValueError(f"expected one {self.command}.{self.payload} payload")
+        fields: dict[tuple[str, str], Record] = {(reg["register"], field["name"]): field
+                  for reg in forms[0]["registers"] for field in reg["fields"]}
+
+        def field(register: str, name: str) -> Record:
+            if (register, name) not in fields:
+                raise ValueError(f"{self.command} has no {register}.{name}")
+            return fields[register, name]
+
+        def maximum(register: str, name: str) -> int:
+            f = field(register, name)
+            limit = f.get("maximum", (1 << f["width"]) - 1)
+            if type(limit) is not int:
+                raise ValueError(f"{register}.{name} needs an integer maximum")
+            return limit
+
+        selector = field(self.register, self.selector)
+        if set(self.opcodes) != set(arithmetic.operations) or any(
+            type(code) is not int or not selector.get("minimum", 0) <= code <= maximum(self.register, self.selector)
+            or code % selector.get("step", 1) for code in self.opcodes.values()
+        ):
+            raise ValueError("operation codes disagree with the selected arithmetic or selector")
+        if field(self.register, self.immediate)["width"] != arithmetic.format.bits:
+            raise ValueError("immediate and element widths disagree")
+        store = record["sw"]["memories"][memory]
+        row_bytes = store["address_unit"]["bytes"]
+        if (columns * arithmetic.format.bits != 8 * row_bytes or store["bytes"] % row_bytes
+                or type(tile_rows) is not int or tile_rows <= 0):
+            raise ValueError("vector lanes must occupy one addressable row")
+        capacity = min(store["bytes"] // row_bytes, *(1 + maximum(self.row_count[0], name) for name in self.addresses))
+        if not store["banks"] or capacity % (store["banks"] * tile_rows):
+            raise ValueError("banks must contain whole addressable tiles")
+        count = min(maximum(*self.row_count), capacity // (tile_rows * self.live_buffers) * tile_rows)
+        if count < 1:
+            raise ValueError("live buffers do not fit in local storage")
+        ops = record["nums"].get("elementwise", {})
+        mappings = record["sw"].get("elementwise_mappings", {})
+        if mapping in mappings or semantics in ops:
+            raise ValueError("duplicate elementwise binding")
+        op = {"format": format_name, "rounding": arithmetic.rounding, "operations": list(arithmetic.operations)}
+        instruction = {"id": self.command, "payload": self.payload, "register": self.register, "selector": self.selector,
+                           "immediate": self.immediate, "rows": list(self.row_count), "opcodes": self.opcodes}
+        bound = {"semantics": semantics, "columns": columns, "max_rows": count, "instruction": instruction}
+        record["nums"]["elementwise"] = {**ops, semantics: op}
+        record["sw"]["elementwise_mappings"] = {**mappings, mapping: bound}

@@ -133,6 +133,9 @@ def machine_files(design) -> dict[str, str]:
         ])
         table[2] = table[2].replace("; }", "; let useDefaultTypePrinterParser = 1; }")
     module = [
+        "from collections.abc import Iterable, Mapping",
+        "from typing import Any",
+        "Record = dict[str, Any]",
         "from xdsl.dialects.builtin import IntegerAttr, IntegerType, Signedness",
         "from xdsl.ir import Dialect",
         "from xdsl.irdl import IRDLOperation, attr_def, irdl_op_definition, var_operand_def",
@@ -144,7 +147,8 @@ def machine_files(design) -> dict[str, str]:
         # Emit the same checked encoder used by the public design reader. An OOT install
         # needs only xDSL and its own catalog, including in the agent's isolated workspace.
         *(inspect.getsource(f) for f in (
-            isa._pack, isa._extract, isa.decode, encode, isa.decode_payload, encode_payload, encode_operation
+            isa._pack, isa._extract, isa.ReservedBitsError, isa._check_padding,
+            isa.decode, encode, isa.decode_payload, encode_payload, encode_operation
         )),
         "",
     ]
@@ -271,6 +275,8 @@ def machine_files(design) -> dict[str, str]:
         instructions=design.isa["instructions"],
         operations=ops,
     )
+    if "controllers" in design.isa:
+        catalog["controllers"] = design.isa["controllers"]
     if rules:
         catalog.update(delay_slots=design.isa["stream"]["delay_slots"], stream_rules=rules)
     native = [

@@ -1,9 +1,9 @@
 """Gemmini workloads, observable outputs and numerical acceptance criteria."""
 
 from merlin.contracts.applications import (
-    Calibration, Dataset, Matmul, Metric, Model, Phase, Tensor, attention, quality,
-    workloads,
+    Calibration, Dataset, Matmul, Metric, Model, Phase, Tensor, attention, quality, workloads,
 )
+from merlin.contracts.views import Application
 
 from .config import TARGET
 from .nums import ACCUMULATOR_BITS, OPERAND_BITS
@@ -14,7 +14,7 @@ DATASET = Dataset(
 )
 
 
-def resnet50():
+def resnet50() -> Model:
     """Classify one image and measure agreement on the logits."""
     image = Tensor("image", "f32", (1, 3, 224, 224))
     logits = Tensor("logits", "f32", (1, 1000))
@@ -34,7 +34,7 @@ def resnet50():
     )
 
 
-def tiny_llama():
+def tiny_llama() -> Model:
     """Prefill once, then pass the cache and positions through 32 decode steps."""
     tokens = Tensor("tokens", "i64", (1, 32))
     token = Tensor("next_token", "i64", (1, 1))
@@ -68,7 +68,7 @@ def tiny_llama():
     )
 
 
-def smolvla():
+def smolvla() -> Model:
     """Encode the prefix, denoise actions ten times and score channels 0 through 5."""
     inputs = (
         Tensor("image", "f32", (1, 3, 512, 512)),
@@ -88,7 +88,7 @@ def smolvla():
     )
     decode = Phase("action_decode", inputs=(actions,), outputs=(actions,))
 
-    def error(aggregate, *, report_only=False):
+    def error(aggregate: str, *, report_only: bool = False) -> Metric:
         return Metric("rel_rmse_worst", aggregate, max_ratio_to_baseline=2.0, report_only=report_only)
 
     return Model(
@@ -112,7 +112,7 @@ def smolvla():
     )
 
 
-def application():
+def application() -> Application:
     """Bounded matrix products must match exactly. Attention still needs a tolerance."""
     products = (
         Matmul("three_panels", m=16, k=48, n=16, seed=1, input_bound=3),

@@ -32,6 +32,38 @@ def test_retain_policy_anchors_ties_in_program_order_to_pack_the_capacity_tail()
     assert choose([*base, *groups], [r["id"] for r in base], {"prefer": ["retain"]}) == ["b_first", "c_tail"]
 
 
+@pytest.mark.parametrize("batch", [1, 3])
+def test_batch_admission_is_separate_from_optional_readout(batch):
+    from xdsl.dialects import builtin, func
+    from xdsl.ir import Block, Region
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.interface import structured
+    from merlin.compiler.pipeline import lower_prepared
+    from merlin.oot.repository import forms
+    from merlin.oot.repository.manifest import PLACED, parse
+    from merlin.oot.repository.scaffold import manifest_for
+
+    inputs = [builtin.TensorType(builtin.i8, dims) for dims in ((batch, 3, 5), (batch, 5, 7))]
+    block = Block(arg_types=inputs)
+    value = structured.signed_dot(block, *block.args)
+    block.add_op(func.ReturnOp(value))
+    module = builtin.ModuleOp([func.FuncOp("forward", (inputs, [value.type]), Region(block))])
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
+
+    def compile_with(*accepts):
+        raw = manifest_for(DESIGN.name, "xdsl", ["tile", "isa"], input=PLACED)
+        manifest = parse({**raw, "accepts": list(accepts)})
+        return lower_prepared(prepared, [DESIGN], PLAN, outlined=True,
+                              supports_region=lambda region: forms.supports_region(manifest, region))
+
+    rejected = compile_with("dispatch")
+    assert rejected.placement["dispatches"] == 0
+    assert "backend_capability" in rejected.placement["sites"][0]["why"]
+    assert compile_with("dispatch", "dispatch_batched").placement["dispatches"] == 1
+
+
 def test_grouped_scaled_form_can_cover_epilogues_the_backend_refuses_in_isolation():
     import numpy as np
     from xdsl.dialects import builtin, func

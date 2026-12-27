@@ -273,6 +273,26 @@ def test_gated_rules_fail_the_tier_and_the_others_stay_advisory():
     assert absent["passed"] is False and "never applied: program_result" in absent["summary"]
 
 
+def test_required_proof_and_internal_failure_are_distinct(tmp_path, monkeypatch):
+    program = R.ProgramChecks("probe", "renamed", {}, [
+        command_checks.Check("program_result", "error", "not_run", "external storage")])
+    report = R.Report("renamed", 7, programs=[{"name": "probe"}], results=[program])
+    result = R.gated(R.verdict(report), ("program_result",))
+    assert not result["passed"] and result["decided"]["program_result"]["undecided"] == 1
+    # An internal exception must reach the grader, never a candidate verdict.
+    elf = tmp_path / "probe.elf"
+    elf.touch()
+    elf.with_suffix(".map").touch()
+    monkeypatch.delenv("MERLIN_EXECUTION_RECEIPTS", raising=False)
+
+    def broken(*args):
+        raise AttributeError("missing implementation")
+
+    monkeypatch.setattr(command_checks.whole_program, "verify", broken)
+    with pytest.raises(AttributeError, match="missing implementation"):
+        command_checks.program_result(None, "", elf)
+
+
 def test_the_command_rules_read_the_design_spec():
     design = command_checks.load("gemmini")
     trace = recorded("matmul_0_40x17x23")
@@ -340,7 +360,8 @@ def test_below_its_level_the_tier_checks_nothing(tmp_path, capsys, monkeypatch):
     assert verdict["advisory"] and verdict["passed"] and verdict["checks"] == [] and "EL2" in verdict["summary"]
 
 
-def test_a_forbidden_command_is_a_policy_violation():
+def test_a_forbidden_command_is_a_policy_violation(monkeypatch):
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
     from merlin.oot.grading import forbidden
 
     policy = forbidden.load(design=Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini")
@@ -351,15 +372,16 @@ def test_a_forbidden_command_is_a_policy_violation():
     found = checks(trace, policy)
     bad = found["forbidden_instructions"]
     assert (bad.status, bad.severity) == ("fail", "error")
-    assert "issue LOOP_WS, forbidden by isa.LOOP_WS.compiler_use" in bad.message
+    assert "issue LOOP_WS, forbidden by isa.LOOP_WS.hw_ctrl" in bad.message
     assert bad.got[0].startswith("LOOP_WS #") and bad.got[0].endswith(f" @0x{trace.events[last]['pc']:x}")
     coverage = found["output_store_coverage"]
     assert coverage.status == "not_run"
     assert coverage.message.endswith("the design forbids them (forbidden_instructions)")
     assert "forbidden_instructions" not in checks(trace)
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "0")
     mx = forbidden.load(design=Path(__file__).resolve().parents[3] / "examples" / "designs" / "mx_gemmini")
-    assert mx is None  # MX-Gemmini allows its loops: nothing to screen a LOOP_WS for
-    assert "forbidden_instructions" not in checks(trace, mx)
+    assert "LOOP_WS" not in mx.rules
+    assert checks(trace, mx)["forbidden_instructions"].status == "pass"
 
 
 def test_forbidden_policy_uses_all_instruction_bits():

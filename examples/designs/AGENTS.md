@@ -1,0 +1,71 @@
+# Authoring an accelerator in Merlin
+
+Treat the six views as a hardware specification someone else will implement against.
+Write down what the device guarantees and where that guarantee comes from. Leave
+software tiling, fusion, prefetch, placement and profitability to the compiler author.
+
+## One source for each fact
+
+| File | Owns | Required interface |
+| --- | --- | --- |
+| config.py | Geometry, parameter domains, selected build, hardware provenance | NameConfig, CONFIG, configuration(cfg) |
+| isa_encoding.py | Bit layouts, selectors, reserved fields | NameEncoding |
+| isa.py | Instructions, state, legality, effects and known gaps | NameISA, CATALOG, ISA, UNRESOLVED |
+| nums.py | Formats, arithmetic equations, order and rounding | numerics() |
+| sw.py | Physical storage, resources, mappings, controller expansion, transfers | target(cfg, isa), traffic(cfg, isa) |
+| app.py | Representative programs, observations and numerical acceptance | application() |
+
+Use the same design prefix in all three class names. Merlin assembles these files.
+Keep generated code, JSON, caches, tests and helper modules out of spec/. Put simulator
+launchers in sims/, kernels and manifests in kernels/, and source pins in provenance/.
+Never put a target-specific analyzer or compiler shortcut in shared code. New reusable
+primitives belong in merlin.contracts with an independent example and a negative test.
+
+## Writing declarations
+
+- Annotate every function, including nested instruction bodies. Use Value for an
+  instruction field, Annotated for a numerical port or a bound operand, and Formula
+  for hardware equations. Keep inferred hardware facts distinguishable from measurements.
+- Use the ISA's configuration and storage names directly. Declare an alias only when
+  the controller and ISA genuinely use different names. Check it against the actual
+  build before claiming hardware support.
+- Keep the mathematical update in nums.py. Put the event that invokes it in isa.py.
+  Use sw.py for issue order imposed by hardware, slot reuse, resource limits, visibility
+  and completion. A command count alone cannot establish overlap or completion.
+- Declare a hardware sequencer in isa.py with its launch, slot count and any state cleared on reuse. Let the family supply setup membership.
+  Use issue.controller for waits or finite state transitions and issue.on for other
+  issue effects. Never patch exported instructions. Study exclusions belong in the
+  experiment under compiler.hardware_control. Keep reserved and disabled forms in the ISA.
+- Declare paths with typed engines, for example `(a | b).feeds(c)`. Keep arithmetic
+  in nums.py and derive instruction references from the ISA. A path is a possible
+  dependency. Declare independent issue separately, with supporting hardware facts.
+  Leave the decision to fuse, reorder or overlap work to the experiment agent.
+- Keep bus signals, host ABI assumptions and image transport in config.py. Use
+  target(cfg, isa) for the programming model and traffic(cfg, isa) for its effects.
+  Prefer named ports, ordered shape and pitch pairs, and register storage mappings
+  over loops building serialized command records.
+- Share loop projections between controller counts and DMA geometry. Use
+  `MATMUL.bind`, `TileGrid.port`, `Window` and `ProductStages` when the hardware
+  matches their semantics. Declare port exceptions such as full-row fetches.
+  Keep logical elements, physical packing, tile counts and byte units distinct.
+- State address units, layout, padding, alignment and live intervals. Require a
+  declared bank mapping before making a bank-locality claim. Avoid guessed timing.
+- Record unresolved behavior, disabled features and unsupported inputs explicitly.
+  Never encode an expert schedule, expected trace or optimization verdict in a spec.
+
+## Before integration
+
+Run these commands from the repository root with SPEC set to the design's spec/ directory.
+
+```sh
+merlin design lint "$SPEC" --python
+merlin design lint "$SPEC" --effects
+merlin design inspect "$SPEC" --control
+python -m pytest -q tests/unit/contracts tests/unit/test_no_target_names.py
+```
+
+The first lint reads source. The effects pass executes trusted bundled declarations.
+For a refactor compare both the exported contract and command binding before and after.
+For a new instruction include a legal execution and a rejected case. Keep independent
+numerical validation, physical qualification and performance results separate.
+See [the design guide](../../docs/design-format.md) for examples.

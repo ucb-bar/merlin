@@ -175,17 +175,16 @@ def test_qualified_default_needs_retained_public_grade_and_unique_reference(tmp_
     tier = SimpleNamespace(name="speed", measure=True, final=False, advisory=False,
                            argv=("grade-panel", "--kind", "dense", "--verify-command-schedule", "--keep-artifacts"))
     config = SimpleNamespace(objective=SimpleNamespace(tier="speed"), tiers=[tier],
-                             experiment=SimpleNamespace(level=3, feedback_level="checks", drop=[], add=["transformations"]),
+                             experiment=SimpleNamespace(feedback_level="checks"),
                              bound=lambda _: dict(target="target", facts="facts", expert_catalog=catalog))
-    assert cca.qualified_feedback(config) == ("cca-brief", "cca-admission")
-    config.experiment.drop = ["cca"]
-    assert not cca.qualified_feedback(config)
-    config.experiment.drop = []
+    assert cca.qualified_feedback(config, {"cca", "transformations"}) == ("cca-brief", "cca-admission")
+    assert not cca.qualified_feedback(config, {"transformations"})
+    assert cca.qualified_feedback(config, {"cca"}) == ("cca-brief",)
     tier.final = True
-    assert not cca.qualified_feedback(config)
+    assert not cca.qualified_feedback(config, {"cca", "transformations"})
     tier.final = False
     catalog.write_text('{"experts":{"one":{},"two":{}}}')
-    assert not cca.qualified_feedback(config)
+    assert not cca.qualified_feedback(config, {"cca", "transformations"})
 
 
 def test_every_installed_transformation_has_a_review_contract():
@@ -361,14 +360,14 @@ def test_automatic_convolution_requires_verified_direct_route_and_public_tier(tm
                            argv=("grade-panel", "--kind", "performance", "--family", "convolution",
                                  "--keep-artifacts", "--require-dispatch", "direct_convolution"))
     cfg = SimpleNamespace(objective=SimpleNamespace(tier="speed"), tiers=[tier],
-                          experiment=SimpleNamespace(level=3, feedback_level="checks", drop=[], add=["transformations"]),
+                          experiment=SimpleNamespace(feedback_level="checks"),
                           bound=lambda _: dict(target="target", facts="facts", expert_catalog=catalog))
-    assert cca.qualified_feedback(cfg) == ("cca-brief", "cca-admission")
+    assert cca.qualified_feedback(cfg, {"cca", "transformations"}) == ("cca-brief", "cca-admission")
     tier.advisory = True
-    assert not cca.qualified_feedback(cfg)
+    assert not cca.qualified_feedback(cfg, {"cca", "transformations"})
     tier.advisory = False
     tier.argv = tier.argv[:-2]
-    assert not cca.qualified_feedback(cfg)
+    assert not cca.qualified_feedback(cfg, {"cca", "transformations"})
 
 
 @pytest.mark.parametrize("same_domain,cycles,expected", [(True, 102, 2), (True, 95, 3), (False, 102, 3)])

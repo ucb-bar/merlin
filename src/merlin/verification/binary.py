@@ -216,7 +216,12 @@ class Host:
         at &= ALL
         if not any(o.start <= at <= o.start + o.high - size for o in self.elf.own):
             if writes or not any(at in part and at + size <= part.stop for part in self.elf.constant):
-                raise Abstained(f"{verb} memory at {at:#x}, which is not the function's own")
+                # Symbol names explain provenance only. They grant no ownership.
+                names = sorted(name for name, places in self.elf.places.items()
+                               if at in places and name.isidentifier() and len(name) <= 80)
+                detail = f" ({', '.join(names[:3])})" if names else ""
+                raise Abstained(f"{verb} memory at {at:#x}{detail}, which is not the function's own. "
+                                "Check external runtime calls and use bounded private or caller-owned scratch.")
         return at
 
     def depth(self):

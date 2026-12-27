@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from merlin.verification.rows import RowPrograms
+from merlin.verification.row_programs import RowPrograms
 from xdsl.dialects import arith, builtin, func
 from xdsl.ir import Block
 

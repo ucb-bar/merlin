@@ -150,15 +150,32 @@ COPY = """func.func @forward(%a: tensor<4xi32>) -> tensor<4xi32> {
 }"""
 
 
-def judged(folder, text, source=COPY, suffix="c", main="int main(void) { return 0; }"):
+def judged(folder, text, source=COPY, suffix="c", main="int main(void) { return 0; }", link_inputs=None):
     """The verdict on a function in C or assembly."""
     tools = execution.Tools.find()
     (folder / f"f.{suffix}").write_text(text)
     (folder / "main.c").write_text(main + "\n")
     subprocess.run([str(tools.cc), *tools.cflags, "-c", folder / f"f.{suffix}", "-o", folder / "f.o"], check=True)
-    assert not tools.link([folder / "main.c", folder / "f.o"], folder / "f.elf", map_file=folder / "f.map")
+    assert not tools.link([folder / "main.c", folder / "f.o"], folder / "f.elf", map_file=folder / "f.map", link_inputs=link_inputs)
     own = binary.own_data((folder / "f.map").read_text(), folder / "f.o")
     return whole_program.verify(source, (folder / "f.elf").read_bytes(), load_design(DESIGN), own)
+
+
+def test_the_c_allocator_is_not_private_scratch(tmp_path):
+    from merlin.runtime.host_phase import HostProfile
+    from merlin.runtime.toolchain import host_link_inputs
+
+    text = """
+    #include <stdlib.h>
+    void forward(int *a, int *b) {
+        volatile int *t = malloc(4 * sizeof(int));
+        for (int i = 0; i < 4; i++) t[i] = a[i];
+        for (int i = 0; i < 4; i++) b[i] = t[i];
+        free((void *)t);
+    }
+    """
+    result = judged(tmp_path, text, link_inputs=host_link_inputs(HostProfile()))
+    assert result.status == "undecided" and "external runtime calls" in result.detail, result
 
 
 @pytest.mark.parametrize("body, status, reason", [

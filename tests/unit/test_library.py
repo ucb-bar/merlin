@@ -247,7 +247,7 @@ def test_an_author_is_offered_only_the_entries_a_test_runs_on_more_than_one_desi
 
 LEVEL_STUDIES = [
     DESIGNS.parent / f"experiments/full/{name}.yaml"
-    for name in ("el1-native", "el2-framework", "el3-rtl-diagnosis", "el4-optimization-tools")
+    for name in ("el1-native", "el2-framework", "el3-optimizer", "el4-experts")
 ]
 
 
@@ -269,7 +269,27 @@ def test_each_level_preserves_the_common_grader_and_only_its_own_tools():
         assert study["run"]["stages"] == runs[0]["stages"]
         assert ("MERLIN_EXPERT_CATALOG" in study["preparation"]["files"]) == (level == 4)
         assert ("cca" in study["run"]["task"].get("tool_inputs", {})) == (level == 4)
-        assert ("cca" in preview(study)["arms"][0]["tools"]) == (level == 4)
+        assert ("cca" in preview(study)["configurations"][0]["tools"]) == (level == 4)
+
+
+def test_short_levels_keep_the_full_grader_and_expose_the_compiler_abi():
+    from merlin.agent.config import load_config, read_settings
+    from merlin.agent.experiments.recipes import preview
+
+    framework = ["design", "frontend", "oot"]
+    optimizer = [*framework, "circt", "development", "lower", "schedule", "transformations"]
+    prompts = set()
+    for path, tools in zip(LEVEL_STUDIES, [[], framework, optimizer, [*optimizer, "cca"]], strict=True):
+        pilot = path.parents[1] / "pilots" / path.name
+        study = read_settings(pilot)
+        assert study["start"] == "fresh" and study["run"]["exclude_hw_ctrl"]
+        assert (study["repeats"], study["authoring_seconds"], study["cpu_budget"]) == (1, 1800, 15)
+        assert study["run"] == read_settings(path)["run"]
+        assert preview(study)["configurations"][0]["tools"] == tools
+        prompts.add(load_config(pilot).instructions)
+    assert len(prompts) == 1
+    instructions = prompts.pop()
+    assert "./compile INPUT OUT" in instructions and "OUT/forward.o" in instructions
 
 
 @pytest.mark.parametrize("study", LEVEL_STUDIES)

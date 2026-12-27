@@ -1,0 +1,60 @@
+"""Wire the six authored views of a trusted package without a seventh source file."""
+
+from importlib import import_module
+
+from .model import assemble
+from .programming import SoftwareTarget
+
+
+class Assembly:
+    """Load siblings only while the snapshot importer is active."""
+
+    def __init__(self, package: str) -> None:
+        self.config = import_module(".config", package)
+        self.isa = import_module(".isa", package)
+        self.sw = import_module(".sw", package)
+        self.nums = import_module(".nums", package)
+        self.app = import_module(".app", package)
+
+    def target(self) -> SoftwareTarget:
+        return self.sw.target(self.config.CONFIG, self.isa.CATALOG)
+
+    def command_binding(self) -> dict:
+        if hasattr(self.sw, "traffic"):
+            return self.sw.traffic(self.config.CONFIG, self.isa.CATALOG)
+        return self.sw.command_binding(self.isa)
+
+    def build(self, profile: dict | None = None) -> dict:
+        cfg, isa, sw = self.config.CONFIG, self.isa, self.sw
+        if isa.ISA != isa.CATALOG.build():
+            raise ValueError("ISA differs from its catalog. Declare effects before export")
+        parameters = sw.configuration_inputs(cfg) if hasattr(sw, "configuration_inputs") else {}
+        controllers = getattr(isa, "CONTROLLERS", None)
+        if declared := getattr(isa.CATALOG, "controllers", None):
+            if controllers is not None:
+                raise ValueError("declare controllers only once")
+            controllers = declared
+        if hasattr(sw, "controllers"):
+            if controllers is not None:
+                raise ValueError("declare controllers in one view")
+            controllers = sw.controllers(isa.ISA)
+        record = assemble(
+            config=self.config.configuration(cfg, **parameters),
+            instructions=isa.ISA, controllers=controllers, xlen=getattr(isa, "XLEN", None),
+            stream=getattr(isa, "STREAM", None), state=getattr(isa, "STATE", None),
+            numerics=self.nums.numerics(), software=self.target(), application=self.app.application(),
+            unresolved=isa.UNRESOLVED,
+        )
+        if profile is not None:
+            if not hasattr(sw, "apply_profile"):
+                raise ValueError("design declares no profile selection")
+            sw.apply_profile(record, cfg, profile)
+        return record
+
+    def check_equations(self) -> None:
+        from .isa.command_binding import check_equations
+        from .model import Design
+
+        record = self.build()
+        design = Design(record["sw"], record["nums"], record["isa"], record["app"], {}, record["config"])
+        check_equations(design, self.command_binding(), getattr(self.sw, "COMMAND_ALIASES", {}))

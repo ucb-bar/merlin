@@ -77,7 +77,10 @@ class Rows(Machine):
                 tile = StridedBytes(source.at, rows, pitch, columns * size)
                 ports = [i for i, (start, end) in enumerate(self.buffers) if tile.within(start, end)]
                 if not ports and (pitch or not self.constants):
-                    raise Refuted("reads outside the admitted input buffers")
+                    overlap = any(tile.bounds[0] < end and start < tile.bounds[1] for start, end in self.buffers)
+                    reason = ("load spans a buffer boundary" if overlap else
+                              "load has no input overlap. A materialized host copy cannot prove a direct input load")
+                    raise Refuted(f"reads outside the admitted input buffers ({reason})")
                 if self.retained in ports:
                     self.counts["retained_loads"] += 1
                     loads = frozenset([self.counts["loads"]])

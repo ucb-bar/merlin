@@ -161,7 +161,7 @@ class Results(Machine):
                 writers, readers = self.users.setdefault((memory, row), (set(), set()))
                 needs |= writers
                 readers.add(me)
-        for memory, rows in touch.rows(touch.write):
+        for memory, rows in touch.rows(*touch.writes):
             for row in rows:
                 writers, readers = self.users.setdefault((memory, row), (set(), set()))
                 if me in self.loaders >= writers and not readers and "load" in self.unordered:
@@ -183,12 +183,13 @@ class Results(Machine):
         self.product = self.labelled
         super().matmul(op, sources, into)
 
-    def store(self, into, format, rows, columns, values, loads=False):
+    def _output(self, into, format, rows, columns, values, loads=False):
+        # Label each product before simultaneous destinations are buffered for commit.
         if self.product:
             values = {at: Counter({(*factors, ("made by", *self.now)): n for factors, n in v.items()})
                       if isinstance(v, Counter) else v for at, v in values.items()}
         self.product = False
-        super().store(into, format, rows, columns, values, loads)
+        super()._output(into, format, rows, columns, values, loads)
 
     def read_host(self, address, size):
         touched = range(address, address + size)

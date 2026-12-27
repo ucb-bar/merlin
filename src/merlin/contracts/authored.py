@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import importlib.abc
 import importlib.util
 import inspect
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 from threading import RLock
 
+from .assembly import Assembly
 from .io import load_design
-from .model import Design, VIEWS
+from .model import VIEWS, Design
 
 
 def _from_record(record, hashes):
@@ -26,7 +26,7 @@ _DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 def bundled(directory):
     """Only design packages shipped with this checkout may run as Python."""
     root = Path(directory).resolve()
-    return root.name == "spec" and root.parent.parent == _DESIGNS and (root / "__init__.py").is_file()
+    return root.name == "spec" and root.parent.parent == _DESIGNS and (root / "isa_encoding.py").is_file()
 
 
 def bundled_designs():
@@ -44,7 +44,7 @@ class _Sources(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, fullname, path=None, target=None):
         package, _, leaf = fullname.rpartition(".")
         if fullname == self.name:
-            return importlib.util.spec_from_loader(fullname, self, origin=str(self.root / "__init__.py"),
+            return importlib.util.spec_from_loader(fullname, self, origin=str(self.root),
                                                    is_package=True)
         if package == self.name and leaf + ".py" in self.sources:
             return importlib.util.spec_from_loader(fullname, self, origin=str(self.root / (leaf + ".py")))
@@ -54,7 +54,9 @@ class _Sources(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         return None
 
     def exec_module(self, module):
-        file = "__init__.py" if module.__name__ == self.name else module.__name__.rpartition(".")[2] + ".py"
+        if module.__name__ == self.name:
+            return
+        file = module.__name__.rpartition(".")[2] + ".py"
         exec(compile(self.sources[file], str(self.root / file), "exec", dont_inherit=True), module.__dict__)
 
 
@@ -82,7 +84,7 @@ def _call_package(root, name, sources, function, options):
         # finders. Removing its first item in place makes them skip a finder.
         sys.meta_path = [finder, *sys.meta_path]
         try:
-            declared = getattr(importlib.import_module(name), function)
+            declared = getattr(Assembly(name), function)
             if not set(options) <= set(inspect.signature(declared).parameters):
                 raise ValueError(f"{root.parent.name} declares no {', '.join(sorted(options))} selection")
             result = declared(**options)

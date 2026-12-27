@@ -105,11 +105,11 @@ def decoded(design, events):
         command = Command(len(found), at, event["pc"], event["insn"])
         try:
             name, word = decode(rows.values(), event["insn"])
-            form, registers = decode_payload(rows[name], {"rs1": event["rs1"], "rs2": event["rs2"]})
             enables = {r["field"]: r["enable"]["field"] for r in rows[name]["register_operands"] if r.get("enable")}
-            unsent = [r for r in registers if r in enables and not word[enables[r]]]
-            if unsent:  # the accelerator receives zeros
-                form, registers = decode_payload(rows[name], {r: 0 if r in unsent else event[r] for r in ("rs1", "rs2")})
+            # A disabled input delivers zero, irrespective of stale bits in the host trace.
+            disabled = {reg for reg, enable in enables.items() if not word[enable]}
+            form, registers = decode_payload(rows[name], {r: 0 if r in disabled else event[r] for r in ("rs1", "rs2")})
+            unsent = [r for r in registers if r in disabled]
             command = replace(command, name=name, form=form, error=f"does not send {' and '.join(unsent)}" if unsent else "",
                               fields={k: v for fields in registers.values() for k, v in fields.items()})
         except ValueError as error:
@@ -188,7 +188,7 @@ def local_address_bounds(design, trace, commands):
             continue
         if touch.problem is not None:
             continue  # counted below
-        for place in (*touch.reads, touch.write):
+        for place in (*touch.reads, *touch.writes):
             if not place.store:
                 continue
             rows, columns = touch.extent(place)
@@ -214,7 +214,7 @@ def local_address_bounds(design, trace, commands):
 
 def writes_host(command):
     touch = command.touch
-    return touch is not None and touch.write is not None and touch.write.store is None
+    return touch is not None and any(not p.store for p in touch.writes)
 
 
 def may_write_host(design):
@@ -274,7 +274,8 @@ def output_store_coverage(design, trace, commands):
         if event["op"] == "store":  # one instruction can write different outputs across executions
             segments.append((e, f"host @0x{event['pc']:x}", event["addr"], event["addr"] + event["size"]))
         elif e in at and writes_host(at[e]):
-            place, touch = at[e].touch.write, at[e].touch
+            touch = at[e].touch
+            place = next(p for p in touch.writes if not p.store)
             rows, columns = touch.extent(place)
             width = columns * bits[place.format or touch.reads[0].format] // 8
             segments += [(e, f"#{at[e].index}", place.at + r * (place.stride or 0), place.at + r * (place.stride or 0) + width)
@@ -314,7 +315,7 @@ def output_store_coverage(design, trace, commands):
 
 def forbidden_instructions(design, trace, commands, policy, checks):
     """No command is one the design forbids; the coverage rule that such a command leaves undecided says so."""
-    cid, bad = "forbidden_instructions", [(c, policy.instruction(c.word)) for c in commands]
+    cid, bad = "forbidden_instructions", [(c, policy.instruction(c.word, c.form)) for c in commands]
     bad = [(c, name) for c, name in bad if name]
     if not bad:
         return Check(cid, "error", "pass", f"no command is one the design forbids ({len(policy.rules)} forbidden)")
@@ -370,19 +371,19 @@ def program_result(design, source, elf):
     """Whether the binary computes what its MLIR source says. Beside it are the object file that the compiler produced
     and the linker's map. A checker that fails has decided nothing. A verdict depends only on the source, the binary,
     the spec and the checker, so it is computed once for each of these (:func:`_receipt`)."""
-    try:
-        own = binary.own_data(elf.with_suffix(".map").read_text(), elf.with_suffix(".o"))
-        receipt = _receipt(design, source, elf, own)
-        if receipt and receipt.is_file():
-            found = whole_program.Verdict(**json.loads(receipt.read_text()))
-        else:
-            found = whole_program.verify(source, elf.read_bytes(), design, own)
-            if receipt and proofs.installed():
-                receipt.parent.mkdir(parents=True, exist_ok=True)
-                (draft := receipt.with_suffix(f".{os.getpid()}")).write_text(json.dumps(asdict(found)))
-                draft.replace(receipt)
-    except Exception as error:  # noqa: BLE001 - the program under test must not stop the grading of the others
-        found = whole_program.Verdict("undecided", f"the check stopped: {type(error).__name__}: {error}")
+    # A semantic abstention is a Verdict. Unexpected exceptions must reach
+    # the grader so a broken proof installation never trains the author.
+    elf = elf.absolute()
+    own = binary.own_data(elf.with_suffix(".map").read_text(), elf.with_suffix(".o"))
+    receipt = _receipt(design, source, elf, own)
+    if receipt and receipt.is_file():
+        found = whole_program.Verdict(**json.loads(receipt.read_text()))
+    else:
+        found = whole_program.verify(source, elf.read_bytes(), design, own)
+        if receipt and proofs.installed():
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            (draft := receipt.with_suffix(f".{os.getpid()}")).write_text(json.dumps(asdict(found)))
+            draft.replace(receipt)
     return Check("program_result", "error", {"proved": "pass", "wrong": "fail", "undecided": "not_run"}[found.status], found.detail)
 
 
@@ -393,11 +394,12 @@ def program_result_apart(spec: Path, source: str, elf: Path, timeout_s: float) -
         text.flush()
         try:
             done = subprocess.run([sys.executable, "-m", __name__, str(spec), text.name, str(elf)], capture_output=True, text=True, timeout=timeout_s)
+            done.check_returncode()
             return Check(**json.loads(done.stdout.splitlines()[-1]))
         except subprocess.TimeoutExpired:
             return Check("program_result", "error", "not_run", f"no verdict within {timeout_s:g} s")
-        except (IndexError, ValueError, TypeError):
-            return Check("program_result", "error", "not_run", f"the check stopped: {done.stderr[-300:]}")
+        except (subprocess.CalledProcessError, IndexError, ValueError, TypeError) as exc:
+            raise RuntimeError(f"whole-program verifier failed: {done.stderr[-500:]}") from exc
 
 
 RULES = (*(rule.__name__ for rule in LEGALITY), "forbidden_instructions", "transfer_limits", "program_result")

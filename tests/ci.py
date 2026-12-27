@@ -28,8 +28,7 @@ PORTABLE = (
     "contracts/test_declarative_rocc.py",
     "contracts/test_design.py",
     "contracts/test_derived.py::test_machine_floor",
-    "contracts/test_forbidden.py::test_gemmini_forbids_its_hardware_loops_and_keeps_them_in_the_isa",
-    "contracts/test_forbidden.py::test_mx_gemmini_allows_its_hardware_loops_explicitly",
+    "contracts/test_forbidden.py",
     "test_corpus_selection.py",
     "agent/test_launch_presets.py",
     "agent/test_experiment_validation.py",
@@ -47,6 +46,7 @@ PORTABLE = (
 
 
 INTEGRATION = (
+    "verification/test_rows.py",
     "compiler/pipeline/test_pipeline.py::test_a_transform_that_hides_a_contraction_is_declined",
     "compiler/target/test_movement_rows.py",
     "compiler/target/test_contraction_accumulate.py",

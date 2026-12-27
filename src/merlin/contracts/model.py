@@ -8,11 +8,14 @@ from dataclasses import dataclass
 
 from .applications import validate_workloads
 from .hardware.facts import TRANSFER_DIRECTIONS, TRANSFER_LIMITS
-from .numerics.arithmetic import validate_scalar
-from .isa.policy import validate as validate_forbidden
 from .isa.encoding import validate_modes
 from .isa.operands import validate as validate_operands
+from .isa.policy import validate as validate_forbidden
+from .isa.setting_effects import validate as validate_issue
 from .isa.stream import stream_rules
+from .isa.transitions import validate as validate_controllers
+from .iteration import Contraction
+from .numerics.arithmetic import validate_scalar
 
 SCHEMA = "merlin.design"
 UNIT_TIMING = ("rows", "row_ii", "first_result_cycles", "last_row_launch", "last_result_cycles", "weight_read_cycles",
@@ -26,7 +29,7 @@ def configuration_digest(config):
 
 
 def assemble(*, config, instructions, numerics, software, application, unresolved,
-             state=None, stream=None, xlen=None):
+             state=None, stream=None, xlen=None, controllers=None):
     """Bind the instruction layout and software view to the same selected hardware."""
     host_width = config["constants"].get("XLEN", xlen)
     if host_width is None or xlen is not None and xlen != host_width:
@@ -39,6 +42,8 @@ def assemble(*, config, instructions, numerics, software, application, unresolve
         unresolved=list(unresolved),
         configuration_sha256=configuration_digest(config),
     )
+    if controllers is not None:
+        isa["controllers"] = controllers
     if state is not None:
         isa["state"] = state
     if stream is not None:
@@ -93,10 +98,10 @@ class Design:
             "app": {"matmuls", "workloads", "acceptance"},
         }
         optional = {
-            "sw": {"readout_bindings", "storage_resources", "elementwise_mappings", "timing", "host", "move_mappings",
+            "sw": {"readout_bindings", "storage_resources", "resources", "elementwise_mappings", "timing", "host", "move_mappings",
                    "row_programs"},
             "app": {"reference_kernels"},
-            "isa": {"stream", "configuration_sha256", "state"},
+            "isa": {"stream", "configuration_sha256", "state", "controllers"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
         }
         for key, view in zip(VIEWS, (self.software, self.numerics, self.isa, self.application)):
@@ -182,6 +187,15 @@ class Design:
                     or unit["kind"] == "byte" and unit["bytes"] != 1
                     or unit["kind"] == "local_row" and unit["bytes"] != row_bytes):
                 raise ValueError(f"{name}: inconsistent bank/row geometry")
+        if "resources" in self.software:
+            from .hardware.schedule import Resource
+
+            entries = self.software["resources"]
+            if not isinstance(entries, list) or any(not isinstance(r, dict) or
+                    set(r) != {"name", "capacity", "initiation_interval"} for r in entries):
+                raise ValueError("invalid resource declarations")
+            if len({Resource(**r).name for r in entries}) != len(entries):
+                raise ValueError("duplicate resource name")
         resources = self.software.get("storage_resources", {})
         if not isinstance(resources, dict):
             raise ValueError("storage_resources must be a dictionary")
@@ -220,6 +234,7 @@ class Design:
         _positive(self.isa["xlen"], "host register width")
         if self.isa["xlen"] > 64:
             raise ValueError("host register width exceeds the supported domain")
+        from .numerics.declarations import Codebook
         from .numerics.quantizer import SymmetricQuantization
 
         def check_policy(policy):
@@ -229,7 +244,19 @@ class Design:
                 SymmetricQuantization.from_record(policy["quantization"])
 
         check_policy(self.numerics["policy"])
+        for fmt in self.numerics["policy"].get("projection_formats", ()):
+            if fmt.get("payload_kind") == "codebook_index":
+                native = Codebook.from_record(fmt.get("native_codebook"))
+                if (native.entries != fmt.get("codebook_entries") or native.table_bytes != fmt.get("codebook_bytes")
+                        or native.entry_bits != fmt.get("operand", {}).get("bits")
+                        or native.entries.bit_length() - 1 != fmt.get("stored_bits_per_element")
+                        or type(fmt.get("elements_per_byte")) is not int
+                        or fmt["elements_per_byte"] * fmt["stored_bits_per_element"] != 8):
+                    raise ValueError("native codebook differs from the declared element or index format")
+            elif "native_codebook" in fmt:
+                raise ValueError("a native codebook requires indexed operands")
         validate_modes(self.isa["instructions"])
+        validate_controllers(self.isa)
         if "stream" in self.isa:
             stream_rules(self.isa)
         instructions = {row["id"]: row for row in self.isa["instructions"]}
@@ -241,6 +268,23 @@ class Design:
                 raise ValueError(f"{name}: reduction policy requires an arithmetic model")
             if "policy" in reduction:
                 check_policy(reduction["policy"])
+                policy = reduction["policy"]
+                if "codebook_bytes_per_pair" in policy or "tile_codebook" in policy:
+                    stride = policy.get("codebook_bytes_per_pair")
+                    if type(stride) is not int or stride < 0:
+                        raise ValueError("expected a nonnegative codebook stride")
+                    if stride or "tile_codebook" in policy:
+                        tile = Codebook.from_record(policy.get("tile_codebook"))
+                        operand = self.numerics["formats"].get(reduction["operand"], {})
+                        layouts = [row for row in self.numerics["policy"].get("projection_formats", ())
+                                   if row.get("config_code") == policy.get("execute_format")
+                                   and row.get("operand") == {"name": operand.get("name"), "bits": operand.get("bits")}
+                                   and "native_codebook" in row]
+                        if (tile.table_bytes != stride
+                                or tile.entry_bits != operand.get("bits") or len(layouts) != 1
+                                or layouts[0]["elements_per_byte"] != tile.group_size
+                                or layouts[0].get("codebook_entries") != tile.entries):
+                            raise ValueError("tile codebook must match the paired index and operand layout")
             for role in ("operand", "partial_sum", "accumulator", "result"):
                 if reduction[role] not in self.numerics["formats"]:
                     raise ValueError(f"{name}: unknown numerical format")
@@ -273,15 +317,8 @@ class Design:
             if len(mapping["tile"]) != 3 or mapping["operation"] != "matmul":
                 raise ValueError("this format admits matrix-product mappings")
             if extra:
-                maps = mapping["indexing"]
-                if not isinstance(maps, dict) or set(maps) != {"loops","reduce","lhs","rhs","out"}:
-                    raise ValueError("matrix mapping needs its input, result and reduction indices")
-                loops = maps["loops"]
-                if len(loops) != 3 or len(set(loops)) != 3 or not all(isinstance(i,str) and i.isidentifier() for i in loops):
-                    raise ValueError("invalid iteration domain")
-                m,n,k = loops
-                if (maps["reduce"] != k or maps["out"] != [m,n] or maps["lhs"] != [m,k]
-                        or maps["rhs"] != [k,n] or not set(mapping["retained_inputs"]) <= {"lhs","rhs"}):
+                Contraction.read_matmul(mapping["indexing"])
+                if not set(mapping["retained_inputs"]) <= {"lhs", "rhs"}:
                     raise ValueError("unsupported matrix-product index mapping")
             for extent in mapping["tile"]:
                 _positive(extent, "tile extent")
@@ -323,10 +360,11 @@ class Design:
         if (not isinstance(host, dict) or set(host) != {"extensions"} or not isinstance(host["extensions"], list)
                 or any(not isinstance(name, str) or not name.isidentifier() for name in host["extensions"])):
             raise ValueError("host lists the instruction-set extensions of the control CPU")
-        from .numerics.readout import validate_readouts
         from .numerics.elementwise import validate_elementwise, validate_moves, validate_row_programs
+        from .numerics.readout import validate_readouts
 
-        validate_operands(self.isa, memories, self.numerics["formats"])
+        validate_issue(self.isa, memories)
+        validate_operands(self.isa, memories, self.numerics["formats"], self.numerics)
         validate_readouts(self)
         validate_elementwise(self, instructions)
         validate_row_programs(self, instructions)

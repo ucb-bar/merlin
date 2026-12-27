@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from merlin.contracts.isa.ports import HostPort
+from merlin.contracts.views import Configuration
 from merlin.contracts.hardware.configuration import (
     DMA, RTL, BankedMemory, ControllerStream, Queue, configuration_record,
 )
@@ -11,6 +13,11 @@ from .nums import ACCUMULATOR_BITS, OPERAND_BITS
 TARGET = "gemmini"
 XLEN = 64
 ROCC_OPCODE = 0x7B
+HOST = HostPort(
+    port="io_cmd_bits", base=0x80000000, extensions="imafdc",
+    logging=("printf", "putchar", "printMatrix", "printhex", "printstr", "sprintf", "vprintfmt"),
+    exits=("exit", "abort", "tohost_exit"),
+)
 POOL_BITS = 2
 MESH_SIZES = (8, 16)
 HOST_DMA = DMA(max_bytes=64, address_bits=40, beat_bytes=16, aligned_to=1)
@@ -26,7 +33,7 @@ class GemminiConfig:
 
     dma: DMA = HOST_DMA
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if type(self.mesh_dim) is not int or self.mesh_dim not in MESH_SIZES:
             raise ValueError(f"mesh_dim must be one of {MESH_SIZES}")
         if self.dma.address_bits > XLEN:
@@ -34,25 +41,25 @@ class GemminiConfig:
         self.memories()  # Validate whole rows at construction.
 
     @property
-    def scratchpad(self):
+    def scratchpad(self) -> BankedMemory:
         return BankedMemory.from_lanes(
             self.scratchpad_bytes, self.scratchpad_banks, self.mesh_dim, OPERAND_BITS, rtl="storage.ScratchpadBank.mem"
         )
 
     @property
-    def accumulator(self):
+    def accumulator(self) -> BankedMemory:
         return BankedMemory.from_lanes(
             self.accumulator_bytes, self.accumulator_banks, self.mesh_dim, ACCUMULATOR_BITS, rtl="storage.TwoPortSyncMem.mem"
         )
 
-    def memories(self):
+    def memories(self) -> dict[str, BankedMemory]:
         return dict(scratchpad=self.scratchpad, accumulator=self.accumulator)
 
 
 CONFIG = GemminiConfig()
 
 
-def configuration(cfg):
+def configuration(cfg: GemminiConfig) -> Configuration:
     queues = dict(
         load=Queue(depth=8, reservations=8),
         execute=Queue(depth=8, reservations=16),

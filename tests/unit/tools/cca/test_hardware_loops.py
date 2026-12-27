@@ -723,7 +723,14 @@ def test_portable_binding_roundtrip_and_untrusted_controller_refusal(tmp_path):
     assert load_design(out).sha256 == load_design(spec).sha256
     receipt = json.loads((out / "sources.json").read_text())
     assert receipt["binding_sha256"] == sha256_file(out / "command-binding.json")
-    assert "hardware_loops" not in binding_document(out)
+    # Controller equations are portable data. The Python defining them remains untrusted.
+    from merlin.contracts.isa.effect_expression import Expr
+
+    loops = binding_document(copy)["hardware_loops"]
+    assert set(loops) == {"LOOP_WS", "LOOP_CONV_WS"}
+    matrix = loops["LOOP_WS"]
+    env = {"i": 2, "j": 3, "k": 5}
+    assert [Expr(matrix["unrolls_to"][cmd], set(env))(env) for cmd in matrix["product_order"]] == [30, 15, 15]
     (out / "isa.py").write_text("raise AssertionError('external code executed')")
     with pytest.raises(CommandBindingError, match="only bundled designs"):
         binding_document(out / "isa.py")

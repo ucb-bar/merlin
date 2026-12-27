@@ -152,8 +152,10 @@ def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | Non
             triple = next((line[len(prefix):-1] for line in text.splitlines()
                            if line.startswith(prefix) and line.endswith('"')), None)
             if target_triple is None:
+                # Clang expands the bare-metal shorthand to arch-vendor-os-environment.
                 target_triple = "riscv64-unknown-elf"
-                compatible_triples = ("riscv64", "riscv64-unknown-unknown", "riscv64-unknown-none-elf")
+                compatible_triples = ("riscv64", "riscv64-unknown-unknown",
+                                      "riscv64-unknown-unknown-elf", "riscv64-unknown-none-elf")
                 object_flags = ("-mattr=+m,+a,+f,+d,+c", "-target-abi=lp64d", "-code-model=medium", *object_flags)
                 target_description = "the RV64 bare-metal linker"
             else:

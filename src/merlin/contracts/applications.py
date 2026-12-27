@@ -1,7 +1,12 @@
 """Application declarations for model captures, tensor probes and their acceptance criteria."""
 
+from __future__ import annotations
+
 from dataclasses import asdict, dataclass
+from math import isfinite
 from string import ascii_letters, digits, hexdigits
+
+from .views import Application
 
 
 @dataclass(frozen=True)
@@ -23,14 +28,14 @@ class Phase:
     invocations: int = 1
     capture: str | None = None
 
-    def observe(self, tensor):
+    def observe(self, tensor: Tensor) -> tuple[str, int]:
         """Bind an observed result by tensor, even if its position changes."""
         indices = [i for i, item in enumerate(self.outputs) if item == tensor]
         if len(indices) != 1:
             raise ValueError(f"{self.id}: expected exactly one output for {tensor.name}")
         return self.id, indices[0]
 
-    def carries(self, consumer, *tensors, label):
+    def carries(self, consumer: Phase, *tensors: Tensor, label: str) -> tuple[str, str, str]:
         """Declare an edge only when both phases agree on each passed tensor."""
         if not tensors:
             raise ValueError("a phase dependency must carry at least one tensor")
@@ -40,7 +45,7 @@ class Phase:
                 raise ValueError(f"{consumer.id}: expected exactly one input for {tensor.name}")
         return self.id, consumer.id, label
 
-    def record(self):
+    def record(self) -> dict:
         def tensors(items):
             return [dict(name=t.name, dtype=t.dtype, shape=list(t.shape)) for t in items]
 
@@ -105,7 +110,7 @@ class Metric:
         return {k: v for k, v in asdict(self).items() if v is not None and v is not False}
 
 
-def quality(kind, *, outputs, admission, **options):
+def quality(kind: str, *, outputs: tuple[tuple[str, int], ...], admission: tuple[Metric, ...], **options: object) -> dict:
     return dict(
         kind=kind,
         outputs=[dict(program=p, output=i) for p, i in outputs],
@@ -167,7 +172,8 @@ class Matmul:
     inputs: tuple[str, str] = ("a", "b")
 
 
-def attention(*, queries, keys, head_dim, operand, score, result, seed, maximum_absolute_error):
+def attention(*, queries: int, keys: int, head_dim: int, operand: tuple, score: tuple, result: tuple | str,
+              seed: int, maximum_absolute_error: str) -> dict:
     """One unbatched Q @ K.T followed by softmax and the product with V."""
     quality = (
         dict(unresolved=dict(subject="maximum_absolute_error", reason=maximum_absolute_error))
@@ -191,25 +197,51 @@ def attention(*, queries, keys, head_dim, operand, score, result, seed, maximum_
     )
 
 
-def workloads(target, *, matmuls, probes, acceptance, unresolved, dataset=None, models=()):
+def workloads(target: str, *, matmuls: tuple[Matmul, ...], probes: tuple[dict, ...], acceptance: dict,
+              unresolved: tuple[str, ...], dataset: Dataset | None = None,
+              models: tuple[Model, ...] = ()) -> Application:
     names = [*(m.id for m in models), *(m.name for m in matmuls), *(probe["id"] for probe in probes)]
     if len(names) != len(set(names)):
         raise ValueError("model, case and probe names must be unique")
     references = {m.name: dict(algorithm=m.generator, inputs=list(m.inputs)) for m in matmuls if m.generator}
     cases = [{k: v for k, v in asdict(m).items() if k not in ("inputs", "generator")} for m in matmuls]
-    return dict(
+    result: Application = dict(
         schema="merlin.design.app",
         target=target,
         matmuls=cases,
-        **({"reference_kernels": references} if references else {}),
         workloads=[*(model.record(dataset) for model in models), *probes],
         acceptance=acceptance,
         unresolved=list(unresolved),
     )
+    if references:
+        result["reference_kernels"] = references
+    return result
 
 
 def _named(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def model_quality_gaps(row):
+    """Return missing prerequisites for scoring a full application, independent of its target."""
+    missing = []
+    if not _named(row.get("revision")):
+        missing.append("model revision")
+    if not _named(row.get("capture")):
+        missing.append("capture")
+    if not row.get("dataset", {}).get("manifest_sha256"):
+        missing.append("evaluation roster")
+    quality = row.get("quality", {})
+    if not _named(quality.get("kind")) or not quality.get("outputs"):
+        missing.append("metric and observed outputs")
+    if not any(not rule.get("report_only") for rule in quality.get("admission", ())):
+        missing.append("quality bound")
+    return missing
+
+
+def require_model_quality(row):
+    if gaps := model_quality_gaps(row):
+        raise ValueError(f"{row['id']} has unresolved quality requirements: {', '.join(gaps)}")
 
 
 def _validate_observations(row):
@@ -242,6 +274,18 @@ def _validate_observations(row):
     quality = row.get("quality", {})
     if not isinstance(quality, dict) or not isinstance(quality.get("outputs", []), list):
         raise ValueError("invalid quality declaration")
+    if "admission" in quality:
+        rules = quality["admission"]
+        if not isinstance(rules, list) or not rules or not quality.get("outputs") or not _named(quality.get("kind")):
+            raise ValueError("admission requires quality rules, output kind and observed outputs")
+        for rule in rules:
+            if not isinstance(rule, dict) or not _named(rule.get("metric")):
+                raise ValueError("expected a named quality metric")
+            fields = rule.keys() & {"min", "max", "max_ratio_to_baseline", "max_regression"}
+            if (len(fields) != 1 or any(type(rule[k]) not in (float, int) or isinstance(rule[k], float) and not isfinite(rule[k]) for k in fields)
+                    or type(rule.get("report_only", False)) is not bool
+                    or rule.get("aggregate", "mean") not in ("mean", "min", "max", "p90")):
+                raise ValueError("expected one finite quality threshold and a supported aggregate")
     for output in quality.get("outputs", []):
         if not isinstance(output, dict) or set(output) != {"program", "output"}:
             raise ValueError("invalid quality output")

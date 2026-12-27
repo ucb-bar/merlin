@@ -1,12 +1,17 @@
 """Typed signed reductions. Capture the equation once for both evaluation and export."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from inspect import Parameter, signature
 
+from ..views import Numerics
 from . import numerical_contract
 from .arithmetic import ScalarEvaluator, signed, signed_bounds
+from .quantizer import SymmetricQuantization
 from .readout import INTEGER_SHIFTS, SCALED
 
 
@@ -27,11 +32,18 @@ class _Term:
         raise ValueError("scalar equations require explicit comparison semantics")
 
 
-def equation(function):
+def equation(function: Callable[..., int]) -> ScalarEvaluator:
     """Trace straight-line arithmetic on signed ports. All narrowing happens at the return."""
     ports = signature(function)
 
     def width(annotation):
+        from typing import Annotated, get_args, get_origin
+
+        if get_origin(annotation) is Annotated:
+            base, *metadata = get_args(annotation)
+            if base is not int or len(metadata) != 1:
+                raise TypeError("signed ports require Annotated[int, width]")
+            annotation, = metadata
         if type(annotation) is not int or not 1 <= annotation <= 32:
             raise ValueError(f"{function.__name__} expects explicit signed widths from 1 through 32")
         return annotation
@@ -81,8 +93,8 @@ class Readout(Enum):
         return dict(input="accumulator", output=output, steps=list(self.value))
 
 
-def signed_reduction(*, target, name, mac, add, readout, exits, elementwise, unresolved,
-                     quantization, shift_when=None):
+def signed_reduction(*, target: str, name: str, mac: ScalarEvaluator, add: ScalarEvaluator, readout: ScalarEvaluator, exits: dict, elementwise: dict, unresolved: tuple[str, ...],
+                     quantization: SymmetricQuantization, shift_when: str | None = None) -> Numerics:
     """Derive formats from function signatures and check the recurrence at both widths."""
     functions = {role: fn.record() for role, fn in (("mac", mac), ("add", add), ("readout", readout))}
     for role, fn in functions.items():
@@ -102,10 +114,10 @@ def signed_reduction(*, target, name, mac, add, readout, exits, elementwise, unr
     formats = dict(
         operand=signed(operand), partial_sum=signed(partial), accumulator=signed(acc), result=signed(acc)
     )
-    rule = {role: role for role in (*formats, *functions)}
+    rule: dict[str, str | None] = {role: role for role in (*formats, *functions)}
     rule["unsupported"] = None
     modes = set(exits.values())
-    rounding = {}
+    rounding: dict[str, object] = {}
     if Readout.SCALED_F32 in modes:
         rounding.update(acc_scale_rounding="half_even", narrowing="saturate_to_declared_dtype")
     if Readout.SHIFT_HALF_UP in modes:
@@ -149,19 +161,19 @@ def signed_reduction(*, target, name, mac, add, readout, exits, elementwise, unr
     )
 
 
-def shift_even(value, shift):
+def shift_even(value: int, shift: int) -> int:
     """Integer division by a power of two, including negative halfway cases."""
     kept, remainder = divmod(value, 1 << shift)
     twice = remainder * 2
     return kept + int(twice > 1 << shift or (twice == 1 << shift and kept % 2))
 
 
-def saturate(value, bits):
+def saturate(value: int, bits: int) -> int:
     low, high = signed_bounds(bits)
     return max(low, min(value, high))
 
 
-def scale_binary32(value, bits, output_bits):
+def scale_binary32(value: int, bits: int, output_bits: int) -> int:
     """Bit-level oracle for conversion, multiplication, RNE and signed saturation.
 
     Do both significand roundings before rounding to an integer. The last rounding

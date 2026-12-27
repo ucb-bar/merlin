@@ -5,7 +5,6 @@ from functools import lru_cache
 from pathlib import Path
 
 ENTRY_POINTS = {
-    "__init__.py": ("build", "target"),
     "config.py": ("configuration",),
     "nums.py": ("numerics",),
     "isa_encoding.py": (),
@@ -21,6 +20,8 @@ def _view(path, source):
     except SyntaxError as error:
         raise ValueError(f"{path}:{error.lineno}: {error.msg}") from error
     functions = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+    if path.name == "sw.py" and functions.count("traffic") + functions.count("command_binding") != 1:
+        raise ValueError(f"{path}: expected a single traffic(cfg, isa) declaration")
     for name in ENTRY_POINTS[path.name]:
         if functions.count(name) != 1:
             raise ValueError(f"{path}: expected one top-level {name}()")
@@ -67,7 +68,7 @@ def _check_catalog(path, tree):
         for d in method.decorator_list
     )]
     fields_only = any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "fields_only"
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("fields_only", "sequencer")
         for node in ast.walk(catalog)
     )
     if decorated or fields_only:
@@ -83,7 +84,7 @@ def _check_catalog(path, tree):
         raise ValueError(f"{path}: use {encoding} inside {catalog.name}")
     elif not (any(method.name == "__init__" for method in methods) and any(
         isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "family" and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
+        and node.func.attr in ("family", "sequencer") and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
         for node in ast.walk(catalog)
     )):
         raise ValueError(f"{path}: declare commands with @family or self.family()")
@@ -94,6 +95,10 @@ def _check_catalog(path, tree):
             pass
         case _:
             raise ValueError(f"{path}: export ISA = <catalog>.build() exactly once")
+    catalogs = _assignment(tree, "CATALOG")
+    if len(catalogs) != 1 or (instance != "CATALOG" and not (
+            isinstance(catalogs[0].value, ast.Name) and catalogs[0].value.id == instance)):
+        raise ValueError(f"{path}: CATALOG must name the instance that exports ISA")
     instances = _assignment(tree, instance)
     init = instances[0].value if len(instances) == 1 else None
     if not (
@@ -147,6 +152,55 @@ def _check_declarations(path, tree):
                 raise ValueError(f"{path}:{node.lineno}: use a typed declaration for {name}")
 
 
+def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
+    """Make entry points and ownership part of the language, including renamed designs."""
+    signatures = {
+        "config.py": ("configuration", "Configuration", {"cfg": prefix + "Config"}),
+        "nums.py": ("numerics", "Numerics", {}),
+        "app.py": ("application", "Application", {}),
+        "sw.py": ("target", "SoftwareTarget", {"cfg": prefix + "Config", "isa": prefix + "ISA"}),
+    }
+    if path.name in signatures:
+        entry, result, inputs = signatures[path.name]
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry)
+        if not isinstance(fn.returns, ast.Name) or fn.returns.id != result:
+            raise ValueError(f"{path}:{fn.lineno}: {entry} must return {result}")
+        params = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
+        if fn.args.vararg or fn.args.kwarg or not inputs.keys() <= {p.arg for p in params}:
+            raise ValueError(f"{path}:{fn.lineno}: {entry} needs explicit named parameters")
+        for param in params:
+            kind = ast.unparse(param.annotation) if param.annotation else None
+            if kind in (None, "Any", "object") or kind != inputs.get(param.arg, kind):
+                expected = inputs.get(param.arg, "an explicit type")
+                raise ValueError(f"{path}:{param.lineno}: {entry} parameter {param.arg} needs {expected}")
+    if path.name == "sw.py":
+        for fn in tree.body:
+            if isinstance(fn, ast.FunctionDef) and fn.name == "traffic":
+                signature = [(arg.arg, ast.unparse(arg.annotation) if arg.annotation else "") for arg in fn.args.args]
+                if (signature != [("cfg", prefix + "Config"), ("isa", prefix + "ISA")]
+                        or fn.args.vararg or fn.args.kwarg or fn.args.kwonlyargs or fn.args.posonlyargs
+                        or not isinstance(fn.returns, ast.Name) or fn.returns.id != "Record"):
+                    raise ValueError(f"{path}:{fn.lineno}: expected typed traffic(cfg, isa) returning Record")
+    owners = {
+        "HostPort": "config.py", "WordPort": "config.py", "RegisterRows": "sw.py",
+        "sequencer": "isa.py", "Transition": "isa.py", "machine": "isa.py",
+        "LoopInputs": "sw.py", "IndexedTransfer": "sw.py", "RowDMA": "sw.py",
+        "Window": "sw.py", "TileGrid": "sw.py", "ProductStages": "sw.py",
+        "configuration_record": "config.py", "RTL": "config.py", "workloads": "app.py",
+        "numerical_contract": "nums.py", "signed_reduction": "nums.py",
+        "SoftwareTarget": "sw.py", "MatrixCapability": "sw.py", "Resource": "sw.py", "Transfer": "sw.py",
+    }
+    aliases = {a.asname or a.name: a.name for stmt in tree.body if isinstance(stmt, ast.ImportFrom)
+               and (stmt.module or "").startswith("merlin.contracts") for a in stmt.names}
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+        if isinstance(call.func, ast.Name):
+            name = aliases.get(call.func.id)
+            if name == "assemble":
+                raise ValueError(f"{path}:{call.lineno}: Merlin assembles the six authored files")
+            if name in owners and owners[name] != path.name:
+                raise ValueError(f"{path}:{call.lineno}: declare {name} in {owners[name]}")
+
+
 def check_structure(directory, sources=None):
     """Lint the exact bytes used by the trusted importer or read them for standalone lint."""
     root = Path(directory)
@@ -177,5 +231,15 @@ def _check_views(root, files):
     ):
         raise ValueError(f"{root / 'sw.py'}: target(cfg, isa) must construct a SoftwareTarget")
     for file, tree in views.items():
+        _check_view_types(root / file, tree, prefix)
         _check_declarations(root / file, tree)
+    for file, key in (("config.py", "CONFIG"), ("isa.py", "UNRESOLVED")):
+        if len(_assignment(views[file], key)) != 1:
+            raise ValueError(f"{root / file}: declare one {key}")
+    for file, tree in views.items():
+        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
+            args = fn.args
+            params = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+            if fn.returns is None or any(a and a.arg not in ("self", "cls") and a.annotation is None for a in params):
+                raise ValueError(f"{root / file}:{fn.lineno}: annotate all parameters and the return of {fn.name}")
     return prefix

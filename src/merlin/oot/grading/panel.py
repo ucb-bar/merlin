@@ -4,6 +4,7 @@ import json
 import math
 import os
 import subprocess
+import time
 from contextlib import nullcontext
 from dataclasses import replace
 from fcntl import LOCK_EX, flock
@@ -44,6 +45,19 @@ def _functional_costs(record, names, history):
     except (OSError, KeyError, TypeError, ValueError):
         pass
     return estimates, "input"
+
+
+def _publish_case(primary, index, result):
+    """Signal one verified execution to the controller. Never award a score here."""
+    tier = os.getenv("MERLIN_PROGRESS_TIER")
+    digest = os.getenv("MERLIN_SNAPSHOT_DIGEST")
+    directory = os.getenv("MERLIN_ROUND_DIR")
+    if not (directory and tier and digest and result.passed and primary.engine_build.get("pinned")
+            and primary.engine.fidelity == "cycle-approx" and os.getenv("MERLIN_FINAL") != "1"
+            and os.getenv("MERLIN_FROZEN_EVALUATION") != "1"):
+        return
+    path = Path(directory) / "passing" / f"{sha256_text(tier)}-{index:04d}.json"
+    measurement.write(path, dict(tier=tier, digest=digest, program=result.program, completed_at=time.time()))
 
 
 def _publish_timing(primary, index, result):
@@ -165,7 +179,7 @@ def required_inputs(argv, cwd):
     kind = argv[argv.index("--kind") + 1]
     variable = argv[argv.index("--panel-env") + 1] if "--panel-env" in argv else PANEL_ENV[kind]
     catalog = argv[argv.index("--panel") + 1] if "--panel" in argv else paths.env(variable)
-    public = "--development-family" in argv
+    public = "--development-family" in argv or "--development-case" in argv
     catalog_file = {"paper": "cases.json", "performance": "panel.json"}.get(kind)
     if public:
         catalog_file = None
@@ -220,6 +234,30 @@ def _case_floor(verdict, names, floor):
     verdict["checks"].append({"name": "per-case-speedup", "passed": not misses,
                               "detail": f"{len(names) - len(misses)}/{len(names)} cases at {floor:g}x or better"
                                         + (f". Below floor or untimed: {', '.join(misses)}" if misses else "")})
+
+
+def missing_forms(compiled, manifest):
+    """Give bounded guidance on a host fallback. Report form names only, never shapes or source data."""
+    from merlin.oot.repository.forms import accepts_form, region_form
+
+    search = compiled / "input.dispatch-search.json"
+    try:
+        if search.is_symlink() or not search.is_file() or search.stat().st_size > 4_000_000:
+            return ""
+        refusals = json.loads(search.read_text())["refusals"]
+        missing = set()
+        for row in refusals:
+            if row["code"] == "backend_capability" and row["unit"] == manifest.target:
+                if not row["parameters"]:
+                    continue
+                form = region_form(row)
+                if not accepts_form(manifest.accepts, form):
+                    missing.add(form)
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError):
+        return ""
+    if not missing:
+        return ""
+    return ". Check lowering and manifest accepts for rejected forms " + ", ".join(sorted(missing)[:4])
 
 
 def _dispatch_rows(compiled, requirement, expected_groups):
@@ -512,10 +550,13 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     if runtime_evidence and (primary.engine.driver != "annotated-spike" or not primary.engine_build.get("pinned")):
         raise ValueError("runtime evidence requires pinned Annotated Spike")
     if transfer_probes_only:
-        if kind != "dense" or names or baseline or baseline_receipt or qualify_baseline or not runtime_evidence:
+        if kind != "dense" or baseline or baseline_receipt or qualify_baseline or not runtime_evidence:
             raise ValueError("transfer probes require a standalone dense panel with runtime evidence")
         probe_spec = load_design(design_path(target, design))
-        names = transfer_probes(record, probe_spec)
+        probes = transfer_probes(record, probe_spec)
+        if names is not None and (len(names) != 1 or names[0] not in probes):
+            raise ValueError("select a single declared transfer probe")
+        names = names or probes
         precheck = True
     if precheck and primary.engine.driver != "annotated-spike":
         raise ValueError("pre-timing checks require Annotated Spike's counter window")
@@ -758,6 +799,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             if result.passed and name in required_dispatch and proof is None:
                 if runtime_evidence:
                     phase.require_device_work(result)
+                    if not result.passed:
+                        result.detail += missing_forms(dest / "compile", composition.manifest)
                 else:
                     placement = dest / "compile/input.placement.json"
                     if not placement.is_file() or not json.loads(placement.read_text())["dispatches"]:
@@ -841,6 +884,10 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 except (OSError, ValueError, RuntimeError) as exc:
                     result.profile["command_trace_error"] = str(exc)
             result.program = name
+            if (candidate == repo and name in required_dispatch and (runtime_evidence or require_dispatch)
+                    and (kind == "functional" or development_family or transfer_probes_only)
+                    and not (baseline or qualified or paired or require_weight_reuse)):
+                _publish_case(primary, index, result)
             if candidate == repo and kind == "functional":
                 if history and result.passed and not result.reused and measurement.genuine_cycles(result.seconds):
                     # Private, run-scoped scheduling hints are independent of execution reuse.

@@ -1,66 +1,73 @@
 """Atlas instructions in decode order. Each declaration adds one word to its family."""
 
-from merlin.contracts.isa.operands import OPS, Result, Tile, last, own, record, undescribed
-from merlin.contracts.isa.rv32 import XLEN, InstructionCatalog, InstructionFamily
+from collections.abc import Callable
 
+from merlin.contracts.isa.encoding import Padding
+from merlin.contracts.isa.issue_rules import IssueGap, LoadSetting
+from merlin.contracts.isa.operands import OPS, Result, Tile, Value, last, own, record
+from merlin.contracts.isa.rv32 import XLEN as XLEN
+from merlin.contracts.isa.rv32 import Commands, InstructionCatalog, InstructionFamily, Operand as WordOperand
+from merlin.contracts.isa.transitions import wait
+
+from .config import AtlasConfig
 from .isa_encoding import STATE as REGISTERS
-from .isa_encoding import AtlasEncoding
+from .isa_encoding import AtlasEncoding, MReg
+from .nums import DIRECT
+
+Shape = Callable[[Value], Tile]
 
 
-def mreg(register):
+def mreg(register: Value) -> Tile:
     return Tile("mreg", register)
 
 
-def pair(register):
+def pair(register: Value) -> Tile:
     """Two registers in a row, which hold one BF16 tile."""
     return Tile("mreg", register, format="accumulator")
 
 
-def weights(slot, engine, **view):
-    return Tile("mxu_weight_slot", slot, copy=engine, **view)
+def weights(slot: Value, engine: Value, *, transposed: bool = False) -> Tile:
+    return Tile("mxu_weight_slot", slot, copy=engine, transposed=transposed)
 
 
-def sums(slot, engine):
+def sums(slot: Value, engine: Value) -> Tile:
     return Tile("mxu_accumulator_slot", slot, copy=engine)
 
 
-def lanewise(op, destination, **sources):
+def lanewise(op: str, destination: Shape, **sources: Shape) -> Callable[[], None]:
     """The same operation on every lane. Each operand is one register or a pair."""
-    def body():
-        destination(own.destination)[:] = Result(op if op in OPS else None, *(shape(getattr(own, name)) for name, shape in sources.items()))
+    def body() -> None:
+        args: list[Tile | Value] = [shape(getattr(own, name)) for name, shape in sources.items()]
+        if op.startswith("fill_"):
+            args.append(own.immediate)
+        if op in ("fp8_pack", "fp8_unpack"):
+            args.append(last.SELI["scale_register"].scale_bits)
+        destination(own.destination)[:] = Result(op if op in OPS else None, *args,
+                                               identity=op if op not in OPS else None, numerical=DIRECT.get(op))
     return body
 
 
 class AtlasISA(InstructionCatalog):
     """Software-visible instructions in first-match decode order."""
 
-    def __init__(self):
+    # Canonical output uses zero in every unnamed bit. No hardware tolerance is assumed.
+    padding = Padding()
+
+    def __init__(self) -> None:
         super().__init__()
         self.scalar_instructions()
+        self.issue.riscv(i.name for i in self.instructions if i.name != "DELAY")
         self.memory_instructions()
+        self.issue.riscv(i.name for i in (*self.loads, *self.stores) if i.name != "SELD")
         self.dma_commands()
         self.matrix_commands()
         self.vector_instructions()
         # A VLOAD write to an MREG does not wait for pending readers of that register.
         self.bypass_pending_readers("mreg", "VLOAD")
 
-    def scalar_instructions(self):
+    def scalar_instructions(self) -> None:
         encoding = AtlasEncoding.Scalar
-        alu = self.family(encoding.alu)
-        alu("ADD", "Add modulo 2^32.")
-        alu("SUB", "Subtract modulo 2^32.")
-        alu("SLL", "Shift left by the low five bits.")
-        alu("SLT", "Compare signed operands.")
-        alu("SLTU", "Compare unsigned operands.")
-        alu("XOR", "Bitwise exclusive or.")
-        alu("SRL", "Logical shift right by the low five bits.")
-        alu("SRA", "Arithmetic shift right by the low five bits.")
-        alu("OR", "Bitwise or.")
-        alu("AND", "Bitwise and.")
-
-        self.register_arithmetic = alu.instructions
-        self.immediate_arithmetic = self.derive(encoding.immediate, alu)
-        self.immediate_shifts = self.derive(encoding.shift, alu)
+        self.integer_arithmetic(encoding)
 
         # Branches have one delay slot. Offsets count instruction words.
         branch = self.family(encoding.branch)
@@ -75,6 +82,7 @@ class AtlasISA(InstructionCatalog):
         jump("JAL", "Jump relative and link.", operands=encoding.jump_relative)
         jump("JALR", "Jump indirect and link.", operands=encoding.jump_register)
         jump("DELAY", "Delay the next scalar instruction by the encoded cycle count.", operands=encoding.delay)
+        self.issue.on("DELAY", IssueGap("cycles"))
         upper = self.family(encoding.upper)
         upper("LUI", "Load the upper immediate.")
         upper("AUIPC", "Add the upper immediate to the word PC.")
@@ -93,7 +101,7 @@ class AtlasISA(InstructionCatalog):
         fence = self.family(encoding.fence)
         fence("FENCE", "Advance scalar execution without waiting for accelerator completion.")
 
-    def memory_instructions(self):
+    def memory_instructions(self) -> None:
         encoding = AtlasEncoding.Memory
         byte_range = "Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM."
         load = self.family(encoding.load, note=byte_range)
@@ -104,7 +112,15 @@ class AtlasISA(InstructionCatalog):
         load("LHU", "Load unsigned halfword.")
         load("SELD", "Load the low byte into a scale register.", operands=encoding.load_scale)
         scale = self.family(encoding.scale_immediate)
-        scale("SELI", "Write the low byte to a scale register.")
+        @scale("SELI")
+        def set_scale() -> None:
+            "Write the low byte to a scale register."
+        self.issue.on("SELI", bank="scale_register")
+        self.issue.on("SELD", LoadSetting(
+            memory="vmem", base="rs1", offset="offset", alignment=4, bytes=1,
+            address_bits=(AtlasConfig().vmem_bytes - 1).bit_length(), setting="SELI",
+            selector="scale_register", field="scale_bits", latency=4, interval=2,
+        ))
         store = self.family(encoding.store, note=byte_range)
         store("SB", "Store byte.")
         store("SH", "Store halfword.")
@@ -115,98 +131,106 @@ class AtlasISA(InstructionCatalog):
                                   note="Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.")
 
         @vector_move("VLOAD", operands=encoding.load_vector)
-        def vload(destination, rs1, offset):
+        def vload(destination: Value, rs1: Value, offset: Value) -> None:
             "Load VMEM lines into MREG rows."
             mreg(destination)[:] = Tile("vmem", rs1 + offset)
 
         @vector_move("VSTORE", operands=encoding.store_vector)
-        def vstore(source, rs1, offset):
+        def vstore(source: Value, rs1: Value, offset: Value) -> None:
             "Store MREG rows into VMEM lines."
             Tile("vmem", rs1 + offset)[:] = mreg(source)
 
-    def dma_commands(self):
+    def dma_commands(self) -> None:
         encoding = AtlasEncoding.DMA
         dma = self.family(encoding.transfer,
                           note="The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.")
 
-        def host(low, size):
+        def host(low: Value, size: Value) -> Tile:
             high = last.DMA_CONFIG_ANY.host_base_register
             return Tile("host", (high << 32) + low, rows=1, columns=size.low(13))
 
         @dma("DMA_LOAD_ANY", operands=encoding.load)
-        def dma_load(local_address_register, host_address_register, size_register):
+        def dma_load(local_address_register: Value, host_address_register: Value, size_register: Value) -> None:
             "Transfer host bytes to VMEM."
             Tile("vmem", local_address_register)[:] = host(host_address_register, size_register)
 
         @dma("DMA_STORE_ANY", operands=encoding.store)
-        def dma_store(local_address_register, host_address_register, size_register):
+        def dma_store(local_address_register: Value, host_address_register: Value, size_register: Value) -> None:
             "Transfer VMEM bytes to the host."
             host(host_address_register, size_register)[:] = Tile("vmem", local_address_register)
 
         dma_control = self.family(encoding.control)
 
         @dma_control("DMA_CONFIG_ANY", operands=encoding.set_base)
-        def dma_config():
+        def dma_config() -> None:
             "Set the shared upper host address."
 
         @dma_control("DMA_WAIT_ANY", operands=encoding.wait)
-        def dma_wait():
+        def dma_wait() -> None:
             "Wait for all earlier transfers on the selected channel to complete."
 
-    def matrix_commands(self):
+        self.issue.controller("DMA_WAIT_ANY", wait(
+            ["DMA_LOAD_ANY", "DMA_STORE_ANY"], channel="channel",
+            initial={"DMA_CONFIG_ANY.host_base_register": 0},
+        ))
+
+    def matrix_commands(self) -> None:
         encoding = AtlasEncoding.MXU
         matrix = InstructionFamily(encoding.command)
 
         @matrix("VMATPUSH_W", operands=encoding.push_weight)
-        def push_weights(source, weight_slot, engine):
+        def push_weights(source: Value, weight_slot: Value, engine: Value) -> None:
             "Load a resident column of weights."
             weights(weight_slot, engine)[:] = mreg(source)
 
         @matrix("VMATPUSH_AFP8", operands=encoding.push_fp8)
-        def push_fp8(source, accumulator, engine):
+        def push_fp8(source: Value, accumulator: Value, engine: Value) -> None:
             "Seed from FP8."
-            sums(accumulator, engine)[:] = undescribed(mreg(source))
+            sums(accumulator, engine)[:] = Result(None, mreg(source), 127, identity="seed_fp8",
+                                                numerical=DIRECT["seed_fp8"])
 
         @matrix("VMATPUSH_ABF16", operands=encoding.push_bf16)
-        def push_bf16(source, accumulator, engine):
+        def push_bf16(source: Value, accumulator: Value, engine: Value) -> None:
             "Seed from a wrapped MREG pair."
             sums(accumulator, engine)[:] = pair(source)
 
         @matrix("VMATPOP_FP8", operands=encoding.pop_fp8)
-        def pop_fp8(destination, accumulator, engine):
+        def pop_fp8(destination: Value, accumulator: Value, engine: Value) -> None:
             "Scale and narrow the accumulator."
-            mreg(destination)[:] = undescribed(sums(accumulator, engine))
+            mreg(destination)[:] = Result(None, sums(accumulator, engine), last.SELI["scale_register"].scale_bits,
+                                         identity="narrow_fp8", numerical=DIRECT["narrow_fp8"])
 
         @matrix("VMATPOP_BF16", operands=encoding.pop_bf16)
-        def pop_bf16(destination, accumulator, engine):
+        def pop_bf16(destination: Value, accumulator: Value, engine: Value) -> None:
             "Write a wrapped MREG pair."
             pair(destination)[:] = sums(accumulator, engine)
 
         @matrix("VMATMUL", operands=encoding.matmul)
-        def multiply(activation, weight_slot, accumulator, engine):
+        def multiply(activation: Value, weight_slot: Value, accumulator: Value, engine: Value) -> None:
             "Replace the accumulator."
             sums(accumulator, engine)[:] = mreg(activation) @ weights(weight_slot, engine, transposed=True)
 
         @matrix("VMATMUL_ACC", operands=encoding.matmul_accumulate)
-        def multiply_accumulate(activation, weight_slot, accumulator, engine):
+        def multiply_accumulate(activation: Value, weight_slot: Value, accumulator: Value, engine: Value) -> None:
             "Include the resident accumulator."
             result = sums(accumulator, engine)
             result += mreg(activation) @ weights(weight_slot, engine, transposed=True)
 
         self.matrix_instructions = self.variants(matrix, encoding.engine, **encoding.engines)
 
-    def vector_family(self, layout, **shapes):
+    def vector_family(self, layout: Commands, **shapes: Shape) -> Callable[..., None]:
         """Associate the encoded mnemonic with its architectural operation."""
         family = self.family(layout)
 
-        def declare(mnemonic, op, effect, *, operands=None, shapes=shapes):
+        def declare(mnemonic: str, op: str, effect: str, *, operands: tuple[WordOperand, ...] | None = None,
+                    shapes: dict[str, Shape] = shapes) -> None:
             family(mnemonic, effect, body=lanewise(op, **shapes), operands=operands)
             self.vector_operations[mnemonic] = op
 
         return declare
 
-    def vector_instructions(self):
-        self.vector_operations = {}
+    def vector_instructions(self) -> None:
+        self.vector_operations: dict[str, str] = {}
         encoding = AtlasEncoding.VPU
         binary = self.vector_family(encoding.binary, destination=pair, lhs=pair, rhs=pair)
         binary("VADD_BF16", "add", "Lane sum.")
@@ -243,7 +267,7 @@ class AtlasISA(InstructionCatalog):
         unary("VSQRT", "sqrt", "Square root.")
 
         fill = self.vector_family(encoding.fill, destination=pair)
-        one = dict(destination=mreg)
+        one = dict(destination=lambda reg: Tile("mreg", reg, columns=MReg.bank.storage.lanes // 2, format="accumulator"))
         fill("VLI_ALL", "fill_all", "Fill both registers.")
         fill("VLI_ROW", "fill_row", "Fill row zero of both registers.")
         fill("VLI_COL", "fill_col", "Fill lane zero in each row.", operands=encoding.fill_single, shapes=one)
@@ -265,4 +289,8 @@ STREAM = {
 
 STATE = record(REGISTERS)
 atlas = AtlasISA()
+CATALOG = atlas
 ISA = atlas.build()
+UNRESOLVED = (
+    "Controller transitions do not bound physical completion times or internal command effects. Encoding checks do not prove legal scheduling.",
+)

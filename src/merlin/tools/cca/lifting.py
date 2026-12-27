@@ -41,7 +41,7 @@ from string import ascii_letters
 from merlin.common.text import identifier
 from merlin.contracts.isa.command_binding import (
     CommandBindingError as LiftError,
-    HardwareLoop,
+    HardwareLoop as HardwareLoop,
     Layout,
     Pattern,
     Target,
@@ -50,6 +50,7 @@ from merlin.contracts.isa.command_binding import (
     _spec_layout as _spec_layout,
     load_command_binding as load_target,
 )
+from merlin.contracts.isa.execution import loop_env as _loop_env, loop_operation as _loop_operation, remember as _remember
 from merlin.tools.cca.branch_constraints import BranchConstraints
 from merlin.tools.cca.effects import write_note
 from merlin.tools.cca.loops import natural_loops
@@ -858,36 +859,6 @@ def _kept(program: Program, state: State, stack_top: int | None) -> list:
     return kept
 
 
-def _remember(target: Target, latest: dict, relative_keys: set, name: str, fields: dict, relative: set) -> None:
-    """Keep a command's field values as the latest, and a banked form's also under its selector value."""
-    keys = {f"{name}.{k}": k for k in fields}  # latest key -> field
-    for prefix, selector in target.banks.items():
-        command, _, form = prefix.partition(".")
-        if command != name or f"{form}.{selector}" not in fields:
-            continue
-        value, head = fields[f"{form}.{selector}"], f"{prefix}.{selector}"
-        if value is None:  # any bank may have changed
-            for key in [k for k in latest if k.startswith(head) and k[len(head):len(head) + 1].isdigit()]:
-                latest[key] = None
-            continue
-        keys |= {f"{head}{value}.{k[len(form) + 1:]}": k for k in fields if k.startswith(form + ".")}
-    for key, f in keys.items():
-        latest[key] = fields[f]
-        (relative_keys.add if f in relative else relative_keys.discard)(key)
-
-
-def _loop_env(hl: HardwareLoop, bank: dict, env: dict, relative: set) -> tuple[dict, set]:
-    """A launch's environment: its bank's configuration in place of the latest, then its values in order."""
-    own = set(hl.configured_by)
-    env = {k: v for k, v in env.items() if k.split(".", 1)[0] not in own} | bank["values"]
-    relative = {k for k in relative if k.split(".", 1)[0] not in own} | bank["relative"]
-    for key, expr in hl.values:
-        env[key] = expr(env)
-        if expr.names & relative:
-            relative = relative | {key}
-    return env, relative
-
-
 def _shown(effect: dict, relative: set, stack_top: int | None) -> dict:
     """An effect as recorded: relative to the chosen stack pointer when an input comes from it.
 
@@ -899,45 +870,6 @@ def _shown(effect: dict, relative: set, stack_top: int | None) -> dict:
             "ranges": [[lo - stack_top, hi - stack_top] for lo, hi in effect["ranges"]],
             "regions": [{**r, "address": r["address"] - stack_top} for r in effect["regions"]],
             "relative_to": "the initial stack pointer"}
-
-
-def _inputs(hl: HardwareLoop, key: str) -> set[str]:
-    """The names a loop value depends on, through other values."""
-    values, out, todo = dict(hl.values), set(), [key]
-    while todo:
-        name = todo.pop()
-        if name in values:
-            todo += [n for n in values[name].names if n not in out]
-        out.add(name)
-    return out
-
-
-def _loop_operation(hl: HardwareLoop, index: int, pc: int, seq, slot: int, bank: dict, env: dict, relative: set,
-                    fields: dict, writes: dict | None, reads: dict | None) -> dict:
-    """One launch of a hardware loop, built from the configuration its bank held."""
-    missing = [c for c in hl.configured_by if c not in bank["pcs"]]
-    unknown = {}
-    for key in (*hl.shape, *hl.addresses, *hl.strides):
-        if key in relative:
-            unknown[key] = "computed from the stack pointer the lift chose"
-        elif env.get(key) is None:
-            gone = sorted({n.split(".", 1)[0] for n in _inputs(hl, key)} & set(missing))
-            unknown[key] = f"{', '.join(gone)} not issued for this slot" if gone else "an input is unknown"
-
-    def show(keys):
-        return {k: None if k in unknown else env[k] for k in keys}
-
-    exact = 1 if hl.unrolls_when is None else hl.unrolls_when(env)
-    counts = {k: None if not exact or expr.names & relative else expr(env) for k, expr in hl.unrolls_to}
-    if hl.unrolls_to and not exact:
-        unknown["unrolls_to"] = f"{hl.unrolls_when.text} {'is unknown' if exact is None else 'does not hold'}"
-
-    return {"index": index, "command": hl.name, "pc": pc, "event": seq, "slot": slot,
-            "configured_by": {c: bank["pcs"].get(c) for c in hl.configured_by}, "missing": missing,
-            "shape": show(hl.shape), "addresses": show(hl.addresses), "strides": show(hl.strides),
-            "flags": {k: None if k in relative else v for k, v in fields.items()}, "unknown": unknown,
-            "writes": writes, "reads": reads,
-            "unrolls_to": counts, "derived_from": hl.source}
 
 
 def _record(state, target, program, pc, word, pattern, asm, native, sites, events, max_events):

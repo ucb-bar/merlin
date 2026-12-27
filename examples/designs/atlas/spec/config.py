@@ -3,7 +3,9 @@
 from dataclasses import asdict, dataclass
 from typing import ClassVar
 
-from merlin.contracts.hardware.configuration import Domain, RTL, configuration_record
+from merlin.contracts.hardware.configuration import RTL, Domain, configuration_record
+from merlin.contracts.isa.ports import WordPort
+from merlin.contracts.views import Configuration
 
 REVISION = "0079c0541111197741a231c002e3843fa6f545b2"
 PROFILE = "atlas-native-default-0079c054"
@@ -27,6 +29,8 @@ class Platform:
 
 
 PLATFORM = Platform()
+INSTRUCTIONS = WordPort(signal="io_instr", decoder="ScalarDecoder", registers="scalar_register",
+                        reset_zero=True, csrs=("0xC10-0xC11",))
 
 
 @dataclass(frozen=True)
@@ -50,7 +54,7 @@ class AtlasConfig:
     systolic_trackers: ClassVar[int] = 3
     inner_product_trackers: ClassVar[int] = 2
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if type(self.tile) is not int or self.tile not in (16, 32):
             raise ValueError("Atlas tile width must be 16 or 32")
         if type(self.mreg_banks) is not int or self.mreg_banks not in (32, 64):
@@ -63,35 +67,38 @@ class AtlasConfig:
             raise ValueError("every outstanding DMA transfer needs its own link source ID")
 
     @property
-    def mreg_bank_rows(self):
+    def mreg_bank_rows(self) -> int:
         return (self.matrix_registers // self.mreg_banks) * self.tile
 
     @property
-    def vmem_line_bytes(self):
+    def vmem_line_bytes(self) -> int:
         return self.tile                 # one E4M3 byte per column
 
     @property
-    def vmem_lines_per_bank(self):
+    def vmem_lines_per_bank(self) -> int:
         return self.vmem_bank_bytes // self.vmem_line_bytes
 
     @property
-    def vmem_lines(self):
+    def vmem_lines(self) -> int:
         return self.vmem_banks * self.vmem_lines_per_bank
 
     @property
-    def vmem_bytes(self):
+    def vmem_bytes(self) -> int:
         return self.vmem_lines * self.vmem_line_bytes
 
     @property
-    def bf16_lanes(self):
+    def bf16_lanes(self) -> int:
         return self.tile // 2           # one BF16 row spans an MREG pair
 
     @property
-    def dma_source_bits(self):
+    def dma_source_bits(self) -> int:
         return (self.dma_outstanding - 1).bit_length()
 
 
-def configuration(cfg):
+CONFIG = AtlasConfig()
+
+
+def configuration(cfg: AtlasConfig) -> Configuration:
     line_bits = (cfg.vmem_lines - 1).bit_length()
     byte_bits = (cfg.vmem_bytes - 1).bit_length()
     geometry = dict(

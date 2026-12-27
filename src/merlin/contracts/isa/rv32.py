@@ -1,9 +1,15 @@
 """RV32 instruction families with register effects and custom selector layouts."""
 
-from dataclasses import dataclass, replace
+from __future__ import annotations
 
-from .encoding import validate_modes
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, replace
+from typing import overload
+
+from ..views import Record
+from .encoding import Padding, validate_modes
 from .fields import OperandField, bits
+from .issue_rules import IssueRules
 from .operands import Registers, behavior
 
 XLEN = 32
@@ -13,19 +19,19 @@ XLEN = 32
 class SignedOperand:
     """A two's-complement value split across fields, listed from low to high bits."""
     name: str
-    parts: tuple
+    parts: tuple[OperandField, ...]
     unit: str = "integer"
     step: int = 1
 
     @classmethod
-    def concat(cls, name, *parts, unit="integer", step=1):
+    def concat(cls, name: str, *parts: OperandField, unit: str = "integer", step: int = 1) -> SignedOperand:
         return cls(name, parts, unit, step)
 
-    def fields(self):
+    def fields(self) -> list[Record]:
         return [field for part in self.parts for field in part.fields()]
 
-    def domains(self):
-        half = 1 << (sum(part.width for part in self.parts) - 1)
+    def domains(self) -> list[Record]:
+        half = 1 << (sum(part.bit_width for part in self.parts) - 1)
         return [{"name": self.name, "fields": [part.name for part in self.parts], "unit": self.unit,
                  "minimum": -half * self.step, "maximum": (half - 1) * self.step, "step": self.step, "signed": True}]
 
@@ -44,26 +50,26 @@ class RegisterOperand:
     wait_for_readers: bool = True
 
     @property
-    def name(self):
+    def name(self) -> str:
         return self.field.name
 
-    def renamed(self, name):
+    def renamed(self, name: str) -> RegisterOperand:
         return replace(self, field=self.field.renamed(name))
 
-    def read_as(self, name):
+    def read_as(self, name: str) -> RegisterOperand:
         return replace(self.renamed(name), access="read")
 
-    def group(self, span, *, alignment=1):
+    def group(self, span: int, *, alignment: int = 1) -> RegisterOperand:
         """Name `span` consecutive registers starting at an `alignment` multiple."""
         return replace(self, span=span, field=replace(self.field, step=alignment))
 
-    def fields(self):
+    def fields(self) -> list[Record]:
         return self.field.fields()
 
-    def domains(self):
+    def domains(self) -> list[Record]:
         return []
 
-    def record(self):
+    def record(self) -> Record:
         return {"field": self.name, "register_file": self.register_file, "offset": self.field.offset,
                 "width": self.field.width, "access": self.access, "span": self.span,
                 "hardwired_zero": self.hardwired_zero, "wait_for_readers": self.wait_for_readers}
@@ -76,32 +82,41 @@ class RegisterBankEncoding:
     hardwired_zero: bool = False
     holds: Registers | None = None
 
-    def _operand(self, access, high, low, name):
+    @property
+    def storage(self) -> Registers:
+        if self.holds is None:
+            raise ValueError(f"{self.register_file} has no declared storage")
+        return self.holds
+
+    def _operand(self, access: str, high: int, low: int | None, name: str | None) -> RegisterOperand:
         field = bits(name or self.name or self.register_file, high, low, unit=self.register_file)
         return RegisterOperand(field, self.register_file, access, hardwired_zero=self.hardwired_zero)
 
-    def read(self, high, low=None, *, name=None):
+    def read(self, high: int, low: int | None = None, *, name: str | None = None) -> RegisterOperand:
         return self._operand("read", high, low, name)
 
-    def write(self, high, low=None, *, name=None):
+    def write(self, high: int, low: int | None = None, *, name: str | None = None) -> RegisterOperand:
         return self._operand("write", high, low, name)
 
-    def update(self, high, low=None, *, name=None):
+    def update(self, high: int, low: int | None = None, *, name: str | None = None) -> RegisterOperand:
         return self._operand("read_write", high, low, name)
+
+
+Operand = OperandField | SignedOperand | RegisterOperand
 
 
 @dataclass(frozen=True)
 class InstructionForm:
     """A 32-bit instruction with a seven-bit opcode, selector fields and operands."""
     opcode: int
-    operands: tuple = ()
-    selectors: tuple = ()
-    fixed: tuple = ()
+    operands: tuple[Operand, ...] = ()
+    selectors: tuple[OperandField, ...] = ()
+    fixed: tuple[tuple[str, int], ...] = ()
 
-    def with_operands(self, *operands):
+    def with_operands(self, *operands: Operand) -> InstructionForm:
         return replace(self, operands=operands)
 
-    def word(self, values):
+    def word(self, values: dict[str, int]) -> tuple[int, int]:
         """Mask and match for the given selector values, plus the opcode and fixed selectors.
 
         `word` fixes all 32 bits. `opcode` replaces the form's opcode for one instruction.
@@ -119,11 +134,11 @@ class InstructionForm:
             if name not in known:
                 raise ValueError(f"unknown selector {name}")
             field = known[name]
-            if mask & (((1 << field.width) - 1) << field.offset):
+            if mask & (((1 << field.bit_width) - 1) << field.offset):
                 raise ValueError(f"overlapping selector {name}")
-            if not 0 <= value < 1 << field.width:
+            if not 0 <= value < 1 << field.bit_width:
                 raise ValueError(f"{name}={value} does not fit its field")
-            mask |= ((1 << field.width) - 1) << field.offset
+            mask |= ((1 << field.bit_width) - 1) << field.offset
             match |= value << field.offset
         return mask, match
 
@@ -145,7 +160,8 @@ class RV32I:
     store_bits = (bits("immediate_low", 11, 7), bits("immediate_high", 31, 25))
 
     @staticmethod
-    def custom(opcode, *operands, selectors=(), function=None, fixed=None):
+    def custom(opcode: int, *operands: Operand, selectors: tuple[OperandField, ...] = (), function: tuple[int, int] | None = None,
+               fixed: dict[str, int] | None = None) -> InstructionForm:
         """A word with this opcode. `function` names an (high, low) selector field."""
         if function is not None:
             selectors = (*selectors, bits("function", *function))
@@ -169,28 +185,41 @@ class Commands:
     selectors: dict[str, dict[str, int]]
 
     @classmethod
-    def by(cls, form, selector, **values):
+    def by(cls, form: InstructionForm, selector: str, **values: int) -> Commands:
         """A single field selects the instruction."""
         return cls(form, {name: {selector: value} for name, value in values.items()})
 
-    def derive(self, form, *fields, **names):
+    def derive(self, form: InstructionForm, *fields: str, **names: str) -> tuple[Commands, dict[str, str]]:
         """Copy the selected fields from each base word to its immediate form."""
         return Commands(form, {name: {key: self.selectors[source][key] for key in fields}
                                for name, source in names.items()}), names
 
+
+class RV32Arithmetic:
+    """Standard register and immediate integer operations in decode order."""
+    alu = Commands(RV32I.alu, {
+        name: {"funct3": f3, "funct7": f7} for name, f3, f7 in (
+            ("ADD", 0, 0x00), ("SUB", 0, 0x20), ("SLL", 1, 0x00), ("SLT", 2, 0x00),
+            ("SLTU", 3, 0x00), ("XOR", 4, 0x00), ("SRL", 5, 0x00), ("SRA", 5, 0x20),
+            ("OR", 6, 0x00), ("AND", 7, 0x00),
+        )
+    })
+    immediate = alu.derive(RV32I.immediate_alu, "funct3", ADDI="ADD", SLTI="SLT", SLTIU="SLTU",
+                           XORI="XOR", ORI="OR", ANDI="AND")
+    shift = alu.derive(RV32I.shift, "funct3", "funct7", SLLI="SLL", SRLI="SRL", SRAI="SRA")
 
 @dataclass(frozen=True)
 class Instruction:
     name: str
     effect: str
     form: InstructionForm
-    operands: tuple
+    operands: tuple[Operand, ...]
     selectors: dict[str, int]
-    body: object = None  # the function that says what it does
+    body: Callable[..., None] | None = None  # the function that says what it does
 
-    def record(self, priority, bypass=()):
+    def record(self, priority: int, bypass: Collection[str] = ()) -> Record:
         mask, match = self.form.word(self.selectors)
-        row = {
+        row: Record = {
             "id": self.name, "priority": priority, "encoding": "word", "width": XLEN, "mask": mask, "match": match,
             "operands": [field for operand in self.operands for field in operand.fields()],
             "operand_domains": [domain for operand in self.operands for domain in operand.domains()],
@@ -211,14 +240,27 @@ class Instruction:
 class InstructionFamily:
     """Instructions sharing one word layout. Calling the family declares the next one."""
 
-    def __init__(self, encoding, *, note=None, catalog=None):
+    def __init__(self, encoding: Commands, *, note: str | None = None, catalog: list[Instruction] | None = None) -> None:
         self.encoding, self.note, self.catalog = encoding, note, catalog
-        self.instructions = []
+        self.instructions: list[Instruction] = []
 
-    def __call__(self, mnemonic, effect=None, *, body=None, operands=None):
+    @overload
+    def __call__(self, mnemonic: str, effect: None = None, *, operands: tuple[Operand, ...] | None = None
+                 ) -> Callable[[Callable[..., None]], Instruction]: ...
+
+    @overload
+    def __call__(self, mnemonic: str, effect: str, *, body: Callable[..., None] | None = None,
+                 operands: tuple[Operand, ...] | None = None) -> Instruction: ...
+
+    def __call__(self, mnemonic: str, effect: str | None = None, *, body: Callable[..., None] | None = None,
+                 operands: tuple[Operand, ...] | None = None) -> Instruction | Callable[[Callable[..., None]], Instruction]:
         """Declare an instruction. Without an effect, the function below it says what it does."""
         if effect is None:
-            return lambda body: self(mnemonic, body.__doc__, body=body, operands=operands)
+            def declare(function: Callable[..., None]) -> Instruction:
+                if not function.__doc__:
+                    raise ValueError(f"{mnemonic}: describe the instruction effect")
+                return self(mnemonic, function.__doc__, body=function, operands=operands)
+            return declare
         effect = f"{effect} {self.note}" if self.note else effect
         form = self.encoding.form
         instruction = Instruction(mnemonic, effect, form, form.operands if operands is None else operands,
@@ -232,13 +274,33 @@ class InstructionFamily:
 class InstructionCatalog:
     """Instructions in first-match decode order."""
 
-    def __init__(self):
-        self.instructions, self.bypass = [], {}
+    def __init__(self) -> None:
+        self.issue = IssueRules()
+        self.instructions: list[Instruction] = []
+        self.bypass: dict[str, set[str]] = {}
 
-    def family(self, encoding, *, note=None):
+    def family(self, encoding: Commands, *, note: str | None = None) -> InstructionFamily:
         return InstructionFamily(encoding, note=note, catalog=self.instructions)
 
-    def derive(self, encoding, family):
+    def integer_arithmetic(self, encoding: type[RV32Arithmetic]) -> None:
+        """Expand the standard arithmetic subset without assuming a PC or a memory model."""
+        alu = self.family(encoding.alu)
+        alu("ADD", "Add modulo 2^32.")
+        alu("SUB", "Subtract modulo 2^32.")
+        alu("SLL", "Shift left by the low five bits.")
+        alu("SLT", "Compare signed operands.")
+        alu("SLTU", "Compare unsigned operands.")
+        alu("XOR", "Bitwise exclusive or.")
+        alu("SRL", "Logical shift right by the low five bits.")
+        alu("SRA", "Arithmetic shift right by the low five bits.")
+        alu("OR", "Bitwise or.")
+        alu("AND", "Bitwise and.")
+
+        self.register_arithmetic = alu.instructions
+        self.immediate_arithmetic = self.derive(encoding.immediate, alu)
+        self.immediate_shifts = self.derive(encoding.shift, alu)
+
+    def derive(self, encoding: tuple[Commands, dict[str, str]], family: InstructionFamily) -> list[Instruction]:
         """Immediate forms reuse their register form's effect."""
         commands, names = encoding
         base = {instruction.name: instruction for instruction in family.instructions}
@@ -247,7 +309,7 @@ class InstructionCatalog:
             derived(name, base[source].effect)
         return derived.instructions
 
-    def variants(self, family, selector, **suffixes):
+    def variants(self, family: InstructionFamily, selector: OperandField, **suffixes: int) -> list[Instruction]:
         """Repeat a family once per selector value, appending the suffix to every mnemonic."""
         declared = []
         for suffix, value in suffixes.items():
@@ -259,17 +321,29 @@ class InstructionCatalog:
                 declared.append(variant)
         return declared
 
-    def bypass_pending_readers(self, register_file, *mnemonics):
+    def bypass_pending_readers(self, register_file: str, *mnemonics: str) -> None:
         """These writes may overwrite registers that earlier instructions are still reading."""
         for mnemonic in mnemonics:
             self.bypass.setdefault(mnemonic, set()).add(register_file)
 
-    def __getitem__(self, name):
+    def __getitem__(self, name: str) -> Instruction:
         """The instruction a mapping binds."""
         return {instruction.name: instruction for instruction in self.instructions}[name]
 
-    def build(self):
+    padding: Padding | None = None
+
+    @property
+    def controllers(self) -> dict[str, Record]:
+        return dict(self.issue.controllers)
+
+    def build(self) -> list[Record]:
         rows = [instruction.record(priority, self.bypass.get(instruction.name, ()))
                 for priority, instruction in enumerate(self.instructions)]
+        self.issue.apply(rows)
+        if self.padding is not None:
+            self.padding.apply(rows)
         validate_modes(rows)
+        if self.controllers:
+            from .transitions import validate
+            validate({"instructions": rows, "controllers": self.controllers})
         return rows

@@ -1,7 +1,6 @@
 """Generated single-command programs: what they contain and what they predict, without a simulator."""
 
 import random
-import re
 from pathlib import Path
 
 import pytest
@@ -28,13 +27,21 @@ def described(target):
 
 @pytest.mark.parametrize("target, key", [(t, k) for t in DESIGNS for k in described(t)])
 def test_every_described_command_gets_a_case_that_ends_in_its_effect(target, key):
-    if re.match("VMATPUSH_W_", key):  # only a product shows what the weights hold
-        with pytest.raises(Abstained, match="no described command moves mxu_weight_slot to the host"):
-            generator(target).case(key)
-        return
     for seed in range(5):
-        case = generator(target, seed).case(key)
+        try:
+            case = generator(target, seed).case(key)
+        except ValueError as error:
+            if "missing unary reference" not in str(error):
+                raise
+            rule = generator(target).isa.forms[key]["cases"][0]["numerical"]["rule"]
+            table = DESIGNS[target].numerics["elementwise"][rule]
+            assert table["rounding"] == "table" and table["sha256"] in str(error)
+            return
         assert case.expected and key in [command for step in case.steps for command, _ in step]
+        if key.startswith("VMATPUSH_W_"):
+            assert any(op == "VMATMUL_" + key.rsplit("_", 1)[1]
+                       for step in case.steps[case.target_step + 1:] for op, _ in step)
+            assert None not in case.expected.values()
 
 
 @pytest.mark.parametrize("target", ["gemmini"])

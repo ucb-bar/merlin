@@ -27,3 +27,19 @@ def test_unary_data_is_optional_until_evaluation_and_always_verified(tmp_path, m
     (cache / "numerics" / digest).write_bytes(data[:-1] + b"x")
     with pytest.raises(ValueError, match="digest mismatch"):
         reference_table(rule)
+
+
+def test_sign_equivalence_is_checked_before_publication(tmp_path, monkeypatch):
+    from merlin.contracts.numerics.declarations import bf16_tables
+
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("MERLIN_NUMERICS_DIR", str(cache))
+    data = bytearray(2 << 16)
+    data[-1] = 1
+    digest = sha256(data).hexdigest()
+    (tmp_path / "source").write_bytes(data)
+    tables = bf16_tables(sign_insensitive=("magnitude",), magnitude=digest)
+    design = SimpleNamespace(numerics={"elementwise": tables})
+    with pytest.raises(ValueError, match="sign bit"):
+        import_numerics(design, tmp_path)
+    assert not cache.exists()

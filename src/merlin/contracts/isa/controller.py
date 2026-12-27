@@ -1,5 +1,7 @@
 """Complete hardware controller declarations from the encoded ISA and software mappings."""
 
+from __future__ import annotations
+
 from merlin.contracts.isa import pool_store
 from merlin.contracts.isa.operands import references
 
@@ -169,7 +171,8 @@ def controller_binding(doc, design, layouts):
                 roles=roles, command_effects=effects, memory_reads=reads, memory_writes=writes)
 
 
-def immediate_rows(cases, *, memories, row_width, selector, disabled, formats, operations):
+def immediate_rows(cases: list[dict], *, memories: dict, row_width: str, selector: str, disabled: str,
+                   formats: set[str], operations: set[str]) -> tuple[dict, dict, str]:
     """Derive row effects and selector values for scalar-immediate vector instructions.
 
     Accept an ISA case only when its positive selector implies every other

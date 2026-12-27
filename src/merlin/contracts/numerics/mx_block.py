@@ -238,3 +238,23 @@ def _dot(a, b, scales_a, scales_b, lane_precision):
                 bits = _bf16_bits(total)
             output.extend(bits.to_bytes(2, "little"))
     return bytes(output)
+
+
+def mx_fp8_panels(panels, m, n, lane_precision):
+    """Reduce successive physical blocks without restarting the BF16 accumulator between blocks."""
+    block = 2 * len(lane_precision)
+    a, b = [[] for _ in range(m)], [[] for _ in range(n)]
+    scales_a, scales_b = bytearray(), bytearray()
+    for left, right in panels:
+        if len(left) != m * (block + 1) or len(right) != (block + 1) * n:
+            raise ValueError("block shape mismatch")
+        for i, row in enumerate(a):
+            start = i * (block + 1)
+            row.extend(map(_e4m3, left[start:start + block]))
+        for j, col in enumerate(b):
+            col.extend(map(_e4m3, right[j:block * n:n]))
+        scales_a.extend(left[block::block + 1])
+        scales_b.extend(right[block * n:])
+    if not scales_a:
+        raise ValueError("no reduction panels")
+    return _dot(a, b, scales_a, scales_b, lane_precision)

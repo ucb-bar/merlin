@@ -29,4 +29,4 @@ unknown footprint in these cases.
 
 ## Loops inside expert binaries
 
-The [emission policy](spec/isa.py) forbids both loop families and all setup commands. The decoder keeps the instructions visible. It records a barrier wherever controller effects cannot be proved. The [historical counter tests](../../../tests/unit/tools/cca/test_hardware_loops.py) use isolated fixtures. Their controller models are never loaded by a design or a study.
+A [study](../../experiments/) with `compiler.hardware_control: forbidden` excludes both loop families and their setup commands. The decoder keeps the instructions visible. It records a barrier wherever controller effects cannot be proved. The [historical counter tests](../../../tests/unit/tools/cca/test_hardware_loops.py) use isolated fixtures. Their controller models are never loaded by a design or a study.

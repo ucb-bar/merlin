@@ -1,25 +1,31 @@
 """Connect a RoCC word layout to command ports and bounded memory effects."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 
 from ..formulas import Formula
-from .rocc import InstructionForm
+from ..hardware.configuration import BankedMemory
+from ..views import Record
+from .effects import _record
+from .rocc import InstructionForm, SourceRegisters
+from .traversal import ProductLoop, ProductStages
 
 
 class Fields:
     """Resolve fields from a selected register layout before emitting any expression."""
 
-    def __init__(self, registers, *, scope="", operand=""):
+    def __init__(self, registers: SourceRegisters, *, scope: str = "", operand: str = "") -> None:
         self._fields = {item.name for layout in (registers.rs1, registers.rs2) for item in layout or ()}
         self._prefix = (scope + "." if scope else "") + (operand + "_" if operand else "")
         self._operand = operand
 
     @classmethod
-    def bank(cls, registers):
+    def bank(cls, registers: SourceRegisters) -> Fields:
         """Each load context gets its own value when the binding is resolved."""
         return cls(registers, scope="{bank}")
 
-    def __getattr__(self, field):
+    def __getattr__(self, field: str) -> Formula:
         name = f"{self._operand}_{field}" if self._operand else field
         if name not in self._fields:
             raise ValueError(f"{name}: no such field in the bound layout")
@@ -34,14 +40,14 @@ class RoCCBinding:
     object_base: int
     skip_calls: tuple[str, ...]
     stop_calls: tuple[str, ...]
-    _addresses: dict = field(init=False, default_factory=dict)
-    _roles: dict = field(init=False, default_factory=dict)
-    _commands: dict = field(init=False, default_factory=dict)
-    _operations: dict = field(init=False, default_factory=dict)
-    _limits: dict = field(init=False, default_factory=dict)
-    _writes: dict = field(init=False, default_factory=dict)
+    _addresses: Record = field(init=False, default_factory=dict)
+    _roles: Record = field(init=False, default_factory=dict)
+    _commands: Record = field(init=False, default_factory=dict)
+    _operations: Record = field(init=False, default_factory=dict)
+    _limits: Record = field(init=False, default_factory=dict)
+    _writes: Record = field(init=False, default_factory=dict)
 
-    def local_addresses(self, memories, *, row, select, garbage):
+    def local_addresses(self, memories: dict[str, BankedMemory], *, row: str, select: str, garbage: str) -> None:
         self._addresses = dict(
             row=row,
             select=select,
@@ -49,25 +55,26 @@ class RoCCBinding:
             memories=[[name, memory.rtl] for name, memory in memories.items()],
         )
 
-    def roles(self, **groups):
+    def roles(self, **groups: tuple[str, ...]) -> None:
         for role, names in groups.items():
             if isinstance(names, str) or not names:
                 raise ValueError(f"{role} requires a sequence of command names")
             self._roles[role] = list(names)
 
-    def command(self, name, *, requires, reads=()):
+    def command(self, name: str, *, requires: Formula, reads: tuple[str, ...] = ()) -> None:
         if name in self._commands:
             raise ValueError(f"duplicate command effect for {name}")
         self._commands[name] = dict(requires=str(requires))
         if reads:
             self._commands[name]["reads"] = list(reads)
 
-    def operation(self, name, *, requires, extra_reads=()):
+    def operation(self, name: str, *, requires: Formula, extra_reads: tuple[str, ...] = ()) -> None:
         if name in self._operations:
             raise ValueError(f"duplicate operation effect for {name}")
         self._operations[name] = dict(requires=str(requires), extra_reads=list(extra_reads))
 
-    def transfer(self, name, *, requires, address_bits, broadcast_zero_stride, copy_when, copy_fields):
+    def transfer(self, name: str, *, requires: Formula, address_bits: Formula, broadcast_zero_stride: bool,
+                 copy_when: Formula, copy_fields: tuple[Formula, ...]) -> None:
         if name in self._limits:
             raise ValueError(f"duplicate transfer limit for {name}")
         self._limits[name] = dict(
@@ -78,7 +85,8 @@ class RoCCBinding:
             copy_fields=[str(item) for item in copy_fields],
         )
 
-    def write_rows(self, name, *, when, requires, rows, row_bytes, formats):
+    def write_rows(self, name: str, *, when: Formula, requires: Formula, rows: Formula, row_bytes: Formula,
+                   formats: tuple[tuple[Formula | None, str], ...]) -> None:
         """A row write has ordered format guards followed by one default."""
         if name in self._writes:
             raise ValueError(f"duplicate memory write for {name}")
@@ -91,11 +99,9 @@ class RoCCBinding:
         )
         self._writes[name] = dict(element_bytes=widths, regions=[region])
 
-    def record(self):
+    def interface(self) -> Record:
         selector = self.word.selector
         return dict(
-            schema="merlin.isa_effects.v1",
-            spec=dict(path=".", host_registers="host_gpr"),
             machine=dict(
                 object_base=self.object_base, pc_unit="byte", delay_slots=0, extensions=self.extensions
             ),
@@ -103,6 +109,13 @@ class RoCCBinding:
             sources={reg: f"{self.port}_{reg}" for reg in ("rs1", "rs2")},
             skip_calls=list(self.skip_calls),
             stop_calls=list(self.stop_calls),
+        )
+
+    def record(self) -> Record:
+        return dict(
+            schema="merlin.isa_effects.v1",
+            spec=dict(path=".", host_registers="host_gpr"),
+            **self.interface(),
             local_addresses=self._addresses,
             roles=self._roles,
             command_effects=self._commands,
@@ -110,3 +123,32 @@ class RoCCBinding:
             transfer_limits=self._limits,
             memory_writes=self._writes,
         )
+
+    def products(self, controllers: dict[str, Record], stages: ProductStages, **loops: ProductLoop) -> Record:
+        """The same loop owns its issue counts, loads and stores."""
+        launches = {key: rule for key, rule in controllers.items() if rule["kind"] == "launch"}
+        if launches.keys() != loops.keys():
+            raise ValueError("expected one expansion per product sequencer")
+        counts = {key: loop.expansion(launches[key], stages) for key, loop in loops.items()}
+        transfers = {key: (loop.reads, loop.writes) for key, loop in loops.items()}
+        result: Record = self.with_loops(controllers=launches, counts=counts, transfers=transfers)
+        return result
+
+    def with_loops(self, *, controllers: Record, counts: Record, transfers: dict[str, tuple[Record, Record]]) -> Record:
+        """Bind each sequencer to its expansion and both directions of memory traffic."""
+        if controllers.keys() != counts.keys() or controllers.keys() != transfers.keys():
+            raise ValueError("loop controllers, issue counts and transfer declarations must agree")
+        doc = self.record()
+        commands = dict(self._commands)
+        writes = dict(self._writes)
+        reads = {}
+        for name, rule in controllers.items():
+            for setting in rule["configured_by"]:
+                commands.setdefault(setting, {})
+            if name in writes:
+                raise ValueError(f"duplicate memory write for {name}")
+            reads[name], writes[name] = transfers[name]
+        result = _record(dict(doc, hardware_loops=counts, command_effects=commands,
+                              memory_reads=reads, memory_writes=writes))
+        assert isinstance(result, dict)
+        return result

@@ -213,11 +213,16 @@ def create(
                 raise ValueError("tile_mappings must select distinct legal design mappings")
             mappings = sorted(tile_mappings)
         if mappings:
+            raw_dispatch = _raw_products(spec, mappings)
+            if not accepts and base is None and not raw_dispatch:
+                # The implicit raw product has an INT32 exit. A tile may use an
+                # integer encoding while producing a different numerical type.
+                raw["accepts"] = []
             if "dispatch_tile" not in raw["accepts"]:
                 raw["accepts"].append("dispatch_tile")
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
-                generated.update(_tile_import(spec, mappings))
+                generated.update(_tile_import(spec, mappings, raw_dispatch))
     elif tile_mappings is not None:
         raise ValueError("tile_mappings requires a generated tile dialect and placed compiler input")
     if "commands" in levels:
@@ -407,16 +412,23 @@ def device_symbols(context: dict) -> dict[str, str]:
     }
 
 
-def _tile_import(spec, mappings):
+def _raw_products(spec, mappings):
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+    from merlin.contracts.numerics.arithmetic import bounded_signed_dot
+
+    signatures = virtual_tile_signatures(spec)
+    return tuple(name for name in mappings
+                 if signatures[name].element == "i8" and signatures[name].result == "i32"
+                 and not signatures[name].transposed and bounded_signed_dot(spec, name, 1))
+
+
+def _tile_import(spec, mappings, raw_dispatch):
     from merlin.compiler.interface.tiles import contract_digest
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
 
     contracts = {name: contract_digest(spec, name) for name in mappings}
     signatures = virtual_tile_signatures(spec)
     seeded_mappings = [name for name, signature in signatures.items() if signature.seeded]
-    raw_dispatch = tuple(name for name in mappings
-                         if signatures[name].element == "i8" and signatures[name].result == "i32"
-                         and not signatures[name].transposed)
     resident_weights = []
     for name in mappings:
         row = spec.software["mappings"][name]
@@ -507,6 +519,10 @@ the device returns i32 and the host scales, clamps and narrows every element. `s
 one factor. `scales` has one per group of output columns, given in the contract as
 `{"columns": c, "values": [...]}`. List `dispatch_bias_scales` and `dispatch_bias_relu_scales`
 with the `direct_convolution` schedule to finish convolutions on the device.
+A direct window must read the original image through the dispatch ABI. Materializing
+a patch on the host and loading its address fails the direct-window proof.
+A raw rank-three contraction needs `dispatch_batched` even with a singleton batch.
+Accept a form only once the lowering and its numerical witnesses are ready.
 
 On prepared input, read the dispatch_search member of MERLIN_DISPATCH_CANDIDATES.
 It lists local exact covers, representative comparison classes, SSA boundaries, and
@@ -715,6 +731,10 @@ For placed inputs with ``host_compilation: merlin``, implement ``device_symbols(
 in the final LLVM conversion. Return a dictionary mapping every stringified dispatch
 index to a distinct emitted function. Merlin constructs the host calls, layout
 adapters and specialization evidence from the checked placement and schedule.
+For device routines, derive temporary sizes from the IR. Use caller-owned buffers
+or bounded local storage. Heap calls depend on external allocator state, which
+whole-program verification cannot assume is private. End device use before
+releasing or reusing a buffer. Shared static scratch requires serialized calls.
 Custom ABIs and grouped calls use ``host_graph_with_context(source, device_llvm, context)``
 instead, returning host MLIR, specialized bindings and optional program bindings and groups.
 Use ``--through tile`` to produce only the checked virtual tile stage.

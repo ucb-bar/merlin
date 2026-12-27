@@ -83,14 +83,13 @@ Use `export` below to inspect the generated records.
 
 ## Command policy
 
-The `hw_ctrl=True` family in [isa.py](spec/isa.py) covers the matrix and convolution
-controllers, including their setup commands. Gemmini forbids compiler emission of all 15.
-MX-Gemmini permits its own controller family by default. A [study](../../experiments/)
-can further restrict emission with `exclude_hw_ctrl: true`.
+The matrix and convolution sequencers in [isa.py](spec/isa.py) tag 15 entries including setup commands.
+[Studies](../../experiments/) with `compiler.hardware_control: forbidden` require compiler-issued primitive commands.
+The hardware description stays the same when the policy changes.
 
 Scheduling and CCA use the same [controller rules](spec/isa.py).
 Merlin derives load addresses, strides and transfer widths from the ISA.
-The compiler must issue the underlying primitive commands. [RTL sources and assumptions](controller-effects.md)
+[RTL sources and assumptions](controller-effects.md)
 
 Pass the spec directory to either tool. To inspect the expanded rules or use
 them outside this checkout, export a data-only snapshot.

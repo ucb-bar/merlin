@@ -8,9 +8,11 @@ declared result is narrowed at the return. No Python expression is executed.
 from __future__ import annotations
 
 import ast
-from copy import deepcopy
 import operator
+from collections.abc import Callable
+from copy import deepcopy
 
+from ..formulas import Formula
 
 _BINARY = {ast.Add: ("addi", operator.add), ast.Sub: ("subi", operator.sub),
            ast.Mult: ("muli", operator.mul), ast.BitAnd: ("andi", operator.and_),
@@ -45,12 +47,20 @@ def floating(name: str, bits: int) -> dict:
     return {"kind": "floating", "name": name, "bits": bits}
 
 
-def word_equation(function):
+def word_equation(function: Callable[..., Formula | int]) -> dict:
     """Trace annotated storage words to the same checked integer IR as scalar()."""
     from inspect import Parameter, signature
+
     from merlin.contracts.formulas import Formula
 
     def port(annotation):
+        from typing import Annotated, get_args, get_origin
+
+        if get_origin(annotation) is Annotated:
+            base, *metadata = get_args(annotation)
+            if base not in (int, Formula) or len(metadata) != 1:
+                raise TypeError("word ports require Annotated[int, signed(width) or unsigned(width)]")
+            annotation, = metadata
         if not isinstance(annotation, dict) or annotation.get("kind") not in ("signed_integer", "unsigned_integer"):
             raise TypeError("word ports require signed(width) or unsigned(width)")
         return annotation["bits"], annotation["kind"] == "signed_integer"

@@ -397,14 +397,20 @@ def product_flow(spec, trace, *, evidence=None):
                     result.update((name, i) for i in span)
             return result
 
-        destination = rows([touch.write])
-        carries = command.name in products or not live.isdisjoint(rows(touch.reads))
-        if not touch.write.accumulate:
-            live.difference_update(destination)
-        if carries:
-            live.update(destination)
+        # All simultaneous destinations depend on the same pre-instruction state.
+        sources = live.copy() if touch.parts else live
+        for part in touch.parts or (touch,):
+            destination = rows([part.write], touch=part)
+            carries = command.name in products or not sources.isdisjoint(rows(part.reads, touch=part))
+            if not part.write.accumulate:
+                live.difference_update(destination)
+            if carries:
+                live.update(destination)
         if checks.writes_host(command):
-            place = touch.write
+            place = next(p for p in touch.writes if not p.store)
+            if touch.parts:
+                part = next(part for part in touch.parts if part.write is place)
+                carries = command.name in products or not sources.isdisjoint(rows(part.reads, touch=part))
             height, width = touch.extent(place)
             bits = spec.numerics["formats"][place.format or touch.reads[0].format]["bits"]
             if height * width * bits > 8 * 1024 * 1024 or bits % 8:

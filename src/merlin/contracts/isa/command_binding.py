@@ -17,6 +17,7 @@ from merlin.contracts.isa.command_roles import bind_roles
 from merlin.contracts.isa.effect_expression import EffectError, Expr
 from merlin.contracts.isa.effect_memory import constants, footprints, local_addresses
 from merlin.contracts.isa.host import HostMachine
+from merlin.contracts.isa.semantics import bind_storage, describe
 from merlin.tools.circt.facts import FactSet
 
 
@@ -78,6 +79,7 @@ class HardwareLoop:
     overwrites: tuple[tuple[str, Expr], ...] = ()
     resets: tuple[tuple[str, int], ...] = ()
     source: str = ""
+    product_order: tuple[str, ...] = ()
 
 
 def _bank_names(banks: dict, layouts: dict) -> set[str]:
@@ -115,7 +117,10 @@ def _hardware_loops(doc: dict, layouts: dict, names: set[str], common: set[str])
         for key in (k for keys in shown.values() for k in keys):
             if key not in scope:
                 raise CommandBindingError(f"{where} shows {key!r}, which is not one of its values")
-        out[name] = HardwareLoop(name, tuple(d["configured_by"]), d.get("slots", 1), tuple(values), **shown,
+        order = tuple(d.get("product_order", ()))
+        if order and (len(order) != 3 or len(set(order)) != 3 or not set(order) <= d.get("unrolls_to", {}).keys()):
+            raise CommandBindingError(f"{where}: expected setup, first and reuse commands with counts")
+        out[name] = HardwareLoop(name, tuple(d["configured_by"]), d.get("slots", 1), tuple(values), product_order=order, **shown,
                                  unrolls_to=tuple((k, Expr(t, scope)) for k, t in d.get("unrolls_to", {}).items()),
                                  unrolls_when=Expr(d["unrolls_when"], scope) if "unrolls_when" in d else None,
                                  overwrites=tuple((k, Expr(t, scope)) for k, t in d.get("overwrites", {}).items()),
@@ -271,6 +276,8 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
     # analysis could silently substitute another revision of the design.
     info["semantics"] = {
         "source_hashes": design.source_hashes,
+        "instructions": describe(design),
+        "controllers": design.isa.get("controllers", {}),
         "formats": design.numerics.get("formats", {}),
         "elementwise_rules": design.numerics.get("elementwise", {}),
         "projection_formats": (design.numerics.get("policy") or {}).get("projection_formats", []),
@@ -399,14 +406,7 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
                 doc["memory_writes"][name] = {"unbounded": f"{name} has no declared execution model"}
     try:
         banks = doc.get("config_banks", {})
-        banked = _bank_names(banks, layouts)
-        common = ({f"{n}.{f['name']}" for n, layout in layouts.items() for f in layout.fields}
-                  | {f"{n}.{register}" for n, layout in layouts.items() for register in layout.registers}
-                  | set(constants(design)) | banked)
-        loops = _hardware_loops(doc.get("hardware_loops", {}), layouts, names, common)
-        values = {n: {k for k, _ in hl.values} for n, hl in loops.items()}
-        writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
-        reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
+        common, loops, reads, writes = _equations(design, doc, layouts, names)
         local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
         named_memories = effect_memories(doc.get("effect_memories", {}), design, facts)
         operand_slices = {(fact.value["low"], fact.value["width"]): fact.id for fact in facts.of_kind("operand")
@@ -415,17 +415,19 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
                                   named_memories, operand_slices=operand_slices, spec_constants=constants(design))
     except (EffectError, KeyError) as error:
         raise CommandBindingError(f"{description}: {error}") from None
-    if local is not None:
+    if spec_info is None and (local is not None or {"register_storage", "image_format", "dataflow"} & doc.keys()):
+        raise CommandBindingError("physical storage and dataflow require a design specification")
+    if local is not None and spec_info is not None:
         spec_info["local_memories"] = {mem.name: mem.to_json() for mem in local.memories}
     if spec_info is not None and not shared_only:
         for abi in ("word_image", "block_object"):
             if abi in doc:
                 spec_info[abi] = doc[abi]
-    if "register_storage" in doc:
+    if "register_storage" in doc and spec_info is not None:
         spec_info["register_storage"] = doc["register_storage"]
-    if "image_format" in doc:
+    if "image_format" in doc and spec_info is not None:
         spec_info["image_format"] = doc["image_format"]
-    if "dataflow" in doc:
+    if "dataflow" in doc and spec_info is not None:
         from merlin.contracts.hardware.facts import FactDisagreement, storage_resource_provenance
 
         profile = doc["dataflow"]
@@ -464,8 +466,47 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
     effect_sources = doc.get("effect_sources", ())
     if not isinstance(effect_sources, (list, tuple)) or any(not isinstance(source, str) for source in effect_sources):
         raise CommandBindingError(f"{description}: effect_sources must list source references")
-    return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
+    target = Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
                   writes, local, constants(design), reads, loops, banks, object_base, effects, effect_identity,
                   host_address_bits, tuple(effect_sources), facts_sha256)
+    if spec_info:
+        bind_storage(spec_info["semantics"]["instructions"], target)
+    return target
+
+
+def check_equations(design, binding: dict, aliases: dict[str, str]) -> None:
+    """Resolve controller and host-transfer equations before RTL is available.
+
+    The physical catalog still independently joins names by mask and match.
+    """
+    host = binding["spec"]["host_registers"]
+    layouts = {op["id"]: _spec_layout(op, host, design.isa.get("state"))
+               for op in design.isa["instructions"]}
+    for name, instruction in aliases.items():
+        if name in layouts or instruction not in layouts:
+            raise CommandBindingError(f"invalid command alias {name} for {instruction}")
+        layouts[name] = layouts.pop(instruction)
+    if binding["schema"] == "merlin.isa_effects.v1":
+        from .controller import controller_binding
+        binding = controller_binding(binding, design, layouts)
+    from .semantics import check_loop
+
+    _, loops, _, _ = _equations(design, binding, layouts, set(layouts))
+    for command, loop in loops.items():
+        check_loop(command, loop, design.isa.get("controllers", {}).get(layouts[command].spec))
+
+
+def _equations(design, doc: dict, layouts: dict[str, Layout], names: set[str]) -> tuple:
+    """Use exactly the same lexical scopes in the editor and the physical binding."""
+    banks = doc.get("config_banks", {})
+    banked = _bank_names(banks, layouts)
+    common = ({f"{n}.{f['name']}" for n, layout in layouts.items() for f in layout.fields}
+              | {f"{n}.{register}" for n, layout in layouts.items() for register in layout.registers}
+              | set(constants(design)) | banked)
+    loops = _hardware_loops(doc.get("hardware_loops", {}), layouts, names, common)
+    values = {n: {k for k, _ in hl.values} for n, hl in loops.items()}
+    writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
+    reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
+    return common, loops, reads, writes

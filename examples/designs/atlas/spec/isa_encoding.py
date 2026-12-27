@@ -1,8 +1,10 @@
 """Atlas instruction layouts grouped by the commands that use them."""
 
+from typing import ClassVar
+
 from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.operands import Registers
-from merlin.contracts.isa.rv32 import Commands, InstructionForm, RegisterBankEncoding, RV32I, signed
+from merlin.contracts.isa.rv32 import Commands, InstructionForm, RegisterBankEncoding, RV32Arithmetic, RV32I, signed
 
 from .config import AtlasConfig
 
@@ -22,18 +24,7 @@ scale_source = scale_register.read(17, 13)
 
 
 class AtlasEncoding:
-    class Scalar:
-        alu = Commands(RV32I.alu, {
-            name: dict(funct3=f3, funct7=f7) for name, f3, f7 in (
-                ("ADD", 0, 0x00), ("SUB", 0, 0x20), ("SLL", 1, 0x00), ("SLT", 2, 0x00),
-                ("SLTU", 3, 0x00), ("XOR", 4, 0x00), ("SRL", 5, 0x00), ("SRA", 5, 0x20),
-                ("OR", 6, 0x00), ("AND", 7, 0x00),
-            )
-        })
-        immediate = alu.derive(RV32I.immediate_alu, "funct3", ADDI="ADD", SLTI="SLT", SLTIU="SLTU",
-                               XORI="XOR", ORI="OR", ANDI="AND")
-        shift = alu.derive(RV32I.shift, "funct3", "funct7", SLLI="SLL", SRLI="SRL", SRAI="SRA")
-
+    class Scalar(RV32Arithmetic):
         # Branch and jump offsets count instruction words on Atlas.
         branch_offset = signed("offset", *RV32I.branch_bits, unit="instruction_word")
         branch = Commands.by(RV32I.branch_word.with_operands(RV32I.rs1, RV32I.rs2, branch_offset),
@@ -91,7 +82,7 @@ class AtlasEncoding:
 
     class MXU:
         engine = bits("engine", 25)
-        engines = {"_MXU0": 0, "_MXU1": 1}
+        engines: ClassVar[dict[str, int]] = {"_MXU0": 0, "_MXU1": 1}
         command = Commands.by(RV32I.custom(0x77, selectors=(engine,), function=(31, 26)), "function",
                               VMATPUSH_W=0, VMATPUSH_AFP8=1, VMATPUSH_ABF16=2, VMATPOP_FP8=3,
                               VMATPOP_BF16=4, VMATMUL=5, VMATMUL_ACC=6)

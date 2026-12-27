@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 import inspect
 
 from ..numerics.arithmetic import bounded_signed_dot
+from ..numerics.declarations import Codebook
 from ..numerics.recipes import PROVED_EXPONENT_RANGES
 from ..numerics import anchored, mx_block
 
@@ -108,14 +109,15 @@ class VirtualTileSignature:
     packed_format: str = ""
     seeded: bool = False
     max_exponent: int = 0
+    codebook: Codebook | None = None
 
     @property
     def shapes(self):
         m, n, k = self.mnk
         if self.packed_format:
             metadata = 2 * (k // (2 * len(self.lane_precision)))
-            if self.packed_format == "fp6_lut":
-                metadata += 12
+            if self.codebook:
+                metadata += self.codebook.table_bytes
             return (1, m // 2 * (k + metadata)), (1, n // 2 * (k + metadata)), (m, n)
         if self.lane_precision:
             return (m, k + 1), (k + 1, n), (m, n)
@@ -201,13 +203,20 @@ def _mx_packed_signature(design, name, mapping):
         return None
     descriptor, = formats
     mode, codebook = descriptor["config_code"], descriptor["codebook_bytes"]
-    if codebook != (16 * bits // 8 if fmt == "fp6_lut" else 0):
+    if bool(codebook) != (fmt == "fp6_lut"):
         return None
+    tile = None
+    if codebook:
+        tile = Codebook.from_record(policy.get("tile_codebook"))
+        if (tile.group_size != descriptor["elements_per_byte"] or tile.activation_fit != "group" or tile.weight_fit != "group"
+                or tile.entries != 1 << descriptor["stored_bits_per_element"] or tile.entry_bits != bits or tile.table_bytes != codebook):
+            return None
     product = "truncate_to_3_fraction_bits"
     if codebook:
         product += "_saturate_at_448"
     if policy != {"model": {"engine": "mx_packed_block_reference", "version": 1}, "format": fmt,
                   "execute_format": mode, "codebook_bytes_per_pair": codebook,
+                  **({"tile_codebook": tile.record()} if tile else {}),
                   "product": product,
                   "layout": "codes_then_e8m0_then_codebook", "activation_pairs": "rows", "weight_pairs": "columns",
                   "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"}:
@@ -240,9 +249,9 @@ def _mx_packed_signature(design, name, mapping):
     rows = (m + n) * k // (2 * topology)
     if (storage.get("scratchpad_halves") != 2 or rows > scratchpad // 2
             or k // block * max(m, n) > storage.get("scale_elements_per_half", 0)
-            or (codebook and max(m, n) // 2 > storage.get("codebook_tables_per_half", 0))):
+            or (tile and max(m, n) // tile.group_size > storage.get("codebook_tables_per_half", 0))):
         return None
-    return VirtualTileSignature((m, n, k), False, "i8", "bf16", tuple(map(tuple, lanes)), fmt)
+    return VirtualTileSignature((m, n, k), False, "i8", "bf16", tuple(map(tuple, lanes)), fmt, codebook=tile)
 
 
 def virtual_tile_signatures(design):

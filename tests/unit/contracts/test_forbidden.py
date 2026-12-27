@@ -28,7 +28,7 @@ def with_use(design, instruction, use):
     isa = copy.deepcopy(design.isa)
     row = next(row for row in isa["instructions"] if row["id"] == instruction)
     if use is None:
-        del row["compiler_use"]
+        row.pop("compiler_use", None)
     else:
         row["compiler_use"] = use
     return replace(design, isa=isa)
@@ -38,21 +38,22 @@ def uses(design):
     return {row["id"]: row["compiler_use"]["policy"] for row in design.isa["instructions"] if "compiler_use" in row}
 
 
-def test_gemmini_forbids_its_hardware_loops_and_keeps_them_in_the_isa():
-    gemmini = design()
-    policy = forbidden(gemmini)
-    assert set(policy) == LOOPS and uses(gemmini) == dict.fromkeys(LOOPS, "forbidden")
-    assert {rule.source for rule in policy.values()} == {f"isa.{i}.compiler_use" for i in LOOPS}
-    assert policy["LOOP_WS"].reason.startswith("LOOP_WS and LOOP_CONV_WS hand tiling")
-    assert LOOPS <= {row["id"] for row in gemmini.isa["instructions"]}
-    assert not set(instruction_uses(gemmini)) & LOOPS
+@pytest.mark.parametrize(("target", "loops"), [("gemmini", LOOPS), ("mx_gemmini", MX_LOOPS)])
+def test_loops_are_hardware_facts_with_an_independent_study_policy(target, loops, monkeypatch):
+    from merlin.contracts.isa.policy import EXCLUDE_HW_CTRL
 
-
-def test_mx_gemmini_allows_its_hardware_loops_explicitly():
-    mx = design("mx_gemmini")
-    assert forbidden(mx) == {}
-    assert uses(mx) == dict.fromkeys(MX_LOOPS, "allowed")
-    assert {"LOOP_WS", "LOOP_WS_CONFIG_SCALES"} <= set(instruction_uses(mx))  # its projection mapping is a loop
+    device = design(target)
+    assert uses(device) == {}
+    assert {op["id"] for op in device.isa["instructions"] if op.get("hw_ctrl")} == loops
+    monkeypatch.setenv(EXCLUDE_HW_CTRL, "0")
+    assert not forbidden(device)
+    baseline = machine_files(device)
+    monkeypatch.setenv(EXCLUDE_HW_CTRL, "1")
+    assert set(forbidden(device)) == loops
+    assert {rule.source for rule in forbidden(device).values()} == {f"isa.{i}.hw_ctrl" for i in loops}
+    assert machine_files(device) == baseline
+    assert not set(instruction_uses(design())) & LOOPS
+    assert {"LOOP_WS", "LOOP_WS_CONFIG_SCALES"} <= set(instruction_uses(design("mx_gemmini")))
 
 
 def test_atlas_marks_nothing_and_forbids_nothing():
@@ -64,7 +65,7 @@ def test_absent_and_allowed_both_mean_a_compiler_may_emit_it():
     gemmini = design()
     assert "LOOP_WS" not in forbidden(with_use(gemmini, "LOOP_WS", None))
     allowed = with_use(gemmini, "LOOP_WS", {"policy": "allowed", "reason": "x"})
-    assert "LOOP_WS" not in forbidden(allowed) and "LOOP_CONV_WS" in forbidden(allowed)
+    assert "LOOP_WS" not in forbidden(allowed) and "LOOP_CONV_WS" not in forbidden(allowed)
     assert "MVIN" in forbidden(with_use(gemmini, "MVIN", {"policy": "forbidden", "reason": "x"}))
 
 
@@ -77,8 +78,8 @@ def test_uses_say_where_each_instruction_is_named():
 
 
 def test_refusal_names_the_instruction_where_it_is_used_and_its_compiler_use():
-    policy = forbidden(design())
-    with raises(ForbiddenInstruction, contains="LOOP_WS at here is forbidden by isa.LOOP_WS.compiler_use: LOOP_WS and"):
+    policy = forbidden(with_use(design(), "LOOP_WS", {"policy": "forbidden", "reason": "legacy"}))
+    with raises(ForbiddenInstruction, contains="LOOP_WS at here is forbidden by isa.LOOP_WS.compiler_use: legacy"):
         refuse(policy, {"LOOP_WS": ["here"], "MVIN": ["there"]}, "a test")
     assert violations(policy, ["MVIN", "PRELOAD"]) == []
     refuse(policy, ["MVIN"], "a test")
@@ -99,12 +100,14 @@ def test_an_invalid_compiler_use_is_refused_when_the_design_is_read(use, message
 
 def test_the_generated_machine_carries_the_policy_and_its_hash_covers_it():
     gemmini, mx = design(), design("mx_gemmini")
+    gemmini = with_use(gemmini, "LOOP_WS", {"policy": "forbidden", "reason": "legacy"})
+    mx = with_use(mx, "LOOP_WS", {"policy": "allowed", "reason": "legacy"})
     ops = operations(gemmini)
     assert ops["loop_ws"]["compiler_use"]["policy"] == "forbidden" and "compiler_use" not in ops["mvin"]
     assert operations(mx)["loop_ws"]["compiler_use"]["policy"] == "allowed"
     files = machine_files(gemmini)
     assert 'let summary = "Forbidden to compilers by isa.LOOP_WS.compiler_use";' in files["dialect/isa/Machine.td"]
-    assert "    \"Forbidden to compilers by isa.LOOP_WS.compiler_use: LOOP_WS and" in files["dialect/isa/machine.py"]
+    assert "Forbidden to compilers by isa.LOOP_WS.compiler_use: legacy" in files["dialect/isa/machine.py"]
     assert "Forbidden to compilers" not in machine_files(mx)["dialect/isa/Machine.td"]
     assert isa_digest(with_use(gemmini, "LOOP_WS", {"policy": "allowed", "reason": "x"})) != isa_digest(gemmini)
 
@@ -138,4 +141,4 @@ def test_study_veto_tightens_the_design_only(monkeypatch):
     assert "hw_ctrl" not in operations(mx)["mvin"]
     monkeypatch.setenv(EXCLUDE_HW_CTRL, "0")
     assert not forbidden(mx)
-    assert set(forbidden(design())) == LOOPS
+    assert not forbidden(design())

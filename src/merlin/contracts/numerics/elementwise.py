@@ -55,14 +55,20 @@ def _reference_path(row):
     return Path(os.environ.get("MERLIN_NUMERICS_DIR") or out_dir() / "numerics") / digest
 
 
+def _check_table(row, words):
+    if len(words) != 2 * (1 << 16) or sha256(words).hexdigest() != row["sha256"]:
+        raise ValueError("unary table length or digest mismatch")
+    if row.get("sign_insensitive") and words[:1 << 16] != words[1 << 16:]:
+        raise ValueError("the sign bit changes a declared sign-insensitive table")
+
+
 def reference_table(row):
     """Resolve data only when materializing or independently evaluating a unary operation."""
     path = _reference_path(row)
     if not path.is_file() or path.is_symlink():
         raise ValueError(f"missing unary reference {row['sha256']}. Run merlin design import-numerics SPEC DIRECTORY")
     words = path.read_bytes()
-    if len(words) != 131072 or sha256(words).hexdigest() != row["sha256"]:
-        raise ValueError("unary table length or digest mismatch")
+    _check_table(row, words)
     return words
 
 
@@ -86,6 +92,9 @@ def import_numerics(design, directory):
                 found[dest] = data
     if missing := pending.keys() - found.keys():
         raise ValueError(f"missing or incorrect numerical data for {sorted(pending[path] for path in missing)}")
+    for row in design.numerics["elementwise"].values():
+        if row.get("rounding") == "table":
+            _check_table(row, found[_reference_path(row)])
     for dest, data in found.items():
         dest.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=dest.parent, delete=False) as f:
@@ -133,6 +142,10 @@ def validate_elementwise(design, instructions):
         table, function = (isinstance(row, dict) and row.get("rounding") == kind for kind in ("table", "function"))
         if table:
             fields.add("sha256")
+            if "sign_insensitive" in row:
+                if type(row["sign_insensitive"]) is not bool:
+                    raise ValueError("expected a boolean sign-insensitive declaration")
+                fields.add("sign_insensitive")
         elif function:
             fields |= {"function", "output"} | {"reduction"} & row.keys()
         elif isinstance(row, dict):

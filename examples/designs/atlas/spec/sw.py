@@ -6,20 +6,22 @@ registers to VMEM, and DMA moves VMEM to the host. Software places every wait.
 """
 
 from merlin.contracts.formulas import Formula, Symbols, bits, sext
-from merlin.contracts.programming import (
-    IssueTiming, MatrixCapability, MatrixOperands, Memory, Mover, RegisterFile, SoftwareTarget, Step, TransferLimit,
-    RowPrograms, tagged_dma,
-)
-
 from merlin.contracts.isa.dma_effects import AlignedDMA
-from merlin.contracts.isa.effects import binding
+from merlin.contracts.isa.ports import RegisterRows, register_effects
+from merlin.contracts.isa.rv32 import Instruction, RegisterBankEncoding
+from merlin.contracts.programming import (
+    IssueTiming, MatrixCapability, MatrixOperands, Memory, Mover, RegisterFile, RowProgram, RowPrograms, RowValue,
+    SoftwareTarget, Step, TransferLimit, tagged_dma,
+)
+from merlin.contracts.views import Record
 
 from . import config
-from .config import PLATFORM
+from .config import PLATFORM, AtlasConfig
+from .isa import AtlasISA
 from .isa_encoding import AtlasEncoding, MReg
-from .nums import SCALED_PACK_HEADROOM
+from .nums import BF16, SCALED_PACK_HEADROOM
 
-RESULT = {"readout": {"dtype": "bf16.raw", "bits": 16},
+RESULT = {"readout": {"dtype": BF16.name, "bits": BF16.bits},
           "application": {"dtype": "fp32.raw", "bits": 32}, "conversion": "widen_bf16"}
 
 # A product spends one cycle in the command register and one reading its activation row.
@@ -28,11 +30,11 @@ PRODUCT_START_CYCLES = 2
 VECTOR_TRANSFER_OVERHEAD_CYCLES = 3
 
 
-def register_file(bank):
-    return RegisterFile(bank.register_file, bank.holds)
+def register_file(bank: RegisterBankEncoding) -> RegisterFile:
+    return RegisterFile(bank.register_file, bank.storage)
 
 
-def systolic_timing(cfg):
+def systolic_timing(cfg: AtlasConfig) -> IssueTiming:
     """MXU0. Activations travel across the columns while sums travel down the PE stages."""
     last_stage = (cfg.tile - 1) // cfg.pe_rows_per_stage
     return IssueTiming(rows=cfg.tile, first_result_cycles=PRODUCT_START_CYCLES + last_stage + cfg.tile - 1,
@@ -40,17 +42,18 @@ def systolic_timing(cfg):
                        serialize_weight_fill=False, serialize_accumulator_fill=False, read_ports=2)
 
 
-def inner_product_timing(cfg):
+def inner_product_timing(cfg: AtlasConfig) -> IssueTiming:
     """MXU1. Each cut of the adder tree adds one pipeline stage."""
     return IssueTiming(rows=cfg.tile, first_result_cycles=PRODUCT_START_CYCLES + 1 + len(cfg.inner_product_cuts),
                        weight_read_cycles=cfg.tile, tracker_depth=cfg.inner_product_trackers,
                        serialize_weight_fill=True, serialize_accumulator_fill=True, read_ports=2)
 
 
-def matrix_unit(cfg, isa, unit, equation, timing, *, seeded):
+def matrix_unit(cfg: AtlasConfig, isa: AtlasISA, unit: str, equation: str, timing: IssueTiming,
+                *, seeded: bool) -> MatrixCapability:
     weights, sums = register_file(AtlasEncoding.MXU.weights), register_file(AtlasEncoding.MXU.accumulators)
 
-    def step(name):
+    def step(name: str) -> Step:
         return Step.selecting(isa[f"{name}_{unit}"], weights, sums)
 
     return MatrixCapability(
@@ -61,11 +64,11 @@ def matrix_unit(cfg, isa, unit, equation, timing, *, seeded):
     )
 
 
-def vector_mapping(cfg, name, instruction):
+def vector_mapping(cfg: AtlasConfig, name: str, instruction: Instruction) -> Record:
     return {"semantics": name, "columns": cfg.tile, "max_rows": cfg.tile, "instruction": {"id": instruction.name}}
 
 
-def programming(cfg, isa):
+def programming(cfg: AtlasConfig, isa: AtlasISA) -> Record:
     # DELAY advances scalar time. Only the selected wait retires a DMA channel.
     issue = tagged_dma(
         ingress="host_run_csr",
@@ -82,7 +85,7 @@ def programming(cfg, isa):
     return dict(
         **issue,
         image_capacity=dict(
-            slot_bytes=cfg.tile * cfg.tile * (RESULT["readout"]["bits"] // 8),
+            slot_bytes=cfg.tile * cfg.tile * (BF16.bits // 8),
             imem_bytes=cfg.imem_bytes,
             frame_bytes=cfg.frame_bytes,
             frame_guard_bytes=cfg.frame_guard_bytes,
@@ -92,7 +95,7 @@ def programming(cfg, isa):
     )
 
 
-def row_programs(isa):
+def row_programs(isa: AtlasISA) -> Record:
     rows = RowPrograms(
         isa, add="VADD_BF16", sub="VSUB_BF16", mul="VMUL_BF16", maximum="VMAX_BF16",
         reduce_sum="VREDSUM_ROW_BF16", reduce_max="VREDMAX_ROW_BF16", recip="VRECIP_BF16",
@@ -100,7 +103,7 @@ def row_programs(isa):
     )
     floor = 0xc300  # -128 prevents exponential wrap on masked lanes.
 
-    def inverse_std(r, squares, inv_n, epsilon):
+    def inverse_std(r: RowProgram, squares: RowValue, inv_n: RowValue, epsilon: RowValue) -> None:
         r.total = r.reduce_sum(squares, 0)
         r.variance = r.mul(r.total, inv_n)
         r.adjusted = r.add(r.variance, epsilon)
@@ -108,11 +111,11 @@ def row_programs(isa):
         r.scale = r.recip(r.root)
 
     @rows
-    def phase(r, x, frequencies):
+    def phase(r: RowProgram, x: RowValue, frequencies: RowValue) -> None:
         r.angle = r.mul(x, frequencies)
 
     @rows
-    def sigmoid(r, x):
+    def sigmoid(r: RowProgram, x: RowValue) -> None:
         r.negative = r.sub(0, x)
         r.clamped = r.maximum(r.negative, floor)
         r.exp = r.exponential(r.clamped)
@@ -120,12 +123,12 @@ def row_programs(isa):
         r.gate = r.recip(r.denominator)
 
     @rows
-    def silu(r, x):
+    def silu(r: RowProgram, x: RowValue) -> None:
         sigmoid(r, x)
         r.out = r.mul(x, r.gate)
 
     @rows
-    def gelu_tanh(r, x):
+    def gelu_tanh(r: RowProgram, x: RowValue) -> None:
         r.square = r.mul(x, x)
         r.cube = r.mul(r.square, x)
         r.cubic = r.mul(r.cube, 0x3d37)  # 0.044715
@@ -137,17 +140,17 @@ def row_programs(isa):
         r.out = r.mul(x, r.gate)
 
     @rows
-    def residual_add(r, x, residual):
+    def residual_add(r: RowProgram, x: RowValue, residual: RowValue) -> None:
         r.out = r.add(x, residual)
 
     @rows
-    def rms_norm(r, x, inv_n, epsilon):
+    def rms_norm(r: RowProgram, x: RowValue, inv_n: RowValue, epsilon: RowValue) -> None:
         r.squares = r.square_op(x)
         inverse_std(r, r.squares, inv_n, epsilon)
         r.out = r.mul(x, r.scale)
 
     @rows
-    def layer_norm(r, x, inv_n, epsilon):
+    def layer_norm(r: RowProgram, x: RowValue, inv_n: RowValue, epsilon: RowValue) -> None:
         r.sum = r.reduce_sum(x, 0)
         r.mean = r.mul(r.sum, inv_n)
         r.centered = r.sub(x, r.mean)
@@ -156,7 +159,7 @@ def row_programs(isa):
         r.out = r.mul(r.centered, r.scale)
 
     @rows
-    def softmax(r, x):
+    def softmax(r: RowProgram, x: RowValue) -> None:
         r.peak = r.reduce_max(x, 0xff80)
         r.shifted = r.sub(x, r.peak)
         r.clamped = r.maximum(r.shifted, floor)
@@ -168,7 +171,7 @@ def row_programs(isa):
     return rows.records
 
 
-def target(cfg, isa):
+def target(cfg: AtlasConfig, isa: AtlasISA) -> SoftwareTarget:
     vmem = Memory("vmem", cfg.vmem_bytes, cfg.vmem_line_bytes, cfg.vmem_line_bytes, "operand", cfg.vmem_banks,
                   unit="word", unit_bytes=4)
     # One DMA command moves at most dma_max_bytes (DmaParams.scala maxTransferBytes); its host address
@@ -231,7 +234,7 @@ SOURCES = (
 )
 
 
-def memories(cfg, engines):
+def memories(cfg: AtlasConfig, engines: Record) -> Record:
     """One physical accumulator and weight store per matrix engine."""
     files = dict(
         vmem=dict(rtl="storage.Vmem.banks", rows=sw.vmem_banks * sw.vmem_bank_bytes // LINE,
@@ -253,12 +256,12 @@ def memories(cfg, engines):
     return files
 
 
-def roles(encoding, isa):
+def roles(encoding: type[AtlasEncoding], isa: AtlasISA, instructions: Record) -> Record:
     """Matrix variants share an operation. A vector copy leaves the element encoding unchanged."""
     matrix_moves, products = [], []
     for name in encoding.MXU.command.selectors:
         variants = [name + suffix for suffix in encoding.MXU.engines]
-        ops = {case["op"] for op in isa.ISA if op["id"] in variants for case in op["cases"]}
+        ops = {case["op"] for op in (instructions[key] for key in variants) for case in op["cases"]}
         if ops == {"matmul"}:
             products.extend(variants)
         elif ops == {"move"} or (ops == {None} and name in {"VMATPUSH_AFP8", "VMATPOP_FP8"}):
@@ -269,7 +272,7 @@ def roles(encoding, isa):
     unary = vpu.unary.selectors | vpu.convert.selectors
     ordered = sorted(unary, key=lambda name: unary[name]["funct7"])
     vector = [name for name in (*vpu.binary.selectors, *ordered, *vpu.fill.selectors)
-              if isa.atlas.vector_operations[name] != "move"]
+              if isa.vector_operations[name] != "move"]
     return dict(
         load=["DMA_LOAD_ANY"], store=["DMA_STORE_ANY"],
         move=["VLOAD", "VSTORE", "VMOV", "VTRPOSE_XLU", *matrix_moves],
@@ -278,64 +281,59 @@ def roles(encoding, isa):
     )
 
 
-def register_effects(isa, commands):
-    """Partial writes cannot establish a whole-register producer."""
-    partial = {"column_sum", "column_min", "column_max", "row_sum", "row_min", "row_max",
-               "fill_row", "fill_col", "fill_one"}
-    for op in isa.ISA:
-        name = op["id"]
-        if name not in commands or isa.atlas.vector_operations.get(name) in partial:
-            continue
-        files = dict(mreg=dict(memory="mreg", rows=sw.tile),
-                     e8m0_scale_register=dict(memory="scale_registers", rows="1"))
-        if (engine := op["fixed"].get("engine")) is not None:
-            files.update(mxu_weight_slot=dict(memory=f"mxu{engine}_weights", rows=sw.tile),
-                         mxu_accumulator_slot=dict(memory=f"mxu{engine}_accumulator", rows=sw.tile))
-        used = {operand["register_file"] for operand in op["register_operands"]} - {"scalar_register"}
-        if used:
-            record = dict(register_files={key: files[key] for key in sorted(used)})
-            if used.intersection({"mxu_weight_slot", "e8m0_scale_register"}):
-                record["scope"] = "operand_only"
-            yield name, record
+# A write to a subset of the lanes cannot establish a whole-register producer.
+PARTIAL = {"column_sum", "column_min", "column_max", "row_sum", "row_min", "row_max",
+           "fill_row", "fill_col", "fill_one"}
+REGISTER_ROWS = {
+    "mreg": RegisterRows("mreg", sw.tile),
+    "e8m0_scale_register": RegisterRows("scale_registers", 1),
+    "mxu_weight_slot": RegisterRows("mxu{engine}_weights", sw.tile),
+    "mxu_accumulator_slot": RegisterRows("mxu{engine}_accumulator", sw.tile),
+}
 
 
-def command_binding(isa):
+def traffic(cfg: AtlasConfig, isa: AtlasISA) -> Record:
     encoding = AtlasEncoding
-    cfg = config.AtlasConfig()
     if cfg.vmem_line_bytes != config.PLATFORM.system_bytes:
         raise ValueError("DMA needs exactly one transfer beat per VMEM line")
-    instructions = {item["id"]: item for item in isa.ISA}
+    instructions = {item["id"]: item for item in isa.build()}
+    wait = isa.controllers["DMA_WAIT_ANY"]
     dma = AlignedDMA.from_moves(
         instructions["DMA_LOAD_ANY"], instructions["DMA_STORE_ANY"], line_slice=LINE_SLICE,
-        row_bytes=str(LINE), beat_bytes=str(sw.system_bytes), address_bits=PLATFORM.address_bits, reset_high=0,
+        row_bytes=str(LINE), beat_bytes=str(sw.system_bytes), address_bits=PLATFORM.address_bits,
+        reset_high=wait["initial"]["DMA_CONFIG_ANY.host_base_register"],
     )
 
-    def lines(row, count):
+    def lines(row: Formula, count: Formula | int) -> list[Record]:
         return [dict(memory="vmem", row=row, rows=count, columns=LINE)]
 
     # A vector transfer stays within the bank containing its first line.
     offset = encoding.Memory.vector_offset
     immediate, = offset.parts
     low, width = LINE_SLICE
-    displacement = sext(Formula.symbol(immediate.name), immediate.width) * offset.step
+    displacement = sext(Formula.symbol(immediate.name), immediate.bit_width) * offset.step
     row = bits(v.rs1 + displacement, low, width)
     bank = sw.vmem_bank_bytes // LINE
     fits = row % bank + sw.tile <= bank
     scale_row = ((v.rs1 + sext(v.immediate, 12)) & hw.VMEM_BYTE_MASK) // LINE
 
-    classes = roles(encoding, isa)
-    effects = dict(register_effects(isa, classes["move"] + classes["compute"] + ["SELI", "SELD"]))
-    effects["SELD"].update(reads=lines(scale_row, "1"))
+    classes = roles(encoding, isa, instructions)
+    effects = register_effects(
+        instructions.values(), classes["move"] + classes["compute"] + ["SELI", "SELD"],
+        files=REGISTER_ROWS, ignore=("scalar_register",),
+        partial=(key for key, op in isa.vector_operations.items() if op in PARTIAL),
+    )
+    effects["SELD"].update(reads=lines(scale_row, Formula.constant(1)))
     effects["VLOAD"].update(reads=lines(row, sw.tile), requires=fits)
     effects["VSTORE"].update(writes=lines(row, sw.tile), requires=fits, host_write=False)
     effects.update(
-        DMA_CONFIG_ANY={}, DMA_WAIT_ANY=dict(completes="channel"), DELAY={}, FENCE={},
-        DMA_LOAD_ANY=dict(host_write=False, issues="channel", writes=[dma.local_rows()],
+        DMA_CONFIG_ANY={}, DMA_WAIT_ANY=dict(completes=wait["channel"]), DELAY={}, FENCE={},
+        DMA_LOAD_ANY=dict(host_write=False, issues=wait["channel"], writes=[dma.local_rows()],
                           copy_fields=[LINE], requires=dma.aligned),
-        DMA_STORE_ANY=dict(issues="channel", reads=[dma.local_rows()], requires=dma.aligned),
+        DMA_STORE_ANY=dict(issues=wait["channel"], reads=[dma.local_rows()], requires=dma.aligned),
     )
-    return binding(
-        host_registers="scalar_register",
+    return config.INSTRUCTIONS.traffic(
+        address_bits=dma.address_bits,
         word_image=dict(
             namespace="atlas", revision=config.REVISION, capacity=cfg.imem_bytes, tile=cfg.tile,
             stage="atlas-machine.mlir", emitter_digest="atlas_emit_sha256",
@@ -349,15 +347,12 @@ def command_binding(isa):
             product_policy="mxu0-e4m3-ordered-bf16-finite-v1",
             pack_policy="fp8-e4m3-scaled-e8m0-rtl-rne-flush-clamp-0-255-v1",
         ),
-        machine=dict(pc_unit="word", extensions="", reset_zero=True, csr_storage=["0xC10-0xC11"]),
-        commands=dict(catalog="command.io_instr", field=[0, 32], decoded_in=["ScalarDecoder"]),
-        sources=dict(word="io_instr"), host_address_bits=dma.address_bits, image_format="raw-le32",
         effect_sources=[f"atlas-npu@{config.REVISION}:src/main/scala/{file}.scala:{line}"
                         for file, *numbers in SOURCES for line in numbers],
-        effect_memories=memories(cfg, encoding.MXU.engines), roles=classes, command_effects=effects,
+        effect_memories=memories(cfg, encoding.MXU.engines), roles=classes, effects=effects,
         register_storage=dict(excluded=["vmem"], scalar_writable=dict(scale_registers=[2144, 2175])),
-        memory_reads=dict(DMA_LOAD_ANY=dma.host_region()),
-        memory_writes=dict(
+        reads=dict(DMA_LOAD_ANY=dma.host_region()),
+        writes=dict(
             DMA_STORE_ANY=dma.host_region(), DMA_LOAD_ANY=dma.local_write(),
             VSTORE=dict(regions=[dict(address=row * LINE, row_bytes=sw.tile * LINE)]),
         ),

@@ -1,6 +1,7 @@
 """Verify live codebook packing against an independently pinned upstream release."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,8 +15,8 @@ def test_paired_codebook_bytes_and_padding(tmp_path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("m2m")
     from merlin.compiler.quantization.torchao import FloatingTileQuantization
-    from mx_gemmini_support.merlin_operands import encode_packed
-    from mx_gemmini_support.mxquant_source import MXQuantSource
+    from merlin.testgen.quantization.block_reference import encode_packed
+    from merlin.testgen.quantization.mxquant import MXQuantSource
 
     spec = Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini/spec"
     design = load_design(spec)
@@ -23,6 +24,7 @@ def test_paired_codebook_bytes_and_padding(tmp_path):
     adapter = FloatingTileQuantization(design, mapping)
     signature = adapter.signature
     compared = wrong_depth = 0
+    previous = sys.modules.get("mxq")
     with MXQuantSource.read(os.environ["MERLIN_PREP_MXQ"]).activate(tmp_path):
         for shape in _logical_shapes(signature):
             key = [mapping, shape]
@@ -34,5 +36,6 @@ def test_paired_codebook_bytes_and_padding(tmp_path):
                 torch.testing.assert_close(actual, expected, rtol=0, atol=0)
                 compared += actual.nbytes
                 wrong_depth += int(not torch.equal(expected, control))
+    assert sys.modules.get("mxq") is previous
     assert compared == 39744
     assert wrong_depth > 0

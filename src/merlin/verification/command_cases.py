@@ -10,13 +10,14 @@ no target is named.
 import copy
 import random
 import struct
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 from math import gcd, lcm
 
-from merlin.contracts.isa.operands import commands, is_setting, references, satisfy, tiles
+from merlin.contracts.hardware.placement import RowLayout
+from merlin.contracts.isa.operands import commands, is_setting, references, results, satisfy, tiles
 from merlin.contracts.numerics.readout import rescale, scale_value
-from merlin.verification.command_stream import Abstained, Machine, Refuted
+from merlin.verification.command_stream import Abstained, Machine, Place, Refuted
 
 GUARD = 2  # extra memory rows copied out on each side of what a command writes
 
@@ -28,14 +29,123 @@ class Case:
     expected: dict  # output offset -> byte, or None where the spec gives no number
     waits: set      # the steps before which the host must wait, because an earlier load into the same rows may still run
     target_step: int  # the last command in this step is under test, even when setup uses the same command
+    readbacks: tuple = ()  # separate host intervals to distinguish for a multi-output instruction
 
 
 class Memory(Machine):
     """The checker's machine over one input and one output region of plain bytes."""
 
-    def __init__(self, design, output):
+    def __init__(self, design, output, number):
         super().__init__(design)
         self.region, self.bytes = output, {}
+        self.numerics, self.number = design.numerics, number
+        self.design = design
+        self.products_by_name = {}
+        for name, mapping in design.software.get("mappings", {}).items():
+            for stage in mapping["stages"]:
+                if stage["role"] in ("first_product", "next_product"):
+                    self.products_by_name.setdefault(stage["instruction"], set()).add(name)
+
+    def join(self, parts):
+        values = [self.number(p) for p in parts]
+        if None in values:
+            return self.padding()
+        return "constant", sum((value & 255) << (8 * i) for i, value in enumerate(values))
+
+    def _words(self, source):
+        import numpy as np
+
+        rows, cols = source.rows, source.columns or source.width
+        read = self.reader(source, source.format, rows, cols)
+        mask = (1 << self.bits[source.format]) - 1
+        values = [self.number(read(r, c)) for r in range(rows) for c in range(cols)]
+        if None in values:
+            raise Abstained("input tile has unknown bytes")
+        return np.array([v & mask for v in values], dtype=np.uint16).reshape(rows, cols)
+
+    def _signed_product(self, rule, lhs, rhs, into):
+        """Evaluate the partial sum before widening. A symbolic dot loses this boundary."""
+        from merlin.contracts.numerics.arithmetic import ScalarEvaluator
+
+        functions = self.numerics["functions"]
+        mac, add = (ScalarEvaluator(functions[rule[role]]) for role in ("mac", "add"))
+        rows, cols, depth = into.rows, into.columns, lhs.columns
+        if None in (rows, cols, depth) or lhs.rows != rows or lhs.through or rhs.through:
+            raise Abstained("signed product needs an explicit, unpadded tile")
+        a, b = self.reader(lhs, None, rows, depth), self.reader(rhs, None, depth, cols)
+        seed = self.reader(into, None, rows, cols) if into.accumulate else None
+
+        def known(value):
+            number = self.number(value)
+            if number is None:
+                raise Abstained("signed product reads unknown data")
+            return number
+
+        result = {}
+        for i in range(rows):
+            for j in range(cols):
+                partial = 0
+                for k in range(depth):
+                    partial = mac(known(a(i, k)), known(b(k, j)), partial)
+                result[i, j] = ("constant", add(known(seed(i, j)) if seed else 0, partial))
+        dest = copy.copy(into)
+        dest.accumulate = False
+        self._output(dest, into.format, rows, cols, result)
+
+    def _apply(self, command, op, sources, into):
+        if op == "config":
+            return
+        case = self.active_case
+        if op == "matmul" and self.numerics["formats"][into.format]["kind"] == "signed_integer":
+            names = self.products_by_name.get(command.partition(".")[0], ())
+            rules = {self.design.software["mappings"][name]["reduction"] for name in names}
+            if len(rules) > 1:
+                raise Abstained("ambiguous signed reduction policy")
+            if rules:
+                rule = self.numerics["reductions"][next(iter(rules))]
+                if rule["unsupported"]:
+                    raise Abstained(rule["unsupported"])
+                # Keep the symbolic path when every signed prefix fits, including both minima.
+                partial = self.bits[rule["partial_sum"]]
+                magnitude = 1 << (self.bits[rule["operand"]] - 1)
+                depth = sources[0].columns
+                if partial < self.bits[into.format] and (depth is None or depth * magnitude**2 >= 1 << (partial - 1)):
+                    return self._signed_product(rule, *sources, into)
+        if op == "matmul" and self.numerics["formats"][into.format]["kind"] == "floating":
+            from .tile_numerics import product
+
+            names = self.products_by_name.get(command.partition(".")[0], set())
+            if len(names) != 1:
+                raise Abstained("floating product needs one reduction policy")
+            result = product(self.design, next(iter(names)), *map(self._words, sources),
+                             self._words(into) if into.accumulate else None)
+            values = {(r, c): ("constant", int(result[r, c])) for r in range(into.rows) for c in range(into.columns)}
+            dest = copy.copy(into)
+            dest.accumulate = False
+            self._output(dest, into.format, into.rows, into.columns, values)
+            return
+        if not (case.get("numerical") or case.get("block")):
+            return super()._apply(command, op, sources, into)
+        from .tile_numerics import evaluate, quantize_blocks
+
+        shape = self.extent(sources, into)
+        args = [self._words(src) if isinstance(src, Place) else src for src in sources]
+        if block := case.get("block"):
+            formats = self.numerics["formats"]
+            if (formats[sources[0].format].get("name") != "bf16.raw"
+                    or formats[case["writes"][0]["format"]]["bits"] != 8):
+                raise Abstained("unsupported block quantization formats")
+            if op == "block_codes":
+                self.block_results = quantize_blocks(args[0], self.numerics["policy"], self.block_shape,
+                                                     block["elements"], block, self.codebook, self.number)
+                if mirror := block.get("mirror"):
+                    values = self.block_results[1].tobytes()
+                    self.planes.setdefault(mirror, {}).update({i: ("constant", x) for i, x in enumerate(values)})
+            result = self.block_results[int(op == "block_scales")].reshape(shape)
+        else:
+            result = evaluate(self.numerics, case["numerical"], args, shape)
+        values = {(r, c): ("constant", int(result[r, c])) for r in range(shape[0]) for c in range(shape[1])}
+        self._output(into, into.format, *shape, values)
 
     def read_host(self, address, size):
         return ("host", address, size)
@@ -52,9 +162,13 @@ class Draft:
     def __init__(self, isa, key, case):
         self.isa, self.key, self.case, self.values = isa, key, case, {(): {}}
         satisfy(case, self.values)
-        for node in references(isa.forms[key]["cases"]):  # the settings that any case reads are issued every time
+        for node in references(case if "block" in case else isa.forms[key]["cases"]):
             if node[0] == "last":
-                self.values.setdefault(tuple(node[1:-1]), {})
+                if len(node) == 4 and isinstance(node[2], str):
+                    self.values[()].setdefault(node[2], 0)
+                    self.values.setdefault((node[1], self.values[()][node[2]]), {})
+                else:
+                    self.values.setdefault(tuple(node[1:-1]), {})
         self.most = {node[1][-1]: node[2] for node, outcome in case["when"] if node[0] == "<=" and outcome}
 
     def assign(self, node, value):
@@ -62,6 +176,8 @@ class Draft:
         if not isinstance(node, list):
             return
         op, *rest = node
+        if op == "last" and len(rest) == 3 and isinstance(rest[1], str):
+            rest[1] = self.values[()][rest[1]]
         if op in ("this", "last"):
             self.values.setdefault(tuple(rest[:-1]) if op == "last" else (), {})[rest[-1]] = value
         elif op == "low":
@@ -146,17 +262,32 @@ class Commands:
         return {**row, **extra[1]} if extra and extra[0] == key else row
 
     def mover_for(self, memory, *, out, tested=None):
-        """The move command that copies `memory` to the host or from it, or else to or from another memory.
-
-        It is another one than the command being tested if the design has one, so that a mistake in that shows."""
+        """First step of a shortest copy path to or from the host, avoiding cyclic routes."""
         side, other = ("reads", "writes") if out else ("writes", "reads")
-        found = []
-        for key, form in self.forms.items():
-            for case in (c for c in form["cases"] if c["op"] == "move"):
-                (near,), (far,) = case[side], case[other]
-                if near["memory"] == memory and near["format"] is None:
-                    found.append((far["memory"] != "host", key == tested, len(found), Draft(self, key, case), near, far))
-        return min(found)[3:] if found else None
+        queue = deque([(memory, None)])
+        visited = {memory}
+        while queue:
+            here, first = queue.popleft()
+            for key in sorted(self.forms, key=lambda k: k == tested):
+                for case in self.forms[key]["cases"]:
+                    if case["op"] != "move":
+                        continue
+                    near, = case[side]
+                    far, = case[other]
+                    there = far["memory"]
+                    if near["memory"] != here or near["format"] or there in visited:
+                        continue
+                    if tested and near["copy"]:
+                        selector = near["copy"][-1]
+                        if self.fixed[key].get(selector) != self.fixed[tested].get(selector):
+                            continue
+                    step = first or (key, case, near, far)
+                    if there == "host":
+                        op, rule, src, dst = step
+                        return Draft(self, op, rule), src, dst
+                    visited.add(there)
+                    queue.append((there, step))
+        return None
 
     def loader(self, register):
         """The command, and its case, that loads a register file on its way to being used."""
@@ -165,9 +296,18 @@ class Commands:
 
 
 class Generator:
-    def __init__(self, design, *, seed, inputs, input_at, output_at, output_size):
+    def __init__(self, design, *, seed, inputs, input_at, output_at, output_size, driver=None):
+        self.driver = driver
+        self.input_cursor = None
         self.design, self.isa, self.random = design, Commands(design), random.Random(seed)
         self.inputs, self.input_at, self.output = inputs, input_at, range(output_at, output_at + output_size)
+        self.float_probes = {stage["instruction"] for mapping in design.software.get("mappings", {}).values()
+                             if design.numerics["formats"][design.numerics["reductions"][mapping["reduction"]]["operand"]].get("name") == "fp8.e4m3.raw"
+                             for stage in mapping["stages"] if stage["role"] in ("load_weights", "first_product", "next_product")}
+        if self.float_probes:
+            # A finite normal input pool for both E4M3 lanes and BF16 seeds. Keep random raw bytes for other probes.
+            n = len(inputs) // 2
+            self.inputs = bytes((b & 128) | (32 + b % 48) for b in inputs[:n]) + inputs[n:]
 
     def cases(self, each=8):
         """For every case of every command, `each` random programs, then others for the fields that these leave at zero:
@@ -190,23 +330,85 @@ class Generator:
     def case(self, key, case=None, extra=None):
         self.steps, self.used, self.next_output, self.tested = [], {}, self.output.start, key
         case = case or self.random.choice(self.isa.forms[key]["cases"])
+        self.readbacks = ()
+        self.float_probe = key.partition(".")[0] in self.float_probes
+        if not self._mapped_probe(key, case, extra):
+            self._random_probe(key, case, extra)
+        op = f" ({case['op'] or 'undescribed'})" if len({c["op"] for c in self.isa.forms[key]["cases"]}) > 1 else ""
+        name = f"{key}{op}" + (f" with {extra[0]} {', '.join(f'{k}={v}' for k, v in extra[1].items())}" if extra else "")
+        return Case(name, self.steps, self.predict(self.steps), self.waits, self.target_step, self.readbacks)
+
+    def _random_probe(self, key, case, extra):
         for memory, store in self.isa.stores.items():  # the rows that an operand left at zero names must not hold zeros
+            if store["registers"] and store["rows"] >= 4 * store["registers"]:
+                self.used[memory] = [range(2 * store["registers"])]  # reserve a staging pair for indirect moves
             if not store["registers"] and self.isa.mover_for(memory, out=False):
                 self.used[memory] = [range(store["lanes"])]
                 self.transfer(memory, 0, store["lanes"], out=False)
         self.program(key, case, extra)
-        op = f" ({case['op'] or 'undescribed'})" if len({c["op"] for c in self.isa.forms[key]["cases"]}) > 1 else ""
-        name = f"{key}{op}" + (f" with {extra[0]} {', '.join(f'{k}={v}' for k, v in extra[1].items())}" if extra else "")
-        return Case(name, self.steps, self.predict(self.steps), self.waits, self.target_step)
+
+    def _fixed_stages(self, stages):
+        """Resolve only unambiguous straight-line transfers and fixed-address products."""
+        drafts = []
+        for stage in stages:
+            controls = stage.get("controls", ())
+            choices = [k for k in self.isa.forms if k.partition(".")[0] == stage["instruction"]
+                       and all(c.get("payload", "") == k.partition(".")[2] and "constant" in c for c in controls)]
+            if len(choices) != 1 or len(self.isa.forms[choices[0]]["cases"]) != 1:
+                return []
+            name, = choices
+            rule, = self.isa.forms[name]["cases"]
+            if rule["op"] not in ("move", "matmul"):
+                return []
+            draft = Draft(self.isa, name, rule)
+            draft.values[()].update({c["field"]: c["constant"] for c in controls})
+            drafts.append(draft)
+        fixed = [t for d in drafts if d.case["op"] == "matmul" for t in (*d.case["reads"], *d.case["writes"])]
+        if not fixed or not all(type(t[f]) is int for t in fixed for f in ("at", "rows", "columns")):
+            return []
+        return drafts
+
+    def _mapped_probe(self, key, case, extra):
+        """Replay declared stages where literal local operands preclude random placement."""
+        for mapping in self.design.software.get("mappings", {}).values():
+            stages = mapping["stages"]
+            if not any(s["instruction"] == key.partition(".")[0] for s in stages):
+                continue
+            drafts = self._fixed_stages(stages)
+            positions = [i for i, d in enumerate(drafts) if d.key == key and d.case == case]
+            if not positions:
+                continue
+            # Removing a later accumulating write exposes a defined old value.
+            for i, draft in enumerate(drafts):
+                target = i == positions[-1]
+                if draft.case["op"] == "move":
+                    src, = draft.case["reads"]
+                    dst, = draft.case["writes"]
+                    out = dst["memory"] == "host"
+                    host, local = (dst, src) if out else (src, dst)
+                    if host["memory"] != "host" or not all(type(local[f]) is int for f in ("rows", "columns")):
+                        raise Abstained("mapped probe requires direct, fixed-shape transfers")
+                    args = draft, host, local["memory"], local["rows"], local["columns"]
+                    if target and not out:
+                        # Initialize the same slot for the omission control.
+                        self.host(*args, out=False)
+                        self.steps.append(list(draft.commands()))
+                    self.host(*args, out=out)
+                if target:
+                    self.draft, self.target_step = draft, len(self.steps)
+                self.steps.append(list(draft.commands(extra if target else None)))
+            return True
+        return False
 
     def predict(self, steps):
         """Output offset -> byte, as the spec says, when each step waits for the one before. Notes which waits it needs."""
-        machine, flying, self.waits = Memory(self.design, self.output), [], set()
+        machine, flying, self.waits = Memory(self.design, self.output, self.number), [], set()
+        machine.driver = self.driver
         for at, step in enumerate(steps):
             for command, fields in step:
                 touch = machine.touch(command, fields)
                 if touch.write and touch.write.store and not any(p.store for p in touch.reads):
-                    if any(touch.meets(load, [touch.write]) for load in flying):
+                    if any(touch.meets(load, touch.writes) for load in flying):
                         self.waits.add(at)
                         flying = []
                     flying.append(touch)
@@ -218,14 +420,28 @@ class Generator:
 
     def program(self, key, case, extra=None):
         """Fill what the command reads and the rows around what it writes, issue it, copy those rows out."""
-        draft, (into,), local, shape, windows = Draft(self.isa, key, case), case["writes"], [], None, {}
-        host = next((t for t in (*case["reads"], into) if isinstance(t, dict) and t["memory"] == "host"), None)
+        if "block" in case:
+            return self.block_program(key, case, extra)
+        into = case["writes"][0]
+        parallel = len(case["writes"]) > 1
+        draft, local, shape, windows = Draft(self.isa, key, case), [], None, {}
+        transfers = case["reads"] if parallel else [*case["reads"], into]
+        host = next((t for t in transfers if isinstance(t, dict) and t["memory"] == "host"), None)
+        if parallel and host:
+            raise Abstained("simultaneous host transfers need a shared input binding")
         for tile in case["reads"]:
             if not isinstance(tile, dict):
                 draft.assign(tile, self.random.randint(0, 1) if isinstance(tile, list) and tile[0] == "==" else self.random.randint(1, 100))
+        if case.get("numerical"):
+            for ref in references(case["reads"]):
+                if ref[0] == "last":
+                    owner = self.isa.settings[ref[1]]
+                    draft.assign(ref, self.isa.limits[owner][ref[-1]] // 2)
         if case["op"] == "pool":
             windows, written = self.windows(draft, case["reads"][3:])
-        for tile in case["reads"]:
+        for index, tile in enumerate(case["reads"]):
+            if parallel and tile in case["reads"][:index]:
+                continue
             if isinstance(tile, dict) and tile is not host:
                 if loader := self.isa.loader(tile["memory"]):
                     self.program(*loader)
@@ -236,17 +452,145 @@ class Generator:
             shape = written, shape[1]
         if case["op"] in ("rescale", "pool"):
             draft.assign(case["reads"][1], int.from_bytes(struct.pack("<f", self.random.uniform(1, 2) * 2.0**self.random.randint(-24, 2)), "little"))
-        if into is not host:
-            *span, shape = self.tile(draft, into, host, out=host is into)
-            local.append(span)
+        outputs = []
+        for destination in case["writes"]:
+            if parallel and destination["memory"] == "host":
+                rows, columns = destination["rows"], destination["columns"]
+                if not all(type(n) is int and n > 0 for n in (rows, columns)):
+                    raise Abstained("a mixed readback needs fixed or block output geometry")
+                start = self.next_output
+                self.host(draft, destination, None, rows, columns, out=True)
+                outputs.append((start - self.output.start, self.next_output - self.output.start))
+            elif destination is not host:
+                *span, shape = self.tile(draft, destination, host, out=False)
+                local.append(span)
+                outputs.append(span)
         if host:
             self.host(draft, host, local[-1][0], *shape, out=host is into, null=host["null_is_zero"])
         for memory, first, count in local:
             self.transfer(memory, first, count, out=False)
         self.target_step = len(self.steps)  # after any recursively generated producers
         self.steps.append(list(draft.commands(extra)))
-        if into is not host:
-            self.transfer(*local[-1], out=True)
+        intervals = []
+        for span in outputs:
+            if len(span) == 2:  # host result already has a readback interval
+                intervals.append(span)
+                continue
+            start = self.next_output
+            if not self.isa.mover_for(span[0], out=True, tested=key):
+                self.observe_consumer(key, span)
+            else:
+                self.transfer(*span, out=True)
+            intervals.append((start - self.output.start, self.next_output - self.output.start))
+        if len(intervals) > 1:
+            self.readbacks = tuple(intervals)
+        self.draft = draft
+
+    def consumer_path(self, key, memory):
+        """Search declared register consumers. Side inputs must themselves have a load path."""
+        queue = deque([(key, memory, [])])
+        visited = {(key, memory)}
+        while queue:
+            previous, here, path = queue.popleft()
+            for name, form in self.isa.forms.items():
+                for case in form["cases"]:
+                    reads = case["reads"]
+                    operands = reads + case["writes"]
+                    if (not reads or case.get("block") or not satisfy(case, {(): {}})
+                            or any(not isinstance(t, dict) or not self.isa.stores.get(t["memory"], {}).get("registers")
+                                   for t in operands) or any(t["accumulate"] for t in case["writes"])):
+                        continue
+                    # Each simultaneous result depends only on its own slice of the inputs.
+                    for output, (op, sources, dest) in enumerate(results(case, self.driver)):
+                        if not dest or not (op or case.get("numerical")):
+                            continue
+                        there = dest["memory"]
+                        if (name, there) in visited:
+                            continue
+                        for source in sources:
+                            if source["memory"] != here:
+                                continue
+                            if source["copy"]:
+                                selector = source["copy"][-1]
+                                if self.isa.fixed[name].get(selector) != self.isa.fixed[previous].get(selector):
+                                    continue
+                            if any(not self.isa.mover_for(tile["memory"], out=False, tested=name)
+                                   for tile in reads if tile != source):
+                                continue
+                            steps = [*path, (name, case, reads.index(source), output)]
+                            if self.isa.mover_for(there, out=True, tested=name):
+                                return steps
+                            visited.add((name, there))
+                            queue.append((name, there, steps))
+                            break
+        raise Abstained(f"no described consumer path from {memory} to the host")
+
+    def observe_consumer(self, key, span):
+        """Allocate disjoint side inputs and follow the selected chain to a readable result."""
+        memory, first, _ = span
+        for name, case, index, output in self.consumer_path(key, memory):
+            draft = Draft(self.isa, name, case)
+            reads = case["reads"]
+            draft.place(reads[index], first)
+            for i, tile in enumerate(reads):
+                if tile == reads[index] or tile in reads[:i]:
+                    continue
+                address, rows = self._register_span(draft, tile)
+                self.transfer(tile["memory"], address, rows, out=False)
+            spans = [self._register_span(draft, tile) for tile in case["writes"]]
+            first, count = spans[output]
+            memory = case["writes"][output]["memory"]
+            if not satisfy(case, draft.values):
+                raise Abstained("register assignment violates consumer predicate")
+            self.steps.append(list(draft.commands()))
+        self.transfer(memory, first, count, out=True)
+
+    def _register_span(self, draft, tile):
+        memory = tile["memory"]
+        store = self.isa.stores[memory]
+        parts, remainder = divmod(self.isa.bits[tile["format"] or store["format"]], self.isa.bits[store["format"]])
+        if not parts or remainder:
+            raise Abstained("unknown register packing")
+        count = store["registers"] * parts
+        first = self.free(memory, count, 0, alignment=parts)
+        draft.place(tile, first)
+        return first, count
+
+    def block_program(self, key, case, extra):
+        """Choose the smallest legal multi-group shape and observe both local codes and host scales."""
+        draft = Draft(self.isa, key, case)
+        block = case["block"]
+        m = lcm(block["row_step"], (block.get("tile") or 1) * block.get("packing", 1))
+        groups = block["multiple"] // gcd(block["multiple"], m)
+        if block.get("tile") and groups == 1:
+            groups = 2
+        if table := block.get("codebook"):
+            draft.assign(table["base"], self.input_at)
+            draft.assign(table["bits"], table["entry_width"])
+            draft.assign(table["count"], 2)
+            draft.assign(table["log_rows"], (m - 1).bit_length() - 1)
+        if m * groups > block["limit"] or m > self.isa.mover["store"]["max_row_bytes"]:
+            raise Abstained("no bounded scale tile fits")
+        n = groups * block["elements"]
+        draft.assign(block["rows"], m)
+        draft.assign(block["columns"], n)
+        src = case["reads"][0]
+        codes, scales = case["writes"]
+        spans = []
+        for tile in (src, codes):
+            memory = tile["memory"]
+            rows = m * n // tile["columns"] // (block["packing"] if tile is codes else 1)
+            first = self.free(memory, rows, 0)
+            draft.place(tile, first)
+            self.transfer(memory, first, rows, out=False)
+            spans.append((memory, first, rows))
+        draft.assign(scales["at"], self.next_output)
+        self.next_output += groups * m
+        self.target_step = len(self.steps)
+        self.steps.append(list(draft.commands(extra)))
+        split = self.next_output - self.output.start
+        self.transfer(*spans[1], out=True)
+        self.readbacks = ((split, self.next_output - self.output.start), (0, split))
         self.draft = draft
 
     def windows(self, draft, numbers):
@@ -284,18 +628,27 @@ class Generator:
             draft.assign(tile["stride"], stride)
             draft.assign(tile["block_stride"], block)
             touched = (rows - 1) * stride + 1 + (columns * parts - 1) // lanes * block
+        alignment = parts if store["registers"] else 1
+        if not store["registers"] and not host and tile["rows"] is None and tile["columns"] is None:
+            peers = [self.isa.stores[p["memory"]] for p in tiles({"cases": [draft.case]})
+                     if p["memory"] in self.isa.stores and self.isa.stores[p["memory"]]["registers"]]
+            if len(peers) == 1:
+                alignment = touched = rows = peers[0]["registers"]
+                columns = peers[0]["lanes"]
         guard = 0 if store["registers"] else GUARD
-        first = self.free(memory, touched, guard, bank)
+        first = self.free(memory, touched, guard, bank, alignment=alignment)
         draft.place(tile, first)
         draft.assign(tile["rows"], 1 if pixels else rows)
         draft.assign(tile["columns"], columns)
         draft.assign(tile["accumulate"], self.random.randint(0, 1))
         return memory, first - guard, touched + 2 * guard, (rows, columns)
 
-    def free(self, memory, rows, guard, bank=None):
+    def free(self, memory, rows, guard, bank=None, *, alignment=1):
         """The first of `rows` rows that this case has not used yet."""
         store = self.isa.stores[memory]
-        unit = store["registers"] or 1
+        unit = (store["registers"] or 1) * alignment
+        if rows + 2 * guard > store["rows"]:
+            raise Abstained(f"{memory} cannot fit {rows} rows with {guard} guard rows on each side")
         for _ in range(100):
             first = -(-self.random.randint(guard, store["rows"] - rows - guard) // unit) * unit
             span = range(first - guard, first + rows + guard)
@@ -304,7 +657,14 @@ class Generator:
             if span.stop <= store["rows"] and all(span.stop <= u.start or u.stop <= span.start for u in self.used.get(memory, ())):
                 self.used.setdefault(memory, []).append(span)
                 return first
-        raise Abstained(f"{memory} has no room left")
+        # A random miss is not a capacity proof. Check the remaining aligned holes.
+        candidates = RowLayout(store["rows"], bank).starts(
+            rows, live=self.used.get(memory, ()), alignment=unit, guard=guard)
+        first = next(candidates, None)
+        if first is None:
+            raise Abstained(f"{memory} has no contiguous span of {rows} rows with alignment {unit}")
+        self.used.setdefault(memory, []).append(range(first - guard, first + rows + guard))
+        return first
 
     def host(self, draft, tile, memory, rows, columns, *, out, null=False):
         """Place the host side of a move of rows x columns elements."""
@@ -315,20 +675,53 @@ class Generator:
         if isinstance(tile["stride"], list):
             stride += self.random.randint(0, 3) * align
         draft.assign(tile["stride"], stride)
-        if tile["rows"] == 1:
+        if tile["rows"] == 1 and memory is not None:
             draft.assign(tile["columns"], columns * size)
         if out:
             at, self.next_output = self.next_output, self.next_output + rows * stride
+        elif self.input_cursor is not None:
+            at = self.input_at + self.input_cursor
+            if at % align or stride != size * columns or self.input_cursor + rows * stride > len(self.inputs):
+                raise Abstained("application panel needs aligned contiguous transfers")
+            self.input_cursor += rows * stride
         else:
-            at = self.input_at + self.random.randint(0, (len(self.inputs) - rows * stride) // align) * align
+            size = len(self.inputs) // 2 if self.float_probe else len(self.inputs)
+            at = self.input_at + self.random.randint(0, (size - rows * stride) // align) * align
             if null and tile["at"][-1] not in draft.values[()] and self.random.random() < 0.2:  # else the case needs an address
                 at = 0
         draft.assign(tile["at"], at)
+
+    def _initialize_register(self, memory, first, count):
+        """Seed a register with an overwrite when it has no input transfer."""
+        for key, form in self.isa.forms.items():
+            for case in form["cases"]:
+                if len(case["writes"]) != 1 or case["op"] != "matmul":
+                    continue
+                dest, = case["writes"]
+                if dest["memory"] != memory or dest["accumulate"] or dest["copy"]:
+                    continue
+                if any(not self.isa.stores.get(t["memory"], {}).get("registers") or t["copy"]
+                       or not self.isa.mover_for(t["memory"], out=False, tested=self.tested) for t in case["reads"]):
+                    continue
+                if count != self.isa.stores[memory]["registers"]:
+                    continue
+                draft = Draft(self.isa, key, case)
+                draft.place(dest, first)
+                for tile in case["reads"]:
+                    address, rows = self._register_span(draft, tile)
+                    self.transfer(tile["memory"], address, rows, out=False)
+                if not satisfy(case, draft.values):
+                    raise Abstained("register assignment violates producer predicate")
+                self.steps.append(list(draft.commands()))
+                return True
+        return False
 
     def transfer(self, memory, first, count, *, out):
         """Copy whole rows between a memory and the host, through another memory if needed."""
         store, mover = self.isa.stores[memory], self.isa.mover_for(memory, out=out, tested=self.tested)
         if mover is None:
+            if not out and store["registers"] and self._initialize_register(memory, first, count):
+                return
             raise Abstained(f"no described command moves {memory} {'to' if out else 'from'} the host")
         draft, near, far = mover
         unit, through = store["registers"] or 1, far["memory"]
@@ -345,7 +738,10 @@ class Generator:
                 self.steps.append(list(draft.commands()))
                 continue
             other = self.isa.stores[through]
-            ratio = self.isa.bits[store["format"]] * store["lanes"] // (self.isa.bits[other["format"]] * other["lanes"])
+            ratio, remainder = divmod(self.isa.bits[store["format"]] * store["lanes"],
+                                      self.isa.bits[other["format"]] * other["lanes"])
+            if remainder or not ratio:
+                raise Abstained("nonintegral staging row ratio")
             draft.place(far, 0)
             if not out:
                 self.transfer(through, 0, rows * ratio, out=False)
@@ -372,6 +768,9 @@ class Generator:
                     count *= found
                 total += count
             return total
+        if value[0] == "part":
+            word = self.number(value[2])
+            return None if word is None else (word >> (value[1] * 8)) & 255
         if value[0] == "host":
             at, size = value[1] - self.input_at, value[2]
             if not 0 <= at <= len(self.inputs) - size:

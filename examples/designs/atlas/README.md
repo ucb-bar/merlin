@@ -50,12 +50,19 @@ spec records the expected hashes. Only the cache holds raw table data.
 
 ```sh
 merlin design import-numerics examples/designs/atlas/spec "$PENGUIN/rtl-math/src/tables"
+merlin design inspect examples/designs/atlas/spec --check-tables
 ```
+
+[nums.py](spec/nums.py) declares each table and the sign behavior of square and
+square root. The latter gives 1 for either sign of 1. Treat it as the declared
+hardware operation. A rewrite from a language square root needs an input-domain
+proof. Inspection also lists missing whole-model quality requirements. An open
+checkpoint, evaluation roster or acceptance bound blocks model scoring.
 
 ```python
 import numpy as np
 from merlin.contracts import load_design
-from merlin.verification.rows import RowPrograms
+from merlin.verification.row_programs import RowPrograms
 
 rows = RowPrograms(load_design("examples/designs/atlas/spec"))
 evaluate = rows.evaluate
@@ -64,7 +71,7 @@ x = np.array([[0, -0., -1000, -np.inf]], dtype=np.float32)
 assert evaluate("softmax", x).tolist() == [[0x3f00, 0x3f00, 0, 0]]
 ```
 
-The [reference](../../../src/merlin/verification/rows.py) accepts FP32 or raw BF16 rows and returns BF16 words.
+The [reference](../../../src/merlin/verification/row_programs.py) accepts FP32 or raw BF16 rows and returns BF16 words.
 For `residual_add`, pass raw BF16 tiles of the same shape as `data` and `residual`.
 It reuses the truncating `bias` mapping with two tile inputs to `VADD_BF16`.
 Pass the exported `epsilon` for `layer_norm` and `rms_norm`.

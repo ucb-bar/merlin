@@ -37,7 +37,7 @@ from xdsl.dialects.builtin import ModuleOp
 from xdsl.utils.exceptions import ParseError
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.isa.policy import Rule, forbidden
+from merlin.contracts.isa.policy import Rule, forbidden, form_restrictions
 from merlin.infra.disassembly import instruction_line
 from merlin.infra.processes import ToolError, run
 from merlin.infra.riscv_assembly import r_operands, statements
@@ -59,7 +59,7 @@ class Policy:
     modes: list[dict]  # the design's instruction catalog, in decode priority
     ops: dict[str, str]  # machine op name -> instruction id, for forbidden instructions
 
-    def instruction(self, word: int) -> str | None:
+    def instruction(self, word: int, form: str | None = None) -> str | None:
         """The forbidden instruction ``word`` encodes, or None."""
         from merlin.contracts.isa import decode
 
@@ -67,7 +67,14 @@ class Policy:
             name = decode(self.modes, word)[0]
         except ValueError:
             return None
-        return name if name in self.rules else None
+        if name in self.rules:
+            return name
+        if form is None:
+            mode = next(m for m in self.modes if m["id"] == name)
+            if len(mode.get("payloads", ())) == 1:
+                form = mode["payloads"][0]["name"]
+        key = f"{name}.{form}"
+        return key if key in self.rules else None
 
 
 def spec_dir(path: Path | str | None) -> Path | None:
@@ -99,9 +106,18 @@ def load(target: str | None = None, design: Path | str | None = None) -> Policy 
     if target is not None and loaded.name != target:
         raise ValueError(f"design {loaded.name!r} does not match compiler target {target!r}")
     rules = forbidden(loaded)
+    forms = dict(form_restrictions(loaded))
+    ops = {}
+    for name, op in operations(loaded).items():
+        mode = op["mode"]
+        key = mode + ("." + op["payload"] if op["payload"] else "")
+        if mode in rules:
+            ops[name] = mode
+        elif key in forms:
+            rules[key] = forms[key]
+            ops[name] = key
     if not rules:
         return None
-    ops = {name: op["mode"] for name, op in operations(loaded).items() if op["mode"] in rules}
     return Policy(loaded.name, rules, loaded.isa["instructions"], ops)
 
 
@@ -175,7 +191,7 @@ def check_binary(path: Path, policy: Policy | None, *, timeout_s: float = 120) -
     from merlin.common.text import hexadecimal
     from merlin.runtime.artifact import llvm_tool
 
-    encodings = [(mode["mask"], mode["match"]) for mode in policy.modes if mode["id"] in policy.rules]
+    encodings = [(mode["mask"], mode["match"]) for mode in policy.modes if policy.instruction(mode["match"])]
     try:
         with path.open("rb") as stream:
             header = stream.read(20)

@@ -51,16 +51,16 @@ def test_spec_rejects_extra_evaluator_files(tmp_path, entry):
     ("file", "before", "after", "error"),
     [
         ("isa.py", "GemminiISA(InstructionCatalog)", "GemminiISA(object)", "InstructionCatalog"),
-        ("isa.py", "def transfers(command, tiles)", "def transfers(tiles)", "registrar"),
+        ("isa.py", "def transfers(command: InstructionFamily, tiles: type[GemminiEncoding.Tiles])", "def transfers(tiles)", "registrar"),
         ("isa.py", "encoding = GemminiEncoding", "encoding = object", "bind encoding"),
         ("isa.py", "from .isa_encoding", "from .config", "import GemminiEncoding"),
         ("isa.py", "ISA = gemmini.build()", "ISA = []", "export ISA"),
-        ("isa.py", "@command(tiles.MVOUT)", "@command(tiles.MVOUT, funct=3)", "function codes"),
+        ("isa.py", "@command.behavior(tiles.MVOUT)", "@command.behavior(tiles.MVOUT, funct=3)", "function codes"),
         ("isa.py", "ISA = gemmini.build()", "ISA = gemmini.build()\nISA.reverse()", "final catalog"),
         ("app.py", "def application()", "def other()", "application"),
         ("isa_encoding.py", "class GemminiEncoding", "class Other", "GemminiEncoding"),
-        ("sw.py", "def target(cfg, isa)", "def target(isa, cfg)", "target"),
-        ("sw.py", "def programming(isa)", "PROGRAMMING = {}\ndef programming(isa)", "typed declaration"),
+        ("sw.py", "def target(cfg: GemminiConfig, isa: GemminiISA)", "def target(isa, cfg)", "target"),
+        ("sw.py", "def programming(isa: GemminiISA)", "PROGRAMMING = {}\ndef programming(isa: GemminiISA)", "typed declaration"),
         (
             "nums.py",
             "return signed_reduction(",
@@ -212,20 +212,20 @@ def test_binding_field_must_exist_on_the_selected_operand():
 
 def test_store_requires_consistent_isa_cases():
     from copy import deepcopy
-    from examples.designs.gemmini.spec import target
+    from examples.designs.gemmini.spec import sw
 
-    software = deepcopy(target())
+    software = deepcopy(sw.target(config.CONFIG, isa.CATALOG))
     unit, = software.dot
     store, = unit.readout.instruction.payloads
     case = store.behavior["cases"][0]
     source = case["reads"][0]
     source["block_stride"] += 1
     with pytest.raises(ValueError, match="block stride"):
-        isa.command_binding(software)
+        sw.bind_traffic(software)
     source["block_stride"] -= 1
     case["when"].clear()
     with pytest.raises(ValueError, match="readout flag"):
-        isa.command_binding(software)
+        sw.bind_traffic(software)
 
 
 @pytest.mark.parametrize(("changes", "reason"), [
@@ -303,3 +303,30 @@ def test_row_programs_bind_operands_and_require_distinct_stages():
         @rows
         def unknown(row, x):
             row.total = row.missing(x)
+
+
+def test_model_scoring_requires_bound_observations():
+    from merlin.contracts.applications import model_quality_gaps, require_model_quality
+
+    design = load_design(SPEC)
+    workload = next(row for row in design.application["workloads"] if "revision" in row)
+    require_model_quality(workload)
+    for rule in workload["quality"]["admission"]:
+        rule["report_only"] = True
+    assert model_quality_gaps(workload) == ["quality bound"]
+    with pytest.raises(ValueError, match="quality bound"):
+        require_model_quality(workload)
+    workload["quality"]["admission"][0]["min"] = float("nan")
+    with pytest.raises(ValueError, match="finite quality"):
+        design.validate()
+
+
+@pytest.mark.parametrize("name", ["atlas", "mx_gemmini"])
+def test_unpinned_model_is_only_a_probe(name):
+    from merlin.contracts.applications import require_model_quality
+
+    design = load_design(DESIGNS / name / "spec")
+    for row in design.application["workloads"]:
+        if "revision" in row:
+            with pytest.raises(ValueError, match="evaluation roster"):
+                require_model_quality(row)

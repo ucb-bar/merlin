@@ -55,3 +55,17 @@ def test_a_pass_that_changed_no_program_is_not_verified():
     assert unverified(list("abcd"), programs) == {"a": UNCHANGED, "d": "why"}
     programs.append(ProgramPasses("r", [Outcome(["a"], "same"), Outcome(["d"], "wrong")]))
     assert unverified(list("abcd"), programs) == {}
+
+
+def test_native_compiler_has_no_pass_variants(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import json
+
+    monkeypatch.setenv("MERLIN_COMPILER_PROFILE", "native")
+    monkeypatch.setenv("MERLIN_NATIVE_TARGET", "test")
+    out = tmp_path / "passes"
+    programs = [SimpleNamespace(name="main"), SimpleNamespace(name="tail")]
+    checks, missing = pass_checks.check_passes(tmp_path, programs, None, 1, out, tools=None)
+    assert not missing
+    assert [(c.id, c.status) for c in checks] == [("pass_results", "not_run")] * 2
+    assert json.loads((out / "passes.json").read_text())["programs"] == {"main": [], "tail": []}

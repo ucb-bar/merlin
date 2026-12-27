@@ -1,10 +1,16 @@
 """Decoder-layer workloads and mathematical projection kernels."""
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from math import exp, fsum, isfinite
 
-from merlin.contracts.applications import Matmul as MatrixCase, workloads
+from merlin.contracts.applications import Matmul as MatrixCase
+from merlin.contracts.applications import workloads
+from merlin.contracts.views import Application
+
+from .config import MODEL
+from .nums import QUALITY_METRIC
 
 # region 1. Decoder layer inputs and projection shapes
 
@@ -50,7 +56,7 @@ class DecoderLayer:
     tokens: int = 64
     head_size: int = 128
 
-    def projection(self, name):
+    def projection(self, name: str) -> Matmul:
         """FP32 reference for one projection before bias and activation."""
         kv_width = self.kv_heads * self.head_size
         widths = {"query": (self.hidden, self.hidden), "key": (self.hidden, kv_width),
@@ -60,12 +66,12 @@ class DecoderLayer:
         k, n = widths[name]
         return Matmul(m=self.tokens, k=k, n=n, generator=GeneratedInputs(1))
 
-    def kv_head(self, query_head):
+    def kv_head(self, query_head: int) -> int:
         if not 0 <= query_head < self.heads:
             raise ValueError("query head outside the layer")
         return query_head // (self.heads // self.kv_heads)
 
-    def attention_head(self):
+    def attention_head(self) -> Attention:
         return Attention(queries=self.tokens, keys=self.past + self.tokens, head_dim=self.head_size,
                          cached_keys=self.past, generator=GeneratedInputs(1))
 
@@ -94,7 +100,7 @@ class ExpertLayer:
     swiglu_alpha: float = 1.702
     swiglu_clip: float = 7.0
 
-    def route(self, logits):
+    def route(self, logits: Sequence[float]) -> tuple[tuple[int, float], ...]:
         """Select experts for one token from the router output after bias."""
         if len(logits) != self.experts or not all(map(isfinite, logits)):
             raise ValueError("expected one finite logit per expert")
@@ -104,7 +110,7 @@ class ExpertLayer:
         total = fsum(weights)
         return tuple((i, w / total) for i, w in zip(indices, weights))
 
-    def activate(self, gate, up):
+    def activate(self, gate: float, up: float) -> float:
         """High-precision biased gate/up activation before the down projection."""
         gate = min(gate, self.swiglu_clip)
         up = min(max(up, -self.swiglu_clip), self.swiglu_clip)
@@ -112,32 +118,34 @@ class ExpertLayer:
         return gate * (scaled / (1.0 + scaled)) * (up + 1)
 
 
+class DecoderApplications:
+    decoder_layers = DECODERS
+    phases = ("rms_norm", "qkv_projection", "rope", "kv_cache_append", "causal_gqa",
+              "output_projection", "residual", "rms_norm", "gate_up_projection",
+              "swiglu", "down_projection", "residual")
+    mixture_of_experts = ExpertLayer()
+
+    def __init__(self, decoder: DecoderLayer) -> None:
+        self.selected_decoder = decoder
+        self.query_projection = decoder.projection("query")
+        self.key_projection = decoder.projection("key")
+        self.value_projection = decoder.projection("value")
+        self.output_projection = decoder.projection("output")
+        self.gate_projection = decoder.projection("gate")
+        self.up_projection = decoder.projection("up")
+        self.down_projection = decoder.projection("down")
+        self.causal_attention = decoder.attention_head()
+
+
 @lru_cache
-def application_spec(model="tiny"):
-    decoder = next((layer for layer in DECODERS if layer.name == model), None)
-    if decoder is None:
-        raise ValueError(f"unknown decoder layer {model!r}")
-
-    class DecoderApplications:
-        decoder_layers = DECODERS
-        selected_decoder = decoder
-        phases = ("rms_norm", "qkv_projection", "rope", "kv_cache_append", "causal_gqa",
-                  "output_projection", "residual", "rms_norm", "gate_up_projection",
-                  "swiglu", "down_projection", "residual")
-        query_projection = decoder.projection("query")
-        key_projection = decoder.projection("key")
-        value_projection = decoder.projection("value")
-        output_projection = decoder.projection("output")
-        gate_projection = decoder.projection("gate")
-        up_projection = decoder.projection("up")
-        down_projection = decoder.projection("down")
-        causal_attention = decoder.attention_head()
-        mixture_of_experts = ExpertLayer()
-
-    return DecoderApplications
+def application_spec(model: str = "tiny") -> DecoderApplications:
+    for decoder in DECODERS:
+        if decoder.name == model:
+            return DecoderApplications(decoder)
+    raise ValueError(f"unknown decoder layer {model!r}")
 
 
-Applications = application_spec()
+Applications = application_spec(MODEL)
 
 # endregion
 
@@ -146,7 +154,7 @@ Applications = application_spec()
 QUALITY_BOUND = {"unresolved": "Supply checkpoint, corpus, token policy and perplexity-ratio acceptance bound."}
 
 
-def application(applications, quality_metric):
+def application(applications: DecoderApplications = Applications, quality_metric: str = QUALITY_METRIC) -> Application:
     query = applications.query_projection
     expert = applications.mixture_of_experts
     decoders = [{

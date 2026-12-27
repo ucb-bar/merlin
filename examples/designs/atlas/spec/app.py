@@ -1,11 +1,13 @@
 """Numerical probes and model captures independent of the selected tile size."""
 
 from merlin.contracts.applications import Matmul, Phase, Tensor, attention, workloads
+from merlin.contracts.views import Application, Record
 
 
-def model(name, phases, *, capture=None, dependencies=(), aliases=None):
+def model(name: str, phases: tuple[str, ...], *, capture: str | None = None,
+          dependencies: tuple[tuple[str, ...], ...] = (), aliases: Record | None = None) -> Record:
     """A capture with open evaluation requirements stays outside numerical admission."""
-    record = dict(
+    record: Record = dict(
         id=name, capture=capture or name, phases=list(phases),
         revision=dict(unresolved="Pin the model checkpoint and revision."),
         dataset=dict(unresolved="Freeze samples, preprocessing and evaluation split."),
@@ -20,9 +22,9 @@ def model(name, phases, *, capture=None, dependencies=(), aliases=None):
     return record
 
 
-def dot_relu_add():
+def dot_relu_add() -> Record:
     """Both the rectified dot and its residual sum are observable."""
-    def tensors(*names):
+    def tensors(*names: str) -> tuple[Tensor, ...]:
         return tuple(Tensor(name, "bf16", (32, 32)) for name in names)
 
     phase = Phase("model", inputs=tensors("activation", "weight", "residual"), outputs=tensors("sum", "relu"))
@@ -32,7 +34,7 @@ def dot_relu_add():
     )
 
 
-def application():
+def application() -> Application:
     matrix = Matmul("declared_workload", m=64, k=128, n=64, mapping="mxu0_matmul", seed=1, input_bound=None)
     probe = attention(
         queries=32, keys=64, head_dim=64, seed=1,

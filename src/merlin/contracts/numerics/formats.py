@@ -66,6 +66,15 @@ def mapping_formats(design, mapping):
     # A reduction can separately bind a stricter executable arithmetic policy.
     policy = design.numerics["policy"]
     projections = policy.get("projection_formats", [])
+    if tile := design.reduction_policy(mapping).get("tile_codebook"):
+        from .declarations import Codebook
+
+        descriptor, = (p for p in projections if p["operand"] == {
+            "name": roles["operand"]["name"], "bits": roles["operand"]["bits"]
+        } and p["config_code"] == design.reduction_policy(mapping)["execute_format"])
+        virtual = Codebook.from_record(tile)
+        native = Codebook.from_record(descriptor["native_codebook"])
+        report["codebooks"] = dict(tile=virtual.record(), native=native.record(), same_layout=virtual == native)
     operand = roles["operand"]
     if any(
         p["name"] == policy.get("selected_projection")

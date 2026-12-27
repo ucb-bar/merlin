@@ -15,6 +15,7 @@ requires-python = ">=3.11"
 dependencies = ["xdsl==0.80.0", "numpy>=1.26", "pyyaml>=6"]
 
 [project.optional-dependencies]
+spec = ["mypy>=1.15", "ruff>=0.11"]
 float-reference = ["ml-dtypes>=0.5"]
 test = ["pytest>=8", "z3-solver"]
 

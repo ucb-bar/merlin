@@ -101,6 +101,9 @@ class Option:
             raise ValueError(f"{file}: option {rank} has {'no name' if not raw.get('name') else sorted(unknown)}")
         run = dict(raw.get("run") or {})
         run_limits(run, f"{file}#{raw['name']}")  # malformed limits fail the declaration
+        failures = run.get("failure_markers", [])
+        if not isinstance(failures, list) or any(not isinstance(x, str) or not x.strip() for x in failures):
+            raise ValueError(f"{file}#{raw['name']}: expected nonempty run.failure_markers strings")
         if wrong := set(run.get("units") or ()) - set(WORK):
             raise ValueError(f"{file}#{raw['name']}: run.units names {sorted(wrong)}; the classes are {list(WORK)}")
         if type(noise := run.get("placement_cycles", 0)) is not int or noise < 0:
