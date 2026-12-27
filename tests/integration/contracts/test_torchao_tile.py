@@ -323,6 +323,65 @@ def test_outline_live_linear_in_context(tmp_path):
         assert panels[-1][0, 1].float() + model.bias[-1] == expected[1][0, -1, -1]
 
 
+def test_sibling_projections_share_only_the_live_activation(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    from merlin.testgen.quantization.authored import replay_outlined
+
+    class Projections(torch.nn.Module):
+        def __init__(self, separated=False):
+            super().__init__()
+            self.separated = separated
+            self.a = torch.nn.Linear(35, 64, bias=False)
+            self.b = torch.nn.Linear(35, 32, bias=False)
+            self.c = torch.nn.Linear(35, 32, bias=False)
+            self.tail = torch.nn.Linear(35, 31, bias=False)
+
+        def forward(self, x, y):
+            a = self.a(x).view(33, 2, 32)
+            if self.separated:
+                a = a.relu()
+            b = self.b(x)
+            return a, b, self.c(y), self.tail(y)
+
+    quantizer = run_path(str(_frontend(tmp_path, "atlas") / "frontend/torchao_quantizer.py"))["quantizer"]
+    model = Projections().eval()
+    with torch.no_grad():
+        model.b.weight.mul_(8)
+    x = torch.randn(33, 35, generator=torch.Generator().manual_seed(7))
+    args = x, x.clone()
+    source = torch.export.export(model, args)
+    for recipe in ("tile_static", "tile_dynamic"):
+        rule = quantizer("mxu1_matmul", calibration_samples=[args], recipe=recipe)
+        graph, sites = rewrite(source, rule)
+        changed = x * .25, x * 2
+        expected = graph(*changed)
+        # Two row tiles, three column tiles and the respective scale columns.
+        capacity = 5 * 32 * 64 + (6 + (3 if recipe == "tile_static" else 6)) * 2048
+        devices = rule.outline_linears(graph, group_bytes=capacity)
+        assert [len(device.chains) for device in devices] == [6, 2, 2]
+        assert devices[0].source_sites == tuple(s["site"] for s in sites[:2])
+        seen = []
+
+        def execute(op, inputs, outputs, seen=seen):
+            seen.append(len(inputs))
+            return op(*inputs)
+
+        values = replay_outlined(graph, changed, devices, execute)
+        assert all(torch.equal(a, b) for a, b in zip(values, expected, strict=True))
+        assert seen[0] == (13 if recipe == "tile_static" else 16)
+        graph, _ = rewrite(source, rule)
+        assert len(rule.outline_linears(graph, group_bytes=capacity - 1)) == 4
+        graph, _ = rewrite(torch.export.export(Projections(separated=True).eval(), args), rule)
+        assert len(rule.outline_linears(graph, group_bytes=capacity)) == 4
+        graph, _ = rewrite(source, rule)
+        first = next(n for n in graph.graph.nodes if n.op == "call_module")
+        first.kwargs = {"scales": (-1, (0, 0))}
+        with pytest.raises(ValueError, match="linear scales differ"):
+            rule.outline_linears(graph, group_bytes=capacity)
+
+
 def test_outline_live_attention_in_context(tmp_path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
@@ -407,10 +466,11 @@ def test_grouping_requires_explicit_key_value_repetition_and_a_shared_mask(tmp_p
     k, v = (torch.randn(1, 33, 2, 4, generator=gen) for _ in range(2))
     mask = torch.arange(33).expand(1, 1, 2, 33) < 32
     inputs = q, k, v, mask
-    graph, _ = rewrite(torch.export.export(Attention(), inputs), rule)
+    graph, sites = rewrite(torch.export.export(Attention(), inputs), rule)
     changed = q * .5, k, v * 2, mask.roll(1, -1)
     expected = [graph(*args) for args in (inputs, changed)]
     device, = rule.outline_attention(graph, group=True)
+    assert device.source_sites == tuple(s["site"] for s in sites)
     grouped_key = device.program_key()
     calls = []
     hook = device.register_forward_pre_hook(lambda op, args: calls.append(args))

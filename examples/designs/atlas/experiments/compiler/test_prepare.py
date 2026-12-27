@@ -867,6 +867,26 @@ def test_column_tail_cannot_replace_the_longest_recurring_reduction():
     assert "column-tail" in candidates["tail"]["covers"]
 
 
+def test_phase_coverage_counts_source_sites_once_across_images():
+    from types import SimpleNamespace
+
+    import pytest
+    from grader.phase import coverage
+
+    program = SimpleNamespace(name="phase", record={"census": {"float_contractions": 3}})
+    row = {"program": "phase", "shape_mkn": [2, 4, 4], "batch": 3, "application_sites": [2, 7, 9]}
+    study = {"performance_candidates": {"a": row, "b": dict(row, program="other")}}
+    shape = {"shape": ["1", "3", "2", "4"]}
+    sites = [{"site": k, "role": k, "args": [shape], "result": shape} for k in ("qk", "softmax", "pv", "host")]
+    calls = [{"sites": ("qk", "softmax", "pv")}] * 3
+    assert coverage(program, study, sites, calls) == {
+        "source_products": 3, "device_products": 2, "source_macs": 288, "device_macs": 192, "device_softmax": 1,
+    }
+    row["application_sites"].pop()
+    with pytest.raises(ValueError, match="incomplete"):
+        coverage(program, study, sites, calls)
+
+
 def test_workload_source_must_replay_the_captured_phase(tmp_path):
     from types import SimpleNamespace
 

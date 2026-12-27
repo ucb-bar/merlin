@@ -190,7 +190,9 @@ def _match(model, pv, product, group):
     count = 1
     if group and batch and (mask.ndim < 3 or mask.shape[-3] == 1):
         count = math.gcd(_repeated_heads(kt), _repeated_heads(v))
-    return PackedHead(product, shape, scale, count), (q, kt, v, keep), interior
+    device = PackedHead(product, shape, scale, count)
+    device.source_sites = tuple(n.meta["m2m_authored_annotation"]["site"] for n in (qk, softmax, pv))
+    return device, (q, kt, v, keep), interior
 
 
 def outline_attention(model, product, *, group=False):

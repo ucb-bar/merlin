@@ -2,6 +2,7 @@
 
 import itertools
 import math
+import operator
 from collections import Counter
 from functools import cache
 
@@ -275,12 +276,12 @@ class PackedProducts(torch.nn.Module):
 class _Linear(torch.nn.Module):
     """Keep bias and output views outside the packed, calibrated reduction."""
 
-    def __init__(self, product, x, weight, scales):
+    def __init__(self, product, x, width, scales):
         super().__init__()
         self.product = product
         rows = x.numel() // x.shape[-1]
         self.rows = (rows + product.m - 1) // product.m
-        self.cols = (len(weight) + product.n - 1) // product.n
+        self.cols = (width + product.n - 1) // product.n
         depth = (x.shape[-1] + product.k - 1) // product.k
         start = (self.rows + self.cols) * depth
         # Pack each operand panel once. Scale columns follow the two operand grids.
@@ -299,15 +300,65 @@ class _Linear(torch.nn.Module):
         flat = x.reshape(-1, x.shape[-1])
         activation, shifts = scales
         left = list(product._panels(flat, product.m, (activation,) if activation is not None else None))
-        right = list(product._panels(weight, product.n, shifts))
+        # Siblings share the activation. Pack stored weights in place, with each
+        # projection's own calibrated exponents and no concatenated FP32 copy.
+        weights = weight if isinstance(weight, tuple) else (weight,)
+        right = []
+        for w in weights:
+            right.extend(product._panels(w, product.n, shifts[len(right):]))
         args = [panel for _, panels in left + right for panel in panels]
         for (a, _), w in itertools.product(left if activation is None else left[:1], shifts):
             _bound(a + w, product.scale["sum"], "paired exponent outside the numerical contract")
             args.append(_column(_power(a + w), product.n))
         grid = torch.stack(self.device(*args)).reshape(self.rows, self.cols, product.m, product.n)
-        result = grid.transpose(1, 2).reshape(self.rows * product.m, -1)[:len(flat), :len(weight)]
-        value = result.contiguous().reshape(*x.shape[:-1], len(weight)).to(x.dtype)
+        widths = [len(w) for w in weights]
+        result = grid.transpose(1, 2).reshape(self.rows * product.m, -1)[:len(flat), :sum(widths)]
+        value = result.reshape(*x.shape[:-1], -1).to(x.dtype)
+        if isinstance(weight, tuple):
+            return tuple(y.clone(memory_format=torch.contiguous_format) for y in value.split(widths, -1))
+        value = value.contiguous()
         return value if bias is None else value + bias
+
+
+def _projection_runs(nodes, product, capacity):
+    """Only move a sibling across views. Account for one full resident group."""
+    if type(capacity) is not int or capacity < 0:
+        raise ValueError("expected a nonnegative projection storage budget in bytes")
+    run = []
+    width = 0
+    for node in nodes:
+        x, w = node.args[:2]
+        channels = len(w.meta["val"])
+        eligible = (capacity and len(node.args) == 2 and set(node.kwargs) == {"scales"}
+                    and product.source["weight_rows"] == product.n
+                    and channels % product.n == 0 and w.op == "get_attr")
+        if run:
+            first = run[0]
+            cursor = run[-1].next
+            while cursor.target in (torch.ops.aten.view.default, torch.ops.aten.reshape.default):
+                cursor = cursor.next
+            if (not eligible or cursor is not node or x is not first.args[0] or w >= first
+                    or node.kwargs["scales"][0] != first.kwargs["scales"][0]):
+                yield run
+                run = []
+                width = 0
+        if not eligible:
+            yield [node]
+            continue
+        # FP8 input grids, BF16 outputs and expanded BF16 scale columns.
+        shape = x.meta["val"]
+        rows = (shape.numel() // shape.shape[-1] + product.m - 1) // product.m
+        depth = (shape.shape[-1] + product.k - 1) // product.k * product.k
+        factors = rows if node.kwargs["scales"][0] is None else 1
+        width += channels
+        needed = (rows * product.m + width) * depth + 2 * (rows + factors) * product.m * width
+        if run and needed > capacity:
+            yield run
+            run = []
+            width = channels
+        run.append(node)
+    if run:
+        yield run
 
 
 def scaled_quantizer(unit, profile, inputs, samples, role):
@@ -431,9 +482,9 @@ class ModelQuantizer(AuthoredQuantizer):
 
         return outline_attention(model, self.product, group=group)
 
-    def outline_linears(self, model):
+    def outline_linears(self, model, *, group_bytes=0):
         """Expose device calls on the calibrated graph without recalibrating it."""
-        devices = []
+        nodes = []
         for node in model.graph.nodes:
             site = node.meta.get("m2m_authored_annotation", {})
             if (node.op != "call_module" or site.get("status") != "replaced"
@@ -443,10 +494,31 @@ class ModelQuantizer(AuthoredQuantizer):
             scales = site["activation_exponent"], tuple(site["weight_exponents"])
             if node.kwargs.get("scales") != scales:
                 raise ValueError("linear scales differ from the authored calibration")
-            x, weight = (n.meta["val"] for n in node.args[:2])
-            layer = _Linear(self.product, x, weight, scales)
-            model.set_submodule(node.target, layer)
+            nodes.append(node)
+
+        devices = []
+        for run in list(_projection_runs(nodes, self.product, group_bytes)):
+            first = run[0]
+            x = first.args[0]
+            weights = tuple(n.args[1] for n in run)
+            scales = first.kwargs["scales"][0], tuple(s for n in run for s in n.kwargs["scales"][1])
+            layer = _Linear(self.product, x.meta["val"], sum(len(w.meta["val"]) for w in weights), scales)
+            layer.device.source_sites = tuple(n.meta["m2m_authored_annotation"]["site"] for n in run)
+            model.set_submodule(first.target, layer)
             devices.append(layer.device)
+            if len(run) > 1:
+                with model.graph.inserting_before(first):
+                    call = model.graph.call_module(first.target, (x, weights), {"scales": scales})
+                    for i, node in enumerate(run):
+                        part = model.graph.call_function(operator.getitem, (call, i))
+                        part.meta.update(node.meta)
+                        node.replace_all_uses_with(part)
+                for node in run:
+                    model.graph.erase_node(node)
+        if len(devices) != len(nodes):
+            model.graph.lint()
+            model.delete_all_unused_submodules()
+            model.recompile()
         return devices
 
     def annotate(self, model):

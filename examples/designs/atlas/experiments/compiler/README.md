@@ -246,14 +246,17 @@ After selection, use a frozen compiler and a kit prepared with `--performance --
 ```sh
 export MERLIN_LOOP_WORKSPACE=/path/to/frozen/compiler
 python "$kit/grader/phase.py" --bundle "$bundle" --program flow_denoise \
-  --group-heads --out "$TMPDIR/flow-grouped"
+  --group-heads --group-projections --out "$TMPDIR/flow-grouped"
 python "$kit/grader/phase.py" --bundle "$bundle" --program flow_denoise \
   --out "$TMPDIR/flow-split"
 ```
 
-The evaluator checks the prepared PyTorch export, calibrates on its saved inputs and runs the original quantized graph as the reference. It outlines calibrated projections and eligible attention. `--group-heads` shares only explicitly repeated keys and values with a common mask. The rest of the graph stays in PyTorch. Programs with the same tile graph can reuse their compiled image within this run. Every invocation still gets a fresh guarded frame, numerical check and simulation. The next operation receives the device readback.
+The evaluator checks the prepared PyTorch export, calibrates on its saved inputs and runs the original quantized graph as the reference. It outlines calibrated projections and eligible attention. The rest of the graph stays in PyTorch. Programs with the same tile graph can reuse their compiled image within this run. Every invocation still gets a fresh guarded frame, numerical check and simulation. The next operation receives the device readback.
 
-Read `sites.json` for quantizer decisions, `image-*/placed/` for selected interfaces, `call-*/verification.json` for actual launches and `summary.json` for totals. Final outputs must match the quantized computation bit for bit. FP32 errors are separate diagnostics on the calibration observation. The host is untimed, so these totals cover device execution only. This check covers one invocation of one phase. A compilation refusal or a failed check stops the run.
+- `--group-heads` shares explicitly repeated keys and values with a common mask. Each query keeps its own scale.
+- `--group-projections` shares the same activation across adjacent bias-free projections. The weights must occupy complete output panels and keep their individual calibration. The padded operands, output and scale columns must fit the study's storage budget. Compilation still checks the whole image. Omit either option to measure its split control.
+
+Read `sites.json` for quantizer decisions, `image-*/placed/` for selected interfaces, `call-*/verification.json` for actual launches and `summary.json` for totals. `coverage` counts original products and useful MACs once per source site. `device_only` counts executed launches, logical dispatches and issued MACs including padding. Final outputs must match the quantized computation bit for bit. FP32 errors are separate diagnostics on the calibration observation. The host is untimed. This check covers one invocation of one phase. A compilation refusal or a failed check stops the run.
 
 ## Staged RTL optimization for the single product
 
