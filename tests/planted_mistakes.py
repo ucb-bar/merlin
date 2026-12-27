@@ -405,8 +405,22 @@ def _trace(module):
 
 
 def same_trace(original, broken, given):
-    """Identical runs are harmless; different ones may still be right, so they stay unknown."""
-    return True if _trace(original) == _trace(broken) else None
+    """Each consumer needs exactly one completion before its slot can be reused."""
+    expected, actual = _trace(original), _trace(broken)
+    if actual == expected:
+        return True
+    pending = False
+    for name, *_ in actual:
+        if name in ("rolling_window.consume", "rolling_window.consume_group"):
+            if pending:
+                return False
+            pending = True
+        elif name == "rolling_window.complete":
+            if not pending:
+                return False
+            pending = False
+    # A different sequence of row loads might be legal. Do not award a kill without evidence.
+    return False if pending else None
 
 
 def same_product(original, broken, given):
@@ -528,7 +542,7 @@ def _plant(name, checker, slot, mistakes, same, given, test):
     start = time.monotonic()
     with open(os.environ["PLANTED_OUT"], "a") as out:
         for kind, where, broken in mistakes(original, random.Random(_seen[name, test])):
-            if time.monotonic() - start > SECONDS:
+            if SECONDS and time.monotonic() - start > SECONDS:
                 break
             passed = {**given, slot: replace(held, kernel=broken) if slot == "proposal" else broken}
             try:

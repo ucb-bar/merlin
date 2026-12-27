@@ -40,7 +40,8 @@ def plant(folder, blind):
     folder.mkdir()
     env = {**os.environ, "PLANTED_SCHEDULES": "1", "PYTHONHASHSEED": "0", "PLANTED_BLIND": "1" if blind else "",
            "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "src")])}
-    env = {"PLANTED_EACH": "3", "PLANTED_SECONDS": "8", **env}
+    # A fixed sample gives both arms the same mutations independent of runner speed.
+    env = {"PLANTED_EACH": "3", "PLANTED_SECONDS": "0", **env}
 
     def run(source):
         out = folder / f"{Path(source).stem}.jsonl"
@@ -51,7 +52,8 @@ def plant(folder, blind):
         assert done.returncode == 0 or blind and done.returncode == 1, done.stdout[-3000:]
         return [json.loads(line) for line in out.read_text().splitlines()] if out.exists() else []
 
-    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    with ThreadPoolExecutor(max(1, min(4, cpus // 2))) as pool:
         rows = [row for found in pool.map(run, SOURCES) for row in found]
     table = collections.defaultdict(collections.Counter)
     for row in rows:
@@ -79,10 +81,13 @@ def test_planted_mistakes(planted, blind):
     for name, count in sorted(table.items()):
         print(f"  {name.partition(':')[2]:40} {dict(count)}")
     assert set(table) == set(CHECKERS)
+    if directory := os.environ.get("MERLIN_MUTATION_REPORT"):
+        path = Path(directory) / ("bypass.jsonl" if blind else "checked.jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     if blind:
-        # The executors notice wrong schedules on their own, for every checker whose schedules they can run.
-        silent = {name for name, count in table.items() if not count["WRONG"]}
-        assert silent == {"merlin.compiler.target.systolic.spatial.rolling_window:verify_grouped_rolling_window"}
+        # Bypassing each checker must expose at least one independently observable failure.
+        assert all(count["WRONG"] for count in table.values())
     else:
-        assert not [row for row in rows if row["verdict"] == "WRONG"]
+        assert not [row for row in rows if row["verdict"] not in {"refused", "harmless"}]
         assert all(count["refused"] >= 5 for count in table.values())
