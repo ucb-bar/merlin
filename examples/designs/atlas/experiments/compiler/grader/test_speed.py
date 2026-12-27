@@ -104,6 +104,41 @@ def test_repeated_call_refreshes_only_live_spans_and_counts_the_wait_once(tmp_pa
     for log, cycles in ((first, 49), (both, 79), (both, 198)):
         with pytest.raises(ValueError, match="inconsistent"):
             speed.phases(log, cycles, repeated=True)
+    trace = "".join(f"atlas-observe begin={i} end={i+9} cycles=9 retired=8 reason=2\n" for i in range(0, 40, 10))
+    assert speed.phases(both + trace, 49, repeated=True, launches=2)["active_cycles"] == 18
+    with pytest.raises(ValueError, match="activity trace"):
+        speed.phases(both + cold + warm, 49, repeated=True, launches=2)
+
+
+def test_packed_plan_reuses_only_unchanged_ports_and_checks_all_readbacks(tmp_path):
+    design = SimpleNamespace(software={"configuration": {"imem_bytes": 32, "vmem_line_bytes": 4}})
+    slots = [{"address": grade.A_BASE + 4 * i, "bytes": 4} for i in range(4)]
+    image = SimpleNamespace(code=bytes(4), abi={"inputs": slots[:3], "outputs": slots[3:]})
+    plan = [SimpleNamespace(inputs=(0, 1, 2 + i), outputs=(i,)) for i in range(2)]
+    for i in range(2):
+        path = tmp_path / str(i)
+        path.mkdir()
+        # The third input has equal bytes but different SSA identities. Both occupy the same slot.
+        data = b"\x5a" * 4 + b"\x11" * 4 + b"\x22" * 4 + b"\x33" * 4 + bytes([4 + i]) * 4 + b"\x5a" * 4
+        (path / "program.bin").write_bytes(image.code)
+        (path / "expected.bin").write_bytes(data)
+        (path / "final.bin").write_bytes(data)
+    traffic = speed.write_plan(tmp_path, design, plan, [image, image], [1, 2, 3])
+    # The first shared input is loaded once. Only the second may stay across invocations.
+    assert traffic == {"live_bytes": 12, "resident_bytes": 4, "readback_bytes": 8}
+    assert "{0x4040404,0x5050505}" in (tmp_path / "case.h").read_text()
+    with pytest.raises(ValueError, match="ordered outputs"):
+        speed.write_plan(tmp_path, design, plan[::-1], [image, image], [])
+    with pytest.raises(ValueError, match="resident inputs"):
+        speed.write_plan(tmp_path, design, plan, [image, image], [4])
+    plan[1].inputs = (0, 1, 2)
+    changed = data.replace(b"\x11", b"\x88")
+    (path / "expected.bin").write_bytes(changed)
+    with pytest.raises(ValueError, match="unverified launch"):
+        speed.write_plan(tmp_path, design, plan, [image, image], [])
+    (path / "final.bin").write_bytes(changed)
+    with pytest.raises(ValueError, match="shared input changed"):
+        speed.write_plan(tmp_path, design, plan, [image, image], [])
 
 
 def test_soc_score_uses_only_paired_probes_and_preserves_the_qualification_gate(tmp_path, monkeypatch):

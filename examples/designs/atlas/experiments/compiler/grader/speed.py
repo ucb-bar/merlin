@@ -47,33 +47,118 @@ def write_frame(directory, design, image, start, initial, expected, output, size
             or (refresh and initial[off:off + size] != b"\xff" * size)):
         raise ValueError("expected a poisoned output and identical guarded inputs")
     setup = bytearray(initial)
-    live, spans = bytearray(), []
+    spans = []
     previous = start
     for address, length in sorted(refresh):
         if not previous <= address < address + length <= output or (address | length) % 4:
             raise ValueError("expected distinct word-aligned input spans")
         previous = address + length
         offset = address - start
-        spans.append(f"{{{offset // 4},{length // 4},{len(live) // 4}}}")
-        live.extend(initial[offset:offset + length])
+        spans.append((offset, initial[offset:offset + length]))
         # Before either call no live slot may already contain the desired data.
         setup[offset:offset + length] = bytes(x ^ 255 for x in initial[offset:offset + length])
+    call = image, spans, off, size, expected[off:off + size]
+    return _write_programs(directory, design, start, setup, expected, [call], repeated=bool(refresh))
+
+
+def _write_programs(directory, design, start, initial, expected, calls, *, repeated):
+    """Build a single Shuttle invocation. All spans in the Python interface count bytes."""
+    capacity = design.software["configuration"]["imem_bytes"]
+    live, spans, images, words = bytearray(), [], [], []
+    golden = bytearray()
+    arrays = []
+    for i, (program, refresh, offset, size, output) in enumerate(calls):
+        if not 0 < len(program) <= capacity or len(program) % 4:
+            raise ValueError("invalid Atlas program size")
+        first = len(spans)
+        for position, data in refresh:
+            spans.append(f"{{{position // 4},{len(data) // 4},{len(live) // 4}}}")
+            live.extend(data)
+        images.append(f"{{code{i},{first},{len(spans)},{offset // 4},{size // 4}}}")
+        arrays.append((f"code{i}", program, capacity // 4))
+        words.append(str(len(program) // 4))
+        golden.extend(output)
     with (directory / "case.h").open("w") as source:
         print(f"#define FRAME_START {start:#x}UL", file=source)
-        print(f"#define OUTPUT_OFFSET {(output - start) // 4}", file=source)
-        print(f"#define OUTPUT_WORDS {size // 4}", file=source)
-        print(f"#define CALLS {2 if refresh else 1}", file=source)
-        print(f"static const volatile unsigned program_words = {len(image) // 4};", file=source)
+        print(f"#define OUTPUT_WORDS {len(golden) // 4}", file=source)
+        print(f"#define CALLS {2 if repeated else 1}", file=source)
+        print("static const volatile unsigned program_words[] = {" + ",".join(words) + "};", file=source)
         print("static const struct { unsigned offset, words, source; } refresh[] = {"
               + ",".join(spans) + "};", file=source)
-        for name, data in (("program", image), ("initial", setup), ("live", live), ("expected", expected)):
+        arrays.extend((name, data, "") for name, data in (
+            ("initial", initial), ("live", live), ("expected", expected), ("golden", golden)))
+        for name, data, count in arrays:
             values = ",".join(hex(int(word)) for word in np.frombuffer(data, "<u4"))
-            count = capacity // 4 if name == "program" else ""
             print(f"static const uint32_t {name}[{count}] __attribute__((aligned(64))) = {{{values}}};", file=source)
+        print("static const struct { const uint32_t *code; unsigned first, limit, offset, size; } images[] = {"
+              + ",".join(images) + "};", file=source)
     return len(live)
 
 
-def phases(log, cycles, *, repeated):
+def write_plan(directory, design, plan, images, resident):
+    """Share a frame across checked sibling images. A port can survive only at its original address."""
+    start = grade.A_BASE - design.software["configuration"]["vmem_line_bytes"]
+    inputs = {port for group in plan for port in group.inputs}
+    outputs = [port for group in plan for port in group.outputs]
+    if (not plan or outputs != list(range(len(outputs))) or any(type(i) is not int for i in resident)
+            or not set(resident) < inputs or len(set(resident)) != len(resident)):
+        raise ValueError("expected ordered outputs and a proper subset of resident inputs")
+    frames = []
+    owners = {}
+    for index, (group, image) in enumerate(zip(plan, images, strict=True)):
+        path = directory / str(index)
+        if (path / "program.bin").read_bytes() != image.code:
+            raise ValueError("program differs from the qualified image")
+        frame = (path / "expected.bin").read_bytes()
+        if frame != (path / "final.bin").read_bytes() or not frame:
+            raise ValueError("unverified launch output")
+        frames.append(frame)
+        for kind, ports in (("inputs", group.inputs), ("outputs", group.outputs)):
+            for port, slot in zip(ports, image.abi[kind], strict=True):
+                owners.setdefault(slot["address"], set()).add((kind, port))
+
+    # The ABI checker has proved the fixed slot stride and contiguous BF16 outputs.
+    initial = bytearray([0x5a]) * max(map(len, frames))
+    for image in images:
+        for slot in image.abi["outputs"]:
+            offset = slot["address"] - start
+            initial[offset:offset + slot["bytes"]] = b"\xff" * slot["bytes"]
+    expected = initial.copy()
+    calls, state = [], {}
+    pinned = 0
+    for group, image, frame in zip(plan, images, frames, strict=True):
+        refresh = []
+        for port, slot in zip(group.inputs, image.abi["inputs"], strict=True):
+            address = slot["address"]
+            offset = address - start
+            span = slice(offset, offset + slot["bytes"])
+            data = frame[span]
+            if state.get(address) == port:
+                if expected[span] != data:
+                    raise ValueError("shared input changed between images")
+                continue
+            if port in resident and len(owners[address]) == 1:
+                initial[span] = data
+                pinned += len(data)
+            else:
+                refresh.append((offset, data))
+                if address not in state:
+                    initial[span] = bytes(x ^ 255 for x in data)
+            expected[span] = data
+            state[address] = port
+        results = image.abi["outputs"]
+        for slot in results:
+            state[slot["address"]] = None
+        offset = results[0]["address"] - start
+        size = sum(slot["bytes"] for slot in results)
+        result = frame[offset:offset + size]
+        expected[offset:offset + size] = result
+        calls.append((image.code, refresh, offset, size, result))
+    live = _write_programs(directory, design, start, initial, expected, calls, repeated=True)
+    return {"live_bytes": live, "resident_bytes": pinned, "readback_bytes": sum(c[3] for c in calls)}
+
+
+def phases(log, cycles, *, repeated, launches=1):
     """Use Shuttle's rdcycle boundaries. The poll already spans device execution and DMA."""
     setup, = re.findall(r"atlas-setup cycles=(\d+)", log)
     rows = re.findall(r"atlas-call stage=(\d+) upload=(\d+) launch_wait=(\d+) readback=(\d+)", log)
@@ -86,20 +171,23 @@ def phases(log, cycles, *, repeated):
     # Its interval is inside the poll. It never contributes an extra score term.
     if "atlas-observe" in log:
         samples = re.findall(r"atlas-observe begin=(\d+) end=(\d+) cycles=(\d+) retired=(\d+) reason=(\d+)", log)
-        if len(samples) != len(timing) or log.count("atlas-observe") != len(samples):
+        if len(samples) != launches * len(timing) or log.count("atlas-observe") != len(samples):
             raise ValueError("incomplete Atlas activity trace")
         previous = 0
-        for row, sample in zip(timing, samples, strict=True):
-            begin, end, active, retired, reason = map(int, sample)
-            if (not previous <= begin < end or end - begin != active or active > row["launch_wait"]
-                    or not retired or reason not in (2, 3)):
-                raise ValueError("inconsistent Atlas activity trace")
-            previous = end
-            profile["active_cycles"] = active
+        for i, row in enumerate(timing):
+            total = 0
+            for sample in samples[i * launches:(i + 1) * launches]:
+                begin, end, active, retired, reason = map(int, sample)
+                total += active
+                if (not previous <= begin < end or end - begin != active or total > row["launch_wait"]
+                        or not retired or reason not in (2, 3)):
+                    raise ValueError("inconsistent Atlas activity trace")
+                previous = end
+            profile["active_cycles"] = total
     return profile
 
 
-def execute(directory, choice, tools, outcome, *, repeated, timeout):
+def execute(directory, choice, tools, outcome, *, repeated, timeout, launches=1):
     host = directory / HOST.name
     host.write_bytes(HOST.read_bytes())
     elf = directory / "host.elf"
@@ -113,7 +201,8 @@ def execute(directory, choice, tools, outcome, *, repeated, timeout):
     if not outcome.passed or not outcome.cycles or outcome.cycles <= 0:
         raise ValueError(f"RTL did not verify {outcome.program}: {outcome.detail}")
     log = (directory / f"{engine.name}.log").read_text()
-    outcome.profile.update(host=phases(log, outcome.cycles, repeated=repeated), host_elf_sha256=sha256_file(elf))
+    outcome.profile.update(host=phases(log, outcome.cycles, repeated=repeated, launches=launches),
+                           host_elf_sha256=sha256_file(elf))
     return outcome
 
 

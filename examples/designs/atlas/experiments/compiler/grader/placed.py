@@ -32,8 +32,10 @@ from merlin.verification import reference
 
 if __package__:
     from . import grade
+    from . import speed as timing
 else:
     import grade
+    import speed as timing
 
 ROOT = Path(__file__).resolve().parents[1]
 ABI = "atlas.oot.tile-abi.v1"
@@ -563,7 +565,8 @@ def compare_residency(design, root, cases, output, runner, pin, receipts, *, nam
     return names[bool(result.dispatch_search["selected_tile_reuse"])]
 
 
-def compare_launches(design, source, data, directory, runner, pin, timeout, whole, compile_group):
+def compare_launches(design, source, data, directory, runner, pin, timeout, whole, compile_group, *,
+                     soc=None, resident=()):
     """Vary only image boundaries. Grade every returned panel against its original golden."""
     from merlin.compiler.schedule.program import compare_tile_plans, tile_plans
 
@@ -600,19 +603,32 @@ def compare_launches(design, source, data, directory, runner, pin, timeout, whol
                 reports.append(result)
             except (RuntimeError, ValueError) as exc:
                 raise TrialUnavailable(f"outputs {group.outputs}: {exc}") from exc
-        return {"cycles": sum(row["cycles"] for row in reports), "launches": len(plan),
-                "logical_dispatches": sum(row["profile"]["logical_dispatches"] for row in reports),
-                "dma_read_bytes": sum(row["profile"]["dma_read_bytes"] for row in reports),
-                "dma_write_bytes": sum(row["profile"]["dma_write_bytes"] for row in reports),
-                "images": [row["compile_sha256"] for row in reports]}
+        receipt = {"launches": len(plan), "images": [row["compile_sha256"] for row in reports]}
+        for key in ("logical_dispatches", "dma_read_bytes", "dma_write_bytes"):
+            receipt[key] = sum(row["profile"][key] for row in reports)
+        if soc is None:
+            return {**receipt, "cycles": sum(row["cycles"] for row in reports)}
+        choice, tools = soc
+        images = [frozen[group.outputs][0] for group in plan]
+        traffic = timing.write_plan(trial, design, plan, images, resident)
+        outcome = engines.Outcome(directory.name, SEEDED, {}, False)
+        timing.execute(trial, choice, tools, outcome, repeated=True, timeout=1800, launches=len(images))
+        return {**receipt, **traffic, **outcome.profile, "cycles": outcome.cycles}
 
-    winner, search = compare_tile_plans(plans, measure)
+    # Each RTL sample is a fresh SoC reset, including the confirmation pair.
+    winner, search = compare_tile_plans(plans, measure, repeats=1 if soc else 3)
     if search["status"] == "no_comparable_measurement":
+        if soc:
+            raise ValueError("no verified pair of Shuttle launch plans")
         # Only the original image is known to have passed the panel.
         winner = plans[0]
         search["selected"] = str(len(full.outputs))
+    scope = {"timing_scope": "device", "runner_sha256": pin}
+    if soc:
+        scope = {"timing_scope": "host+device (packed plan)", "engine_build": soc[0].engine_build,
+                 "harness_source_sha256": sha256_file(timing.HOST), "penguin_sha256": pin}
     write_pretty_json(directory / "launch-search.json", {
-        **search, "timing_scope": "device", "runner_sha256": pin, "source_sha256": sha256_file(source),
+        **search, **scope, "source_sha256": sha256_file(source),
         "groups": [{"inputs": g.inputs, "outputs": g.outputs, "compile_sha256": frozen[g.outputs][0].compile_sha256}
                    for g in winner],
     })
@@ -652,6 +668,12 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
     # the original cache even if this process has a different MERLIN_CACHE.
     private = json.loads((ROOT / "run.json").read_text())["codex"]["deny_read"]
     deny = tuple(ROOT / path for path in private)
+    comparator = None
+    if compare and soc:
+        tools = timing.Tools.find(repo=ROOT)
+        choice = engines.select(design.name, engine="verilator-atlas", tools=tools,
+                                sims=ROOT / "sims", unpinned=unpinned)
+        comparator = choice, tools
 
     def run(compiler, destination, baseline=None):
         def graph(name, interface, data, path, context, protected, timeout):
@@ -662,7 +684,8 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
         def compare_images(name, interface, data, path, whole, compile_group, timeout):
             if whole[0].record["mapping"] != SEEDED or "score_group" not in cases[name] or len(data.goldens) < 2:
                 return
-            selected = compare_launches(design, interface, data, path, runner, pin, timeout, whole, compile_group)
+            selected = compare_launches(design, interface, data, path, runner, pin, timeout, whole, compile_group,
+                                        soc=comparator, resident=cases[name].get("resident_inputs", ()))
             if selected is not None:
                 launches[name] = selected
 
@@ -695,26 +718,25 @@ def evaluate(repo, panel, output, *, speed=False, confirm=False, compare=False, 
            if "rtl_cycles" in row.get("profile", {})}
     if rtl:
         metrics["rtl_cycles_by_case"] = rtl
-    if soc:
-        if __package__:
-            from .speed import placed_panel
-        else:
-            from speed import placed_panel
-
+    if soc and not compare:
         # A failed SoC tier must never report the functional simulator's score.
         result["metrics"] = {"panel_sha256": result["panel_sha256"], "speedup": None}
         if result["passed"]:
             try:
-                placed_panel(design, cases, output, result, seed=record["seed"],
-                             baseline=(base, qualified) if baseline else None,
-                             workload=panel.parent.name == "workload", unpinned=unpinned)
+                timing.placed_panel(design, cases, output, result, seed=record["seed"],
+                                    baseline=(base, qualified) if baseline else None,
+                                    workload=panel.parent.name == "workload", unpinned=unpinned)
             except ValueError as exc:
                 result["passed"] = False
                 result["checks"].append({"name": "soc", "passed": False, "detail": str(exc)})
                 result["summary"] += f". SoC replay failed: {exc}"
-    if result["passed"] and compare:
-        metrics["single_image"] = single_image
-        metrics["selected_launches"] = launches
+    if result["passed"] and comparator:
+        if not launches:
+            raise ValueError("no eligible launch comparisons on this panel")
+        metrics.update(launch_timing_scope="host+device (packed plan)", launch_engine_build=comparator[0].engine_build,
+                       selected_launches=launches)
+    elif result["passed"] and compare:
+        metrics.update(single_image=single_image, selected_launches=launches)
         for program in sorted({cases[name]["program"] for name in runs}):
             group = {name: run for name, run in runs.items() if cases[name]["program"] == program}
             dest = output if program == "ordered_bias_relu" else output / program
@@ -753,8 +775,10 @@ def main():
     mode.add_argument("--compare", action="store_true", help="compare qualified choices on frozen images")
     mode.add_argument("--speed", action="store_true", help="measure a compiler against the qualified seed")
     args = parser.parse_args()
-    if args.soc and (args.compare or args.evaluation not in (None, "workload")):
+    if args.soc and args.evaluation not in (None, "workload"):
         parser.error("--soc measures prepared performance probes or packed calls in --workload")
+    if args.soc and (args.exhaustive or args.single_image):
+        parser.error("--compare --soc varies only the launch boundaries of placed tile programs")
     if args.unpinned and (not args.soc or args.speed):
         parser.error("--unpinned is restricted to unscored --soc diagnostics")
     if (args.exhaustive or args.single_image) and not args.compare:
