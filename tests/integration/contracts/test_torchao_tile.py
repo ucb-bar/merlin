@@ -279,6 +279,7 @@ def test_outline_live_linear_in_context(tmp_path):
     pytest.importorskip("torchao")
     rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
     from merlin.compiler.quantization.capture import export_tiles
+    from merlin.testgen.quantization.authored import replay_outlined
 
     quantizer = run_path(str(_frontend(tmp_path, "atlas") / "frontend/torchao_quantizer.py"))["quantizer"]
     x = torch.ones(1, 33, 35)
@@ -296,16 +297,26 @@ def test_outline_live_linear_in_context(tmp_path):
         expected = [graph(v) for v in (x, live)]
         device, = rule.outline_linears(graph)
         assert not rule.outline_linears(graph)
-        calls = []
-        hook = device.register_forward_pre_hook(lambda op, args, calls=calls: calls.append(args))
+        calls, programs = [], {}
+
+        def execute(op, args, goldens, programs=programs, calls=calls):
+            key = op.program_key()
+            if key not in programs:
+                programs[key] = export_tiles(op, args)
+            calls.append(args)
+            return programs[key][0].module()(*args)
+
         for v, output in zip((x, live), expected, strict=True):
-            assert torch.equal(graph(v), output)
-        hook.remove()
+            result, = replay_outlined(graph, (v,), [device], execute)
+            assert torch.equal(result, output)
+        with pytest.raises(ValueError, match="device readback differs"):
+            replay_outlined(graph, (live,), [device], lambda op, args, goldens: (*goldens[:-1], -goldens[-1]))
+        assert torch.equal(graph(x), expected[0])  # Failure must also remove the hook.
         # Two row panels and two output panels, each spanning two K steps.
         count = {"tensor": 1, "tile_static": 2, "tile_dynamic": 4}[recipe]
         assert len(calls[0]) == 8 + count
         assert torch.equal(calls[0][-1], calls[1][-1]) == (recipe != "tile_dynamic")
-        program, converted = export_tiles(device, calls[0])
+        (program, converted), = programs.values()
         assert "prov.softmax" not in converted.module.attributes
         panels = program.module()(*calls[1])
         assert len(panels) == 4
@@ -400,6 +411,7 @@ def test_grouping_requires_explicit_key_value_repetition_and_a_shared_mask(tmp_p
     changed = q * .5, k, v * 2, mask.roll(1, -1)
     expected = [graph(*args) for args in (inputs, changed)]
     device, = rule.outline_attention(graph, group=True)
+    grouped_key = device.program_key()
     calls = []
     hook = device.register_forward_pre_hook(lambda op, args: calls.append(args))
     for args, output in zip((inputs, changed), expected, strict=True):
@@ -414,6 +426,7 @@ def test_grouping_requires_explicit_key_value_repetition_and_a_shared_mask(tmp_p
         graph, _ = rewrite(torch.export.export(Attention(), args), rule)
         head, = rule.outline_attention(graph, group=True)
         assert head.count == 1
+        assert head.program_key() != grouped_key
 
 
 def test_scaled_attention_keeps_mask_and_per_head_domains(scaled):

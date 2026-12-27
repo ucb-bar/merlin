@@ -331,6 +331,8 @@ def paired(out, spec, functional, bundles, penguin, ordered, performance, worklo
         # These belong to this run. Reusing frontend work must never reuse a simulator result.
         evidence = ["facts/facts.json", "cca.json", "grader/grade.py", "grader/placed.py", "grader/speed.py", "grader/host.c",
                     "sims/functional.json", "sims/cycle-accurate.json"]
+        if tier == "workload":
+            evidence.extend(["grader/phase.py", "starter/frontend/torchao_quantizer.py"])
         record.setdefault("evidence", []).extend(panel_member(root, out / path) for path in evidence)
         panel = root / "panel.json"
         write_pretty_json(panel, {**record, "runner_sha256": runner, "seed": identity.get("seed", 0)})
@@ -604,6 +606,8 @@ def prepare(out, facts, bundles=None, ordered=False, *, performance=False, workl
     graders = ["grade.py", "speed.py", "host.c"]
     if bundles is not None:
         graders.append("placed.py")
+    if workload:
+        graders.append("phase.py")
     for name in graders:
         shutil.copyfile(HERE / "grader" / name, out / "grader" / name)
     for name in ("functional.json", "cycle-accurate.json"):
@@ -702,7 +706,7 @@ if __name__ == "__main__":
     if (args.ordered or args.atlas_core) and args.shared_rhs is None and not args.performance:
         parser.error("--ordered and --atlas-core require --shared-rhs or --performance")
     if args.workload:
-        from performance import configure_replay
+        from merlin.testgen.quantization.authored import configure_replay
 
         configure_replay(args.workload)
     prepare(args.out.resolve(), args.facts.resolve(), args.shared_rhs, args.ordered, performance=args.performance,

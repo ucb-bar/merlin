@@ -1,0 +1,157 @@
+"""Replay a frozen FP32 capture with real device readbacks and an untimed PyTorch host."""
+
+import argparse
+import json
+import os
+from collections import Counter
+from pathlib import Path
+from runpy import run_path
+
+from merlin.api import load_bundle
+from merlin.common import cpu_pool
+from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
+from merlin.compiler.interface.tiles import reference_recipe
+from merlin.compiler.quantization.capture import export_tiles, write_capture
+from merlin.contracts import load_design
+from merlin.oot.engines import declarations
+from merlin.oot.grading import image_panel
+from merlin.oot.repository import hooks
+from merlin.testgen.quantization.authored import (
+    check_source,
+    configure_replay,
+    replay_outlined,
+)
+from merlin.verification.numerical import FloatPolicy, compare, load_program
+from merlin.verification.tile import exact_words
+
+if __package__:
+    from . import placed
+else:
+    import placed
+
+
+def study_for(bundle, program):
+    """Only workloads and recipes sealed at preparation may be replayed."""
+    panel = placed.ROOT / "grader/workload/panel.json"
+    pins = json.loads((placed.ROOT / "grader/held-out.json").read_text())
+    if sha256_file(panel) != pins["workload"]:
+        raise ValueError("workload panel differs from its prepared roster")
+    record, _ = image_panel.load_panel(panel)
+    digest = sha256_file(bundle / "bundle.json")
+    for member in record["evidence"]:
+        path = panel.parent / member["path"]
+        if path.name == "study.json":
+            study = json.loads(path.read_text())
+            if (study["bundle_sha256"] == digest
+                    and study["pytorch_sources"].get(program.name) == program.file_sha256("source.pt2")):
+                return study, record["runner_sha256"]
+    raise ValueError("phase is not part of the prepared workload")
+
+
+def compile_call(repo, design, device, args, expected, directory, protected):
+    source, converted = export_tiles(device, args)
+    bundle = directory / "bundle"
+    write_capture(bundle, "forward", converted, expected, recipe=reference_recipe(design, placed.SEEDED), export=source)
+    result = hooks.lower(repo, bundle, [design], directory / "placed")
+    if not result["ok"] or not result["programs"]["forward"]["check"]:
+        raise ValueError("compiler refused the checked placement")
+    path = directory / "placed/forward"
+    interface = path / "interface.mlir"
+    context = json.loads((path / "context.json").read_text())
+    context["quantization"]["path"] = "recipe.json"
+    context["designs"] = {design.name: str(placed.ROOT / "spec")}
+    image, signature = image_panel.compile_image(repo, interface, design, directory, context, protected, 300)
+    return image, signature, interface
+
+
+def evaluate(repo, bundle, name, out, *, group_heads=False):
+    program = load_bundle(bundle).program(name)
+    study, pin = study_for(bundle, program)
+    design = load_design(placed.ROOT / "spec")
+    runner = declarations.option(placed.ROOT / "sims", "penguin-functional").locate("simulator")
+    if design.sha256 != study["design_sha256"] or sha256_file(runner) != pin:
+        raise ValueError("phase needs the prepared design and runner")
+    private = json.loads((placed.ROOT / "run.json").read_text())["codex"]["deny_read"]
+    protected = (bundle, out, placed.ROOT / "grader", runner.parent, *(placed.ROOT / path for path in private))
+    configure_replay([bundle])
+    import torch
+    from m2m.quantize.authored import rewrite
+
+    data = load_program(bundle, name, io_only=True)
+    source, inputs = check_source(program, data)
+    quantizer = run_path(str(placed.ROOT / "starter/frontend/torchao_quantizer.py"))["quantizer"]
+    policy = study["quantization"]
+    rule = quantizer(placed.SEEDED, calibration_samples=[inputs], recipe=policy["recipe"])
+    if rule.product.source != policy:
+        raise ValueError("generated quantizer differs from the prepared policy")
+    out.mkdir(parents=True)
+    with torch.no_grad():
+        graph, sites = rewrite(source, rule)
+        write_pretty_json(out / "sites.json", sites)
+        # Check the entire transformation against the original quantized computation.
+        expected = torch.utils._pytree.tree_leaves(graph(*(x.clone() for x in inputs)))
+        devices = rule.outline_attention(graph, group=group_heads) + rule.outline_linears(graph)
+    if not devices:
+        raise ValueError("no device computations in the selected phase")
+
+    def raw(value):
+        return value.contiguous().view(torch.uint8).numpy().tobytes()
+
+    images, calls, totals = {}, [], Counter()
+
+    def execute(device, args, goldens):
+        # Reuse a compiled program, never its live frame, readbacks or verdict.
+        key = device.program_key()
+        if key not in images:
+            path = out / f"image-{len(images)}"
+            images[key] = compile_call(repo, design, device, args, goldens, path, protected)
+        image, signature, interface = images[key]
+        destination = out / f"call-{len(calls)}"
+        with cpu_pool.slot(label="simulate phase image"):
+            row = placed.check(image, [raw(x) for x in args], [raw(y) for y in goldens], destination,
+                               runner=runner, runner_sha256=pin, interlocked=False, timeout=300,
+                               design=design, signature=signature, interface=interface)
+        if not row["passed"] or row["launches"] != 1:
+            raise ValueError("phase requires a verified launch per image")
+        profile = row["profile"]
+        counts = ("logical_dispatches", "launches", "issued_macs", "dma_read_bytes", "dma_write_bytes")
+        totals.update({k: profile[k] for k in counts})
+        if "rtl_cycles" in profile:
+            totals["atlas_core_cycles"] += profile["rtl_cycles"]
+        totals["penguin_cycles"] += row["cycles"]
+        calls.append({"image": interface.relative_to(out).parts[0], "compile_sha256": image.compile_sha256,
+                      "verification_sha256": sha256_file(destination / "verification.json")})
+        return tuple(torch.from_numpy(words).view(torch.bfloat16) for words in placed.readbacks(image, design, destination))
+
+    actual = replay_outlined(graph, inputs, devices, execute)
+    outputs = []
+    for value, golden, original in zip(actual, expected, data.goldens, strict=True):
+        if not exact_words(value.numpy(), golden.numpy()):
+            raise ValueError("phase output differs from its quantized PyTorch reference")
+        accuracy = compare(value.numpy(), original, FloatPolicy())
+        outputs.append({"sha256": sha256_bytes(value.numpy().tobytes()),
+                        "fp32": {k: accuracy[k] for k in ("exact", "cosine", "rel_l2", "max_abs") if k in accuracy}})
+    if not calls:
+        raise ValueError("phase produced no checked device calls")
+    report = {"program": name, "bundle_sha256": study["bundle_sha256"], "quantization": policy,
+              "panel_sha256": sha256_file(placed.ROOT / "grader/workload/panel.json"),
+              "group_heads": group_heads, "quantized_exact": True, "outputs": outputs, "images": len(images),
+              "device_only": dict(totals), "calls": calls}
+    write_pretty_json(out / "summary.json", report)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--program", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--group-heads", action="store_true", help="share proven common key, value and mask panels")
+    args = parser.parse_args()
+    repo = Path(os.environ["MERLIN_LOOP_WORKSPACE"]).resolve()
+    report = evaluate(repo, args.bundle.resolve(), args.program, args.out.resolve(), group_heads=args.group_heads)
+    print(json.dumps({k: v for k, v in report.items() if k != "calls"}))
+
+
+if __name__ == "__main__":
+    main()

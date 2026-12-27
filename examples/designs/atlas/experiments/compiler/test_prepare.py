@@ -885,7 +885,8 @@ def test_workload_source_must_replay_the_captured_phase(tmp_path):
     source = torch.export.export(torch.nn.ReLU(), (torch.from_numpy(x),))
     torch.export.save(source, tmp_path / "source.pt2")
     program.record["files"]["source.pt2"] = {}
-    check_source(program, data)
+    replay, arguments = check_source(program, data)
+    assert torch.equal(replay.module()(*arguments), torch.from_numpy(data.goldens[0]))
     data.goldens = [x]
     with pytest.raises(ValueError, match="differs from its capture"):
         check_source(program, data)

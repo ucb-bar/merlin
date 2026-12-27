@@ -73,8 +73,11 @@ def test_host_answer_is_not_a_device_artifact(design, tmp_path):
         grade.verified_image(design, tmp_path, record)
 
 
-def test_device_frame_is_independent_of_golden(design):
-    from placed import frame
+def test_device_frame_is_independent_of_golden(design, tmp_path):
+    from types import SimpleNamespace
+
+    import numpy as np
+    from placed import frame, readbacks
     from xdsl.dialects.builtin import FunctionType, TensorType, bf16
 
     tile = TensorType(bf16, (32, 32))
@@ -87,6 +90,15 @@ def test_device_frame_is_independent_of_golden(design):
     offset = abi["outputs"][0]["address"] - start
     assert initial == other and initial[offset:offset + 2048] == b"\xff" * 2048
     assert expected[offset:offset + 2048] == ones and changed[offset:offset + 2048] == zeros
+
+    # Read actual planes back in port order. Uniform tiles cannot detect a swapped half.
+    signature = FunctionType.from_lists([tile], [tile, tile])
+    abi["outputs"].append(dict(slot, index=1, address=grade.A_BASE + 4096))
+    values = np.arange(2048, dtype="<u2").reshape(2, 32, 32)
+    _, _, result = frame([ones], [x.tobytes() for x in values], abi, signature, design)
+    (tmp_path / "final.bin").write_bytes(result)
+    image = SimpleNamespace(abi=abi, record={"mapping": grade.MAPPING})
+    assert np.array_equal(list(readbacks(image, design, tmp_path)), values)
 
 
 def test_one_image_passes_public_and_fresh_operands(prepared_design, artifact, tmp_path):

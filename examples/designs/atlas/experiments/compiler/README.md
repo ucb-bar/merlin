@@ -239,6 +239,22 @@ Use this kit's `staged.json` for both stages. The workload adds a final tier alo
 
 `grader/workload/performance/study.json` records sites, shapes and selection. `timing.json` records the windows, FP32 replay and reference versions. The [earlier SmolVLA experiment](../../../../../docs/atlas-smolvla-performance.md) used application windows during optimization. Keep its results separate.
 
+### Replay a complete captured phase
+
+After selection, use a frozen compiler and a kit prepared with `--performance --recipe tile_vpu --workload "$bundle"`. Include `--atlas-core` at preparation to require a second simulation on every call. The replay runs independently of the author and promotion gates.
+
+```sh
+export MERLIN_LOOP_WORKSPACE=/path/to/frozen/compiler
+python "$kit/grader/phase.py" --bundle "$bundle" --program flow_denoise \
+  --group-heads --out "$TMPDIR/flow-grouped"
+python "$kit/grader/phase.py" --bundle "$bundle" --program flow_denoise \
+  --out "$TMPDIR/flow-split"
+```
+
+The evaluator checks the prepared PyTorch export, calibrates on its saved inputs and runs the original quantized graph as the reference. It outlines calibrated projections and eligible attention. `--group-heads` shares only explicitly repeated keys and values with a common mask. The rest of the graph stays in PyTorch. Programs with the same tile graph can reuse their compiled image within this run. Every invocation still gets a fresh guarded frame, numerical check and simulation. The next operation receives the device readback.
+
+Read `sites.json` for quantizer decisions, `image-*/placed/` for selected interfaces, `call-*/verification.json` for actual launches and `summary.json` for totals. Final outputs must match the quantized computation bit for bit. FP32 errors are separate diagnostics on the calibration observation. The host is untimed, so these totals cover device execution only. This check covers one invocation of one phase. A compilation refusal or a failed check stops the run.
+
 ## Staged RTL optimization for the single product
 
 The functional stage retains the format and Penguin gates. Its winning image must also pass on the pinned `verilator-atlas` with private inputs before the performance stage can begin. Merlin uses this compiler as the fixed baseline for stage selection and confirmation. The three arms explore data movement and tiling, scheduling and synchronization, and fusion and residency. Each keeps both correctness gates. Merlin can integrate changes across arms, repair a failed confirmation and fall back to the functional compiler.

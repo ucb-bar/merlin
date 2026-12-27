@@ -341,6 +341,16 @@ def check(image, arguments, goldens, destination, *, runner, runner_sha256, inte
     return result
 
 
+def readbacks(image, design, destination):
+    """Unpack the checked BF16 output planes in interface order."""
+    data = (destination / "final.bin").read_bytes()
+    base = grade.A_BASE - design.software["configuration"]["vmem_line_bytes"]
+    m, n, _ = design.software["mappings"][image.record["mapping"]]["tile"]
+    for slot in image.abi["outputs"]:
+        words = np.frombuffer(data, "<u2", count=m * n, offset=slot["address"] - base)
+        yield words.reshape(2, m, n // 2).transpose(1, 0, 2).copy().reshape(m, n)
+
+
 def bind_cover(repo, design, source, data, out, runner, pin, context, protected, timeout, *,
                continuation=None, single_image=False):
     """Bind the selected dispatches and pass each physical readback to the next invocation."""
@@ -370,10 +380,8 @@ def bind_cover(repo, design, source, data, out, runner, pin, context, protected,
             reports.append(check(image, [v.tobytes() for v in values], [golden.tobytes()], dest,
                                  runner=runner, runner_sha256=pin, interlocked=False, timeout=timeout,
                                  design=design, signature=signature, interface=interface))
-            start = image.abi["outputs"][0]["address"] - grade.A_BASE + design.software["configuration"]["vmem_line_bytes"]
-            m, n = golden.shape
-            words = np.fromfile(dest / "final.bin", "<u2", count=m*n, offset=start)
-            return [words.reshape(2, m, n//2).transpose(1, 0, 2).reshape(m, n).view(golden.dtype)]
+            words, = readbacks(image, design, dest)
+            return [words.view(golden.dtype)]
 
         return [id(v) for v in operands], [id(v) for v in chain[-1].results], invoke
 

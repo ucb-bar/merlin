@@ -2,9 +2,7 @@
 
 import argparse
 import itertools
-import json
 import math
-import os
 import runpy
 from pathlib import Path
 
@@ -21,7 +19,7 @@ from merlin.compiler.quantization.capture import (
 )
 from merlin.contracts import load_design
 from merlin.contracts.numerics.recipes import scaled_recipe
-from merlin.testgen.quantization.authored import capture_tiles
+from merlin.testgen.quantization.authored import capture_tiles, configure_replay
 from merlin.testgen.workload.study_geometry import shape_probes
 from merlin.testgen.workload.study_panel import (
     live_products,
@@ -39,21 +37,6 @@ from merlin.verification.design_reference import (
 
 ATLAS = Path(__file__).resolve().parents[2]
 MAPPING = "mxu1_matmul"
-
-
-def configure_replay(captures):
-    """Match model2MLIR capture and the upstream corpus CLI before importing Torch."""
-    profiles = {json.loads((path / "bundle.json").read_text())["environment"]["cpu_capability"] for path in captures}
-    if len(profiles) != 1:
-        raise ValueError("all workload captures must use the same ATen CPU capability")
-    profile, = profiles
-    os.environ.setdefault("ATEN_CPU_CAPABILITY", profile)
-    import torch
-
-    if torch.backends.cpu.get_cpu_capability().lower() != profile:
-        raise ValueError(f"replay these captures with ATEN_CPU_CAPABILITY={profile}")
-    torch.set_num_threads(1)
-    torch.use_deterministic_algorithms(True)
 
 
 def _encode(design, source, lhs, rhs, role, input_peak=None):
