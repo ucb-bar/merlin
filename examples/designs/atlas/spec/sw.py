@@ -103,7 +103,9 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
             permutations=(isa["VTRPOSE_XLU"],), fence=isa["FENCE"], scalar="scalar_register",
             registers=(
                 RegisterSpace(MReg.bank, "mreg", v.sw.tile),
-                RegisterSpace(scale_register, "scale_registers", 1, writable=(2144, 2175)),
+                # ScalarCore.scala at 0079c054 writes the scale file only through SELI and SELD.
+                # CSRFile.scala does not decode ScalarISA's reserved 0x860–0x87f range.
+                RegisterSpace(scale_register, "scale_registers", 1),
                 RegisterSpace(MXU.weights, "mxu{engine}_weights", v.sw.tile),
                 RegisterSpace(MXU.accumulators, "mxu{engine}_accumulator", v.sw.tile),
             ),

@@ -35,6 +35,19 @@ def test_matrix_slots_and_pair_alignment():
             encode(modes, "VRELU", {"source": 2, "destination": 4, field: 3})
 
 
+def test_scale_registers_are_written_by_commands_only():
+    spec = repo_root() / "examples/designs/atlas/spec"
+    traffic = binding_document(spec)
+    assert "scale_registers" not in traffic["register_storage"]["scalar_writable"]
+    design = load_design(spec)
+    writers = {op["id"] for op in design.isa["instructions"] for arg in op.get("register_operands", ())
+               if arg["register_file"] == "e8m0_scale_register" and arg["access"] == "write"}
+    assert writers == {"SELI", "SELD"}
+    for name in writers:
+        effect = traffic["command_effects"][name]["register_files"]["e8m0_scale_register"]
+        assert effect == {"memory": "scale_registers", "rows": "1"}
+
+
 @pytest.mark.parametrize("op, access", [("VLOAD", "reads"), ("VSTORE", "writes")])
 def test_vector_address_uses_signed_word_displacement_and_register_alignment(op, access):
     spec = repo_root() / "examples/designs/atlas/spec"
