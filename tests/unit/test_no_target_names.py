@@ -1,6 +1,8 @@
 """No accelerator selectors or private ISA literals in shared implementation code."""
+import gzip
 import re
 from collections import Counter
+from hashlib import sha256
 from pathlib import Path
 
 from merlin.contracts import load_design
@@ -62,11 +64,19 @@ def test_design_files_have_one_owner():
         assert not (design / "providers").exists()
         for name in ("experiments", "sims", "references", "study", "provenance", "kernels", "publication", "tiles", "providers"):
             assert not (spec / name).exists(), spec / name
+        table_pins = {r["sha256"] for r in load_design(spec).numerics.get("elementwise", {}).values()
+                      if r["rounding"] == "table"}
         for path in design.rglob("*"):
             assert not path.is_symlink(), path
             if path.suffix in {".py", ".c", ".h", ".cpp", ".sh", ".lean", ".S"}:
                 assert path.relative_to(design).parts[0] in {
                     "spec", "sims"
                 }, path
+            if path.is_file() and path.parent == design / "provenance/tables":
+                assert path.suffix == ".gz" and path.stem in table_pins, path
+                with gzip.open(path) as stream:
+                    data = stream.read(131073)
+                assert len(data) == 131072 and sha256(data).hexdigest() == path.stem, path
+                continue
             if path.is_file() and "provenance" in path.relative_to(design).parts:
                 assert path.suffix == ".json" or "license" in str(path.relative_to(design)).lower(), path

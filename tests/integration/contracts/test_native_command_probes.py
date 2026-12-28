@@ -2,8 +2,8 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -108,3 +108,43 @@ def test_application_reduction(tmp_path):
         expected = (directory / "expected.bin").read_bytes()
         assert len(actual) == len(expected) == image["size"]
         assert (actual == expected) == (arm == "program")
+
+
+@pytest.mark.skipif(not os.getenv("MERLIN_TEST_NATIVE_PROBES"), reason="needs a pinned native runner")
+def test_exhaustive_unary_readback(tmp_path):
+    """Replay each ISA-bound table over every BF16 encoding, including internal operations."""
+    import numpy as np
+
+    from merlin.contracts.numerics.elementwise import reference_table
+    from merlin.testgen.qualification.native import image
+
+    runner = Path(os.environ["MERLIN_IMAGE_RUNNER"]).resolve()
+    assert sha256_file(runner) == os.environ["MERLIN_IMAGE_RUNNER_SHA256"]
+    design = load_design("examples/designs/atlas/spec")
+    words = np.arange(65536, dtype="<u2").tobytes()
+    (tmp_path / "input.bin").write_bytes(words)
+    # Each vector register holds 1 KiB. VMEM addresses count four-byte words.
+    dest = len(words) // 4
+    for name, rule in design.numerics["elementwise"].items():
+        if rule["rounding"] != "table":
+            continue
+        op, = [mode["id"] for mode in design.isa["instructions"] for case in mode.get("cases", ())
+               if (case.get("numerical") or {}).get("rule") == name]
+        steps = []
+        for base in range(0, dest, 512):
+            steps.append([
+                ("VLOAD", {"destination": 0, "rs1": base, "offset": 0}),
+                ("VLOAD", {"destination": 1, "rs1": base + 256, "offset": 0}),
+                ("DELAY", {"cycles": 100}),
+                (op, {"destination": 2, "source": 0}),
+                ("DELAY", {"cycles": 150}),
+                ("VSTORE", {"source": 2, "rs1": dest + base, "offset": 0}),
+                ("VSTORE", {"source": 3, "rs1": dest + base + 256, "offset": 0}),
+                ("DELAY", {"cycles": 100}),
+            ])
+        (tmp_path / "program.bin").write_bytes(image(design.isa, steps))
+        subprocess.run([str(runner), "program.bin", "--json", "model.json", "--max-cycles", "300000",
+                        "--vmem", "input.bin@0", "--dump-vmem", f"{name}.bin@{len(words)}:{len(words)}",
+                        "--interlocked"], cwd=tmp_path, check=True, timeout=60)
+        assert json.loads((tmp_path / "model.json").read_text())["halt"] == "ecall"
+        assert (tmp_path / f"{name}.bin").read_bytes() == reference_table(rule), name

@@ -730,13 +730,15 @@ Keep address units explicit. On Gemmini a scratchpad row holds 16 operand bytes 
 
 ### Reuse arithmetic without choosing a schedule
 
-[Atlas numerics](../examples/designs/atlas/spec/nums.py) declares equations and pins exact unary lookup tables by digest. A table maps each unsigned BF16 input word to one little-endian output word, totaling 131,072 bytes. Load the raw files from a trusted source before evaluating table operations.
+[Atlas numerics](../examples/designs/atlas/spec/nums.py) declares equations and pins exact unary lookup tables by digest. A table maps each unsigned BF16 input word to one little-endian output word, totaling 131,072 bytes. Merlin reads verified entries from the numerical cache first. If an entry is absent, it looks up the same digest under bundled designs’ `provenance/tables/` directories. Corrupt entries fail closed. The ten bundled Atlas tables work offline without filling the cache.
+
+To package a new design’s measured outputs, pass a directory of raw or gzip-compressed tables. The importer verifies the full set against `bf16_tables(...)` before writing any output. File names and simulator paths have no semantic meaning.
 
 ```sh
-merlin design import-numerics examples/designs/atlas/spec "$TABLE_DIRECTORY"
+merlin design import-numerics "$DESIGN/spec" "$TABLE_DIRECTORY" --bundle "$DESIGN/provenance/tables"
 ```
 
-The importer checks length, digest and declared sign symmetry. It caches bytes in `out/numerics/` or `MERLIN_NUMERICS_DIR`. The spec itself loads offline. For conversion equations, [BinaryFloat](../src/merlin/contracts/numerics/declarations.py) handles normalized significands. The author specifies subnormals, saturation, rounding, exceptional values and scale application.
+The importer checks length, digest and declared sign symmetry. Without `--bundle` it caches bytes in `out/numerics/` or `MERLIN_NUMERICS_DIR`. The spec itself loads offline. For conversion equations, [BinaryFloat](../src/merlin/contracts/numerics/declarations.py) handles normalized significands. The author specifies subnormals, saturation, rounding, exceptional values and scale application.
 
 ### Unnamed bits and controller state
 

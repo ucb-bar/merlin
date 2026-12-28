@@ -91,6 +91,7 @@ def test_simulator_sensitive_bits_are_reserved(target, form, register, bit):
 def test_unavailable_unary_data_blocks_only_its_consumers(tmp_path, monkeypatch):
     monkeypatch.setenv("MERLIN_NUMERICS_DIR", str(tmp_path / "empty"))
     design = load_design(DESIGNS / "atlas/spec")
+    monkeypatch.setattr("merlin.contracts.authored._DESIGNS", tmp_path)
     report = generate(design, tmp_path / "run")
     required = {name for name, mapping in design.software["elementwise_mappings"].items()
                 if design.numerics["elementwise"][mapping["semantics"]]["rounding"] == "table"}

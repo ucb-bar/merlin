@@ -35,6 +35,20 @@ def bundled_designs():
                  and not p.is_symlink() and not p.parent.is_symlink() and bundled(p))
 
 
+def bundled_table(digest: str) -> Path | None:
+    """Find immutable output words by content, including for detached snapshots."""
+    from merlin.common.digest import is_sha256
+
+    if not is_sha256(digest):
+        raise ValueError("invalid table digest")
+    for name in bundled_designs():
+        root = _DESIGNS / name / "provenance"
+        path = root / "tables" / (digest + ".gz")
+        if not root.is_symlink() and not path.parent.is_symlink() and path.is_file() and not path.is_symlink():
+            return path
+    return None
+
+
 class _Sources(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     """Import one design package from the exact bytes that were hashed."""
 

@@ -23,6 +23,7 @@ def register(subparsers):
     references = subparsers.add_parser("import-numerics", help="check and cache pinned unary data by digest")
     references.add_argument("spec", type=Path)
     references.add_argument("directory", type=Path)
+    references.add_argument("--bundle", type=Path, help="write portable compressed tables here instead of the cache")
     references.set_defaults(func=_checked(_import_numerics))
     lint = subparsers.add_parser("lint", help="check the structure of an authored design without executing it")
     lint.add_argument("spec", type=Path)
@@ -457,7 +458,7 @@ def _machine(args):
 def _import_numerics(args):
     from .numerics.elementwise import import_numerics
 
-    count = import_numerics(load_design(args.spec), args.directory)
+    count = import_numerics(load_design(args.spec), args.directory, bundle=args.bundle)
     print(f"Verified {count} unary references")
 
 

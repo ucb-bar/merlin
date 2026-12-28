@@ -50,11 +50,14 @@ For aligned DMA and vector moves, the analysis reports exact VMEM and matrix-reg
 
 ## Evaluate row operations
 
-Import the seven BF16 tables once from the pinned Penguin checkout. The numerical
-spec records the expected hashes. Only the cache holds raw table data.
+All ten BF16 tables are available offline in [provenance/tables](provenance/tables).
+Seven are exposed as standalone vector mappings. The ISA also defines base-two
+exponential, cube and base-two logarithm as internal operations. Each file contains
+the measured output words for all 65,536 inputs. The file name is the SHA-256 of
+the uncompressed words. See [the measurement pins](provenance/sources.json) and
+[the exhaustive replay](../../../tests/integration/contracts/test_native_command_probes.py).
 
 ```sh
-merlin design import-numerics examples/designs/atlas/spec "$PENGUIN/rtl-math/src/tables"
 merlin design inspect examples/designs/atlas/spec --check-tables
 ```
 

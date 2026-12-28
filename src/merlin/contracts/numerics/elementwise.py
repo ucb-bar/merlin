@@ -1,11 +1,14 @@
 """Portable declarations for elementwise mappings: strict BF16 lanes, saturating byte sums and byte pools."""
 
+import gzip
+import zlib
 from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from merlin.common.digest import is_sha256
 from merlin.contracts.isa.policy import forbidden, refuse
 from merlin.contracts.numerics.arithmetic import floating, signed
-
 
 PREDICATES = {"add": "arith.addf", "multiply": "arith.mulf"}
 ROWS = frozenset({"row_sum_f32_tree_broadcast", "row_max_total_broadcast"})
@@ -46,7 +49,7 @@ def _rounds(row):
 
 def _reference_path(row):
     import os
-    from pathlib import Path
+
     from merlin.common.paths import out_dir
 
     digest = row["sha256"]
@@ -55,47 +58,71 @@ def _reference_path(row):
     return Path(os.environ.get("MERLIN_NUMERICS_DIR") or out_dir() / "numerics") / digest
 
 
+_TABLE_BYTES = 2 << 16
+
+
 def _check_table(row, words):
-    if len(words) != 2 * (1 << 16) or sha256(words).hexdigest() != row["sha256"]:
+    if len(words) != _TABLE_BYTES or sha256(words).hexdigest() != row["sha256"]:
         raise ValueError("unary table length or digest mismatch")
     if row.get("sign_insensitive") and words[:1 << 16] != words[1 << 16:]:
         raise ValueError("the sign bit changes a declared sign-insensitive table")
 
 
+def _words(path: Path) -> bytes:
+    """Decode at most one BF16 domain plus one byte to detect oversized data."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"expected ordinary numerical data at {path}")
+    if path.suffix == ".gz":
+        try:
+            with gzip.open(path) as stream:
+                return stream.read(_TABLE_BYTES + 1)
+        except (gzip.BadGzipFile, EOFError, zlib.error) as error:
+            raise ValueError(f"invalid compressed unary reference {path}") from error
+    with path.open("rb") as stream:
+        return stream.read(_TABLE_BYTES + 1)
+
+
 def reference_table(row):
-    """Resolve data only when materializing or independently evaluating a unary operation."""
+    """Use a verified cache entry or bundled readback. Never mask corrupt data."""
+    from merlin.contracts.authored import bundled_table
+
     path = _reference_path(row)
-    if not path.is_file() or path.is_symlink():
-        raise ValueError(f"missing unary reference {row['sha256']}. Run merlin design import-numerics SPEC DIRECTORY")
-    words = path.read_bytes()
+    if not path.exists() and not path.is_symlink():
+        path = bundled_table(path.name)
+        if path is None:
+            raise ValueError(f"missing unary reference {row['sha256']}. Run merlin design import-numerics SPEC DIRECTORY")
+    words = _words(path)
     _check_table(row, words)
     return words
 
 
-def import_numerics(design, directory):
-    """Match flat, raw u16 files by content. Check the full set before populating the cache."""
-    from pathlib import Path
-    from tempfile import NamedTemporaryFile
-
-    pending = {_reference_path(row): name for name, row in design.numerics.get("elementwise", {}).items()
-               if row.get("rounding") == "table"}
-    if not pending:
+def import_numerics(design, directory: Path, *, bundle: Path | None = None) -> int:
+    """Validate all references, then publish raw cache entries or reproducible gzip files."""
+    rules = {key: row for key, row in design.numerics.get("elementwise", {}).items()
+             if row.get("rounding") == "table"}
+    if not rules:
         raise ValueError("the spec declares no external unary references")
+    pending = {_reference_path(row) for row in rules.values()}
+    digests = {path.name for path in pending}
     found = {}
     for entry in directory.iterdir():
-        if entry.is_symlink() or not entry.is_file() or entry.stat().st_size != 131072:
+        if entry.is_symlink() or not entry.is_file():
             continue
-        data = entry.read_bytes()
-        digest = sha256(data).hexdigest()
-        for dest in pending:
-            if dest.name == digest:
-                found[dest] = data
-    if missing := pending.keys() - found.keys():
-        raise ValueError(f"missing or incorrect numerical data for {sorted(pending[path] for path in missing)}")
-    for row in design.numerics["elementwise"].values():
-        if row.get("rounding") == "table":
-            _check_table(row, found[_reference_path(row)])
-    for dest, data in found.items():
+        if entry.suffix != ".gz" and entry.stat().st_size != _TABLE_BYTES:
+            continue
+        data = _words(entry)
+        if len(data) == _TABLE_BYTES and (digest := sha256(data).hexdigest()) in digests:
+            found[digest] = data
+    missing = [key for key, row in rules.items() if row["sha256"] not in found]
+    if missing:
+        raise ValueError(f"missing or incorrect numerical data for {sorted(missing)}")
+    for row in rules.values():
+        _check_table(row, found[row["sha256"]])
+    for dest in pending:
+        data = found[dest.name]
+        if bundle is not None:
+            dest = bundle / (dest.name + ".gz")
+            data = gzip.compress(data, mtime=0)
         dest.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=dest.parent, delete=False) as f:
             f.write(data)
@@ -103,7 +130,7 @@ def import_numerics(design, directory):
             Path(f.name).replace(dest)
         finally:
             Path(f.name).unlink(missing_ok=True)
-    return len(found)
+    return len(pending)
 
 
 def _nodes(expression):
