@@ -334,6 +334,8 @@ def expand(path, raw):
     task.setdefault("paths", {})["DESIGN"] = spec
     if template == "pilot":
         settings["preparation"], run["grader"] = _panel(evaluation, spec)
+        if evaluation["suite"] == "image-panels":
+            run["oot"]["output"] = "device_image"
     if raw["start"] == "generated":
         _dense(settings, raw, file.parents[1] / "spec")
     settings["start"] = raw["start"]

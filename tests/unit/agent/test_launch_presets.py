@@ -35,6 +35,7 @@ def test_same_smoke_recipe_resolves_each_spec(tmp_path, monkeypatch, sim):
     config = load_config(study.run_config)
     assert config.inputs["DESIGN"] == ROOT.parent / "designs" / design / "spec"
     assert config.oot.target == design
+    assert config.oot.output == ("device_image" if suite == "image-panels" else "llvm")
     if suite != "compiler-panels":
         with pytest.raises(ConfigError, match="compatible evaluator"):
             read_settings(ROOT / "full/el3-no-cca.yaml")
