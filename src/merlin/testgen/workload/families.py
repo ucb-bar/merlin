@@ -196,7 +196,7 @@ def summarize(design, captures):
 
 
 def grading_profile(spec, target):
-    """A grader can derive from its own bundles or reuse a previously emitted receipt."""
+    """Sample from development inputs only. Qualification captures are reserved for final evaluation."""
     import json
     import os
 
@@ -206,8 +206,8 @@ def grading_profile(spec, target):
 
     paths = os.environ.get("MERLIN_FAMILY_BUNDLES")
     receipt = os.environ.get("MERLIN_FAMILY_PROFILE")
-    qualification = os.environ.get("MERLIN_QUALIFY_BUNDLE")
-    if not paths and not receipt and not qualification:
+    development = os.environ.get("MERLIN_DEVELOPMENT_BUNDLE")
+    if not paths and not receipt and not development:
         return None
     if paths and receipt:
         raise ValueError("select either MERLIN_FAMILY_BUNDLES or MERLIN_FAMILY_PROFILE")
@@ -219,16 +219,33 @@ def grading_profile(spec, target):
     design = load_design(directory)
     if design.name != target:
         raise ValueError("sampling design differs from the grading target")
+    held_out = set()
+    for variable in ("MERLIN_QUALIFY_BUNDLE", "MERLIN_UNSEEN_BUNDLE"):
+        if location := os.environ.get(variable):
+            manifest = Path(location) / "bundle.json"
+            if manifest.is_file():
+                held_out.add(sha256_file(manifest))
+
+    def check_source(digest):
+        if digest in held_out:
+            raise ValueError("a held-out bundle cannot supply development sampling patterns")
+
     if paths:
-        return workload_profile(design, paths.split(os.pathsep))
+        sources = paths.split(os.pathsep)
+        for source in sources:
+            check_source(sha256_file(Path(source) / "bundle.json"))
+        return workload_profile(design, sources)
     if not receipt:
-        bundle = load_bundle(qualification)
+        check_source(sha256_file(Path(development) / "bundle.json"))
+        bundle = load_bundle(development)
         if bundle.workload not in {w.get("capture") for w in design.application.get("workloads", ())}:
             return None
         return summarize(design, [capture_profile(design, bundle)])
     profile = json.loads(Path(receipt).read_text())
     if profile.get("schema") != "merlin.testgen.family-profile.v1" or profile.get("design_sha256") != design.sha256:
         raise ValueError("workload profile differs from the grading design")
+    for capture in profile["captures"]:
+        check_source(capture["bundle_sha256"])
     if profile != summarize(design, profile["captures"]):
         raise ValueError("family profile counts differ from its phase observations")
     return profile

@@ -63,7 +63,7 @@ def _test_scope(target, bundle):
         return "aten"
     if {"pytorch-sections", "linked-sections"} & set(bundle.parts):
         return "layer"
-    if {"applications", "resnet50-recipe-validation"} & set(bundle.parts):
+    if "applications" in bundle.parts or any(part.endswith("-recipe-validation") for part in bundle.parts):
         return "model"
     if bundle.parts[:2] == ("numerical", "application"):
         return "op"

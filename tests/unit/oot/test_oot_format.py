@@ -164,6 +164,18 @@ def test_the_probe_catches_shortcuts(tmp_path, cheat, message):
     assert all(message in r.detail for r in result.results), [r.detail for r in result.results]
 
 
+def test_probe_ignores_cosmetic_differences_in_fixed_output(tmp_path):
+    (tmp_path / "compile.json").write_text('{"stages": [{"ir": "final.mlir"}]}')
+
+    def digest(name, value):
+        (tmp_path / "final.mlir").write_text(
+            f'// {name}\nmodule {{ %{name} = arith.constant {value} : i32 loc("{name}":1:1) }}'
+        )
+        return probe._final_digest(tmp_path, 10)
+
+    assert digest("first", 1) == digest("other", 1) != digest("other", 2)
+
+
 def test_the_probe_needs_a_compile_record(tmp_path):
     repo = make_compiler(tmp_path / "r")
     raw = json.loads((repo / "merlin-oot.json").read_text())

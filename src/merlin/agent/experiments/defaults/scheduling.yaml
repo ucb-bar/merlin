@@ -1,4 +1,4 @@
-# MLSys Figure 10 follow-up. MxKxN is the output rows, reduction, and output columns.
+# M, K and N denote output rows, reduction size and output columns.
 parallel: 1
 balance_arms: true
 full_stages: true

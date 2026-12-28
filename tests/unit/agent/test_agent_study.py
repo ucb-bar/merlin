@@ -264,7 +264,7 @@ def test_prepared_study_rejects_stale_inputs(tmp_path):
     study = _study(tmp_path, [{"level": 1}])
     fixture = repo_root() / "tests/fixtures/frontend/int8"
     receipt = tmp_path / "prep.json"
-    environment = {"MERLIN_BUNDLE_RESNET50": "capture", "MERLIN_QUALIFY_BUNDLE": "qualification",
+    environment = {"MERLIN_DEVELOPMENT_BUNDLE": "capture", "MERLIN_QUALIFY_BUNDLE": "qualification",
                    "MERLIN_GEMMINI_FACTS": "facts", "MERLIN_RTL_FACTS": "facts",
                    "MERLIN_PAPER_FIXTURES": "paper"}
     absolute = {key: str(tmp_path / value) for key, value in environment.items()}

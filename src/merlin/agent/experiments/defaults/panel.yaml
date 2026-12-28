@@ -1,6 +1,6 @@
 # Shared evaluator and environment settings for paired compiler studies.
 preparation:
-  development: MERLIN_BUNDLE_RESNET50
+  development: MERLIN_DEVELOPMENT_BUNDLE
   qualification: MERLIN_QUALIFY_BUNDLE
   files:
     MERLIN_RTL_FACTS: facts.json
@@ -60,7 +60,7 @@ run:
       - $MERLIN_PAPER_CAPTURES
       - $MERLIN_PUBLIC_STUDY_TESTS
       - $MERLIN_PUBLIC_FRONTEND_BUNDLE
-      - $MERLIN_BUNDLE_RESNET50
+      - $MERLIN_DEVELOPMENT_BUNDLE
       - $MERLIN_QUALIFY_BUNDLE
     tiers:
       - name: functional-panel
@@ -78,7 +78,7 @@ run:
                --families, *families, --count, "4", --sandbox, --verdict]
       - name: layer-forms  # one program per form the spec allows: count covers them all
         timeout_s: 7200
-        argv: ["{python}", -m, merlin.oot, run, --families, layer, --count, "28", --max-dim, "40",
+        argv: ["{python}", -m, merlin.oot, run, --families, layer, --count, "@layer_count", --max-dim, "40",
                --fidelity, cycle-approx, --sandbox, --timeout, "300", --verdict]
       - name: dense-speed
         timeout_s: 7200
@@ -105,7 +105,7 @@ run:
         measure: true
       - name: model-development
         timeout_s: 7200
-        argv: ["{python}", -m, merlin.oot, qualify, --blocks, --bundle-env, MERLIN_BUNDLE_RESNET50,
+        argv: ["{python}", -m, merlin.oot, qualify, --blocks, --bundle-env, MERLIN_DEVELOPMENT_BUNDLE,
                --qualified-baseline-env, MERLIN_MODEL_BLOCK_TIMING_BASELINE, --runtime-evidence,
                --sites, "2", --seed, "20261212", --fidelity, cycle-approx, --sandbox, --timeout, "900", --verdict]
         measure: true

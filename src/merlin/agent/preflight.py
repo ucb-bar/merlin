@@ -14,7 +14,7 @@ from merlin.common.digest import sha256_bytes, sha256_file
 from merlin.common.text import identifier
 from merlin.verification.numerical import load_arguments
 
-BUNDLE_VARIABLES = ("MERLIN_BUNDLE_RESNET50", "MERLIN_QUALIFY_BUNDLE")
+BUNDLE_VARIABLES = ("MERLIN_DEVELOPMENT_BUNDLE", "MERLIN_QUALIFY_BUNDLE")
 PANEL_VARIABLES = {
     "MERLIN_FUNCTIONAL_PANEL": None,
     "MERLIN_PERFORMANCE_PANEL": None,

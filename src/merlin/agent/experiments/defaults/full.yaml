@@ -62,7 +62,7 @@ run:
                --require-dispatch, biased_direct_convolution, --timeout, "90", --verdict]
       model-development:
         timeout_s: 1800
-        argv: ["{python}", -m, merlin.oot, qualify, --blocks, --bundle-env, MERLIN_BUNDLE_RESNET50,
+        argv: ["{python}", -m, merlin.oot, qualify, --blocks, --bundle-env, MERLIN_DEVELOPMENT_BUNDLE,
                --qualified-baseline-env, MERLIN_MODEL_BLOCK_TIMING_BASELINE, --runtime-evidence,
                --sites, "4", --seed, "20261212", --fidelity, cycle-approx, --sandbox, --timeout, "300", --verdict]
       functional-full:

@@ -6,7 +6,7 @@ arrives as one int8 window operation on a padded NCHW image, followed by a float
 (``sitofp``, the activation scale, the per-channel weight scale, the bias add), and the
 blocks add residuals, apply ReLU, quantize back to int8 (``roundeven``, clamp), max-pool,
 average-pool and finish with a fully connected layer. A compiler graded on products alone
-can win every product and still lose the model to that work (see the compiler study's grader README).
+can win every product and still lose the model to that work.
 
 Each family here writes a program in the same prepared form as the model, op for op, at
 generated extents scaled to fit ``max_dim``:
@@ -418,20 +418,37 @@ def draw_conv(rng: random.Random, max_dim: int, observations=()) -> dict:
             "w": _input_size(rng, wo, kernel, stride)}  # fmt: skip
 
 
-def layer_forms(design=None, mapping: str = "matmul") -> list[tuple]:
-    """Every (window, bias, exit, relu, columns per factor) that ``design``'s readouts of ``mapping`` state.
+def layer_forms(design=None, mapping: str | None = None) -> list[tuple]:
+    """Enumerate signed-byte layer programs from each mapping's own physical exits."""
+    from merlin.contracts.numerics.formats import mapping_formats
 
-    Without a design: every form a program can take, with one factor per 16 columns.
-    """
-    rows = [{"scale": 1, "relu": 1, "bias_preload": 1, "scale_columns": 16}]
-    if design is not None:
-        rows = design.software.get("readout_bindings", {}).get(mapping, {}).values()
-    stated = {key.partition("_after")[0]: value for row in rows for key, value in row.items()}
-    exits = [("raw", False)] + [(name, relu) for name, need in (("clamp", "scale"), ("scale", "scale"),
-                                                                 ("scales", "scale_columns")) if need in stated
-                                for relu in ((False, True) if "relu" in stated else (False,))]
-    return [(window, bias, name, relu, stated.get("scale_columns", 0)) for window in (False, True)
-            for bias in ((False, True) if "bias_preload" in stated else (False,)) for name, relu in exits]
+    if design is None:
+        # A standalone source probe assumes no device epilogue or scale grouping.
+        return [(window, False, "raw", False, 0) for window in (False, True)]
+
+    forms = []
+    for name, bindings in design.software.get("readout_bindings", {}).items():
+        if mapping is not None and name != mapping:
+            continue
+        report = mapping_formats(design, name)
+        roles = report["roles"]
+        if report["arithmetic_limitation"] or roles["operand"]["bits"] != 8 or roles["accumulator"]["bits"] != 32:
+            continue
+        adapter = report["static_int8_adapter"]
+        scaled = bindings.get(adapter["readout"], {})
+        columns = scaled.get("scale_columns", 0)
+        exits = [("raw", False)] if adapter["bound_accumulator_exit"] else []
+        if scaled:
+            for exit_name in ("clamp", "scale", "scales"):
+                if exit_name == "scales" and not columns:
+                    continue
+                exits.append((exit_name, False))
+                if "relu_after_narrow" in scaled:
+                    exits.append((exit_name, True))
+        bias_options = (False, True) if any(row.get("bias_preload") for row in bindings.values()) else (False,)
+        forms.extend((window, bias, exit_name, relu, columns) for window in (False, True)
+                     for bias in bias_options for exit_name, relu in exits)
+    return list(dict.fromkeys(forms))
 
 
 def layer_program(shape: dict) -> str:

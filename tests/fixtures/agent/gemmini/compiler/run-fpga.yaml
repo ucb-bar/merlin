@@ -14,7 +14,7 @@ grader:
       - --whole-phase
       - --verdict
       - --bundle-env
-      - MERLIN_BUNDLE_RESNET50
+      - MERLIN_DEVELOPMENT_BUNDLE
       - --fidelity
       - fpga-sim
       - --max-cycles

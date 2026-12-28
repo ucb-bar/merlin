@@ -29,8 +29,8 @@ checks, for every program:
   target dialect remain;
 - every conversion pass is reported.
 
-Across programs, the final IR must differ between programs of different shapes:
-a "compiler" that ignores its input and emits one fixed kernel fails.
+The probe flags identical parsed IR across different shapes. This smoke check
+cannot establish numerical correctness or dependence on the input values.
 
 Programs are drawn from ``families`` (default: the manifest's ``accepts``) with
 ``seed`` (default: ``$MERLIN_EVAL_SEED``, which final grading tiers receive, else
@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import random
 import shutil
@@ -247,6 +248,8 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
 
         path = design_path(unit, design)
         layers = families.layer_forms(load_design(path) if path.is_dir() else None)
+        if count and not layers:
+            raise ValueError("layer probes require a supported signed-byte readout")
     for i in range(count):
         kind = kinds[i % len(kinds)]
         if kind == "dispatch_elementwise":
@@ -264,17 +267,24 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                                         shape, kind, design=design, interface=True))
                 continue
             if operation == MAX_POOL:
-                while True:  # until the unit's store takes the window
-                    size, stride = rng.randint(1, 4), rng.randint(1, 4)
-                    shape = {"height": rng.randint(size, max(size, max_dim)), "width": rng.randint(size, max(size, max_dim)),
+                from merlin.contracts.isa.operands import pooling_rows
+
+                limit = min(max_dim, math.isqrt(pooling_rows(selected.isa, row["storage"])))
+                candidates = [(s, t) for s in range(1, limit + 1) for t in range(1, limit + 1)]
+                rng.shuffle(candidates)
+                last_error = None
+                for size, stride in candidates:
+                    shape = {"height": rng.randint(size, max_dim), "width": rng.randint(size, max_dim),
                              "channels": rng.randint(1, max_dim), "size": size, "stride": stride}
                     window = Window2D((1, shape["height"], shape["width"], shape["channels"]), (size, size),
                                       (stride, stride), (1, 1), tuple(rng.randrange(size) for _ in range(4)))
                     try:
                         text = pool_witness(selected, name, window)
                         break
-                    except InterfaceError:
-                        continue
+                    except InterfaceError as error:
+                        last_error = error
+                else:
+                    raise InterfaceError(f"{name}: no sampled pool window passed the store checks") from last_error
                 programs.append(Program(f"{kind}_{name}_{operation}_{i}", text, shape, kind, design=design, interface=True))
                 continue
             rows = row["max_rows"] if set(row["instruction"]) == {"id"} else rng.randint(1, min(max_dim, row["max_rows"]))
@@ -397,10 +407,10 @@ def probe(
 
 def _require_input_dependence(report: ProbeReport) -> None:
     compiled = [r for r in report.results if r.passed]
-    shapes = {tuple(r.shape.values()) for r in compiled}
+    shapes = {tuple(sorted(r.shape.items())) for r in compiled}
     if len(shapes) > 1 and len({r.final_ir_sha256 for r in compiled}) == 1:
         for r in compiled:
-            r.passed, r.detail = False, "the final IR is identical for every program: the output ignores the input"
+            r.passed, r.detail = False, "the final IR is identical for every program across distinct shapes"
 
 
 def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
@@ -471,7 +481,7 @@ def _compile(repo: Path, manifest: Manifest, plan, program: Program, timeout_s: 
             detail = f"compiled without what Merlin refused: {json.dumps(refused)}"
         else:
             detail = error
-        return Result(program.name, program.shape, not error, detail, seconds, None if error else _final_digest(out))
+        return Result(program.name, program.shape, not error, detail, seconds, None if error else _final_digest(out, timeout_s))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -493,9 +503,23 @@ def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> CompileSan
     return CompileSandbox(tuple(sorted(path for path in denied if not denied.intersection(path.parents))), write)
 
 
-def _final_digest(out: Path) -> str | None:
+def _final_digest(out: Path, timeout_s: float) -> str:
+    """Hash parsed operations without comments, source locations or SSA name hints."""
+    from merlin.common.digest import sha256_text
+    from merlin.compiler.frontend import ir
+
     record = json.loads((out / "compile.json").read_text())
-    return hashlib.sha256((out / record["stages"][-1]["ir"]).read_bytes()).hexdigest()
+    text = (out / record["stages"][-1]["ir"]).read_text()
+    module = ir.parse_stage(text, timeout=timeout_s)
+    for op in module.walk():
+        for result in op.results:
+            result.name_hint = None
+        for region in op.regions:
+            for block in region.blocks:
+                block.name_hint = None
+                for arg in block.args:
+                    arg.name_hint = None
+    return sha256_text(ir.print_generic(module))
 
 
 __all__ = [

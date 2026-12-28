@@ -42,7 +42,7 @@ codex:
 grader:
   snapshot: true
   private_inputs:
-  - $MERLIN_BUNDLE_RESNET50
+  - $MERLIN_DEVELOPMENT_BUNDLE
   - $MERLIN_QUALIFY_BUNDLE
   - $MERLIN_PAPER_FIXTURES
   - $MERLIN_PAPER_CAPTURES
@@ -213,7 +213,7 @@ grader:
     - --fidelity
     - functional
     - --bundle-env
-    - MERLIN_BUNDLE_RESNET50
+    - MERLIN_DEVELOPMENT_BUNDLE
     - --timeout
     - '3600'
     - --sandbox
@@ -301,7 +301,7 @@ grader:
     - qualify
     - --verdict
     - --bundle-env
-    - MERLIN_BUNDLE_RESNET50
+    - MERLIN_DEVELOPMENT_BUNDLE
     - --sites
     - all
     - --max-macs
@@ -324,7 +324,7 @@ grader:
     - grade
     - --verdict
     - --bundle-env
-    - MERLIN_BUNDLE_RESNET50
+    - MERLIN_DEVELOPMENT_BUNDLE
     - --granularity
     - block
     - --fidelity
@@ -345,7 +345,7 @@ grader:
     - --stitched
     - --verdict
     - --bundle-env
-    - MERLIN_BUNDLE_RESNET50
+    - MERLIN_DEVELOPMENT_BUNDLE
     - --granularity
     - block
     - --fidelity
@@ -467,7 +467,7 @@ grader:
     - --verdict
     - --blocks
     - --bundle-env
-    - MERLIN_BUNDLE_RESNET50
+    - MERLIN_DEVELOPMENT_BUNDLE
     - --fidelity
     - cycle-approx
     - --sites

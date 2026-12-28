@@ -142,14 +142,45 @@ def _layer(shape, image, weights, bias=None):
     return np.clip(sums, -128, 127).astype(np.int8)
 
 
+def test_layer_tier_counts_only_declared_readouts(monkeypatch):
+    design = load_design(GEMMINI)
+    sw = design.software
+    sw["mappings"]["product"] = sw["mappings"].pop("matmul")
+    for case in design.application["matmuls"]:
+        case["mapping"] = "product"
+    bindings = sw["readout_bindings"].pop("matmul")
+    sw["readout_bindings"]["product"] = {"raw": {"control": bindings["raw"]["control"]}}
+    assert families.layer_forms(design) == families.layer_forms() == [
+        (False, False, "raw", False, 0), (True, False, "raw", False, 0)]
+    monkeypatch.setattr("merlin.contracts.load_design", lambda path: design)
+    study = read_settings(GEMMINI.parents[2] / "experiments/full/el2-framework.yaml")["run"]
+    tier, = (row["argv"] for row in study["grader"]["tiers"] if row["name"] == "layer-forms")
+    assert tier[tier.index("--count") + 1] == "2"
+
+
+def test_unsatisfiable_pool_probes_stop_with_the_store_error(monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.compiler.interface import InterfaceError
+
+    def reject(*args):
+        raise InterfaceError("unavailable store")
+
+    monkeypatch.setattr("merlin.compiler.interface.elementwise.pool_witness", reject)
+    with pytest.raises(InterfaceError, match="no sampled pool") as failure:
+        draw(16, 1, kinds=("dispatch_elementwise",), unit="gemmini", design=GEMMINI,
+             manifest=SimpleNamespace(outlined_dispatches=True))
+    assert str(failure.value.__cause__) == "unavailable store"
+
+
 def test_layers_cover_every_form_the_spec_allows_and_compute_it():
     design = load_design(GEMMINI)
     forms_ = families.layer_forms(design)
-    assert len(set(forms_)) == len(forms_) == 28 and len(families.layer_forms()) == 28
+    assert len(set(forms_)) == len(forms_) == 28
     assert (True, True, "clamp", False, 16) in forms_  # the paper's convolutions
     study = read_settings(GEMMINI.parents[2] / "experiments/full/el2-framework.yaml")["run"]
     tier, = (row["argv"] for row in study["grader"]["tiers"] if row["name"] == "layer-forms")
-    assert int(tier[tier.index("--count") + 1]) >= len(forms_)
+    assert int(tier[tier.index("--count") + 1]) == len(forms_)
     assert all("layer-forms" in stage["tiers"] for stage in study["stages"])
     drawn = draw(len(forms_), 3, kinds=("layer",), max_dim=24, unit="gemmini", design=GEMMINI)
     assert {p.shape.get("packed") for p in drawn} == {None, 0, 1}

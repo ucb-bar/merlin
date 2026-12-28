@@ -56,7 +56,16 @@ def test_agent_probe_and_manifest_use_the_same_profile(tmp_path, monkeypatch):
     bundle = FIXTURES / "session-int8"
     expected = workload_profile(design, [bundle])
     monkeypatch.setenv("MERLIN_OOT_DESIGN", str(spec))
+    monkeypatch.delenv("MERLIN_FAMILY_PROFILE", raising=False)
+    monkeypatch.delenv("MERLIN_FAMILY_BUNDLES", raising=False)
+    monkeypatch.delenv("MERLIN_DEVELOPMENT_BUNDLE", raising=False)
     monkeypatch.setenv("MERLIN_QUALIFY_BUNDLE", str(bundle))
+    unprofiled, = draw(1, 3, kinds=("fc",), unit=design.name)
+    assert unprofiled.sampling == {"basis": "generic_coverage", "profile_sha256": None}
+    monkeypatch.setenv("MERLIN_DEVELOPMENT_BUNDLE", str(bundle))
+    with raises(ValueError, contains="held-out bundle"):
+        draw(1, 3, kinds=("fc",), unit=design.name)
+    monkeypatch.setenv("MERLIN_QUALIFY_BUNDLE", str(tmp_path / "unavailable"))
     repo = make_compiler(tmp_path / "backend")
     report = probe(repo, count=2, seed=3, families=("fc", "conv"))
     assert [p["sampling"]["basis"] for p in report.programs] == ["workload_frequency", "generic_coverage"]
@@ -65,6 +74,10 @@ def test_agent_probe_and_manifest_use_the_same_profile(tmp_path, monkeypatch):
     write_pretty_json(path, expected)
     monkeypatch.setenv("MERLIN_FAMILY_PROFILE", str(path))
     assert report.programs == [p.describe() for p in draw(2, 3, kinds=("fc", "conv"), unit=design.name)]
+    monkeypatch.setenv("MERLIN_UNSEEN_BUNDLE", str(bundle))
+    with raises(ValueError, contains="held-out bundle"):
+        draw(1, 3, kinds=("fc",), unit=design.name)
+    monkeypatch.delenv("MERLIN_UNSEEN_BUNDLE")
     changed = json.loads(path.read_text())
     changed["patterns"]["fc"][0]["count"] += 1
     write_pretty_json(path, changed)

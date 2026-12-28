@@ -253,6 +253,14 @@ def expand(path, raw):
             return {key: bind(v) for key, v in value.items()}
         if isinstance(value, list):
             return [bind(v) for v in value]
+        if value == "@layer_count" and value not in bindings:
+            from merlin.contracts import load_design
+            from merlin.oot.grading.families import layer_forms
+
+            count = len(layer_forms(load_design(file.parents[1] / "spec")))
+            if not count:
+                raise ConfigError("the layer tier requires a supported signed-byte readout")
+            bindings[value] = str(count)
         return bindings.get(value, value)
 
     settings = bind(settings)

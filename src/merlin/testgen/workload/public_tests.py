@@ -51,7 +51,10 @@ def _layers(design: Path):
     from merlin.oot.grading.probe import draw
 
     loaded = load_design(design)
-    return draw(len(layer_forms(loaded)), 0, kinds=("layer",), max_dim=40, unit=loaded.name, design=design)
+    count = len(layer_forms(loaded))
+    if not count:
+        return []
+    return draw(count, 0, kinds=("layer",), max_dim=40, unit=loaded.name, design=design)
 
 
 def validate(source: Path) -> dict[str, str]:
