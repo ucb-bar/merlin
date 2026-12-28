@@ -14,5 +14,6 @@ def describe(design):
     slots = {name: rule["slots"] for name, rule in design.isa.get("controllers", {}).items()
              if rule["kind"] == "launch"}
     return dict(issue_order=sw.get("programming", {}).get("issue_order"),
+                register_holds=timing.get("register_holds", {}),
                 issue_period=timing.get("issue_period"), products=products, transfers=transfers,
                 launch_slots=slots, scope="declared limits only", observed_overlap="unmeasured")

@@ -439,11 +439,20 @@ class Design:
         timing = self.software.get("timing")
         if timing is None:
             return
-        if (not isinstance(timing, dict) or set(timing) != {"issue_period", "transfers", "mappings"}
+        if (not isinstance(timing, dict) or set(timing) - {"register_holds"} != {"issue_period", "transfers", "mappings"}
                 or not set(timing["mappings"]) <= set(self.software["mappings"]) or not set(timing["transfers"]) <= set(instructions)
                 or self.software["programming"].get("hazard_policy") != "software_scheduled"):
             raise ValueError("timing states the issue period, transfers and mappings of a software-scheduled design")
         cycles = {"issue_period": timing["issue_period"], **timing["transfers"]}
+        holds = timing.get("register_holds", {})
+        if not isinstance(holds, dict) or not holds.keys() <= instructions.keys():
+            raise ValueError("register timing needs known instructions")
+        for name, fields in holds.items():
+            registers = {r["field"] for r in instructions[name].get("register_operands", ())
+                         if r["register_file"] in self.isa.get("state", {})}
+            if not fields or not isinstance(fields, dict) or not fields.keys() <= registers:
+                raise ValueError(f"{name}: expected timing for a declared register operand")
+            cycles.update({f"{name}.{field}": count for field, count in fields.items()})
         for name, unit in timing["mappings"].items():
             flags = {"serialize_weight_fill", "serialize_accumulator_fill"}
             if set(unit) != set(UNIT_TIMING) | flags or any(type(unit[flag]) is not bool for flag in flags):

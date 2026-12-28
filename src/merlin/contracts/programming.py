@@ -379,6 +379,7 @@ class SoftwareTarget:
     address_spaces: Record = field(default_factory=dict)      # beyond the host and the memories
     issue_period: int | None = None                         # cycles between commands, when software places waits
     transfer_cycles: Record = field(default_factory=dict)     # cycles until the next move of this kind can start
+    register_holds: dict[str, dict[str, int]] = field(default_factory=dict)  # issue to release, by operand
     extra: Record = field(default_factory=dict)               # optional views, by record key
 
     resources: tuple[Resource, ...] = ()
@@ -434,8 +435,12 @@ class SoftwareTarget:
 
     def timing(self) -> Record:
         units = {unit.name: unit.tracker.record() for unit in self.dot if unit.tracker}
-        return {"timing": {"issue_period": self.issue_period, "transfers": self.transfer_cycles,
-                           "mappings": units}} if units else {}
+        if not (units or self.register_holds):
+            return {}
+        timing = {"issue_period": self.issue_period, "transfers": self.transfer_cycles, "mappings": units}
+        if self.register_holds:
+            timing["register_holds"] = self.register_holds
+        return {"timing": timing}
 
     def software(self, parameters: Record) -> Record:
         """The ``sw`` view of the design record."""
