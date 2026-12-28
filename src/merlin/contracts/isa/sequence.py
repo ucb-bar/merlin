@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import ClassVar
 
@@ -22,10 +23,16 @@ class Setup:
         bound: dict[str, str] = {}
         for group in (*(g.roles for g in groups), roles):
             for role, name in group.items():
-                if not role.isidentifier() or role.startswith("_") or not name.isidentifier():
+                if (
+                    not role.isidentifier()
+                    or role.startswith("_")
+                    or not name.isidentifier()
+                ):
                     raise ValueError("expected named setup ports and commands")
                 if role in bound or name in bound.values():
-                    raise ValueError(f"duplicate controller port or command {role}={name}")
+                    raise ValueError(
+                        f"duplicate controller port or command {role}={name}"
+                    )
                 bound[role] = name
         self.roles: Mapping[str, str] = MappingProxyType(bound)
 
@@ -48,7 +55,22 @@ class Registers:
         return self._groups[role]
 
 
-class Sequence(ABC):
+@dataclass(frozen=True, kw_only=True)
+class Stage:
+    """One part of a launch. Equation order is data dependence, never a timing claim."""
+
+    equations: Equations = field(default_factory=Equations)
+    counts: Mapping[str, Scalar] = field(default_factory=Equations)
+    reads: Record | None = None
+    writes: Record | None = None
+
+    def __post_init__(self) -> None:
+        for effect in (self.reads, self.writes):
+            if effect is not None and not isinstance(effect.get("regions"), list):
+                raise ValueError("expected a footprint with explicit regions")
+
+
+class Sequencer(ABC):
     """A sequencer samples its own setup registers. Only silicon-defined behavior belongs here.
 
     Keep internal command counts independent of host traffic. A command with
@@ -60,18 +82,56 @@ class Sequence(ABC):
     setup: ClassVar[Setup | None] = None
     source: ClassVar[str]
     when: ClassVar[Formula]
-    counts: ClassVar[Mapping[str, Scalar]]
     overwrites: ClassVar[Mapping[str, Scalar]]
     constants: ClassVar[Equations]
 
     def __init__(self, isa: InstructionCatalog) -> None:
-        named = next((group.ports for rule, group in isa.sequencers if rule.launch.name == self.command), {})
+        named = next(
+            (
+                group.ports
+                for rule, group in isa.sequencers
+                if rule.launch.name == self.command
+            ),
+            {},
+        )
         if named and self.setup is not None:
             raise ValueError("declare setup ports once, on the ISA or on the sequence")
         self.registers = Registers(isa, self.command, self.setup or Setup(**named))
 
     @abstractmethod
     def inputs(self) -> LoopInputs: ...
+
+    @abstractmethod
+    def stages(self) -> tuple[Stage, ...]: ...
+
+    def expand(self) -> Launch:
+        if not self.source or not isinstance(self.when, Formula):
+            raise ValueError("expected a sourced sequence and a symbolic launch guard")
+        stages = self.stages()
+        # Never flatten different guards or silently turn an omitted effect into no traffic.
+        reads = [s.reads for s in stages if s.reads is not None]
+        writes = [s.writes for s in stages if s.writes is not None]
+        if len(reads) != 1 or len(writes) != 1:
+            raise ValueError(
+                "declare exactly one read and one write footprint per launch"
+            )
+        return Launch(
+            source=self.source,
+            inputs=self.inputs(),
+            constants=dict(self.constants),
+            equations=(Equations(*(s.equations for s in stages)),),
+            when=self.when,
+            counts=Equations(*(s.counts for s in stages)),
+            overwrites=dict(self.overwrites),
+            reads=reads[0],
+            writes=writes[0],
+        )
+
+
+class Sequence(Sequencer):
+    """Single-stage form with independent equation and effect methods."""
+
+    counts: ClassVar[Mapping[str, Scalar]]
 
     @abstractmethod
     def equations(self) -> Equations: ...
@@ -82,19 +142,14 @@ class Sequence(ABC):
     @abstractmethod
     def writes(self) -> Record: ...
 
-    def expand(self) -> Launch:
-        if not self.source or not isinstance(self.when, Formula):
-            raise ValueError("expected a sourced sequence and a symbolic launch guard")
-        return Launch(
-            source=self.source,
-            inputs=self.inputs(),
-            constants=dict(self.constants),
-            equations=(dict(self.equations()),),
-            when=self.when,
-            counts=dict(self.counts),
-            overwrites=dict(self.overwrites),
-            reads=self.reads(),
-            writes=self.writes(),
+    def stages(self) -> tuple[Stage, ...]:
+        return (
+            Stage(
+                equations=self.equations(),
+                counts=self.counts,
+                reads=self.reads(),
+                writes=self.writes(),
+            ),
         )
 
 
@@ -105,7 +160,9 @@ def invalidates(*updates: tuple[Formula, Scalar]) -> Mapping[str, Scalar]:
         key = str(path)
         if key in rules or not all(part.isidentifier() for part in key.split(".")):
             raise ValueError(f"invalid or repeated setting {key}")
-        if not isinstance(condition, Formula) and not (type(condition) is int and condition in (0, 1)):
+        if not isinstance(condition, Formula) and not (
+            type(condition) is int and condition in (0, 1)
+        ):
             raise TypeError("expected an invalidation predicate")
         rules[key] = condition
     return MappingProxyType(rules)

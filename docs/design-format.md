@@ -88,6 +88,14 @@ The typed product limit supplies both the description and the identifier used by
 the virtual dialect. Keep the decoder's expert and cache choices in the
 [application study](../examples/designs/mx_gemmini/spec/app.py).
 
+Pass `BinaryFloat` values directly to `numerical_contract`. The exporter writes
+their storage records. For scaled arithmetic, `dot.contract(..., lane_bits=16,
+zero_seed=(dot.direct,), extra_formats=...)` derives operand, accumulator and
+lane-storage entries from the same products as the reductions. Declare only
+the additional formats and initial states guaranteed by the hardware.
+Merlin rejects a seed for an undeclared product, a name collision and a
+container narrower than an arithmetic lane.
+
 ### Working in an editor
 
 Open `$OUT/editor/design.code-workspace` in VS Code. The build task runs strict source checks and effect validation. Open `declarations.md` for links to the top-level classes and functions in each source file. The generated `design_fields.pyi` exposes instruction and payload fields for completion in editor scratch files. For example, use `from design_fields import CONFIG` in a type-checking context to browse `CONFIG.load`. Keep these static declarations out of runtime imports. Regenerate after changing a layout.
@@ -191,7 +199,8 @@ smallest declaration that describes the mechanism.
 | Two axes can pair independently | `PairedTiles` | Loop counts, odd tails, partial beats and output bounds |
 | A filter group remains resident across the output raster | `RasterProduct` | Issue counts, clipped input geometry and dense or depthwise weight transfers |
 | One store emits raw or converted rows and auxiliary bytes | `DualReadout`, `InterleavedRows`, `Sideband` | Source guards, split rows, whole beats and auxiliary traffic |
-| A launch has a custom state machine | `Sequence` and named ports | Checked setup fields, ordered equations, command totals and conditional invalidations |
+| Several effects share a logical row view | `RowBuffer` | Backing storage, row count and byte width for DMA, conversion and vector commands |
+| A launch has a custom state machine | `Sequencer` with `Stage` groups, or a single `Sequence` | Checked setup fields, ordered equations, command totals and conditional invalidations |
 
 Use the [matrix and convolution declarations](../examples/designs/gemmini/spec/sw.py)
 for stationary products. The [block-scaled example](../examples/designs/mx_gemmini/spec/sw.py)
@@ -219,11 +228,66 @@ selector. The precision of a lookup entry, the number of codes per tile and
 the number of bus beats are distinct quantities. A packing rule alone cannot
 establish that a format is enabled on the current hardware.
 
-Run the standalone examples for reversed register order, asymmetric arrays,
-paired rows, sideband rounding and an independent pixel raster.
+### One request, several projections
+
+Use `LoopInputs.panels` to pair a panel base with its outer stride. A bare
+address has no stride. Each named pair supplies the symbols `src` and
+`src_stride` for the corresponding transfer. Keep the pitch **within** a
+burst separate. It can come from live command state.
+
+```python
+r = self.registers
+inputs = LoopInputs.panels({"n": r.size.length}, src=(r.size.base, r.size.step))
+```
+
+In the [four-lane example](../tests/unit/contracts/test_staged_sequence.py),
+an optional lookup uses a single command even when it reads several bus beats.
+
+```python
+table = PackedTable(entries=8, beat_bytes=4, count_bits=3, null_disables=True)
+fetch = loads.fetch(
+    limit=v.limit,
+    INDEX=(
+        table.request("left", v.left, v.books, 4),
+        table.request("right", v.right, v.books, 4),
+    ),
+)
+```
+
+```text
+left and right base addresses
+       │
+       ├── non-null predicates ──► number of INDEX commands
+       └── table size and beat ──► conditional byte ranges and counter bounds
+```
+
+With seven tables of eight four-bit entries, each enabled port reads 28 bytes.
+Two active ports issue two commands. Eight tables need eight beats, outside a
+three-bit counter. The footprint then fails its bound even if the number of
+commands is known. An unknown address can leave the count unknown.
+
+Use `PitchedPlane` only when an encoded zero pitch means a contiguous row
+and zero rows means one. Supply fields from the actual register layout.
+`PairedTiles.store` shares its enable between host request counts and byte
+ranges. A local write has its own enable and can split without issuing a
+host data write. Declare any auxiliary writes explicitly.
+
+A `Sequencer` returns a tuple of `Stage` declarations. Merlin combines the
+equations in dependency order and checks for duplicate definitions. Give the
+launch one read footprint and one write footprint, each with its own guards.
+Use `footprint()` for a known empty direction. A missing direction is an error.
+Stage order does not establish overlap, completion or timing.
+
+`ResidentProduct` selects its controller and names the setup ports used on the
+resident path. Merlin checks the ports against that launch, including the two
+bounds and unused addresses. `BlockStream` derives the launch and vector
+bindings. Direct readout requires a bound, enabled setting.
+
+Run the standalone examples from the repository root.
 
 ```sh
-python -m pytest -q tests/unit/contracts/test_{sequence,row_products,packing,paired,raster_product}.py
+python -m pytest -q tests/unit/contracts/test_{sequence,staged_sequence,resident_product,scaled_dot}.py
+python -m pytest -q tests/unit/contracts/test_{row_products,packing,paired,raster_product}.py
 ```
 
 Only declare what the sequencer forces. Leave software choices such as grouping,

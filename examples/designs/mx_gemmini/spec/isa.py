@@ -10,7 +10,7 @@ from merlin.contracts.isa.operands import (
 )
 from merlin.contracts.isa.rocc import Command, InstructionCatalog
 
-from .config import CONFIG, MxGemminiConfig
+from .config import CONFIG, MxGemminiConfig, SCALE_BLOCK, SCALE_WORD_BYTES
 from .isa_encoding import VPU_OPS, MxGemminiEncoding
 from .nums import BF16, E8M0_SCALE, FP4_QUAD, FP6_LUT, FP8_SINGLE, SCALAR_VPU_ARITHMETIC
 
@@ -190,11 +190,12 @@ class MxGemminiISA(InstructionCatalog):
         command(op.MX_LOAD_SCALES,
                 "Load rows of scale bytes into the weight window (select 1) or the activation window (select 0), at "
                 "byte offset destination; bit 12 of the offset is the half.",
-                requirement="dram, pitch, row_bytes and destination are multiples of 8 bytes. rows 0 means one row.")
+                requirement=f"dram, pitch, row_bytes and destination are multiples of {SCALE_WORD_BYTES} bytes. "
+                            "rows 0 means one row.")
         self.issue.on("MX_LOAD_SCALES", LoadPlane(
             planes=("activation_scales", "weight_scales"), selector="select", base="dram",
             width="row_bytes", pitch="pitch", rows="rows", start="destination", gated="gated",
-            capacity=2 * cfg.scale_elements_per_half, alignment=8, banks=2,
+            capacity=2 * cfg.scale_elements_per_half, alignment=SCALE_WORD_BYTES, banks=2,
             acquire=Acquire(setting="config_scale_mem", enabled="managed", wait="wait",
                             selectors=("act_half", "weight_half"), resident=("act_in_place", None),
                             unsupported=("act_codebooks_in_half", "weight_codebooks_in_half")),
@@ -206,7 +207,7 @@ class MxGemminiISA(InstructionCatalog):
                  requirement="Full loads have at most 64 tables. Gated half loads use bank 0 or 1.")
         def mx_load_lut(half_mode: Value, gated: Value, entry_bits: Value) -> None:
             "Load a bank of packed little-endian tables. A full load selects codebook mode."
-            assume(not half_mode and not gated and entry_bits == 6)
+            assume(not half_mode and not gated and entry_bits == FP6_LUT.operand.bits)
 
         command(op.MX_LUT_DISABLE,
                 "Turn the codebook flag off. While it is on (after an MX_LOAD_LUT without gated), a store with "
@@ -219,16 +220,17 @@ class MxGemminiISA(InstructionCatalog):
     def mixed_precision_loop(self, op: MxGemminiEncoding) -> None:
         command = self.matrix
         command.setting(op.LOOP_WS_CONFIG_SCALES, "Bind scale planes to the loop.", port="bind_scales",
-                        requirement="Addresses are multiples of 8 bytes. 0 means the loop does not manage scales.")
+                        requirement=f"Addresses are multiples of {SCALE_WORD_BYTES} bytes. "
+                                    "0 means the loop does not manage scales.")
         command.setting(op.LOOP_WS_CONFIG_SCALE_STRIDES, "Bind scale byte pitches.", port="bind_scale_strides",
-                        requirement="Pitches are multiples of 8 bytes.")
+                        requirement=f"Pitches are multiples of {SCALE_WORD_BYTES} bytes.")
         command.setting(op.LOOP_WS_CONFIG_LUTS, "Bind activation and weight codebooks.", port="bind_weight_codebooks",
                         requirement="Needs loop-managed scales bound by LOOP_WS_CONFIG_SCALES.")
 
         command.setting(op.LOOP_WS_CONFIG_KMIX, "Select alternate B and direct FP6 subformat.",
                 requirement="Mixed-K execution needs DIM >= 16, supported operand formats and at most 16 "
                             "low-precision K blocks.")
-        command.setting(op.LOOP_WS_CONFIG_KMASK, "Select low precision per 32-element K block.")
+        command.setting(op.LOOP_WS_CONFIG_KMASK, f"Select low precision per {SCALE_BLOCK}-element K block.")
 
         self.command(op.MX_SCALE_FMT, "Select scale codecs and signed exponent-base byte patterns.",
                      availability="disabled",
@@ -271,7 +273,8 @@ class MxGemminiISA(InstructionCatalog):
         )
 
         @command.behavior(codes.SPAD_REQUANT, name="spad_requant",
-                requirement="M*N/32 must be a multiple of 32 and at most 2048. With lut set, this configuration has "
+                requirement=f"M*N/{writer.scale.elements} must be a multiple of {writer.multiple} and at most {writer.limit}. "
+                            "With lut set, this configuration has "
                             "a finder only for fp6 1 and alt 0. The command reads the live codebook flag (see "
                             "MX_LUT_DISABLE).")
         def requant(src: Value, dst: Value, scale_dram: Value, m: Value, n: Value, tiled: Value, fp4: Value,

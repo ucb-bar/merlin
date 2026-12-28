@@ -6,7 +6,7 @@ from merlin.contracts.isa.rocc import (
     whole, word, words,
 )
 
-from .config import MxGemminiConfig, ROCC_OPCODE, XLEN
+from .config import ADDRESS_BITS, MxGemminiConfig, ROCC_OPCODE, SCALE_BLOCK, SCALE_WORD_BYTES, XLEN
 
 SKIP = Flags(bits("skip_stages", 7, 3), ("A", "B", "D", "ex", "store"))
 
@@ -38,8 +38,7 @@ FORMAT_SELECTOR_BITS = FULL_PRECISION.bit_length()
 
 # Activation selectors: the selected build has no nonlinear activations, so each must be 0.
 NO_ACTIVATION = 0
-# Scale rows and their addresses are counted in eight-byte words.
-SCALE_WORD_BYTES = 8
+LUT_GROUP_BITS = 5
 
 config_type = bits("config_type", 1, 0)
 loop_bounds = halfwords("i", "j", "k")
@@ -61,7 +60,7 @@ class MxGemminiEncoding(ConfiguredEncoding):
         conv = self.ConvolutionLoop
         scales = self.ScaleMemory(cfg.codebook_tables)
         mixed = self.MixedPrecisionLoop
-        vector = self.Vector(cfg.row_bits)
+        vector = self.Vector(cfg)
 
         def scale_pair(funct: int, left: str, right: str) -> Command:
             return Command(funct, rs1=limit(whole(left), left, step=SCALE_WORD_BYTES),
@@ -220,18 +219,19 @@ class MxGemminiEncoding(ConfiguredEncoding):
         format = SourceRegisters(packed("a", "b", "output", width=3),
                                  packed("a_base", "b_base", "output_base", width=8))
 
+        # Bits 19 to 24 of rs2 are the layouts a LOOP_WS selects in the configuration it issues. The loop keeps the
+        # low five bits of lut_log2_rows.
+        configure = SourceRegisters(
+            packed(dram=33, i=9, j=9, k=9, act_half=1, weight_half=1, counter_reset=1, resident=1),
+            limit(packed(lut_log2_rows=16, wait=1, managed=1, act_in_place=1, shared_accumulator=1,
+                         act_codebooks_in_half=1, weight_codebooks_in_half=1, weight_codebooks_per_k_block=1,
+                         weight_mixed_k=1, act_mixed_k=1), "lut_log2_rows", maximum=(1 << LUT_GROUP_BITS) - 1))
+        load_scales = SourceRegisters(
+            limit(packed(dram=ADDRESS_BITS, pitch=XLEN - ADDRESS_BITS), "dram", "pitch", step=SCALE_WORD_BYTES),
+            limit(packed(row_bytes=32, select=1, destination=13, rows=8, gated=1),
+                  "row_bytes", "destination", step=SCALE_WORD_BYTES))
+
         def __init__(self, codebook_tables: int) -> None:
-            # Bits 19 to 24 of rs2 are the layouts a LOOP_WS selects in the configuration it issues. The loop keeps the
-            # low five bits of lut_log2_rows.
-            self.configure = SourceRegisters(
-                packed(dram=33, i=9, j=9, k=9, act_half=1, weight_half=1, counter_reset=1, resident=1),
-                limit(packed(lut_log2_rows=16, wait=1, managed=1, act_in_place=1, shared_accumulator=1,
-                             act_codebooks_in_half=1, weight_codebooks_in_half=1, weight_codebooks_per_k_block=1,
-                             weight_mixed_k=1, act_mixed_k=1), "lut_log2_rows", maximum=31))
-            self.load_scales = SourceRegisters(
-                limit(packed(dram=40, pitch=24), "dram", "pitch", step=SCALE_WORD_BYTES),
-                limit(packed(row_bytes=32, select=1, destination=13, rows=8, gated=1),
-                      "row_bytes", "destination", step=SCALE_WORD_BYTES))
             # Bank 0 holds weight codebooks, 1 activation input and 2 activation output. Entries are six bits.
             self.load_lut = SourceRegisters(whole("dram"), (
                 OperandField("books", 0, 32, maximum=codebook_tables), OperandField("bank", 32, 2, maximum=2),
@@ -243,13 +243,15 @@ class MxGemminiEncoding(ConfiguredEncoding):
         select_a = SourceRegisters(whole("a"), (bits("alt", 62), bits("direct_fp6", 63)))
 
     class Vector:
-        def __init__(self, row_bits: int) -> None:
+        def __init__(self, cfg: MxGemminiConfig) -> None:
+            row_bits = cfg.row_bits
+            # MxGeom.scala and SpadRequant.scala require complete beats of one or two scale blocks.
+            lanes_per_beat = 2 * max(cfg.dim, SCALE_BLOCK // 2)
             self.execute = SourceRegisters(
                 packed(src1=row_bits, src2=row_bits, dst=row_bits, rows=VECTOR_ROWS_BITS),
                 (OperandField("op", 0, VPU_SELECTOR_BITS, maximum=len(VPU_OPS) - 1), bits("broadcast", 4),
                  OperandField("row_length", 5, VECTOR_ROW_LENGTH_BITS), OperandField("immediate", 16, BF16_BITS)))
             self.requantize = SourceRegisters(
                 packed(src=row_bits, dst=row_bits, tiled=1, resident=1, scale_dram=min(33, 62 - 2 * row_bits)),
-                # M counts in eights and N in scale blocks of 32.
-                limit(limit(packed(m=16, n=16, fp4=1, lut=1, fp6=1, alt=1, lut_log2_rows=5), "m", step=8),
-                      "n", step=32))
+                limit(limit(packed(m=16, n=16, fp4=1, lut=1, fp6=1, alt=1, lut_log2_rows=LUT_GROUP_BITS), "m", step=8),
+                      "n", step=lanes_per_beat))

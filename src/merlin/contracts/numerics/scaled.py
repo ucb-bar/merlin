@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 
-from ..views import Record
+from ..views import Numerics, Record
+from . import numerical_contract
+from .arithmetic import unsigned
 from .blocks import BlockScale, PackedFormat
 from .declarations import BinaryFloat, external_reduction
 
@@ -88,6 +91,10 @@ class BlockProduct:
     engine: str
     unsupported: str
 
+    @property
+    def operand_name(self) -> str:
+        return "operand" if self.format.elements_per_byte == 1 else self.format.name
+
     def reduction(self, accumulator: BinaryFloat, codec: str) -> Record:
         fmt, result = self.format, _dtype(accumulator)
         if not self.name.isidentifier() or not self.engine.isidentifier():
@@ -99,7 +106,6 @@ class BlockProduct:
             "output_domain": f"normal_or_zero_{result}",
         }
         if fmt.elements_per_byte == 1:
-            operand = "operand"
             dtype, scale = _layout(fmt.operand).lower(), codec.lower()
             policy.update(
                 activation=f"{dtype}_codes_with_final_{scale}_column",
@@ -108,7 +114,6 @@ class BlockProduct:
                 input_domain=f"finite_{dtype}_codes_and_finite_{scale}_scales",
             )
         elif fmt.elements_per_byte == 2:
-            operand = fmt.name
             policy.update(
                 format=fmt.name + ("_lut" if fmt.tile else ""),
                 execute_format=fmt.config_code,
@@ -122,7 +127,7 @@ class BlockProduct:
         else:
             raise ValueError("expected a direct byte or a pair of codes")
         return external_reduction(
-            operand=operand,
+            operand=self.operand_name,
             partial_sum="lane_storage",
             accumulator=result,
             result=result,
@@ -228,6 +233,31 @@ class ScaledDot:
 
     def reductions(self) -> dict[str, Record]:
         return {op.name: op.reduction(self.accumulator, "E8M0") for op in self.products}
+
+    def contract(
+        self, target: str, mesh: int, projection: PackedFormat, *, vector: BinaryFloat,
+        lane_bits: int, extra_formats: Mapping[str, BinaryFloat | Record], zero_seed: tuple[BlockProduct, ...] = (),
+        study: DecoderStudy | None = None, unresolved: tuple[str, ...] = (),
+    ) -> Numerics:
+        """Derive the public reduction names and initial conditions from the same products."""
+        if len({op.name for op in zero_seed}) != len(zero_seed) or any(op not in self.products for op in zero_seed):
+            raise ValueError("expected distinct declared products with a zero seed")
+        policy = self.policy(mesh, projection, vector=vector, study=study)
+        if zero_seed:
+            policy["initial_accumulator"] = {op.name: "zero" for op in zero_seed}
+        storage = unsigned(lane_bits)
+        # LaneSchedule guarantees that the final lane is also the widest.
+        if lane_bits < self.accumulator.bits:
+            raise ValueError("lane storage is narrower than a declared arithmetic lane")
+        ports: dict[str, BinaryFloat | Record] = {op.operand_name: op.format.operand for op in self.products}
+        ports[_dtype(self.accumulator)] = self.accumulator
+        reserved = ports.keys() | {"lane_storage"}
+        if len(reserved) != len(self.products) + 2 or reserved & extra_formats.keys():
+            raise ValueError("a numerical format would overwrite a reduction port")
+        return numerical_contract(
+            target, formats={**ports, **extra_formats, "lane_storage": storage}, functions={},
+            reductions=self.reductions(), policy=policy, unresolved=unresolved,
+        )
 
     def policy(
         self, mesh: int, projection: PackedFormat, *, vector: BinaryFloat, study: DecoderStudy | None = None

@@ -9,7 +9,8 @@ from typing import Literal
 from ..formulas import Formula, all_of, any_of, negate
 from ..iteration import MATMUL, Operand
 from .effects import footprint
-from .equations import Address, Bytes, Equations, Scalar
+from .equations import Address, Bytes, ConditionalTransfer, Equations, Scalar
+from .sequence import Stage
 from .traversal import Bursts, ProductLoop, ProductStages, TileGrid, TilePort
 
 
@@ -92,6 +93,28 @@ class PanelLoads:
     def __post_init__(self) -> None:
         if not self.ports or len({p.name for _, p, _ in self.ports.values()}) != len(self.ports):
             raise ValueError("expected distinct panel names")
+
+    def fetch(
+        self, *, limit: Formula, requires: tuple[Formula, ...] = (), **once: tuple[ConditionalTransfer, ...]
+    ) -> Stage:
+        """Each auxiliary transfer issues one command when enabled, regardless of byte count."""
+        bursts = self.bursts
+        guards = (*requires, *self.bounds(limit))
+        counts = Equations()
+        extras: list[ConditionalTransfer] = []
+        for command, requests in once.items():
+            if not requests or not all(isinstance(r, ConditionalTransfer) for r in requests):
+                raise ValueError(f"{command} needs at least one conditional request")
+            total = requests[0].condition
+            for request in requests[1:]:
+                total = total + request.condition
+            counts[command] = total
+            extras.extend(requests)
+        return Stage(
+            equations=Equations(bursts.equations, self.enables),
+            counts=Equations(counts, bursts.counts),
+            reads=footprint(*bursts.regions(), *extras, requires=guards[0] if len(guards) == 1 else all_of(*guards)),
+        )
 
     @property
     def enables(self) -> Equations:

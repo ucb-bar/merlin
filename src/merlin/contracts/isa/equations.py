@@ -200,6 +200,18 @@ class LoopInputs:
             raise TypeError("expected symbolic controller inputs")
         _ = self.axes  # Validate identifiers before expansion.
 
+    @classmethod
+    def panels(cls, shape: Mapping[str, Formula], **ports: Formula | tuple[Formula, Formula]) -> LoopInputs:
+        """Pair each panel base with its optional outer stride, in physical port order."""
+        addresses: dict[str, Formula] = {}
+        strides: dict[str, Formula] = {}
+        for name, port in ports.items():
+            if isinstance(port, tuple):
+                addresses[name], strides[f"{name}_stride"] = port
+            else:
+                addresses[name] = port
+        return cls(shape=shape, addresses=addresses, strides=strides)
+
     @property
     def axes(self) -> Axes:
         return Axes(tuple(self.shape), tuple(self.addresses), tuple(self.strides))

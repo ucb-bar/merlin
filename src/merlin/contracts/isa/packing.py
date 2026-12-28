@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..formulas import Formula, all_of, ceil_div, negate
+from ..formulas import Formula, all_of, ceil_div, maximum, negate
 from ..views import Record
 from .effects import footprint
 from .equations import (
@@ -12,6 +12,7 @@ from .equations import (
     Axis,
     BeatAxis,
     Bytes,
+    ConditionalTransfer,
     Equations,
     PairedRows,
     Rows,
@@ -19,7 +20,33 @@ from .equations import (
     Transfer,
     walk,
 )
+from .fields import OperandField
 from .projections import RowDMA
+
+
+@dataclass(frozen=True)
+class PitchedPlane:
+    """Zero pitch means contiguous rows. A zero count transfers one row."""
+
+    address: OperandField
+    pitch: OperandField
+    count: OperandField
+
+    def __post_init__(self) -> None:
+        fields = (self.address, self.pitch, self.count)
+        if len({f.name for f in fields}) != 3 or any(f.bit_width <= 0 for f in fields):
+            raise ValueError("expected distinct fixed-width plane fields")
+
+    def rows(self, value: Formula) -> Formula:
+        return maximum(self.count.truncate(value), 1)
+
+    def read(
+        self, name: str, base: Formula, width: Bytes, *, stride: Formula, rows: Formula, when: Formula
+    ) -> ConditionalTransfer:
+        pitch = self.pitch.truncate(stride)
+        distance = Bytes(pitch + (pitch == 0) * width.value)
+        transfer = Transfer(name, Address(self.address.truncate(base)), width, Rows(rows), distance)
+        return transfer.when(when)
 
 
 @dataclass(frozen=True)
@@ -66,20 +93,27 @@ class PackedTable:
         if any(type(x) is not int or x <= 0 for x in (self.entries, self.beat_bytes, self.count_bits)):
             raise ValueError("expected a positive table size, beat size and count width")
 
-    def read(self, name: str, address: Formula, count: Formula, width: Scalar) -> Record:
+    def _transfer(self, name: str, address: Formula, count: Formula, width: Scalar) -> tuple[Transfer, Formula]:
         if not isinstance(width, Formula) and (type(width) is not int or width < 1):
             raise ValueError("expected a positive entry bit width")
         if self.entries % 8:
             beats = ceil_div(count * self.entries * width, 8 * self.beat_bytes)
         else:
             beats = ceil_div(count * (self.entries // 8) * width, self.beat_bytes)
-        return walk(
-            name,
-            address,
-            width=Bytes(beats * self.beat_bytes),
-            when=address != 0 if self.null_disables else None,
-            requires=beats < 1 << self.count_bits,
-        )
+        return Transfer(name, Address(address), Bytes(beats * self.beat_bytes)), beats < 1 << self.count_bits
+
+    def request(self, name: str, address: Formula, count: Formula, width: Scalar) -> ConditionalTransfer:
+        """One conditional request for all tables, independent of the number of beats."""
+        if not self.null_disables:
+            raise ValueError("a nullable table request needs null-address suppression")
+        transfer, fits = self._transfer(name, address, count, width)
+        return transfer.when(address != 0, requires=fits)
+
+    def read(self, name: str, address: Formula, count: Formula, width: Scalar) -> Record:
+        if self.null_disables:
+            return self.request(name, address, count, width).record()
+        transfer, fits = self._transfer(name, address, count, width)
+        return transfer.record(requires=fits)
 
 
 @dataclass(frozen=True)

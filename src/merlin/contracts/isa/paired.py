@@ -8,8 +8,10 @@ from ..formulas import Formula
 from ..iteration import Operand
 from ..views import Record
 from .contraction import Panel
+from .effects import footprint
 from .equations import Axis, BeatAxis, Bytes, Equations, PairedRows
 from .packing import PairAxis, TileWrite
+from .sequence import Stage
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -33,7 +35,10 @@ class PairedTiles:
             raise ValueError("expected two distinct named tile axes")
         if type(self.columns_per_unit) is not int or self.columns_per_unit <= 0:
             raise ValueError("expected positive column packing")
-        if not all(isinstance(x, Formula) for x in (self.address_limit, self.offset_limit, self.column_tail)):
+        if not all(
+            isinstance(x, Formula)
+            for x in (self.address_limit, self.offset_limit, self.column_tail)
+        ):
             raise TypeError("expected symbolic address and offset limits")
 
     @property
@@ -67,6 +72,31 @@ class PairedTiles:
         complete = self.row_groups - 1 + (self.row_padding < self.rows.lanes)
         return enabled * self.column_groups * (self.row_groups + split * complete)
 
+    def store(
+        self,
+        command: str,
+        base: Formula,
+        port: PairedRows,
+        *,
+        pitches: tuple[Formula, Formula],
+        valid: Formula,
+        requires: tuple[Formula, ...] = (),
+        auxiliary: tuple[Record, ...] = (),
+        local: tuple[str, Formula, Formula] | None = None,
+    ) -> Stage:
+        """Count the same gated host writes that supply the footprint. Local writes may split."""
+        if port.when is None:
+            raise ValueError("expected an explicit host store enable")
+        counts = Equations({command: self.requests(port.when)})
+        if local is not None:
+            move, enabled, split = local
+            counts = Equations(counts, {move: self.requests(enabled, split=split)})
+        stride = Formula.symbol(f"{base}_stride")
+        tiles = self.write(port, base, stride, pitches=pitches, requires=requires)
+        return Stage(
+            counts=counts, writes=footprint(*tiles, *auxiliary, requires=valid)
+        )
+
     def write(
         self,
         port: PairedRows,
@@ -84,7 +114,11 @@ class PairedTiles:
         )
         tiles = TileWrite(
             Axis(self.row_groups, Bytes(pitches[0])),
-            BeatAxis(self.column_groups, Bytes(pitches[1]), complete=self.column_groups - 1 + complete),
+            BeatAxis(
+                self.column_groups,
+                Bytes(pitches[1]),
+                complete=self.column_groups - 1 + complete,
+            ),
         )
         return tiles.emit(
             port,
@@ -136,5 +170,7 @@ class PanelFormat:
         if not name.isidentifier():
             raise ValueError("expected a named panel")
         stride, skip = Formula.symbol(f"{name}_stride"), Formula.symbol(f"skip_{name}")
-        panel = Panel(name, base, stride, pitch, skip, self.element, transpose, trim, requires)
+        panel = Panel(
+            name, base, stride, pitch, skip, self.element, transpose, trim, requires
+        )
         return operand, panel, self.limit

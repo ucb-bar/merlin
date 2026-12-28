@@ -81,3 +81,20 @@ def test_native_loop_capabilities_and_tile_packing_are_separate():
     with pytest.raises(ValueError, match="codebook"):
         design.validate()
     assert name not in virtual_tile_signatures(design)
+
+
+@pytest.mark.parametrize(("dim", "beat"), [(4, 32), (8, 32), (16, 32), (32, 64)])
+def test_requantization_uses_complete_beats(dim, beat):
+    from examples.designs.mx_gemmini.spec.config import MxGemminiConfig
+    from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
+    from merlin.contracts.isa.encoding import encode_payload
+
+    catalog = MxGemminiISA(MxGemminiConfig(dim=dim))
+    mode = next(op for op in catalog.build() if op["id"] == "SPAD_REQUANT")
+    form, = mode["payloads"]
+    operands = {r["register"]: {f["name"]: 0 for f in r["fields"]} for r in form["registers"]}
+    operands["rs2"].update(m=32, n=beat)
+    assert encode_payload(mode, form["name"], operands)["rs2"] == (beat << 16) | 32
+    operands["rs2"]["n"] = beat // 2
+    with pytest.raises(ValueError, match="n: .*alignment"):
+        encode_payload(mode, form["name"], operands)

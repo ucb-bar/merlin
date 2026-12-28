@@ -59,6 +59,16 @@ def test_view_ownership_without_execution(renamed):
         check_structure(renamed)
 
 
+@pytest.mark.parametrize(("declaration", "expression"), [
+    ("LoopInputs", "alias.panels({})"), ("Stage", "alias()"), ("RowBuffer", "alias()"),
+])
+def test_controller_declarations_belong_in_software(renamed, declaration, expression):
+    with (renamed / "nums.py").open("a") as f:
+        f.write(f"\nfrom merlin.contracts.controllers import {declaration} as alias\n{expression}\n")
+    with pytest.raises(ValueError, match=f"declare {declaration} in sw.py"):
+        check_structure(renamed)
+
+
 @pytest.mark.skipif(not all(find_spec(k) for k in ("ruff", "mypy")), reason="install merlin[spec]")
 def test_python_lint_finds_typo_without_importing(renamed):
     check_python(renamed)

@@ -1,6 +1,7 @@
 """Check authored design conventions without importing the design or executing user code."""
 
 import ast
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 
@@ -53,7 +54,7 @@ def _check_software(path: Path, tree: ast.Module, node: ast.ClassDef, prefix: st
             raise ValueError(f"{path}:{node.lineno}: expected def {name}(self) -> {result}")
 
 
-def _view(path, source):
+def _view(path: Path, source: bytes) -> ast.Module:
     try:
         tree = ast.parse(source, filename=str(path))
     except SyntaxError as error:
@@ -71,7 +72,7 @@ def _view(path, source):
     return tree
 
 
-def _assignment(tree, name):
+def _assignment(tree: ast.Module | ast.ClassDef, name: str) -> list[ast.Assign | ast.AnnAssign]:
     return [
         node
         for node in tree.body
@@ -83,7 +84,7 @@ def _assignment(tree, name):
     ]
 
 
-def _check_catalog(path, tree):
+def _check_catalog(path: Path, tree: ast.Module) -> str:
     catalogs = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name.endswith("ISA")]
     if len(catalogs) != 1 or not any(
         isinstance(base, ast.Name) and base.id == "InstructionCatalog" for base in catalogs[0].bases
@@ -97,13 +98,13 @@ def _check_catalog(path, tree):
     catalog = catalogs[0]
     prefix = catalog.name.removesuffix("ISA")
     encoding = prefix + "Encoding"
-    imports = [
+    layouts = [
         item.name
         for node in tree.body
         if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == "isa_encoding"
         for item in node.names
     ]
-    if encoding not in imports:
+    if encoding not in layouts:
         raise ValueError(f"{path}: import {encoding} from .isa_encoding")
     methods = [node for node in catalog.body if isinstance(node, ast.FunctionDef)]
     decorated = [method for method in methods if any(
@@ -138,9 +139,9 @@ def _check_catalog(path, tree):
             pass
         case _:
             raise ValueError(f"{path}: export ISA = <catalog>.build() exactly once")
-    catalogs = _assignment(tree, "CATALOG")
-    if len(catalogs) != 1 or (instance != "CATALOG" and not (
-            isinstance(catalogs[0].value, ast.Name) and catalogs[0].value.id == instance)):
+    bindings = _assignment(tree, "CATALOG")
+    if len(bindings) != 1 or (instance != "CATALOG" and not (
+            isinstance(bindings[0].value, ast.Name) and bindings[0].value.id == instance)):
         raise ValueError(f"{path}: CATALOG must name the instance that exports ISA")
     instances = _assignment(tree, instance)
     init = instances[0].value if len(instances) == 1 else None
@@ -171,7 +172,7 @@ def _check_catalog(path, tree):
     return prefix
 
 
-def _check_declarations(path, tree):
+def _check_declarations(path: Path, tree: ast.Module) -> None:
     """Generated schemas and their serialization belong in the shared exporters."""
     for node in ast.walk(tree):
         if (
@@ -217,8 +218,8 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
                 expected = inputs.get(param.arg, "an explicit type")
                 raise ValueError(f"{path}:{param.lineno}: {entry} parameter {param.arg} needs {expected}")
     if path.name == "sw.py":
-        for fn in tree.body:
-            if isinstance(fn, ast.FunctionDef) and fn.name == "traffic":
+        for fn in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
+            if fn.name == "traffic":
                 signature = [(arg.arg, ast.unparse(arg.annotation) if arg.annotation else "") for arg in fn.args.args]
                 if (signature != [("cfg", prefix + "Config"), ("isa", prefix + "ISA")]
                         or fn.args.vararg or fn.args.kwarg or fn.args.kwonlyargs or fn.args.posonlyargs
@@ -227,6 +228,7 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
     owners = {
         "HostPort": "config.py", "WordPort": "config.py", "RegisterRows": "sw.py",
         "sequencer": "isa.py", "Transition": "isa.py", "machine": "isa.py",
+        "Stage": "sw.py", "RowBuffer": "sw.py", "PitchedPlane": "sw.py", "PanelLoads": "sw.py",
         "LoopInputs": "sw.py", "IndexedTransfer": "sw.py", "RowDMA": "sw.py",
         "Window": "sw.py", "TileGrid": "sw.py", "ProductStages": "sw.py",
         "configuration_record": "config.py", "RTL": "config.py", "workloads": "app.py",
@@ -236,15 +238,18 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
     aliases = {a.asname or a.name: a.name for stmt in tree.body if isinstance(stmt, ast.ImportFrom)
                and (stmt.module or "").startswith("merlin.contracts") for a in stmt.names}
     for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
-        if isinstance(call.func, ast.Name):
-            name = aliases.get(call.func.id)
-            if name == "assemble":
-                raise ValueError(f"{path}:{call.lineno}: Merlin assembles the six authored files")
-            if name in owners and owners[name] != path.name:
-                raise ValueError(f"{path}:{call.lineno}: declare {name} in {owners[name]}")
+        # A named constructor such as LoopInputs.panels has the same owner as LoopInputs.
+        constructor = call.func.value if isinstance(call.func, ast.Attribute) else call.func
+        if not isinstance(constructor, ast.Name):
+            continue
+        name = aliases.get(constructor.id)
+        if name == "assemble":
+            raise ValueError(f"{path}:{call.lineno}: Merlin assembles the six authored files")
+        if name in owners and owners[name] != path.name:
+            raise ValueError(f"{path}:{call.lineno}: declare {name} in {owners[name]}")
 
 
-def check_structure(directory, sources=None):
+def check_structure(directory: Path | str, sources: Mapping[str, bytes] | None = None) -> str:
     """Lint the exact bytes used by the trusted importer or read them for standalone lint."""
     root = Path(directory)
     unexpected = {p.name for p in root.iterdir()} - ENTRY_POINTS.keys() - {"__pycache__"}
@@ -260,7 +265,7 @@ def check_structure(directory, sources=None):
 
 
 @lru_cache(maxsize=32)
-def _check_views(root, files):
+def _check_views(root: Path, files: tuple[bytes, ...]) -> str:
     views = {name: _view(root / name, source) for name, source in zip(ENTRY_POINTS, files, strict=True)}
     prefix = _check_catalog(root / "isa.py", views["isa.py"])
     for file, suffix in (("config.py", "Config"), ("isa_encoding.py", "Encoding")):

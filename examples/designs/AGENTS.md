@@ -21,6 +21,11 @@ launchers in sims/, kernels and manifests in kernels/, and source pins in proven
 Never put a target-specific analyzer or compiler shortcut in shared code. New reusable
 primitives belong in merlin.contracts with an independent example and a negative test.
 
+For a cross-design refactor, review each view across all designs together.
+Keep ISA behavior and encoding changes coordinated. Then verify the six views
+together for each design. Check alternate geometries against the source when
+changing a dimension or bit width.
+
 ## Writing declarations
 
 - Annotate every function, including nested instruction bodies. Use Value for an
@@ -50,7 +55,10 @@ primitives belong in merlin.contracts with an independent example and a negative
 - Share loop projections between controller counts and DMA geometry. Use
   `Panel`, `TiledProduct`, `Stencil` or `Raster` when their semantics match.
   For custom sequencers, name setup ports with `port=` at the ISA declaration
-  and read them through `self.registers` in a `Sequence`. Use `Setup` only
+  and read them through `self.registers` in a `Sequencer` or `Sequence`.
+  Group related equations, counts and effects as a `Stage`. Prefer
+  `PanelLoads.fetch` and `PairedTiles.store` when their request semantics match.
+  Pass numerical formats directly to the contract exporter. Use `Setup` only
   for a catalog without named ports. Keep format selection and packing rules in
   `nums.py`. Check the count and transfer guards
   separately. Declare port exceptions such as full-row fetches.

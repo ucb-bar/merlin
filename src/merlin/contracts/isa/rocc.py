@@ -68,6 +68,13 @@ class SourceRegisters:
     rs2: Layout | None = None
     selector: tuple[str, int] | None = None
 
+    def __getitem__(self, name: str) -> OperandField:
+        """Select an unambiguous field for reuse in controller equations."""
+        matches = [f for layout in (self.rs1, self.rs2) for f in layout or () if f.name == name]
+        if len(matches) != 1:
+            raise ValueError(f"expected exactly one source field {name}")
+        return matches[0]
+
     @classmethod
     def selected(cls, field: OperandField, value: int, *, rs1: Layout, rs2: Layout | None) -> SourceRegisters:
         return cls((field, *rs1), rs2, (field.name, value))

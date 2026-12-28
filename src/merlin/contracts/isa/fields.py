@@ -37,6 +37,10 @@ class OperandField:
             raise ValueError(f"{self.name}: expected a fixed-width field")
         return self.width
 
+    def truncate(self, value: Formula) -> Formula:
+        """A controller assigning to this field keeps the low bits of the value."""
+        return extract(value, 0, self.bit_width)
+
     def record(self, *, xlen: int | None = None) -> Record:
         width = xlen if self.width is None else self.width
         if width is None:

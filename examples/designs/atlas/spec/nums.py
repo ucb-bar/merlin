@@ -19,7 +19,7 @@ from .config import CONFIG
 E4M3 = BinaryFloat("fp8.e4m3.raw", exponent_bits=4, fraction_bits=3, bias=7)
 FP32 = BinaryFloat("fp32.raw", exponent_bits=8, fraction_bits=23, bias=127)
 BF16 = BinaryFloat("bf16.raw", exponent_bits=8, fraction_bits=7, bias=127)
-OPERAND, ACCUMULATOR = E4M3.record(), BF16.record()
+
 # Encoded BF16 constants. Clamp exp inputs at -128 to prevent wrap on masked lanes.
 EXP = ClampedExp(floor=0xc300, zero=0, one=0x3f80, max_identity=0xff80)
 GELU = TanhGELU(cubic=0x3d37, scale=0x3f4c, one=0x3f80, half=0x3f00)  # 0.044715 and sqrt(2/pi)
@@ -220,8 +220,10 @@ def numerics(tile: int = CONFIG.tile) -> Numerics:
     math = AtlasMath(tile)
     return numerical_contract(
         "atlas",
-        formats=dict(operand=OPERAND, partial_sum=ACCUMULATOR, accumulator=ACCUMULATOR,
-                     result=ACCUMULATOR, exponent=EXPONENT),
+        formats={
+            "operand": E4M3, "partial_sum": BF16, "accumulator": BF16,
+            "result": BF16, "exponent": EXPONENT,
+        },
         functions=FUNCTIONS,
         reductions={
             SYSTOLIC: external_reduction(

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from merlin.contracts import unsigned
 from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, ceil_div, maximum, negate
 from merlin.contracts.isa.equations import Equations
-from merlin.contracts.numerics import numerical_contract
+from merlin.contracts.isa.rocc_binding import Fields
 from merlin.contracts.numerics.blocks import BlockScale, PackedFormat, PackedLayout
 from merlin.contracts.numerics.declarations import BinaryFloat, Codebook, ScalarArithmetic
 from merlin.contracts.numerics.scaled import BlockProduct, LaneSchedule, ScaledDot, Truncate
@@ -13,7 +13,7 @@ from merlin.contracts.views import Numerics
 
 from .app import decoder_study
 from .config import CONFIG, PROJECTION, SCALE_BLOCK
-from .isa_encoding import MX_FP4, MX_FP6, MX_FP8
+from .isa_encoding import FULL_PRECISION, MX_FP4, MX_FP6, MX_FP8
 
 
 E4M3 = BinaryFloat("fp8.e4m3.raw", exponent_bits=4, fraction_bits=3, bias=7)
@@ -72,11 +72,43 @@ class Packing:
     separate = any_of(v.bf16, output.primary_fp8(), output.direct)
     byte_codes = any_of(output.direct, output.primary_fp8(UNKNOWN))
 
+    @classmethod
+    def formats(cls, mode: Fields) -> Equations:
+        """Decode the retained format bits. The weight path can invert the alternate flag."""
+        v = cls.v
+        return Equations(
+            fmt_a=mode.a_format, fmt_w=mode.b_format, alt=mode.alt_format, uselut=mode.lut,
+            alt_w=(mode.alt_format + mode.weight_alt_xor) % 2, out_format=mode.out_format,
+            act_quad=cls.activation.quad, weight_quad=cls.weight.quad,
+            bf16=v.out_format == FULL_PRECISION, beat=(1 + v.bf16) * v.sw.mesh_dim * v.bytes.bf16,
+        )
+
     # Pairs occupy one iteration. A lookup table forces a packed index.
     pairing = Equations(
         narrow_act=any_of(v.act_quad, v.A_lut != 0), narrow_type=any_of(v.weight_quad, v.B_lut != 0),
         shared=all_of(negate(v.narrow_act), negate(v.narrow_type)),
         ipair=negate(v.narrow_act), pair=negate(v.narrow_type),
+    )
+
+    # Byte pitches of adjacent output tiles depend on both operand formats.
+    D = v.DIM
+    narrow_row = v.bf16 * 4 * D * v.C_stride + (1 - v.bf16) * v.quad_nd * D
+    narrow_col = v.bf16 * 4 * D + (1 - v.bf16) * D // 8
+    pitches = Equations(
+        quad_nd=v.pair * v.J + (1 - v.pair) * 2 * v.J,
+        C_row_tile=v.full_c * 2 * D * v.C_stride + (1 - v.full_c) * narrow_row,
+        C_col_tile=v.full_c * D * D // 2 + (1 - v.full_c) * narrow_col,
+        tag_paired=any_of(all_of(v.weight_quad, negate(v.act_quad)), v.shared),
+        tag_split=any_of(v.act_quad, v.weight_quad, v.shared),
+        P=(1 + v.tag_paired) * v.S,
+    )
+
+    # The activation codebook is shared across K. Weights can change every block.
+    books = maximum(v.J * D << v.narrow_type >> v.G, 1)
+    repetitions = v.lut_per_k_block * (v.K // v.T) + (1 - v.lut_per_k_block)
+    tables = Equations(
+        lut_bits_a=activation.table_bits, lut_bits_b=weight.table_bits,
+        act_books=v.I * D << v.narrow_act >> v.G, weight_books=books * repetitions,
     )
 
     # Scale storage must cover both the grouped and the packed plane.
@@ -98,15 +130,6 @@ E8M0_SCALE = BlockScale(
 # rounding once to BF16. These are strict operations, including subnormals.
 SCALAR_VPU_ARITHMETIC = ScalarArithmetic(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
 
-
-FORMATS = {
-    "operand": E4M3.record(),
-    "fp6": E3M2.record(), "fp4": E2M1.record(),
-    "bf16": BF16.record(), "reference": FP32.record(),
-    # Storage words do not imply integer arithmetic for the packed operands.
-    "packed_byte": unsigned(8), "scale_byte": unsigned(8),
-    "lane_storage": unsigned(16),
-}
 
 FP8_PRODUCT = "mx_fp8"
 FP4_PRODUCT = "mx_fp4"
@@ -140,13 +163,10 @@ SELECTED = DOT.select(PROJECTION)
 
 
 def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Numerics:
-    return numerical_contract(
-        "mx_gemmini",
-        formats=FORMATS,
-        functions={},
-        reductions=DOT.reductions(),
-        policy=DOT.policy(dim, projection, vector=BF16, study=decoder_study(FP8_SINGLE, FP4_QUAD))
-        | {"initial_accumulator": {FP8_PRODUCT: "zero"}},
+    return DOT.contract(
+        "mx_gemmini", dim, projection, vector=BF16, zero_seed=(DOT.direct,),
+        study=decoder_study(FP8_SINGLE, FP4_QUAD),
+        lane_bits=16, extra_formats={"reference": FP32, "packed_byte": unsigned(8), "scale_byte": unsigned(8)},
         unresolved=(
             "Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
             "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need "

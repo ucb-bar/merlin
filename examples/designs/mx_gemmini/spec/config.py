@@ -23,7 +23,7 @@ DMA_MAX_BYTES = 64
 DMA_ALIGNED_TO = 1
 ADDRESS_BITS = 40
 OFFSET_BITS = 32
-SCALE_PITCH_BITS = 24
+SCALE_WORD_BYTES = 8
 RESULT_BITS = 16
 
 XLEN = 64
@@ -38,7 +38,7 @@ IMAGE = BlockImage(
     layout="requant_scale_layout", scale_axes=("column_group", "row"),
     ordered_outputs=dict(output_tile_major_bf16="physical16", tile_major_fp8="tiled8",
                          group_major_e8m0_scales="group_major8"),
-    host_word_bytes=SCALE_DMA_BYTES, scale_word_bytes=8,
+    host_word_bytes=SCALE_DMA_BYTES, scale_word_bytes=SCALE_WORD_BYTES,
 )
 SCALE_MEMORY = BankedMemory(16 * KiB, banks=8, row_bytes=16, rtl="storage.ScalingFactorMem.subs")
 

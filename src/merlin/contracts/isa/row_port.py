@@ -9,8 +9,39 @@ from ..programming import ImmediateRows
 from ..views import Record
 from .controller import immediate_rows
 from .effects import action
+from .equations import Bytes, Rows
 from .projections import cases
 from .rocc import InstructionCatalog
+
+
+@dataclass(frozen=True)
+class RowBuffer:
+    """The same logical row view is visible to DMA and local operations."""
+
+    name: str
+    backing: str
+    rows: Rows
+    width: Bytes
+
+    def __post_init__(self) -> None:
+        if not self.name.isidentifier() or not self.backing.isidentifier():
+            raise ValueError("expected a named buffer and backing memory")
+        if not isinstance(self.rows, Rows) or not isinstance(self.width, Bytes):
+            raise TypeError("expected row count and byte width")
+        for extent in (self.rows.value, self.width.value):
+            if isinstance(extent, int) and extent < 1:
+                raise ValueError("empty row buffer")
+
+    def bind(self, memories: dict[str, str]) -> Record:
+        if self.backing not in memories:
+            raise ValueError(f"{self.name} has no backing memory {self.backing}")
+        return {
+            self.name: {
+                "rtl": memories[self.backing],
+                "rows": str(self.rows.value),
+                "row_bytes": str(self.width.value),
+            }
+        }
 
 
 @dataclass(frozen=True)
@@ -18,7 +49,7 @@ class ScalarPort:
     binding: ImmediateRows
     effect: Record
     operation: Record
-    memory: str
+    buffer: RowBuffer
     format: str
     arithmetic: ScalarArithmetic
 
@@ -33,9 +64,7 @@ class ScalarPort:
         *,
         selector: str,
         disabled: str,
-        memory: str,
-        storage: str,
-        row_bytes: str,
+        buffer: RowBuffer,
         format: str,
         arithmetic: ScalarArithmetic,
         live_buffers: int,
@@ -67,8 +96,8 @@ class ScalarPort:
             variants,
             selector=selector,
             disabled=disabled,
-            memories={memory: storage},
-            row_width=row_bytes,
+            memories={buffer.backing: buffer.name},
+            row_width=str(buffer.width.value),
             formats={format},
             operations={v["op"] for v in variants},
         )
@@ -108,7 +137,7 @@ class ScalarPort:
             binding,
             effects,
             action("pointwise", when=guards, op=selector, immediate=immediate),
-            memory,
+            buffer,
             format,
             arithmetic,
         )
@@ -125,7 +154,9 @@ class ScalarMapping:
 
     def bind(self, record: Record) -> None:
         port = self.port
-        row_bytes = record["sw"]["memories"][port.memory]["address_unit"]["bytes"]
+        row_bytes = record["sw"]["memories"][port.buffer.backing]["address_unit"][
+            "bytes"
+        ]
         columns, remainder = divmod(row_bytes * 8, port.arithmetic.format.bits)
         if remainder or columns < 1:
             raise ValueError("scalar format must pack a whole number of lanes per row")
@@ -135,7 +166,7 @@ class ScalarMapping:
             semantics=self.semantics,
             arithmetic=port.arithmetic,
             format_name=port.format,
-            memory=port.memory,
+            memory=port.buffer.backing,
             columns=columns,
             tile_rows=self.tile_rows,
         )

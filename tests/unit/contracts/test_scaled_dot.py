@@ -23,6 +23,22 @@ def test_unequal_lane_groups_and_unavailable_modes():
     scales = BlockScale(elements=12, bias=127, minimum_absmax=2.0**-16, nonfinite_code=255)
     lanes = LaneSchedule((6,), ((2, 4, 3), (3, 5, 6)))
     arithmetic = ScaledDot(accumulator=result, scale=scales, direct=product, lanes=(lanes,))
+    contract = arithmetic.contract("test", 6, source, vector=result, lane_bits=16, extra_formats={}, zero_seed=(product,))
+    assert contract["formats"]["operand"] == byte.record()
+    assert contract["formats"]["fp16"] == result.record()
+    assert contract["formats"]["lane_storage"] == {"kind": "unsigned_integer", "bits": 16}
+    assert contract["policy"]["initial_accumulator"] == {"dot": "zero"}
+    assert contract["reductions"] == arithmetic.reductions()
+    with pytest.raises(ValueError, match="distinct"):
+        arithmetic.contract("test", 6, source, vector=result, lane_bits=16, extra_formats={},
+                            zero_seed=(replace(product, name="other"),))
+    with pytest.raises(TypeError, match="numerical format"):
+        arithmetic.contract("test", 6, source, vector=result, lane_bits=16, extra_formats={"in": "half"})
+    with pytest.raises(ValueError, match="narrower"):
+        arithmetic.contract("test", 6, source, vector=result, lane_bits=15, extra_formats={})
+    for collision in ("operand", "lane_storage", "fp16"):
+        with pytest.raises(ValueError, match="overwrite"):
+            arithmetic.contract("test", 6, source, vector=result, lane_bits=16, extra_formats={collision: byte})
     policy = arithmetic.policy(6, source, vector=result)
     assert policy["lane_precision_by_mesh"]["6"] == [[4, 3]] * 2 + [[5, 6]] * 3 + [[5, 10]]
     assert policy["scale_block"] == policy["operand_scale"]["elements"] == 12
@@ -53,7 +69,11 @@ def test_projection_selection_and_precision_boundaries():
                 with pytest.raises(ValueError, match="mesh"):
                     nums.numerics(width, fmt)
                 continue
-            policy = nums.numerics(width, fmt)["policy"]
+            contract = nums.numerics(width, fmt)
+            for reduction in contract["reductions"].values():
+                for key in ("operand", "partial_sum", "accumulator", "result"):
+                    assert reduction[key] in contract["formats"]
+            policy = contract["policy"]
             assert policy["selected_projection"] == fmt.name
             assert policy["host_packing"] == fmt.packing.equations()
             assert policy["moe_fp4_weight_scale"]["exponent_shift"] == 2
