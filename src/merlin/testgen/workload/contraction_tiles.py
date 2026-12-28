@@ -72,23 +72,30 @@ def captured_contraction(bundle: Bundle | str | Path, program, **selector):
     return CapturedContraction(*source_operands(admitted, program, **selector))
 
 
-def export_tile_case(name, folder, identity, inputs, goldens, *, calls):
+def export_tile_case(name, folder, identity, inputs, goldens, *, calls, depth=1):
     """Export explicit tile calls using ordinal pairs into the physical input tuple.
 
     Shared RHS uses calls such as ((0, 2), (1, 2)); a single tile uses ((0, 1),).
+    For a full reduction each index starts a run of depth consecutive K windows.
     The caller supplies independent CPU goldens and registers the reference before export.
     """
     import torch
     from m2m.contract_tile import tile
 
     calls = tuple(calls)
-    if (not calls or len(calls) != len(goldens)
-            or any(len(pair) != 2 or any(not 0 <= i < len(inputs) for i in pair) for pair in calls)):
+    if (depth < 1 or not calls or len(calls) != len(goldens)
+            or any(len(pair) != 2 or any(not 0 <= i <= len(inputs) - depth for i in pair) for pair in calls)):
         raise ValueError("tile calls must identify two physical inputs and one golden per result")
 
     class TileProgram(torch.nn.Module):
         def forward(self, *operands):
-            outputs = tuple(tile(operands[left], operands[right], *identity) for left, right in calls)
+            def product(left, right):
+                result = tile(operands[left], operands[right], *identity)
+                for i in range(1, depth):
+                    result = tile(operands[left + i], operands[right + i], *identity, result)
+                return result
+
+            outputs = tuple(product(left, right) for left, right in calls)
             return outputs[0] if len(outputs) == 1 else outputs
 
     folder = Path(folder)

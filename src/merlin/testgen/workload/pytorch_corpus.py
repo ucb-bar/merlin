@@ -26,7 +26,6 @@ REPLAY_SOURCE = Path(__file__).with_name("saved_pytorch_workload.py")
 
 def _run_export(name, folder, export, tensors, expected):
     """Replay the exported PyTorch program on CPU before lowering it with model2MLIR."""
-    import torch
     from m2m.api import convert
     from m2m.bundle import portable_tensor
 
@@ -59,6 +58,13 @@ def _checked_outputs(module, arguments, expected, *, bit_exact=False):
 
 def package_cases(design, destination, cases, *, elements=frozenset(),
                   tile_recipe=None, cpu_reference=None, reference_source=None):
+    """Capture and check the complete placed interface of a PyTorch corpus."""
+    bundle = capture_cases(destination, cases, tile_recipe=tile_recipe, cpu_reference=cpu_reference,
+                           reference_source=reference_source)
+    return lower_cases(design, destination, bundle, elements, tile_recipe)
+
+
+def capture_cases(destination, cases, *, tile_recipe=None, cpu_reference=None, reference_source=None):
     """Package (name, export directory, CPU inputs, expected arrays) cases.
 
     Bound tile cases supply their independent reference module and recipe
@@ -133,7 +139,8 @@ def package_cases(design, destination, cases, *, elements=frozenset(),
         reference = dict(cpu_reference)
         from merlin.testgen.workload.tile_references import reference_source as installed_source
 
-        if reference_source != installed_source(reference["kind"]).resolve():
+        if any(reference_source != installed_source(item["kind"]).resolve()
+               for item in reference.get("contracts", [reference])):
             raise ValueError("expected a built-in arithmetic reference")
         reference["source_sha256"] = sha256_file(reference_source)
         write_pretty_json(bundle / "pytorch-reference.json", reference)
@@ -157,7 +164,7 @@ def package_cases(design, destination, cases, *, elements=frozenset(),
                                        expected.contiguous().reshape(-1).view(torch.uint8))):
                 raise ValueError(f"{name}: the packaged workload did not restore its input tensors")
     validate_bundle(bundle)
-    return lower_cases(design, destination, bundle, elements, tile_recipe)
+    return bundle
 
 
 def lower_cases(design, destination, bundle, elements=frozenset(), tile_recipe=None, *, verified=None):

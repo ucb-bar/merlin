@@ -42,3 +42,36 @@ def test_checked_host_output_does_not_satisfy_require_dispatch(tmp_path):
     assert main(args) == 1
     summary = json.loads((out / "report.json").read_text())["summary"]
     assert summary["checked"] == 1 and summary["checked_with_dispatch"] == 0
+
+
+@pytest.mark.parametrize("mapping", ["mxu0_matmul", "mxu1_matmul"])
+def test_module_uses_the_bound_quantizer_and_cached_interface(tmp_path, monkeypatch, mapping):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao.float8.float8_utils")
+    pytest.importorskip("m2m.quantize.authored")
+    from dataclasses import replace
+
+    from m2m.workload import load_workload
+
+    from merlin.contracts import load_design
+    from merlin.testgen.modules.suite import run_modules
+    from merlin.testgen.qualification import panel
+
+    monkeypatch.setenv("MERLIN_CACHE", str(tmp_path / "cache"))
+    design = load_design(repo_root() / "examples/designs/atlas/spec")
+    views = ("software", "numerics", "configuration", "isa", "application")
+    design = replace(design, **{key: dict(getattr(design, key), target="laboratory") for key in views})
+    names = ["relu_feed_forward", "attention_scores"]
+    for folder in (tmp_path / "first", tmp_path / "again"):
+        report = run_modules(design, folder, names=names, mapping=mapping)
+        assert report["summary"]["checked_with_dispatch"] == 2
+        for name, count in zip(names, [4, 1], strict=True):
+            row = report["modules"][name]
+            assert row["source"] == "torchao" and row["checked_placements"] == {mapping: count}
+            source, = load_workload(folder / name / "workload").build()
+            assert all(x.dtype == torch.float32 for x in source.inputs)
+            recipe = json.loads((folder / name / "bundle/recipe.json").read_text())
+            assert recipe["design_sha256"] == design.sha256 and recipe["mapping"] == mapping
+        sites = json.loads((folder / names[0] / "sources" / names[0] / "annotations.json").read_text())
+        assert [site["status"] for site in sites] == ["replaced", "replaced"]
+        monkeypatch.setattr(panel, "_build", lambda *_: pytest.fail("recompiled the same placed module"))

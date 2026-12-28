@@ -10,6 +10,33 @@ from merlin.contracts import load_design
 ATLAS = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
 
 
+@pytest.mark.parametrize("mapping", ["mxu0_matmul", "mxu1_matmul"])
+def test_exported_linear_uses_live_inputs_and_pads_all_three_axes(mapping):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao.float8.float8_utils")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    from merlin.oot.repository.torchao_adapter import build_quantizer
+
+    design = load_design(ATLAS)
+    model = torch.nn.Linear(33, 34)
+    with torch.no_grad():
+        model.weight.copy_(torch.eye(34, 33))
+        model.bias.fill_(0.5)
+    inputs = (torch.ones(33, 33),)
+    source = torch.export.export(model, inputs)
+    quantizer = build_quantizer(ATLAS, mapping, design_sha256=design.sha256, model=source, calibration_inputs=inputs)
+    graph, _ = rewrite(source, quantizer)
+    deployed = torch.export.export(graph, inputs)
+    assert sum(node.target == torch.ops.merlin_contract.tile.default for node in deployed.graph.nodes) == 8
+    for x in (inputs[0], -inputs[0], torch.eye(33)):
+        assert torch.equal(deployed.module()(x), model(x))
+    with pytest.raises(ValueError, match="example inputs"):
+        build_quantizer(ATLAS, mapping, design_sha256=design.sha256, model=source)
+    other = torch.export.export(model, (torch.ones(1, 33),))
+    with pytest.raises(ValueError, match="same operand shapes"):
+        rewrite(other, quantizer)
+
+
 def test_atlas_torchao_rule_checks_hardware_domain():
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")

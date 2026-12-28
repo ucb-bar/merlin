@@ -19,6 +19,22 @@ def pack_finite_fp8(value, profile):
     return to_fp8_saturated(normal_or_zero, torch.float8_e4m3fn)
 
 
+def tile_product(activation, weight, identity, mnk):
+    """Accumulate a pair of encoded strips in K order, preserving the BF16 continuation."""
+    from m2m.contract_tile import tile
+
+    m, n, k = mnk
+    if (not 0 < len(activation) <= m or not 0 < len(weight) <= n or not activation.shape[1]
+            or activation.shape[1] != weight.shape[1] or activation.shape[1] % k):
+        raise ValueError("expected one pair of encoded strips with the same padded depth")
+    a = torch.nn.functional.pad(activation, (0, 0, 0, m - len(activation))) if len(activation) < m else activation
+    b = torch.nn.functional.pad(weight, (0, 0, 0, n - len(weight))) if len(weight) < n else weight
+    result = None
+    for x, w in zip(a.split(k, 1), b.split(k, 1), strict=True):
+        result = tile(x.contiguous(), w.contiguous(), *identity, result)
+    return result[:len(activation), :len(weight)] if len(activation) < m or len(weight) < n else result
+
+
 # Export keeps the host packer explicit and type-checked. Device tile lowering
 # starts at its two physical payloads, which can also be captured independently.
 _encoders = {}
@@ -82,6 +98,18 @@ class FloatingTileQuantization(torch.nn.Module):
         activation, weight = self.encode(lhs, rhs)
         return tile(activation, weight, *self.identity)
 
+    def product(self, lhs, rhs):
+        """Quantize before splitting the output grid. No scales are implicit across tiles."""
+        if not self.signature.seeded_fp8:
+            raise ValueError("a grid requires seeded, transposed FP8 tiles")
+        m, n, k = self.signature.mnk
+        tail = -lhs.shape[1] % k
+        if tail:
+            lhs, rhs = torch.nn.functional.pad(lhs, (0, tail)), torch.nn.functional.pad(rhs, (0, 0, 0, tail))
+        a, w = self.encode(lhs, rhs)
+        return torch.cat([torch.cat([tile_product(x, y, self.identity, self.signature.mnk) for y in w.split(n)], 1)
+                          for x in a.split(m)])
+
     def _check(self, node):
         m, n, k = self.signature.mnk
         if len(node.args) != 2 or node.kwargs:
@@ -110,3 +138,71 @@ class FloatingTileQuantization(torch.nn.Module):
         from m2m.quantize.authored import AuthoredQuantizer
 
         return AuthoredQuantizer([self.rule()])
+
+
+PRODUCTS = (torch.ops.aten.linear.default, torch.ops.aten.matmul.default, torch.ops.aten.mm.default)
+
+
+class _Projection(torch.nn.Module):
+    """Keep the original module's FP32 interface, bias and surrounding operations."""
+
+    def __init__(self, product, linear):
+        super().__init__()
+        self.product = product
+        self.linear = linear
+
+    def forward(self, lhs, rhs, bias=None):
+        right = rhs.T if self.linear else rhs
+        result = self.product(lhs, right).float()
+        return result if bias is None else result + bias
+
+
+def module_quantizer(design, mapping, model, inputs, *, variant="tensor"):
+    """Bind each rank-two product of an exported module to its own calibrated operands."""
+    from m2m.quantize.authored import AuthoredQuantizer, AuthoredRule
+
+    from merlin.compiler.quantization.anchored import CalibratedMatmul
+    from merlin.testgen.workload.tile_references import register_tile
+
+    signature = virtual_tile_signatures(design).get(mapping)
+    if not signature or not signature.seeded_fp8:
+        raise ValueError("module quantization requires seeded, transposed FP8 to BF16 tiles")
+    if not isinstance(model, torch.export.ExportedProgram):
+        raise ValueError("expected a PyTorch exported program for module quantization")
+    sites = {}
+    anchored = is_anchored(design, mapping)
+    if not anchored:
+        if variant != "tensor":
+            raise ValueError("unscaled FP8 tiles take no scale recipe")
+        adapter = FloatingTileQuantization(design, mapping)
+        register_tile(adapter.recipe, {"kind": "ordered_fp8_bf16", "unit": design.name,
+                                       "output_shape": signature.mnk[:2]})
+
+    def site(node):
+        if node.kwargs or len(node.args) not in (2, 3):
+            return None
+        operands = [arg.meta.get("val") if isinstance(arg, torch.fx.Node) else None for arg in node.args[:2]]
+        if all(isinstance(x, torch.Tensor) and x.ndim == 2 and x.dtype == torch.float32
+               and x.device.type == "cpu" and min(x.shape) > 0 for x in operands):
+            return node.name, node.target, *(x.shape for x in operands)
+        return None
+
+    class Calibration(torch.fx.Interpreter):
+        def run_node(self, node):
+            if node.op == "call_function" and node.target in PRODUCTS and (key := site(node)):
+                args, _ = self.fetch_args_kwargs_from_env(node)
+                lhs, rhs = args[:2]
+                transposed = node.target == torch.ops.aten.linear.default
+                product = (CalibratedMatmul(design, mapping, lhs, rhs.T if transposed else rhs, variant=variant)
+                           if anchored else adapter.product)
+                sites[key] = _Projection(product, transposed)
+            return super().run_node(node)
+
+    def check(node):
+        if site(node) not in sites:
+            return "expected a calibrated rank-two CPU FP32 product with the same operand shapes"
+
+    with torch.no_grad():
+        Calibration(model.module()).run(*inputs)
+    return AuthoredQuantizer([AuthoredRule(op, None, check, mapping, bind=lambda node: sites[site(node)])
+                              for op in PRODUCTS])

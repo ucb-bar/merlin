@@ -25,23 +25,28 @@ def load_programs(root, *, program=None):
     if (reference := root / "pytorch-reference.json").is_file():
         recipe = json.loads((root / "recipe.json").read_text())
         model = json.loads(reference.read_text())
-        if model["kind"] in ("mxq_mxfp8", "mxq_mxfp4", "mxq_mxfp6_lut"):
+        references = model.get("contracts", [model])
+        if any(item["kind"] in ("mxq_mxfp8", "mxq_mxfp4", "mxq_mxfp6_lut") for item in references):
             from merlin.testgen.quantization.mxquant import PACKAGE_SHA256, REVISION, load_reference
 
-            pin = model["upstream"]
-            if pin["revision"] != REVISION or pin["mxq_tree_sha256"] != PACKAGE_SHA256:
+            pin = model.get("upstream", {})
+            if pin.get("revision") != REVISION or pin.get("mxq_tree_sha256") != PACKAGE_SHA256:
                 raise ValueError("the saved reference does not select the pinned MXQuant package")
             load_reference(root.parent / "upstream" / "mxq")
         source = root / "pytorch_tile_reference.py"
         digest = sha256(source.read_bytes()).hexdigest()
         if "source_sha256" in model and model["source_sha256"] != digest:
             raise ValueError("the bundled tile reference differs from its source pin")
+        from merlin.compiler.interface.tiles import recipe_members
         from merlin.testgen.workload import tile_references
 
-        installed = tile_references.reference_source(model["kind"])
-        if sha256(installed.read_bytes()).hexdigest() != digest:
-            raise ValueError("the saved reference differs from the installed arithmetic")
-        tile_references.register_tile(recipe, model)
+        for member, reference in zip(recipe_members(recipe), references, strict=True):
+            if "contracts" in model and reference.get("mapping") != member["mapping"]:
+                raise ValueError("the saved reference selects a different tile mapping")
+            installed = tile_references.reference_source(reference["kind"])
+            if sha256(installed.read_bytes()).hexdigest() != digest:
+                raise ValueError("the saved reference differs from the installed arithmetic")
+            tile_references.register_tile(member, reference)
     programs = []
     for row in manifest["programs"]:
         if program is not None and row["name"] != program:

@@ -16,7 +16,9 @@ from merlin.contracts.isa.policy import instruction_uses
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.oot.grading.qualify import sites
 from merlin.testgen.workload.applications import declared_capture
-from merlin.testgen.workload.study_geometry import AXES, dense_probes, operand_obligation, shape_probes
+from merlin.testgen.workload.study_geometry import (
+    AXES, dense_probes, fits_probe, operand_obligation, seeded_probes, shape_probes, tile_grid,
+)
 from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
 from merlin.testgen.workload.study_report import fx_modules
 
@@ -56,9 +58,35 @@ def _shapes(anchor, tile, scratchpad, accumulator):
             yield tuple(shape), f"{label}:{side}"
 
 
-def _storage(shape, tile):
+def _storage(shape, tile, *, result_bytes=4):
     m, k, n = (((x + step - 1) // step) * step for x, step in zip(shape, tile, strict=True))
-    return {"single_operands": k * (m + n), "double_operands": 2 * k * (m + n), "accumulator": 4 * m * n}
+    return {"single_operands": k * (m + n), "double_operands": 2 * k * (m + n), "accumulator": result_bytes * m * n}
+
+
+def _seeded_cases(mapping, signature, probes, omitted):
+    """Keep one representative per grid and logical K, with the sites each window covers."""
+    m, n, k = signature.mnk
+    tile = m, k, n
+    grids = {}
+
+    def offer(shape, label, family):
+        grid = tile_grid(shape, tile)
+        obligation = f"{mapping}:{label}:witness"
+        if not fits_probe(grid, tile):
+            key = f"{mapping}:{'x'.join(map(str, shape))}"
+            omitted.setdefault(key, set()).add(obligation)
+            return None
+        case = grids.setdefault((grid, shape[1]), {
+            "mapping": mapping, "shape_mkn": shape, "grid_mkn": grid, "family": family, "cost": prod(shape),
+            "padded_storage_bytes": _storage(shape, tile, result_bytes=2), "anchors": set(), "covers": set(),
+        })
+        case["covers"].add(obligation)
+        return case
+
+    for label, shape in probes.items():
+        offer(shape, label, "shared-projection" if label.startswith("shared_") else "reduction")
+
+    yield from grids.values()
 
 
 def _cover(candidates, obligations):
@@ -253,14 +281,26 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
                 case["covers"].add(label + ":witness")
             panels[label] = {"cases": list(probes), "covers": {label}, "cost": sum(map(prod, probes.values()))}
 
+    precision = precision_matrix(design, captures, functional, virtual=virtual)
+    oversized = {}
+    for mapping, signature in virtual.items():
+        probes = seeded_probes(design, mapping, signature)
+        if not probes:
+            continue
+        for row in _seeded_cases(mapping, signature, probes, oversized):
+            key = f"{row['mapping']}:{'x'.join(map(str, row['shape_mkn']))}"
+            candidates[key] = row
+            panels[key] = {"cases": [key], "covers": {item.rsplit(":", 1)[0] for item in row["covers"]},
+                           "cost": row["cost"]}
+
     # The report is a design-capacity screen. Actual schedule legality and measured
     # crossovers require candidate schedules and matching execution receipts.
     labels = {item for row in candidates.values() for item in row["covers"]}
     labels.update(item for items in omitted_shapes.values() for item in items)
     obligations = {label.rsplit(":", 1)[0] if not label.endswith(":application") else label for label in labels}
+    obligations.update(item.rsplit(":", 1)[0] for group in oversized.values() for item in group)
     cover = _cover(panels, obligations)
     cover["selected_cases"] = sorted({case for key in cover["selected"] for case in panels[key]["cases"]})
-    precision = precision_matrix(design, captures, functional, virtual=virtual)
     dense_mappings = {row["mapping"] for row in candidates.values()}
     precision_shapes = defaultdict(set)
     for row in precision:
@@ -280,6 +320,7 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
         },
         "application_precision_candidates": precision, "candidate_shape_split": shape_cohorts(captures),
         "excluded_arithmetic_shapes": {key: sorted(items) for key, items in sorted(omitted_shapes.items())},
+        **({"over_budget_shapes": {key: sorted(items) for key, items in oversized.items()}} if oversized else {}),
         "performance_obligations": sorted(obligations),
         "performance_panels": {key: {**row, "covers": sorted(row["covers"])} for key, row in sorted(panels.items())},
         "performance_candidates": {key: {**row, "covers": sorted(row["covers"]), "anchors": sorted(row["anchors"])}
@@ -292,11 +333,11 @@ def configure(parser):
     parser.add_argument("--facts", type=Path, required=True)
     parser.add_argument("--commands", type=Path)
     parser.add_argument("--rtl-config", type=Path, help="explicit JSON override for the CIRCT declaration in config.py")
-    parser.add_argument("--bundle", type=Path, action="append", required=True)
+    parser.add_argument("--bundle", type=Path, action="append", default=[], help="add workload shapes to synthetic probes")
     parser.add_argument("--element", action="append", default=[], help="additional admitted authored MLIR element type")
     parser.add_argument("--out", type=Path, required=True, help="JSON output for the derived case roster")
     parser.add_argument("--emit-kernels", type=Path, help="fresh output directory for runnable selected dense witnesses")
-    parser.add_argument("--emit-performance", type=Path, help="fresh output for INT8 readout, shared-weight and convolution timing")
+    parser.add_argument("--emit-performance", type=Path, help="fresh output for qualification timing probes")
     parser.add_argument("--emit-timing-witnesses", type=Path, help="fresh output for small public timing replays")
     parser.add_argument("--emit-biased-windows", type=Path, help="fresh output for checked biased convolution probes")
     parser.add_argument("--biased-window-seed", type=int, default=1, help="input seed for biased convolution probes")
@@ -320,14 +361,29 @@ def configure(parser):
     parser.add_argument("--aten-support", type=Path, help="join an existing operator witness report to the registry table")
 
 
-def emit_kernels(design, report, destination):
+def _emit_selected(design, report, destination, seed):
     """Export the selected dense probes and cache their checked interfaces."""
     selected = report["performance_cover"]["selected_cases"]
     rows = report["performance_candidates"]
     cases = {key: (rows[key]["mapping"], tuple(rows[key]["shape_mkn"])) for key in selected}
-    receipt = emit_dense_cases(design, cases, destination)
+    if report["design_sha256"] != design.sha256:
+        raise ValueError("dense probes require the study panel's exact design")
+    tiled = [key for key in selected if "grid_mkn" in rows[key]]
+    if tiled and len(tiled) != len(selected):
+        raise ValueError("signed and seeded tile cases require separate bundles")
+    if tiled:
+        from merlin.testgen.workload.study_tiles import emit_tiles
+
+        receipt = emit_tiles(design, cases, destination, seed=seed)
+    else:
+        receipt = emit_dense_cases(design, cases, destination, seed=seed)
     receipt["study_panel_sha256"] = canonical_sha256(report)
     write_pretty_json(destination / "package.json", receipt)
+    return receipt
+
+
+def emit_kernels(design, report, destination):
+    receipt = _emit_selected(design, report, destination, seed=None)
     write_dense_panel(design, report, destination)
     return receipt
 
@@ -434,6 +490,7 @@ def run(args):
         import torch
 
         torch.set_num_threads(1)
+
     if args.emit_kernels:
         receipt = emit_kernels(design, report, args.emit_kernels)
         print(f"{len(receipt['programs'])} checked PyTorch dense probes in {args.emit_kernels}")
