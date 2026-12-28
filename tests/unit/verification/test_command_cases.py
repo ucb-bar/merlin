@@ -27,7 +27,7 @@ def described(target):
 
 @pytest.mark.parametrize("target, key", [(t, k) for t in DESIGNS for k in described(t)])
 def test_every_described_command_gets_a_case_that_ends_in_its_effect(target, key):
-    for seed in range(5):
+    for seed in range(8):
         try:
             case = generator(target, seed).case(key)
         except ValueError as error:

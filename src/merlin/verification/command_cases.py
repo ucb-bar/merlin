@@ -160,7 +160,7 @@ class Draft:
     """One command being filled in, with the settings it reads."""
 
     def __init__(self, isa, key, case):
-        self.isa, self.key, self.case, self.values = isa, key, case, {(): {}}
+        self.isa, self.key, self.case, self.values, self.rows = isa, key, case, {(): {}}, {}
         satisfy(case, self.values)
         for node in references(case if "block" in case else isa.forms[key]["cases"]):
             if node[0] == "last":
@@ -614,13 +614,15 @@ class Generator:
 
     def tile(self, draft, tile, host, *, out, pixels=None, bank=None):
         """Choose where a local tile sits, or an image of so many ``pixels`` in one bank. Returns the rows around it and
-        its shape."""
+        its shape. Tiles whose rows come from the same field of the command have equally many."""
         memory = tile["memory"]
         store = self.isa.stores[memory]
         lanes, bits = store["lanes"], self.isa.bits[store["format"]]
         outer = self.isa.bits[host and host["format"] or store["format"]]  # of an element on the host side
         parts, step = self.isa.bits[tile["format"] or store["format"]] // bits, 1
-        rows = pixels or (1 if host and host["rows"] == 1 else self.random.randint(1, draft.limit(tile["rows"], lanes)))
+        counted = str(tile["rows"]) if isinstance(tile["rows"], list) else None
+        rows = pixels or draft.rows.get(counted) or (
+            1 if host and host["rows"] == 1 else self.random.randint(1, draft.limit(tile["rows"], lanes)))
         wide = tile["block_stride"] is not None or host
         limit = self.isa.mover["store" if out else "load"]
         if host:  # a row of the host side must fit the data mover
@@ -649,6 +651,8 @@ class Generator:
         first = self.free(memory, touched, guard, bank, alignment=alignment)
         draft.place(tile, first)
         draft.assign(tile["rows"], 1 if pixels else rows)
+        if counted and not pixels:
+            draft.rows[counted] = rows
         draft.assign(tile["columns"], columns)
         draft.assign(tile["accumulate"], self.random.randint(0, 1))
         return memory, first - guard, touched + 2 * guard, (rows, columns)
