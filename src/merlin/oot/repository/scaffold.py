@@ -201,28 +201,12 @@ def create(
     if outlined_dispatches:
         raw["outlined_dispatches"] = True
     if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
-        from merlin.contracts.dialects.virtual import virtual_tile_signatures
-        from merlin.contracts.isa.policy import forbidden, instruction_uses
-
-        prohibited = forbidden(spec)
-        mappings = sorted(name for name in virtual_tile_signatures(spec)
-                          if not prohibited.keys() & instruction_uses(spec, name).keys())
-        if tile_mappings is not None:
-            if (not tile_mappings or len(set(tile_mappings)) != len(tile_mappings)
-                    or not set(tile_mappings) <= set(mappings)):
-                raise ValueError("tile_mappings must select distinct legal design mappings")
-            mappings = sorted(tile_mappings)
+        mappings, forms, products = tile_profile(spec, raw["accepts"] if base else accepts, tile_mappings)
         if mappings:
-            raw_dispatch = _raw_products(spec, mappings)
-            if not accepts and base is None and not raw_dispatch:
-                # The implicit raw product has an INT32 exit. A tile may use an
-                # integer encoding while producing a different numerical type.
-                raw["accepts"] = []
-            if "dispatch_tile" not in raw["accepts"]:
-                raw["accepts"].append("dispatch_tile")
+            raw["accepts"] = forms
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
-                generated.update(_tile_import(spec, mappings, raw_dispatch))
+                generated.update(_tile_import(spec, mappings, products))
     elif tile_mappings is not None:
         raise ValueError("tile_mappings requires a generated tile dialect and placed compiler input")
     if "commands" in levels:
@@ -412,14 +396,27 @@ def device_symbols(context: dict) -> dict[str, str]:
     }
 
 
-def _raw_products(spec, mappings):
+def tile_profile(spec, accepts, selected=None):
+    """Resolve placed forms from the same legal tile mappings for creation and preflight."""
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
+    from merlin.contracts.isa.policy import forbidden, instruction_uses
     from merlin.contracts.numerics.arithmetic import bounded_signed_dot
 
     signatures = virtual_tile_signatures(spec)
-    return tuple(name for name in mappings
-                 if signatures[name].element == "i8" and signatures[name].result == "i32"
-                 and not signatures[name].transposed and bounded_signed_dot(spec, name, 1))
+    prohibited = forbidden(spec)
+    mappings = sorted(name for name in signatures if not prohibited.keys() & instruction_uses(spec, name).keys())
+    if selected is not None:
+        if not selected or len(set(selected)) != len(selected) or not set(selected) <= set(mappings):
+            raise ValueError("tile_mappings must select distinct legal design mappings")
+        mappings = sorted(selected)
+    # Only an untransposed INT32 exit admits the implicit signed product.
+    products = tuple(name for name in mappings
+                     if signatures[name].element == "i8" and signatures[name].result == "i32"
+                     and not signatures[name].transposed and bounded_signed_dot(spec, name, 1))
+    forms = list(accepts or (["dispatch"] if products or not mappings else []))
+    if mappings and "dispatch_tile" not in forms:
+        forms.append("dispatch_tile")
+    return mappings, forms, products
 
 
 def _tile_import(spec, mappings, raw_dispatch):

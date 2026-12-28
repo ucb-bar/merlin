@@ -182,7 +182,15 @@ def _check_public_catalogs(environment, configs):
             oot = run.get("oot", {})
             if "development" not in run.get("task", {}).get("tool_inputs", {}) or not oot.get("author_lowering"):
                 continue
-            if (set(oot.get("accepts", ())) != set(record.get("scaffold_accepts", ()))
+            accepts = oot.get("accepts", ())
+            if "tile" in oot.get("levels", ()) and oot.get("design_input"):
+                from merlin.contracts import load_design
+                from merlin.oot.grading.input import design_path
+                from merlin.oot.repository.scaffold import tile_profile
+
+                design = load_design(design_path(oot["target"]))
+                _, accepts, _ = tile_profile(design, accepts)
+            if (set(accepts) != set(record.get("scaffold_accepts", ()))
                     or set(oot.get("dispatch_schedules", ())) != set(record.get("scaffold_schedules", ()))):
                 raise ValueError(f"{key} must match the initial dispatch forms and schedules of {config.name}")
 

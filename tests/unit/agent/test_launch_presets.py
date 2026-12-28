@@ -41,6 +41,22 @@ def test_same_smoke_recipe_resolves_each_spec(tmp_path, monkeypatch, sim):
             read_settings(ROOT / "full/el3-no-cca.yaml")
 
 
+@pytest.mark.parametrize("sim", [file for file in SIMS if suite_of(file) in ("image-panels", "profiled-panels")],
+                         ids=lambda file: file.parents[1].name)
+def test_pilot_preflight_requires_the_design_derived_tile_form(tmp_path, monkeypatch, sim):
+    from merlin.agent.preflight import _check_public_catalogs
+
+    monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", sim.parents[1].name)
+    study = load_study(ROOT / "pilots/compiler-smoke.yaml", out=tmp_path)
+    catalog = tmp_path / "catalog.json"
+    environment = {"MERLIN_DEVELOPMENT_DISPATCH_CATALOG": catalog}
+    catalog.write_text(json.dumps({"scaffold_accepts": ["dispatch_tile"]}))
+    _check_public_catalogs(environment, study.run_configs)
+    catalog.write_text(json.dumps({"scaffold_accepts": ["dispatch"]}))
+    with pytest.raises(ValueError, match="initial dispatch forms"):
+        _check_public_catalogs(environment, study.run_configs)
+
+
 def test_versioned_output_is_atomic_and_pinned(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "run_id", lambda: "20260101T000000Z")
     path = tmp_path / "small.yaml"
