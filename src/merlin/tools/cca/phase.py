@@ -65,6 +65,7 @@ def write(folder, lift, schedule, source, *, opportunities=None, advice=None, de
         "spec_sources": schedule.get("source_hashes"), "numerics": schedule.get("numerics"),
         "encoding": sample("encoding"), "dispatch": schedule.get("dispatch"),
         "mapping": {"compute": sample("compute"), "vectors": sample("vectors")},
+        **({"dataflow": schedule["dataflow"]} if "dataflow" in schedule else {}),
         "layout": {"transfers": sample("transfer_shapes"), "ranges": sample("layouts")},
         "scheduling": {k: sample(k) for k in ("loops", "replicated_bodies", "alternating_buffers", "pipelines")},
         "coverage": schedule["coverage"], "costs": costs(lift, schedule),

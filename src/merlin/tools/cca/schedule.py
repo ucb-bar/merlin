@@ -222,10 +222,19 @@ def _window_changes(left, right, name, x, y):
                                 "measure matched binaries to test a latency or bank-contention hypothesis"]}
 
 
-def storage_history(events):
+def storage_history(events, *, spec=None):
     """Resolve storage lifetimes on an issue stream, with or without host PCs."""
+    from merlin.contracts.dataflow import handoffs
+
     from .semantic import Lifetimes
 
+    spec = spec or {}
+    sem = spec.get("semantics", {})
+    flow = sem.get("dataflow")
+    mappings, samples, counts = {}, [], Counter()
+    if flow:
+        by_form = {name: {row["mapping"] for row in form["numerical_candidates"]}
+                   for name, form in sem["instructions"].items() if form.get("numerical_candidates")}
     edges, examples, traffic = Counter(), [], Counter()
     owners, pending = {}, defaultdict(set)
     unresolved_reads = 0
@@ -236,6 +245,12 @@ def storage_history(events):
     for seq, event in enumerate(events):
         seq = event.get("seq", seq)
         effects = event.get("effects", {})
+        if flow:
+            name = spec.get("names", {}).get(event["name"], event["name"])
+            key = f"{name}.{event['form']}" if event.get("form") else name
+            consumer = by_form.get(key)
+            if consumer and effects.get("local_writes"):
+                mappings[seq] = consumer
         if (
             not effects
             or effects.get("unknown")
@@ -293,6 +308,12 @@ def storage_history(events):
                     live.last[memory, i] = (owners[memory, i][0], seq)
                 for producer, _, end in sorted(sources):
                     edges[memory] += 1
+                    if flow and consumer and producer in mappings:
+                        for a, b in handoffs(flow, mappings[producer], consumer):
+                            counts[a, b] += 1
+                            if counts[a, b] <= 4:
+                                samples.append({"producer": producer, "consumer": seq,
+                                                "engines": [a, b], "memory": memory})
                     if len(examples) < 16:
                         examples.append(
                             {
@@ -304,6 +325,9 @@ def storage_history(events):
                             }
                         )
     return {
+        **({"dataflow": {"declared": flow, "candidate_handoffs": samples,
+                         "counts": [{"engines": [a, b], "reads": n} for (a, b), n in counts.items()]}}
+           if flow else {}),
         "lifetimes": live.report(),
         "protocol": {
             "completed_issues": completed,
@@ -363,7 +387,7 @@ def project(lifted, sites, result, copies):
         {"rows": rows, "stride": step, "row_bytes": width, "count": count}
         for (rows, step, width), count in geometry.most_common(16)
     ]
-    history = storage_history(lifted["events"])
+    history = storage_history(lifted["events"], spec=spec)
     unresolved_reads = history["local_dependencies"]["unresolved_reads"]
     alternating = (
         list(_alternation(copies, lifted["program"].get("buffers", {}), result["barriers"]))[:16]

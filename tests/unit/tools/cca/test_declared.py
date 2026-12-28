@@ -70,7 +70,7 @@ def test_pool_store_follows_renamed_isa_fields_and_refuses_an_unknown_setting():
 
     source = dict(at=["this", "start"], columns=["this", "lanes"], transposed=False)
     dest = dict(at=["this", "base"], stride=previous("pitch"), transposed=False, memory="host", format="u8")
-    reads = [source, *map(previous, ("size", "step", "h", "w", "ny", "nx", "line")), 32]
+    reads = [source, 1, False, *map(previous, ("size", "step", "h", "w", "ny", "nx", "line")), 32]
     case = dict(op="pool", reads=reads, writes=[dest], when=[(previous("step"), True)])
     linked = {"control": [dict(name="options", cases=[dict(op="config", when=[(["this", "valid"], True)])])]}
     recipe = complete({"regions": [dict(when="step == 0")]}, [case], linked, lambda ref: ref[-1])
@@ -79,3 +79,19 @@ def test_pool_store_follows_renamed_isa_fields_and_refuses_an_unknown_setting():
     assert admitted(dict(step=2, valid=1)) == 1
     assert admitted(dict(step=2, valid=0)) == 0
     assert admitted(dict(step=2)) is None
+
+    state = dict(step=2, valid=1, size=3, h=3, w=3, ny=2, nx=2, line=3, start=0, lanes=8, up=1, side=1, pitch=8, element_bytes=1)
+
+    def valid(recipe):
+        return Expr(recipe["regions"][1]["requires"], set(state))
+
+    assert valid(recipe)(state) == 0  # Lower and right samples require explicit zero-padding support.
+    case["reads"] = [*reads[:-1], previous("up"), previous("side"), reads[-1]]
+    padded = complete({"regions": [dict(when="step == 0")]}, [case], linked, lambda ref: ref[-1])
+    fits = valid(padded)
+    assert fits(state) == 1
+    assert fits(dict(state, start=24)) == 0  # crosses a bank boundary
+    assert fits(dict(state, up=3)) == 0  # a whole window in padding
+    assert fits(dict(state, ny=4)) == 0
+    assert fits(dict(state, pitch=7)) == 0
+    assert fits({k: v for k, v in state.items() if k != "side"}) is None

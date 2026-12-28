@@ -54,6 +54,11 @@ def test_register_groups_without_provider(shared):
     changed, invalid = shared("atlas", facts, words=root / "final/odd-mreg.hex")
     assert len(lift["events"]) == len(changed["events"]) == pin["events"]
     assert original["register_dependencies"]["resolved_reads"]
+    assert original["schedule"]["dataflow"]["candidate_handoffs"] == [
+        {"producer": 89, "consumer": 108, "engines": ["systolic", "vpu"], "memory": "mreg"},
+        {"producer": 90, "consumer": 108, "engines": ["tree", "vpu"], "memory": "mreg"},
+    ]
+    assert not invalid["schedule"]["dataflow"]["candidate_handoffs"]
     assert len(invalid["barriers"]) == len(original["barriers"]) + 1
     assert "illegal mreg register group" in str(changed["events"][108])
 

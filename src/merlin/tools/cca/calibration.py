@@ -40,7 +40,7 @@ def shape_id(routine):
     return canonical_sha256([list(t.shape) for t in routine.args])
 
 
-def sample(old, new, design, binding):
+def sample(old, new, design, binding, *, transformation=None):
     from merlin.compiler.target.common.loops.scf_commands import read_schedules
     from merlin.compiler.target.systolic.dense.products import resolve
     from merlin.compiler.target.systolic.dense.weight_staging import geometry
@@ -59,7 +59,18 @@ def sample(old, new, design, binding):
         stats.append(view)
     if shapes[0] != shapes[1]:
         raise ValueError("rewrite changed the tensor shapes")
-    return {"shape": shapes[0], "features": features(*stats)}
+    sample = {"shape": shapes[0], "features": features(*stats)}
+    if transformation:
+        from merlin import library
+
+        entry = library.catalog()[transformation]
+        rule = entry.get("cca", {}).get("probe")
+        if rule:
+            menu = library.transformations(design)["catalog"]["applicable"]
+            proposal = advice.checked_effect(rule, *stats)
+            proposal["eligible"] = any(row["id"] == transformation for row in menu)
+            sample.update(advice.screen_proposal(stats[0], proposal))
+    return sample
 
 
 def _predict(training, point):

@@ -14,7 +14,7 @@ from merlin.compiler.target.common.loops.scf_commands import read_schedules
 from merlin.compiler.target.common.library_sources import capture_admissions
 from merlin.tools.cca.ranking import Candidate, rank
 from merlin.contracts import load_design
-from merlin.tools.cca import analysis, api, compiler, counted
+from merlin.tools.cca import analysis, api, compiler, counted, profitability, startup
 from merlin.compiler.target.systolic.dense.products import resolve
 
 SCHEMA = "merlin.cca_advice.v1"
@@ -55,6 +55,21 @@ def _summary_for(text, entry, machine, limit, *, bank_rows=None):
     return _summary(counted._project(read_schedules(text)[entry], machine, limit, bank_rows=bank_rows))
 
 
+SCREENS = {"request_screen": profitability.request_screen, "startup_screen": startup.screen}
+
+
+def screen_proposal(before, proposal):
+    return {key: assess(before, proposal) for key, assess in SCREENS.items()}
+
+
+def checked_effect(probe, before, after):
+    """Use the same observations in schedule proposals and paired execution audits."""
+    result = dict(status="checked", effect=_effect(probe, before, after), after=after)
+    if probe == "interleaved_weight_banks" and result["effect"] == "observed":
+        result["profitability"] = profitability.screen(before, after)
+    return result
+
+
 def _probes(text, entry, design, before, limit, *, binding=None):
     menu = library.transformations(design)["catalog"]
     eligible = {row["id"] for row in menu["applicable"]}
@@ -76,17 +91,14 @@ def _probes(text, entry, design, before, limit, *, binding=None):
                 depth = before.get("weight_staging", {}).get("rows_per_band")
                 after = _summary_for(proposed, entry, machine, limit, bank_rows=depth)
                 if binding is not None:
-                    from .profitability import issue_costs
-
-                    after["costs"] = issue_costs(read_schedules(proposed)[entry], design, binding) | after["rows_touched"]
-                row.update(status="checked", output_sha256=sha256_text(proposed), after=after,
-                           effect=_effect(probe, before, after), checker_source=library.entry_sources(item)[1])
-                if probe == "interleaved_weight_banks" and row["effect"] == "observed":
-                    from .profitability import screen
-
-                    row["profitability"] = screen(before, after)
+                    costs = profitability.issue_costs(read_schedules(proposed)[entry], design, binding)
+                    after["costs"] = costs | after["rows_touched"]
+                row.update(checked_effect(probe, before, after), output_sha256=sha256_text(proposed),
+                           checker_source=library.entry_sources(item)[1])
             except (ValueError, KeyError, NotImplementedError) as exc:
                 row.update(status="refused", reason=type(exc).__name__)
+        if binding is not None:
+            row.update(screen_proposal(before, row))
         yield row
 
 
@@ -248,7 +260,13 @@ def diagnose(*, grade, case, target, facts, expert_catalog, expert_id, out, admi
     if admission:
         design = load_design(Path(lift["target"]["spec"]["path"]))
         report["passes"] = list(_history(directory, bound, resolve(design), limit))
-        report["probes"] = list(_probes(text, entry, design, plan, limit))
+        from .lifting import load_target
+
+        binding = load_target(target, facts, shared_only=True)
+        _require({"spec_sha256": design.sha256, **binding.effect_identity} == checked["target"],
+                 "hardware binding changed during review")
+        plan["costs"] = profitability.issue_costs(read_schedules(text)[entry], design, binding) | plan["rows_touched"]
+        report["probes"] = list(_probes(text, entry, design, plan, limit, binding=binding))
     report["citation"] = canonical_sha256(report)
     (out / "advice.json").write_text(json.dumps(report, indent=2) + "\n")
     from . import phase
@@ -371,6 +389,14 @@ def render(report):
                 lines.append(f"{name} compiler-reported decision {json.dumps(reason)}, selected commands {change}.")
         for row in report["probes"]:
             if row.get("effect") in ("observed", "prefix_traffic_tradeoff"):
+                if row.get("request_screen", {}).get("decision") == "trial":
+                    lines.append(f"Prioritize measuring {row['id']}. The checked rewrite removes "
+                                 f"{row['request_screen']['loads_removed']} load requests without increasing "
+                                 "input bytes, dynamic issues, configurations or waits.")
+                if row.get("startup_screen", {}).get("decision") == "trial":
+                    lines.append(f"Measure {row['id']}. The rewrite moves "
+                                 f"{row['startup_screen']['prefix_loads_removed']} requests out of the prefix "
+                                 "while preserving total requests, input bytes and product order.")
                 if risk := row.get("profitability"):
                     lines.append(f"{row['id']} {risk['decision']}. {risk['reason']}. "
                                  f"Static command growth {risk['static_command_growth']}, possible same-bank "

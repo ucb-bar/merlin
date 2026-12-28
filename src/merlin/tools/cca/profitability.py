@@ -94,3 +94,30 @@ def trial_order(plan, proposals):
         for key in layer:
             del pending[key]
     return layers
+
+
+def request_screen(before, proposal):
+    """Prioritize a material reduction in requests at fixed or lower issue pressure.
+
+    One eighth is an explicit trial threshold, not a latency model. A trial
+    still needs matched execution. A miss says nothing about other benefits.
+    """
+    result = {"policy": "request_reduction.v1", "timing": "unmeasured", "decision": "abstain"}
+    if (proposal.get("status") != "checked" or not proposal.get("eligible")
+            or proposal.get("effect") != "observed"
+            or proposal.get("profitability", {}).get("decision") == "reject"):
+        return result | {"reason": "no eligible checked mechanism"}
+    after = proposal["after"]
+    if (not before["ranges"] or before["ranges"] != after["ranges"]
+            or before["fresh"] + before["resident"] != after["fresh"] + after["resident"]):
+        return result | {"reason": "changed logical coverage"}
+    costs = ("dynamic_issues", "configuration_issues", "waits")
+    delta = {k: after["costs"][k] - before["costs"][k] for k in costs}
+    delta["read_bytes"] = after["bytes"] - before["bytes"]
+    saved = before["loads"] - after["loads"]
+    result.update(loads_removed=saved, original_loads=before["loads"], cost_delta=delta)
+    if before["loads"] <= 0 or 8 * saved < before["loads"]:
+        return result | {"reason": "insufficient request reduction"}
+    if max(delta.values()) > 0:
+        return result | {"reason": "traffic or issue pressure increased"}
+    return result | {"decision": "trial", "reason": "fewer requests at bounded issue cost"}

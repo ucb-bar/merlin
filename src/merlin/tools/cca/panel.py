@@ -27,6 +27,23 @@ def _arm(grade, program, design):
     return text, dict(stamp, elf_sha256=proof["elf_sha256"], commands_sha256=proof["commands_sha256"])
 
 
+def _score(cases, *, screen, rtl):
+    """Include every fallback at unit speedup, even when a profitable change was missed."""
+    ratios = []
+    chosen = []
+    for case in cases:
+        def cycles(arm):
+            return arm["rtl"]["call_cycles"] if rtl else arm["modeled_cycles"]
+
+        ratios.append(cycles(case["before"]) / cycles(case["after"]))
+        chosen.append(case["static"][screen]["decision"] == "trial")
+    trials = [r for r, selected in zip(ratios, chosen) if selected]
+    return dict(trials=len(trials), wins=sum(r > 1 for r in trials), losses=sum(r < 1 for r in trials),
+                missed_wins=sum(r > 1 for r in ratios) - sum(r > 1 for r in trials),
+                unfiltered=geometric_mean(ratios),
+                selected=geometric_mean(r if selected else 1 for r, selected in zip(ratios, chosen)))
+
+
 def compare(before, after, target, transformation, *, rtl=None, facts=None):
     """Score only an identical case population, including regressions and unchanged schedules."""
     design = load_design(Path(target))
@@ -72,10 +89,15 @@ def compare(before, after, target, transformation, *, rtl=None, facts=None):
                            trial=old != new and modeled < 0,
                            decision=profitability.timing_verdict(modeled, delta) if old != new else "unchanged")
         if facts:
-            cases[case]["static"] = calibration.sample(old, new, design, binding)
+            cases[case]["static"] = calibration.sample(old, new, design, binding, transformation=transformation)
     result = dict(schema="merlin.cca_panel.v1", transformation=transformation, design_sha256=design.sha256,
                   grades=list(map(sha256_bytes, raw)), cases=cases, trials=sum(c["trial"] for c in cases.values()))
     if facts:
+        for screen in advice.SCREENS:
+            if all(screen in case["static"] for case in cases.values()):
+                result[screen] = {"modeled": _score(cases.values(), screen=screen, rtl=False)}
+                if rtl is not None:
+                    result[screen]["rtl"] = _score(cases.values(), screen=screen, rtl=True)
         result["revision"] = calibration.revision(transformation)
         result["target"] = dict(spec_sha256=design.sha256, **binding.effect_identity)
     if rtl is not None:
