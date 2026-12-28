@@ -3,7 +3,7 @@
 Select witnesses from the reference alone. Compare each output with the same
 program with its products removed before downstream arithmetic. Run the linked
 compiler object normally under pinned Annotated Spike and again with RoCC
-commands trapped. Only observable elements count in the second execution.
+commands trapped. Each observable output must independently depend on the accelerator.
 This is a whole-program intervention, not a proof about every individual MAC.
 """
 
@@ -48,6 +48,7 @@ from merlin.oot.repository.manifest import load
 from merlin.verification import reference
 
 MARKER = "merlin-oot-offload"
+OUTPUT = "merlin-oot-output"
 SPIN_LIMIT = 1 << 22  # commands; past this, forward() is waiting on the accelerator
 SPIN_EXIT = 93  # the harness's exit code when SPIN_LIMIT is reached
 HOST_FRACTION = 0.5
@@ -85,9 +86,15 @@ int main(void) {{
   return 0;
 }}
 """
-COUNT = """  for (long i = 0; i < {size}; i++) if ({name}_live[i]) {{
-    right += {test};
-    total++;
+COUNT = """  {{
+    long hits = 0, live = 0;
+    for (long i = 0; i < {size}; i++) if ({name}_live[i]) {{
+      hits += {test};
+      live++;
+    }}
+    printf("{output} index={index} right=%ld total=%ld\\n", hits, live);
+    right += hits;
+    total += live;
   }}
 """
 
@@ -110,7 +117,7 @@ def harness(name: str, params: list[Param], inputs: list, expected: list, masks=
 
             delta = f"((double){p.name}[i] - {p.name}_expected[i])"
             test = f"{delta} * {delta} <= {FloatPolicy().max_rel_l2 ** 2} * {p.name}_expected[i] * {p.name}_expected[i]"
-        counts.append(COUNT.format(size=p.size, name=p.name, test=test))
+        counts.append(COUNT.format(size=p.size, name=p.name, test=test, output=OUTPUT, index=len(counts)))
     return HARNESS.format(name=name, prototype=prototype(params), arrays="\n".join(arrays),
                           call=", ".join(p.name for p in params), counts="".join(counts), marker=MARKER,
                           spin_limit=SPIN_LIMIT, spin_exit=SPIN_EXIT)  # fmt: skip
@@ -140,24 +147,40 @@ class Report:
     out: str = ""
 
 
-def judge(result: Result, stdout: str, returncode: int | None, max_host_fraction: float) -> Result:
+def _counts(line, keys):
+    parts = line.split()
+    fields = dict(part.split("=") for part in parts[1:])
+    if len(parts) != len(keys) + 1 or fields.keys() != set(keys):
+        raise ValueError("invalid counter fields")
+    return tuple(int(fields[key]) for key in keys)
+
+
+def judge(result: Result, stdout: str, returncode: int | None, max_host_fraction: float,
+          *, observable: list[int] | None = None) -> Result:
     """Fill in ``result`` from one Spike run of the harness (``returncode`` None: it timed out)."""
     if returncode is None:
         result.detail = "forward() did not return on Spike with every accelerator command skipped"
         return result
-    lines = [ln for ln in stdout.splitlines() if ln.startswith(MARKER)]
+    lines = [ln for ln in stdout.splitlines() if ln.startswith(MARKER + " ")]
     if returncode != 0 or len(lines) != 1:
         result.detail = f"inconclusive skipped execution (exit {returncode}, markers {len(lines)})"
         return result
     try:
-        fields = dict(part.split("=") for part in lines[0].split()[1:])
-        result.commands, result.right, result.total = (
-            int(fields["commands"]),
-            int(fields["right"]),
-            int(fields["total"]),
-        )
+        result.commands, result.right, result.total = _counts(lines[0], ("commands", "right", "total"))
         if result.commands < 0 or not 0 <= result.right <= result.total:
             raise ValueError
+        if observable is not None:
+            outputs = [_counts(line, ("index", "right", "total")) for line in stdout.splitlines()
+                       if line.startswith(OUTPUT + " ")]
+            if (len(outputs) != len(observable) or sum(observable) != result.total
+                    or sum(right for _, right, _ in outputs) != result.right):
+                raise ValueError
+            for i, (index, right, total) in enumerate(outputs):
+                if index != i or total != observable[i] or not 0 <= right <= total:
+                    raise ValueError
+                if total and right / total >= max_host_fraction:
+                    result.detail = f"output {i}: {right}/{total} live elements correct without the accelerator"
+                    return result
     except (ValueError, KeyError):
         result.detail = "invalid skipped execution counts"
         return result
@@ -361,6 +384,7 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
             proc.stdout,
             proc.returncode,
             fraction,
+            observable=row["observable"],
         )
         row.update(right=check.right, skipped=check.commands)
         if not check.passed:
@@ -378,10 +402,11 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
 
 
 def witnesses(program, target, env, seed, index, *, attempts=16):
-    """Keep the original numerical trial, then the first two distinct informative draws."""
+    """Keep the original trial and require different observable answers for the same executable."""
     module = reference.parse(program.text)
     params = signature(program.text)
     seen = set()
+    first = None
     for offset in range(attempts):
         # Stay inside the original public or evaluator seed partition, even at its boundary.
         draw_seed = seed - seed % (2**30) + (seed + offset) % (2**30)
@@ -404,6 +429,11 @@ def witnesses(program, target, env, seed, index, *, attempts=16):
         if key in seen:
             continue
         if any(mask.any() for mask in masks):
+            if first is None:
+                first = [(y.copy(), m.copy()) for y, m in zip(expected, masks, strict=True)]
+            elif not any(np.any((prior_mask | mask) & (prior != current))
+                         for (prior, prior_mask), current, mask in zip(first, expected, masks, strict=True)):
+                continue
             seen.add(key)
         elif offset:
             continue

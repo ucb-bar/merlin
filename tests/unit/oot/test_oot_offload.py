@@ -150,3 +150,26 @@ def test_dma_store_retains_device_provenance():
     ]
     trace = parse_log(lines, 32, [], "probe", routines=frozenset())
     assert trace.returned and [e["op"] for e in trace.events] == ["rocc", "device_store", "store"]
+
+
+def test_large_device_result_cannot_hide_a_host_only_sibling():
+    def check(small, totals):
+        text = ("merlin-oot-output index=0 right=0 total=100\n"
+                f"merlin-oot-output index=1 right={small} total=1\n"
+                f"merlin-oot-offload commands=24 right={small} total=101\n")
+        return offload.judge(offload.Result("pair", "independent", {}), text, 0, 0.5, observable=totals)
+
+    assert check(0, [100, 1]).passed
+    assert "output 1" in check(1, [100, 1]).detail
+    assert not check(0, [101]).passed
+    assert not check(0, [99, 2]).passed
+
+
+def test_different_inputs_with_the_same_product_do_not_prove_dependence(monkeypatch):
+    from merlin.oot.grading.probe import Program, matmul_program
+
+    program = Program("constant", matmul_program(1, 1, 1), {}, "matmul")
+    operands = iter([(1, 6), (2, 3), (4, 2)])
+    monkeypatch.setattr(offload, "program_inputs", lambda *args: [np.array([[v]], np.int8) for v in next(operands)])
+    rows = list(offload.witnesses(program, "unit", {}, 0, 0, attempts=3))
+    assert [row[0] for row in rows] == [0, 2]
