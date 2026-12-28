@@ -18,6 +18,14 @@ class MeteredTurn:
     usage: Usage | None
     total: Usage | None
     completed: bool
+    responses: tuple[tuple[float, Usage], ...] = ()
+    reconciled: bool = False
+
+
+def _matches(raw: dict, usage: Usage) -> bool:
+    """Compare every published category, including the inclusive total."""
+    fields = {**usage.to_dict(), "total_tokens": usage.total_tokens}
+    return all(type(raw.get(k)) is int and raw[k] == v for k, v in fields.items())
 
 
 def metered_turns(home: Path, thread: str) -> list[MeteredTurn]:
@@ -61,18 +69,34 @@ def metered_turns(home: Path, thread: str) -> list[MeteredTurn]:
                     active = event["turn_id"]
                     start = datetime.fromisoformat(record["timestamp"]).timestamp()
                     latest = None
+                    responses = []
+                    reconciled = True
                 elif kind == "token_count" and active is not None:
-                    reading = Usage.from_mapping((event.get("info") or {}).get("total_token_usage"))
-                    if reading is not None:
-                        if any(getattr(reading, key) < value for key, value in (latest or previous).to_dict().items()):
-                            return []
-                        latest = reading
+                    info = event.get("info") or {}
+                    total = info.get("total_token_usage") or {}
+                    reading = Usage.from_mapping(total)
+                    if reading is None:
+                        continue
+                    prior = latest or previous
+                    if any(getattr(reading, key) < value for key, value in prior.to_dict().items()):
+                        return []
+                    if reading != prior:
+                        delta = reading - prior
+                        last = info.get("last_token_usage") or {}
+                        reconciled &= _matches(last, delta)
+                        responses.append((datetime.fromisoformat(record["timestamp"]).timestamp(), delta))
+                    reconciled &= _matches(total, reading)
+                    latest = reading
                 elif kind in {"turn_aborted", "task_complete"} and active is not None:
                     if event["turn_id"] != active:
                         return []
                     end = datetime.fromisoformat(record["timestamp"]).timestamp()
-                    delta = latest - previous if latest and latest != previous else None
-                    turns.append(MeteredTurn(start, end, delta, latest, kind == "task_complete"))
+                    # A repeated terminal reading explicitly records zero additional
+                    # tokens. An absent reading cannot establish that.
+                    confirmed = latest is not None and reconciled
+                    delta = latest - previous if latest and (latest != previous or confirmed) else None
+                    turns.append(MeteredTurn(start, end, delta, latest, kind == "task_complete",
+                                             tuple(responses), confirmed))
                     previous = latest or previous
                     active = None
             return turns
@@ -109,3 +133,28 @@ def reconcile_rounds(home: Path, state: dict) -> dict[int, MeteredTurn]:
         for row, reading in zip(rows, readings, strict=True):
             matched[row["index"]] = reading
     return matched
+
+
+def saved_reading(worker: Path, row: dict) -> MeteredTurn | None:
+    """Read one lead-only receipt. Missing or ambiguous evidence stays unknown."""
+    if row.get("helper_threads") or not row.get("thread_id"):
+        return None
+    directory = worker / "rounds" / f"{row['index']:03d}"
+    files = list(directory.glob("*/attempt-*/meter.json"))
+    if len(files) != 1:
+        return None
+    try:
+        data = json.loads(files[0].read_text())
+        if data["thread"] != row["thread_id"] or not data["reconciled"]:
+            return None
+        usage = Usage.from_mapping(data["usage"])
+        if usage is None or usage != Usage.from_mapping(row.get("usage")):
+            return None
+        responses = tuple((event["timestamp"], Usage.from_mapping(event)) for event in data["responses"])
+        if any(delta is None for _, delta in responses):
+            return None
+        if sum((delta for _, delta in responses), Usage()) != usage:
+            return None
+        return MeteredTurn(data["started_at"], data["ended_at"], usage, None, data["completed"], responses, True)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return None

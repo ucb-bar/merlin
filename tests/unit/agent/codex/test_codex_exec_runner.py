@@ -122,3 +122,20 @@ def test_cli_timeout_preserves_metered_baseline_as_lower_bound(tmp_path, monkeyp
     assert outcome.status is TurnStatus.TIMED_OUT
     assert outcome.thread_usage == outcome.usage == total
     assert not outcome.usage_complete
+
+
+def test_completed_response_receipt_survives_session_removal(tmp_path, monkeypatch):
+    from merlin.agent.codex.accounting import MeteredTurn, saved_reading
+    from merlin.agent.codex.runners import exec as cli
+
+    runner, _ = _runner(tmp_path, monkeypatch)
+    runner.settings = replace(runner.settings, helpers=0)
+    total = Usage(1000, 600, 200, 50)
+    reading = MeteredTurn(1e10, 1e10 + 1, total, total, True, ((1e10, total),), True)
+    monkeypatch.setattr(cli, "metered_turns", lambda *_: [reading])
+    turn = tmp_path / "rounds/000/author/attempt-0"
+    turn.parent.mkdir(parents=True)
+    outcome = runner.run_turn(TurnRequest("start", None, turn, 30))
+    row = {"index": 0, "thread_id": outcome.thread_id, "usage": outcome.usage.to_dict()}
+    assert saved_reading(tmp_path, row).responses == reading.responses
+    assert saved_reading(tmp_path, dict(row, thread_id="wrong")) is None

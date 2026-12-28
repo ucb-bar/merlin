@@ -42,7 +42,8 @@ def test_summary_weights_resumes_and_keeps_pending_out_of_promotions(tmp_path):
     )
     worker = tmp_path / "stages/tuning/gen-0/arm-0"
     worker.mkdir(parents=True)
-    (worker / "state.json").write_text(
+    (worker / "checkpoint").mkdir()
+    (worker / "checkpoint/state.json").write_text(
         json.dumps({"rounds": [
             {"index": 0, "pending": True},
             {"index": 1, "tool_calls": {"merlin.schedule_verify": 2},
@@ -117,7 +118,8 @@ def _continuation(run, cycles, *, engine="same"):
             ["codex", "exec", "-m", "test", "-c", 'model_reasoning_effort="high"']
         )
     )
-    (worker / "state.json").write_text(
+    (worker / "checkpoint").mkdir()
+    (worker / "checkpoint/state.json").write_text(
         json.dumps(
             {
                 "rounds": [
@@ -261,7 +263,8 @@ def test_interrupted_turn_recovery_uses_each_counter_once(tmp_path):
             print(json.dumps({"timestamp": f"2026-12-27T20:00:0{i}Z", "type": "event_msg", "payload": event}), file=f)
     rows = [{"index": i, "thread_id": "lead", "turn_status": status, "usage_complete": False}
             for i, status in enumerate(("timed_out", "completed"))]
-    state = worker / "state.json"
+    (worker / "checkpoint").mkdir()
+    state = worker / "checkpoint/state.json"
     state.write_text(json.dumps({"rounds": rows}))
     assert not telemetry.summarize(root)["usage"]
     recovered = telemetry.summarize(root, session_home=home)
@@ -275,3 +278,31 @@ def test_interrupted_turn_recovery_uses_each_counter_once(tmp_path):
     rows[0]["usage"] = {"input_tokens": 99}
     state.write_text(json.dumps({"rounds": rows, "usage": rows[0]["usage"]}))
     assert telemetry.summarize(root, session_home=home)["usage"] == {"input_tokens": 99}
+
+
+def test_response_meter_reconciles_abort_and_zero_delta_without_double_counting(tmp_path):
+    from merlin.agent.codex.accounting import metered_turns
+    from merlin.agent.codex.events import Usage
+
+    log = tmp_path / "sessions/2026/12/27/rollout-test-lead.jsonl"
+    log.parent.mkdir(parents=True)
+    usage = Usage(24, 5, 9, 4)
+    counts = dict(usage.to_dict(), total_tokens=usage.total_tokens)
+    event = {"type": "token_count", "info": {"total_token_usage": counts, "last_token_usage": counts}}
+    events = [
+        {"type": "task_started", "turn_id": "a"}, event, event,
+        {"type": "turn_aborted", "turn_id": "a"},
+        {"type": "task_started", "turn_id": "b"}, event,
+        {"type": "turn_aborted", "turn_id": "b"},
+        {"type": "task_started", "turn_id": "c"},
+        {"type": "turn_aborted", "turn_id": "c"},
+    ]
+    with log.open("w") as stream:
+        print(json.dumps({"type": "session_meta", "payload": {"id": "lead"}}), file=stream)
+        for i, payload in enumerate(events):
+            record = {"timestamp": f"2026-12-27T20:00:0{i}Z", "type": "event_msg", "payload": payload}
+            print(json.dumps(record), file=stream)
+    first, second, missing = metered_turns(tmp_path, "lead")
+    assert first.reconciled and not first.completed and first.usage == usage and len(first.responses) == 1
+    assert second.reconciled and second.usage == Usage() and not second.responses
+    assert not missing.reconciled and missing.usage is None

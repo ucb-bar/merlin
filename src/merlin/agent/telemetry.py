@@ -11,6 +11,8 @@ from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 
+from merlin.agent.codex.accounting import reconcile_rounds, saved_reading
+from merlin.agent.state import STATE_FILE
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
 
@@ -161,7 +163,7 @@ def phase_totals(root: Path) -> dict:
     return totals
 
 
-def summarize(root: Path, *, session_home: Path | None = None) -> dict:
+def summarize(root: Path, *, session_home: Path | None = None, state_file: str = STATE_FILE) -> dict:
     """Read live or completed study evidence. Keep local scores separate from promotions."""
     record = json.loads((root / "stages.json").read_text())
     candidates = []
@@ -170,20 +172,17 @@ def summarize(root: Path, *, session_home: Path | None = None) -> dict:
     complete = True
     paths = [
         path
-        for pattern in ("*/gen-*/*/state.json", "*/gen-*/recovery/*/state.json")
+        for pattern in (f"*/gen-*/*/{state_file}", f"*/gen-*/recovery/*/{state_file}")
         for path in (root / "stages").glob(pattern)
     ]
     for path in sorted(paths):
         state = json.loads(path.read_text())
         complete &= state.get("usage_complete", True)
         usage.update(state.get("usage", {}))
-        readings = {}
-        if session_home is not None:
-            from merlin.agent.codex.accounting import reconcile_rounds
-
-            readings = reconcile_rounds(session_home, state)
+        worker = path.parents[len(Path(state_file).parts) - 1]
+        readings = reconcile_rounds(session_home, state) if session_home is not None else {}
         for row in state["rounds"]:
-            reading = readings.get(row["index"])
+            reading = readings.get(row["index"]) or saved_reading(worker, row)
             tokens = row.get("usage")
             source = "worker" if tokens is not None else None
             if tokens is None and reading and reading.usage:
@@ -196,7 +195,7 @@ def summarize(root: Path, *, session_home: Path | None = None) -> dict:
             checks = verdict.get("checks", [])
             candidates.append(
                 {
-                    "worker": str(path.parent.relative_to(root / "stages")),
+                    "worker": str(worker.relative_to(root / "stages")),
                     "round": row["index"],
                     "commit": row.get("commit"),
                     "digest": row.get("digest"),
@@ -207,9 +206,15 @@ def summarize(root: Path, *, session_home: Path | None = None) -> dict:
                     "ended_at": reading.ended_at if reading else None,
                     "usage": tokens,
                     "usage_source": source,
+                    "counter_reconciled": bool(reading and reading.reconciled),
+                    "responses": [
+                        {"timestamp": stamp, **delta.to_dict()}
+                        for stamp, delta in reading.responses
+                    ] if reading else [],
                     "usage_complete": tokens is not None and row.get("usage_complete", False),
                     "clean": (row.get("audit") or {}).get("clean"),
                     "graded_at": row.get("graded_at"),
+                    "grader_finished_at": row.get("grader_finished_at"),
                     "passed": verdict.get("passed"),
                     "tool_calls": row.get("tool_calls", {}),
                     "checks": len(checks),
