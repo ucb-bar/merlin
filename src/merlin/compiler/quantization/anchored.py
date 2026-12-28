@@ -14,6 +14,24 @@ def recipe(design, mapping):
     return reference_recipe(design, mapping)
 
 
+def scaling(design, mapping, *, recipe="tensor"):
+    """Bind source groups to the output rows and columns of the selected mapping."""
+    options = design.reduction_policy(mapping)["scale"].get("recipes", {})
+    if recipe == "tensor":
+        spec = {"activation": "static", "weight": "tensor", "activation_rule": "reference", "weight_rule": "reference"}
+    elif isinstance(recipe, str) and recipe in options:
+        spec = options[recipe]
+    else:
+        raise ValueError(f"{mapping} does not declare scale recipe {recipe!r}")
+    if (not isinstance(spec, dict) or set(spec) != {"activation", "weight", "activation_rule", "weight_rule"}
+            or spec["activation"] != "static" or spec["weight"] not in ("tensor", "panel")
+            or any(spec[key] not in ("reference", "never_clip") for key in ("activation_rule", "weight_rule"))):
+        raise ValueError("unsupported source scale grouping or exponent rule")
+    _, n, _ = virtual_tile_signatures(design)[mapping].mnk
+    return {**spec, "recipe": recipe, "activation_rows": None,
+            "weight_rows": n if spec["weight"] == "panel" else None}
+
+
 def instruction_inputs(activation, weight, step):
     if activation.shape[1] != weight.shape[1] or activation.shape[1] % step:
         raise ValueError("pack both operand rows to whole instruction windows")
@@ -21,11 +39,12 @@ def instruction_inputs(activation, weight, step):
                  for x in (activation, weight))
 
 
-def _exponent(value, maximum):
+def _exponent(value, maximum, *, never_clip=False):
     peak = value.bfloat16().abs().amax().item()
     if not math.isfinite(peak):
         raise ValueError("expected finite BF16 calibration operands")
-    return math.frexp(peak)[1] - math.frexp(maximum)[1] if peak else 0
+    exponent = math.frexp(peak)[1] - math.frexp(maximum)[1] if peak else 0
+    return exponent + int(never_clip and peak > math.ldexp(maximum, exponent))
 
 
 def _encode(value, exponent, padding):
@@ -41,13 +60,14 @@ def _encode(value, exponent, padding):
 
 
 class CalibratedMatmul(torch.nn.Module):
-    """Choose one exponent per complete operand, then round after each K window."""
+    """Calibrate over full K. Round every K window and restore once per output tile."""
 
-    def __init__(self, design, mapping, lhs, rhs):
+    def __init__(self, design, mapping, lhs, rhs, *, variant="tensor"):
         super().__init__()
         from merlin.testgen.workload.tile_references import register_tile
 
         body = recipe(design, mapping)
+        groups = scaling(design, mapping, recipe=variant)
         policy = design.reduction_policy(mapping)
         scale, encoding = policy["scale"], policy["encoding"]
         if (encoding.get("finite_max") != torch.finfo(torch.float8_e4m3fn).max
@@ -61,26 +81,51 @@ class CalibratedMatmul(torch.nn.Module):
                 or a.dtype != b.dtype or a.dtype != torch.float32):
             raise ValueError("expected compatible nonempty FP32 matrices")
         self.rows, self.depth, self.columns = a.shape[0], a.shape[1], b.shape[1]
-        self.exponents = tuple(_exponent(x, encoding["finite_max"]) for x in (a, b))
-        if (not all(scale["exponent"][0] <= x <= scale["exponent"][1] for x in self.exponents)
-                or not scale["sum"][0] <= sum(self.exponents) <= scale["sum"][1]):
+        self.maximum = encoding["finite_max"]
+        self.activation = _exponent(a, self.maximum, never_clip=groups["activation_rule"] == "never_clip")
+        panels = b.T.split(self.n) if groups["weight_rows"] else (b,)
+        self.weights = tuple(_exponent(w, self.maximum, never_clip=groups["weight_rule"] == "never_clip")
+                             for w in panels)
+        lo, hi = scale["exponent"]
+        lower, upper = scale["sum"]
+        if (any(not lo <= w <= hi for w in self.weights)
+                or not lo <= self.activation <= hi
+                    or any(not lower <= self.activation + w <= upper for w in self.weights)):
             raise ValueError("calibrated exponent outside the declared domain")
-        self.restore_scale = math.ldexp(1., sum(self.exponents))
         self.identity = register_tile(body, {"kind": "anchored_fp8_bf16", "unit": design.name,
                                              "output_shape": [self.m, self.n]})
 
-    def pack(self, lhs, rhs):
+    def _operands(self, lhs, rhs):
         if (lhs.ndim != 2 or rhs.ndim != 2 or lhs.shape[1] != self.depth or rhs.shape[0] != self.depth
                 or not 0 < len(lhs) <= self.rows or not 0 < rhs.shape[1] <= self.columns):
             raise ValueError("expected a leading window with the full calibrated depth")
         torch._assert_async(torch.isfinite(lhs.bfloat16()).all() & torch.isfinite(rhs.bfloat16()).all(),
                             "expected finite BF16 source operands")
         tail = -self.depth % self.step
-        return _encode(lhs, self.exponents[0], tail), _encode(rhs.T, self.exponents[1], tail)
 
-    def _product(self, a, b):
+        def panels(value, rows, shifts):
+            if len(shifts) == 1:
+                packed = _encode(value, shifts[0], tail)
+                return [(row, shifts[0]) for row in packed.split(rows)]
+            result = []
+            for index, block in enumerate(value.split(rows)):
+                shift = shifts[index]
+                result.append((_encode(block, shift, tail), shift))
+            return result
+
+        left = panels(lhs, self.m, (self.activation,))
+        return left, panels(rhs.T, self.n, self.weights)
+
+    def pack(self, lhs, rhs):
+        left, right = self._operands(lhs, rhs)
+        return torch.cat([a for a, _ in left]), torch.cat([w for w, _ in right])
+
+    def _product(self, left, right):
         from m2m.contract_tile import tile
 
+        a, x = left
+        b, w = right
+        shift = x + w
         rows, columns = len(a), len(b)
         if rows < self.m:
             a = torch.nn.functional.pad(a, (0, 0, 0, self.m - rows))
@@ -90,15 +135,14 @@ class CalibratedMatmul(torch.nn.Module):
         for pos in range(0, self.depth, self.step):
             result = tile(a[:, pos:pos+self.step].contiguous(), b[:, pos:pos+self.step].contiguous(),
                           *self.identity, result)
-        restored = (result.float() * self.restore_scale).bfloat16()
+        restored = (result.float() * math.ldexp(1., shift)).bfloat16()
         for value in (result, restored):
             normal = torch.isfinite(value) & (value.abs() >= torch.finfo(torch.bfloat16).smallest_normal)
             torch._assert_async(torch.where(result == 0, value == 0, normal).all(), "invalid BF16 readout")
         return restored[:rows, :columns]
 
     def forward(self, lhs, rhs):
-        a, b = self.pack(lhs, rhs)
-        left, right = a.split(self.m), b.split(self.n)
+        left, right = self._operands(lhs, rhs)
         return torch.cat([torch.cat([self._product(a, w) for w in right], dim=1) for a in left], dim=0)
 
     def _check(self, node):

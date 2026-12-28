@@ -39,12 +39,16 @@ def match(recipe, text):
     return [finite_operand_witness(value, recipe, positions) for value in block.last_op.operands[:2]]
 
 
-def test_scale_groups_survive_export_and_a_new_activation():
+@pytest.mark.parametrize("variant, expected", [
+    ("tensor", ((0x487c, 0, 0, 0), (0x4896, 0, 0, 0))),
+    ("tile_static", ((0x4885, 0x3f0e, 0, 0), (0x489e, 0x3f28, 0, 0))),
+])
+def test_scale_groups_survive_export_and_a_new_activation(variant, expected):
     """Reference words from atlas-torchao eea3faee, e4m3_vpack and ipt_linear_bits(model47).
 
-    Reference scales use the tensor peak.
+    Reference scales use the tensor peak. Panel scales use the no-clip
+    rule in algos/granularity.py, including the final single column and row.
     """
-    expected = ((0x487c, 0, 0, 0), (0x4896, 0, 0, 0))
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao.float8.float8_utils")
     convert = pytest.importorskip("m2m.api").convert
@@ -58,7 +62,7 @@ def test_scale_groups_survive_export_and_a_new_activation():
     x[:, 0] = x[:, -1] / 2
     inputs = x, x.T.contiguous()
     quantizer = build_quantizer(SPEC, "mxu1_matmul", design_sha256=design.sha256,
-                                calibration_inputs=inputs)
+                                calibration_inputs=inputs, recipe=variant)
     graph, _ = rewrite(torch.export.export(_matmul(), inputs), quantizer)
     exported = torch.export.export(graph, inputs)
     converted = convert(exported, inputs)
@@ -71,6 +75,16 @@ def test_scale_groups_survive_export_and_a_new_activation():
         repeats = torch.tensor([32, 1])
         assert torch.equal(actual.view(torch.uint16).int(),
                            reference.repeat_interleave(repeats, 0).repeat_interleave(repeats, 1))
+
+
+def test_scaling_requires_a_compatible_mapping_and_declared_recipe():
+    pytest.importorskip("torch")
+    from merlin.oot.repository.torchao_adapter import quantization_profile
+
+    digest = load_design(SPEC).sha256
+    for mapping, variant in (("mxu0_matmul", "tile_static"), ("mxu1_matmul", "across_k")):
+        with pytest.raises(ValueError, match="spec|does not declare"):
+            quantization_profile(SPEC, mapping, design_sha256=digest, recipe=variant)
 
 
 def test_structural_quantizer_bounds(capture):
