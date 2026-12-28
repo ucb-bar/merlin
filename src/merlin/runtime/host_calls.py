@@ -96,6 +96,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     from merlin.infra.mlir import tensor_to_llvm
     from merlin.infra.processes import run
     from merlin.compiler.global_opt.host_contraction import block_host_contractions
+    from merlin.compiler.global_opt.host_views import fold_repeated_reads
     from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.artifact import llvm_tool
     from merlin.runtime.host_math import clamp_before_rounding, move_bf16_as_integers, widen_strict_exp
@@ -109,6 +110,8 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     merge_loops(function)
     lower_tensor_recurrences(module, entry_symbol=function.sym_name.data)
     block_host_contractions(function, lanes=contraction_lanes)
+    if fold_repeated_reads(function):
+        eliminate_dead(function)
     readonly = builtin.BoolAttr.from_bool(False)
     function.arg_attrs = builtin.ArrayAttr([
         builtin.DictionaryAttr({**attributes.data, "bufferization.writable": readonly})

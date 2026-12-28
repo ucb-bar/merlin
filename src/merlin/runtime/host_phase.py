@@ -160,17 +160,24 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
     """Compile standard MLIR, with the bare-pointer buffer ABI when count is given. Record that ABI by its name."""
     from merlin.compiler.global_opt.host_contraction import block_host_contractions
     from merlin.compiler.global_opt.host_permute import block_host_permutes
+    from merlin.compiler.global_opt.host_views import fold_repeated_reads
+    from merlin.compiler.normalize.canonical import eliminate_dead
     from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
     module = parse_stage(source.read_text(), timeout=timeout)
     recurrences = lower_tensor_recurrences(module, entry_symbol=entry) if count is not None else 0
     rewritten_math = widen_strict_exp(module) + clamp_before_rounding(module)
-    blocked = sum(block_host_contractions(func, lanes=profile.contraction_lanes)
-                  for func in module.ops if isinstance(func, FuncOp) and len(func.body.blocks) == 1)
-    if rewritten_math or blocked or recurrences:
+    blocked = folded = 0
+    for func in module.ops:
+        if isinstance(func, FuncOp) and len(func.body.blocks) == 1:
+            blocked += block_host_contractions(func, lanes=profile.contraction_lanes)
+            if changes := fold_repeated_reads(func):
+                folded += changes
+                eliminate_dead(func)
+    if rewritten_math or blocked or folded or recurrences:
         module.verify()
-        rewritten = directory / ("host-rewritten.mlir" if blocked or recurrences else "widened-math.mlir")
+        rewritten = directory / ("host-rewritten.mlir" if blocked or folded or recurrences else "widened-math.mlir")
         if rewritten == source:
             rewritten = directory / "host-math.mlir"
         rewritten.write_text(ir_text(module))

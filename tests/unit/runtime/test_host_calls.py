@@ -356,3 +356,54 @@ def test_a_conversion_writes_its_result_in_the_order_the_device_reads():
     loop, = [op for op in function.body.block.ops if op.name.startswith("linalg.")]
     assert list(loop.inputs) == list(function.args)
     np.testing.assert_array_equal(reference.evaluate(module, values)[0], before, strict=True)
+
+
+@pytest.mark.parametrize("repeat", [2, 3, 7])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_read_repeated_axis_preserves_visible_broadcast(repeat, transpose):
+    from merlin.compiler.global_opt.host_views import fold_repeated_reads
+
+    rows = 2 * repeat
+    shape = f"2x{repeat}x4xi32"
+    view = f"{rows}x4xi32"
+    read = f"%v = tensor.extract %merged[%r, %c] : tensor<{view}>"
+    if transpose:
+        read = f"""
+        %init = tensor.empty() : tensor<4x{rows}xi32>
+        %t = linalg.transpose ins(%merged : tensor<{view}>) outs(%init : tensor<4x{rows}xi32>)
+                              permutation = [1, 0]
+        %v = tensor.extract %t[%c, %r] : tensor<4x{rows}xi32>"""
+    text = f"""
+    module {{
+      func.func @forward(%a: tensor<2x1x4xi32>) -> (tensor<1xi32>, tensor<{shape}>) {{
+        %dest = tensor.empty() : tensor<{shape}>
+        %copies = linalg.generic {{
+          indexing_maps = [affine_map<(i,j,k) -> (i,0,k)>, affine_map<(i,j,k) -> (i,j,k)>],
+          iterator_types = ["parallel", "parallel", "parallel"]
+        }} ins(%a : tensor<2x1x4xi32>) outs(%dest : tensor<{shape}>) {{
+        ^bb0(%x: i32, %y: i32):
+          linalg.yield %x : i32
+        }} -> tensor<{shape}>
+        %flat = tensor.collapse_shape %copies [[0,1,2]] : tensor<{shape}> into tensor<{4*rows}xi32>
+        %merged = tensor.expand_shape %flat [[0,1]] output_shape [{rows},4]
+            : tensor<{4*rows}xi32> into tensor<{view}>
+        %r = arith.constant {repeat} : index
+        %c = arith.constant 2 : index
+        {read}
+        %out = tensor.from_elements %v : tensor<1xi32>
+        return %out, %copies : tensor<1xi32>, tensor<{shape}>
+      }}
+    }}
+    """
+    module = ir.parse(text)
+    function = ir.entry_function(module)
+    merge_loops(function)
+    assert fold_repeated_reads(function) == 1
+    module.verify()
+    a = np.arange(8, dtype=np.int32).reshape(2, 1, 4)
+    value, live = reference.evaluate(module, [a])
+    np.testing.assert_array_equal(value, [6])
+    np.testing.assert_array_equal(live, np.repeat(a, repeat, axis=1))
+
+    modified = ir.parse(text.replace("linalg.yield %x", "%z = arith.addi %x, %x : i32\n          linalg.yield %z"))
+    assert fold_repeated_reads(ir.entry_function(modified)) == 0
