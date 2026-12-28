@@ -10,12 +10,12 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 from merlin.api import load_bundle
-from merlin.common import cpu_pool
+from merlin.common import cpu_pool, paths
 from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
-from merlin.contracts.isa import decode
+from merlin.contracts.isa import decode, encode
 from merlin.contracts.isa.policy import forbidden
 from merlin.oot.grading import probe
 from merlin.oot.repository import hooks
@@ -30,8 +30,6 @@ RV64_PANEL = "merlin.oot.rv64_panel.v1"
 
 def required_inputs(argv, cwd, *, defaults=INPUTS, subpaths=None):
     """Resolve explicit panel options and their environment fallbacks for the study doctor."""
-    from merlin.common import paths
-
     def option(name):
         return argv[argv.index(name) + 1] if name in argv else None
 
@@ -95,8 +93,8 @@ def check_split(development, qualification, *, schema=IMAGE_PANEL):
     """Require two panels with independent input captures and a shared timing model."""
     public, dev = load_panel(development, schema=schema)
     private, held = load_panel(qualification, schema=schema)
-    if any(public.get(key) != private.get(key) for key in ("design_sha256", "runner_sha256")):
-        raise ValueError("image panels select different designs or runners")
+    if any(public.get(key) != private.get(key) for key in ("design_sha256", "runner_sha256", "facts_sha256")):
+        raise ValueError("image panels select different designs, runners or RTL facts")
     seen = {(bundle, program) for _, bundle, program in dev.values()}
     held_captures = {(bundle, program) for _, bundle, program in held.values()}
     if seen & held_captures:
@@ -119,6 +117,7 @@ def check_study_panels(environment):
     for path, variable in ((development, "MERLIN_IMAGE_BASELINE"),
                            (qualification, "MERLIN_IMAGE_QUALIFICATION_BASELINE")):
         record, cases = load_panel(path)
+        _check_facts(record, environment.get("MERLIN_RTL_FACTS"))
         if record["runner_sha256"] != runner:
             raise ValueError(f"{path}: image runner no longer matches the panel")
         if baseline := environment.get(variable):
@@ -127,10 +126,16 @@ def check_study_panels(environment):
             _speedup(json.loads(Path(baseline).read_text()), verdict)
 
 
-def create_panel(design_path, runner, cases, destination):
+def _check_facts(record, directory):
+    if "facts_sha256" in record and (
+            not directory or sha256_file(Path(directory) / "facts.json") != record["facts_sha256"]):
+        raise ValueError("MERLIN_RTL_FACTS must match the RTL facts used to prepare the image panel")
+
+
+def create_panel(design_path, runner, cases, destination, *, facts_sha256=None):
     """Write a device image panel for checked interfaces and their original captures."""
     write_panel(IMAGE_PANEL, design_path, [(name, ir, bundle, program, {}) for name, ir, bundle, program in cases],
-                destination, runner_sha256=sha256_file(runner))
+                destination, runner_sha256=sha256_file(runner), **({"facts_sha256": facts_sha256} if facts_sha256 else {}))
 
 
 def write_panel(schema, design_path, cases, destination, **metadata):
@@ -193,6 +198,15 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
     runner_sha256 = record["runner_sha256"]
     if sha256_file(runner) != runner_sha256:
         raise ValueError("image runner differs from the selected build pin")
+    target = None
+    if "facts_sha256" in record:
+        from merlin.contracts.isa.command_binding import load_command_binding
+        from merlin.tools.cca.images import raw_image
+        from merlin.tools.cca.word_image import check_image
+
+        facts = paths.env("MERLIN_RTL_FACTS")
+        _check_facts(record, facts)
+        target = load_command_binding(design_path, Path(facts))
     specification = spec_from_file_location("merlin_evaluator_image_checker", adapter)
     if specification is None or specification.loader is None:
         raise ValueError("expected a Python image checker")
@@ -234,9 +248,13 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
                 if len(image.code) % 4:
                     raise ValueError("a device image must contain complete 32-bit words")
                 for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
-                    instruction, _ = decode(design.isa["instructions"], word)
+                    instruction, fields = decode(design.isa["instructions"], word)
+                    # Decoding identifies a word even when its operands violate a field's alignment.
+                    encode(design.isa["instructions"], instruction, fields)
                     if instruction in prohibited:
                         raise ValueError(f"word {index}: {prohibited[instruction].why()}")
+                if target and not interlocked:
+                    check_image(raw_image(copied / image.record["device_image"]["path"], image.code), target, design)
             with cpu_pool.slot(label=f"simulate {name} image"):
                 results[name] = module.check(image, [value.tobytes() for value in data.arguments],
                                              [value.tobytes() for value in data.goldens], destination / "execution",

@@ -534,7 +534,9 @@ def run(args):
             programs = load_bundle(folder / "bundle").programs
             cases = [(p.name, folder / "lowered" / p.name / "interface.mlir", folder / "bundle", p.name)
                      for p in programs]
-            create_panel(args.spec, args.image_runner, cases, folder / "image-panel.json")
+            timed = design.software.get("timing", {}).get("register_holds")
+            create_panel(args.spec, args.image_runner, cases, folder / "image-panel.json",
+                         facts_sha256=report["facts_sha256"] if timed else None)
 
     if args.emit_kernels:
         receipt = emit_kernels(design, report, args.emit_kernels)

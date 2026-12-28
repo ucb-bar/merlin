@@ -17,7 +17,8 @@ The Atlas image compiler publishes raw `program.bin` and a typed DRAM ABI.
 `merlin oot grade-images` feeds the image directly to the pinned
 Penguin executable with the capture's original tensors. It checks the
 whole guarded memory frame and uses the device timing only after an exact
-result and halt. The checked mode enforces the compiler's issue spacing.
+result and halt. Penguin checks some issue dependencies. Study panels
+pin the RTL facts so Merlin can check register and DMA hazards as well.
 `--interlocked` selects a distinct model mode and needs its own comparison
 baseline. See the [compiler pilot](../../../experiments/pilots/compiler-smoke.yaml) and run its preview with --design atlas --expanded to inspect the runner and panel inputs.
 
@@ -115,3 +116,13 @@ can delay issue further. A measured elapsed time from Penguin or Verilator
 is specific to the implementation and memory model. In particular, Penguin
 6184baa9 accepted several one-cycle-early MREG reads that failed RTL
 assertions. Use the RTL controls when qualifying a schedule.
+
+For panels prepared with `merlin design study-panel --image-runner`, set
+`MERLIN_RTL_FACTS` to the directory containing the same `facts.json`.
+The image grader lifts the executed path up to 100,000 instructions and checks
+the declared register holds and setting dependencies before timing. It credits
+explicit delays and scalar instructions, and assumes no extra memory stalls.
+It requires completion before conflicting VMEM accesses, reuse of a channel or
+cyclic command slot, and halt. Waiting on an idle channel is legal. These
+checks cover the declared operands. Resource contention, unlisted operations
+and the duration of transfers still need a simulator.
