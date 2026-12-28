@@ -1,22 +1,19 @@
 """Generate a repeatable workload per module and check its actual pre-OOT placement.
 
 The mappings that the design declares choose what runs. A module runs if one of its PyTorch calls computes an operation of a
-mapping (``formats.CALLS``), and once more at the tile size of a vector operation that its usual size does not fit. Every
-matmul mapping that placement would not choose by itself gets a run of ``PRODUCT``, a module that is nothing but one matmul.
+mapping (``formats.CALLS``). Every matmul mapping that is not excluded gets a run of ``PRODUCT``, a module that is nothing but
+one matmul, in which placement cannot choose another one.
 The report says for every mapping whether a checked program placed it.
 """
 
 import json
 from collections import Counter
-from inspect import signature
 from pathlib import Path
 
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.contracts.isa.policy import forbidden, instruction_uses
 from merlin.contracts.numerics.arithmetic import floating, signed
 from merlin.testgen.qualification.operations import catalog
-
-from .sizes import usual
 
 PRODUCT = "matmul_edges"
 
@@ -48,16 +45,25 @@ def profiles(design, table):
     return usable, missing
 
 
-def _workload(folder, name, profile, seed, sweep, files, sizes):
+def _workload(folder, name, profile, seed, sweep, files):
     folder.mkdir()
     (folder / "model.py").write_text("from merlin.testgen.modules.library import build\n")
     (folder / "workload.toml").write_text(
         'schema = "m2m.workload"\nname = "module_tests"\nentry = "model:build"\n'
         f'seed = {seed}\n\n[params]\nnames = {json.dumps([name])}\nmkn = {json.dumps(profile["mkn"])}\n'
         f'sweep = {json.dumps(sweep)}\nfiles = {json.dumps(files)}\n\n[params.formats]\n'
-        f'operand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\nadmitted = {json.dumps(profile.get("admitted", []))}\n\n'
-        + "\n".join(["[params.sizes]", *(f"{key} = {size}" for key, size in sizes.items()), ""])
+        f'operand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\nadmitted = {json.dumps(profile.get("admitted", []))}\n'
     )
+
+
+def _calls(name, params, seed):
+    """The PyTorch calls of a module. None are known if it does not run, and then its capture reports the reason."""
+    from .library import build
+
+    try:
+        return build({"names": [name], **params}, seed=seed)[0].module.calls
+    except (ValueError, RuntimeError, NotImplementedError):
+        return set()
 
 
 def _users(table, calls):
@@ -69,27 +75,9 @@ def _users(table, calls):
             for name, row in table["mappings"].items()}
 
 
-def _runs(names, users, table, examples, available, mapping):
-    """{run: (module, the only matmul mapping it may use, sizes)}"""
-    runs = {name: (name, None, {}) for name in names}
-    longest = max(available[mapping]["mkn"])
-    for name, row in table["mappings"].items():
-        if row["family"] != "elementwise" or not row["geometry"]:
-            continue
-        rows, columns = row["geometry"]
-        tile = {"tokens": min(rows, longest), "width": columns, "hidden": columns}
-        for module in set(names).intersection(users[name]):
-            takes = {"tokens", "width", *signature(examples[module].module).parameters}
-            if not examples[module].sweep and any(usual(longest)[size] > tile[size] for size in takes & tile.keys()):
-                runs[f"{module}_{tile['tokens']}x{columns}"] = module, None, tile
-    if PRODUCT in names:
-        runs |= {f"{PRODUCT}_{other}": (PRODUCT, other, {}) for other in sorted(available.keys() - {mapping})}
-    return runs
-
-
 def _coverage(users, missing, results):
     """What the checked programs did with each mapping. An ``offered`` one had a region, but placement chose another mapping. An
-    ``unmatched`` one has modules that call for it, but no region with its arithmetic and shape."""
+    ``unmatched`` one has modules that call for it, but no checked program has a region for it."""
     placed, offered = Counter(), Counter()
     for row in results:
         placed.update(row["placements"])
@@ -108,7 +96,8 @@ def _failure(row):
         return "final interface check failed"
     if above := [error for error in row.get("device_arithmetic", ()) if not error["ok"]]:
         return "above the error limit of the design: " + ", ".join(
-            f"{error['mapping']} {error['tile_rel_l2']:.4g} > {error['maximum']}" for error in above)
+            f"{error['mapping']} {error['tile_rel_l2']:.4g} > {error['maximum']}" if error["same_nonfinite"]
+            else f"{error['mapping']} has other infinities or NaNs" for error in above)
     return "source output outside tolerance"
 
 
@@ -120,7 +109,7 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
 
     from merlin.testgen.qualification.panel import qualify
 
-    from .library import EXAMPLES, build, registry
+    from .library import EXAMPLES, registry
 
     if not 0 <= tolerance < 1:
         raise ValueError("expected a relative tolerance in [0, 1)")
@@ -133,33 +122,36 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
     profile = available[mapping]
     files = [str(Path(f).resolve(strict=True)) for f in files]
     examples = registry(files)
-    calls = {program.name: program.module.calls for program in build(
-        {"names": sorted(examples), "mkn": profile["mkn"], "sweep": False, "files": files,
-         "formats": {key: profile[key] for key in ("operand", "vector")}}, seed=seed)}
-    users = _users(table, calls)
-    names = list(names or sorted(examples.keys() - EXAMPLES.keys() | set().union(*users.values())))
-    if len(names) != len(set(names)) or any(n not in examples or not n.isidentifier() for n in names):
+    asked = names or [*examples]
+    if len(asked) != len(set(asked)) or any(n not in examples or not n.isidentifier() for n in asked):
         raise ValueError(f"expected distinct registered module names from {sorted(examples)}")
+    params = {"mkn": profile["mkn"], "sweep": False, "files": files,
+              "formats": {key: profile[key] for key in ("operand", "vector")}}
+    users = _users(table, {name: _calls(name, params, seed) for name in asked})
+    from_files = examples.keys() - EXAMPLES.keys()
+    names = list(names or sorted(from_files.union(*users.values())))
     out = Path(out)
     out.mkdir(parents=True)
     write_pretty_json(out / "operations.json", table)
-    runs = _runs(names, users, table, examples, available, mapping)
+    runs = {name: (name, mapping if name == PRODUCT else None) for name in names}
+    if PRODUCT in names:
+        runs |= {f"{PRODUCT}_{other}": (PRODUCT, other) for other in sorted(available.keys() - {mapping})}
     rows, results = {}, []
     report = {
         "schema": "merlin.module_tests.v1", "design_sha256": design.sha256, "seed": seed,
         "source_profile": profile, "profile_mapping": mapping, "available_profiles": available, "tolerance": tolerance,
         "unavailable": missing, "sweep": sweep, "modules": rows, "device_execution": "unmeasured",
-        "scope": "source storage formats and pre-OOT placement only; no block scale simulation",
+        "scope": "pre-OOT placement and the arithmetic of the specification; no simulator",
         "requested": names, "torch": str(torch.__version__),
         "library_sha256": {name: sha256_file(Path(__file__).with_name(name))
                            for name in ("library.py", "formats.py", "sizes.py")},
         "files": {path: sha256_file(Path(path)) for path in files},
     }
-    for name, (module, product, sizes) in runs.items():
+    for name, (module, product) in runs.items():
         folder = out / name
         folder.mkdir()
         workload = folder / "workload"
-        _workload(workload, module, available[product or mapping], seed, sweep, files, sizes)
+        _workload(workload, module, available[product or mapping], seed, sweep, files)
         stage = "capture"
         try:
             bundle = capture(workload, format="as_authored", out=folder / "bundle", keep_exports=True, emit_fx=True)

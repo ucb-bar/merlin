@@ -23,9 +23,10 @@ def discover(design, text, *, limit=256, regions_only=False):
     ops = list(ir.entry_function(module).body.block.ops)
     report = dispatch_candidates(design, ops, limit=limit, regions_only=regions_only)
     if floats := float_products(design, ops):
-        report["float_products"], served = floats, {row["ops"][0] for row in floats}
+        report["float_products"] = floats
+        served = {row["ops"][0] for row in floats}
         report["refusals"] = [row for row in report["refusals"] if row["root"] not in served]
-    elementwise = elementwise_regions(design, ops, limit=None if limit is None else limit + 1, floats=True)
+    elementwise = elementwise_regions(design, ops, limit=None if limit is None else limit + 1)
     if limit is not None and len(elementwise) > limit:
         report["elementwise_limit_reached"] = True
     if elementwise:

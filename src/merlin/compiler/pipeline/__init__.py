@@ -77,13 +77,6 @@ def _keep_contractions(before, module):
     return after
 
 
-def _takes_floats(design, supports_region):
-    """Whether the compiler of a design takes float computations that the design does within a declared error limit."""
-    limits = design.application["acceptance"].get("device_errors", {}).get("maximum", ())
-    return any(supports_region is None or supports_region(
-        {"ops": [], "mapping": name, "exit": None, "parameters": {"device_float": {}}}) for name in limits)
-
-
 def _layout_opportunities(module, designs, *, trace_origins):
     """Count verified window exits and lane operations on the IR placement would see.
 
@@ -105,7 +98,7 @@ def _layout_opportunities(module, designs, *, trace_origins):
     counts = Counter()
     for design in designs:
         dots = dispatch_candidates(design, ops, regions_only=True, limit=None)["regions"]
-        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops, floats=True),
+        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops),
                             float_products(design, ops)):
             params = region["parameters"]
             if "direct_convolution" in params:
@@ -114,13 +107,12 @@ def _layout_opportunities(module, designs, *, trace_origins):
             elif "elementwise" in params:
                 geometry = params["elementwise"]
                 kind = geometry["operation"]
-                if kind == SUM:
-                    # Saturating sums apply the same scalar law at each
-                    # position, including after a common permutation.
+                if kind == SUM or "operands" in geometry:
+                    # Saturating sums and plain operations apply the same scalar
+                    # law at each position, including after a common permutation.
                     geometry = geometry | {"shape": sorted(geometry["shape"])}
-            elif "device_float" in params:
-                kind = "device_float"
-                geometry = {key: value for key, value in params[kind].items() if key != "transposed"}
+            elif "transposed" in params:
+                kind, geometry = "float_product", {}
             else:
                 continue
             root = ops[region["ops"][0]]
@@ -506,8 +498,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         # A plan may ask that a fused or shared operation names every site that came into it.
         trace_origins = plan["placement"].get("trace_origins", False)
         normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs,
-                               float_designs=[design for design in elementwise_designs
-                                              if _takes_floats(design, supports_region)])
+                               supports_region=supports_region)
         lap("normalize")
         if keep_stages:
             stages["normalized"] = normalized.text

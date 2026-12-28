@@ -5,7 +5,8 @@ A frontend without a byte pool captures ``trunc(max_pool(extend(x)))``. Sign ext
 
 A program widens the factors of a float product before it moves them, as in ``transpose(extend(w))``, while an array takes
 narrow ones. Moves and casts commute, so the moves work on the narrow numbers here, and the sums are rounded before the
-moves that follow. The numbers stay the same.
+moves that follow. The numbers stay the same. A product that the backend refuses stays as it is, since the host can do more
+of its casts together with other loops.
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ from xdsl.ir.affine import AffineMap
 from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface.device_float import product_formats
-from merlin.compiler.interface.moves import casts, is_move
+from merlin.compiler.interface.moves import cast_loop, casts, is_move
+from merlin.compiler.interface.tiles import product_formats
 from merlin.compiler.normalize.canonical import eliminate_dead
 
 
@@ -56,17 +57,6 @@ def narrow_max_pools(function: Any) -> int:
         cast.results[0].replace_all_uses_with(ops[-1].results[0])
         count += 1
     return count
-
-
-def _cast(source, kind, element, attributes):
-    """A loop that casts every element."""
-    shape = source.type.get_shape()
-    empty, block = tensor.EmptyOp([], TensorType(element, shape)), Block(arg_types=[source.type.element_type, element])
-    block.add_ops([cast := kind(block.args[0], element), YieldOp(cast.result)])
-    loop = GenericOp([source], [empty.tensor], Region(block), [AffineMapAttr(AffineMap.identity(len(shape)))] * 2,
-                     [IteratorTypeAttr.parallel()] * len(shape), [empty.tensor.type])
-    loop.attributes.update(attributes)
-    return [empty, loop]
 
 
 def _sources(move):
@@ -114,7 +104,7 @@ def _round_first(root, element):
         if casts(user, arith.TruncFOp):
             if not moves or user.results[0].type.element_type != element:
                 return False
-            Rewriter.insert_op(new := _cast(root.results[0], arith.TruncFOp, element, user.attributes), InsertPoint.after(root))
+            Rewriter.insert_op(new := cast_loop(root.results[0], arith.TruncFOp, element, user.attributes), InsertPoint.after(root))
             for move in moves:
                 Rewriter.insert_op(new := _moved(move, [new[-1].results[0]]), InsertPoint.before(move))
             user.results[0].replace_all_uses_with(new[-1].results[0])
@@ -126,19 +116,23 @@ def _round_first(root, element):
     return False
 
 
-def narrow_float_products(function: Any, designs) -> int:
-    """Show the products that a mapping with an error limit takes, with narrow factors and rounded sums."""
+def narrow_float_products(function: Any, designs, supports_region=None) -> int:
+    """Show the products whose formats are those of a float matmul mapping, with narrow factors and rounded sums."""
     count, made = 0, {}
-    accepted = dict.fromkeys(formats for design in designs for formats in product_formats(design).values())
+    declared = [(name, *formats) for design in designs for name, formats in product_formats(design).items()]
     for root in tuple(function.body.block.ops):
-        for operand, result in accepted if ir.float_product(root) else ():
+        for mapping, operand, result in declared if ir.float_product(root) else ():
+            shape = root.results[0].type.get_shape()
+            region = {"mapping": mapping, "exit": str(result), "parameters": {"batch": shape[0]} if len(shape) == 3 else {}}
+            if supports_region is not None and not supports_region(region):
+                continue
             point = InsertPoint.before(root)
             narrow = [_narrowed(value, operand, point, made) for value in root.inputs]
             if None in narrow:
                 continue
             for index, (value, source) in enumerate(zip(tuple(root.inputs), narrow, strict=True)):
                 if not casts(value.owner, arith.ExtFOp) or value.owner.inputs[0] is not source:
-                    Rewriter.insert_op(new := _cast(source, arith.ExtFOp, value.type.element_type, root.attributes), point)
+                    Rewriter.insert_op(new := cast_loop(source, arith.ExtFOp, value.type.element_type, root.attributes), point)
                     root.operands[index] = new[-1].results[0]
                     count += 1
             count += _round_first(root, result)

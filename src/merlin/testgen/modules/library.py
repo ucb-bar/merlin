@@ -307,11 +307,8 @@ def registry(files):
         EXAMPLES.update(saved)
 
 
-def cases(name, mkn, sweep=True, *, sizes=None, examples=EXAMPLES):
-    """{program: sizes} of a module: one program, or one for each shape around a tile. Without ``sweep`` it is one tile.
-    ``sizes`` replaces the usual ones."""
-    if sizes:
-        return {name: sizes}
+def cases(name, mkn, sweep=True, *, examples=EXAMPLES):
+    """{program: sizes} of a module: one program, or one for each shape around a tile. Without ``sweep`` it is one tile."""
     if not examples[name].sweep:
         return {name: usual(max(mkn))}
     if not sweep:
@@ -337,5 +334,4 @@ def build(params, *, seed):
         return native(made, inputs, formats)
 
     return [Program(program, *module(name, sizes)) for name in params["names"]
-            for program, sizes in cases(name, params["mkn"], params["sweep"], sizes=params.get("sizes"),
-                                        examples=examples).items()]
+            for program, sizes in cases(name, params["mkn"], params["sweep"], examples=examples).items()]

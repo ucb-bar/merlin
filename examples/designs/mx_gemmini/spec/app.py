@@ -195,8 +195,7 @@ def application(applications: DecoderApplications = Applications, quality_metric
         acceptance=dict(kind="unresolved", scope="Exact BF16 kernel bits require the selected independent golden. "
                         "Whole-model perplexity acceptance remains unbound.",
                         device_errors=device_errors(
-                            dict.fromkeys(("projection", "add", "subtract", "multiply", "maximum", "exp", "reciprocal",
-                                           "rsqrt"), 2.0**-4),
+                            dict.fromkeys(("projection", "vpu_scalar", "exp", "reciprocal", "rsqrt"), 2.0**-4),
                             scope="FP8 matrix products with a BF16 result and every block scale at one, and BF16 lanes.")),
         unresolved=(
             "FP32 mathematical workload definitions do not establish equivalence to the MX quantized implementation.",

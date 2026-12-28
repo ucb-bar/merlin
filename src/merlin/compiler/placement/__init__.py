@@ -21,8 +21,7 @@ The choice among legal alternatives is the plan's (``merlin.plan``, ``placement`
      "sites": {"matmul_7": "host", "matmul_9": {"unit": "unit_a", "variant": 0}}}
 
 A plan can only choose from the menu; any other choice is refused. Float contractions are
-listed as sites too, so the record says why one stays on the host. A unit takes one only within the
-error limit that its design declares (``merlin.compiler.interface.device_float``).
+listed as sites too, so the record says why one stays on the host.
 """
 
 from __future__ import annotations

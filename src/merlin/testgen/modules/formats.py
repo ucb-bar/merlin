@@ -20,10 +20,11 @@ AFTER_PRODUCT = 2.0**-7         # the scale of an int32 number, such as a sum of
 PRODUCTS = {"matmul", "__matmul__", "__rmatmul__", "linalg_matmul", "mm", "linear", "conv1d", "conv2d", "inner", "tensordot"}
 POOLED = {"max_pool1d", "max_pool2d", "_max_pool1d", "_max_pool2d"}
 TURNED = {"transpose", "t", "permute"}
-CALLS = {               # the PyTorch calls that compute an operation of a design. Any other operation has the name of its call
+#: The PyTorch calls that compute an operation of a design. Any other operation has the name of its call.
+CALLS = {
     "matmul": PRODUCTS, MAX_POOL: POOLED, SUM: {"clamp"}, "transpose_e4m3": TURNED,
     "add": {"add", "radd", "iadd"}, "subtract": {"sub", "rsub"}, "multiply": {"mul", "rmul", "square"},
-    "square": {"square", "pow"}, "cube": {"pow"}, "maximum": {"maximum", "relu", "clamp_min"},
+    "square": {"square", "pow"}, "maximum": {"maximum", "relu", "clamp_min"},
     "row_max_total_broadcast": {"amax"}, "row_sum_f32_tree_broadcast": {"sum"},
 }
 

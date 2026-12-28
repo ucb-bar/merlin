@@ -297,6 +297,27 @@ def test_block_quantization_ties_and_block_major_order():
     assert codes[1, 0, 0] == codes[0, 1, 0] == 0x38
 
 
+@pytest.mark.parametrize(("name", "mapping"), [
+    ("atlas", "mxu0_matmul"), ("atlas", "mxu1_matmul"), ("mx_gemmini", "projection")])
+def test_a_matrix_product_of_one_tile_has_the_words_of_the_tile(name, mapping):
+    """Block scales, where the tile has them, are one."""
+    import numpy as np
+
+    from merlin.contracts.dialects.virtual import evaluate_virtual_tile, virtual_tile_signatures
+    from merlin.verification.tile_numerics import matrix_product
+
+    design, rng = load_design(DESIGNS / name / "spec"), np.random.default_rng(3)
+    signature = virtual_tile_signatures(design)[mapping]
+    m, n, k = signature.mnk
+    left, right = (rng.choice([0, 128], shape).astype("u1") | rng.integers(48, 72, shape, "u1") for shape in ((m, k), (k, n)))
+    tile = [left, right.T if signature.transposed else right]
+    if signature.lane_precision:
+        one = design.numerics["policy"]["operand_scale"]["bias"]
+        tile = [np.pad(left, ((0, 0), (0, 1)), constant_values=one), np.pad(right, ((0, 1), (0, 0)), constant_values=one)]
+    expected = evaluate_virtual_tile(design, mapping, *(part.tobytes() for part in tile))
+    assert matrix_product(design, mapping, left, right).tobytes() == expected
+
+
 def test_plane_overwrites_alignment_and_optional_driver():
     from merlin.verification.command_stream import Machine
 

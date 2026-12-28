@@ -16,22 +16,19 @@ scales     as ``scale``, with one factor per group of output columns; a direct
            convolution has this form unless it narrows at a factor of one, without ReLU
 =========  ===================================================================
 
-``dispatch`` is a bare 2-D product committed in ``i32``; ``dispatch_bias_relu_scale``
+``dispatch`` is a bare 2-D product committed in ``i32``, or one of short floats whose sums are
+rounded to the format of the result (the mapping names both formats); ``dispatch_bias_relu_scale``
 absorbs a whole quantized epilogue. Which form a model's dispatches take is decided
 when Merlin lowers it: legality from the design description, the choice among legal
 alternatives from the repository's plan (``global-opt/plan.json``). A compiler that lists
 ``scales`` also receives the ``scale`` form, whose columns all share one factor. The semantics are
 ``merlin.compiler.interface`` and ``merlin.verification.interface``.
 
-``dispatch_elementwise`` identifies tensor work that is not a product on the outlined boundary: a
-strict BF16 lane body, a saturating sum of two byte tensors or a byte maximum pool. It must match
-a declared elementwise mapping.
+``dispatch_elementwise`` identifies tensor work that is not a product on the outlined boundary: an
+operation on each element of tensors of any size, a strict BF16 lane body, a saturating sum of two
+byte tensors or a byte maximum pool. It must match a declared elementwise mapping.
 ``dispatch_move`` identifies static moves of one element type into tiles of a declared
 move mapping.
-
-``dispatch_device_float`` identifies a float computation on the outlined boundary that the device does in its own
-arithmetic, within the error limit of the design: a matrix product of narrow floats, independent ones over a first
-axis, or an operation on BF16 lanes (``merlin.compiler.interface.device_float``).
 """
 
 from __future__ import annotations
@@ -43,9 +40,6 @@ FEATURES = ("batched", "shared", "bias", "relu", "scale", "scales")
 PREFIX = "dispatch"
 DIALECT = "merlin_iface"
 DIRECT_CONVOLUTION = "direct_convolution"
-
-
-FEATURELESS = {"dispatch_tile", "dispatch_elementwise", "dispatch_move", "dispatch_device_float"}
 
 
 class FormError(ValueError):
@@ -60,8 +54,6 @@ def parse_form(name: str) -> frozenset[str]:
         return frozenset({"elementwise"})
     if name == "dispatch_move":
         return frozenset({"move"})
-    if name == "dispatch_device_float":
-        return frozenset({"device_float"})
     head, *features = name.split("_")
     if head != PREFIX or any(f not in FEATURES for f in features) or len(set(features)) != len(features):
         raise FormError(f"{name!r} is not a dispatch form: dispatch[_feature...] with features from {FEATURES}")
@@ -82,7 +74,7 @@ def accepts_form(accepts, form: str) -> bool:
     """Whether a compiler takes ``form``: listed, or listed with one factor per group instead of one."""
     if form in accepts:
         return True
-    if not is_form(form) or form in FEATURELESS:
+    if not is_form(form) or form in {"dispatch_tile", "dispatch_elementwise"}:
         return False
     features = parse_form(form)
     return "scale" in features and form_name((features - {"scale"}) | {"scales"}) in accepts
@@ -101,8 +93,6 @@ def region_form(region: dict[str, Any]) -> str:
         return "dispatch_elementwise"
     if "moves" in params:
         return "dispatch_move"
-    if "device_float" in params:
-        return "dispatch_device_float"
     features = params.keys() & {"relu"}
     if "scale" in params:
         features.add(_readout_feature(params["scale"], window=DIRECT_CONVOLUTION in params, relu="relu" in params))
@@ -178,7 +168,7 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
                 rows.append({"form": "dispatch_tile", "unit": attrs["unit"].data, "sites": [],
                              "mapping": attrs["mapping"].data, "body": "outlined"})
                 continue
-            if dispatch.is_boundary:
+            if dispatch.is_elementwise or dispatch.is_move:
                 rows.append({"form": f"dispatch_{attrs['kind'].data}", "unit": dispatch.unit,
                              "sites": list(dispatch.sites), "mapping": dispatch.mapping, "body": "outlined"})
                 continue
@@ -233,7 +223,7 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
     Arguments are the left operand(s), the right operand and the bias, in that order;
     the results are the committed values. ``unit`` names the dispatch's unit.
     """
-    if form in FEATURELESS:
+    if form in {"dispatch_tile", "dispatch_elementwise", "dispatch_move"}:
         raise FormError("this dispatch form requires an outlined program and an explicit design mapping")
     features = parse_form(form)
     if "scales" in features:
@@ -285,21 +275,28 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
 
 
 def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
-    """Draw a standard MLIR witness for an accepted signed INT8 form."""
+    """Draw a standard MLIR witness for an accepted form: signed INT8, or FP8 if that is what the design multiplies."""
     from xdsl.dialects import builtin, func
     from xdsl.ir import Block, Region
 
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import structured
+    from merlin.compiler.interface.tiles import product_formats
     from merlin.compiler.placement import outlined
     from merlin.contracts.numerics.readout import column_scale
 
-    if form in FEATURELESS:
+    if form in {"dispatch_elementwise", "dispatch_move", "dispatch_tile"}:
         raise FormError("generate this dispatch from its design mapping, not signed contraction geometry")
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()
-    lhs = builtin.TensorType(builtin.i8, (*lead, m, k))
-    rhs = builtin.TensorType(builtin.i8, (*lead, k, n))
+    mapping, (operand, rounded) = "matmul", (builtin.i8, None)
+    if mapping not in design.software["mappings"]:
+        mapping, (operand, rounded) = next(iter(product_formats(design).items()))
+        if features - {"batched"}:
+            raise FormError(f"placement sends no {form} for the matmul mapping {mapping!r} of {design.name}")
+    transposed = rounded is not None and design.software["mappings"][mapping]["transpose_weights"]
+    lhs = builtin.TensorType(operand, (*lead, m, k))
+    rhs = builtin.TensorType(operand, (*lead, n, k) if transposed else (*lead, k, n))
     bias_type = builtin.TensorType(builtin.i32, (n,))
     inputs = [lhs] * (2 if "shared" in features else 1) + [rhs]
     resident = [len(inputs) - 1]
@@ -310,7 +307,8 @@ def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
     weight = inner.args[resident[0]]
     outputs = []
     for activation in inner.args[:resident[0]]:
-        result = structured.signed_dot(inner, activation, weight)
+        result = (structured.signed_dot(inner, activation, weight) if rounded is None else
+                  structured.float_dot(inner, activation, weight, rounded, transposed=transposed))
         if "bias" in features:
             result = structured.bias_add(inner, result, inner.args[-1])
         if "relu" in features:
@@ -329,7 +327,7 @@ def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
     module = builtin.ModuleOp([host], {outlined.UNITS: builtin.DictionaryAttr({
         design.name: builtin.StringAttr(design.sha256),
     })})
-    attrs = {"unit": builtin.StringAttr(design.name), "mapping": builtin.StringAttr("matmul"),
+    attrs = {"unit": builtin.StringAttr(design.name), "mapping": builtin.StringAttr(mapping),
              "sites": builtin.ArrayAttr([builtin.StringAttr(form)]),
              "resident": builtin.DenseArrayBase.from_list(builtin.i64, resident),
              "resident_results": builtin.DenseArrayBase.from_list(builtin.i64, [])}

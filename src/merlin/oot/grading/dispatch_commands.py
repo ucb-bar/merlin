@@ -232,8 +232,6 @@ def check(design, row, contract, arguments, stream):
     """Check all transfers, readout modes, products and completion within one call."""
     if "moves" in contract:
         raise ValueError("move device execution requires a qualified storage and completion verifier")
-    if "device_float" in contract:
-        raise ValueError("device float execution requires a qualified storage and completion verifier")
     work = contract.get("elementwise")
     if work:
         if work["operation"] not in (SUM, MAX_POOL):

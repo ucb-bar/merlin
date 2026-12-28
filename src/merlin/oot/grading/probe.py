@@ -190,30 +190,27 @@ PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmu
             **{name: family.program for name, family in families.FAMILIES.items()}}  # fmt: skip
 
 
-UNDRAWN = ("dispatch_move", "dispatch_device_float")
-
-
 def kinds_for(families, manifest) -> tuple[str, ...]:
-    """The requested program classes, or every accepted form for which :func:`draw` has a program.
-
-    ``UNDRAWN`` has none: only a backend's own capture marks moves, and a device float has an error limit where a drawn
-    program is compared bit by bit (``merlin design module-tests`` measures it).
-    """
-    return tuple(families or (form for form in manifest.accepts if form not in UNDRAWN))
+    """The requested program classes, or every accepted form but the moves, for which :func:`draw` has no program."""
+    return tuple(families or (form for form in manifest.accepts if form != "dispatch_move"))
 
 
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
-         unit: str = "unit", manifest=None, design=None, profile=None) -> list[Program]:
+         unit: str = "unit", manifest=None, design=None, profile=None, plain=False) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
-    ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
+    ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit).
+
+    With ``plain``, an operation on each element is drawn as a model has it, at any rank and size. Otherwise its body spells out
+    the arithmetic of the device on one tile, so that an execution can be compared bit by bit.
+    """
     tile_mappings = getattr(manifest, "tile_mappings", ())
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
     if not kinds:
-        raise ValueError(f"no program class to draw from; {' and '.join(UNDRAWN)} have none")
+        raise ValueError("no program class to draw from; dispatch_move has none")
     if unknown:
         raise ValueError(f"unknown program classes {unknown}; known: {', '.join(PROGRAMS)} and dispatch forms")
-    if undrawn := [kind for kind in UNDRAWN if kind in kinds]:
-        raise ValueError(f"no program can be drawn for {', '.join(undrawn)}")
+    if "dispatch_move" in kinds:
+        raise ValueError("no program can be drawn for dispatch_move, since only a backend's own capture marks moves")
     for kind in kinds:
         if forms.is_form(kind):
             forms.parse_form(kind)
@@ -261,7 +258,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         kind = kinds[i % len(kinds)]
         if kind == "dispatch_elementwise":
             from merlin.compiler.interface import InterfaceError
-            from merlin.compiler.interface.elementwise import pool_witness, sum_witness, witness
+            from merlin.compiler.interface.elementwise import WRITTEN, pointwise_witness, pool_witness, sum_witness, witness
             from merlin.compiler.semantic.convolution import Window2D
             from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 
@@ -293,6 +290,11 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                 else:
                     raise InterfaceError(f"{name}: no sampled pool window passed the store checks") from last_error
                 programs.append(Program(f"{kind}_{name}_{operation}_{i}", text, shape, kind, design=design, interface=True))
+                continue
+            if plain and operation in WRITTEN:
+                sizes = tuple(rng.randint(1, max_dim) for _ in range(rng.randint(1, 3)))
+                programs.append(Program(f"{kind}_{name}_{operation}_{i}", pointwise_witness(selected, name, operation, sizes),
+                                        {f"d{axis}": size for axis, size in enumerate(sizes)}, kind, design=design, interface=True))
                 continue
             rows = row["max_rows"] if "rows" not in row["instruction"] else rng.randint(1, min(max_dim, row["max_rows"]))
             shape = {"rows": rows, "columns": row["columns"]}
@@ -391,7 +393,7 @@ def probe(
     seed = eval_seed(seed)
     kinds = kinds_for(families, manifest)
     programs = draw(count, seed, kinds=kinds, unit=manifest.target,
-                    manifest=manifest, design=design)
+                    manifest=manifest, design=design, plain=True)
     report = ProbeReport(seed, programs=[p.describe() for p in programs],
                          not_drawn=[form for form in manifest.accepts if form not in {p.family for p in programs}])
     jail = _jail(deny) if sandbox else None

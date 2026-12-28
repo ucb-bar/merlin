@@ -6,13 +6,11 @@ from itertools import product
 from math import prod
 
 from xdsl.dialects import arith
-from xdsl.dialects.linalg.ops import FillOp
 from xdsl.ir.affine import AffineExpr
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import InterfaceError
-from merlin.compiler.interface.device_float import mapping as require_float, product_formats, swaps
-from merlin.compiler.interface.moves import SETUP, casts
+from merlin.compiler.interface.moves import casts, swaps
+from merlin.compiler.interface.tiles import product_formats
 from merlin.contracts.numerics.arithmetic import signed_bounds, signed_dot_derivation
 from merlin.contracts.numerics.readout import SCALED, GroupedScale, column_scale, scale_values
 
@@ -290,47 +288,39 @@ def _unserved_contraction(op):
     return None
 
 
-def float_product_body(members, *, transposed):
-    """The narrow factors of a float product and a clone of it, with the casts that widen them. With ``transposed``, the
-    transpose of the second factor belongs to the clone."""
-    from .elementwise import clone
+def float_factors(root, *, transposed):
+    """The narrow factors of a float product. With ``transposed``, the second one is taken before its transpose."""
+    lhs, rhs = (value.owner.inputs[0] for value in root.inputs)
+    return lhs, rhs.owner.inputs[0] if transposed else rhs
 
-    root = members[0]
-    around = dict.fromkeys(value.owner for value in root.inputs)
-    sources = [value.owner.inputs[0] for value in root.inputs]
-    if transposed:
-        around[sources[1].owner] = None
-        sources[1] = sources[1].owner.inputs[0]
-    if sources[0] is sources[1]:
-        raise InterfaceError("a float product has two different factors")
-    pending = [value for op in (*around, *members) for value in op.operands]
-    for value in pending:
-        if isinstance(value.owner, (*SETUP, FillOp)):
-            around[value.owner] = None
-            pending.extend(value.owner.operands)
-    ops = [op for op in root.parent_block().ops if op in around or op in members]
-    return sources, clone(sources, ops, members[-1], shared=around)
+
+def rounded_product(root):
+    """A float product, and the operation that rounds its FP32 sums if there is one."""
+    uses = [use.operation for use in root.results[0].uses]
+    rounds = (len(uses) == 1 and uses[0].parent is root.parent and casts(uses[0], arith.TruncFOp)
+              and ir.element_type(root.results[0].type) == "f32")
+    return [root, *uses] if rounds else [root]
 
 
 def float_products(design, ops):
-    """The products of widened narrow numbers that a mapping takes within the error limit that the design declares."""
+    """The matrix products whose formats are those of a float matmul mapping. The factors are widened just before the product,
+    and the sums are rounded at most once."""
     declared, positions, matches = product_formats(design), {op: i for i, op in enumerate(ops)}, []
     for root in ops if declared else ():
         if not ir.float_product(root) or not all(casts(value.owner, arith.ExtFOp) for value in root.inputs):
             continue
-        members, uses = [root], [use.operation for use in root.results[0].uses]
-        if len(uses) == 1 and uses[0] in positions and casts(uses[0], arith.TruncFOp):
-            members += uses
-        turned = swaps(root.inputs[1].owner.inputs[0].owner)
-        for name in declared:
-            try:
-                _, body = float_product_body(
-                    members, transposed=turned and design.software["mappings"][name]["transpose_weights"])
-                found = require_float(design, name, body.block)
-            except InterfaceError:
+        members, factors = rounded_product(root), float_factors(root, transposed=False)
+        result = members[-1].results[0].type
+        formats = {value.type.element_type for value in factors}, result.element_type
+        for name, (operand, rounded) in declared.items():
+            if formats != ({operand}, rounded):
                 continue
-            matches.append({"ops": [positions[op] for op in members], "mapping": name, "exit": found.result,
-                            "parameters": {"device_float": asdict(found)},
+            parameters = {"transposed": design.software["mappings"][name]["transpose_weights"] and swaps(factors[1].owner)
+                          and factors[0] is not factors[1]}
+            if len(result.get_shape()) == 3:
+                parameters["batch"] = result.get_shape()[0]
+            matches.append({"ops": [positions[op] for op in members], "mapping": name, "exit": str(rounded),
+                            "parameters": parameters,
                             "original_sites": list(dict.fromkeys(attr.data for op in members
                                 if (attr := op.attributes.get("prov.region_id")) is not None))})
     return matches

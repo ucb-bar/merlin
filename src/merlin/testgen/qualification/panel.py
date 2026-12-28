@@ -16,7 +16,8 @@ from merlin.common.digest import (
     write_pretty_json,
 )
 from merlin.compiler.frontend import ir, open_bundle, prepare
-from merlin.compiler.interface.device_float import FloatLanes, computed_by, device_lanes
+from merlin.compiler.interface.elementwise import Pointwise, declaration
+from merlin.compiler.interface.structured import FloatProduct
 from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, source_tiles
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.compiler.pipeline import lower, write
@@ -35,7 +36,7 @@ from merlin.verification.numerical import (
     load_program,
     rewrite_equivalence,
 )
-from merlin.verification.tile_numerics import matrix_product
+from merlin.verification.tile_numerics import evaluate, matrix_product
 
 
 def _arguments(values):
@@ -162,33 +163,43 @@ def _source(single, program, elements, row, design):
     row.update(rewrite=rewrite, outputs=checks, exact=all(c["words_equal"] for c in checks))
 
 
+def _device_result(design, call, operands):
+    """The words that the design computes for a placed float computation, and its tile. None if the body itself has them."""
+    name = call.mapping
+    if call.is_elementwise:
+        computed = call.elementwise(design)
+        if not isinstance(computed, Pointwise):
+            return None
+        declared, arithmetic = declaration(design, name)
+        words = [np.uint16(computed.immediate_bits) if index is None else operands[index].view(np.uint16)
+                 for index in computed.operands]
+        lanes = [np.broadcast_to(value, computed.shape).reshape(-1, 1) for value in words]
+        result = evaluate(design.numerics, arithmetic | {"operations": [computed.operation]}, lanes, lanes[0].shape)
+        return result, (declared["max_rows"], declared["columns"])
+    if call.is_move or call.is_tile or not isinstance(product := call.projections()[0], FloatProduct):
+        return None
+    left, right = (np.ascontiguousarray(operands[index]).view(np.uint8) for index in product.operands)
+    if product.transposed:
+        right = right.swapaxes(-1, -2)
+    pairs = zip(*(value.reshape(-1, *value.shape[-2:]) for value in (left, right)), strict=True)
+    return np.stack([matrix_product(design, name, *pair) for pair in pairs]), design.software["mappings"][name]["tile"][:2]
+
+
 def _device_arithmetic(design, result, data, dialects):
-    """Compute every placed float dispatch as the device does it, and compare that with the operations of the program on
-    the same operands. The numbers come from the tile contracts of the design, not from a simulator."""
+    """Compute every placed float computation as the device does it, and compare that with the operations of the program on the
+    same operands. The numbers come from the spec, not from a simulator. A mapping without a limit in app.py has to be exact."""
     module = reference.parse(result.text, dialects=dialects)
-    placed = {call.call: call for call in dispatches(module) if call.is_device_float}
+    placed = {call.call: call for call in dispatches(module)}
     rows = []
 
     def compute(op, _index, results, env):
-        if (call := placed.get(op)) is None:
+        call = placed.get(op)
+        found = call and _device_result(design, call, [env[id(value)] for value in op.operands])
+        if not found:
             return
-        payload, name = call.device_float(), call.mapping
-        operands = [env[id(value)] for value in op.operands]
-        if isinstance(payload, FloatLanes):
-            choice, tile = computed_by(design, call.block, [name])[name], payload.shape
-            found = device_lanes(design, name, [operands[value].view(np.uint16) if kind == "operand" else value
-                                                for kind, value in choice], tile)
-        else:
-            left, right = (np.ascontiguousarray(value).view(np.uint8) for value in operands)
-            if payload.transposed:
-                right = right.swapaxes(-1, -2)
-            tile = design.software["mappings"][name]["tile"][:2]
-            found = np.stack([matrix_product(design, name, a, b) for a, b in zip(
-                left.reshape(-1, payload.m, payload.k), right.reshape(-1, payload.k, payload.n), strict=True)])
-        wanted, limit = results[0], accepted_device_error(design, name)
-        found = found.astype("<u2").view(wanted.dtype).reshape(wanted.shape)
-        error = _output(found, wanted, FloatPolicy(), tile)
-        rows.append({"mapping": name, "sites": list(call.sites), "maximum": limit, **error,
+        (words, tile), wanted, limit = found, results[0], accepted_device_error(design, call.mapping)
+        error = _output(words.astype("<u2").view(wanted.dtype).reshape(wanted.shape), wanted, FloatPolicy(), tile)
+        rows.append({"mapping": call.mapping, "sites": list(call.sites), "maximum": limit, **error,
                      "ok": error["same_nonfinite"] and error.get("tile_rel_l2", 0.0) <= limit})
 
     layouts = map(WeightLayout.from_record, result.record["normalized"]["weight_layouts"])
@@ -225,9 +236,9 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
         if not words or len(words) != len(program.results):
             raise ValueError("bound program lacks a reference check for every output")
         row.update(exact=all(words), outputs=[{"words_equal": ok} for ok in words])
-    if any(form["form"] == "dispatch_device_float" for form in forms):
-        row["device_arithmetic"] = _device_arithmetic(
-            design, result, load_program(bundle.path, program.name, io_only=True), bundle.dialects)
+    if device_arithmetic := _device_arithmetic(
+            design, result, load_program(bundle.path, program.name, io_only=True), bundle.dialects):
+        row["device_arithmetic"] = device_arithmetic
     result.record["bundle"] = None  # The report binds the manifest, independent of the local path.
     write([result], folder, options.get("plan"))
     if result.program_schedule is None:
@@ -290,8 +301,6 @@ def qualify(design, bundle_path, out, *, against=(), elements=(), tolerance=0.0,
 
     With ``product``, only this matmul mapping takes the products of the programs.
     """
-    if product is not None and product not in design.software["mappings"]:
-        raise ValueError(f"{design.name} has no matmul mapping {product!r}")
     if required_schedules and (not requests or not required_schedules.keys() <= requests.keys()):
         raise ValueError("expected a placement request for every required schedule")
     if required_forms and (not requests or not required_forms.keys() <= requests.keys()):

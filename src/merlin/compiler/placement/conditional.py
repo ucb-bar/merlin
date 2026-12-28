@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from xdsl.dialects.scf import ForOp, IfOp
 
-from merlin.compiler.discovery.contraction import dispatch_candidates
+from merlin.compiler.discovery.contraction import dispatch_candidates, float_products
 from merlin.compiler.discovery.elementwise import regions as elementwise_regions
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.materialize import _computation, outline
@@ -42,9 +42,9 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
         menus = defaultdict(list)
         for design in order:
             products = dispatch_candidates(design, ops, limit=256, regions_only=True)["regions"]
-            scalar = () if in_loop else elementwise_regions(design, ops)
+            floats = () if in_loop else (*float_products(design, ops), *elementwise_regions(design, ops))
             prohibited = forbidden(design)
-            options = [row for row in (*products, *scalar) if ("retain" not in row["parameters"]
+            options = [row for row in (*products, *floats) if ("retain" not in row["parameters"]
                        and prohibited.keys().isdisjoint(instruction_uses(design, row["mapping"], row["exit"]))
                        and (supports_region is None or supports_region(row)))]
             for row in sorted(options, key=lambda row: len(row["ops"]), reverse=largest):

@@ -1,0 +1,186 @@
+"""A float matmul and an operation on each element go to the mapping that names them and has their format, at any size."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from merlin.compiler.frontend import FrontendProgram, ir
+from merlin.compiler.normalize import normalize
+from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
+from merlin.compiler.pipeline import lower_prepared
+from merlin.compiler.placement import outlined
+from merlin.contracts import load_design
+from merlin.oot.repository.forms import forms_of, region_form
+from merlin.verification.reference import evaluate, storage_dtype
+
+DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
+
+
+def loop(name, sources, result, body):
+    """``%name``: ``body`` computes %r from %x and %y for each element of the result. The sources broadcast as in NumPy."""
+    *shape, element = result.split("x")
+    dims = [f"d{axis}" for axis in range(len(shape))]
+    reads = [["0" if size == "1" else dim for size, dim in zip(sizes, dims[-len(sizes):])]
+             for sizes in (kind.split("x")[:-1] for kind in sources.values())]
+    maps = ", ".join(f"affine_map<({', '.join(dims)}) -> ({', '.join(read)})>" for read in (*reads, dims))
+    arguments = "".join(f"%{value} : {kind.split('x')[-1]}, " for value, kind in zip("xy", sources.values()))
+    return f"""
+    %{name}_empty = tensor.empty() : tensor<{result}>
+    %{name} = linalg.generic {{indexing_maps = [{maps}], iterator_types = [{", ".join(['"parallel"'] * len(dims))}]}}
+        ins({", ".join(f"%{source}" for source in sources)} : {", ".join(f"tensor<{kind}>" for kind in sources.values())})
+        outs(%{name}_empty : tensor<{result}>) {{
+    ^bb0({arguments}%unused : {element}):
+      {body}
+      linalg.yield %r : {element}
+    }} -> tensor<{result}>"""
+
+
+def matmul(b="", rounding="%r = arith.truncf %x : f32 to bf16"):
+    """``(a @ w.T).T`` as PyTorch computes it for FP8 factors and a BF16 result, for each of the matrices of a batch ``b``.
+
+    The weight is widened before its transpose. The sums are FP32 numbers, and rounded after theirs."""
+    axis, order = ("b, ", "0, 2, 1") if b else ("", "1, 0")
+    maps = ", ".join(f"affine_map<({axis}i, j, k) -> ({axis}{read})>" for read in ("i, k", "k, j", "i, j"))
+    product, body = ("linalg.matmul", "") if not b else (
+        f"""linalg.generic {{indexing_maps = [{maps}], iterator_types = ["parallel", "parallel", "parallel", "reduction"]}}""",
+        """ {
+    ^bb0(%x : f32, %y : f32, %sum : f32):
+      %p = arith.mulf %x, %y : f32
+      %r = arith.addf %p, %sum : f32
+      linalg.yield %r : f32
+    }""")
+    sources = {"a": f"{b}5x40xf8E4M3FN", "w": f"{b}7x40xf8E4M3FN"}
+    return sources, f"{b}7x5xbf16", f"""
+    {loop("left", {"a": sources["a"]}, f"{b}5x40xf32", "%r = arith.extf %x : f8E4M3FN to f32")}
+    {loop("wide", {"w": sources["w"]}, f"{b}7x40xbf16", "%r = arith.extf %x : f8E4M3FN to bf16")}
+    %e0 = tensor.empty() : tensor<{b}40x7xbf16>
+    %turned = linalg.transpose ins(%wide : tensor<{b}7x40xbf16>) outs(%e0 : tensor<{b}40x7xbf16>) permutation = [{order}]
+    {loop("right", {"turned": f"{b}40x7xbf16"}, f"{b}40x7xf32", "%r = arith.extf %x : bf16 to f32")}
+    %zero = arith.constant 0.0 : f32
+    %zeros = tensor.splat %zero : tensor<{b}5x7xf32>
+    %sums = {product} ins(%left, %right : tensor<{b}5x40xf32>, tensor<{b}40x7xf32>)
+        outs(%zeros : tensor<{b}5x7xf32>){body} -> tensor<{b}5x7xf32>
+    %e1 = tensor.empty() : tensor<{b}7x5xf32>
+    %last = linalg.transpose ins(%sums : tensor<{b}5x7xf32>) outs(%e1 : tensor<{b}7x5xf32>) permutation = [{order}]
+    {loop("out", {"last": f"{b}7x5xf32"}, f"{b}7x5xbf16", rounding)}"""
+
+
+def lanes(body, *shapes, element="bf16"):
+    """One loop over the elements of tensors of these shapes."""
+    sources = {name: f"{shape}x{element}".lstrip("x") for name, shape in zip("ab", shapes)}
+    return sources, sources["a"], loop("out", sources, sources["a"], body)
+
+
+def program(sources, result, body):
+    """A program whose argument %w is a stored weight."""
+    kinds = {name: ' {prov.arg_kind = "parameter"}' if name == "w" else "" for name in sources}
+    return FrontendProgram.from_prepared_ir("forward", f"""module {{
+      func.func @forward({", ".join(f"%{name} : tensor<{kind}>{kinds[name]}" for name, kind in sources.items())}) -> tensor<{result}> {{
+        {body}
+        func.return %out : tensor<{result}>
+      }}
+    }}""")
+
+
+def place(name, sources, result, body, plan=None, supports_region=None):
+    """The design and the placed program, which computes the same numbers as the source."""
+    design, source = load_design(DESIGNS / name / "spec"), program(sources, result, body)
+    lowered = lower_prepared(source, [design], plan, supports_region=supports_region, outlined=True)
+    placed, rng = ir.parse(lowered.text), np.random.default_rng(3)
+    inputs = [np.array(rng.normal(size=tuple(map(int, shape)))).astype(storage_dtype(element))
+              for *shape, element in (kind.split("x") for kind in sources.values())]
+    layouts = map(WeightLayout.from_record, lowered.record["normalized"]["weight_layouts"])
+    (actual,), (expected,) = evaluate(placed, bind_layouts(list(layouts), inputs)), evaluate(source.module, inputs)
+    assert actual.tobytes() == expected.tobytes()
+    return design, placed
+
+
+@pytest.mark.parametrize(("name", "mappings", "weight"), [
+    ("atlas", {"mxu0_matmul", "mxu1_matmul"}, "7x40"), ("mx_gemmini", {"projection"}, "40x7")])
+@pytest.mark.parametrize(("batch", "form"), [("", "dispatch"), ("2x", "dispatch_batched")])
+def test_a_float_matmul_is_an_ordinary_dispatch(name, mappings, weight, batch, form):
+    """It takes the FP8 factors and returns rounded sums. The weight is stored as the mapping loads it, so nothing turns it on
+    the host."""
+    _, placed = place(name, *matmul(batch), supports_region=lambda region: region_form(region) == form)
+    dispatch, = outlined.dispatches(placed)
+    row, = forms_of(ir.print_generic(placed))
+    assert row["form"] == form and dispatch.mapping in mappings
+    assert [str(kind) for kind in (*dispatch.call.operand_types, *dispatch.call.result_types)] == [
+        f"tensor<{batch}{kind}>" for kind in ("5x40xf8E4M3FN", f"{weight}xf8E4M3FN", "5x7xbf16")]
+    assert dispatch.call.operands[1] is ir.entry_function(placed).body.block.args[1]
+
+
+def test_a_float_matmul_that_the_backend_refuses_is_not_rewritten():
+    source, design = program(*matmul()), load_design(DESIGNS / "atlas/spec")
+    refused = normalize(source, elementwise_designs=[design], supports_region=lambda region: False)
+    assert refused.text == normalize(source).text != normalize(source, elementwise_designs=[design]).text
+
+
+def test_a_float_matmul_in_a_branch_is_placed():
+    sources = {"a": "4x8xf8E4M3FN", "w": "8x4xf8E4M3FN", "other": "4x4xbf16"}
+    widen, rounding = "%r = arith.extf %x : f8E4M3FN to f32", "%r = arith.truncf %x : f32 to bf16"
+    _, placed = place("atlas", sources, sources["other"], f"""%taken = arith.constant true
+    %out = scf.if %taken -> (tensor<4x4xbf16>) {{
+      {loop("left", {"a": sources["a"]}, "4x8xf32", widen)}
+      {loop("right", {"w": sources["w"]}, "8x4xf32", widen)}
+      %zero = arith.constant 0.0 : f32
+      %zeros = tensor.splat %zero : tensor<4x4xf32>
+      %sums = linalg.matmul ins(%left, %right : tensor<4x8xf32>, tensor<8x4xf32>) outs(%zeros : tensor<4x4xf32>) -> tensor<4x4xf32>
+      {loop("product", {"sums": "4x4xf32"}, sources["other"], rounding)}
+      scf.yield %product : tensor<4x4xbf16>
+    }} else {{
+      scf.yield %other : tensor<4x4xbf16>
+    }}""", plan={"schema": "merlin.plan", "placement": {"conditional": True}})
+    dispatch, = outlined.dispatches(placed)
+    assert dispatch.call.parent_op().name == "scf.if"
+
+
+CLAMP = "%c = arith.constant {} : bf16\n%p = arith.cmpf ule, %x, %c : bf16\n%r = arith.select %p, %c, %x : bf16"
+SCALED = """%c = arith.constant 1.10001 : f32
+      %wide = arith.extf %x : bf16 to f32
+      %p = arith.mulf %wide, %c : f32
+      %r = arith.truncf %p : f32 to bf16"""
+TWO = "%n = arith.negf %x : bf16\n%r = math.exp %n : bf16"
+
+
+@pytest.mark.parametrize(("name", "program", "mapping", "operands", "number"), [
+    ("mx_gemmini", lanes("%r = math.exp %x : bf16", "2x5x7"), "exp", (0,), None),
+    ("mx_gemmini", lanes("%r = arith.subf %y, %x : bf16", "2x5x7", "5x1"), "subtract", (1, 0), None),
+    ("atlas", lanes("%r = arith.addf %x, %y : bf16", "2x5x7", "7"), "bias", (0, 1), None),
+    ("mx_gemmini", lanes(SCALED, "5x7"), "vpu_scalar", (0, None), 0x3f8d),
+    ("mx_gemmini", lanes("%r = arith.mulf %x, %y : bf16", "5x7", "5x7"), "multiply", (0, 1), None),
+    ("mx_gemmini", lanes(CLAMP.format("0.0"), "5x7"), "maximum", (0, None), 0),
+    ("atlas", lanes(CLAMP.format("0.0"), "5x7"), "relu", (0,), None),
+    ("atlas", lanes(CLAMP.format("0.75"), "5x7"), "maximum", (0, None), 0x3f40),
+])
+def test_an_operation_on_each_element_is_found_by_its_name(name, program, mapping, operands, number):
+    """The numbers of the program are rounded to the format of the design, and a detour through FP32 changes nothing."""
+    design, placed = place(name, *program)
+    dispatch, = outlined.dispatches(placed)
+    found = dispatch.elementwise(design)
+    assert (dispatch.mapping, found.operands, found.immediate_bits) == (mapping, operands, number)
+
+
+@pytest.mark.parametrize(("name", "program"), [
+    ("gemmini", matmul()),
+    ("atlas", matmul(rounding="%s = arith.addf %x, %x : f32\n%r = arith.truncf %s : f32 to bf16")),
+    ("mx_gemmini", lanes("%r = arith.addf %x, %y : f8E4M3FN", "5x7", "5x7", element="f8E4M3FN")),
+    ("mx_gemmini", lanes("%r = math.sin %x : bf16", "5x7")),
+    ("atlas", lanes(SCALED.replace("1.10001", "-3.4028234663852886e+38"), "5x7")),
+    ("atlas", lanes(TWO, "")),
+])
+def test_another_format_or_name_stays_on_the_host(name, program):
+    """The same holds for a number that is infinity in the format of the design, and for two operations in one body."""
+    _, placed = place(name, *program)
+    assert not outlined.dispatches(placed)
+
+
+def test_two_operations_can_read_one_widened_tensor():
+    a, wide, exp, cos = {"a": "5x7xbf16"}, "5x7xf32", *(
+        f"%p = math.{name} %x : f32\n%r = arith.truncf %p : f32 to bf16" for name in ("exp", "cos"))
+    _, placed = place("atlas", a, a["a"], "".join((
+        loop("wide", a, wide, "%r = arith.extf %x : bf16 to f32"),
+        loop("first", {"wide": wide}, a["a"], exp), loop("second", {"wide": wide}, a["a"], cos),
+        loop("out", {"first": a["a"], "second": a["a"]}, a["a"], "%r = arith.addf %x, %y : bf16"))))
+    assert [dispatch.mapping for dispatch in outlined.dispatches(placed)] == ["exp", "cos", "bias"]

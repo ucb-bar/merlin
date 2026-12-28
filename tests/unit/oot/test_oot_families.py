@@ -158,6 +158,24 @@ def test_layer_tier_counts_only_declared_readouts(monkeypatch):
     assert tier[tier.index("--count") + 1] == "2"
 
 
+@pytest.mark.parametrize("name", ["atlas", "mx_gemmini"])
+@pytest.mark.parametrize("form", ["dispatch", "dispatch_batched", "dispatch_elementwise"])
+def test_probes_of_a_float_design_look_like_the_dispatches_of_a_model(name, form):
+    from types import SimpleNamespace
+
+    from merlin.oot.placement import PlacedProgram
+
+    path = GEMMINI.parents[1] / name / "spec"
+    arms = draw(24, 1, kinds=(form,), max_dim=12, unit=name, design=path, plain=True,
+                manifest=SimpleNamespace(outlined_dispatches=True))
+    design, ranks = load_design(path), set()
+    for arm in arms:
+        dispatch, = PlacedProgram(arm.text, design).dispatches
+        assert forms.forms_of(arm.text)[0]["form"] == form
+        ranks.add(len(dispatch.call.result_types[0].get_shape()))
+    assert ranks == {"dispatch": {2}, "dispatch_batched": {3}, "dispatch_elementwise": {1, 2, 3}}[form]
+
+
 def test_unsatisfiable_pool_probes_stop_with_the_store_error(monkeypatch):
     from types import SimpleNamespace
 

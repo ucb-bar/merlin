@@ -70,10 +70,11 @@ def _labels(function: Any, key: str) -> dict[int, str]:
     return {index: row.data[key].data for index, row in enumerate(function.arg_attrs or ()) if key in row.data}
 
 
-def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), float_designs=()) -> Normalized:
+def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), supports_region=None) -> Normalized:
     """Normalize a prepared program; ``prepared`` and its module are not modified.
 
-    ``float_designs`` are the elementwise designs whose backend takes ``dispatch_device_float``."""
+    ``elementwise_designs`` are the designs that placement chooses from, and ``supports_region`` says what their backend takes.
+    """
     module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
     arguments = prepared.program.arguments if prepared.program is not None else ()
@@ -89,9 +90,9 @@ def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), flo
         elif name == "eliminate-common":
             count = eliminate_common(function, trace_origins=trace_origins)
         elif name == "narrow-float-products":
-            count = narrow_float_products(function, float_designs)
+            count = narrow_float_products(function, elementwise_designs, supports_region)
         elif name == "bind-weight-layouts":
-            layouts = bind_weight_layouts(function, kinds, names)
+            layouts = bind_weight_layouts(function, kinds, names, elementwise_designs)
             count = len(layouts)
         elif name == "narrow-max-pools":
             count = narrow_max_pools(function)
@@ -99,7 +100,7 @@ def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), flo
             from merlin.compiler.discovery.elementwise import preserved
 
             count = fuse_pointwise(function, trace_origins=trace_origins,
-                                   preserve=preserved(function, elementwise_designs, float_designs))
+                                   preserve=preserved(function, elementwise_designs))
         else:
             count = eliminate_dead(function)
         rewrites[name] = rewrites.get(name, 0) + count

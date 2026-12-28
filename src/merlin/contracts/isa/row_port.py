@@ -56,8 +56,6 @@ class ScalarPort:
 
     def mapping(self, memory: Memory, *, semantics: str, tile_rows: int) -> Record:
         """The arithmetic that software selects with a scalar immediate."""
-        if memory.name != self.buffer.backing:
-            raise ValueError(f"the port reads {self.buffer.backing}, not {memory.name}")
         return self.binding.mapping(
             self.instructions,
             memory,

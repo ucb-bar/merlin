@@ -14,7 +14,7 @@ from merlin.common.digest import sha256_bytes
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.lower.quant.anchored import Scalar
-from merlin.contracts.numerics.elementwise import EXACT, NODES, PREDICATES, ROWS, UNARY, table_operation
+from merlin.contracts.numerics.elementwise import EXACT, NODES, ROWS, UNARY, table_operation
 
 
 SOURCES = {"transpose_e4m3": Float8E4M3FNType()}  # every other operation reads BF16
@@ -126,7 +126,7 @@ def match(block, operation):
     typ = block.args[0].type
     # A row body holds at most five operations for each lane it reads. An operation that the design names may hold a record,
     # whose body has at most three for each node.
-    graph = lane_graph(block, budget=80 + (5 * typ.get_shape()[-1] if operation in ROWS and isinstance(typ, TensorType)
+    graph = lane_graph(block, budget=80 + (5 * max(typ.get_shape(), default=0) if operation in ROWS and isinstance(typ, TensorType)
                                            else 3 * NODES if table_operation(operation) else 0))
     if table_operation(operation):
         tables = [op.value.data.data for op in graph.walk() if isinstance(op, arith.ConstantOp)
@@ -153,7 +153,7 @@ def verified_values(module, designs):
     if not selected:
         return frozenset()
     ops = tuple(ir.entry_function(module).body.block.ops)
-    return frozenset(value for design in selected for row in regions(design, ops)
-                     if row["parameters"]["elementwise"]["operation"] not in PREDICATES
+    return frozenset(value for design in selected for row in regions(design, ops, strict_only=True)
+                     if "operands" not in row["parameters"]["elementwise"]
                      for index in row["ops"] for op in ops[index].walk()
                      for value in (*op.operands, *op.results))

@@ -8,7 +8,7 @@ import pytest
 from merlin.common.paths import repo_root
 from merlin.contracts import load_design
 from merlin.testgen.modules.sizes import around
-from merlin.testgen.modules.suite import _runs, _users, profiles
+from merlin.testgen.modules.suite import _coverage, profiles, run_modules
 from merlin.testgen.qualification.operations import catalog
 from merlin.testgen.workload.study_geometry import AXES, landmarks
 from tests.assertions import raises
@@ -65,26 +65,27 @@ def test_extension_registration_is_local_and_rejects_duplicates(tmp_path):
     assert "my_layer" not in registry([])
 
 
-@pytest.mark.parametrize(("name", "mapping", "size"), [("atlas", "scale", "32x32"), ("mx_gemmini", "vpu_scalar", "32x8")])
-def test_the_mappings_of_the_design_select_the_modules(name, mapping, size):
-    """A module runs because a mapping needs it, and again at the tile size of that mapping."""
+def test_the_mappings_of_the_design_select_the_modules(tmp_path, monkeypatch):
+    """MaxPool is the only module that Gemmini runs for its pooling unit alone."""
     pytest.importorskip("torch")
-    from merlin.testgen.modules.library import EXAMPLES
+    capture = pytest.importorskip("m2m.capture")
 
-    design = deepcopy(load_design(repo_root() / "examples/designs" / name / "spec"))
-    calls = {"gelu_layer": {"linear", "mul"}, "max_pool": {"max_pool2d"}}
-    table = catalog(design)
-    users = _users(table, calls)
-    assert users[mapping] == ["gelu_layer"] and not any("max_pool" in found for found in users.values())
-    available, _ = profiles(design, table)
-    product = min(available)
-    runs = _runs(["gelu_layer"], users, table, EXAMPLES, available, product)
-    assert set(runs) == {"gelu_layer", f"gelu_layer_{size}"}
-    others = {f"matmul_edges_{other}" for other in available.keys() - {product}}
-    assert set(_runs(["matmul_edges"], users, table, EXAMPLES, available, product)) == {"matmul_edges"} | others
-    for other in [key for key, row in table["mappings"].items() if "multiply" in row["operations"]]:
-        del design.software["elementwise_mappings"][other]
-    assert mapping not in _users(catalog(design), calls)
+    def refuse(*_, **__):
+        raise ValueError("not captured")
+
+    monkeypatch.setattr(capture, "capture", refuse)
+    design = deepcopy(load_design(repo_root() / "examples/designs/gemmini/spec"))
+    selected = run_modules(design, tmp_path / "pool")["requested"]
+    del design.software["elementwise_mappings"]["byte_pool"]
+    assert set(selected) - set(run_modules(design, tmp_path / "no_pool")["requested"]) == {"max_pool"}
+
+
+def test_every_mapping_has_a_status():
+    users = {"used": ["m"], "passed_over": ["m"], "not_found": ["m"], "no_format": ["m"], "no_module": []}
+    checked = [{"placements": {"used": 1}, "candidates": ["used", "passed_over"]}]
+    report = _coverage(users, {"no_format": "no recipe"}, checked)
+    assert {name: row["status"] for name, row in report.items()} == {
+        "used": "placed", "passed_over": "offered", "not_found": "unmatched", "no_format": "excluded", "no_module": "untested"}
 
 
 def test_seed_is_independent_of_module_selection():

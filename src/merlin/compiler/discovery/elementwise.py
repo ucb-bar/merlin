@@ -1,17 +1,16 @@
-"""Discover non-product regions before pointwise fusion: BF16 lanes, saturating byte sums and byte pools."""
+"""Discover non-product regions before pointwise fusion: operations on each element, strict BF16 lanes, byte sums and byte pools."""
 
 from dataclasses import asdict
-from itertools import chain
 
-from xdsl.dialects import func, tensor
+from xdsl.dialects import arith, func, tensor
 from xdsl.dialects.builtin import Float8E4M3FNType, TensorType, bf16, i8, i32
 from xdsl.dialects.linalg.ops import GenericOp
 from xdsl.ir import Block, Region
 
 from merlin.compiler.interface import InterfaceError
-from merlin.compiler.interface.device_float import lane_mappings
-from merlin.compiler.interface.elementwise import complete, mapping, recognize
-from merlin.compiler.interface.moves import SETUP
+from merlin.compiler.interface.elementwise import declaration, mapping, pointwise, strict
+from merlin.compiler.interface.moves import SETUP, casts
+from merlin.contracts.numerics.elementwise import direct
 
 from .contraction import float_products
 
@@ -40,6 +39,8 @@ def _dependencies(root):
         elif isinstance(value.type, TensorType) and value.type.element_type in (bf16, i8, Float8E4M3FNType(), *cells):
             inputs.append(value)
             continue
+        elif casts(owner, arith.ExtFOp):
+            selected = setup
         elif isinstance(owner, GenericOp):
             selected = members
         else:
@@ -62,45 +63,52 @@ def computation(root, positions, *, shared_setup=False):
     With ``shared_setup``, a setup operation names every site that shares it, and its copy names none.
     """
     sources, members, setup = _dependencies(root)
-    body = clone(sources, sorted(members | setup, key=positions.__getitem__), root, shared=setup if shared_setup else ())
-    return sources, tuple(sorted(members, key=positions.__getitem__)), body
-
-
-def clone(sources, ops, root, *, shared=()):
-    """A function body with copies of ``ops``, which compute ``root`` from ``sources``. Copies of ``shared`` name no site."""
     block = Block(arg_types=[source.type for source in sources])
     values = dict(zip(sources, block.args, strict=True))
-    for op in ops:
+    for op in sorted(members | setup, key=positions.__getitem__):
         if any(value not in values and not op.is_ancestor(value.owner)
                for nested in op.walk() for value in nested.operands):
             raise InterfaceError("elementwise region has a nested external capture")
         copy = op.clone(values)
-        if op in shared:  # A copy serves this computation alone.
+        if shared_setup and op in setup:  # A copy serves this computation alone.
             copy.attributes.pop("prov.original_sites", None)
         block.add_op(copy)
     block.add_op(func.ReturnOp(values[root.results[0]]))
-    return Region(block)
+    return sources, tuple(sorted(members, key=positions.__getitem__)), Region(block)
 
 
-def _exact(design, block):
-    """The mappings that compute a body to the last bit, with the parameters of their regions."""
+def _matches(design, block):
+    """The mappings that take a body, each with what it computes there.
+
+    The operations that the mappings declare are looked for in a body that applies one operation to each element. The mapping with
+    the fewest operands comes first, so a ReLU goes before a maximum with zero, and then the one whose instruction holds the
+    number. Any other body is compared as a whole."""
+    rows, found = design.software["elementwise_mappings"], []
+    declared = {name: declaration(design, name)[1]["operations"] for name in rows}
     try:
-        decoded = recognize(block)
+        lanes = pointwise(block, set().union(*declared.values()))
+        candidates = [(name, lanes[operation]) for name, operations in declared.items()
+                      for operation in operations if operation in lanes]
+        candidates.sort(key=lambda row: (len(row[1].operands), direct(rows[row[0]]["instruction"])))
     except InterfaceError:
-        return
-    for name in design.software["elementwise_mappings"]:
-        lane = complete(design, name, decoded)
+        lane = strict(block) if _strict(block.last_op.operands[0].type) else None
+        candidates = [(name, lane) for name in rows if lane is not None]
+    for name, lane in candidates:
         try:
             mapping(design, name, lane)
+            found.append((name, lane))
         except InterfaceError:
             continue
-        yield name, {"elementwise": asdict(lane) | {"shape": list(lane.shape)}}
+    return found
 
 
-def regions(design, ops, *, limit=None, floats=False):
-    """Return matching regions in operation order, up to the optional limit.
+def _strict(kind):
+    """Whether bodies with this result are compared as a whole: those of bytes, and the rows and tables of a tile."""
+    return kind.element_type == i8 or len(kind.get_shape()) == 2
 
-    With ``floats``, lanes that no mapping computes exactly go to those that compute them within their error limit."""
+
+def regions(design, ops, *, limit=None, strict_only=False):
+    """Return matching regions in operation order, up to the optional limit."""
     if not design.software.get("elementwise_mappings"):
         return []
     positions = {op: index for index, op in enumerate(ops)}
@@ -108,20 +116,17 @@ def regions(design, ops, *, limit=None, floats=False):
     for root in ops:
         if (not isinstance(root, GenericOp) or len(root.results) != 1 or not root.results[0].uses
                 or not isinstance(typ := root.results[0].type, TensorType)
-                or typ.element_type not in (bf16, Float8E4M3FNType(), i8, i32)
-                or typ.element_type != i8 and len(typ.get_shape()) != 2):
+                or typ.element_type not in (bf16, Float8E4M3FNType(), i8, i32) or strict_only and not _strict(typ)):
             continue
         try:
             _, members, body = computation(root, positions)
-            found = list(_exact(design, body.block))
-            if floats and not found:
-                found = [(name, {"device_float": {"shape": list(typ.get_shape())}})
-                         for name in lane_mappings(design, body.block)]
+            found = _matches(design, body.block)
         except InterfaceError:
             continue
-        for name, parameters in found:
+        for name, lane in found:
             matches.append({"ops": [positions[op] for op in members], "mapping": name,
-                            "exit": str(typ.element_type), "parameters": parameters,
+                            "exit": str(typ.element_type),
+                            "parameters": {"elementwise": asdict(lane) | {"shape": list(lane.shape)}},
                             "original_sites": list(dict.fromkeys(attr.data for op in members
                                 if (attr := op.attributes.get("prov.region_id")) is not None))})
             if len(matches) == limit:
@@ -129,14 +134,12 @@ def regions(design, ops, *, limit=None, floats=False):
     return matches
 
 
-def preserved(function, designs, float_designs=()):
-    """Preserve design matches even when the current backend cannot emit them yet.
-
-    For ``float_designs`` these are also inexact lanes, and the loops that widen the factors of a product."""
-    if not designs:
-        return set()
-    ops = tuple(function.body.block.ops)
-    lanes = {id(ops[i]) for design in designs for i in chain.from_iterable(
-        region["ops"] for region in regions(design, ops, floats=design in float_designs))}
-    return lanes | {id(value.owner) for design in float_designs for region in float_products(design, ops)
-                    for value in ops[region["ops"][0]].inputs}
+def preserved(function, designs):
+    """Preserve design matches even when the current backend cannot emit them yet, and the loops that widen what they read.
+    What stays on the host is fused after placement."""
+    ops, kept = tuple(function.body.block.ops), set()
+    for design in designs:
+        for region in regions(design, ops) + float_products(design, ops):
+            members = [ops[i] for i in region["ops"]]
+            kept.update(members, (value.owner for op in members for value in op.operands if casts(value.owner, arith.ExtFOp)))
+    return {id(op) for op in kept}

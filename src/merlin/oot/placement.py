@@ -30,6 +30,7 @@ class PlacedProgram:
         self.module = source.clone() if isinstance(source, builtin.ModuleOp) else ir.parse(source, dialects=dialects)
         designs = [design] if isinstance(design, Design) else design
         outlined.verify(self.module, designs)
+        self._designs = {design.name: design for design in designs}
         self.schedule = (program.build(self.module, verified=True) if schedule is None
                          else program.read(schedule, self.module, verified=True))
         self.dispatches = tuple(outlined.dispatches(self.module))
@@ -48,7 +49,7 @@ class PlacedProgram:
         if index < 0 or index >= len(self.dispatches) or index in self._bound:
             raise ValueError(f"expected an unbound placed dispatch index, got {index}")
         dispatch = self.dispatches[index]
-        contract = self._contract(index, dispatch)
+        contract = self._contract(index, dispatch, self._designs[dispatch.unit])
         bind_dispatch(self.module, ir.entry_function(self.module), dispatch.call, symbol, contract=contract,
                       arguments=arguments, result_types=result_types, restore=restore)
         self._release(dispatch.function)
@@ -146,10 +147,10 @@ class PlacedProgram:
 
     def contracts(self) -> list[dict]:
         """Describe the checked dispatches for a compiler running in a separate sandbox."""
-        return [self._contract(index, dispatch) for index, dispatch in enumerate(self.dispatches)]
+        return [self._contract(index, dispatch, self._designs[dispatch.unit]) for index, dispatch in enumerate(self.dispatches)]
 
     @staticmethod
-    def _contract(index, dispatch):
+    def _contract(index, dispatch, design=None):
         row = {"index": index, "function": dispatch.function.sym_name.data, "unit": dispatch.unit,
                "mapping": dispatch.mapping, "sites": dispatch.sites, "schedule": dispatch.schedule,
                "retained_operand": dispatch.retained_operand, "bound_tile": dispatch.is_tile,
@@ -162,14 +163,12 @@ class PlacedProgram:
                 "transpose_output": conv.transpose_output,
             }
         if dispatch.is_elementwise:
-            row["elementwise"] = asdict(dispatch.elementwise())
+            row["elementwise"] = asdict(dispatch.elementwise(design))
         elif dispatch.is_move:
             row["moves"] = asdict(dispatch.moves())
-        elif dispatch.is_device_float:
-            row["device_float"] = asdict(dispatch.device_float())
         elif not dispatch.is_tile:
             row["projections"] = [asdict(product) for product in dispatch.projections()]
-        if not (dispatch.is_tile or dispatch.is_boundary):
+        if not (dispatch.is_tile or dispatch.is_elementwise or dispatch.is_move):
             _check_products(dispatch, row)
         return row
 
