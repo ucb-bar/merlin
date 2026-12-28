@@ -50,7 +50,13 @@ def test_pilot_preflight_requires_the_design_derived_tile_form(tmp_path, monkeyp
     study = load_study(ROOT / "pilots/compiler-smoke.yaml", out=tmp_path)
     catalog = tmp_path / "catalog.json"
     environment = {"MERLIN_DEVELOPMENT_DISPATCH_CATALOG": catalog}
-    catalog.write_text(json.dumps({"scaffold_accepts": ["dispatch_tile"]}))
+    required = ["dispatch_tile"]
+    if suite_of(sim) == "image-panels":
+        required.append("dispatch_elementwise")
+        catalog.write_text(json.dumps({"scaffold_accepts": ["dispatch_tile"]}))
+        with pytest.raises(ValueError, match="initial dispatch forms"):
+            _check_public_catalogs(environment, study.run_configs)
+    catalog.write_text(json.dumps({"scaffold_accepts": required}))
     _check_public_catalogs(environment, study.run_configs)
     catalog.write_text(json.dumps({"scaffold_accepts": ["dispatch"]}))
     with pytest.raises(ValueError, match="initial dispatch forms"):

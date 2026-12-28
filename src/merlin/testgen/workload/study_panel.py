@@ -17,7 +17,7 @@ from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_boun
 from merlin.oot.grading.qualify import sites
 from merlin.testgen.workload.applications import declared_capture
 from merlin.testgen.workload.study_geometry import (
-    AXES, dense_probes, fits_probe, operand_obligation, seeded_probes, shape_probes, tile_grid,
+    AXES, dense_probes, fits_probe, operand_obligation, rectifier, seeded_probes, shape_probes, tile_grid,
 )
 from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
 from merlin.testgen.workload.study_report import fx_modules
@@ -63,7 +63,7 @@ def _storage(shape, tile, *, result_bytes=4):
     return {"single_operands": k * (m + n), "double_operands": 2 * k * (m + n), "accumulator": result_bytes * m * n}
 
 
-def _seeded_cases(mapping, signature, probes, precision, phases, omitted):
+def _seeded_cases(mapping, signature, probes, precision, phases, omitted, *, consumer=None):
     """Keep one representative per grid and logical K, with the sites each window covers."""
     m, n, k = signature.mnk
     tile = m, k, n
@@ -85,6 +85,9 @@ def _seeded_cases(mapping, signature, probes, precision, phases, omitted):
 
     for label, shape in probes.items():
         offer(shape, label, "shared-projection" if label.startswith("shared_") else "reduction")
+
+    if consumer and (case := offer(tile, f"handoff:{consumer}", "matrix-vector")):
+        case["consumer"] = consumer
 
     # Rank before cropping. These are source-shaped probes, not application tensors.
     sources = defaultdict(lambda: defaultdict(set))
@@ -312,7 +315,8 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
         probes = seeded_probes(design, mapping, signature)
         if not probes:
             continue
-        for row in _seeded_cases(mapping, signature, probes, precision, phases, oversized):
+        consumer = rectifier(design, mapping, signature)
+        for row in _seeded_cases(mapping, signature, probes, precision, phases, oversized, consumer=consumer):
             key = f"{row['mapping']}:{'x'.join(map(str, row['shape_mkn']))}"
             candidates[key] = row
             panels[key] = {"cases": [key], "covers": {item.rsplit(":", 1)[0] for item in row["covers"]},
@@ -402,7 +406,8 @@ def _emit_selected(design, report, destination, seed, rows):
     if tiled:
         from merlin.testgen.workload.study_tiles import emit_tiles
 
-        receipt = emit_tiles(design, cases, destination, seed=seed)
+        consumers = {key: row["consumer"] for key, row in rows.items() if "consumer" in row}
+        receipt = emit_tiles(design, cases, destination, seed=seed, consumers=consumers)
     else:
         receipt = emit_dense_cases(design, cases, destination, seed=seed)
     receipt["study_panel_sha256"] = canonical_sha256(report)
@@ -587,7 +592,8 @@ def run(args):
         if args.timing_budget:
             runner = (DispatchRunner(args.timing_runner, budget=args.timing_budget) if args.timing_runner else
                       DispatchRunner.rv64(repository=args.oot, engine=args.timing_engine, budget=args.timing_budget))
-        emit_fusion(design, report, args.oot, args.emit_fusion, bundles=quantization_bundles,
+        public = [folder / "bundle" for folder in (args.emit_kernels, args.emit_timing_witnesses) if folder]
+        emit_fusion(design, report, args.oot, args.emit_fusion, bundles=quantization_bundles + public,
                     elements=frozenset(args.element), limit=args.dispatch_limit, replay_budget=args.replay_budget,
                     runner=runner, verify_cpu=not args.discovery_only)
     if args.report_dir:

@@ -336,7 +336,15 @@ def expand(path, raw):
     if template == "pilot":
         settings["preparation"], run["grader"] = _panel(evaluation, spec)
         if evaluation["suite"] == "image-panels":
+            from merlin.contracts import load_design
+            from merlin.contracts.dialects.virtual import virtual_tile_signatures
+            from merlin.testgen.workload.study_geometry import rectifier, seeded_probes
+
             run["oot"]["output"] = "device_image"
+            design = load_design(file.parents[1] / "spec")
+            if any(seeded_probes(design, name, tile) and rectifier(design, name, tile)
+                   for name, tile in virtual_tile_signatures(design).items()):
+                run["oot"]["accepts"] = ["dispatch_elementwise"]
     if raw["start"] == "generated":
         _dense(settings, raw, file.parents[1] / "spec")
     settings["start"] = raw["start"]
