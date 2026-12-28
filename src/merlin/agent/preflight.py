@@ -110,14 +110,19 @@ def _prepared_panels(environment, *, development, qualification):
         (image_panel.IMAGE_PANEL, "MERLIN_IMAGE_PANEL", "MERLIN_IMAGE_QUALIFICATION_PANEL", image_panel),
         (image_panel.RV64_PANEL, "MERLIN_RV64_PANEL", "MERLIN_RV64_QUALIFICATION_PANEL", rv64_panel),
     )
+    qualified = set()
     for schema, public, held, verifier in groups:
         if {public, held} <= environment.keys():
             for panel, bundle in ((public, development), (held, qualification)):
                 _, cases = image_panel.load_panel(environment[panel], schema=schema)
-                if Path(environment[bundle]) not in {path for _, path, _ in cases.values()}:
+                programs = {name for _, path, name in cases.values() if path == Path(environment[bundle])}
+                if not programs:
                     raise ValueError(f"{panel} does not use the declared {bundle} capture")
+                if panel == held:
+                    qualified.update(programs)
             with patch.dict(os.environ, environment):
                 verifier.check_study_panels(environment)
+    return qualified
 
 
 def publish_dispatch_catalogs(study, supplied, destination):
@@ -228,8 +233,8 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
     distinct = None
     if bundles:
         training, held = bundles
-        _prepared_panels(environment, development=training, qualification=held)
-        distinct = _distinct_inputs(phase_inputs, bundles)
+        qualified = _prepared_panels(environment, development=training, qualification=held)
+        distinct = _distinct_inputs(phase_inputs, bundles, qualified=qualified)
     from merlin.agent.workflow import pin
 
     workflows = {}
@@ -306,9 +311,10 @@ def _panel_digest(variable, path, development_bundle, *, target=None):
     return digest
 
 
-def _distinct_inputs(phase_inputs, names=BUNDLE_VARIABLES):
+def _distinct_inputs(phase_inputs, names=BUNDLE_VARIABLES, *, qualified=frozenset()):
+    """Keep every paired phase. Extra private shapes must appear in a verified panel."""
     training, held = map(phase_inputs.get, names)
-    return bool(training and held and training.keys() == held.keys()
+    return bool(training and held and training.keys() <= held.keys() and held.keys() - training.keys() <= qualified
                 and all(training.values()) and all(held.values())
                 and set(map(tuple, training.values())).isdisjoint(map(tuple, held.values())))
 

@@ -334,6 +334,20 @@ def test_preflight_requires_an_untuned_development_catalog(tmp_path):
             _panel_digest(variable, catalog, "capture")
 
 
+def test_preflight_allows_only_graded_extra_shapes_and_disjoint_inputs():
+    from merlin.agent.preflight import _distinct_inputs
+
+    def distinct(public, private, *qualified):
+        return _distinct_inputs({"dev": public, "held": private}, ("dev", "held"), qualified=set(qualified))
+
+    public, held = {"a": ["first"]}, {"a": ["second"], "b": ["extra"]}
+    assert distinct(public, held, "b")
+    assert not distinct(public, held)
+    assert not distinct(public, {"b": ["extra"]}, "b")
+    assert not distinct(public, held | {"b": ["first"]}, "b")
+    assert not distinct(public, held | {"b": []}, "b")
+
+
 def test_declared_preflight_refuses_reused_evidence(tmp_path):
     study = _study(tmp_path, [{"level": 1}], preparation={
         "development": "DEVELOPMENT", "qualification": "QUALIFICATION", "files": {"ENGINE_PIN": None, "DROPPED": False},
