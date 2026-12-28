@@ -330,7 +330,7 @@ def build(params, *, seed):
     from m2m.workload import Program
 
     examples = registry(params.get("files", ()))
-    formats = Formats(**params["formats"])
+    formats = Formats(**params["formats"]) if "formats" in params else None
 
     def module(name, sizes):
         """A module and its inputs, which are the same whichever others are chosen."""
@@ -340,7 +340,7 @@ def build(params, *, seed):
             torch.random.default_generator.manual_seed(seed)
             made = one.module(**{size: sizes[size] for size in takes if size in sizes}).eval()
         inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng) for draw in one.inputs)
-        return native(made, inputs, formats)
+        return native(made, inputs, formats) if formats else (made, inputs)
 
     return [Program(program, *module(name, sizes)) for name in params["names"]
             for program, sizes in cases(name, params["mkn"], params["sweep"], examples=examples).items()]

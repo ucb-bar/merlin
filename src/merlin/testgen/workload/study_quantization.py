@@ -24,7 +24,7 @@ def _export_authored(model, arguments, quantizer, source):
     import torch
     from m2m.quantize.authored import rewrite
 
-    prepared = torch.export.export(model, arguments)
+    prepared = model if isinstance(model, torch.export.ExportedProgram) else torch.export.export(model, arguments)
     source.mkdir(parents=True)
     torch.export.save(prepared, source / "source.pt2")
     (source / "pytorch.fx.py").write_text(prepared.graph_module.code)
@@ -35,6 +35,7 @@ def _export_authored(model, arguments, quantizer, source):
     write_pretty_json(source / "annotations.json", annotations)
     (source / "torchao.fx.py").write_text(graph.code)
     (source / "deployed.fx.py").write_text(exported.graph_module.code)
+    return graph
 
 
 def _chain_source(m, k, n, out):

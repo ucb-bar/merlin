@@ -138,7 +138,7 @@ class CalibratedMatmul(torch.nn.Module):
         return torch.cat([a for a, _ in left]), torch.cat([w for w, _ in right])
 
     def _product(self, left, right):
-        from m2m.contract_tile import tile
+        from merlin.compiler.quantization.torchao import tile_product
 
         a, x = left
         b, w = right
@@ -146,20 +146,12 @@ class CalibratedMatmul(torch.nn.Module):
         if isinstance(shift, torch.Tensor):
             lo, hi = self.scale["sum"]
             torch._assert_async(((lo <= shift) & (shift <= hi)).all(), "invalid paired exponent")
-        rows, columns = len(a), len(b)
-        if rows < self.m:
-            a = torch.nn.functional.pad(a, (0, 0, 0, self.m - rows))
-        if columns < self.n:
-            b = torch.nn.functional.pad(b, (0, 0, 0, self.n - columns))
-        result = None
-        for pos in range(0, self.depth, self.step):
-            result = tile(a[:, pos:pos+self.step].contiguous(), b[:, pos:pos+self.step].contiguous(),
-                          *self.identity, result)
+        result = tile_product(a, b, self.identity, (self.m, self.n, self.step))
         restored = (result.float() * _power(shift)).bfloat16()
         for value in (result, restored):
             normal = torch.isfinite(value) & (value.abs() >= torch.finfo(torch.bfloat16).smallest_normal)
             torch._assert_async(torch.where(result == 0, value == 0, normal).all(), "invalid BF16 readout")
-        return restored[:rows, :columns]
+        return restored
 
     def forward(self, lhs, rhs):
         left, right = self._operands(lhs, rhs)

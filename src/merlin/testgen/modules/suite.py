@@ -51,8 +51,7 @@ def _workload(folder, name, profile, seed, sweep, files):
     (folder / "workload.toml").write_text(
         'schema = "m2m.workload"\nname = "module_tests"\nentry = "model:build"\n'
         f'seed = {seed}\n\n[params]\nnames = {json.dumps([name])}\nmkn = {json.dumps(profile["mkn"])}\n'
-        f'sweep = {json.dumps(sweep)}\nfiles = {json.dumps(files)}\n\n[params.formats]\n'
-        f'operand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\nadmitted = {json.dumps(profile.get("admitted", []))}\n'
+        f'sweep = {json.dumps(sweep)}\nfiles = {json.dumps(files)}\n'
     )
 
 
@@ -72,7 +71,7 @@ def _coverage(mappings, missing, results):
 def _failure(row):
     if "refusal" in row:
         return row["refusal"]
-    if not row["rewrite"]["ok"]:
+    if not row.get("rewrite", {"ok": True})["ok"]:
         return "rewrite check failed"
     if not row["interface_check"]["ok"]:
         return "final interface check failed"
@@ -83,12 +82,44 @@ def _failure(row):
     return "source output outside tolerance"
 
 
+def _products(design, mapping, workload, folder, signature):
+    """Use the same model-level quantizer as a prepared OOT. Keep unrelated modules on their source path."""
+    import torch
+    from m2m.workload import load_workload
+
+    from merlin.compiler.interface.tiles import reference_recipe
+    from merlin.compiler.quantization.torchao import PRODUCTS, module_quantizer
+    from merlin.contracts.dialects.virtual import is_anchored
+    from merlin.testgen.workload.pytorch_corpus import capture_cases
+    from merlin.testgen.workload.study_quantization import _export_authored
+    from merlin.testgen.workload.tile_references import reference_source
+
+    cases = []
+    for program in load_workload(workload).build():
+        model = torch.export.export(program.module, program.inputs)
+        if not any(node.target in PRODUCTS for node in model.graph.nodes):
+            if cases:
+                raise ValueError("a module sweep must use the same quantization contract throughout")
+            return None
+        quantizer = module_quantizer(design, mapping, model, program.inputs)
+        directory = folder / "sources" / program.name
+        graph = _export_authored(model, program.inputs, quantizer, directory)
+        with torch.no_grad():
+            leaves = torch.utils._pytree.tree_leaves(graph(*program.inputs))
+        cases.append((program.name, directory, program.inputs, [value.numpy() for value in leaves]))
+    kind = "anchored_fp8_bf16" if is_anchored(design, mapping) else "ordered_fp8_bf16"
+    reference = {"kind": kind, "unit": design.name, "mapping": mapping, "output_shape": signature.mnk[:2]}
+    return capture_cases(folder, cases, tile_recipe=reference_recipe(design, mapping),
+                         cpu_reference=reference, reference_source=reference_source(kind))
+
+
 def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, files=(), compiler=None,
                 tolerance=0.0):
     """One refusal cannot remove the results of another module."""
     import torch
     from m2m.capture import capture
 
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
     from merlin.testgen.qualification.panel import qualify
 
     from .library import registry
@@ -97,11 +128,14 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         raise ValueError("expected a relative tolerance in [0, 1)")
     table = catalog(design)
     available, missing = profiles(design, table)
+    bind = mapping is not None
     if mapping is None and available:
         mapping = max(sorted(available), key=lambda key: max(available[key]["mkn"]))
     if mapping not in available:
         raise ValueError(f"no usable module profile for {mapping!r}, available={sorted(available)}, reasons={missing}")
     profile = available[mapping]
+    signature = virtual_tile_signatures(design).get(mapping)
+    products = bind and signature and signature.seeded_fp8 and design.tile_storage(mapping)["fits"]
     files = [str(Path(f).resolve(strict=True)) for f in files]
     examples = registry(files)
     names = list(names or sorted(examples))
@@ -111,7 +145,7 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
     out.mkdir(parents=True)
     write_pretty_json(out / "operations.json", table)
     runs = {name: (name, mapping if name == PRODUCT else None) for name in names}
-    if PRODUCT in names:
+    if PRODUCT in names and not products:
         runs |= {f"{PRODUCT}_{other}": (PRODUCT, other) for other in sorted(available.keys() - {mapping})}
     rows, results = {}, []
     report = {
@@ -131,13 +165,21 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         _workload(workload, module, available[product or mapping], seed, sweep, files)
         stage = "capture"
         try:
-            bundle = capture(workload, format="as_authored", out=folder / "bundle", keep_exports=True, emit_fx=True)
+            bundle = _products(design, mapping, workload, folder, signature) if products else None
+            quantized = bundle is not None
+            if bundle is None:
+                with (workload / "workload.toml").open("a") as config:
+                    fmt = available[product or mapping]
+                    config.write(f'\n[params.formats]\noperand = "{fmt["operand"]}"\nvector = "{fmt["vector"]}"\n'
+                                 f'admitted = {json.dumps(fmt.get("admitted", []))}\n')
+                bundle = capture(workload, format="as_authored", out=folder / "bundle", keep_exports=True, emit_fx=True)
             stage = "qualification"
             checked = qualify(design, bundle, folder / stage, elements={"bf16", "f8E4M3FN"},
                               repository=compiler, tolerance=tolerance, product=product)
             rows[name] = {key: checked[key] for key in (
                 "programs", "checked", "exact_outputs", "checked_with_dispatch", "checked_placements",
                 "without_checked_dispatch", "refused")}
+            rows[name]["source"] = "torchao" if quantized else "storage"
             programs = json.loads((folder / stage / "programs.json").read_text())
             results += [(module, programs[program]) for program in checked["checked_programs"]]
             rows[name]["failures"] = {

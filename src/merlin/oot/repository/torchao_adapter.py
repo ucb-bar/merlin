@@ -78,6 +78,13 @@ def build_quantizer(spec, mapping, *, design_sha256, model=None, calibration_inp
     if "activation" in options or "weight" in options:
         return _block_scaled(design, options).quantizer()
 
+    if model is not None:
+        from merlin.compiler.quantization.torchao import module_quantizer
+
+        if calibration_inputs is None:
+            raise ValueError("module quantization requires the exported model's example inputs")
+        return module_quantizer(design, mapping, model, calibration_inputs, variant=_variant(options))
+
     if design.reduction_policy(mapping).get("model", {}).get("engine") == "anchored_integer_dot":
         from merlin.compiler.quantization.anchored import CalibratedMatmul
 

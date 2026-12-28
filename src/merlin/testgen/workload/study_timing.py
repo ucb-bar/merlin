@@ -228,6 +228,20 @@ def _witness_weight_boundary(options, tile, operand_rows):
                       "weight": [filters, channels, *options["weight"][-2:]]}
 
 
+def _tile_performance(design, report, destination, development):
+    from merlin.oot.grading.probe import eval_seed
+    from merlin.testgen.workload.study_panel import _emit_selected
+
+    seed = None if development else ["qualification", eval_seed(None)]
+    receipt = _emit_selected(design, report, destination, seed)
+    families, sources = {}, {}
+    for key in report["performance_cover"]["selected_cases"]:
+        row = report["performance_candidates"][key]
+        name = "perf_" + key.replace(":", "_")
+        families.setdefault(row["family"], []).append(name)
+    return _write_panel(design, report, destination, development, receipt, families, sources, {}, {})
+
+
 def emit_performance(design, report, destination, *, development=False):
     import numpy as np
     import torch
@@ -250,6 +264,8 @@ def emit_performance(design, report, destination, *, development=False):
     _int_mm = torch.ops.aten._int_mm.default
     if report["design_sha256"] != design.sha256:
         raise ValueError("timing probes require the study panel's exact design")
+    if any("grid_mkn" in row for row in report["performance_candidates"].values()):
+        return _tile_performance(design, report, destination, development)
     destination.mkdir(parents=True, exist_ok=False)
     dense = list(_dense(design, report))
     if not dense:
@@ -365,6 +381,10 @@ def emit_performance(design, report, destination, *, development=False):
         if extra is not None:
             capture_convolution(mapping, extra, operand_bounds, suffix="_weight_capacity")
     receipt = package_cases(design, destination, cases)
+    return _write_panel(design, report, destination, development, receipt, families, sources, minimum_groups, usage)
+
+
+def _write_panel(design, report, destination, development, receipt, families, sources, minimum_groups, usage):
     if not all(program["final_check"] for program in receipt["programs"]):
         raise ValueError("a performance probe failed its interface golden")
     panel = {"schema": SCHEMA, "target": design.name, "design_sha256": design.sha256,
