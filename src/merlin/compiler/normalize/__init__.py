@@ -92,7 +92,7 @@ def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), sup
         elif name == "narrow-float-products":
             count = narrow_float_products(function, elementwise_designs, supports_region)
         elif name == "bind-weight-layouts":
-            layouts = bind_weight_layouts(function, kinds, names, elementwise_designs)
+            layouts = bind_weight_layouts(function, kinds, names, elementwise_designs, supports_region)
             count = len(layouts)
         elif name == "narrow-max-pools":
             count = narrow_max_pools(function)

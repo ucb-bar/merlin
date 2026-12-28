@@ -117,6 +117,22 @@ def test_a_float_matmul_that_the_backend_refuses_is_not_rewritten():
     assert refused.text == normalize(source).text != normalize(source, elementwise_designs=[design]).text
 
 
+def test_a_float_matmul_that_needs_a_forbidden_instruction_stays_on_the_host(monkeypatch):
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
+    _, placed = place("mx_gemmini", *matmul())
+    assert not outlined.dispatches(placed)
+
+
+def test_a_copy_does_not_hide_the_transpose_of_a_factor():
+    """PyTorch expands the factors of a batched product to the shape that they have already."""
+    sources, result, body = matmul("2x")
+    copy = loop("same", {"wide": "2x7x40xbf16"}, "2x7x40xbf16", "").replace("yield %r", "yield %x")
+    body = body.replace("%e0 =", f"{copy}\n    %e0 =").replace("transpose ins(%wide :", "transpose ins(%same :")
+    _, placed = place("atlas", {"a": sources["a"], "b": sources["w"]}, result, body.replace("%w ", "%b "))
+    dispatch, = outlined.dispatches(placed)
+    assert dispatch.call.operands[1] is ir.entry_function(placed).body.block.args[1]
+
+
 def test_a_float_matmul_in_a_branch_is_placed():
     sources = {"a": "4x8xf8E4M3FN", "w": "8x4xf8E4M3FN", "other": "4x4xbf16"}
     widen, rounding = "%r = arith.extf %x : f8E4M3FN to f32", "%r = arith.truncf %x : f32 to bf16"

@@ -14,15 +14,13 @@ from __future__ import annotations
 from typing import Any
 
 from xdsl.dialects import arith, tensor
-from xdsl.dialects.builtin import AffineMapAttr, FloatAttr, IntegerAttr, TensorType
-from xdsl.dialects.linalg.attrs import IteratorTypeAttr
+from xdsl.dialects.builtin import FloatAttr, IntegerAttr, TensorType
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir import Block, Operation, Region
-from xdsl.ir.affine import AffineMap
 from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface.moves import cast_loop, casts, is_move
+from merlin.compiler.interface.moves import cast_loop, casts, copies, is_move
 from merlin.compiler.interface.tiles import product_formats
 from merlin.compiler.normalize.canonical import eliminate_dead
 
@@ -86,7 +84,7 @@ def _narrowed(value, element, point, made):
     if ir.is_zero_splat(value):
         zero = arith.ConstantOp(FloatAttr(0.0, element))
         new = [zero, tensor.SplatOp(zero.result, [], TensorType(element, value.type.get_shape()))]
-    elif casts(op, arith.ExtFOp):
+    elif casts(op, arith.ExtFOp) or (copies(op) and op.inputs[0].type == value.type and len(set(op.indexing_maps)) == 1):
         result = _narrowed(op.inputs[0], element, point, made)
     elif isinstance(op, Operation) and is_move(op):
         sources = [_narrowed(source, element, point, made) for source in _sources(op)]

@@ -29,9 +29,9 @@ from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, IntegerAttr, Tensor
 from xdsl.dialects.linalg.ops import TransposeOp
 from xdsl.rewriter import InsertPoint, Rewriter
 
+from merlin.compiler.discovery.contraction import float_products
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.moves import casts, swaps
-from merlin.compiler.interface.tiles import product_formats
 
 #: Argument kinds bound from the bundle's stored weights when the program is built. Session
 #: bindings, which carry one program's results into another, only target ``input`` arguments.
@@ -63,9 +63,14 @@ def _permutation(op) -> tuple[int, ...]:
     return tuple(op.permutation.get_values())
 
 
-def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, str], designs=()) -> list[WeightLayout]:
-    layouts = []
-    turned = {design.software["mappings"][name]["transpose_weights"] for design in designs for name in product_formats(design)}
+def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, str], designs=(),
+                        supports_region=None) -> list[WeightLayout]:
+    layouts, taken, ops = [], {}, tuple(function.body.block.ops)
+    for design in designs:
+        for region in float_products(design, ops):
+            if supports_region is None or supports_region(region):
+                taken.setdefault(ops[region["ops"][0]], []).append(region["parameters"]["transposed"])
+    turned = {root for root, transposed in taken.items() if all(transposed)}
     for arg in list(function.body.block.args):
         if kinds.get(arg.index) not in STORED or not arg.uses:
             continue
@@ -80,7 +85,7 @@ def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, s
             continue
         if permutation == FILTERS_FIRST and all(_only_filters(u.results[0]) for u in users):
             continue  # already stored as the convolution's product reads them
-        if turned == {True} and all(_only_factors(u) for u in users):
+        if all(_only_factors(u, turned) for u in users):
             continue
         stored = arg.type
         bound = TensorType(stored.element_type, [stored.get_shape()[p] for p in permutation])
@@ -143,11 +148,11 @@ def _only_filters(value) -> bool:
         for use in value.uses)
 
 
-def _only_factors(transpose) -> bool:
-    """Whether float products, which read it as their second factor, are the only readers of a transposed matrix."""
+def _only_factors(transpose, products) -> bool:
+    """Whether some of ``products``, which read it as their second factor, are the only readers of a transposed matrix."""
     widened = [use.operation for use in transpose.results[0].uses]
     return swaps(transpose) and all(
-        casts(op, arith.ExtFOp) and all(use.index == 1 and ir.float_product(use.operation) for use in op.results[0].uses)
+        casts(op, arith.ExtFOp) and all(use.index == 1 and use.operation in products for use in op.results[0].uses)
         for op in widened)
 
 
