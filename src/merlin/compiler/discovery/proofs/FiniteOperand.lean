@@ -57,9 +57,9 @@ theorem admissible (high maxMag flush frameworkLimit : Nat)
   have zero : carrier 0 = 0 := by decide
   have bnd : min maxMag x ≤ frameworkLimit := by omega
   by_cases small : min maxMag x < flush
-  · simp only [quantize, ite_eq_left small, Nat.min_zero, zero]
+  · simp [quantize, small, zero]
     cases sign <;> simp [encode]
-  · simp only [quantize, ite_eq_right small, Nat.min_eq_right bnd]
+  · simp [quantize, small, Nat.min_eq_right bnd]
     have lower := carrier_mono (Nat.le_of_not_gt small)
     have upper := carrier_mono (Nat.min_le_left maxMag x)
     rw [f] at lower
