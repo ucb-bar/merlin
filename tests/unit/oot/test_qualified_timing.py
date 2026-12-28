@@ -23,6 +23,17 @@ def test_case_floor_refuses_regression_even_when_the_average_improves():
     assert "below_floor_paired_speedup" not in result["metrics"]
 
 
+def test_image_panel_binds_checked_issue_to_the_preparation_facts(tmp_path):
+    facts = tmp_path / "facts.json"
+    facts.write_text("{}")
+    panel = {"facts_sha256": sha256_file(facts)}
+    image_panel._check_facts(panel, tmp_path)
+    facts.write_text('{"changed": true}')
+    for folder in (None, tmp_path):
+        with raises(ValueError, contains="RTL facts"):
+            image_panel._check_facts(panel, folder)
+
+
 def test_image_speedup_requires_paired_positive_timings_and_checks_each_program(tmp_path):
     source = tmp_path / "panel"
     source.write_text("paired")
