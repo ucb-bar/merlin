@@ -1,8 +1,11 @@
 """Export full-depth matrix panels using the design's FP8 tile contracts."""
 
+import json
 from math import prod
 
-from merlin.common.digest import sha256_file
+from merlin.api import load_bundle
+from merlin.common import cache
+from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.interface.tiles import RECIPE_SET, reference_recipe
 from merlin.contracts.dialects.virtual import is_anchored, virtual_tile_signatures
 from merlin.testgen.workload.contraction_tiles import export_tile_case
@@ -79,6 +82,9 @@ def _build(design, cases, root, seed):
 
 
 def emit_tiles(design, cases, destination, *, seed):
+    """Cache the checked input to target lowering. Simulator results never enter this cache."""
+    from merlin.testgen.workload.corpus import software_identity
+
     if destination.exists():
         raise FileExistsError(destination)
     cases = dict(sorted(cases.items()))
@@ -94,11 +100,24 @@ def emit_tiles(design, cases, destination, *, seed):
                 or not fits_probe(grid, (m, k, n))):
             raise ValueError(f"invalid or oversized tile case {key!r}")
         counts["perf_" + key.replace(":", "_")] = prod(grid)
-    receipt = _build(design, cases, destination, seed)
+    identity = {"design_sha256": design.sha256, "cases": cases, "seed": seed, **software_identity()}
+
+    def build(root):
+        panel = root / "panel"
+        receipt = _build(design, cases, panel, seed)
+        write_pretty_json(root / "package.json", receipt | {"content_sha256": cache.tree_digest(panel)})
+
+    entry = cache.memo("tests", "matrix-tiles", identity, build)
+    receipt = json.loads((entry / "package.json").read_text())
+    root = entry / "panel"
+    if (cache.tree_digest(root) != receipt["content_sha256"]
+            or [p.name for p in load_bundle(root / "bundle").programs] != list(counts)):
+        raise ValueError("changed matrix tile bundle")
     for name, program in zip(counts, receipt["programs"], strict=True):
         interface = program["interface"]
         if (name != program["name"] or not program["final_check"] or interface["host_ops"]
                 or interface["dispatches"] != {design.name: counts[name]}
-                or sha256_file(destination / "lowered" / name / "interface.mlir") != interface["sha256"]):
+                or sha256_file(root / "lowered" / name / "interface.mlir") != interface["sha256"]):
             raise ValueError(f"{name}: expected a fully placed, checked tile grid")
-    return receipt | {"probe_seed": seed}
+    cache.materialize(root, destination)
+    return receipt | {"cache_key": entry.name, "probe_seed": seed}

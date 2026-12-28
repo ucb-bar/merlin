@@ -34,6 +34,20 @@ def source_digest(directory):
     return cache.tree_digest(directory, ignore=shutil.ignore_patterns("__pycache__"))
 
 
+def software_identity():
+    """Pin frontend conversion, arithmetic and CPU dispatch for reproducible captures."""
+    import m2m
+    import torch
+
+    return {
+        "packages": {name: version(name) for name in SOFTWARE},
+        "cpu_capability": torch.backends.cpu.get_cpu_capability().lower(),
+        "merlin": source_digest(ROOT / "src/merlin"),
+        "transformations": source_digest(ROOT / "lib/transformations"),
+        "model2mlir": source_digest(Path(m2m.__file__).resolve().parent),
+    }
+
+
 def _registry(design, destination):
     report = generate_support(design, destination / "operators")
     cases = []
@@ -140,9 +154,6 @@ def _build(destination, designs, development, examples, incoming, mxq, source_ex
 
 def build(destination, incoming, mxq, external_exports=None, captures=(), *, design, include=()):
     """Prepare a declared corpus with captured and explicitly authored cases."""
-    import m2m
-    import torch
-
     from merlin.testgen.workload.source_exports import exports_from_capture
 
     destination, incoming = Path(destination), Path(incoming).resolve(strict=True)
@@ -176,11 +187,8 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, des
              "source": {phase: sha256_file(export) for phase, export in row["sources"].items()}}
             for path, row in extra_captures.items()
         ],
-        "packages": {name: version(name) for name in SOFTWARE},
-        "cpu_capability": torch.backends.cpu.get_cpu_capability().lower(),
         "generators": {path.name: sha256_file(path) for path in generator_paths},
-        "merlin": source_digest(ROOT / "src/merlin"),
-        "model2mlir": source_digest(Path(m2m.__file__).resolve().parent),
+        **software_identity(),
     }
     from merlin.testgen.quantization.mxquant import MXQuantSource, REVISION
 
