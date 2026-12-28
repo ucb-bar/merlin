@@ -7,6 +7,7 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.authored import load_target
+from merlin.contracts.isa.setting_effects import schedule
 from merlin.contracts.programming import Step
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
@@ -44,8 +45,32 @@ def test_a_step_refuses_a_field_its_instruction_lacks():
 
 @pytest.mark.parametrize("change", [
     {"issue_period": 0}, {"transfers": {"VLOADX": 35}}, {"mappings": {"mxu9_matmul": {}}},
+    {"register_holds": {"VLOADX": {"destination": 1}}}, {"register_holds": {"VLOAD": {"rs1": 1}}},
+    {"register_holds": {"VLOAD": {"destination": 0}}},
 ])
 def test_wrong_timing_is_refused(change):
     design = load_design(DESIGNS / "atlas/spec")
     with pytest.raises(ValueError, match="timing"):
         replace(design, software={**design.software, "timing": {**design.software["timing"], **change}})
+
+
+def test_issue_accounts_for_register_spans_readers_and_instruction_positions():
+    def access(name, mode, span=1, wait=True):
+        operand = dict(field="r", register_file="window", access=mode, span=span, wait_for_readers=wait)
+        return dict(id=name, operands=[{"name": "r"}], operand_domains=[], register_operands=[operand])
+
+    isa = dict(state={"window": dict(count=4, wraps=True)}, instructions=[
+        access("pair", "write", 2), access("use", "read"), access("replace", "write", wait=False)])
+    timing = {"register_holds": {"pair": {"r": 7}, "use": {"r": 5}}, "issue_period": 2}
+    pair, use = ("pair", {"r": 3}), ("use", {"r": 0})
+    for second in (pair, use):
+        with pytest.raises(ValueError, match="issue at 6 before ready at 7"):
+            list(schedule(isa, [pair, second], steps=[0, 3], timing=timing))
+        assert list(schedule(isa, [pair, second], steps=[0, 4], timing=timing))[-1]["issue"] == 8
+    assert list(schedule(isa, [use, pair], timing=timing, interlocked=True))[-1]["stalls"] == 3
+    assert list(schedule(isa, [use, ("replace", {"r": 0})], timing=timing))[-1]["issue"] == 2
+    with pytest.raises(ValueError, match="increasing"):
+        list(schedule(isa, [pair, use], steps=[1, 1], timing=timing))
+    isa["state"]["window"]["wraps"] = False
+    with pytest.raises(ValueError, match="storage boundary"):
+        list(schedule(isa, [pair], timing=timing))

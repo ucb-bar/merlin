@@ -262,6 +262,7 @@ class Execution:
     issue_period: int | None = None
     extensions: tuple[str, ...] = ()
     resources: tuple[Resource, ...] = ()
+    register_holds: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @classmethod
     def fenced(
@@ -314,6 +315,7 @@ class Execution:
         frame_guard_bytes: int,
         separate_ports: tuple[str, ...] = (),
         headroom: int = 0,
+        register_holds: dict[str, dict[str, int]] | None = None,
     ) -> Execution:
         if (
             min(period, slot_bytes, imem_bytes, frame_bytes) < 1
@@ -343,7 +345,7 @@ class Execution:
             separate_port_types=list(separate_ports),
             scaled_pack_headroom=headroom,
         )
-        return cls(protocol, period)
+        return cls(protocol, period, register_holds=register_holds or {})
 
 
 class Interface(Protocol):
@@ -460,6 +462,7 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
             references=self.engines.vector.references,
             programming=self.issue.protocol,
             issue_period=self.issue.issue_period,
+            register_holds=self.issue.register_holds,
             extensions=self.issue.extensions,
             unresolved=self.unresolved,
             flow=self.dataflow(),
