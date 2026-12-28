@@ -29,7 +29,11 @@ PANEL_VARIABLES = {
     "MERLIN_MODEL_BLOCK_TIMING_BASELINE": None,
     "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": None,
     "MERLIN_DEVELOPMENT_WITNESS_CATALOG": None,
+}
+# Legacy receipts may explicitly pin these inputs. Never discover them from the environment.
+HISTORICAL_VARIABLES = {
     "MERLIN_PAPER_FIXTURES": "cases.json",
+    "MERLIN_PAPER_TIMING_REFERENCE": None,
     "MERLIN_PAPER_CAPTURES": "summary.json",
 }
 PREPARATION_SCHEMA = "merlin.study_preflight.v2"
@@ -179,7 +183,7 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
 
 
 def _panel_digest(variable, path, development_bundle, *, target=None):
-    leaf = PANEL_VARIABLES[variable]
+    leaf = (PANEL_VARIABLES | HISTORICAL_VARIABLES)[variable]
     catalog = path / leaf if leaf else path
     digest = sha256_file(catalog)
     if variable in {"MERLIN_STUDY_TIMING_PANEL", "MERLIN_DEVELOPMENT_TIMING_WITNESSES"}:
@@ -332,7 +336,7 @@ def check_study_inputs(study, requested, fact_path, qualification_source, doctor
         "compiler_preflight_passed": doctor_exit == 0 and free_bytes >= minimum and distinct,
     }
     if panels := {key: _panel_digest(key, Path(requested[key]), bundle_digests.get(BUNDLE_VARIABLES[0]))
-                  for key in PANEL_VARIABLES if key in requested}:
+                  for key in (PANEL_VARIABLES | HISTORICAL_VARIABLES) if key in requested}:
         readiness["panel_sha256s"] = panels
     return readiness
 
@@ -355,7 +359,7 @@ def _check_timing_baseline(environment):
 
 def require_timing_baselines(run_config, environment, *, variant=None):
     """Refuse a new performance study if its declared fixed comparator is absent."""
-    from merlin.oot.grading import blocks, measurement, panel, paper, phase, run
+    from merlin.oot.grading import blocks, measurement, panel, phase, run
 
     def option(argv, key, default=None):
         return argv[argv.index(key) + 1] if key in argv else default
@@ -364,8 +368,11 @@ def require_timing_baselines(run_config, environment, *, variant=None):
     for tier in settings["grader"].get("tiers", ()):
         argv = tier.get("argv", ())
         if name := option(argv, "--paper-reference-env"):
-            if not environment.get(name) or not environment.get(panel.PANEL_ENV["paper"]):
-                raise ConfigError(f"prepare and pin {name} with the paper panel")
+            from merlin.oot.grading import paper
+
+            for key in (name, panel.PANEL_ENV["paper"], panel.CAPTURES_ENV):
+                if not environment.get(key):
+                    raise ConfigError(f"prepare and pin {key} with the paper panel")
             target = settings.get("oot", {}).get("target") or settings["design"]
             engine = run.select(target, fidelity="cycle-approx").engine_build
             paper.timed_reference(Path(environment[name]), Path(environment[panel.PANEL_ENV["paper"]]) / "cases.json", engine)

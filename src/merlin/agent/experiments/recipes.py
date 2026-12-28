@@ -36,6 +36,10 @@ def _validate(raw):
         required.update(("development", "held_out"))
     optional = {"team": {"allocation", "score"}, "coordination": {"authors"}}.get(kind, set())
     optional.update(("compiler", "exclude_hw_ctrl"))
+    if "historical_comparison" in raw:
+        if kind not in ("compiler", "team", "levels") or raw["historical_comparison"] != "paper":
+            raise ConfigError("historical_comparison requires paper on a compiler, team or levels experiment")
+        optional.add("historical_comparison")
     excludes_hardware_control(raw)
     if missing := required - raw.keys():
         raise ConfigError(f"missing experiment fields {sorted(missing)}")
@@ -241,6 +245,18 @@ def expand(path, raw):
         for stage in settings["run"]["stages"]:
             if "objective" in stage:
                 stage["objective"].pop("minimums", None)
+    if "historical_comparison" in raw:
+        try:
+            from merlin.oot.grading.archive import ARCHIVE_PATH
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"paper comparison unavailable: {exc}") from exc
+        if file.parents[1].resolve() != ARCHIVE_PATH.parents[1]:
+            raise ConfigError("the paper archive belongs to a different design")
+        paper = _DEFAULTS / "paper.yaml"
+        overlay = _read_settings(paper)
+        settings = _merge_settings(settings, overlay)
+        settings["run"]["grader"]["private_inputs"].extend("$" + key for key in overlay["preparation"]["files"])
+        sources = (*sources, paper, ARCHIVE_PATH)
     spec = os.path.relpath(file.parents[1] / "spec", path.parent)
     bindings = {"@spec": spec, "@library": os.path.relpath(repo_root() / "lib/transformations", path.parent),
                 "@compiler_interface": os.path.relpath(

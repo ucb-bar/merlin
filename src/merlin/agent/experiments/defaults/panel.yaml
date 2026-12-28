@@ -16,9 +16,6 @@ preparation:
     MERLIN_DEVELOPMENT_DISPATCH_CATALOG: null
     MERLIN_DEVELOPMENT_WITNESS_CATALOG: null
     MERLIN_DEVELOPMENT_TIMING_WITNESSES: null
-    MERLIN_PAPER_FIXTURES: cases.json
-    MERLIN_PAPER_TIMING_REFERENCE: null
-    MERLIN_PAPER_CAPTURES: summary.json
     MERLIN_PUBLIC_STUDY_TESTS: public-tests.json
     MERLIN_PUBLIC_FRONTEND_BUNDLE: bundle.json
 
@@ -55,9 +52,6 @@ run:
       - $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
       - $MERLIN_DEVELOPMENT_WITNESS_CATALOG
       - $MERLIN_DEVELOPMENT_TIMING_WITNESSES
-      - $MERLIN_PAPER_FIXTURES
-      - $MERLIN_PAPER_TIMING_REFERENCE
-      - $MERLIN_PAPER_CAPTURES
       - $MERLIN_PUBLIC_STUDY_TESTS
       - $MERLIN_PUBLIC_FRONTEND_BUNDLE
       - $MERLIN_DEVELOPMENT_BUNDLE
@@ -109,12 +103,6 @@ run:
                --qualified-baseline-env, MERLIN_MODEL_BLOCK_TIMING_BASELINE, --runtime-evidence,
                --sites, "2", --seed, "20261212", --fidelity, cycle-approx, --sandbox, --timeout, "900", --verdict]
         measure: true
-      - name: paper
-        timeout_s: 7200
-        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, paper, --fidelity, cycle-approx,
-               --runtime-evidence, --paired, --paper-reference-env, MERLIN_PAPER_TIMING_REFERENCE,
-               --timeout, "3600", --verdict]
-        final: true
       - name: model-heldout
         timeout_s: 21600
         argv: ["{python}", -m, merlin.oot, qualify, --whole-phase, --bundle-env, MERLIN_QUALIFY_BUNDLE,

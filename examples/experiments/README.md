@@ -49,6 +49,16 @@ merlin agent study "$study" --design gemmini --prepared-inputs "$prep" --plan
 
 Remove `--plan` to launch. Use `--evaluate-frozen` after authoring for deferred final grades. The [agent reference](../../src/merlin/agent/README.md) covers continuation and grading.
 
+## Optional historical comparison
+
+To replay the archived paper cases after freezing the compiler, add this top-level setting to a copy of a `compiler`, `team` or `levels` recipe for the archive’s design.
+
+```yaml
+historical_comparison: paper
+```
+
+Prepare the new study with the original inputs plus `MERLIN_PAPER_FIXTURES` (directory containing `cases.json`), `MERLIN_PAPER_CAPTURES` (directory containing `summary.json`) and the [pinned timing reference](../../tests/integration/designs/gemmini/replay/README.md#rebuild-the-no-reference-timing-comparison) in `MERLIN_PAPER_TIMING_REFERENCE`. These inputs are private to the evaluator. The `paper` tier runs only during frozen evaluation. Without this setting the study requires no paper archive or reference.
+
 ## Hardware control
 
 To require the compiler to issue the underlying commands itself, select this study policy.

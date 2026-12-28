@@ -260,7 +260,7 @@ def test_report_retains_promoted_stage_when_held_out_grader_times_out(tmp_path):
     assert "tier model-heldout timed out" in (study.out / "results.md").read_text()
 
 
-def test_prepared_study_rejects_stale_inputs(tmp_path):
+def test_prepared_study_rejects_stale_inputs(tmp_path, monkeypatch):
     study = _study(tmp_path, [{"level": 1}])
     fixture = repo_root() / "tests/fixtures/frontend/int8"
     receipt = tmp_path / "prep.json"
@@ -286,7 +286,9 @@ def test_prepared_study_rejects_stale_inputs(tmp_path):
     catalog = tmp_path / "paper/cases.json"
     catalog.parent.mkdir()
     catalog.write_text("{}\n")
+    monkeypatch.setenv("MERLIN_PAPER_CAPTURES", str(tmp_path / "unrequested"))
     record = check_study_inputs(study.path, absolute, facts.parent, "test", 2, 9, 8)
+    assert "MERLIN_PAPER_CAPTURES" not in record["environment"]
     assert not record["compiler_preflight_passed"]
     record = check_study_inputs(study.path, absolute, facts.parent, "test", 0, 9, 8)
     assert record["compiler_preflight_passed"]
