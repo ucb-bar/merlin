@@ -169,6 +169,7 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
         options = search_options(options)
     result, = lower(single, [design], **options)
     forms = forms_of(result.text)
+    row["dispatches"] = forms
     row["forms"] = dict(Counter(form["form"] for form in forms))
     if backend:
         backend.check(forms)
@@ -232,8 +233,10 @@ def _build(out, bundle, design, elements, recipe, backend, covers):
 
 
 def qualify(design, bundle_path, out, *, against=(), elements=(), tolerance=0.0, repository=None, requests=None,
-            required_forms=None, covers=0):
+            required_forms=None, required_schedules=None, covers=0):
     """Check independent as-authored cases and expose reuse across benchmark splits."""
+    if required_schedules and (not requests or not required_schedules.keys() <= requests.keys()):
+        raise ValueError("expected a placement request for every required schedule")
     if required_forms and (not requests or not required_forms.keys() <= requests.keys()):
         raise ValueError("expected a placement request for every required dispatch form")
     if covers < 0:
@@ -312,7 +315,7 @@ def qualify(design, bundle_path, out, *, against=(), elements=(), tolerance=0.0,
     }
     if requests is not None:
         outcomes = decisions(rows, checked, requests, design=design, out=out, backend=backend,
-                             bound=recipe is not None, required_forms=required_forms)
+                             bound=recipe is not None, required_forms=required_forms, required_schedules=required_schedules)
         report["mapping_decisions"] = outcomes
         report["unplaced_requests"] = [[name, mapping] for name, by_mapping in outcomes.items()
                                        for mapping, decision in by_mapping.items() if not decision["placed"]]

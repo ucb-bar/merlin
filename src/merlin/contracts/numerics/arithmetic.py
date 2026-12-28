@@ -11,8 +11,12 @@ import ast
 import operator
 from collections.abc import Callable
 from copy import deepcopy
+from typing import TYPE_CHECKING, Any
 
 from ..formulas import Formula
+
+if TYPE_CHECKING:
+    from ..model import Design
 
 _BINARY = {ast.Add: ("addi", operator.add), ast.Sub: ("subi", operator.sub),
            ast.Mult: ("muli", operator.mul), ast.BitAnd: ("andi", operator.and_),
@@ -215,7 +219,7 @@ def bounded_signed_dot(design, mapping, k):
     return signed_dot_derivation(design, mapping, k) is not None
 
 
-def signed_dot_derivation(design, mapping, k):
+def signed_dot_derivation(design: Design, mapping: str, k: int) -> dict[str, Any] | None:
     """Certify the scalar recurrence and the no-wrap invariant of every reduction prefix."""
     row = design.software["mappings"][mapping]
     rule = design.numerics["reductions"][row["reduction"]]

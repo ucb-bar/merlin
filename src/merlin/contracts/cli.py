@@ -115,6 +115,7 @@ def register(subparsers):
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
     support.add_argument("--bundle", action="append", type=Path, default=[], help="also analyze this captured workload")
+    support.add_argument("--repository", type=Path, help="apply this compiler’s admission rules to family probes")
     support.set_defaults(func=_checked(_support))
     study = subparsers.add_parser("capture", help="capture and analyze the workload selected in app.py")
     study.add_argument("spec", type=Path)
@@ -347,14 +348,20 @@ def _eqsat(args):
 def _support(args):
     from merlin.testgen.support import generate_support
     try:
-        report = generate_support(load_design(args.spec), args.out, args.bundle)
+        report = generate_support(load_design(args.spec), args.out, args.bundle, repository=args.repository)
     except ModuleNotFoundError as error:
         if error.name not in ("torch", "m2m"):
             raise
         raise ValueError("run support in the model2MLIR/PyTorch capture environment with Merlin installed") from error
     obligations = [o for m in report["mappings"] for o in m["obligations"]]
     satisfied = sum(o["status"] == "satisfied" for o in obligations)
-    print(f"{args.out / 'support.json'}: {satisfied}/{len(obligations)} obligations satisfied")
+    count = f"{satisfied}/{len(obligations)}" if obligations else "no applicable"
+    print(f"{args.out / 'support.json'}: {count} signed product obligations")
+    windows = [row for row in report["cases"] if "window" in row]
+    if windows:
+        exact = sum(bool(row.get("eager_exact")) for row in windows)
+        placed = sum(bool(row.get("window_dispatches")) for row in windows)
+        print(f"{len(windows)} window probes, {exact} exact eager checks, {placed} checked placements")
     return 0 if obligations and satisfied == len(obligations) and all(
         m["status"] == "probed" for m in report["mappings"]) else 1
 

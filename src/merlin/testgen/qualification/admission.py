@@ -38,13 +38,18 @@ class Admission:
             if forms.supports_region(self.compiler, region):
                 return True
             form = "dispatch_tile" if region.get("kind") == "bound_tile" else forms.region_form(region)
+            if (forms.DIRECT_CONVOLUTION in region.get("parameters", {})
+                    and forms.DIRECT_CONVOLUTION not in self.compiler.dispatch_schedules):
+                row.setdefault("excluded_schedules", {})[region["mapping"]] = [forms.DIRECT_CONVOLUTION]
+                if forms.accepts_form(self.compiler.accepts, form):
+                    return False
             excluded = refused.setdefault(region["mapping"], [])
             if form not in excluded:
                 excluded.append(form)
             return False
 
-        return dict(plan=self.plan, tile_mappings=self.compiler.tile_mappings,
-                    structured=self.compiler.structured_dispatches, supports_region=supports)
+        return {"plan": self.plan, "tile_mappings": self.compiler.tile_mappings,
+                "structured": self.compiler.structured_dispatches, "supports_region": supports}
 
     def check(self, rows):
         refused = hooks.refused_forms(self.compiler, rows)
@@ -79,7 +84,8 @@ def _lane_refusals(design, mapping_name, path):
     return " | ".join(dict.fromkeys(messages)) or "no candidate lane computation"
 
 
-def decisions(rows, checked, requests, *, design, out, backend=None, bound=False, required_forms=None):
+def decisions(rows, checked, requests, *, design, out, backend=None, bound=False, required_forms=None,
+              required_schedules=None):
     """A different legal dispatch or a failed numerical check cannot satisfy a request."""
     if set(rows) != set(requests):
         raise ValueError("mapping requests must cover exactly the captured programs")
@@ -89,6 +95,11 @@ def decisions(rows, checked, requests, *, design, out, backend=None, bound=False
         result[name] = {}
         for mapping, required in Counter(mappings).items():
             placed = row.get("placements", {}).get(mapping, 0)
+            form = (required_forms or {}).get(name)
+            schedule = (required_schedules or {}).get(name)
+            matches = [d for d in row.get("dispatches", ()) if d.get("mapping") == mapping
+                       and d["unit"] == design.name and (not form or d["form"] == form)
+                       and (not schedule or d.get("schedule") == schedule)]
             if name not in checked:
                 reason = row.get("refusal", "failed numerical or final interface check")
             elif bound and backend and mapping not in backend.compiler.tile_mappings:
@@ -96,8 +107,11 @@ def decisions(rows, checked, requests, *, design, out, backend=None, bound=False
             elif (backend and mapping in design.software.get("elementwise_mappings", {})
                   and "dispatch_elementwise" not in backend.compiler.accepts):
                 reason = "compiler excludes dispatch_elementwise"
-            elif (expected := (required_forms or {}).get(name)) and expected not in row["forms"]:
-                reason = f"required {expected}, observed {sorted(row['forms'])}"
+            elif schedule and backend and schedule not in backend.compiler.dispatch_schedules:
+                reason = f"compiler excludes {schedule}"
+            elif (form or schedule) and len(matches) < required:
+                expected = " ".join(filter(None, (form, schedule)))
+                reason = f"required {expected} on {mapping}, matched {len(matches)} of {required}"
             elif placed >= required:
                 reason = None
             elif placed:

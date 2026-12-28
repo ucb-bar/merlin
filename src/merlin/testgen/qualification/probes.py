@@ -1,5 +1,6 @@
 """Build bounded ATen probes from mathematical operations and logical tile sizes."""
 
+from math import prod
 from pathlib import Path
 
 from merlin.common.digest import canonical_sha256, write_pretty_json
@@ -22,6 +23,13 @@ def model_shapes(bundle):
                 key = tuple(product["mkn"])
                 shapes.setdefault(key, []).append([program.name, signature["site"], product["kind"]])
     return shapes
+
+
+def _window(channels, filters):
+    """Small strided, padded convolution with a reduction crossing one tile."""
+    from merlin.testgen.support.windows import WindowProduct
+
+    return WindowProduct((1, channels, 9, 9), (filters, channels, 3, 3), (2, 2), (1, 1), (1, 1))
 
 
 def plan(design, *, connected=False, shapes_from=None, max_macs=16_777_216):
@@ -50,6 +58,9 @@ def plan(design, *, connected=False, shapes_from=None, max_macs=16_777_216):
                 else:
                     probes.setdefault(("dot", rows, depth, columns), []).append(name)
             if connected:
+                window = _window(k // 9 + 1, n + 1)
+                if prod(window.mkn) <= max_macs and bounded_signed_dot(design, name, window.mkn[1]):
+                    probes.setdefault(("window", window.image[1], window.weights[0]), []).append(name)
                 probes.setdefault(("chain", m, k, k), []).append(name)
                 probes.setdefault(("boundary", m, k, n), []).append(name)
                 probes.setdefault(("bias", m, k, n), []).append(name)
@@ -72,6 +83,11 @@ def plan(design, *, connected=False, shapes_from=None, max_macs=16_777_216):
         key = "_".join(map(str, (op, *dims)))
         calls = 2 if op == "chain" or op.endswith("_chain") else 1
         cases[key] = {"op": op, "shape": dims, "requested": sorted(names), "calls": calls}
+        if op == "window":
+            from merlin.oot.repository.forms import DIRECT_CONVOLUTION
+
+            cases[key]["required_schedule"] = DIRECT_CONVOLUTION
+            cases[key]["derivations"] = {name: _window(*dims).derive(design, name) for name in names}
         if op == "bias":
             cases[key]["required_form"] = "dispatch_bias"
         if op == "dot" and tuple(dims) in shapes:
@@ -137,7 +153,16 @@ def build(params, *, seed):
     def program(name, row):
         rng = torch.Generator().manual_seed(int(canonical_sha256([seed, name])[:16], 16))
         op = row["op"]
-        if op in ("dot", "chain", "boundary", "bias"):
+        if op == "window":
+            from merlin.testgen.support.registry import WindowCall
+
+            window = _window(*row["shape"])
+            model = WindowCall(torch.ops.aten.convolution.default, window, same=False, generic=True)
+
+            def draw():
+                return tuple(torch.randint(-8, 8, shape, generator=rng, dtype=torch.int8)
+                             for shape in (window.image, window.weights))
+        elif op in ("dot", "chain", "boundary", "bias"):
             model = {"dot": lambda: Binary("dot"), "chain": ProductChain, "boundary": Boundary, "bias": Bias}[op]()
             m, k, n = row["shape"]
             def draw():
@@ -190,7 +215,9 @@ def generate(design, out, *, seed, repository=None, **options):
     bundle = capture(workload, format="as_authored", out=out / "bundle", keep_exports=True, emit_fx=True)
     requests = {name: row["requested"] * row["calls"] for name, row in selection["cases"].items()}
     forms = {name: row["required_form"] for name, row in selection["cases"].items() if "required_form" in row}
+    schedules = {name: row["required_schedule"] for name, row in selection["cases"].items() if "required_schedule" in row}
     return qualify(design, bundle, out / "qualification", elements={"bf16"}, required_forms=forms,
+                   required_schedules=schedules,
                    requests=requests, repository=repository)
 
 

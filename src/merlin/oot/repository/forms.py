@@ -194,7 +194,7 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
                     features.add(_readout_feature(readout.scale, window=True, relu=readout.relu))
                 if readout.relu:
                     features.add("relu")
-            rows.append({"form": form_name(features), "unit": attrs["unit"].data,
+            rows.append({"form": form_name(features), "unit": dispatch.unit, "mapping": dispatch.mapping,
                          "sites": [site.data for site in attrs["sites"]], "body": "outlined",
                          **({"schedule": schedule.data} if schedule is not None else {})})
         return rows
@@ -206,6 +206,7 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
         elif _name(op) == f"{DIALECT}.dispatch":
             rows.append({"form": form_of(op), "sites": [s.data for s in op.attributes["sites"].data],
                          "unit": op.attributes["unit"].data,
+                         **({"mapping": op.attributes["mapping"].data} if "mapping" in op.attributes else {}),
                          **({"body": op.attributes["body"].data} if "body" in op.attributes else {}),
                          **({"schedule": op.attributes["schedule"].data} if "schedule" in op.attributes else {})})
     return rows

@@ -31,6 +31,8 @@ def test_placed_aten_probes(design, tmp_path, monkeypatch):
         assert programs["chain_16_16_16"]["chains"]["gemmini->host->gemmini"] == 1
         assert programs["boundary_16_16_16"]["chains"]["host->gemmini->host"] == 1
         assert not result["unplaced_requests"]
+        window, = programs["window_2_17"]["dispatches"]
+        assert (window["mapping"], window["schedule"]) == ("matmul", "direct_convolution")
         assert programs["dot_33_16_34"]["placements"] == {"matmul": 1}
 
 
@@ -48,8 +50,12 @@ def test_compiler_accepting_only_raw_products_does_not_earn_bias_credit(tmp_path
            input="merlin.placed", accepts=("dispatch",), outlined_dispatches=True)
     out = tmp_path / "probes"
     report = generate(design, out, seed=7, repository=repo, connected=True)
-    assert report["checked_with_dispatch"] == report["programs"]
-    assert report["unplaced_requests"] == [["bias_16_16_16", "matmul"]]
+    assert report["checked_with_dispatch"] == report["programs"] - 1
+    assert report["unplaced_requests"] == [["bias_16_16_16", "matmul"], ["window_2_17", "matmul"]]
+    assert "direct_convolution" in report["mapping_decisions"]["window_2_17"]["matmul"]["reason"]
+    window = json.loads((out / "qualification/programs.json").read_text())["window_2_17"]
+    assert window["excluded_schedules"] == {"matmul": ["direct_convolution"]}
+    assert not window["excluded_forms"]
     assert "dispatch_bias" in report["mapping_decisions"]["bias_16_16_16"]["matmul"]["reason"]
     result = qualify(design, out / "bundle", tmp_path / "covers", covers=4)
     assert not result["refused"]

@@ -239,3 +239,19 @@ def test_connected_draw_retries_reproducibly_and_refuses_masked_chains(monkeypat
     monkeypatch.setattr(probes, "masked_steps", lambda *_: ["masked"])
     with pytest.raises(ValueError, match="after 16 draws"):
         probes.build(params, seed=11)
+
+
+def test_schedule_and_mapping_must_coincide(tmp_path):
+    from merlin.testgen.qualification.admission import decisions
+
+    design = load_design(ROOT / "examples/designs/gemmini/spec")
+    row = {
+        "placements": {"matmul": 1},
+        "dispatches": [
+            {"unit": design.name, "mapping": "matmul", "form": "dispatch"},
+            {"unit": design.name, "mapping": "another", "form": "dispatch", "schedule": "direct_convolution"},
+        ],
+    }
+    result = decisions({"window": row}, {"window"}, {"window": ["matmul"]}, design=design, out=tmp_path,
+                       required_schedules={"window": "direct_convolution"})
+    assert not result["window"]["matmul"]["placed"]
