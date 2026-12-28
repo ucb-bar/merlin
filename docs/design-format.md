@@ -39,12 +39,12 @@ merlin design editor "$SPEC" "$OUT/editor"
 | `isa_encoding.py` | `<Name>Encoding` | Which bits encode a destination? |
 | `isa.py` | `<Name>ISA(InstructionCatalog)`, `CATALOG`, `ISA`, `UNRESOLVED` | What does the command read, write or forbid? |
 | `nums.py` | `numerics` | At which step do we round or wrap? |
-| `sw.py` | `target(cfg, isa)`, `traffic(cfg, isa)` | Which mappings, storage and completion rules can software use? |
+| `sw.py` | `NameSoftware(Software[NameConfig, NameISA])` | Which mappings, storage and completion rules can software use? |
 | `app.py` | `application` | Which inputs, outputs and tolerances define success? |
 
-[Merlin](../src/merlin/contracts/assembly.py) combines exactly six files into five validated views in memory. Remove the former `spec/__init__.py`. Use `load_design(path)` and `load_target(path)` for the assembled contract and live programming model. The loader calls `numerics()` and `application()` with their default selections. The optional hooks `sw.configuration_inputs(cfg)`, `sw.controllers(instructions)` and `sw.apply_profile(record, cfg, profile)` supply additional inputs for configurations that need them. Encodings belong to the ISA view. Keep simulator settings in `sims/`, expert manifests in `kernels/` and pins and licenses in `provenance/`, beside `spec/`. [Experiment recipes](../examples/experiments/) live separately.
+[Merlin](../src/merlin/contracts/assembly.py) combines exactly six files into five validated views in memory. Remove the former `spec/__init__.py`. Use `load_design(path)` and `load_target(path)` for the assembled contract and live programming model. The loader calls `numerics()` and `application()` with their default selections. A software class may implement `configuration_inputs(self)` and `apply_profile(self, record, profile)`. Declare controllers in the ISA catalog. Encodings belong to the ISA view. Keep simulator settings in `sims/`, expert manifests in `kernels/` and pins and licenses in `provenance/`, beside `spec/`. [Experiment recipes](../examples/experiments/) live separately.
 
-Use the [return types](../src/merlin/contracts/views.py) `Configuration`, `Numerics` and `Application` for the three corresponding factories. In `sw.py` write `target(cfg: MyConfig, isa: MyISA) -> SoftwareTarget` with your own design prefix. Express hardware facts once at the point where they become known.
+Use the [return types](../src/merlin/contracts/views.py) `Configuration`, `Numerics` and `Application` for the three corresponding factories. Use the same design prefix for the software class, configuration, ISA and encoding. Express hardware facts once at the point where they become known.
 
 - Put selectable geometry in `config.py`. Use a [Profile](../src/merlin/contracts/hardware/profile.py) to check the identity and source pins of a build that enables an optional capability.
 - In `isa_encoding.py`, use class attributes for fixed fields and [ConfiguredEncoding](../src/merlin/contracts/isa/rocc.py) for command layouts that depend on parameters. The attribute supplies the command name.
@@ -96,10 +96,31 @@ For i8 inputs and a 20-bit partial sum, `524287 + 1` wraps to `-524288`. The acc
 
 ### Reading sw.py
 
-Start with `target(cfg, isa)` for memories, functional units and the steps that software can issue.
-Read `traffic(cfg, isa)` for the effects of those commands. Both receive the selected configuration
-and the same typed ISA catalog. A design with an older `command_binding(isa)` entry point can still
-load, but the linter rejects two sources for the same traffic description.
+The [software class](../src/merlin/contracts/programming.py) receives a selected configuration
+and catalog. `target(self) -> SoftwareTarget` describes the resources and commands available
+to software. `traffic(self) -> Record` projects their observable effects. The loader binds both
+to the same objects. Pure equations can stay outside the class. Previously authored packages
+with module-level entry points still load. The linter rejects mixing the two interfaces.
+
+Inspect the [complete example](../examples/designs/atlas/spec/sw.py) from the repository root.
+
+```python
+from examples.designs.atlas.spec.config import CONFIG
+from examples.designs.atlas.spec.isa import CATALOG
+from examples.designs.atlas.spec.sw import AtlasSoftware
+
+device = AtlasSoftware(CONFIG, CATALOG)
+print([unit.name for unit in device.target().dot])
+print(device.traffic()["roles"]["compute"])
+```
+
+Use `RegisterProducts` for engines sharing registers and a common instruction interface.
+`VectorTransfer` checks aligned transfers against bank boundaries. `WindowAxis` describes
+a sampled spatial axis. `Traffic.add` binds a command to its role, local effects and host
+transfers together. Omitting a local effect leaves it unknown. Passing an empty effect
+explicitly asserts no local access. `BlockOutputs.from_command` checks the encoding before
+deriving paired storage from Boolean selector cases. A flow edge indicates a permitted
+handoff. It makes no promise about fusion, placement or overlap.
 
 Choose a [command port](../src/merlin/contracts/isa/ports.py) in `config.py` when the design uses one
 of the supported execution models. `HostPort` declares the bus and host ABI. Its logging and exit
@@ -111,17 +132,38 @@ For a regular product loop, keep dimensions, issue counts, configuration overwri
 writes in a single `ProductLoop`. The loop obtains its slot count and setup commands from the ISA.
 The issue-count predicate and address bounds can differ. Coverage of one does not establish the other.
 
-For an array transfer declare extents and byte pitches in the same order, outermost axis first.
+For a loop with extra control fields use [Launch](../src/merlin/contracts/isa/traversal.py).
+Each launch owns its input ports, ordered equations, issue predicate, counts, overwrites and DMA
+footprints. `Launches.bind(isa.controllers, stages, GO=loop)` checks that every launch has a
+definition and takes its slot count, setup commands and reset values from the supplied ISA.
+A later equation cannot redefine an earlier input. Only include actions that hardware performs.
+
+Define physical geometry once in `config.py`. In `sw.py`, select a logical element width
+with `Memory.view`. A physical store can have several valid element widths. If the bank
+count is unknown, use `SRAM(..., banks=None)` and leave bank mapping unspecified.
+
+```python
+from merlin.contracts.hardware.storage import BankedMemory
+from merlin.contracts.programming import Memory
+
+ram = BankedMemory.from_lanes(1024, banks=4, lanes=32, bits=4, rtl="ram")
+halves = Memory.view("halves", ram, format="half", bits=16)
+assert halves.row_elements == 8
+```
+
+For an array transfer pair each count with its byte pitch, outermost first.
 
 ```python
 from merlin.contracts.formulas import Symbols
-from merlin.contracts.isa.equations import Bytes, strided
+from merlin.contracts.isa.equations import Axis, Bytes, walk
 
 v = Symbols()
-image = strided(
-    "image", v.base, width=Bytes(4),
-    shape=(v.batches, v.height, v.width),
-    pitches=(Bytes(v.frame_pitch), Bytes(v.row_pitch), Bytes(4)),
+image = walk(
+    "image", v.base,
+    Axis(v.batches, Bytes(v.frame_pitch)),
+    Axis(v.height, Bytes(v.row_pitch)),
+    Axis(v.width, Bytes(4)),
+    width=Bytes(4),
 )
 ```
 
@@ -130,6 +172,80 @@ padded row stride or permuted layout. A missing pitch fails at construction. Use
 `within(shape, bounds)` and `positive_counts(bits, *extents)` for hardware limits.
 For register operands, `RegisterRows("bank_{engine}", rows)` binds the decoded engine
 selector to a storage name. Leave partial writes out of whole-register producer claims.
+
+`PairedRows.blocks` separates a final short block. Use `BeatAxis(..., complete=n)` on an axis
+where only the first `n` groups receive the second beat. For block quantization,
+`BlockOutputs.paired_rows` compares packing and tiling against each Boolean encoding
+combination, including rejected ones. This check accepts up to twelve Boolean selectors
+and requires each case to resolve every selector. It checks storage modes only.
+
+`LaneOps.select` uses the mathematical identity and numerical rule attached to each selected
+ISA case. It refuses ambiguous rules. Explicitly list the checked mappings in `mappings`.
+Use `references` for numerical witnesses. These equations leave scheduling to the compiler.
+See the [standalone positive and negative examples](../tests/unit/contracts/test_physical_dsl.py).
+
+### Describe a hardware path
+
+The two Atlas matrix units have different arithmetic. Both write results that the vector
+unit can read. Declare this once with typed Python objects. The names in each tuple refer
+to existing mappings. Each mapping keeps its own numerical rule and instruction binding.
+
+```python
+from merlin.contracts.dataflow import Engine, dataflow, handoffs
+
+systolic = Engine("systolic", ("mxu0_matmul",))
+tree = Engine("tree", ("mxu1_matmul",))
+vpu = Engine("vpu", ("subtract", "relu"))
+path = (systolic | tree).feeds(vpu)
+
+assert handoffs(path.record(), {"mxu1_matmul"}, {"subtract"}) == [["tree", "vpu"]]
+assert not handoffs(path.record(), {"relu"}, {"mxu0_matmul"})
+```
+
+Pass `flow=path` to `SoftwareTarget`. The [Atlas declaration](../examples/designs/atlas/spec/sw.py)
+binds the full set of candidate vector mappings. `merlin design inspect examples/designs/atlas/spec`
+prints the resolved paths. A path permits a producer and a consumer. A standalone vector
+operation needs no matrix predecessor. A matching edge leaves operand formats, rounding,
+register hazards, synchronization and the observability of intermediates to be checked.
+
+A longer route such as `reader.feeds(left | right).feeds(writer)` creates four adjacent
+edges. It grants no direct path from reader to writer. In `app.py`, a recurrent dependency
+has different requirements. For example, `prefill.initializes(decode, cache, label="KV")`
+checks the initial transfer and checks that each decode produces the state for its successor.
+Use `unqualified_model` to describe a capture whose checkpoint, dataset or acceptance
+criteria are still open. Such a capture cannot establish model quality.
+
+A design that allows independent work on two engines can declare
+`dataflow(path, parallel=((systolic, tree),))`. Only assert this with hardware evidence.
+A parallel group gives permission to consider simultaneous work. Resource reservations,
+availability of operands and measured execution determine what actually overlaps.
+The Atlas example leaves this field empty.
+
+* Test generation records the declaration in `operations.json`. During program qualification,
+  `candidate_handoffs` joins it to direct producer-consumer edges of the placed graph.
+* CCA joins decoded instruction candidates to resolved storage dependencies. `phase.json`
+  includes the declaration, a count of matching reads and up to four examples per pair.
+  An unresolved read earns no match. The agent decides whether and how to fuse a region.
+* To exercise the declaration and its negative controls, run
+  `python -m pytest -q tests/unit/contracts/test_dataflow.py`.
+
+Use similarly small declarations in other views. A packed control field can name its bits once
+in `isa_encoding.py`. Both the decoder and a state guard use the resulting object.
+
+```python
+from merlin.contracts.isa.fields import Flags, bits
+
+skip = Flags(bits("skip_stages", 7, 3), ("A", "B", "D", "ex", "store"))
+assert skip.mask("A", "B", "D") == 7
+assert str(skip.decode(prefix="skip_")["skip_store"]) == "bits(skip_stages, 4, 1)"
+```
+
+Use `skip.field` in the register layout. In `isa.py`, a sequencer names the launch
+and state that clears on reuse. In `sw.py`, `isa.launch_inputs` checks the required
+settings against that sequencer. Its roles identify inputs. They do not prescribe
+a compiler schedule. For a two-beat bus, `PairedRows` derives both transfers including
+the uneven final row. The hardware author supplies the split condition, byte width,
+pitch, second-beat offset and enables.
 
 ### Check a proposed placement
 

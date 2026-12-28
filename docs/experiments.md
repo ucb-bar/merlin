@@ -16,11 +16,13 @@ Use **EL3** to build a compiler from the specification and measurements. Run **E
 
 In the [fresh studies](../examples/experiments/README.md#compare-compiler-levels), the author writes the target lowering from scratch. In EL1 the author supplies an executable compiler driver. In EL2 through EL4 the author implements conversion passes in a generated repository. All four exclude hardware-controlled loops.
 
+EL1 and EL2 share a driver loop, public workloads, grading gates and authoring budget. EL2 also gets the frontend, host path and a self-test tool. Use this comparison for the cost of building a working compiler. To measure one optimization, start both authors from the same qualified compiler and vary one grant.
+
 ## Pick the comparison
 
 | Question | Hold fixed | Change |
 |---|---|---|
-| Does the scaffold help? | Fresh start and grader | EL1 → EL2 |
+| Does the compiler framework help? | Fresh start and grader | EL1 → EL2 |
 | Does the optimization framework help? | Generated ISA and host path | EL2 → EL3 |
 | Do RTL facts and diagnosis help? | EL2 | [Add CIRCT and diagnosis](../examples/experiments/pilots/el2-rtl-diagnosis.yaml) |
 | Does schedule inspection help? | Same generated compiler | [Enable the scheduling tool](../examples/experiments/pilots/scheduling-multi-shape.yaml) |
@@ -46,13 +48,16 @@ For a shared weight, check both outputs, count executed loads and compare cycles
 |---|---|
 | `prep.json` | Design, prompts and input hashes |
 | `grant.json` | What this author could access |
-| `state.json` | Calls per round, snapshot digest and grade time |
+| `checkpoint/state.json` | Calls per round, snapshot digest and grade time |
+| `rounds/*/author/attempt-*/meter.json` | Lead response counters when a session can be matched |
 | `stages.json` | Deadline, transitions and selected revision |
 | `utilization.jsonl` | Local CPU time, reservations and queue samples when enabled |
 
+Count input plus output once. Cached input and reasoning are subsets. A reconciled meter means the recorded responses sum to the observed counter change. An interrupted request may have unreported work. Keep the worker completeness flag separate and leave missing readings unknown.
+
 ## Score the compiler
 
-- **Time** starts when authoring opens. Record the first correct device execution and first qualified improvement. Separate grades received after the deadline.
+- **Time** starts when authoring opens. Record the first correct device execution and first qualified improvement. Separate grades received after the deadline. For background grades, compare `grader_finished_at` with `graded_at` to measure the wait before the loop collected the result. Reused grades name their source round in `same_as`.
 - **Coverage** uses one frozen compiler. In the Gemmini comparison, 72 numerical cases, 28 layer forms, four offload checks and nine command rules on seven probes give 167 common checks. Seven additional pass comparisons depend on declared passes. Report untested rules separately.
 - **Performance** uses paired, correct runs with complete timing. Divide control cycles by treatment cycles per case. Report the geometric mean alongside the paired count, failures and timeouts. Keep modeled cycles separate from RTL or hardware measurements.
 

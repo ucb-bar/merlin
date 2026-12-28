@@ -45,6 +45,18 @@ placed program ─┬─→ host graph ─────────────�
 
 In an xDSL OOT with `commands,isa` levels, `dialect/transforms/pipeline.json` orders target passes. Library and custom passes must preserve load-to-consumer dependencies, every K contribution, output stores and the host's typed buffer bindings.
 
+Use the compiler’s commands-level MLIR on either side of a pass.
+
+```bash
+merlin schedule products after.mlir --before before.mlir --design examples/designs/gemmini/spec
+```
+
+For each verified routine, compare `tensor_payloads` with `before.tensor_payloads`. Each transfer contributes its logical payload, including repeated reads. A wider load can reduce transfer count while moving the same bytes. Retaining an input can also reduce bytes. Cache traffic and elapsed cycles need separate measurements.
+
+With scheduling and ablation enabled, `oot_compare(without="pass_name")` also checks the final commands after all later passes. Each changed tensor reports `[without, with]` pairs of transfers and bytes per invocation. A load count of `[4, 2]` with `[960, 960]` bytes means fewer issues for the same payload. Use the paired cycles and exact outputs to decide whether to keep the pass. A changed product or missing receipt leaves this comparison unavailable.
+
+`schedule verify` checks the decision grammar and optional placed source. Lowering rechecks storage, arithmetic and command counts. A completion wait must cover the actual producer, its operands and its channel. A partial drain leaves an outstanding transfer’s rows protected. Host visibility needs a separate guarantee.
+
 The maintained Gemmini mixed path admits static rank-two signed INT8 products with raw INT32 outputs and an addressable accumulator. Other regions can take dedicated convolution, readout or host paths. The generated command planner below supports additional forms.
 
 [Notebook 05](../examples/tutorials/05-scheduling-dialect.ipynb) follows a placed contraction through native execution. On a traced invocation, match the declared encodings, arguments, offsets, loads, products, stores and fences. Evaluate branches and loops on those same inputs to derive the expected call sequence. A functional trace checks the issued instructions. Annotated Spike reports modeled cycles only for a complete counter window.
