@@ -246,6 +246,7 @@ def register(commands) -> None:
     p = commands.add_parser("query", help="inspect a bounded facet of a pinned expert schedule")
     p.add_argument("--expert-catalog", type=Path, required=True)
     p.add_argument("--expert-id", required=True)
+    p.add_argument("--contract-spec", type=Path, help="trusted design spec for block-scaled declarations")
     p.add_argument("--facet", default="schedule")
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--limit", type=int, default=5)
@@ -254,6 +255,7 @@ def register(commands) -> None:
     p = commands.add_parser("analyze", help="recover evidence of reusable optimizations from lifted effects")
     p.add_argument("candidate", type=Path, help="directory with the candidate's lifted.json")
     p.add_argument("--contract", type=Path, help="typed workload declaration for a candidate lift")
+    p.add_argument("--contract-spec", type=Path, help="trusted design spec for block-scaled declarations")
     expert = p.add_mutually_exclusive_group()
     expert.add_argument("--expert", type=Path, help="expert lift directory or prepared analysis.json; give both lifts named buffers")
     expert.add_argument("--expert-catalog", type=Path, help="operator-prepared expert catalog")
@@ -497,6 +499,7 @@ def _schedule(args) -> int:
 
 def _query(args) -> int:
     print(json.dumps(api.query(expert_catalog=args.expert_catalog, expert_id=args.expert_id,
+                               contract_spec=getattr(args, "contract_spec", None),
                                facet=args.facet, offset=args.offset, limit=args.limit), indent=2))
     return 0
 
@@ -505,6 +508,7 @@ def _analyze(args) -> int:
     result, receipts = api.analyze_with_citations(
         args.candidate, args.out, expert=args.expert, expert_catalog=args.expert_catalog, expert_id=args.expert_id,
         contract=getattr(args, "contract", None), transfer=getattr(args, "transfer", False),
+        contract_spec=getattr(args, "contract_spec", None),
         destination_spec=getattr(args, "destination_spec", None),
         destination_program=getattr(args, "destination_program", None),
     )

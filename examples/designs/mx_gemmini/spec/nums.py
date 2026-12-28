@@ -145,7 +145,8 @@ def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Nume
         formats=FORMATS,
         functions={},
         reductions=DOT.reductions(),
-        policy=DOT.policy(dim, projection, vector=BF16, study=decoder_study(FP8_SINGLE, FP4_QUAD)),
+        policy=DOT.policy(dim, projection, vector=BF16, study=decoder_study(FP8_SINGLE, FP4_QUAD))
+        | {"initial_accumulator": {FP8_PRODUCT: "zero"}},
         unresolved=(
             "Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
             "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need "

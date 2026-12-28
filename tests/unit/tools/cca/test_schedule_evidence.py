@@ -5,11 +5,15 @@ from copy import deepcopy
 
 import pytest
 
-from merlin.common.digest import sha256_file
+from merlin.common.digest import canonical_sha256, sha256_file
+from merlin.contracts import load_design
+from merlin.contracts.isa.command_binding import binding_document
 from merlin.tools.cca import api, feedback
 from merlin.tools.cca.analysis import analyze, compare_observations
-from merlin.tools.cca.workloads import check_contract
+from merlin.tools.cca.lifting import load_target
+from merlin.tools.cca.workloads import BlockInterface, check_contract
 from tests.unit.tools.cca.test_analysis import _event, _lift
+from tests.unit.tools.cca.test_mx_dataflow import MX, _facts
 
 
 def test_loop_replication_requires_a_stable_multi_site_period():
@@ -70,8 +74,8 @@ def test_checked_convolution_identity_includes_window_seed_and_packing():
         check_contract(conv)
 
 
-def test_connected_mx_graph_checks_both_codes_and_scale_edges():
-    opts = {"block": 32, "seed": "zero", "policy_sha256": "a" * 64}
+def _connected_mx(design):
+    opts = {"block": 32, "seed": "zero", "policy_sha256": canonical_sha256(design.numerics)}
     mm = opts | {"operation": "mx_matmul", "tensors": [
         tensor("a", [64, 64], "e4m3"), tensor("as", [64, 2], "e8m0", packing={"order": [1, 0], "tile": [1, 1]}),
         tensor("b", [64, 64], "e4m3"), tensor("bs", [2, 64], "e8m0"), tensor("c", [64, 64], "bf16", "write")]}
@@ -81,16 +85,95 @@ def test_connected_mx_graph_checks_both_codes_and_scale_edges():
     mm2 = deepcopy(mm)
     for arg, name in zip(mm2["tensors"], ("q", "qs", "b", "bs", "out")):
         arg["name"] = name
-    graph = {"operation": "connected", "nodes": [mm, rq, mm2], "outputs": ["out"]}
-    check_contract(graph)
+    return {"operation": "connected", "nodes": [mm, rq, mm2], "outputs": ["out"]}
+
+
+def test_connected_mx_graph_checks_both_codes_and_scale_edges():
+    design = load_design(MX / "spec")
+    graph = _connected_mx(design)
+    interface = BlockInterface.selected(design, binding_document(MX / "spec"))
+    _, rq, mm2 = graph["nodes"]
+    check_contract(graph, interface=interface)
     with pytest.raises(ValueError, match="observable"):
-        check_contract(graph | {"outputs": ["c"]})
+        check_contract(graph | {"outputs": ["c"]}, interface=interface)
     mm2["tensors"][1]["packing"]["order"] = [0, 1]
     with pytest.raises(ValueError, match="mismatch"):
-        check_contract(graph)
+        check_contract(graph, interface=interface)
     rq["tensors"][2]["shape"] = [2, 64]
     with pytest.raises(ValueError, match="scale"):
-        check_contract(rq)
+        check_contract(rq, interface=interface)
+
+
+def test_changed_block_design_requires_its_own_numerical_and_conversion_bindings():
+    design = deepcopy(load_design(MX / "spec"))
+    binding = binding_document(MX / "spec")
+    protocol = binding["dataflow"]["protocol"]
+    for view in (design.numerics, design.software, design.application, design.isa, design.configuration):
+        view["target"] = "other_array"
+    profile = design.numerics["policy"]
+    projection, = [row for row in profile["projection_formats"] if row["name"] == profile["selected_projection"]]
+    projection["operand"]["name"] = protocol["format"] = design.numerics["formats"]["operand"]["name"] = "alt.raw"
+    protocol["encoding"] = "E5M2"
+    protocol["outputs"] = {"0": "tiled E5M2", "3": "FP16"}
+    design.numerics["formats"]["bf16"]["name"] = "fp16.raw"
+    for row in design.software["mappings"].values():
+        row["result"]["readout"]["dtype"] = "fp16.raw"
+    profile["operand_scale"]["codec"] = protocol["scale_encoding"] = "Alternate"
+    design.validate()
+    interface = BlockInterface.selected(design, binding)
+    _, conversion, _ = _connected_mx(design)["nodes"]
+    with pytest.raises(ValueError, match="dtypes"):
+        check_contract(conversion, interface=interface)
+    conversion["tensors"][0]["dtype"] = "fp16"
+    conversion["tensors"][1]["dtype"] = "e5m2"
+    conversion["tensors"][2]["dtype"] = "alternate"
+    assert check_contract(conversion, interface=interface) == {"fp16": 2, "e5m2": 1, "alternate": 1}
+    protocol["commands"] = {k: v for k, v in protocol["commands"].items() if v.get("action") != "requantize"}
+    with pytest.raises(ValueError, match="requantizer"):
+        check_contract(conversion, interface=BlockInterface.selected(design, binding))
+    del profile["initial_accumulator"]
+    with pytest.raises(ValueError, match="initial accumulator"):
+        BlockInterface.selected(design, binding)
+
+
+def test_mx_declarations_need_explicit_matching_spec_and_binding(tmp_path):
+    spec = MX / "spec"
+    target = load_target(spec, _facts())
+    graph = _connected_mx(load_design(spec))
+    lift = _lift([], spec=target.spec["sha256"])
+    lift["target"]["effect_identity"] = target.effect_identity
+    lift["target"]["spec"]["path"] = str(tmp_path / "untrusted")
+    (tmp_path / "lifted.json").write_text(json.dumps(lift))
+    contract = tmp_path / "graph.json"
+    contract.write_text(json.dumps(graph))
+    with pytest.raises(ValueError, match="contract-spec"):
+        api.analyze(tmp_path, tmp_path, contract=contract)
+    opts = dict(contract=contract, contract_spec=spec)
+    result = api.analyze(tmp_path, tmp_path, **opts)
+    assert result["candidate"]["declared_contract"] == graph
+    saved, catalog = tmp_path / "analysis.json", tmp_path / "bank.json"
+    row = dict(analysis=saved.name, analysis_sha256=sha256_file(saved), program_sha256="example",
+               scope="example", contract=graph)
+    catalog.write_text(json.dumps({"schema": "merlin.cca_expert_catalog", "experts": {"p": row}}))
+    comparison = api.analyze(tmp_path, tmp_path / "result", expert_catalog=catalog, expert_id="p", **opts)
+    assert comparison["contract_comparison"] == "matching_declared_workloads"
+    for key, bad in (("block", 16), ("policy_sha256", "0" * 64), ("seed", "bias")):
+        node = graph["nodes"][1]
+        old, node[key] = node[key], bad
+        catalog.write_text(json.dumps({"schema": "merlin.cca_expert_catalog", "experts": {"p": row}}))
+        with pytest.raises(ValueError, match="numerical policy"):
+            api.query(expert_catalog=catalog, expert_id="p", contract_spec=spec)
+        node[key] = old
+    with pytest.raises(ValueError, match="checked compiler schedule"):
+        analyze(lift | {"compiler": {"contract": graph, "events": []}})
+    lift["target"]["effect_identity"]["binding_sha256"] = "0" * 64
+    (tmp_path / "lifted.json").write_text(json.dumps(lift))
+    with pytest.raises(ValueError, match="binding differs"):
+        api.analyze(tmp_path, tmp_path, **opts)
+    lift["target"]["spec"]["sha256"] = "0" * 64
+    (tmp_path / "lifted.json").write_text(json.dumps(lift))
+    with pytest.raises(ValueError, match="design differs"):
+        api.analyze(tmp_path, tmp_path, **opts)
 
 
 def test_bounded_catalog_queries_use_the_digest_of_the_whole_analysis(tmp_path):

@@ -136,6 +136,11 @@ checks shapes, dtypes, packing, access, seed and readout.
 - Block-scaled products keep codes and scales distinct. A logical 64 × 2
   scale matrix stored as 2 × 64 uses `{"order":[1,0],"tile":[1,1]}`.
   Connected edges must agree on tensor name, dtype and packing.
+  For these declarations pass `--contract-spec examples/designs/mx_gemmini/spec`
+  to `cca analyze` or `cca query`. The selected spec and binding must match
+  the evidence. Use the schedule's `numerics.spec_policy_sha256` (the canonical
+  digest of the entire numerical view) for `policy_sha256`. This checks the
+  declared interface only. It establishes no execution or numerical agreement.
 
 ```sh
 merlin cca stages --phase "$work/comparison" --lift "$work/lift/lifted.json" \

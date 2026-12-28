@@ -39,9 +39,11 @@ def traversal(points, axes):
     return summary | {"status": "exact_on_observed_sequence", "origin": points[0], "outer_to_inner": inner[::-1]}
 
 
-def logical_index(tensor, offset):
+def logical_index(tensor, offset, *, widths=None):
     """Decode a byte offset using the validated outer/inner packing permutation."""
-    unit = {"i32": 4, "bf16": 2}.get(tensor["dtype"], 1)
+    unit = (widths or {"i8": 1, "i32": 4, "bf16": 2}).get(tensor["dtype"])
+    if unit is None:
+        raise ValueError("unknown tensor element width")
     linear, rem = divmod(offset, unit)
     shape = tensor["shape"]
     if rem or not 0 <= linear < prod(shape):
@@ -57,7 +59,7 @@ def logical_index(tensor, offset):
     return result
 
 
-def layouts(lifted, contract):
+def layouts(lifted, contract, *, widths=None):
     """One stream per named tensor and transfer shape, independent of issue PC."""
     buffers = lifted["program"].get("buffers", {})
     tensors = {t["name"]: t for t in (contract or {}).get("tensors", ())}
@@ -95,7 +97,7 @@ def layouts(lifted, contract):
         }
         if (t := tensors.get(name)) and t["access"] == access:
             try:
-                origins = [logical_index(t, x) for _, x in samples]
+                origins = [logical_index(t, x, widths=widths) for _, x in samples]
                 row["logical_origins"] = traversal(origins, [f"d{i}" for i in range(len(t["shape"]))])
             except ValueError as error:
                 row["unresolved"] = str(error)

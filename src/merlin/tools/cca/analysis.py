@@ -8,6 +8,7 @@ from merlin.common.digest import canonical_sha256
 from merlin.tools.cca import schedule
 from merlin.tools.cca.comparison import _complete
 from merlin.tools.cca.effects import _merge
+from merlin.tools.cca.workloads import block_scaled as block_declaration
 from merlin.tools.cca.workloads import check_contract as check_contract  # noqa: PLC0414
 
 
@@ -300,11 +301,11 @@ def _effect_profile(events, sites, buffers):
     return {"events": len(events), "roles": dict(roles), "host_footprints": movement}
 
 
-def project_contract(lifted, result, contract):
+def project_contract(lifted, result, contract, *, widths=None):
     from .inverse import layouts, products
 
     report = result["schedule"]
-    report["layouts"] = list(layouts(lifted, contract))
+    report["layouts"] = list(layouts(lifted, contract, widths=widths))
     if spatial := products(lifted, contract, result["path"]):
         report["spatial"] = spatial
 
@@ -339,6 +340,8 @@ def analyze(lifted, *, schedule_only=False):
     compiler = lifted.get("compiler")
     compiler_sites = {}
     if compiler:
+        if block_declaration(compiler.get("contract")):
+            raise ValueError("block-scaled declarations cannot establish a checked compiler schedule")
         result["compiler"] = {key: value for key, value in compiler.items() if key != "events"}
         compiler_sites = {row["event"]: {"isa_op": row["isa_op"], "compiler_tensors": row["tensors"],
                                          **({"physical_op": row["physical_op"]} if "physical_op" in row else {})}

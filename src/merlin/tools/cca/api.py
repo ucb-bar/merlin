@@ -13,6 +13,7 @@ from merlin.tools.cca import analysis, citations, comparison, report
 from merlin.tools.cca.applicability import applicability
 from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target, load_words
 from merlin.tools.cca.lifting import lift as lift_program
+from merlin.tools.cca.workloads import BlockInterface, block_scaled
 
 def completed_path(reason):
     """Classify the stopping condition independently of command coverage."""
@@ -229,12 +230,25 @@ def compare(a: Path, b: Path, out: Path | None = None, *, html: bool = True) -> 
     return result
 
 
-def _expert_record(path: Path, data: bytes) -> dict:
+def _check_declaration(contract, record, contract_spec):
+    interface = None
+    if contract_spec is not None and block_scaled(contract):
+        interface = BlockInterface.load(contract_spec, record.get("target", {}))
+    return analysis.check_contract(contract, interface=interface)
+
+
+def _expert_record(path: Path, data: bytes, contract_spec=None) -> dict:
     record = json.loads(data)
     if (not isinstance(record, dict) or record.get("schema") != "merlin.cca_analysis" or "expert" in record
             or not isinstance(record.get("candidate"), dict)):
         raise ValueError(f"{path.name}: expected a single-path CCA analysis")
-    return record["candidate"]
+    candidate = record["candidate"]
+    if block_scaled(candidate.get("compiler", {}).get("contract")):
+        raise ValueError("block-scaled declarations cannot establish a checked compiler schedule")
+    for key in ("declared_contract", "catalog_contract"):
+        if key in candidate:
+            _check_declaration(candidate[key], candidate, contract_spec)
+    return candidate
 
 
 def _catalog(catalog: Path):
@@ -246,30 +260,28 @@ def _catalog(catalog: Path):
     return doc["experts"], sha256_bytes(contents)
 
 
-def expert_ids(catalog: Path) -> list[str]:
+def expert_ids(catalog: Path, *, contract_spec: Path | None = None) -> list[str]:
     """Validate the pinned evidence before advertising just the IDs to the author."""
     experts, _ = _catalog(catalog)
     for name, row in experts.items():
         if not name.strip() or name.startswith("-"):
             raise ValueError("CCA expert IDs must be nonempty command-line values")
-        _checked_expert(catalog, name, row)
+        _checked_expert(catalog, name, row, contract_spec)
     return sorted(experts)
 
 
-def _catalog_expert(catalog: Path, expert_id: str):
+def _catalog_expert(catalog: Path, expert_id: str, contract_spec=None):
     experts, digest = _catalog(catalog)
     row = experts.get(expert_id)
-    return _checked_expert(catalog, expert_id, row), {"id": expert_id, **row}, digest
+    return _checked_expert(catalog, expert_id, row, contract_spec), {"id": expert_id, **row}, digest
 
 
-def _checked_expert(catalog: Path, expert_id: str, row):
+def _checked_expert(catalog: Path, expert_id: str, row, contract_spec=None):
     required = {"analysis", "analysis_sha256", "program_sha256", "scope"}
     if not isinstance(row, dict) or not required <= row.keys() or row.keys() - required - {"contract"}:
         raise ValueError(f"unknown or malformed CCA expert {expert_id!r}")
     if any(not isinstance(row[key], str) or not row[key] for key in required):
         raise ValueError(f"invalid CCA expert fields for {expert_id!r}")
-    if "contract" in row:
-        analysis.check_contract(row["contract"])
     base = catalog.parent.resolve()
     relative = Path(row["analysis"])
     path = (base / relative).resolve()
@@ -278,10 +290,11 @@ def _checked_expert(catalog: Path, expert_id: str, row):
     data = path.read_bytes()
     if sha256_bytes(data) != row["analysis_sha256"]:
         raise ValueError(f"{expert_id}: expert analysis digest differs from the catalog")
-    record = _expert_record(path, data)
+    record = _expert_record(path, data, contract_spec)
     if record.get("program_sha256") != row["program_sha256"]:
         raise ValueError(f"{expert_id}: expert binary digest differs from the catalog")
     if "contract" in row:
+        _check_declaration(row["contract"], record, contract_spec)
         contract = record.get("compiler", {}).get("contract") or record.get("declared_contract")
         if contract and contract != row["contract"]:
             raise ValueError(f"{expert_id}: catalog and checked schedule disagree on the workload contract")
@@ -292,19 +305,21 @@ def _checked_expert(catalog: Path, expert_id: str, row):
 def analyze(candidate: Path, out: Path, *, expert: Path | None = None,
             expert_catalog: Path | None = None, expert_id: str | None = None,
             transfer: bool = False, destination_spec: Path | None = None,
-            destination_program: Path | None = None, contract: Path | None = None):
+            destination_program: Path | None = None, contract: Path | None = None,
+            contract_spec: Path | None = None):
     """Write structured evidence for compiler transformations suggested by lifted commands."""
     result, _ = analyze_with_citations(candidate, out, expert=expert, expert_catalog=expert_catalog,
                                         expert_id=expert_id, transfer=transfer,
                                         destination_spec=destination_spec, destination_program=destination_program,
-                                        contract=contract)
+                                        contract=contract, contract_spec=contract_spec)
     return result
 
 
 def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = None,
                            expert_catalog: Path | None = None, expert_id: str | None = None,
                            transfer: bool = False, destination_spec: Path | None = None,
-                           destination_program: Path | None = None, contract: Path | None = None):
+                           destination_program: Path | None = None, contract: Path | None = None,
+                           contract_spec: Path | None = None):
     """Analyze the same bytes the receipts identify, with no authority from artifact filenames."""
     if (expert_catalog is None) != (expert_id is None):
         raise ValueError("provide both expert catalog and expert ID")
@@ -322,15 +337,15 @@ def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = 
     if contract is not None:
         data = Path(contract).read_bytes()
         declared = json.loads(data)
-        analysis.check_contract(declared)
+        widths = _check_declaration(declared, left, contract_spec)
         checked = left.get("compiler", {}).get("contract")
         if checked and checked != declared:
             raise ValueError("declared workload differs from the checked compiler contract")
         inputs["contract_sha256"] = sha256_bytes(data)
         left["declared_contract"] = declared
-        analysis.project_contract(raw, left, declared)
+        analysis.project_contract(raw, left, declared, widths=widths)
     if expert_catalog is not None:
-        right, selected, catalog_sha256 = _catalog_expert(Path(expert_catalog), expert_id)
+        right, selected, catalog_sha256 = _catalog_expert(Path(expert_catalog), expert_id, contract_spec)
         inputs.update(expert={"kind": "catalog", "id": expert_id, "catalog_sha256": catalog_sha256,
                               "analysis_sha256": selected["analysis_sha256"]})
         result = analysis.compare_observations(left, right) | {"selected_expert": selected}
@@ -344,7 +359,7 @@ def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = 
             kind = "lift"
         else:
             data = expert.read_bytes()
-            right = _expert_record(expert, data)
+            right = _expert_record(expert, data, contract_spec)
             kind = "analysis"
         inputs.update(expert={"kind": kind, "sha256": sha256_bytes(data)})
         result = analysis.compare_observations(left, right)
@@ -462,11 +477,11 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
                      "code_words": sum(1 for _ in _code_words(program))}}
 
 
-def query(*, expert_catalog, expert_id, facet="schedule", offset=0, limit=5):
+def query(*, expert_catalog, expert_id, facet="schedule", offset=0, limit=5, contract_spec=None):
     """Read a bounded projection of a single digest-checked expert without exposing catalog paths."""
     if type(limit) is not int or not 1 <= limit <= 16 or type(offset) is not int or offset < 0:
         raise ValueError("expert query requires a nonnegative offset and a limit of 1 to 16")
-    record, selected, digest = _catalog_expert(Path(expert_catalog), expert_id)
+    record, selected, digest = _catalog_expert(Path(expert_catalog), expert_id, contract_spec)
     schedule = record.get("schedule", {})
     if facet == "schedule":
         rows = [{k: schedule[k] for k in ("dispatch", "coverage", "host_loops", "first_compute") if k in schedule}]
