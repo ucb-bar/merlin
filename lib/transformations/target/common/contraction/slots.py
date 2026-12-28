@@ -132,7 +132,9 @@ class Clock:
         elif call.instr == "weight_fill":
             port, slot, done = ("product",) if shared else ("fill",), args["weight_slot"], rows + 1
             waits = [port, ("written", register), ("refill", slot)]
-            holds = {port: rows, ("read", register): done, ("weights", slot): rows}
+            # A streaming consumer can follow the first row while the fill port stays busy.
+            first = rows if timing["serialize_weight_fill"] else 1
+            holds = {port: rows, ("read", register): done, ("weights", slot): first}
         elif call.instr == "product":
             slot, sums, launched = args["weight_slot"], args["accumulator"], timing["last_row_launch"] + 1
             done = timing["last_result_cycles"] + 1

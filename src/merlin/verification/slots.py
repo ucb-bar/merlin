@@ -203,7 +203,8 @@ class _SlotReplay:
         source, slot = self.slot(self.registers, register, "register"), self.slot(state.weights, weight_slot, "weight slot")
         sums = self.slot(state.sums, accumulator, "accumulator")
         self.after(source.written, f"register {register} is still being written")
-        self.after(slot.written, f"weight slot {weight_slot} is still loading")
+        if unit["serialize_weight_fill"]:
+            self.after(slot.written, f"weight slot {weight_slot} is still loading")
         self.after(sums.written, f"the first row of accumulator {accumulator} is not there")
         self.after(state.port["product"], "another product is reading its rows")
         if unit["read_ports"] < 2:
