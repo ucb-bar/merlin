@@ -63,7 +63,7 @@ def _storage(shape, tile, *, result_bytes=4):
     return {"single_operands": k * (m + n), "double_operands": 2 * k * (m + n), "accumulator": result_bytes * m * n}
 
 
-def _seeded_cases(mapping, signature, probes, omitted):
+def _seeded_cases(mapping, signature, probes, precision, phases, omitted):
     """Keep one representative per grid and logical K, with the sites each window covers."""
     m, n, k = signature.mnk
     tile = m, k, n
@@ -86,6 +86,30 @@ def _seeded_cases(mapping, signature, probes, omitted):
     for label, shape in probes.items():
         offer(shape, label, "shared-projection" if label.startswith("shared_") else "reduction")
 
+    # Rank before cropping. These are source-shaped probes, not application tensors.
+    sources = defaultdict(lambda: defaultdict(set))
+    for row in precision:
+        if row["mapping"] == mapping:
+            for origin in row["origins"]:
+                phase = origin["application"], origin["phase"]
+                sources[phase][tuple(row["mkn"])].update(origin["sites"])
+    for phase, shapes in sorted(sources.items()):
+        # Once a pair of K strips exceeds the store, keep a single output
+        # tile and preserve the full reduction, even on a narrow decode.
+        for anchor in sorted(shapes, key=lambda s: (-prod(s) * len(shapes[s]), s)):
+            rows, depth, cols = anchor
+            width = 1 if depth > probes["operand_pressure"][1] - k else 2
+            shape = min(rows, width * m), depth, min(cols, width * n)
+            case = offer(shape, "window:" + ":".join(phase), "application-window")
+            if case is None:
+                continue
+            case["anchors"].add(anchor)
+            sites = case.setdefault("application_sites", [])
+            sites.extend({"application": phase[0], "program": phases[phase]["program"],
+                          "site": name, "shape_mkn": anchor} for name in sorted(shapes[anchor]))
+            count = len(shapes[anchor]) * phases[phase]["invocations"]
+            case["application_occurrences"] = case.get("application_occurrences", 0) + count
+            break
     yield from grids.values()
 
 
@@ -283,11 +307,12 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
 
     precision = precision_matrix(design, captures, functional, virtual=virtual)
     oversized = {}
+    phases = {(app["application"], row["phase"]): row for app in captures for row in app["phases"]}
     for mapping, signature in virtual.items():
         probes = seeded_probes(design, mapping, signature)
         if not probes:
             continue
-        for row in _seeded_cases(mapping, signature, probes, oversized):
+        for row in _seeded_cases(mapping, signature, probes, precision, phases, oversized):
             key = f"{row['mapping']}:{'x'.join(map(str, row['shape_mkn']))}"
             candidates[key] = row
             panels[key] = {"cases": [key], "covers": {item.rsplit(":", 1)[0] for item in row["covers"]},

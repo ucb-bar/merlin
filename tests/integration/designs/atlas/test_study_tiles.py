@@ -23,7 +23,7 @@ def _report(design):
         probes = seeded_probes(design, mapping, signature)
         m, n, k = signature.mnk
         contracts.append({"mapping": mapping, "logical_tile_mkn": (m, k, n)})
-        for row in _seeded_cases(mapping, signature, probes, {}):
+        for row in _seeded_cases(mapping, signature, probes, [], {}, {}):
             key = f"{mapping}:{'x'.join(map(str, row['shape_mkn']))}"
             candidates[key] = dict(row, covers=sorted(row["covers"]), anchors=[])
     return {"design_sha256": design.sha256, "functional_mapping_contracts": contracts,

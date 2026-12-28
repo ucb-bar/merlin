@@ -238,6 +238,9 @@ def _tile_performance(design, report, destination, development):
     for key in report["performance_cover"]["selected_cases"]:
         row = report["performance_candidates"][key]
         name = "perf_" + key.replace(":", "_")
+        if sites := row.get("application_sites"):
+            sources[name] = {"source_sha256": canonical_sha256(sites), "occurrences": row["application_occurrences"],
+                             "sites": sites}
         families.setdefault(row["family"], []).append(name)
     return _write_panel(design, report, destination, development, receipt, families, sources, {}, {})
 

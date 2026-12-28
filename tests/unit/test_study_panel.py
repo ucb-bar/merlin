@@ -202,3 +202,29 @@ def test_seeded_panel_uses_operand_and_result_capacity():
     for other in (replace(signature, seeded=False), replace(signature, transposed=False),
                   replace(signature, element="i8"), replace(signature, result="f32")):
         assert not seeded_probes(design, "projection", other)
+
+
+def test_seeded_windows_keep_k_and_merge_only_repeated_grids():
+    from merlin.contracts.dialects.virtual import VirtualTileSignature
+    from merlin.testgen.workload.study_panel import _seeded_cases
+
+    signature = VirtualTileSignature((4, 8, 4), True, "f8E4M3FN", "bf16", seeded=True)
+    phases = {("inference", tag): {"program": tag, "invocations": 2} for tag in ("a", "b", "c", "d")}
+    precision = [{"mapping": "project", "mkn": shape,
+                  "origins": [{"application": "inference", "phase": tag, "sites": ["p"]}]}
+                 for tag, shape in (("a", (40, 9, 32)), ("a", (4, 10, 16)), ("b", (50, 9, 24)),
+                                    ("c", (6, 10, 12)), ("d", (1, 1_000_000, 8)))]
+    omitted = {}
+    rows = list(_seeded_cases("project", signature, {"operand_pressure": (4, 24, 8)}, precision, phases, omitted))
+    assert len(rows) == 3
+    assert rows[1]["shape_mkn"] == (8, 9, 16)
+    assert rows[1]["anchors"] == {(40, 9, 32), (50, 9, 24)}
+    assert rows[1]["application_occurrences"] == 4
+    assert rows[2]["shape_mkn"] == (6, 10, 12)
+    assert rows[2]["grid_mkn"] == rows[1]["grid_mkn"]
+    assert omitted == {"project:1x1000000x8": {"project:window:inference:d:witness"}}
+
+    # The final partial K tile also occupies a full pair of operand strips.
+    precision[0]["mkn"] = (40, 21, 32)
+    rows = list(_seeded_cases("project", signature, {"operand_pressure": (4, 24, 8)}, precision, phases, {}))
+    assert rows[1]["shape_mkn"] == (4, 21, 8)
