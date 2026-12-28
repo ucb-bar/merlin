@@ -99,7 +99,7 @@ class Design:
         }
         optional = {
             "sw": {"readout_bindings", "storage_resources", "resources", "elementwise_mappings", "timing", "host", "move_mappings",
-                   "row_programs", "dataflow"},
+                   "row_programs", "dataflow", "indexed"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256", "state", "controllers"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
@@ -360,7 +360,11 @@ class Design:
         if (not isinstance(host, dict) or set(host) != {"extensions"} or not isinstance(host["extensions"], list)
                 or any(not isinstance(name, str) or not name.isidentifier() for name in host["extensions"])):
             raise ValueError("host lists the instruction-set extensions of the control CPU")
-        from .numerics.elementwise import validate_elementwise, validate_moves, validate_row_programs
+        from .numerics.elementwise import (
+            validate_elementwise,
+            validate_moves,
+            validate_row_programs,
+        )
         from .numerics.readout import validate_readouts
 
         validate_issue(self.isa, memories)
@@ -369,9 +373,12 @@ class Design:
         validate_elementwise(self, instructions)
         validate_row_programs(self, instructions)
         validate_moves(self, instructions)
+        if "indexed" in self.software:
+            from .kernels import validate_kernels
+            validate_kernels(self)
         if "dataflow" in self.software:
             from .dataflow import validate
-            names = {name for group in ("mappings", "elementwise_mappings", "move_mappings")
+            names = {name for group in ("mappings", "elementwise_mappings", "move_mappings", "indexed")
                      for name in self.software.get(group, {})}
             validate(self.software["dataflow"], names)
         seen = set()

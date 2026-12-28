@@ -22,6 +22,16 @@ def operations(design):
     """Mapping names identify implementations. Semantics refer back to the numerical contract."""
     signatures = virtual_tile_signatures(design)
     formats = design.numerics["formats"]
+    if design.software.get("indexed"):
+        from merlin.contracts.kernels import identity, kernels
+
+        for kernel in kernels(design):
+            node = kernel.equation.node()
+            ports = [p.type.record() for p in kernel.equation.input_nodes()]
+            yield kernel.name, Operation(
+                "indexed", (node.op,), {"inputs": ports, "output": node.type.record()},
+                node.type.numerical_policy, identity(kernel.equation),
+                (kernel.instruction.partition(".")[0],), node.type.shape)
     for name, mapping in design.software["mappings"].items():
         key = mapping["reduction"]
         reduction = design.numerics["reductions"][key]

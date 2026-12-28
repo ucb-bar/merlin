@@ -2,6 +2,8 @@
 
 A rewrite can change how many products the compiler computes without changing a single output. Merlin groups equivalent expressions before physical scheduling. Each rewrite requires a specific arithmetic or indexing guard.
 
+The [indexed search](indexed-compute.md) uses local arithmetic and indexing guards. Its proof edges are distinct from the Lean certificates described here.
+
 ```sh
 spec=examples/designs/gemmini/spec
 merlin design eqsat "$spec" --rule readout --out out/readout

@@ -24,6 +24,7 @@ from .views import Record
 if TYPE_CHECKING:
     from .isa import rocc, rv32
     from .isa.operands import Registers
+    from .kernels import Kernel
 
 P = ParamSpec("P")
 
@@ -371,8 +372,12 @@ class SoftwareTarget:
     references: dict[str, Record] = field(default_factory=dict)
     moves: dict[str, Move] = field(default_factory=dict)
 
+    indexed: tuple[Kernel, ...] = ()
+
     def _capabilities(self) -> Record:
         result: Record = {}
+        if self.indexed:
+            result["indexed"] = {k.name: k.record() for k in self.indexed}
         if self.readouts:
             if self.readouts.keys() - {unit.name for unit in self.dot}:
                 raise ValueError("readout names an unknown matrix unit")

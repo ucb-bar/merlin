@@ -31,6 +31,19 @@ def _numerics(design):
 def describe(design):
     """One entry per form. Indexes refer to the original cases, preserving predicates and operand layout."""
     numerical = _numerics(design)
+    indexed = defaultdict(list)
+    if design.software.get("indexed"):
+        from ..kernels import identity, kernels
+
+        for kernel in kernels(design):
+            indexed[kernel.instruction].append({
+                "mapping": kernel.name, "equation_sha256": identity(kernel.equation),
+                "operation": kernel.equation.op,
+                "input_shapes": [list(t.shape) for t in kernel.equation.inputs],
+                "output_shape": list(kernel.equation.output.tensor.shape),
+                "input_policies": list(kernel.equation.input_policies),
+                "numerical_policy": kernel.equation.numerical_policy,
+            })
     modes = {row["id"]: row for row in design.isa["instructions"]}
     controllers = {}
     for name, rule in design.isa.get("controllers", {}).items():
@@ -63,7 +76,7 @@ def describe(design):
             **{key: form[key] for key in ("issue_effect", "unavailable_drivers", "enables") if key in form},
             "equations": equations,
             "persistent_reads": [ref[1:] for ref in references(cases) if ref[0] == "last"] if cases else None,
-            "numerical_candidates": numerical.get(name, []),
+            "numerical_candidates": numerical.get(name, []) + indexed[key],
             "availability": form.get("availability", "available"),
             "compiler_use": mode.get("compiler_use", {}).get("policy", "allowed"),
             "scalar": mode.get("scalar"),

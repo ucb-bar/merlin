@@ -7,6 +7,8 @@ from statistics import median
 
 from merlin.common.digest import canonical_sha256
 
+from . import equations
+
 
 def _replication(lifted, sites):
     """Find periodic *distinct issue sites* in repeated leaf loop bodies.
@@ -395,7 +397,12 @@ def project(lifted, sites, result, copies):
         else []
     )
     timeline = compiler.get("timeline", {})
+    indexed = equations.project(
+        spec, lifted["events"], declared=compiler.get("math_matches", ()),
+        complete=complete and not unknown and len(lifted["events"]) == lifted["status"]["commands"],
+    )
     return {
+        **({"indexed": indexed} if indexed is not None else {}),
         "scope": "command_issue_order",
         **history,
         "dispatch": compiler.get("dispatch"),
@@ -475,6 +482,8 @@ def compare(a, b):
 
     return {
         "status": "observed_paths",
+        **({"indexed": equations.compare(left.get("indexed"), right.get("indexed"))}
+           if "indexed" in left or "indexed" in right else {}),
         "different": [k for k in keys if signature(left, k) != signature(right, k)],
         "first_compute": {"candidate": left["first_compute"], "expert": right["first_compute"]},
     }

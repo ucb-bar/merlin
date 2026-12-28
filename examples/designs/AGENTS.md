@@ -4,6 +4,8 @@ Treat the six views as a hardware specification someone else will implement agai
 Write down what the device guarantees and where that guarantee comes from. Leave
 software tiling, fusion, prefetch, placement and profitability to the compiler author.
 
+Use [indexed equations](../../docs/indexed-compute.md) for full-tensor instruction semantics. Keep ATen matching, test generation, derived signatures and CCA analysis in shared code.
+
 ## One source for each fact
 
 | File | Owns | Required interface |

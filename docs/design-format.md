@@ -2,6 +2,8 @@
 
 A design declares which results the hardware can produce, how instructions act on memory and which outputs matter. The compiler chooses tiling, fusion, placement, issue order and reuse within those constraints.
 
+For static tensor instructions, see [indexed equations, generated witnesses and handoffs](indexed-compute.md).
+
 ```text
 nums.py ──► config.py ──► isa_encoding.py ──► isa.py
    │                                            │

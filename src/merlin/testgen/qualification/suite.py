@@ -6,7 +6,12 @@ from pathlib import Path
 
 import numpy as np
 
-from merlin.common.digest import canonical_sha256, sha256_file, sha256_text, write_pretty_json
+from merlin.common.digest import (
+    canonical_sha256,
+    sha256_file,
+    sha256_text,
+    write_pretty_json,
+)
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import elementwise
 from merlin.compiler.interface.tiles import tile_program
@@ -16,7 +21,14 @@ from merlin.contracts.dialects.virtual import sample_virtual_tile
 from merlin.contracts.isa.encoding import decode, decode_payload, encode, encode_payload
 from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 from merlin.oot.repository.forms import forms_of
-from merlin.testgen.qualification import application, guards, obligations, protocols, resources, state
+from merlin.testgen.qualification import (
+    application,
+    guards,
+    obligations,
+    protocols,
+    resources,
+    state,
+)
 from merlin.testgen.qualification.admission import Admission
 from merlin.testgen.qualification.operations import catalog
 from merlin.testgen.qualification.windows import connect
@@ -98,8 +110,8 @@ def _move(design, name, shape, fmt):
     from xdsl.dialects import builtin, func, tensor
     from xdsl.ir import Block, Region
 
-    from merlin.compiler.interface.tiles import _element
     from merlin.compiler.interface.moves import recognize
+    from merlin.compiler.interface.tiles import _element
     from merlin.compiler.placement import outlined
 
     element = _element(fmt)
@@ -236,6 +248,15 @@ def generate(design, out, *, seed=0, compiler=None, command_programs=False, targ
             producer = (out / source["directory"] / "interface.mlir").read_text()
         rng = np.random.default_rng(int(canonical_sha256([seed, row])[:16], 16))
         try:
+            if entry["family"] == "indexed":
+                from merlin.contracts.kernels import Kernel
+                from merlin.testgen.qualification.indexed import exercise
+
+                equation = Kernel.read(name, design.software["indexed"][name]).equation
+                row.update(exercise(equation, out / f"case-{len(rows)}", rng))
+                row["compiler_form"] = "unverified"
+                rows.append(row)
+                return
             evidence = _exercise(design, name, entry, op, out / f"case-{len(rows)}", rng, backend, producer)
             if evidence is None:
                 return

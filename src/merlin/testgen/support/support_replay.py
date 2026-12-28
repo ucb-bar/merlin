@@ -40,6 +40,7 @@ def design():
 
 @pytest.mark.parametrize(
     "obligation", [o for m in REPORT["mappings"] for o in m["obligations"]]
+    + [{"case": i} for i, row in enumerate(REPORT["cases"]) if row.get("source") == "indexed"],
 )
 def test_obligation(obligation, design):
     from merlin.compiler.discovery import discover
@@ -51,6 +52,21 @@ def test_obligation(obligation, design):
     path = ROOT / case["directory"]
     current = discover(design, (path / "program.mlir").read_text())
     assert current == json.loads((path / "candidates.json").read_text())
+    if case.get("source") == "indexed":
+        from merlin.testgen.support.matching import analyze
+
+        math = analyze(torch.export.load(path / "program.pt2"), design)
+        saved = json.loads((path / "math.json").read_text())
+        for key in ("design_sha256", "source_equations", "matches", "equalities", "fusion_candidates"):
+            assert json.loads(json.dumps(math[key])) == saved[key]
+        for evidence in (current["indexed_candidates"], math):
+            assert evidence["complete"]
+            if "consumer" in case:
+                assert any(p["mappings"] == [case["mapping"], case["consumer"]]
+                           for p in evidence["fusion_candidates"])
+            else:
+                assert case["mapping"] in {m["mapping"] for m in evidence["matches"]}
+        return
     regions = [
         {"exit": r["exit"], "parameters": r["parameters"], "sites": r["original_sites"]}
         for r in current["regions"]

@@ -111,6 +111,16 @@ def register(subparsers):
     eqsat.add_argument("--lean-project", type=Path, help="checkout of opencompl/lean-mlir for kernel replay")
     eqsat.add_argument("--lake", default="lake", help="Lake executable for the project's pinned Lean toolchain")
     eqsat.set_defaults(func=_checked(_eqsat))
+    match = subparsers.add_parser("match", help="match a trusted torch.export program to mathematical capabilities")
+    match.add_argument("spec", type=Path)
+    match.add_argument("program", type=Path, help="trusted torch.export .pt2 artifact")
+    match.add_argument("--out", type=Path, required=True)
+    match.add_argument("--nodes", type=int, default=2048)
+    match.add_argument("--iterations", type=int, default=12)
+    match.add_argument("--checks", type=int, default=16384)
+    match.add_argument("--milliseconds", type=int, default=1000)
+    match.set_defaults(func=_checked(_match))
+
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
@@ -296,7 +306,11 @@ def _dispatch(args):
 
 def _quant_dataflow(args):
     from merlin.common.digest import sha256_bytes
-    from merlin.testgen.quantization.dataflow import compare_realization, compare_reference, infer_policy
+    from merlin.testgen.quantization.dataflow import (
+        compare_realization,
+        compare_reference,
+        infer_policy,
+    )
 
     if args.capture_record and not args.compare:
         raise ValueError("--capture-record requires the corresponding --compare recipe")
@@ -345,6 +359,24 @@ def _eqsat(args):
     print(args.out / "README.md")
 
 
+def _match(args):
+    import torch
+
+    from merlin.common.digest import sha256_file, write_pretty_json
+    from merlin.compiler.semantic.saturation import Budget
+    from merlin.testgen.support.matching import analyze
+
+    budget = Budget(args.nodes, args.iterations, args.checks, args.milliseconds)
+    if args.out.exists() or args.out.is_symlink():
+        raise FileExistsError("select a new output file")
+    report = analyze(torch.export.load(args.program), load_design(args.spec), budget=budget)
+    report["program_sha256"] = sha256_file(args.program)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    write_pretty_json(args.out, report)
+    print(f"{len(report['matches'])} indexed matches, {len(report['fusion_candidates'])} possible handoffs")
+    return int(not report["complete"])
+
+
 def _support(args):
     from merlin.testgen.support import generate_support
     try:
@@ -362,8 +394,12 @@ def _support(args):
         exact = sum(bool(row.get("eager_exact")) for row in windows)
         placed = sum(bool(row.get("window_dispatches")) for row in windows)
         print(f"{len(windows)} window probes, {exact} exact eager checks, {placed} checked placements")
-    return 0 if obligations and satisfied == len(obligations) and all(
-        m["status"] == "probed" for m in report["mappings"]) else 1
+    indexed = [r for r in report["cases"] if r.get("source") == "indexed"]
+    checked = sum(r["status"] == "checked" for r in indexed)
+    if indexed:
+        print(f"{checked}/{len(indexed)} indexed CPU and MLIR checks, device execution unverified")
+    products_ok = satisfied == len(obligations) and all(m["status"] == "probed" for m in report["mappings"])
+    return 0 if (obligations or indexed) and products_ok and checked == len(indexed) else 1
 
 
 def _capture(args):

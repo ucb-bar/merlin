@@ -109,6 +109,9 @@ def instruction_uses(design: Design, mapping: str | None = None, exit: str | Non
     sw = design.software
     ids = {row["id"] for row in design.isa["instructions"]}
     uses: dict[str, list[str]] = {}
+    for name, row in sw.get("indexed", {}).items():
+        if mapping is None or name == mapping:
+            uses.setdefault(row["instruction"].partition(".")[0], []).append(f"software.indexed.{name}")
     for name, row in (sw.get("mappings") or {}).items():
         if mapping is not None and name != mapping:
             continue

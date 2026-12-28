@@ -140,7 +140,7 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
         row["golden_source"] = "design_reference" if expected is not None else "pytorch_eager"
         stage = "export"
         exported = torch.export.export(model, args)
-        if expected is None or "window" in row:
+        if expected is None or "window" in row or row.get("source") == "indexed":
             with torch.no_grad():
                 replayed = exported.module()(*args)
             replayed = replayed if isinstance(replayed, tuple) else (replayed,)
@@ -212,6 +212,22 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)
     _write(folder / "placement.json", space)
+    if row.get("source") in {"operator_family", "indexed"}:
+        from .matching import analyze
+
+        math = analyze(exported, design)
+        _write(folder / "math.json", math)
+        if row["source"] == "indexed":
+            def matched(result):
+                if not result or not result["complete"]:
+                    return False
+                if "consumer" in row:
+                    return any(p["mappings"] == [mapping, row["consumer"]] for p in result["fusion_candidates"])
+                return any(m["mapping"] == mapping for m in result["matches"])
+
+            row["export_match"] = matched(math)
+            row["mlir_match"] = matched(report.get("indexed_candidates"))
+        row["math"] = "math.json"
     if interface is not None:
         (folder / "interface.mlir").write_text(interface.text)
         row["interface"] = interface.record["interface"]
@@ -238,6 +254,8 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
             if r["mapping"] == mapping
         ],
     )
+    if row.get("source") == "indexed" and not (row["export_match"] and row["mlir_match"]):
+        row.update(status="indexed_match_unproved")
     if refusal is not None:
         row.update(status="frontend_refused", reason=refusal)
     return row
@@ -612,6 +630,17 @@ def _index(report):
                 "Bound exits requiring a witness generator: "
                 + ", ".join(mapping["unmodeled_bound_readouts"])
             )
+    indexed = [r for r in report["cases"] if r.get("source") == "indexed"]
+    if indexed:
+        lines += ["", "## Indexed equations", "",
+                  "Checked cases agree with the CPU equation and match both the export and MLIR.", ""]
+        for row in indexed:
+            link = f" [Evidence]({row['directory']}/math.json)" if "directory" in row else ""
+            lines.append(f"- {row['mapping']} · {row['overload']} · {row['status']}{link}")
+    if "lane_equivalence" in report:
+        lines += ["", "## Unary BF16 arithmetic", "",
+                  ("[Exhaustive comparison](lanes.json) records each input domain, counterexample and raw digest. "
+                  "Device placement requires separate verification.")]
     if "observations" in report:
         lines += [
             "",
@@ -641,6 +670,10 @@ def generate_support(design, out, bundles=(), *, repository=None):
             _mapping(root, design, name, inventory, operators, rows, backend)
             for name in design.software["mappings"]
         ]
+        if design.software.get("indexed"):
+            from .indexed import generate_indexed
+
+            generate_indexed(root, design, rows)
         report = {
             "schema": "merlin.design_support",
             "design_sha256": design.sha256,
@@ -652,12 +685,18 @@ def generate_support(design, out, bundles=(), *, repository=None):
                                          if row.get("source") in {"registry", "operator_family"}
                                          and row["status"] == "checked"
                                          and _region_matches(row, "raw", row["exit"])}),
-            "domain": "CPU strided signed i8 inputs, direct or widened to i32. The binary screen "
+            "domain": "The binary screen uses CPU strided signed i8 inputs, direct or widened to i32. It "
             "uses two tensors and default options, with an i32 matrix or batched result. Family "
-            "probes use the shapes and options required by each operator",
+            "probes use the shapes and options required by each operator. Indexed probes use declared tensor ports",
             "mappings": mappings,
             "cases": rows,
         }
+        from .lanes import qualify_lanes
+
+        lanes = qualify_lanes(design)
+        if lanes["rows"]:
+            _write(root / "lanes.json", lanes)
+            report["lane_equivalence"] = "lanes.json"
         if bundles:
             report["observations"] = _observations(design, bundles, root)
         _write(root / "support.json", report)

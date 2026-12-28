@@ -16,6 +16,7 @@ from .hardware.schedule import Resource
 from .isa import rocc, rv32
 from .isa.effects import binding, footprint
 from .isa.equations import Transfer
+from .kernels import Kernel
 from .numerics.declarations import BinaryFloat
 from .numerics.lanes import LaneOps
 from .programming import (
@@ -179,11 +180,15 @@ class MatrixEngine:
 
 @dataclass(frozen=True)
 class Compute:
-    matrix: tuple[MatrixCapability, ...]
+    matrix: tuple[MatrixCapability, ...] = ()
     vector: VectorUnit = field(default_factory=lambda: VectorUnit({}))
     readouts: dict[str, Record] = field(default_factory=dict)
 
+    indexed: tuple[Kernel, ...] = ()
+
     def __post_init__(self) -> None:
+        if len({m.name for m in self.indexed}) != len(self.indexed):
+            raise ValueError("duplicate indexed mapping")
         if len({m.name for m in self.matrix}) != len(self.matrix):
             raise ValueError("duplicate matrix mapping")
 
@@ -449,6 +454,7 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
             moves=self.links.moves,
             transfer_cycles=dict(self.links.cycles),
             dot=self.engines.matrix,
+            indexed=self.engines.indexed,
             readouts=self.engines.readouts,
             lanes=self.engines.vector.mappings,
             references=self.engines.vector.references,
