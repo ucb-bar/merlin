@@ -240,6 +240,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             elementwise.extend((name, row, operation) for operation in semantics["operations"])
         if not elementwise:
             raise ValueError("elementwise probes require a declared target mapping")
+        random.Random(seed).shuffle(elementwise)
     if set(kinds) & families.FAMILIES.keys():
         from merlin.common.digest import canonical_sha256
         from merlin.testgen.workload.families import grading_profile
@@ -260,7 +261,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             from merlin.compiler.interface import InterfaceError
             from merlin.compiler.interface.elementwise import WRITTEN, pointwise_witness, pool_witness, sum_witness, witness
             from merlin.compiler.semantic.convolution import Window2D
-            from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
+            from merlin.contracts.numerics.elementwise import MAX_POOL, SUM, direct
 
             name, row, operation = elementwise[(i // len(kinds)) % len(elementwise)]
             if operation == SUM:
@@ -293,7 +294,15 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                 continue
             if plain and operation in WRITTEN:
                 sizes = tuple(rng.randint(1, max_dim) for _ in range(rng.randint(1, 3)))
-                programs.append(Program(f"{kind}_{name}_{operation}_{i}", pointwise_witness(selected, name, operation, sizes),
+                reads = [sizes]
+                if "y" in WRITTEN[operation]:
+                    number = rng.choice((-1, 1)) * rng.randint(128, 255) * 2.0 ** rng.randint(-12, -4)
+                    whole = direct(row["instruction"])
+                    reads.append(rng.choice((sizes, sizes[-1:], (*sizes[:-1], 1), number)) if whole else number)
+                    if whole and rng.random() < 0.25:
+                        reads.reverse()
+                text = pointwise_witness(selected, name, operation, sizes, reads)
+                programs.append(Program(f"{kind}_{name}_{operation}_{i}", text,
                                         {f"d{axis}": size for axis, size in enumerate(sizes)}, kind, design=design, interface=True))
                 continue
             rows = row["max_rows"] if "rows" not in row["instruction"] else rng.randint(1, min(max_dim, row["max_rows"]))
@@ -323,7 +332,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind, sampling, design=design))
             continue
         if forms.is_form(kind):
-            shape, extra = forms.draw_shape(rng, kind, max_dim)
+            shape, extra = forms.draw_shape(rng, kind, max_dim, selected if outlined else None)
             dims = shape["m"], shape["k"], shape["n"]
             text = (forms.placed_program(kind, *dims, design=selected, **extra) if outlined
                     else forms.program(kind, *dims, unit=unit, **extra))

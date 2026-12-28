@@ -526,18 +526,23 @@ def pool_witness(design, name, window):
     """)
 
 
-def pointwise_witness(design, name, operation, shape):
-    """Draw a plain operation on a tensor of ``shape``. Its second operand is a number if the instruction holds one, and
-    otherwise a tensor of the last axis."""
+def pointwise_witness(design, name, operation, shape, operands=None):
+    """A program with one plain operation on a tensor of ``shape``. ``operands`` has the shape or the number that x and y read."""
     declared, arithmetic = declaration(design, name)
     element, (written, *slots) = _element(design.numerics["formats"][arithmetic["format"]]), WRITTEN[operation]
-    inputs = [slot for slot in ("x", "y") if slot in slots and (slot == "x" or direct(declared["instruction"]))]
-    whole, last = (f"tensor<{'x'.join(map(str, sizes))}x{element}>" for sizes in (shape, shape[-1:]))
+    reads = dict(zip("xy", operands or (shape, shape[-1:] if direct(declared["instruction"]) else 1.125)))
+    inputs = [slot for slot in "xy" if slot in slots and not isinstance(reads[slot], float)]
     dims = [f"d{axis}" for axis in range(len(shape))]
-    maps = [f"affine_map<({', '.join(dims)}) -> ({', '.join(read)})>" for read in (dims, dims[-1:])]
-    types = [whole, last][:len(inputs)]
+
+    def indexing(sizes):
+        first = len(shape) - len(sizes)
+        read = ("0" if size == 1 and shape[first + axis] != 1 else dims[first + axis] for axis, size in enumerate(sizes))
+        return f"affine_map<({', '.join(dims)}) -> ({', '.join(read)})>"
+
+    whole, *types = (f"tensor<{'x'.join(map(str, sizes))}x{element}>" for sizes in (shape, *(reads[slot] for slot in inputs)))
+    maps = [indexing(sizes) for sizes in (*(reads[slot] for slot in inputs), shape)]
     values = [f"%{slot}" if slot in inputs else f"%number{index}" for index, slot in enumerate(slots)]
-    numbers = "\n".join(f"{value} = arith.constant {1.125 if slot == 'y' else slot} : {element}"
+    numbers = "\n".join(f"{value} = arith.constant {reads.get(slot, slot):e} : {element}"
                         for value, slot in zip(values, slots) if slot not in inputs)
     arguments = ", ".join(f"%{slot}s: {kind}" for slot, kind in zip(inputs, types))
     names, kinds = ", ".join(f"%{slot}s" for slot in inputs), ", ".join(types)
@@ -547,7 +552,7 @@ def pointwise_witness(design, name, operation, shape):
           return %result : {whole}
         }}""", f"({arguments}) -> {whole}", f"""
       %empty = tensor.empty() : {whole}
-      %result = linalg.generic {{indexing_maps = [{", ".join((*maps[:len(inputs)], maps[0]))}],
+      %result = linalg.generic {{indexing_maps = [{", ".join(maps)}],
           iterator_types = [{", ".join(['"parallel"'] * len(shape))}]}} ins({names} : {kinds}) outs(%empty : {whole}) {{
         ^bb0({", ".join(f"%{slot}: {element}" for slot in (*inputs, "unused"))}):
           {numbers}

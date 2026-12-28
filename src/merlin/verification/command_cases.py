@@ -326,7 +326,7 @@ class Generator:
                 free = list(self.draft.unset())
                 together = [(owner, {name: self.random.randint(1, min(8, most)) for name, most in fields.items() if most > 1})
                             for owner, fields in free]
-                alone = [(owner, {name: value}) for owner, fields in free for name, most in fields.items()
+                alone = [(owner, {name: value}) for owner, fields in free for name, most in fields.items() if most
                          for value in sorted({self.random.randint(1, most), most})]
                 for extra in (*(e for e in together if e[1]), *alone):
                     try:

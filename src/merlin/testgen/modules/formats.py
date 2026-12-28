@@ -17,7 +17,7 @@ STORED = {"i8": torch.int8, "i32": torch.int32, "f8E4M3FN": torch.float8_e4m3fn,
 LARGEST_FP8 = 448
 PER_ONE = 32            # the int8 number that stands for 1
 AFTER_PRODUCT = 2.0**-7         # the scale of an int32 number, such as a sum of products, that is multiplied again
-PRODUCTS = {"matmul", "__matmul__", "__rmatmul__", "linalg_matmul", "mm", "linear", "conv1d", "conv2d", "inner", "tensordot"}
+PRODUCTS = {"matmul", "__matmul__", "__rmatmul__", "linalg_matmul", "mm", "bmm", "linear", "conv1d", "conv2d", "inner", "tensordot"}
 POOLED = {"max_pool1d", "max_pool2d", "_max_pool1d", "_max_pool2d"}
 TURNED = {"transpose", "t", "permute"}
 #: The PyTorch calls that compute an operation of a design. Any other operation has the name of its call.
@@ -25,7 +25,7 @@ CALLS = {
     "matmul": PRODUCTS, MAX_POOL: POOLED, SUM: {"clamp"}, "transpose_e4m3": TURNED,
     "add": {"add", "radd", "iadd"}, "subtract": {"sub", "rsub"}, "multiply": {"mul", "rmul", "square"},
     "square": {"square", "pow"}, "maximum": {"maximum", "relu", "clamp_min"},
-    "row_max_total_broadcast": {"amax"}, "row_sum_f32_tree_broadcast": {"sum"},
+    "row_max_total_broadcast": {"amax"}, "absf": {"abs"}, "row_sum_f32_tree_broadcast": {"sum"},
 }
 
 

@@ -263,6 +263,8 @@ def _module_tests(args):
                          tolerance=args.tolerance)
     rows = report["modules"]
     print(json.dumps(rows, indent=2))
+    if absent := [name for name, row in report["operations"].items() if row["status"] != "placed"]:
+        print(f"design: no module placed {', '.join(absent)}", file=sys.stderr)
     required = "checked_with_dispatch" if args.require_dispatch else "checked"
     return int(any("refusal" in r or r["programs"] != r[required] for r in rows.values()))
 

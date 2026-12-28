@@ -274,14 +274,29 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
 '''
 
 
-def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
-    """Draw a standard MLIR witness for an accepted form: signed INT8, or FP8 if that is what the design multiplies."""
+def _float_product(design):
+    """The mapping and the formats of a drawn matmul if they are short floats, and None if it is signed INT8."""
+    from merlin.compiler.interface.tiles import product_formats
+
+    floats = product_formats(design)
+    if "matmul" in design.software["mappings"].keys() - floats.keys():
+        return None
+    if not floats:
+        raise FormError(f"{design.name} declares no matmul mapping that a program can be drawn for")
+    return next(iter(floats.items()))
+
+
+def placed_program(form, m, k, n, *, design, batch=1, scale=1.0, transposed=None, same=False):
+    """Draw a standard MLIR witness for an accepted form: signed INT8, or FP8 if that is what the design multiplies.
+
+    An FP8 product reads its second factor by its other axis if the mapping loads it so, or as ``transposed`` says. With
+    ``same`` it reads one tensor twice.
+    """
     from xdsl.dialects import builtin, func
     from xdsl.ir import Block, Region
 
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import structured
-    from merlin.compiler.interface.tiles import product_formats
     from merlin.compiler.placement import outlined
     from merlin.contracts.numerics.readout import column_scale
 
@@ -290,23 +305,24 @@ def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()
     mapping, (operand, rounded) = "matmul", (builtin.i8, None)
-    if mapping not in design.software["mappings"]:
-        mapping, (operand, rounded) = next(iter(product_formats(design).items()))
+    if found := _float_product(design):
+        mapping, (operand, rounded) = found
         if features - {"batched"}:
             raise FormError(f"placement sends no {form} for the matmul mapping {mapping!r} of {design.name}")
-    transposed = rounded is not None and design.software["mappings"][mapping]["transpose_weights"]
+    if transposed is None:
+        transposed = rounded is not None and design.software["mappings"][mapping]["transpose_weights"]
     lhs = builtin.TensorType(operand, (*lead, m, k))
     rhs = builtin.TensorType(operand, (*lead, n, k) if transposed else (*lead, k, n))
     bias_type = builtin.TensorType(builtin.i32, (n,))
-    inputs = [lhs] * (2 if "shared" in features else 1) + [rhs]
-    resident = [len(inputs) - 1]
+    inputs = [lhs] if same else [lhs] * (2 if "shared" in features else 1) + [rhs]
+    resident = [] if same else [len(inputs) - 1]
     if "bias" in features:
         resident.append(len(inputs))
         inputs.append(bias_type)
     inner = Block(arg_types=inputs)
-    weight = inner.args[resident[0]]
+    weight = inner.args[resident[0] if resident else 0]
     outputs = []
-    for activation in inner.args[:resident[0]]:
+    for activation in inner.args[:resident[0] if resident else 1]:
         result = (structured.signed_dot(inner, activation, weight) if rounded is None else
                   structured.float_dot(inner, activation, weight, rounded, transposed=transposed))
         if "bias" in features:
@@ -340,8 +356,9 @@ def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
     return ir.print_generic(module)
 
 
-def draw_shape(rng: random.Random, form: str, max_dim: int) -> tuple[dict[str, int], dict[str, Any]]:
-    """A random shape for ``form`` and the keyword arguments :func:`program` needs beyond it."""
+def draw_shape(rng: random.Random, form: str, max_dim: int, design=None) -> tuple[dict[str, int], dict[str, Any]]:
+    """A random shape for ``form`` and the keyword arguments :func:`program` needs beyond it, or with a ``design``
+    :func:`placed_program`."""
     features = parse_form(form)
     m, k, n = (rng.randint(1, max_dim) for _ in range(3))
     shape = {"m": m, "k": k, "n": n}
@@ -351,6 +368,12 @@ def draw_shape(rng: random.Random, form: str, max_dim: int) -> tuple[dict[str, i
     if features & {"scale", "scales"}:
         # A scale exactly representable in f32, small enough that results use the whole int8 range.
         extra["scale"] = (1 + rng.randint(0, 7) / 8) * 2.0 ** -rng.randint(8, 14)
+    if design is not None and (found := _float_product(design)):
+        extra["transposed"] = design.software["mappings"][found[0]]["transpose_weights"] and rng.random() < 0.75
+        if rng.random() < 0.125:
+            extra["same"], shape["n"] = True, m
+            if not extra["transposed"]:
+                shape["k"] = m
     return shape, extra
 
 

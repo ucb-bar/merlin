@@ -767,7 +767,7 @@ def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypat
     arms = probe.draw(count=2, seed=14, kinds=("dispatch_elementwise",), max_dim=5,
                       unit=spec.name, manifest=manifest, design=MX)
     operators = [PlacedProgram(arm.text, spec).contracts()[0]["elementwise"]["operation"] for arm in arms]
-    assert operators == ["add", "multiply"]
+    assert sorted(operators) == ["add", "multiply"]
     assert all(arm.shape["columns"] == 8 and 1 <= arm.shape["rows"] <= 5 for arm in arms)
 
 

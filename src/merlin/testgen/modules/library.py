@@ -48,6 +48,13 @@ def positions(count):
     return lambda rng, sizes: torch.arange(*shape([count], sizes), dtype=torch.float32)
 
 
+def _keep_size(*layers):
+    """Draw weights for which the numbers behind ReLU stay as large as the input. PyTorch's own are smaller, and in a sum with
+    the input the layers then hardly show."""
+    for layer in layers:
+        nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
+
+
 # region 1. Transformers
 
 @example(("m", "k"), sweep=True)
@@ -112,6 +119,7 @@ class ReluFeedForward(nn.Module):
     def __init__(self, width, hidden):
         super().__init__()
         self.up, self.down = nn.Linear(width, hidden), nn.Linear(hidden, width, bias=False)
+        _keep_size(self.up, self.down)
 
     def forward(self, x):
         return x + self.down(torch.relu(self.up(x)))
@@ -213,6 +221,7 @@ class InvertedResidual(nn.Module):
         super().__init__()
         self.up, self.down = nn.Conv2d(width, hidden, 1), nn.Conv2d(hidden, width, 1, bias=False)
         self.each = nn.Conv2d(hidden, hidden, 3, padding=1, groups=hidden)
+        _keep_size(self.up, self.each, self.down)
 
     def forward(self, x):
         return x + self.down(torch.relu(self.each(torch.relu(self.up(x)))))
