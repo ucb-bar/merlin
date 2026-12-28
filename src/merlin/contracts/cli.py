@@ -33,6 +33,18 @@ def register(subparsers):
     editor.add_argument("spec", type=Path)
     editor.add_argument("output", type=Path)
     editor.set_defaults(func=_checked(_editor))
+    modules = subparsers.add_parser("module-tests", help="capture and qualify PyTorch module workloads")
+    modules.add_argument("spec", type=Path)
+    modules.add_argument("--out", required=True, type=Path)
+    modules.add_argument("--modules", action="append", default=[], type=Path, help="trusted Python module library")
+    modules.add_argument("--module", action="append", help="registered module to run (repeatable)")
+    modules.add_argument("--mapping", help="choose the product supplying the source formats and sizes")
+    modules.add_argument("--seed", type=int, default=0)
+    modules.add_argument("--sweep", action="store_true", help="include tile boundary sweeps")
+    modules.add_argument("--tolerance", type=float, default=0.0, help="relative floating tolerance, default exact")
+    modules.add_argument("--require-dispatch", action="store_true", help="fail any program without checked placement")
+    modules.add_argument("--compiler", type=Path, help="check a placed-input compiler manifest")
+    modules.set_defaults(func=_checked(_module_tests))
     corpus.configure(subparsers.add_parser("corpus", help="prepare a declared PyTorch test corpus"))
     panel = subparsers.add_parser("study-panel", help="derive application and hardware boundary test cases")
     study_panel.configure(panel)
@@ -221,6 +233,18 @@ def _checked(callback):
             print(f"design: {error}", file=sys.stderr)
             return 2
     return call
+
+
+def _module_tests(args):
+    from merlin.testgen.modules.suite import run_modules
+
+    report = run_modules(_generation_design(args), args.out, names=args.module, mapping=args.mapping,
+                         seed=args.seed, sweep=args.sweep, files=args.modules, compiler=args.compiler,
+                         tolerance=args.tolerance)
+    rows = report["modules"]
+    print(json.dumps(rows, indent=2))
+    required = "checked_with_dispatch" if args.require_dispatch else "checked"
+    return int(any("refusal" in r or r["programs"] != r[required] for r in rows.values()))
 
 
 def _prove_prefix(args):
@@ -479,6 +503,7 @@ def _inspect(args):
                       **({"storage_resources": design.software["storage_resources"]}
                          if "storage_resources" in design.software else {}),
                       "mappings": list(design.software["mappings"]),
+                      **({"dataflow": design.software["dataflow"]} if "dataflow" in design.software else {}),
                       "cases": [row["name"] for row in design.application["matmuls"]],
                       "unary_tables": tables, "model_quality_gaps": missing,
                       "unresolved": {key: view["unresolved"] for key, view in design.record().items()

@@ -63,4 +63,5 @@ def catalog(design):
                                   for eq in form["equations"] for out in eq["outputs"]})
         if controller := design.isa.get("controllers", {}).get(name):
             form["controller"] = controller
-    return {"design_sha256": design.sha256, "mappings": rows, "forms": forms}
+    return {"design_sha256": design.sha256, "mappings": rows, "forms": forms,
+            **({"dataflow": design.software["dataflow"]} if "dataflow" in design.software else {})}

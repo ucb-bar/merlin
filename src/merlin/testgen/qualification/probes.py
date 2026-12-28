@@ -79,6 +79,26 @@ def plan(design, *, connected=False, shapes_from=None, max_macs=16_777_216):
     return {"cases": cases, "missing": missing, "skipped_model_shapes": skipped}
 
 
+def masked_steps(module, inputs):
+    """Zero each FX computation in isolation. A silent fault makes a poor connected probe."""
+    import torch
+
+    graph = torch.fx.symbolic_trace(module)
+    expected = module(*inputs)
+
+    class Fault(torch.fx.Interpreter):
+        def run_node(self, node):
+            result = super().run_node(node)
+            return torch.zeros_like(result) if node is self.site else result
+
+    fault = Fault(graph)
+    for site in graph.graph.nodes:
+        if site.op in {"call_function", "call_method", "call_module"}:
+            fault.site = site
+            if torch.equal(fault.run(*inputs), expected):
+                yield site.name
+
+
 def build(params, *, seed):
     """model2MLIR workload entry. Removing an unrelated case leaves every input unchanged."""
     import torch
@@ -114,27 +134,42 @@ def build(params, *, seed):
         def forward(self, x):
             return self.op(-self.op(x, 1.5), 1.5)
 
-    programs = []
-    for name, row in params["cases"].items():
+    def program(name, row):
         rng = torch.Generator().manual_seed(int(canonical_sha256([seed, name])[:16], 16))
         op = row["op"]
         if op in ("dot", "chain", "boundary", "bias"):
             model = {"dot": lambda: Binary("dot"), "chain": ProductChain, "boundary": Boundary, "bias": Bias}[op]()
             m, k, n = row["shape"]
-            args = tuple(torch.randint(-8, 8, shape, generator=rng, dtype=torch.int8) for shape in ((m, k), (k, n)))
-            if op == "bias":
-                args += (torch.randint(-32, 32, (n,), generator=rng, dtype=torch.int32),)
+            def draw():
+                pair = tuple(torch.randint(-8, 8, shape, generator=rng, dtype=torch.int8)
+                             for shape in ((m, k), (k, n)))
+                if op == "bias":
+                    return (*pair, torch.randint(-32, 32, (n,), generator=rng, dtype=torch.int32))
+                return pair
         else:
             model = VectorChain(op) if op.endswith("_chain") else Binary(op)
-            count = 1 if "_" in row["op"] else 2
-            args = tuple(torch.randn(row["shape"], generator=rng).bfloat16() for _ in range(count))
-        programs.append(Program(name, model.eval(), args))
-    return programs
+            count = 1 if "_" in op else 2
+
+            def draw():
+                return tuple(torch.randn(row["shape"], generator=rng).bfloat16() for _ in range(count))
+
+        # Graham Anderson's c632b58923 sensitivity check, using the exact ATen probe oracle.
+        connected = op in {"chain", "bias", "boundary"} or op.endswith("_chain")
+        for _ in range(16):
+            args = draw()
+            if not connected or not (hidden := list(masked_steps(model, args))):
+                break
+        else:
+            raise ValueError(f"{name}: zeroing {hidden} did not change the output after 16 draws")
+        return Program(name, model.eval(), args)
+
+    return [program(name, row) for name, row in params["cases"].items()]
 
 
 def generate(design, out, *, seed, repository=None, **options):
     """Save the executable PyTorch workload, then measure actual placement for each request."""
     from m2m.capture import capture
+
     from merlin.testgen.qualification.panel import qualify
 
     out = Path(out)

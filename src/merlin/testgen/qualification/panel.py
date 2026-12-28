@@ -1,25 +1,36 @@
 """Compare stored PyTorch results with source MLIR and check actual pre-OOT placement."""
 
+import json
 from collections import Counter, defaultdict
 from dataclasses import replace
 from importlib.metadata import version
-import json
 from pathlib import Path
 
 import numpy as np
 
 from merlin.common import cache
-from merlin.common.digest import canonical_sha256, sha256_bytes, sha256_file, write_pretty_json
+from merlin.common.digest import (
+    canonical_sha256,
+    sha256_bytes,
+    sha256_file,
+    write_pretty_json,
+)
 from merlin.compiler.frontend import ir, open_bundle, prepare
 from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, source_tiles
 from merlin.compiler.pipeline import lower, write
 from merlin.compiler.schedule.program import dispatch_steps
+from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.oot.repository.forms import forms_of
 from merlin.oot.repository.hooks import HookRefusal, recipe_of
 from merlin.testgen.qualification.admission import Admission, decisions
 from merlin.testgen.qualification.covers import enumerate_covers, search_options
 from merlin.verification import reference
-from merlin.verification.numerical import FloatPolicy, compare, load_program, rewrite_equivalence
+from merlin.verification.numerical import (
+    FloatPolicy,
+    compare,
+    load_program,
+    rewrite_equivalence,
+)
 
 
 def _arguments(values):
@@ -42,7 +53,38 @@ def _index(bundle):
     return index
 
 
-def _output(actual, golden, policy):
+def _tile_error(actual, expected, tile):
+    """Graham Anderson's local error check (7bd429faba), generalized to rectangular tiles.
+
+    Compare against both local and average energy. Overlap the final tile with its
+    predecessor so a short tail cannot dominate the score.
+    """
+    if not expected.size:
+        return 0.0
+    columns = (expected.shape or (1,))[-1]
+    wanted = expected.astype(np.float64).reshape(-1, columns)
+    observed = actual.astype(np.float64).reshape(wanted.shape)
+    finite = np.isfinite(wanted) & np.isfinite(observed)
+    wanted = np.where(finite, wanted, 0)
+    squared = np.square(wanted)
+    average = (squared.sum() or 1.0) / squared.size
+    height, width = (min(n, limit) for n, limit in zip(wanted.shape, tile, strict=True))
+
+    def energy(values):
+        for axis, step in enumerate((height, width)):
+            tail = values.shape[axis] % step
+            if tail:
+                head, _ = np.split(values, [-tail], axis=axis)
+                last = np.take(values, range(-step, 0), axis=axis)
+                values = np.concatenate((head, last), axis=axis)
+        return values.reshape(values.shape[0] // height, height, -1, width).sum(axis=(1, 3))
+
+    delta = np.where(finite, observed, 0) - wanted
+    ratio = energy(np.square(delta)) / (energy(squared) + average * height * width)
+    return float(np.sqrt(ratio.max()))
+
+
+def _output(actual, golden, policy, tile=None):
     actual, golden = np.asarray(actual), np.asarray(golden)
     if actual.dtype != golden.dtype or actual.shape != golden.shape:
         return {"words_equal": False, **compare(actual, golden, policy)}
@@ -56,20 +98,23 @@ def _output(actual, golden, policy):
     distances = compare(actual, expected, policy)
     del distances["ok"]
     if "rel_l2" in distances:
+        if tile and different:
+            distances["tile"] = list(tile)
+            distances["tile_rel_l2"] = _tile_error(actual, expected, tile)
         unusual = ~(np.isfinite(actual) & np.isfinite(expected))
         distances["same_nonfinite"] = bool(np.array_equal(actual[unusual], expected[unusual], equal_nan=True))
     return {**distances, "dtype": str(golden.dtype),
             "different_words": different, "words_equal": different == 0}
 
 
-def _edges(graph):
+def _edges(graph, *, field="unit"):
     """Count direct SSA links in each lexical scope. Adjacent independent steps have no link."""
     steps = graph["steps"]
     for step in steps:
         for child in step.get("branches", ()):
-            yield from _edges(child)
+            yield from _edges(child, field=field)
         if "loop" in step:
-            yield from _edges(step["loop"])
+            yield from _edges(step["loop"], field=field)
         if "loop" in step or "branches" in step:
             continue
         for value in set(step["inputs"]):
@@ -78,7 +123,7 @@ def _edges(graph):
                 continue
             source = steps[producer[0]]
             if "loop" not in source and "branches" not in source:
-                yield source.get("unit", "host"), step.get("unit", "host")
+                yield source.get(field, "host"), step.get(field, "host")
 
 
 def _chains(graph):
@@ -99,20 +144,23 @@ def _chains(graph):
                         yield "->".join(item.get("unit", "host") for item in path)
 
 
-def _source(single, program, elements, row):
+def _source(single, program, elements, row, design):
     prepared, = prepare(single, elements=elements)
     row["prepared_sha256"] = prepared.prepared_sha256
     data = load_program(single.path, program.name, io_only=True)
     rewrite, outputs = rewrite_equivalence(prepared.received_text, prepared.prepared_text, data.arguments)
     policy = FloatPolicy()
-    checks = [_output(a, b, policy) for a, b in zip(outputs, data.goldens, strict=True)]
+    # Before placement use the smallest declared product extents along each output axis.
+    shapes = [sig.mnk[:2] for sig in virtual_tile_signatures(design).values()]
+    tile = tuple(map(min, zip(*shapes))) if shapes else None
+    checks = [_output(a, b, policy, tile) for a, b in zip(outputs, data.goldens, strict=True)]
     row.update(rewrite=rewrite, outputs=checks, exact=all(c["words_equal"] for c in checks))
 
 
 def _check(bundle, program, design, elements, folder, row, recipe, backend, covers):
     single = replace(bundle, programs=(program,))
     if recipe is None:
-        _source(single, program, elements, row)
+        _source(single, program, elements, row, design)
     # Even a numerical disagreement needs a placement diagnosis. It never earns coverage.
     options = backend.options(row) if backend else {}
     options.update(elements=elements, keep_stages=True, check_level="final",
@@ -141,6 +189,14 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
         schedule = result.program_schedule.record()
         write_pretty_json(folder / program.name / "schedule.json", schedule)
         placements = Counter(step["mapping"] for step in dispatch_steps(schedule))
+        if flow := design.software.get("dataflow"):
+            from merlin.contracts.dataflow import handoffs
+
+            row["candidate_handoffs"] = [
+                {"mappings": [left, right], "engines": pair}
+                for left, right in _edges(schedule, field="mapping")
+                for pair in handoffs(flow, {left}, {right})
+            ]
         row.update(chains=dict(Counter(_chains(schedule))), residency_requests=schedule["residency_requests"],
                    dependencies=dict(Counter(f"{a}->{b}" for a, b in _edges(schedule))))
     if covers and row["exact"] and row.get("rewrite", {"ok": True})["ok"] and result.record["check"]["final"]["ok"]:
@@ -159,6 +215,7 @@ def _passes(row, tolerance):
     if "refusal" in row or not row["interface_check"]["ok"] or not row.get("rewrite", {"ok": True})["ok"]:
         return False
     return all(c["words_equal"] or (tolerance > 0 and c.get("rel_l2", 1) <= tolerance
+               and c.get("tile_rel_l2", 0) <= tolerance
                and c["cosine"] >= 1 - tolerance**2 / 2 and c["same_nonfinite"]) for c in row["outputs"])
 
 

@@ -1,8 +1,8 @@
 """A captured call, a placement and an executed dispatch are different claims."""
 
+import shutil
 from dataclasses import replace
 from pathlib import Path
-import shutil
 
 import numpy as np
 import pytest
@@ -186,3 +186,56 @@ def test_cover_ranking_skips_numerical_refusals(monkeypatch, tmp_path):
     assert "refusal" in result["trials"][0]
     assert result["ranked_alternatives"] == [result["trials"][1]["interface_sha256"]]
     assert [p.read_text() for p in tmp_path.glob("*.mlir")] == ["good"]
+
+
+@pytest.mark.parametrize("missing", [(slice(-8, None), slice(-16, None)), (-1, slice(None)), (slice(None), -1)])
+def test_missing_region_can_pass_global_tolerance(missing):
+    expected = np.ones((297, 305), np.float32)
+    actual = expected.copy()
+    actual[missing] = 0
+    row = {"interface_check": {"ok": True}, "outputs": [panel._output(actual, expected, FloatPolicy())]}
+    assert panel._passes(row, 1 / 16)
+    row["outputs"] = [panel._output(actual, expected, FloatPolicy(), (8, 16))]
+    assert not panel._passes(row, 1 / 16)
+    assert row["outputs"][0]["tile"] == [8, 16]
+
+
+def test_local_error_allows_small_roundoff_and_handles_tiny_results():
+    for shape in ((), (7,), (3, 19, 5), (2, 0)):
+        expected = np.ones(shape, np.float32)
+        assert panel._tile_error(expected * 1.001, expected, (8, 16)) < 0.001
+
+
+def test_zeroing_a_masked_operator_gives_no_coverage():
+    torch = pytest.importorskip("torch")
+    from merlin.testgen.qualification.probes import masked_steps
+
+    class Clipped(torch.nn.Module):
+        def forward(self, x, lower):
+            return torch.maximum(x + 1, lower)
+
+    x = torch.tensor([2.])
+    assert list(masked_steps(Clipped(), (x, x + 2))) == ["add"]
+    assert not list(masked_steps(Clipped(), (x, x - 1)))
+
+
+def test_connected_draw_retries_reproducibly_and_refuses_masked_chains(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("m2m.workload")
+    from merlin.testgen.qualification import probes
+
+    params = {"cases": {"first": {"op": "chain", "shape": [16, 16, 16]},
+                        "second": {"op": "add_chain", "shape": [4, 4]}}}
+    first, second = probes.build(params, seed=11)
+    check = probes.masked_steps
+    assert not list(check(first.module, first.inputs))
+    assert not list(check(second.module, second.inputs))
+    for _ in range(2):
+        retry = iter([["masked"], [], []])
+        monkeypatch.setattr(probes, "masked_steps", lambda *_, retry=retry: next(retry))
+        new, other = probes.build(params, seed=11)
+        assert not torch.equal(new.inputs[0], first.inputs[0])
+        assert torch.equal(other.inputs[0], second.inputs[0])
+    monkeypatch.setattr(probes, "masked_steps", lambda *_: ["masked"])
+    with pytest.raises(ValueError, match="after 16 draws"):
+        probes.build(params, seed=11)
