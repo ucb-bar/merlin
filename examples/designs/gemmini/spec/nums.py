@@ -9,6 +9,8 @@ from merlin.contracts.numerics.integer import (
 from merlin.contracts.numerics.quantizer import SymmetricQuantization
 from merlin.contracts.views import Numerics
 
+MATRIX = "raw_i8"
+LANES = dict(byte_sum=SUM, byte_pool=MAX_POOL)
 OPERAND_BITS, PARTIAL_SUM_BITS, ACCUMULATOR_BITS = 8, 20, 32
 
 # q = clamp(round_even(x / scale), lo, hi). Activations use the full signed
@@ -66,7 +68,7 @@ def numerics(target: str | None = None) -> Numerics:
         target = TARGET
     return signed_reduction(
         target=target,
-        name="raw_i8",
+        name=MATRIX,
         quantization=QUANTIZATION,
         mac=GemminiNumerics.mac,
         add=GemminiNumerics.accumulator_add,
@@ -78,6 +80,6 @@ def numerics(target: str | None = None) -> Numerics:
             shift_rne=Readout.SHIFT_EVEN,
             requant_half_up=Readout.SHIFT_HALF_UP,
         ),
-        elementwise=dict(byte_sum=SUM, byte_pool=MAX_POOL),
+        elementwise=LANES,
         unresolved=("Integer-shift and half-up software requantization require separate path bindings.",),
     )

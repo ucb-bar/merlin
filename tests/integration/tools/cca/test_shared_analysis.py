@@ -108,7 +108,10 @@ def test_pre_emission_compiler_does_not_import_machine_conversion(tmp_path, monk
 
 
 def test_declared_pool_geometry_and_unknown_store_modes():
+    from types import SimpleNamespace
+
     from merlin.tools.cca.lifting import load_target
+    from merlin.verification.command_stream import Windows
 
     target = load_target(DESIGNS / "gemmini/spec", retained("MERLIN_GEMMINI_FACTS"))
     writes = target.memory_writes["STORE_CMD"]
@@ -120,8 +123,18 @@ def test_declared_pool_geometry_and_unknown_store_modes():
         values = {f"CONFIG_CMD.store.{key}": value for key, value in config.items()}
         return writes.evaluate(target.constants | values | operands | changes, target.machine.mask)
 
-    assert footprint()["ranges"] == [[256 + 16 * i, 264 + 16 * i] for i in (0, 1, 2, 5, 6, 7)]
-    for change in (dict(upper_padding=1), dict(pool_out_dim=2), dict(pool_stride=0), dict(out_rows=3),
+    # The store samples literal zeros at the border. Compare its host destinations
+    # with the command interpreter, including a partial last window.
+    for top, height in ((0, 4), (1, 4), (0, 3)):
+        source = SimpleNamespace(first=16, columns=8)
+        windows = Windows(source, SimpleNamespace(), 2, 2, height, 6, 2, 3, 5, 512, top, 0)
+        assert any(None in samples for _, samples in windows) == (top == 1 or height == 3)
+        assert [i for i, _ in windows] == [0, 1, 2, 5, 6, 7]
+        expected = [[256 + 16 * i, 264 + 16 * i] for i, _ in windows]
+        assert footprint(settings | dict(upper_padding=top, out_rows=height))["ranges"] == expected
+
+    # An entirely padded first or last window cannot establish a footprint.
+    for change in (dict(upper_padding=2), dict(pool_out_dim=2), dict(pool_stride=0), dict(out_rows=2),
                    dict(pool_out_rows=None), dict(pool_out_columns=0)):
         assert "unbounded" in footprint(settings | change)
     assert "unbounded" in footprint(source_row=511)

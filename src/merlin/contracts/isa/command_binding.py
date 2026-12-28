@@ -10,15 +10,29 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from merlin.common.digest import canonical_sha256, sha256_bytes
-from merlin.contracts.isa.command_effects import CommandEffect, command_effects, effect_memories
+from merlin.contracts.isa.command_effects import (
+    CommandEffect,
+    command_effects,
+    effect_memories,
+)
 from merlin.contracts.isa.command_roles import bind_roles
 from merlin.contracts.isa.effect_expression import EffectError, Expr
-from merlin.contracts.isa.effect_memory import constants, footprints, local_addresses
+from merlin.contracts.isa.effect_memory import (
+    Footprint,
+    constants,
+    footprints,
+    local_addresses,
+)
 from merlin.contracts.isa.host import HostMachine
 from merlin.contracts.isa.semantics import bind_storage, describe
 from merlin.tools.circt.facts import FactSet
+
+if TYPE_CHECKING:
+    from ..model import Design
+    from ..views import Record
 
 
 class CommandBindingError(ValueError):
@@ -429,7 +443,10 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
     if "image_format" in doc and spec_info is not None:
         spec_info["image_format"] = doc["image_format"]
     if "dataflow" in doc and spec_info is not None:
-        from merlin.contracts.hardware.facts import FactDisagreement, storage_resource_provenance
+        from merlin.contracts.hardware.facts import (
+            FactDisagreement,
+            storage_resource_provenance,
+        )
 
         profile = doc["dataflow"]
         if (not isinstance(profile, dict) or not isinstance(profile.get("profile"), str)
@@ -482,6 +499,13 @@ def check_equations(design, binding: dict, aliases: dict[str, str]) -> None:
 
     The physical catalog still independently joins names by mask and match.
     """
+    checked_binding(design, binding, aliases)
+
+
+def checked_binding(design: Design, binding: Record, aliases: dict[str, str]) -> tuple[
+    Record, dict[str, Layout], dict[str, HardwareLoop], dict[str, Footprint], dict[str, Footprint]
+]:
+    """Reuse the same resolved lexical scopes for lint, inspection and command analysis."""
     host = binding["spec"]["host_registers"]
     layouts = {op["id"]: _spec_layout(op, host, design.isa.get("state"))
                for op in design.isa["instructions"]}
@@ -494,9 +518,11 @@ def check_equations(design, binding: dict, aliases: dict[str, str]) -> None:
         binding = controller_binding(binding, design, layouts)
     from .semantics import check_loop
 
-    _, loops, _, _ = _equations(design, binding, layouts, set(layouts))
+    _, loops, reads, writes = _equations(design, binding, layouts, set(layouts))
     for command, loop in loops.items():
         check_loop(command, loop, design.isa.get("controllers", {}).get(layouts[command].spec))
+
+    return binding, layouts, loops, reads, writes
 
 
 def _equations(design, doc: dict, layouts: dict[str, Layout], names: set[str]) -> tuple:

@@ -225,3 +225,34 @@ class Launches:
         if repeated := commands.keys() & loops.keys():
             raise ValueError(f"duplicate memory effects for {sorted(repeated)}")
         return commands | loops
+
+
+@dataclass(frozen=True)
+class Bursts:
+    """Bind tile ports to their commands once, then derive counts and exact footprints together."""
+
+    ports: dict[str, tuple[TilePort, Scalar]]
+
+    def __post_init__(self) -> None:
+        if not self.ports:
+            raise ValueError("expected a nonempty burst group")
+        names: set[str] = set()
+        grid = next(iter(self.ports.values()))[0].grid
+        for command, (port, limit) in self.ports.items():
+            if port.grid is not grid or not command.isidentifier() or not port.name.isidentifier() or port.name in names:
+                raise ValueError("expected distinct named ports of one tile grid")
+            if type(limit) is int and limit < 1:
+                raise ValueError("expected a positive burst size")
+            names.add(port.name)
+
+    @property
+    def equations(self) -> Record:
+        return {p.name + "_blocks": p.burst(limit) for p, limit in self.ports.values()}
+
+    @property
+    def counts(self) -> Record:
+        return {cmd: p.requests(Formula.symbol(p.name + "_blocks")) for cmd, (p, _) in self.ports.items()}
+
+    def regions(self) -> Iterator[Record]:
+        for port, _ in self.ports.values():
+            yield from port.regions(Formula.symbol(port.name + "_blocks"))

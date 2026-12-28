@@ -209,6 +209,8 @@ def register(subparsers):
     inspect.add_argument("--commands", type=Path,
                          help="merlin cca target description binding RTL commands to instructions "
                               "(default: the command binding in the spec)")
+    inspect.add_argument("--architecture", action="store_true",
+                         help="show command roles, state consumers, sequencer resets and analysis limits")
     inspect.add_argument("--control", action="store_true",
                          help="include controller state, issue effects and compiler emission policy")
     inspect.add_argument("--check-tables", action="store_true", help="verify every pinned unary table in the local cache")
@@ -487,6 +489,16 @@ def _inspect(args):
     from .numerics.elementwise import reference_table
 
     design = _generation_design(args)
+    details = {}
+    if args.architecture:
+        from .authored import _call_bundled, bundled
+
+        if not bundled(args.spec):
+            raise ValueError("architecture inspection requires an authored design package")
+        architecture, hashes = _call_bundled(args.spec, "architecture")
+        if hashes != design.source_hashes:
+            raise ValueError("specification changed during inspection")
+        details["architecture"] = architecture
     tables = {}
     for name, row in design.numerics.get("elementwise", {}).items():
         if row["rounding"] == "table":
@@ -498,6 +510,7 @@ def _inspect(args):
                if ("revision" in row or "capture" in row) and (gaps := model_quality_gaps(row))}
     print(json.dumps({"target": design.name, "design_sha256": design.sha256,
                       "instructions": len(design.isa["instructions"]),
+                      **details,
                       **({"control": control_summary(design)} if args.control else {}),
                       "memories": {name: design.memory(name) for name in design.software["memories"]},
                       **({"storage_resources": design.software["storage_resources"]}

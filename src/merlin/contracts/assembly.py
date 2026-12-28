@@ -2,8 +2,9 @@
 
 from importlib import import_module
 
-from .model import assemble
+from .model import Design, assemble
 from .programming import Software, SoftwareTarget
+from .views import Record
 
 
 class Assembly:
@@ -69,10 +70,16 @@ class Assembly:
                 raise ValueError("design declares no profile selection")
         return record
 
+    def _design(self) -> Design:
+        record = self.build()
+        return Design(record["sw"], record["nums"], record["isa"], record["app"], {}, record["config"])
+
     def check_equations(self) -> None:
         from .isa.command_binding import check_equations
-        from .model import Design
 
-        record = self.build()
-        design = Design(record["sw"], record["nums"], record["isa"], record["app"], {}, record["config"])
-        check_equations(design, self.command_binding(), getattr(self.sw, "COMMAND_ALIASES", {}))
+        check_equations(self._design(), self.command_binding(), getattr(self.sw, "COMMAND_ALIASES", {}))
+
+    def architecture(self) -> Record:
+        from .isa.architecture_report import describe_architecture
+
+        return describe_architecture(self._design(), self.command_binding(), getattr(self.sw, "COMMAND_ALIASES", {}))

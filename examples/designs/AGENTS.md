@@ -12,10 +12,10 @@ software tiling, fusion, prefetch, placement and profitability to the compiler a
 | isa_encoding.py | Bit layouts, selectors, reserved fields | NameEncoding |
 | isa.py | Instructions, state, legality, effects and known gaps | NameISA, CATALOG, ISA, UNRESOLVED |
 | nums.py | Formats, arithmetic equations, order and rounding | numerics() |
-| sw.py | Physical storage, resources, mappings, controller expansion, transfers | target(cfg, isa), traffic(cfg, isa) |
+| sw.py | Physical storage, resources, mappings, controller expansion, transfers | NameSoftware(Architecture[NameConfig, NameISA]) |
 | app.py | Representative programs, observations and numerical acceptance | application() |
 
-Use the same design prefix in all three class names. Merlin assembles these files.
+Use the same design prefix in the four class names. Merlin assembles these files.
 Keep generated code, JSON, caches, tests and helper modules out of spec/. Put simulator
 launchers in sims/, kernels and manifests in kernels/, and source pins in provenance/.
 Never put a target-specific analyzer or compiler shortcut in shared code. New reusable
@@ -40,8 +40,10 @@ primitives belong in merlin.contracts with an independent example and a negative
   in nums.py and derive instruction references from the ISA. A path is a possible
   dependency. Declare independent issue separately, with supporting hardware facts.
   Leave the decision to fuse, reorder or overlap work to the experiment agent.
-- Keep bus signals, host ABI assumptions and image transport in config.py. Use
-  target(cfg, isa) for the programming model and traffic(cfg, isa) for its effects.
+- Keep bus signals, host ABI assumptions and image transport in config.py. Declare
+  storage(), compute(), transfers(), execution() and interface() in sw.py. Merlin
+  derives target() and traffic(). Avoid command role tables, opcode sorting, manual
+  catalog assembly and effect serialization. Leave tool limitations to the inspection report.
   Prefer named ports, ordered shape and pitch pairs, and register storage mappings
   over loops building serialized command records.
 - Share loop projections between controller counts and DMA geometry. Use
@@ -60,7 +62,7 @@ Run these commands from the repository root with SPEC set to the design's spec/ 
 ```sh
 merlin design lint "$SPEC" --python
 merlin design lint "$SPEC" --effects
-merlin design inspect "$SPEC" --control
+merlin design inspect "$SPEC" --control --architecture
 python -m pytest -q tests/unit/contracts tests/unit/test_no_target_names.py
 ```
 

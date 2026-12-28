@@ -98,8 +98,12 @@ def packed_block(name: str, operand: str, projection: PackedFormat, product: str
     )
 
 
-REDUCTIONS = dict(
-    mx_fp8=block(
+FP8_PRODUCT = "mx_fp8"
+FP4_PRODUCT = "mx_fp4"
+LUT_PRODUCT = "mx_fp6_lut"
+
+REDUCTIONS = {
+    FP8_PRODUCT: block(
         "operand", "mx_fp8_block_reference",
         "MX block-scaled arithmetic uses the selected packed block contract. "
         "The scalar integer reference does not evaluate it.",
@@ -107,9 +111,9 @@ REDUCTIONS = dict(
         result="bf16", product="truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
         input_domain="finite_e4m3_codes_and_finite_e8m0_scales",
     ),
-    mx_fp4=packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
-    mx_fp6_lut=packed_block("fp6_lut", "fp6", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
-)
+    FP4_PRODUCT: packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
+    LUT_PRODUCT: packed_block("fp6_lut", "fp6", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
+}
 
 
 def numerical_spec(dim: int, projection: PackedFormat) -> Record:

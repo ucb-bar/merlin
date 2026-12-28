@@ -1,45 +1,61 @@
 """Bind matrix products, DMA, readout and completion to Gemmini instructions."""
 
+from merlin.contracts.architecture import Architecture, Compute, Execution, Interface, Storage, Transfers, VectorUnit
 from merlin.contracts.formulas import (
     Formula, Symbols, all_of, any_of, ceil_div, implies, negate, positive_counts, select, within,
 )
 from merlin.contracts.isa.effects import footprint
 from merlin.contracts.isa.equations import Bytes, walk
 from merlin.contracts.isa.spatial import FilterTile, PoolWindow, SpatialTile, WindowAxis
-from merlin.contracts.isa.rocc_binding import Fields, RoCCBinding
-from merlin.contracts.isa.row_effects import banked_rows
+from merlin.contracts.isa.rocc_binding import Fields
+from merlin.contracts.isa.row_interface import BankedDMA, LocalAddress, ProductPort, RowInterface
 from merlin.contracts.isa.traversal import ProductLoop, ProductStages, TileGrid
 from merlin.contracts.iteration import MATMUL
 from merlin.contracts.programming import (
-    PRODUCT_INDEXING, MatrixCapability, MatrixOperands, Memory, Mover, RegisterFile, RowTransfer, Software, SoftwareTarget,
+    PRODUCT_INDEXING, MatrixCapability, MatrixOperands, Memory, Mover, RegisterFile, RowTransfer,
     reservation_station, signed_result,
 )
 from merlin.contracts.views import Record
 
-from .config import CONFIG, HOST, POOL_BITS, TARGET, GemminiConfig
+from .config import HOST, POOL_BITS, TARGET, GemminiConfig
 from .isa import WEIGHTS_STAY, GemminiISA
 from .isa_encoding import GemminiEncoding
-from .nums import ACCUMULATOR_BITS, OPERAND_BITS
+from .nums import ACCUMULATOR_BITS, LANES, MATRIX, OPERAND_BITS
 
 
-class GemminiSoftware(Software[GemminiConfig, GemminiISA]):
-    def target(self) -> SoftwareTarget:
-        """One weight-stationary array and one DMA engine sharing the local memories."""
-        cfg, isa = self.cfg, self.isa
-        dim = cfg.mesh_dim
+# The reservation station accepts primitive commands or work issued by a sequencer.
+STAGES = ProductStages("PRELOAD_CMD", "COMPUTE_AND_FLIP_CMD", "COMPUTE_AND_STAY_CMD")
+v = Symbols()
+OFFSET_LIMIT = 1 << 32
+
+
+class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
+    name = TARGET
+    unresolved = ("Bind the platform host-memory visibility event before claiming completed device execution.",)
+
+    def storage(self) -> Storage:
+        cfg = self.cfg
         scratchpad = Memory.view("scratchpad", cfg.scratchpad, format="operand", bits=OPERAND_BITS,
                                   bank_mapping="contiguous_rows")
         accumulator = Memory.view("accumulator", cfg.accumulator, format="accumulator", bits=ACCUMULATOR_BITS)
-        dma = Mover.symmetric("dma", cfg.dma, minimum_bytes=max(scratchpad.row_bytes, accumulator.row_bytes),
-                              unordered=("load", "store"))
+        return Storage((scratchpad, accumulator))
 
+    def transfers(self) -> Transfers:
+        width = max(mem.row_bytes for mem in self.memory.memories)
+        dma = Mover.symmetric("dma", self.cfg.dma, minimum_bytes=width, unordered=("load", "store"))
+        return Transfers((dma,))
+
+    def compute(self) -> Compute:
+        cfg, isa = self.cfg, self.isa
+        dim = cfg.mesh_dim
+        scratchpad, accumulator = self.memory.memories
         # PRELOAD supplies the weights, so the product's second operand is the unused-address sentinel.
         preload = isa.step("PRELOAD", destination_accumulate="accumulate_destination", destination_is_accumulator=1)
         product = isa.step("COMPUTE_PRELOADED", b_row=cfg.scratchpad.rows - 1, b_garbage=1, b_read_full=1,
                            b_accumulate=1, b_is_accumulator=1)
         unit = MatrixCapability(
             "matmul", (dim,) * 3, MatrixOperands(scratchpad, RegisterFile("mesh", isa.mesh), accumulator),
-            "raw_i8", signed_result(ACCUMULATOR_BITS), retained=("rhs",), indexing=PRODUCT_INDEXING,
+            MATRIX, signed_result(ACCUMULATOR_BITS), retained=("rhs",), indexing=PRODUCT_INDEXING,
             load_weights=preload, first_product=product, next_product=product,
             readout=isa.step("MVOUT", source_is_accumulator=1, source_read_full=1),
         )
@@ -48,18 +64,9 @@ class GemminiSoftware(Software[GemminiConfig, GemminiISA]):
             setting=isa.step("CONFIG", "store", activation=1, accumulator_scale_bits="scale"),
             scale="accumulator_scale_bits", relu="activation", columns=dim,
         )
-        lanes = ("byte_sum", "byte_pool")
-        return SoftwareTarget(
-            TARGET, isa, memories=(scratchpad, accumulator), movers=(dma,), programming=self.programming(),
-            dot=(unit,), readouts={unit.name: exits}, extensions=("zba", "zbb", "zbs"),
-            lanes={op: dict(semantics=op, storage=accumulator.name) for op in lanes},
-            unresolved=("Bind the platform host-memory visibility event before claiming completed device execution.",),
-        )
+        return Compute((unit,), VectorUnit.local(accumulator, *LANES), readouts={unit.name: exits})
 
-    def traffic(self) -> Record:
-        return bind_traffic(self.target(), self.cfg)
-
-    def programming(self) -> Record:
+    def execution(self) -> Execution:
         """A store retires at dispatch. Host visibility requires a separate synchronization rule."""
         load = self.isa.step("CONFIG", "load")
         execute = self.isa.step("CONFIG", "execute")
@@ -73,50 +80,43 @@ class GemminiSoftware(Software[GemminiConfig, GemminiISA]):
             repeat=load.field("pixel_repeats"),
             unused_operand="b",
         )
-        return reservation_station(
+        protocol = reservation_station(
             rows=rows,
             ingress="rocc_ready_valid",
             load_ready="local rows written",
             store_ready="local rows dispatched",
             host_visibility="Bind the final host memory write and its visibility to the software completion event.",
         )
+        return Execution(protocol, extensions=("zba", "zbb", "zbs"))
 
+    def interface(self) -> Interface:
+        isa = self.isa
+        dma = BankedDMA(
+            config=isa["CONFIG"], command="CONFIG_CMD", load=isa["MVIN"], store="STORE_CMD",
+            load_mode="load", store_mode="store", selector="destination_is_accumulator",
+            width=v.sw.mesh_dim, address_bits=v.config.DMA_ADDRESS_BITS, copy_fields=("shrink", "scale_bits"),
+            broadcast_zero_stride=True, zero_is_period=True,
+        )
+        return RowInterface(
+            host=HOST, banks=self.cfg.memories(), dma=dma, products=self.product_port(),
+            local=LocalAddress(row="_row", select="_is_accumulator", garbage="_garbage"),
+            controls=("FLUSH_CMD", "CLKGATE_EN", "COUNTER_OP"), moves=("STORE_SPAD_CMD",),
+            controllers={"LOOP_WS": matrix(self.cfg), "LOOP_CONV_WS": convolution(self.cfg)},
+        )
 
-# The reservation station accepts primitive commands or work issued by a sequencer.
-STAGES = ProductStages("PRELOAD_CMD", "COMPUTE_AND_FLIP_CMD", "COMPUTE_AND_STAY_CMD")
-v = Symbols()
-OFFSET_LIMIT = 1 << 32
-
-
-def bind_traffic(software: SoftwareTarget, cfg: GemminiConfig = CONFIG) -> Record:
-    isa = software.isa
-    if not isinstance(isa, GemminiISA):
-        raise TypeError("expected the configured instruction catalog")
-    port = HOST.connect(GemminiEncoding.rocc)
-    port.local_addresses(cfg.memories(), row="_row", select="_is_accumulator", garbage="_garbage")
-    port.roles(control=("FLUSH_CMD", "CLKGATE_EN", "COUNTER_OP"), move=("STORE_SPAD_CMD",))
-    bind_products(port, software.programming["row_transfer"])
-    banked_rows(
-        port, software, config="CONFIG", config_command="CONFIG_CMD", load="MVIN", store="STORE_CMD",
-        load_mode="load", store_mode="store", selector="destination_is_accumulator",
-        width=v.sw.mesh_dim, address_bits=v.config.DMA_ADDRESS_BITS, copy_fields=("shrink", "scale_bits"),
-        broadcast_zero_stride=True, zero_is_period=True,
-    )
-    return port.products(isa.controllers, STAGES, LOOP_WS=matrix(cfg), LOOP_CONV_WS=convolution(cfg))
-
-
-def bind_products(binding: RoCCBinding, rows: Record) -> None:
-    """Only unit-stride weight-stationary products have checked row effects."""
-    execute = Fields(GemminiEncoding.Config.execute, scope="CONFIG_CMD.execute")
-    preload = GemminiEncoding.Tiles.PRELOAD
-    dest = Fields(preload, operand="destination")
-    prior = Fields(preload, scope="PRELOAD_CMD", operand="destination")
-    ws = execute.dataflow == WEIGHTS_STAY
-    unit = getattr(execute, rows["output_pitch"]) == 1
-
-    binding.command("PRELOAD_CMD", reads=("preload",), requires=all_of(ws, unit, dest.is_accumulator))
-    product = all_of(ws, negate(execute.transpose_a), negate(execute.strides_only), unit, prior.is_accumulator)
-    binding.operation("matmul", extra_reads=(rows["unused_operand"],), requires=product)
+    def product_port(self) -> ProductPort:
+        """Only unit-stride weight-stationary products have checked row effects."""
+        execute = Fields(GemminiEncoding.Config.execute, scope="CONFIG_CMD.execute")
+        preload = GemminiEncoding.Tiles.PRELOAD
+        dest = Fields(preload, operand="destination")
+        prior = Fields(preload, scope=STAGES.setup, operand="destination")
+        ws = execute.dataflow == WEIGHTS_STAY
+        unit = execute.c_stride == 1
+        return ProductPort(
+            stages=STAGES, preload="preload", preload_requires=all_of(ws, unit, dest.is_accumulator),
+            product_requires=all_of(ws, negate(execute.transpose_a), negate(execute.strides_only),
+                                    unit, prior.is_accumulator),
+        )
 
 
 def matrix(cfg: GemminiConfig) -> ProductLoop:

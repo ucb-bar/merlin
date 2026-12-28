@@ -13,6 +13,20 @@ from .effects import hardware_loop, region
 Scalar = int | Formula
 
 
+class Equations(dict[str, Scalar]):
+    """Ordered scalar equations. Combining groups cannot silently replace a definition."""
+
+    def __init__(self, *groups: Mapping[str, Scalar], **terms: Scalar) -> None:
+        super().__init__()
+        for group in (*groups, terms):
+            for name, value in group.items():
+                if not name.isidentifier() or name in self:
+                    raise ValueError(f"invalid or repeated equation {name!r}")
+                if type(value) is not int and not isinstance(value, Formula):
+                    raise TypeError(f"{name} needs an integer or a symbolic equation")
+                self[name] = value
+
+
 @dataclass(frozen=True)
 class Quantity:
     value: Scalar
@@ -75,6 +89,9 @@ class Transfer:
         if type(self.width.value) is int and self.width.value == 0:
             raise ValueError("empty transfer width")
 
+    def when(self, condition: Formula, *, requires: Formula | None = None) -> ConditionalTransfer:
+        return ConditionalTransfer(self, condition, requires)
+
     def record(self, *, when: Formula | None = None, requires: Formula | None = None) -> Record:
         result: Record = region(
             self.name, self.address.value, self.width.value,
@@ -82,6 +99,22 @@ class Transfer:
             repeat=[[n.value, pitch.value] for n, pitch in self.repeat] or None, when=when, requires=requires,
         )
         return result
+
+
+@dataclass(frozen=True)
+class ConditionalTransfer:
+    """An inactive transfer issues no request. An active, unproven bound is unknown."""
+
+    transfer: Transfer
+    condition: Formula
+    requires: Formula | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.condition, Formula) or (self.requires is not None and not isinstance(self.requires, Formula)):
+            raise TypeError("transfer conditions must be symbolic")
+
+    def record(self) -> Record:
+        return self.transfer.record(when=self.condition, requires=self.requires)
 
 
 @dataclass(frozen=True)

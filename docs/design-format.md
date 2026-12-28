@@ -39,7 +39,7 @@ merlin design editor "$SPEC" "$OUT/editor"
 | `isa_encoding.py` | `<Name>Encoding` | Which bits encode a destination? |
 | `isa.py` | `<Name>ISA(InstructionCatalog)`, `CATALOG`, `ISA`, `UNRESOLVED` | What does the command read, write or forbid? |
 | `nums.py` | `numerics` | At which step do we round or wrap? |
-| `sw.py` | `NameSoftware(Software[NameConfig, NameISA])` | Which mappings, storage and completion rules can software use? |
+| `sw.py` | `NameSoftware(Architecture[NameConfig, NameISA])` | Which mappings, storage and completion rules can software use? |
 | `app.py` | `application` | Which inputs, outputs and tolerances define success? |
 
 [Merlin](../src/merlin/contracts/assembly.py) combines exactly six files into five validated views in memory. Remove the former `spec/__init__.py`. Use `load_design(path)` and `load_target(path)` for the assembled contract and live programming model. The loader calls `numerics()` and `application()` with their default selections. A software class may implement `configuration_inputs(self)` and `apply_profile(self, record, profile)`. Declare controllers in the ISA catalog. Encodings belong to the ISA view. Keep simulator settings in `sims/`, expert manifests in `kernels/` and pins and licenses in `provenance/`, beside `spec/`. [Experiment recipes](../examples/experiments/) live separately.
@@ -96,11 +96,42 @@ For i8 inputs and a 20-bit partial sum, `524287 + 1` wraps to `-524288`. The acc
 
 ### Reading sw.py
 
-The [software class](../src/merlin/contracts/programming.py) receives a selected configuration
-and catalog. `target(self) -> SoftwareTarget` describes the resources and commands available
-to software. `traffic(self) -> Record` projects their observable effects. The loader binds both
-to the same objects. Pure equations can stay outside the class. Previously authored packages
-with module-level entry points still load. The linter rejects mixing the two interfaces.
+Subclass [Architecture](../src/merlin/contracts/architecture.py) with the same configuration
+and ISA types that the loader selects. Each section has a checked signature.
+
+| Section | Return type | Hardware facts |
+|---|---|---|
+| `storage()` | `Storage` | Physical views, address units and managed banks |
+| `compute()` | `Compute` | Matrix engines, vector rules and readout |
+| `transfers()` | `Transfers` | Movers, limits, occupancy and explicit moves |
+| `execution()` | `Execution` | Issue, completion and shared resources |
+| `interface()` | `Interface` | Instruction transport and hardware-imposed traversal |
+| `dataflow()` (optional) | `Dataflow` | Permitted handoffs and issue constraints |
+| `profile(profile)` (optional) | `Option` | Capabilities enabled by a verified build |
+
+For an optional scalar port, declare its numerical operations once on the port. Use
+`port.mapping(name, semantics=..., tile_rows=...)` in the selected option. Merlin derives
+the lane count from the address unit and element width, checks live storage and records
+the profile digest. The default build omits these capabilities.
+
+Merlin provides `self.cfg` and `self.isa`. Within sections, use `self.memory`, `self.engines`,
+`self.links` and `self.issue` to refer to the other declarations. The base class evaluates
+them once per instance. It generates `target()` and `traffic()` from those objects. The
+linter rejects overrides of these generated views. Older module factories and older
+`Software` subclasses remain readable. Use the [small independent design](design-walkthrough.md)
+for a complete example with a single transfer.
+
+```sh
+merlin design inspect examples/designs/mx_gemmini/spec --architecture --control
+```
+
+The report joins ISA operand equations to the same checked transfers and hardware loops
+used for CCA. `state_consumers` lists possible consumers of configuration fields. A bank
+selector qualifies a field, and the controller section gives the reset values and
+conditional invalidations. The paths describe source and destination pairs for each
+individual output. Availability, guards, aliasing and arbitration still constrain a
+particular execution. The effect scope distinguishes unknown local access from an
+explicit declaration of no local access. A footprint entry can itself be conditional.
 
 Inspect the [complete example](../examples/designs/atlas/spec/sw.py) from the repository root.
 
@@ -121,6 +152,12 @@ transfers together. Omitting a local effect leaves it unknown. Passing an empty 
 explicitly asserts no local access. `BlockOutputs.from_command` checks the encoding before
 deriving paired storage from Boolean selector cases. A flow edge indicates a permitted
 handoff. It makes no promise about fusion, placement or overlap.
+
+For concurrency, use `parallel(a, b)` only with evidence of independent issue. Use
+`exclusive(a, b)` for a capacity-one shared resource. `b.requires(a)` requires prior
+completion of a producer. Combine these declarations with `dataflow(...)`. The standalone
+`check_issue(flow.record(), active, completed)` checks one proposed issue group against
+those declarations. It does not model backpressure or select a schedule.
 
 Choose a [command port](../src/merlin/contracts/isa/ports.py) in `config.py` when the design uses one
 of the supported execution models. `HostPort` declares the bus and host ABI. Its logging and exit
@@ -202,7 +239,7 @@ assert handoffs(path.record(), {"mxu1_matmul"}, {"subtract"}) == [["tree", "vpu"
 assert not handoffs(path.record(), {"relu"}, {"mxu0_matmul"})
 ```
 
-Pass `flow=path` to `SoftwareTarget`. The [Atlas declaration](../examples/designs/atlas/spec/sw.py)
+Return `path` from `dataflow()`. The [Atlas declaration](../examples/designs/atlas/spec/sw.py)
 binds the full set of candidate vector mappings. `merlin design inspect examples/designs/atlas/spec`
 prints the resolved paths. A path permits a producer and a consumer. A standalone vector
 operation needs no matrix predecessor. A matching edge leaves operand formats, rounding,
@@ -327,7 +364,7 @@ move = Transfer("image", start, Bytes(4), Rows(2), Bytes(8))
 assert move.record()["address"] == 104
 ```
 
-In `sw.py`, provide `resources=(Resource("port"), ...)` to `SoftwareTarget` when the hardware establishes those limits. The optional `capacity` counts identical slots and `initiation_interval` sets their minimum issue spacing. Independent resources may operate simultaneously. The candidate supplies absolute start and completion cycles, resource occupancy in cycles, prerequisites and live buffer uses. Use `target.place(issues, buffers)` for a live target, or try this standalone example.
+In `sw.py`, provide `resources=(Resource("port"), ...)` to `Execution` when the hardware establishes those limits. The optional `capacity` counts identical slots and `initiation_interval` sets their minimum issue spacing. Independent resources may operate simultaneously. The candidate supplies absolute start and completion cycles, resource occupancy in cycles, prerequisites and live buffer uses. Use `target.place(issues, buffers)` for a live target, or try this standalone example.
 
 ```python
 from merlin.contracts.hardware.placement import RowLayout

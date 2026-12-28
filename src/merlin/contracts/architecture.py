@@ -1,0 +1,384 @@
+"""Hardware declarations and their projections into the public programming and command views."""
+
+from __future__ import annotations
+
+from abc import abstractmethod
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from functools import cached_property
+from typing import Generic, Protocol
+
+from .dataflow import Dataflow, Engine
+from .hardware.configuration import BankedMemory
+from .hardware.profile import Selection
+from .hardware.schedule import Resource
+from .isa import rocc, rv32
+from .isa.effects import binding, footprint
+from .isa.equations import Transfer
+from .numerics.declarations import BinaryFloat
+from .numerics.lanes import LaneOps
+from .programming import (
+    PRODUCT_INDEXING,
+    AddressSpace,
+    CatalogT,
+    ConfigT,
+    MatrixCapability,
+    MatrixOperands,
+    Memory,
+    Move,
+    Mover,
+    Software,
+    SoftwareTarget,
+    tagged_dma,
+)
+from .views import Record
+
+
+def result(
+    readout: BinaryFloat, application: BinaryFloat, *, conversion: str | None = None
+) -> Record:
+    """The device format and its application-visible representation."""
+    return {
+        "readout": {"dtype": readout.name, "bits": readout.bits},
+        "application": {"dtype": application.name, "bits": application.bits},
+        **({"conversion": conversion} if conversion else {}),
+    }
+
+
+@dataclass(frozen=True)
+class Storage:
+    memories: tuple[Memory, ...]
+    managed: dict[str, BankedMemory] = field(default_factory=dict)
+    spaces: dict[str, AddressSpace] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        names = [memory.name for memory in self.memories]
+        if len(names) != len(set(names)) or set(names) & self.managed.keys():
+            raise ValueError("storage names must be unique")
+
+    def __getitem__(self, name: str) -> Memory:
+        for memory in self.memories:
+            if memory.name == name:
+                return memory
+        raise KeyError(name)
+
+
+@dataclass(frozen=True)
+class Transfers:
+    movers: tuple[Mover, ...]
+    moves: dict[str, Move] = field(default_factory=dict)
+    cycles: dict[str, int] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if len({m.name for m in self.movers}) != len(self.movers):
+            raise ValueError("duplicate mover")
+        if any(type(count) is not int or count < 1 for count in self.cycles.values()):
+            raise ValueError("transfer occupancy must be a positive cycle count")
+
+
+@dataclass(frozen=True)
+class VectorUnit:
+    mappings: dict[str, Record]
+    references: dict[str, Record] = field(default_factory=dict)
+    auxiliary: tuple[str, ...] = ()
+
+    @classmethod
+    def local(cls, storage: Memory, *names: str) -> VectorUnit:
+        return cls(
+            {name: {"semantics": name, "storage": storage.name} for name in names}
+        )
+
+    @classmethod
+    def lanes(
+        cls,
+        ops: LaneOps,
+        *,
+        width: int,
+        rows: int,
+        math: Record,
+        equations: Iterable[Callable[..., None]],
+        internal: tuple[str, ...] = (),
+        auxiliary: tuple[str, ...] = (),
+        **composites: rv32.Instruction,
+    ) -> VectorUnit:
+        """Export all direct mathematical rules except explicitly internal operations."""
+        if set(internal) - ops.rules.keys() or set(ops.rules) - math.keys():
+            raise ValueError("unknown vector rule or missing arithmetic")
+        for name, instruction in composites.items():
+            if name not in math or ops.isa[instruction.name] is not instruction:
+                raise ValueError(f"unbound composite {name}")
+        rules = [name for name in math if name in ops.rules and name not in internal]
+        mappings = ops.mappings(
+            *rules, width=width, rows=rows, **{k: v.name for k, v in composites.items()}
+        )
+        if set(auxiliary) - mappings.keys():
+            raise ValueError("unknown auxiliary mapping")
+        return cls(mappings, ops.references(equations), auxiliary)
+
+    def engine(self, name: str) -> Engine:
+        return Engine(
+            name, tuple(rule for rule in self.mappings if rule not in self.auxiliary)
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class MatrixEngine:
+    """A hardware sequencer can sample different state for different numerical modes."""
+
+    isa: rocc.InstructionCatalog
+    launch: rocc.Instruction
+    operands: MatrixOperands
+    result: Record
+    state: dict[str, rocc.Instruction]
+    settings: dict[str, rocc.Instruction]
+
+    def _names(self, commands: dict[str, rocc.Instruction]) -> dict[str, str]:
+        for op in commands.values():
+            if self.isa[op.name] is not op:
+                raise ValueError(f"{op.name} belongs to a different catalog")
+        return {key: command.name for key, command in commands.items()}
+
+    def bind(
+        self,
+        name: str,
+        tile: tuple[int, int, int],
+        *,
+        math: str,
+        retained: tuple[str, ...] = (),
+        state: dict[str, rocc.Instruction] | None = None,
+        settings: dict[str, rocc.Instruction] | None = None,
+    ) -> MatrixCapability:
+        if self.isa[self.launch.name] is not self.launch:
+            raise ValueError("foreign launch instruction")
+        if (
+            self.state.keys() & (state or {}).keys()
+            or self.settings.keys() & (settings or {}).keys()
+        ):
+            raise ValueError("mode overrides a shared controller input")
+        inputs = self.isa.launch_inputs(
+            self.launch.name,
+            state=self._names(self.state | (state or {})),
+            **self._names((settings or {}) | self.settings),
+        )
+        return MatrixCapability(
+            name,
+            tile,
+            self.operands,
+            math,
+            self.result,
+            retained=retained,
+            loop=inputs,
+            indexing=PRODUCT_INDEXING,
+        )
+
+
+@dataclass(frozen=True)
+class Compute:
+    matrix: tuple[MatrixCapability, ...]
+    vector: VectorUnit = field(default_factory=lambda: VectorUnit({}))
+    readouts: dict[str, Record] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if len({m.name for m in self.matrix}) != len(self.matrix):
+            raise ValueError("duplicate matrix mapping")
+
+
+@dataclass(frozen=True)
+class Halt:
+    byte_offset: int
+    mask: int
+    read: str
+
+    def __post_init__(self) -> None:
+        if self.byte_offset < 0 or self.mask < 1 or not self.read:
+            raise ValueError("expected a readable halt bit")
+
+
+@dataclass(frozen=True)
+class Execution:
+    protocol: Record
+    issue_period: int | None = None
+    extensions: tuple[str, ...] = ()
+    resources: tuple[Resource, ...] = ()
+
+    @classmethod
+    def tagged(
+        cls,
+        *,
+        ingress: str,
+        wait: rv32.Instruction,
+        ready: str,
+        halt: Halt,
+        visibility: str,
+        period: int,
+        slot_bytes: int,
+        imem_bytes: int,
+        frame_bytes: int,
+        frame_guard_bytes: int,
+        separate_ports: tuple[str, ...] = (),
+        headroom: int = 0,
+    ) -> Execution:
+        if (
+            min(period, slot_bytes, imem_bytes, frame_bytes) < 1
+            or not 0 <= frame_guard_bytes < frame_bytes
+        ):
+            raise ValueError("invalid issue period or image capacity")
+        protocol = tagged_dma(
+            ingress=ingress,
+            wait=(wait,),
+            ready_region=ready,
+            scalar_halt={
+                "byte_offset": halt.byte_offset,
+                "mask": halt.mask,
+                "read": halt.read,
+            },
+            host_visibility=visibility,
+        )
+        protocol.update(
+            image_capacity={
+                "slot_bytes": slot_bytes,
+                "imem_bytes": imem_bytes,
+                "frame_bytes": frame_bytes,
+                "frame_guard_bytes": frame_guard_bytes,
+            },
+            separate_port_types=list(separate_ports),
+            scaled_pack_headroom=headroom,
+        )
+        return cls(protocol, period)
+
+
+class Interface(Protocol):
+    """An instruction transport supplies projections for the existing artifact readers."""
+
+    def project(self, target: SoftwareTarget) -> Record: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class DirectPort:
+    """A port with direct host transfers and no implicit local storage claim."""
+
+    registers: str
+    loads: tuple[tuple[rv32.Instruction, Transfer], ...] = ()
+    stores: tuple[tuple[rv32.Instruction, Transfer], ...] = ()
+
+    def project(self, target: SoftwareTarget) -> Record:
+        isa = target.isa
+        if not isinstance(isa, rv32.InstructionCatalog):
+            raise TypeError("expected a word catalog")
+        seen: set[str] = set()
+        roles: dict[str, list[str]] = {}
+        reads: Record = {}
+        writes: Record = {}
+        for role, ports, effects in (
+            ("load", self.loads, reads),
+            ("store", self.stores, writes),
+        ):
+            for op, transfer in ports:
+                if isa[op.name] is not op or op.name in seen:
+                    raise ValueError(f"unknown or repeated transfer {op.name}")
+                seen.add(op.name)
+                roles.setdefault(role, []).append(op.name)
+                effects[op.name] = footprint(transfer.record())
+        return binding(
+            host_registers=self.registers,
+            roles=roles,
+            command_effects={},
+            memory_reads=reads,
+            memory_writes=writes,
+        )
+
+
+class Capability(Protocol):
+    def bind(self, record: Record) -> None: ...
+
+
+@dataclass(frozen=True)
+class Option:
+    """Extra capabilities available only under a validated hardware profile."""
+
+    key: str
+    selection: Selection
+    capabilities: tuple[Capability, ...]
+
+
+class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
+    """Bind every section once, for the same configuration and catalog."""
+
+    name: str
+    unresolved: tuple[str, ...] = ()
+
+    @abstractmethod
+    def storage(self) -> Storage: ...
+
+    @abstractmethod
+    def compute(self) -> Compute: ...
+
+    @abstractmethod
+    def transfers(self) -> Transfers: ...
+
+    @abstractmethod
+    def execution(self) -> Execution: ...
+
+    @abstractmethod
+    def interface(self) -> Interface: ...
+
+    def dataflow(self) -> Dataflow | None:
+        return None
+
+    @cached_property
+    def memory(self) -> Storage:
+        return self.storage()
+
+    @cached_property
+    def engines(self) -> Compute:
+        return self.compute()
+
+    @cached_property
+    def links(self) -> Transfers:
+        return self.transfers()
+
+    @cached_property
+    def issue(self) -> Execution:
+        return self.execution()
+
+    @cached_property
+    def device(self) -> SoftwareTarget:
+        if not self.name:
+            raise ValueError("expected an architecture name")
+        return SoftwareTarget(
+            self.name,
+            self.isa,
+            memories=self.memory.memories,
+            storage=self.memory.managed,
+            address_spaces=dict(self.memory.spaces),
+            movers=self.links.movers,
+            moves=self.links.moves,
+            transfer_cycles=dict(self.links.cycles),
+            dot=self.engines.matrix,
+            readouts=self.engines.readouts,
+            lanes=self.engines.vector.mappings,
+            references=self.engines.vector.references,
+            programming=self.issue.protocol,
+            issue_period=self.issue.issue_period,
+            extensions=self.issue.extensions,
+            unresolved=self.unresolved,
+            flow=self.dataflow(),
+            resources=self.issue.resources,
+        )
+
+    def profile(self, profile: Record) -> Option:
+        raise ValueError("design declares no profile selection")
+
+    def apply_profile(self, record: Record, profile: Record) -> None:
+        option = self.profile(profile)
+        if not option.key or option.key in record["config"]["parameters"]:
+            raise ValueError("expected a new profile key")
+        for capability in option.capabilities:
+            capability.bind(record)
+        option.selection.bind(record, option.key)
+
+    def target(self) -> SoftwareTarget:
+        return self.device
+
+    def traffic(self) -> Record:
+        return self.interface().project(self.device)

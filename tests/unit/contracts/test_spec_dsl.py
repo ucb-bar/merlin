@@ -40,7 +40,7 @@ def test_renamed_views(renamed):
 
 
 @pytest.mark.parametrize(("file", "old", "new", "diagnostic"), [
-    ("sw.py", "Software[ExampleConfig,", "Software[int,", "expected ExampleSoftware"),
+    ("sw.py", "Architecture[ExampleConfig,", "Architecture[int,", "expected ExampleSoftware"),
     ("config.py", "-> Configuration:", "-> Numerics:", "must return Configuration"),
     ("app.py", "-> Application:", "-> dict:", "must return Application"),
     ("nums.py", "target: str | None", "target", "explicit type"),

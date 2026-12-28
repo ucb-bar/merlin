@@ -74,27 +74,37 @@ def numerics() -> Numerics:
 ### sw.py
 
 ```python
+from merlin.contracts.architecture import (
+    Architecture, Compute, DirectPort, Execution, Interface, Storage, Transfers,
+)
 from merlin.contracts.formulas import Symbols
 from merlin.contracts.hardware.schedule import Resource
-from merlin.contracts.isa.effects import binding, footprint
 from merlin.contracts.isa.equations import Address, Bytes, Transfer
-from merlin.contracts.programming import Memory, SoftwareTarget
-from merlin.contracts.views import Record
+from merlin.contracts.programming import Memory
 from .config import SpanConfig
 from .isa import SpanISA
 
 
-def target(cfg: SpanConfig, isa: SpanISA) -> SoftwareTarget:
-    local = Memory("local", cfg.lanes * 8, cfg.lanes, cfg.lanes, "octet", banks=1)
-    return SoftwareTarget("span", isa, memories=(local,), dot=(), movers=(),
-                          resources=(Resource("port"),), programming={}, unresolved=())
+class SpanSoftware(Architecture[SpanConfig, SpanISA]):
+    name = "span"
 
+    def storage(self) -> Storage:
+        width = self.cfg.lanes
+        return Storage((Memory("local", width * 8, width, width, "octet", banks=1),))
 
-def traffic(cfg: SpanConfig, isa: SpanISA) -> Record:
-    port = Symbols()
-    out = Transfer("payload", Address(port.base), Bytes(port.size + 1))
-    return binding(host_registers="host", roles={"store": ["PUBLISH"]},
-                   command_effects={}, memory_reads={}, memory_writes={"PUBLISH": footprint(out.record())})
+    def compute(self) -> Compute:
+        return Compute(())
+
+    def transfers(self) -> Transfers:
+        return Transfers(())
+
+    def execution(self) -> Execution:
+        return Execution({}, resources=(Resource("port"),))
+
+    def interface(self) -> Interface:
+        port = Symbols()
+        out = Transfer("payload", Address(port.base), Bytes(port.size + 1))
+        return DirectPort(registers="host", stores=((self.isa["PUBLISH"], out),))
 ```
 
 ### app.py

@@ -149,21 +149,20 @@ VPU_PROFILE = Profile(
 )
 
 
-def select_vpu(record: Record, cfg: MxGemminiConfig, profile: Record) -> Selection:
+def select_vpu(cfg: MxGemminiConfig, profile: Record) -> Selection:
     """Select the DIM16 Rocket VPU ABI supported by the placed backend."""
     selected = VPU_PROFILE.select(profile)
     geometry, resources = selected.geometry, selected.resources
     expected = {"mesh_rows": cfg.dim, "mesh_columns": cfg.dim, "tile_rows": 1, "tile_columns": 1}
     if cfg.dim != 16 or geometry != expected or resources.get("vpu") is not True:
         raise ValueError("MX scalar compiler requires the DIM16 Rocket VPU geometry")
-    scratchpad = record["sw"]["memories"]["scratchpad"]
+    scratchpad = cfg.scratchpad
     vpu = resources.get("vpu_config")
     if (not isinstance(vpu, dict) or type(vpu.get("units")) is not int or vpu["units"] < 1
-            or scratchpad["address_unit"]["bytes"] != cfg.dim
-            or cfg.scratchpad.size != scratchpad["bytes"]
-            or resources.get("scratchpad_bytes") != scratchpad["bytes"]
-            or resources.get("scratchpad_banks") != scratchpad["banks"]
-            or resources.get("accumulator_bytes") != record["sw"]["memories"]["accumulator"]["bytes"]):
+            or scratchpad.row_bytes != cfg.dim
+            or resources.get("scratchpad_bytes") != scratchpad.size
+            or resources.get("scratchpad_banks") != scratchpad.banks
+            or resources.get("accumulator_bytes") != cfg.accumulator.size):
         raise ValueError("MX VPU profile and selected design disagree on storage or VPU resources")
     return selected
 

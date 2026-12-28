@@ -59,9 +59,11 @@ def test_spec_rejects_extra_evaluator_files(tmp_path, entry):
         ("isa.py", "ISA = gemmini.build()", "ISA = gemmini.build()\nISA.reverse()", "final catalog"),
         ("app.py", "def application()", "def other()", "application"),
         ("isa_encoding.py", "class GemminiEncoding", "class Other", "GemminiEncoding"),
-        ("sw.py", "def target(self)", "def target(isa, cfg)", "target"),
-        ("sw.py", "def traffic(self)", "def traffic(self, cfg: GemminiConfig)", "traffic"),
-        ("sw.py", "Software[GemminiConfig, GemminiISA]", "Software[GemminiConfig, OtherISA]", "GemminiSoftware"),
+        ("sw.py", "dim = cfg.mesh_dim", "dim = isa.build()", "assembles catalogs"),
+        ("sw.py", "def transfers(self)", "def traffic(self)", "derives traffic"),
+        ("sw.py", "def compute(self)", "def compute(isa, cfg)", "compute"),
+        ("sw.py", "def interface(self)", "def interface(self, cfg: GemminiConfig)", "interface"),
+        ("sw.py", "Architecture[GemminiConfig, GemminiISA]", "Architecture[GemminiConfig, OtherISA]", "GemminiSoftware"),
         ("sw.py", "class GemminiSoftware", "def traffic(): pass\nclass GemminiSoftware", "mix software"),
         ("sw.py", "class GemminiSoftware", "PROGRAMMING = {}\nclass GemminiSoftware", "typed declaration"),
         (
@@ -217,18 +219,19 @@ def test_store_requires_consistent_isa_cases():
     from copy import deepcopy
     from examples.designs.gemmini.spec import sw
 
-    software = deepcopy(sw.GemminiSoftware(config.CONFIG, isa.CATALOG).target())
+    device = sw.GemminiSoftware(config.CONFIG, deepcopy(isa.CATALOG))
+    software = device.target()
     unit, = software.dot
     store, = unit.readout.instruction.payloads
     case = store.behavior["cases"][0]
     source = case["reads"][0]
     source["block_stride"] += 1
     with pytest.raises(ValueError, match="block stride"):
-        sw.bind_traffic(software)
+        device.interface().project(software)
     source["block_stride"] -= 1
     case["when"].clear()
     with pytest.raises(ValueError, match="readout flag"):
-        sw.bind_traffic(software)
+        device.interface().project(software)
 
 
 @pytest.mark.parametrize(("changes", "reason"), [

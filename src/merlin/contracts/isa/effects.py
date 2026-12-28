@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 from ..formulas import Formula, all_of
 from ..views import Record
+
+if TYPE_CHECKING:
+    from .equations import ConditionalTransfer, Transfer
 
 
 def _record(value: object) -> object:
@@ -66,9 +70,9 @@ def tiled_rows(name: str, address: Formula, *, groups: Formula, columns: Formula
                      when=when, row_stride=row_stride, requires=requires)
 
 
-def footprint(*regions: Record, values: Record | None = None, when: Formula | None = None,
+def footprint(*regions: Record | Transfer | ConditionalTransfer, values: Record | None = None, when: Formula | None = None,
               requires: Formula | None = None) -> Record:
-    result: Record = {"regions": list(regions)}
+    result: Record = {"regions": [r if isinstance(r, dict) else r.record() for r in regions]}
     if values:
         result["values"] = values
     if when is not None:

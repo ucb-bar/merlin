@@ -1,178 +1,160 @@
 """MX array, scale memory and BF16 vector operations.
 
-target() describes physical resources and available operations.
-traffic() connects issue and transfer effects to the selected instruction catalog.
+The host chooses commands. Only hardware-imposed traversal belongs here.
 matrix() and convolution() describe work performed inside each hardware loop.
 """
 
+from merlin.contracts.architecture import Architecture, Compute, Execution, Interface, MatrixEngine, Option, Storage, Transfers, result
 from merlin.contracts.formulas import (
     UNKNOWN, Formula, Symbols, all_of, any_of, bits, ceil_div, maximum, minimum, negate,
 )
 from merlin.contracts.isa.row_port import ScalarPort
-from merlin.contracts.isa.traffic import Traffic
+from merlin.contracts.isa.block_stream import BlockConversion, BlockPort, BlockStream, ResidentProduct, Retained
+from merlin.contracts.isa.row_interface import LocalAddress
 from merlin.contracts.isa.effects import (
     action, footprint, requires,
 )
 from merlin.contracts.isa.equations import (
-    Address, Axis, BeatAxis, Bytes, LoopInputs, PairedRows, Rows, Transfer, Window, walk,
+    Address, Axis, BeatAxis, Bytes, Equations, LoopInputs, PairedRows, Rows, Transfer, Window, walk,
 )
-from merlin.contracts.isa.projections import BlockOutputs, RowDMA, cases
-from merlin.contracts.isa.traversal import Launch, Launches, ProductStages, TileGrid
+from merlin.contracts.isa.traversal import Bursts, Launch, ProductStages, TileGrid
 from merlin.contracts.iteration import MATMUL
 from merlin.contracts.programming import (
-    PRODUCT_INDEXING, MatrixCapability, MatrixOperands, Memory, Mover, Software, SoftwareTarget, Step,
+    MatrixOperands, Memory, Mover,
     TransferLimit, fenced_queues,
 )
 from merlin.contracts.views import Record
 
-from . import config
+from . import config, nums
 from . import isa_encoding as layouts
 from .config import DMA_ALIGNED_TO, DMA_MAX_BYTES, SCALE_BLOCK, MxGemminiConfig
 from .isa import MxGemminiISA
-from .isa_encoding import FULL_PRECISION, SKIP
+from .isa_encoding import FULL_PRECISION, SKIP, MxGemminiEncoding
 from .nums import BF16, FP6_LUT, FP8_SINGLE, FP32, SCALAR_VPU_ARITHMETIC, SELECTED
 
 
+OUTPUT_MODE = Retained("CONFIG_CMD", "execute", MxGemminiEncoding.Config.execute, preserve_when="strides_only")
 LOCAL = "vpu_scratchpad"
 ROW_BYTES = "config.VECTOR_LANES * bytes.bf16"
 
 
-def scalar_vpu_binding(instructions: list[Record]) -> ScalarPort:
-    return ScalarPort.derive(
-        instructions, "VPU_EXEC", selector="op", disabled="broadcast", memory="scratchpad",
+def scalar_vpu_binding(isa: MxGemminiISA) -> ScalarPort:
+    if SCALAR_VPU_ARITHMETIC.format != BF16:
+        raise ValueError("MX scalar VPU arithmetic requires BF16")
+    return ScalarPort.from_catalog(
+        isa, "VPU_EXEC", selector="op", disabled="broadcast", memory="scratchpad",
         storage=LOCAL, row_bytes=ROW_BYTES, format="bf16", arithmetic=SCALAR_VPU_ARITHMETIC, live_buffers=2,
     )
 
 
-BF16_RESULT = dict(readout=dict(dtype=BF16.name, bits=BF16.bits),
-                   application=dict(dtype=FP32.name, bits=FP32.bits))
+BF16_RESULT = result(BF16, FP32)
 
 
-PROGRAMMING = fenced_queues(
-    ingress="rocc_ready_valid",
-    store_state=(
-        "A store reads the output format and CONFIG_SCALE_MEM state last issued before it: the RTL "
-        "applies a CONFIG execute or CONFIG_SCALE_MEM from the host after the older stores that read it "
-        "and before the younger ones. The codebook flag is outside this order: a host MX_LOAD_LUT or "
-        "MX_LUT_DISABLE changes it when it is dispatched."
-    ),
-    host_visibility="Fence before host observation. Bind the selected MX hardware and platform completion event.",
-)
+class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
+    name = config.IMAGE.namespace
+    unresolved = (
+        "The source host profile specifies accumulator row capacity but not its bank partition.",
+        "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
+        "Native projection uses separate scale and codebook windows per loop half. See "
+        "config.py for limits. The physical scale banks do not define the logical window mapping "
+        "or arbitration.",
+        "The DMA bound covers operand rows. Wider accumulator-type loads require an explicit row width.",
+        "Bind the selected MX hardware implementation and memory visibility before claiming device execution.",
+    )
 
-
-class MxGemminiSoftware(Software[MxGemminiConfig, MxGemminiISA]):
-    def target(self) -> SoftwareTarget:
-        cfg, isa = self.cfg, self.isa
+    def storage(self) -> Storage:
+        cfg = self.cfg
         scratchpad = Memory.view("scratchpad", cfg.scratchpad, format="packed_byte", bits=8)
         accumulator = Memory.view("accumulator", cfg.accumulator, format="bf16", bits=BF16.bits)
-        limit = TransferLimit(DMA_MAX_BYTES, DMA_ALIGNED_TO, DMA_ALIGNED_TO)
-        return SoftwareTarget(
-            "mx_gemmini", isa, memories=(scratchpad, accumulator),
-            dot=self.matrix_units(MatrixOperands(scratchpad, None, accumulator)),
-            # ReservationStation.scala holds a load only until the loads before it have issued, not finished, so two
-            # loads into the same rows may land in either order. A fence, or a command that uses the rows, orders them.
-            # It compares local rows only, so a load and a store of the same host bytes need a fence in between.
-            movers=(Mover("dma", limit, limit, unordered=("load", "store")),), programming=PROGRAMMING,
-            unresolved=("The source host profile specifies accumulator row capacity but not its bank partition.",
-             "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
-             "Native projection uses separate scale and codebook windows per loop half. See "
-             "config.py for limits. The physical scale banks do not define the logical window mapping "
-             "or arbitration. The minimum tile-storage check covers the matrix data tiles.",
-             "The native projection uses hardware-loop instructions. These are description data, not a "
-             "new Merlin backend.",
-             "Bind the selected MX hardware implementation and memory visibility before claiming device "
-             "execution.",
-             "The DMA row bound omits the accumulator-type row LoadController.scala also admits; state "
-             "the accumulator type's width to widen it."),
-            storage={"scale_memory": config.SCALE_MEMORY},
-        )
+        return Storage((scratchpad, accumulator), managed={"scale_memory": config.SCALE_MEMORY})
 
-    def traffic(self) -> Record:
-        """Project the selected ISA into command, transfer and local storage views."""
-        cfg, isa = self.cfg, self.isa
-        instructions = isa.build()
-        port = Traffic(instructions, COMMAND_ALIASES)
-        configure(port)
-        transfers(port, instructions)
-        launches = Launches.bind(isa.controllers, PRODUCT, LOOP_WS=matrix(), LOOP_CONV_WS=convolution())
-        port.group("compute", PRODUCT.first, PRODUCT.reuse)
+    def transfers(self) -> Transfers:
+        # The reservation station compares local rows only. Overlapping host bytes require a fence.
+        limit = TransferLimit(DMA_MAX_BYTES, DMA_ALIGNED_TO, DMA_ALIGNED_TO)
+        return Transfers((Mover("dma", limit, limit, unordered=("load", "store")),))
+
+    def compute(self) -> Compute:
+        isa, dim = self.isa, self.cfg.dim
+        array = MatrixEngine(
+            isa=isa, launch=isa["LOOP_WS"], result=BF16_RESULT,
+            operands=MatrixOperands(self.memory["scratchpad"], None, self.memory["accumulator"]),
+            state={"configure": isa["CONFIG"]},
+            settings={
+                "bind_scales": isa["LOOP_WS_CONFIG_SCALES"],
+                "bind_scale_strides": isa["LOOP_WS_CONFIG_SCALE_STRIDES"],
+                "bounds": isa["LOOP_WS_CONFIG_BOUNDS"],
+                "operands": isa["LOOP_WS_CONFIG_ADDRS_AB"],
+                "result": isa["LOOP_WS_CONFIG_ADDRS_DC"],
+                "operand_strides": isa["LOOP_WS_CONFIG_STRIDES_AB"],
+                "result_stride": isa["LOOP_WS_CONFIG_STRIDES_DC"],
+            },
+        )
+        packed = (2 * dim, 2 * dim, SCALE_BLOCK)
+        return Compute((
+            array.bind("projection", (dim,) * 3, math=nums.FP8_PRODUCT, retained=("rhs",)),
+            array.bind("matmul_fp4", packed, math=nums.FP4_PRODUCT),
+            array.bind("matmul_fp6_lut", packed, math=nums.LUT_PRODUCT,
+                       state={"load_activation_codebooks": isa["MX_LOAD_LUT"]},
+                       settings={"bind_weight_codebooks": isa["LOOP_WS_CONFIG_LUTS"]}),
+        ))
+
+    def execution(self) -> Execution:
+        return Execution(fenced_queues(
+            ingress="rocc_ready_valid",
+            store_state=(
+                "A store reads the output format and CONFIG_SCALE_MEM state last issued before it: the RTL "
+                "applies a CONFIG execute or CONFIG_SCALE_MEM from the host after the older stores that read it "
+                "and before the younger ones. The codebook flag is outside this order: a host MX_LOAD_LUT or "
+                "MX_LUT_DISABLE changes it when it is dispatched."
+            ),
+            host_visibility="Fence before host observation. Bind the selected MX hardware and platform completion event.",
+        ))
+
+    def interface(self) -> Interface:
+        """Issue paths and visibility of resident codes, scales and readout."""
+        bus = BlockPort(self.isa, COMMAND_ALIASES, PRODUCT)
+        configure(bus)
+        host_transfers(bus)
         direct = requires(skip_stages=SKIP.mask("A", "B", "D"), spad_only=1, transpose_a=0,
                           transpose_b=0, activation=0, full_c=0, resadd=0)
-        port.launch(
-            launches, settings=("LOOP_WS_CONFIG_SPAD_AB", "LOOP_WS_CONFIG_BOUNDS"), operand_only=("LOOP_WS",),
+        launches = bus.launch(
+            {"LOOP_WS": matrix(), "LOOP_CONV_WS": convolution()},
+            settings=("LOOP_WS_CONFIG_SPAD_AB", "LOOP_WS_CONFIG_BOUNDS"),
             LOOP_WS=action("product", "accumulate", destination="c_spad_row", advance="inc_acc_address",
                            tiled="reuse_tiled", when=direct),
         )
-        vector = scalar_vpu_binding(instructions)
-        port.add("compute", "VPU_EXEC", local=vector.effect, operation=vector.operation)
-        quant = BlockOutputs.from_command(instructions, "SPAD_REQUANT", elements=SCALE_BLOCK)
-        port.add("compute", "SPAD_REQUANT",
-                 local=quant.local(LOCAL, group=sw.scale_block, width=sw.mesh_dim, input_bytes=size.bf16),
-                 writes=quant.aligned_scales(sw.scale_block, beat=config.SCALE_DMA_BYTES),
-                 operation=action("requantize", "tiled", "m", "n", "resident"))
-        port.group("sync", "QUEUE_FREE")
-        port.add("control", "FLUSH_CMD", operation=action("reset"))
-        port.group("control", "CLKGATE_EN", "COUNTER_OP")
-
-        if isa.encoding is None:
-            raise ValueError("missing instruction encoding")
-        return config.HOST.traffic(
-            isa.encoding.rocc, row="_row", select="_is_accumulator", garbage="_garbage",
-            memories={"scratchpad": cfg.scratchpad.rtl, "accumulator": cfg.accumulator.rtl},
-            block_object=config.IMAGE.bind(quant),
-            dataflow=dict(protocol=_block_storage(port.operations), profile="mx.e4m3_spad.v1",
-                          model_limits=config.MODEL_LIMITS),
-            effect_sources=config.EFFECT_SOURCES,
-            effect_memories={LOCAL: dict(rtl=cfg.scratchpad.rtl, rows="config.SCRATCHPAD_ROWS", row_bytes=ROW_BYTES)},
-            config_banks={"CONFIG_CMD.load": "stream", "CONFIG_CMD.execute": "strides_only"},
-            **port.views(launches),
-        )
-
-    def matrix_units(self, operands: MatrixOperands) -> tuple[MatrixCapability, ...]:
-        cfg = self.cfg
-
-        def unit(name: str, tile: tuple[int, int, int], equation: str, retained: tuple[str, ...] = (),
-                 codebooks: bool = False) -> MatrixCapability:
-            return MatrixCapability(name, tile, operands, equation, BF16_RESULT, retained=retained,
-                                    loop=self.projection_inputs(codebooks=codebooks), indexing=PRODUCT_INDEXING)
-
-        single, packed = (cfg.dim,) * 3, (2 * cfg.dim, 2 * cfg.dim, SCALE_BLOCK)
-        return (
-            unit("projection", single, "mx_fp8", retained=("rhs",)),
-            unit("matmul_fp4", packed, "mx_fp4"),
-            unit("matmul_fp6_lut", packed, "mx_fp6_lut", codebooks=True),
-        )
-
-    def projection_inputs(self, *, codebooks: bool) -> tuple[tuple[str, Step], ...]:
-        """The controller samples these settings on launch. The agent schedules their writers."""
-        state = {"configure": "CONFIG"}
-        tables = {}
-        if codebooks:
-            state["load_activation_codebooks"] = "MX_LOAD_LUT"
-            tables["bind_weight_codebooks"] = "LOOP_WS_CONFIG_LUTS"
-        return self.isa.launch_inputs(
-            "LOOP_WS", state=state, **tables,
-            bind_scales="LOOP_WS_CONFIG_SCALES", bind_scale_strides="LOOP_WS_CONFIG_SCALE_STRIDES",
-            bounds="LOOP_WS_CONFIG_BOUNDS", operands="LOOP_WS_CONFIG_ADDRS_AB", result="LOOP_WS_CONFIG_ADDRS_DC",
-            operand_strides="LOOP_WS_CONFIG_STRIDES_AB", result_stride="LOOP_WS_CONFIG_STRIDES_DC",
+        bus.vector(scalar_vpu_binding(self.isa))
+        return BlockStream(
+            bus=bus, host=config.HOST, image=config.IMAGE, launches=launches,
+            local=LocalAddress(row="_row", select="_is_accumulator", garbage="_garbage"),
+            memories={"scratchpad": self.cfg.scratchpad.rtl, "accumulator": self.cfg.accumulator.rtl},
+            conversion=BlockConversion(
+                instruction=self.isa["SPAD_REQUANT"], elements=SCALE_BLOCK, group=sw.scale_block,
+                width=sw.mesh_dim, input_bytes=size.bf16, tiled="tiled", resident="resident",
+            ),
+            product=ResidentProduct(
+                format=FP8_SINGLE, encoding="E4M3", scale_encoding="E8M0", dma_alignment=32,
+                outputs={layouts.MX_FP8: "tiled E4M3", FULL_PRECISION: "BF16"},
+                accumulator_group=2, accumulator_bits=64, left_base="A_spad", right_end="B_spad_end",
+                unused_addresses=("A_lut", "B_lut", "A_scale", "B_scale"),
+            ),
+            profile="mx.e4m3_spad.v1", limits=config.MODEL_LIMITS, sources=config.EFFECT_SOURCES,
+            buffer=LOCAL, backing="scratchpad", rows="config.SCRATCHPAD_ROWS", row_bytes=ROW_BYTES,
         )
 
     def configuration_inputs(self) -> Record:
         return {"native_projection": config.loop_resources(self.cfg, SELECTED.elements_per_byte)}
 
-    def apply_profile(self, record: Record, profile: Record) -> None:
-        selected = config.select_vpu(record, self.cfg, profile)
-        arithmetic = SCALAR_VPU_ARITHMETIC
-        if arithmetic.format != BF16:
-            raise ValueError("MX scalar VPU arithmetic requires BF16")
-        scalar_vpu_binding(record["isa"]["instructions"]).binding.bind(
-            record, mapping="vpu_scalar", semantics="scalar_bf16", arithmetic=arithmetic, format_name="bf16",
-            memory="scratchpad", columns=self.cfg.scratchpad.lanes(BF16.bits), tile_rows=self.cfg.dim,
-        )
-        selected.bind(record, "mx_vpu_profile")
+    def profile(self, profile: Record) -> Option:
+        selected = config.select_vpu(self.cfg, profile)
+        vpu = scalar_vpu_binding(self.isa)
+        return Option("mx_vpu_profile", selected, (
+            vpu.mapping("vpu_scalar", semantics="scalar_bf16", tile_rows=self.cfg.dim),
+        ))
 
 
-v = Symbols()  # Names resolved against the active command, ISA settings and earlier equations.
+# Shared geometry and state sampled by both hardware sequencers.
+v = Symbols()
 sw, size = v.sw, v.bytes
 dim = sw.mesh_dim
 D = v.DIM
@@ -182,29 +164,29 @@ load, store = v.CONFIG_CMD.load, v.CONFIG_CMD.store
 scales = v.CONFIG_SCALE_MEM
 
 
-def _geometry() -> Record:
-    return dict(
+def _geometry() -> Equations:
+    return Equations(
         DIM=dim, dma_bytes=Formula.constant(DMA_MAX_BYTES), addr_bits=Formula.constant(40),
         acc_bytes=v.config.ACCUMULATOR_ROW_BYTES // D,
     )
 
 
-def _blocks() -> Record:
+def _blocks() -> Equations:
     def capacity(width: Formula) -> Formula:
         return maximum(v.dma_bytes // (v.DIM * width), 1)
 
-    return dict(block_len=capacity(size.operand), block_len_acc=capacity(v.acc_bytes))
+    return Equations(block_len=capacity(size.operand), block_len_acc=capacity(v.acc_bytes))
 
 
-def _readout(*, split: bool) -> Record:
+def _readout(*, split: bool) -> Equations:
     """A stride-only update retains the previous execution mode."""
-    cfg = v.CONFIG_CMD.execute.strides_only0
+    cfg = OUTPUT_MODE.fields
 
     def quad(fmt: Formula, alt: Formula) -> Formula:
         direct = all_of(fmt == layouts.MX_FP6, negate(v.uselut))
         return all_of(any_of(fmt != layouts.MX_FP8, alt), negate(direct))
 
-    mode = dict(
+    mode = Equations(
         fmt_a=cfg.a_format,
         fmt_w=cfg.b_format,
         alt=cfg.alt_format,
@@ -222,24 +204,24 @@ def _readout(*, split: bool) -> Record:
             all_of(v.out_format == layouts.MX_FP8, negate(v.alt)),
             all_of(v.out_format == layouts.MX_FP6, negate(v.uselut)),
         )
-    return dict(mode, S=store.byte_stride)
+    return Equations(mode, S=store.byte_stride)
 
 
-def _scale_walk() -> Record:
+def _scale_walk() -> Equations:
     rows, cols = v.scale_tiles_i, v.scale_tiles_j
     groups = cols * (1 + v.weight_quad) * dim // sw.scale_block
-    return dict(
+    return Equations(
         walk_rows=(1 - v.act_quad) * ceil_div(rows, 2) + v.act_quad * rows,
         walk_bytes=maximum(groups * v.walk_rows * 2 * dim, cols // 2 * rows * dim),
     )
 
 
-def _configured_scales() -> Record:
-    return dict(scale_base=scales.dram, scale_tiles_i=scales.i, scale_tiles_j=scales.j, **_scale_walk())
+def _configured_scales() -> Equations:
+    return Equations(Equations(scale_base=scales.dram, scale_tiles_i=scales.i, scale_tiles_j=scales.j), _scale_walk())
 
 
-def _store_mode() -> Record:
-    return dict(**_readout(split=True), **_configured_scales(), paired=negate(v.act_quad), P=(1 + v.paired) * v.S)
+def _store_mode() -> Equations:
+    return Equations(_readout(split=True), _configured_scales(), paired=negate(v.act_quad), P=(1 + v.paired) * v.S)
 
 
 def _store_port(split: Formula, second: Formula, *, when: Formula | None = None) -> PairedRows:
@@ -286,9 +268,16 @@ _seed = _grid.port("out", "D", Address(v.D), stride=v.D_stride, pitch=Bytes(load
                    when=v.loads_D, requires=v.low_d == load.stream2.shrunk)
 
 
-def _paired_tiles() -> Record:
+BURSTS = Bursts({
+    "LOAD_CMD": (_a, v.block_len),
+    "LOAD2_CMD": (_b, v.block_len),
+    "LOAD3_CMD": (_seed, v.low_d * v.block_len + (1 - v.low_d) * v.block_len_acc),
+})
+
+
+def _paired_tiles() -> Equations:
     """A pair shares one row or column iteration. Odd edges add padding."""
-    return dict(
+    return Equations(
         narrow_act=any_of(v.act_quad, v.A_lut != 0),
         narrow_type=any_of(v.weight_quad, v.B_lut != 0),
         shared=all_of(negate(v.narrow_act), negate(v.narrow_type)),
@@ -314,9 +303,9 @@ def _paired_tiles() -> Record:
     )
 
 
-def _stage_enables() -> Record:
+def _stage_enables() -> Equations:
     """Skip flags, nonzero addresses and the destination select active stages."""
-    return dict(
+    return Equations(
         loads_A=all_of(v.A != 0, negate(v.skip_A)),
         loads_B=all_of(v.B != 0, negate(v.skip_B)),
         loads_D=all_of(v.D != 0, negate(v.skip_D)),
@@ -332,10 +321,10 @@ def _stage_enables() -> Record:
     )
 
 
-def _matrix_scales() -> Record:
+def _matrix_scales() -> Equations:
     """The scale controller takes the live loop shape only on a managed product."""
     managed = all_of(v.scale_managed, v.executes)
-    return dict(
+    return Equations(
         G=bits(scales.lut_log2_rows, 0, 5),
         lut_bits_a=_lut_width(v.fmt_a),
         lut_bits_b=_lut_width(v.fmt_w),
@@ -371,12 +360,11 @@ def matrix() -> Launch:
     )
     return Launch(
         source="LoopMatmul.scala (gemmini 6ef699ba)", inputs=ports,
-        constants=dict(_geometry(), T=maximum(sw.scale_block // D, 1)),
+        constants=Equations(_geometry(), T=maximum(sw.scale_block // D, 1)),
         equations=(
-            dict(kmix=v.LOOP_WS_CONFIG_KMIX, akmix=v.LOOP_WS_CONFIG_KMIX_A), SKIP.decode(prefix="skip_"),
+            Equations(kmix=v.LOOP_WS_CONFIG_KMIX, akmix=v.LOOP_WS_CONFIG_KMIX_A), SKIP.decode(prefix="skip_"),
             _readout(split=True), _paired_tiles(), _blocks(),
-            dict(A_blocks=_a.burst(v.block_len), B_blocks=_b.burst(v.block_len),
-                 D_blocks=_seed.burst(v.low_d * v.block_len + (1 - v.low_d) * v.block_len_acc)),
+            BURSTS.equations,
             _stage_enables(), _matrix_scales(), _scale_walk(),
         ),
         reads=matrix_reads(), writes=matrix_writes(),
@@ -386,9 +374,7 @@ def matrix() -> Launch:
         counts=dict(
             MX_LOAD_SCALES=v.A_scales_loaded + v.scale_managed,
             MX_LOAD_LUT=(v.A_lut != 0) + (v.B_lut != 0),
-            LOAD_CMD=_a.requests(v.A_blocks),
-            LOAD2_CMD=_b.requests(v.B_blocks),
-            LOAD3_CMD=_seed.requests(v.D_blocks),
+            **BURSTS.counts,
             CONFIG_SCALE_MEM=v.executes * v.scale_managed,
             **PRODUCT.stationary(_grid.domain, "rhs", enabled=v.executes),
             STORE_CMD=v.stores_C * v.iter_I * v.iter_J,
@@ -403,7 +389,7 @@ def matrix() -> Launch:
 
 def matrix_reads() -> Record:
     return footprint(
-        *_a.regions(v.A_blocks), *_b.regions(v.B_blocks), *_seed.regions(v.D_blocks),
+        *BURSTS.regions(),
         _scale_region("A scales", v.A_scale, v.A_scale_row, v.A_scale_stride, v.A_scales_loaded),
         _scale_region("B scales", v.B_scale, v.B_scale_row, v.B_scale_stride, v.scale_managed),
         _book_region("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
@@ -462,10 +448,10 @@ def convolution() -> Launch:
         source="LoopConv.scala (gemmini 6ef699ba)", inputs=ports,
         constants=_geometry(),
         equations=(
-            dict(lpad=padding.left_pad, dpad=padding.down_pad, upad=padding.up_pad, rpad=padding.right_pad,
+            Equations(lpad=padding.left_pad, dpad=padding.down_pad, upad=padding.up_pad, rpad=padding.right_pad,
                  kernel_dilation=strides.kernel_dilation),
             _store_mode(),
-            dict(irows_unpadded=extent(v.orows, v.krows, v.upad, v.dpad),
+            Equations(irows_unpadded=extent(v.orows, v.krows, v.upad, v.dpad),
                  icols_unpadded=extent(v.ocols, v.kcols, v.lpad, v.rpad)),
             _blocks(), _convolution_counts(),
         ),
@@ -486,8 +472,8 @@ def convolution() -> Launch:
     )
 
 
-def _convolution_counts() -> Record:
-    return dict(
+def _convolution_counts() -> Equations:
+    return Equations(
         pixels_per_row_eff=maximum(v.pixels_per_row, 1),
         bias_och_step=minimum(v.pochs, v.block_len_acc * D),
         weight_och_step=minimum(v.pochs, v.block_len * D),
@@ -505,17 +491,17 @@ def convolution_reads() -> Record:
                    (v.in_rows, v.in_cols, v.in_stride), Bytes(size.operand))
     weights = Window((v.krows, v.kcols, v.kchs, v.pochs),
                      (v.kernel_dim, v.in_channels, v.weight_stride), Bytes(size.operand))
+    depthwise = Transfer(
+        "weights depthwise", Address(v.weights), Bytes(minimum(v.pochs, v.block_len * D) * size.operand),
+        Rows(minimum(D, v.kchs)), Bytes(size.operand),
+        repeat=((Rows(v.krows), Bytes(v.kernel_dim * size.operand)), (Rows(v.kcols), Bytes(size.operand))),
+    )
     return footprint(
-        image.transfer("input", Address(v.input)).record(
-            when=v.input != 0,
+        image.transfer("input", Address(v.input)).when(v.input != 0,
             requires=all_of(negate(v.downsample), v.irows_unpadded > 0, v.icols_unpadded > 0,
                             v.kchs > 0, image.last.value < OFFSET_LIMIT)),
-        weights.transfer("weights", Address(v.weights)).record(
-            when=all_of(v.weights != 0, negate(v.depthwise))),
-        Transfer("weights depthwise", Address(v.weights), Bytes(minimum(v.pochs, v.block_len * D) * size.operand),
-            Rows(minimum(D, v.kchs)), Bytes(size.operand),
-            repeat=((Rows(v.krows), Bytes(v.kernel_dim * size.operand)), (Rows(v.kcols), Bytes(size.operand)))).record(
-            when=all_of(v.weights != 0, v.depthwise)),
+        weights.transfer("weights", Address(v.weights)).when(all_of(v.weights != 0, negate(v.depthwise))),
+        depthwise.when(all_of(v.weights != 0, v.depthwise)),
         walk("bias", v.bias, width=Bytes(v.pochs * v.acc_bytes), when=all_of(v.bias != 0, negate(v.no_bias))),
         requires=all_of(v.batches > 0, v.pochs > 0, v.input < 1 << v.addr_bits,
                         v.weights < 1 << v.addr_bits, v.bias < 1 << v.addr_bits))
@@ -554,86 +540,53 @@ def _load_mode() -> tuple[Formula, ...]:
             negate(v.destination_garbage), load.stream0.pixel_repeats == 1)
 
 
-def configure(port: Traffic) -> None:
+def configure(bus: BlockPort) -> None:
     execute = requires(
         "execute", ws=1, a_stride=1, c_stride=1, strides_only=0, lut=0, alt_format=0,
         weight_alt_xor=0, a_format=0, b_format=0, transpose_a=0, transpose_b=0, activation=0,
     )
-    setting = action("configuration")
-    port.add("config", "CONFIG_CMD", local={}, operation=dict(forms=dict(
-        load=setting, store=setting, execute=action("configure", when=execute, output="execute.out_format"),
-    )))
-    port.add("config", "CONFIG_SCALE_MEM", local={},
-             operation=action("select", "i", "j", "k", "resident", left="act_half", right="weight_half",
-                              when=requires(managed=0, act_in_place=0)))
-    port.group("config", "MX_SCALE_FMT", "MX_LUT_DISABLE")
+    bus.setting(bus.isa["CONFIG"], retained=(OUTPUT_MODE,),
+                execute=action("configure", when=execute, output="execute.out_format"))
+    isa = bus.isa
+    bus.select(isa["CONFIG_SCALE_MEM"], "i", "j", "k", "resident",
+               left="act_half", right="weight_half", when=requires(managed=0, act_in_place=0))
+    bus.controls(reset=isa["FLUSH"], wait=isa["QUEUE_FREE"],
+                 settings=(isa["MX_SCALE_FMT"], isa["MX_LUT_DISABLE"]),
+                 other=(isa["CLKGATE_EN"], isa["COUNTER_OP"]))
 
 
-def transfers(port: Traffic, instructions: list[Record]) -> None:
-    inp = RowDMA.derive(cases(instructions, "MVIN"), direction="load", memory="scratchpad",
-                        setting=("load", 0), port=load.stream0)
-    out = RowDMA.derive(cases(instructions, "MVOUT"), direction="store", memory="scratchpad",
-                        setting=("store",), port=store)
-    end = inp.address + (inp.rows - 1) * inp.pitch + inp.columns
-    scale_end = v.dram + (maximum(v.rows, 1) - 1) * maximum(v.pitch, v.row_bytes) + v.row_bytes
-    port.add("load", "LOAD_CMD",
-        local=inp.local(LOCAL, requires=all_of(*_load_mode(), inp.rows <= sw.mesh_dim),
-                        copy_fields=(load.stream0.shrunk, load.stream0.scale)),
-        operation=action("codes", base=str(inp.row)),
-        reads=footprint(
-            inp.host("scratchpad tile", Bytes(size.operand)).record(),
-            requires=all_of(*_load_mode(), inp.rows > 0, inp.rows <= sw.mesh_dim,
-                            inp.columns > 0, inp.columns <= sw.mesh_dim, inp.address > 0, end <= ADDRESS_LIMIT)),
-    )
-    port.group("load", "LOAD2_CMD", "LOAD3_CMD")
-    port.add("load", "MX_LOAD_SCALES", local=dict(scope="operand_only"),
-        operation=action("scales", "gated", "destination", "select", width="row_bytes"),
-        reads=footprint(
-            Transfer("E8M0 scale DMA", Address(v.dram), Bytes(v.row_bytes // 8 * 8),
-                Rows(maximum(v.rows, 1)), Bytes(v.pitch + (v.pitch == 0) * (v.row_bytes // 8 * 8))).record(),
-            requires=all_of(v.dram % 8 == 0, v.pitch % 8 == 0, v.destination % 8 == 0,
-                            v.row_bytes >= 8, scale_end <= ADDRESS_LIMIT)),
-    )
-    port.add("load", "MX_LOAD_LUT", reads=footprint(
-            _book_region("codebooks", v.dram, v.books, v.entry_bits),
-            requires=all_of(v.books > 0, v.entry_bits == FP6_LUT.operand.bits, negate(v.gated), negate(v.half_mode))),
-    )
-    port.add("store", "STORE_CMD",
-        local=out.local(LOCAL, requires=all_of(negate(v.source_is_accumulator), negate(v.source_garbage),
-                                               store.pool_stride == 0, store.pool_size == 0)),
-        operation=action("readout", width=str(out.columns), base=str(out.row), rows=str(out.rows)),
+def host_transfers(bus: BlockPort) -> None:
+    isa = bus.isa
+    bus.codes(isa["MVIN"], label="scratchpad tile", memory="scratchpad", buffer=LOCAL,
+              port=load.stream0, width=dim, element=Bytes(size.operand), when=_load_mode(),
+              copy=(load.stream0.shrunk, load.stream0.scale), address_limit=ADDRESS_LIMIT)
+    bus.planes(isa["MX_LOAD_SCALES"], label="E8M0 scale DMA", address_limit=ADDRESS_LIMIT)
+    bus.read(isa["MX_LOAD_LUT"], footprint(
+        _book_region("codebooks", v.dram, v.books, v.entry_bits),
+        requires=all_of(v.books > 0, v.entry_bits == FP6_LUT.operand.bits, negate(v.gated), negate(v.half_mode)),
+    ))
+    out = bus.store(isa["MVOUT"], memory="scratchpad", setting="store", port=store)
+    bus.readout(isa["MVOUT"], out, buffer=LOCAL,
+        when=all_of(negate(v.source_is_accumulator), negate(v.source_garbage),
+                    store.pool_stride == 0, store.pool_size == 0),
         writes=footprint(
             Transfer("scratchpad rows", Address(out.address), Bytes(v.c),
-                Rows(v.n), Bytes(v.S)).record(
-                when=negate(v.from_acc), requires=v.c <= 64),
+                Rows(v.n), Bytes(v.S)).when(negate(v.from_acc), requires=v.c <= 64),
             *_store_port(v.paired, all_of(v.from_acc, v.c == sw.mesh_dim, v.apart), when=v.from_acc).pair(
                 "accumulator rows", Address(out.address), v.n, requires=all_of(v.c >= 1, v.c <= sw.mesh_dim)),
             _scale_words(all_of(v.from_acc, negate(v.bf16))),
             requires=store.pool_size == 0,
-            values=dict(
+            values=Equations(
                 from_acc=v.source_is_accumulator,
                 n=out.rows, c=out.columns,
                 **_store_mode(),
             ),
         ),
     )
-    port.group("move", PRODUCT.setup)
-    port.add("move", "STORE_SPAD_CMD", writes=footprint(
+    bus.move(isa["STORE_SPAD"], writes=footprint(
             _scale_words(all_of(v.from_acc, negate(v.bf16))),
-            values=dict(from_acc=v.source_is_accumulator, **_readout(split=False), **_configured_scales()),
+            values=Equations(from_acc=v.source_is_accumulator, **_readout(split=False), **_configured_scales()),
         ),
-    )
-
-
-def _block_storage(operations: Record) -> Record:
-    """Direct tiled launches with paired code and scale banks."""
-    return dict(
-        format=FP8_SINGLE.operand.name, config_code=FP8_SINGLE.config_code,
-        encoding="E4M3", scale_encoding="E8M0", dma_alignment=32,
-        outputs={str(layouts.MX_FP8): "tiled E4M3", str(FULL_PRECISION): "BF16"},
-        accumulator_group=2, accumulator_bits=64, product_stage=PRODUCT.setup,
-        left_base="A_spad", right_end="B_spad_end", unused_addresses=["A_lut", "B_lut", "A_scale", "B_scale"],
-        commands=operations,
     )
 
 

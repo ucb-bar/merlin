@@ -16,6 +16,7 @@ from merlin.contracts.views import Numerics, Record
 from .config import CONFIG
 
 E4M3 = BinaryFloat("fp8.e4m3.raw", exponent_bits=4, fraction_bits=3, bias=7)
+FP32 = BinaryFloat("fp32.raw", exponent_bits=8, fraction_bits=23, bias=127)
 BF16 = BinaryFloat("bf16.raw", exponent_bits=8, fraction_bits=7, bias=127)
 OPERAND, ACCUMULATOR = E4M3.record(), BF16.record()
 # Encoded BF16 constants. Clamp exp inputs at -128 to prevent wrap on masked lanes.
@@ -112,7 +113,7 @@ class AtlasMath:
             "product_rounding": "accumulator_format", "rounding": "rne",
             **sequential_reduction(cadence="per_step"),
             "conversion_contract": {
-                "bf16_readout": {"result": "fp32.raw", "rule": "preserve BF16 bits in FP32 bits 31:16"},
+                "bf16_readout": {"result": FP32.name, "rule": "preserve BF16 bits in FP32 bits 31:16"},
                 "bf16_pack_exact": {
                     "allow_positive_zero": True, "bf16_exponent": [1, 254],
                     "bf16_fraction_low_zero_bits": PACK_DROPPED_FRACTION_BITS, "packed_exponent": [low, high],
@@ -205,20 +206,21 @@ FUNCTIONS = {row["name"]: row for row in (relu, pack, pack_scaled, exponent, pow
 # word for both signs of every input, including negative zero and NaN words.
 TABLES = bf16_tables(
     sign_insensitive=("square", "sqrt"),
+    exp="2a7c2926e33679d733be4da69c15e9bdd790c9399dcefdbfaa4bc5059a34b59c",
+    reciprocal="c61286dc1754fcd6be2cb578042df5162395050ae300f064206863060e2c0109",
+    square="6f08614d1fe61cbfd7b4f4275808cf1b5e79c4da403194fb08b9a98965ddba17",
+    sqrt="7bd5222d1e3af2b82b6a5fc56c3c763fc8d1aa231bd8104790368c663148eed9",
+    tanh="b3aa936ac8b5591f3cf38ded8b7d383b9c6729a3ab304d0b53f029af55accbc6",
+    sin="4d79d2af9d2cf5fe6f843356e3fd35dd76414dbd6990c2666c2ddda4b1e9e925",
+    cos="0e3fd07a75e0c0dd99727787e388a956fb74b2493da2dc5a47116796692e754d",
     exp2="5e3f0205d1ea7112de5cb0579c6940c01cba4be054aaf3c407325c81911c90c7",
     cube="8c1b2ee7b0ff3607f0f8beeea65a102f8dc7c58982fab8090ff291016833625d",
     log2="0a375259239eacf82dfb86f7ff3ecd258e6ac41402adacfe28347dbb4aea7a6a",
-    sin="4d79d2af9d2cf5fe6f843356e3fd35dd76414dbd6990c2666c2ddda4b1e9e925",
-    cos="0e3fd07a75e0c0dd99727787e388a956fb74b2493da2dc5a47116796692e754d",
-    tanh="b3aa936ac8b5591f3cf38ded8b7d383b9c6729a3ab304d0b53f029af55accbc6",
-    square="6f08614d1fe61cbfd7b4f4275808cf1b5e79c4da403194fb08b9a98965ddba17",
-    sqrt="7bd5222d1e3af2b82b6a5fc56c3c763fc8d1aa231bd8104790368c663148eed9",
-    exp="2a7c2926e33679d733be4da69c15e9bdd790c9399dcefdbfaa4bc5059a34b59c",
-    reciprocal="c61286dc1754fcd6be2cb578042df5162395050ae300f064206863060e2c0109",
 )
 
 ELEMENTWISE = dict(
-    **TABLES,
+    relu=lane_function("clear_negative_bf16", "relu", "result"),
+    pack_fp8=lane_function("scaled_e4m3_rne", "pack", "operand"),
     peak=lane("row_max_total_broadcast"),
     sum=lane("row_sum_f32_tree_broadcast", rounding="nearest_even", nan=NAN),
     maximum=lane("maximum"),
@@ -226,8 +228,7 @@ ELEMENTWISE = dict(
     subtract=lane("subtract", rounding="truncate", nan=NAN),
     scale=lane("multiply", rounding="nearest_even", nan=NAN),
     bias=lane("add", rounding="truncate", nan=NAN),
-    relu=lane_function("clear_negative_bf16", "relu", "result"),
-    pack_fp8=lane_function("scaled_e4m3_rne", "pack", "operand"),
+    **TABLES,
     peak_exponent=lane_function("finite_peak_exponent", "exponent", "exponent", reduction="maximum"),
     pack_scaled=lane_function("exponent_scaled_e4m3_rne", "pack_scaled", "operand"),
     power_of_two=lane_function("power_of_two_bf16", "power", "result", input_format="exponent"),
@@ -253,6 +254,10 @@ for kind in ("fill_all", "fill_row", "fill_col", "fill_one"):
     DIRECT[kind] = lane(kind)
 
 
+SYSTOLIC = "fp8_bf16_systolic"
+TREE = "anchored_dot"
+
+
 def numerics(tile: int = CONFIG.tile) -> Numerics:
     math = AtlasMath(tile)
     return numerical_contract(
@@ -260,12 +265,12 @@ def numerics(tile: int = CONFIG.tile) -> Numerics:
         formats=dict(operand=OPERAND, partial_sum=ACCUMULATOR, accumulator=ACCUMULATOR,
                      result=ACCUMULATOR, exponent=EXPONENT),
         functions=FUNCTIONS,
-        reductions=dict(
-            fp8_bf16_systolic=external_reduction(
+        reductions={
+            SYSTOLIC: external_reduction(
                 unsupported="FP8/BF16 matrix arithmetic is not implemented by the public integer reference."),
-            anchored_dot=external_reduction(
+            TREE: external_reduction(
                 policy=math.mxu1, unsupported="Uses the anchored instruction oracle supplied by the backend."),
-        ),
+        },
         policy=math.policy,
         elementwise=ELEMENTWISE,
         unresolved=("Other vector numerics and application quality limits are not migrated.",),

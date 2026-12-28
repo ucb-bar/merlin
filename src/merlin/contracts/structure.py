@@ -22,13 +22,31 @@ def _software_class(tree: ast.Module) -> ast.ClassDef | None:
 
 
 def _check_software(path: Path, tree: ast.Module, node: ast.ClassDef, prefix: str) -> None:
-    base = f"Software[{prefix}Config, {prefix}ISA]"
-    if node.name != prefix + "Software" or [ast.unparse(b) for b in node.bases] != [base]:
+    bases = [ast.unparse(b) for b in node.bases]
+    modern = any(b.startswith("Architecture[") for b in bases)
+    parent = "Architecture" if modern else "Software"
+    source = "merlin.contracts.architecture" if modern else "merlin.contracts.programming"
+    base = f"{parent}[{prefix}Config, {prefix}ISA]"
+    if node.name != prefix + "Software" or bases != [base]:
         raise ValueError(f"{path}:{node.lineno}: expected {prefix}Software({base})")
-    if not any(isinstance(n, ast.ImportFrom) and n.module == "merlin.contracts.programming"
-               and any(a.name == "Software" and not a.asname for a in n.names) for n in tree.body):
-        raise ValueError(f"{path}: import Software from merlin.contracts.programming")
-    for name, result in (("target", "SoftwareTarget"), ("traffic", "Record")):
+    if not any(isinstance(n, ast.ImportFrom) and n.module == source
+               and any(a.name == parent and not a.asname for a in n.names) for n in tree.body):
+        raise ValueError(f"{path}: import {parent} from {source}")
+    if modern:
+        if len(_assignment(node, "name")) != 1:
+            raise ValueError(f"{path}: name the architecture")
+        for item in ast.walk(tree):
+            if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute) and item.func.attr in {
+                "build", "record", "traffic", "roles"
+            }:
+                raise ValueError(f"{path}:{item.lineno}: Merlin assembles catalogs and projects effects")
+            if isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in {"SoftwareTarget","binding","register_effects"}:
+                raise ValueError(f"{path}:{item.lineno}: Merlin assembles catalogs and projects effects")
+            if isinstance(item, ast.FunctionDef) and item.name in ("target", "traffic", "apply_profile"):
+                raise ValueError(f"{path}: Merlin derives {item.name} from the architecture")
+    sections = ("storage", "compute", "transfers", "execution", "interface")
+    signatures = [(key, key.title()) for key in sections] if modern else [("target", "SoftwareTarget"), ("traffic", "Record")]
+    for name, result in signatures:
         methods = [m for m in node.body if isinstance(m, ast.FunctionDef) and m.name == name]
         if (len(methods) != 1 or methods[0].decorator_list or ast.unparse(methods[0].args) != "self"
                 or not isinstance(methods[0].returns, ast.Name) or methods[0].returns.id != result):
@@ -252,12 +270,13 @@ def _check_views(root, files):
     owner = _software_class(views["sw.py"])
     if owner:
         _check_software(root / "sw.py", views["sw.py"], owner, prefix)
-    software = next(n for n in (owner or views["sw.py"]).body if isinstance(n, ast.FunctionDef) and n.name == "target")
-    if (owner is None and [p.arg for p in software.args.args] != ["cfg", "isa"]) or not any(
-        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "SoftwareTarget"
-        for n in ast.walk(software)
-    ):
-        raise ValueError(f"{root / 'sw.py'}: target must construct a SoftwareTarget")
+    if owner is None or ast.unparse(owner.bases[0]).startswith("Software["):
+        software = next(n for n in (owner or views["sw.py"]).body if isinstance(n, ast.FunctionDef) and n.name == "target")
+        if (owner is None and [p.arg for p in software.args.args] != ["cfg", "isa"]) or not any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "SoftwareTarget"
+            for n in ast.walk(software)
+        ):
+            raise ValueError(f"{root / 'sw.py'}: target must construct a SoftwareTarget")
     for file, tree in views.items():
         _check_view_types(root / file, tree, prefix)
         _check_declarations(root / file, tree)
