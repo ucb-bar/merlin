@@ -67,7 +67,7 @@ def load_panel(path, *, schema=IMAGE_PANEL):
     return record, cases
 
 
-def _speedup(baseline, verdict):
+def _speedup(baseline, verdict, *, min_case_speedup=None):
     for field in ("panel_sha256", "runner_sha256", "checker_sha256"):
         if baseline.get(field) != verdict[field]:
             raise ValueError(f"image baseline differs in {field}")
@@ -78,9 +78,17 @@ def _speedup(baseline, verdict):
             or any(previous[key] != current[key] for key in ("interlocked", "timing_scope"))):
         raise ValueError("image baseline needs complete exact timing under the same model settings")
     if not verdict["passed"]:
-        return None
-    return math.exp(math.fsum(math.log(times[name] / cycles)
-                             for name, cycles in current["cycles_by_program"].items()) / len(times))
+        return
+    cycles = current["cycles_by_program"]
+    if not cycles or any(type(value) is not int or value <= 0 for value in cycles.values()):
+        raise ValueError("image speedup needs positive cycle counts for every program")
+    ratios = {name: times[name] / value for name, value in cycles.items()}
+    current.update(baseline_cycles_by_program=times, speedup_by_program=ratios,
+                   speedup=math.exp(math.fsum(map(math.log, ratios.values())) / len(ratios)))
+    if min_case_speedup is not None:
+        from merlin.oot.grading.panel import _case_floor
+
+        _case_floor(verdict, list(times), min_case_speedup)
 
 
 def check_split(development, qualification, *, schema=IMAGE_PANEL):
@@ -152,7 +160,8 @@ def write_panel(schema, design_path, cases, destination, **metadata):
                                     "design_sha256": load_design(design_path).sha256})
 
 
-def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120):
+def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, min_case_speedup=None,
+          interlocked=False, timeout=120):
     panel = Path(panel).resolve()
     record, cases = load_panel(panel)
 
@@ -161,12 +170,16 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, inte
         return load_program(bundle, program, io_only=True), hooks.recipe_of(bundle)
 
     return grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, inputs,
-                       baseline=baseline, interlocked=interlocked, timeout=timeout)
+                       baseline=baseline, min_case_speedup=min_case_speedup, interlocked=interlocked, timeout=timeout)
 
 
 def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, inputs, *,
-                baseline=None, interlocked=False, timeout=120):
+                baseline=None, min_case_speedup=None, interlocked=False, timeout=120):
     """Shared image checks for a captured workload or freshly generated evaluator inputs."""
+    if min_case_speedup is not None and (
+        not math.isfinite(min_case_speedup) or min_case_speedup <= 0 or baseline is None
+    ):
+        raise ValueError("a per-case speedup floor requires a positive finite value and complete paired timing")
     repo, out = Path(repo).resolve(), Path(out).resolve()
     design_path = Path(design_path).resolve(strict=True)
     design = load_design(design_path)
@@ -233,7 +246,7 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
     if baseline is not None:
-        verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict)
+        _speedup(json.loads(Path(baseline).read_text()), verdict, min_case_speedup=min_case_speedup)
     write_pretty_json(out / "verification.json", verdict)
     return verdict
 

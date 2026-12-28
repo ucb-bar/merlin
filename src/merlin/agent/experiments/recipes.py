@@ -109,14 +109,15 @@ def _panel(evaluation, spec):
     command, prefix = ("grade-images", "IMAGE") if image else ("grade-rv64-panel", "RV64")
     base = ["{python}", "-m", "merlin.oot"]
     grade = [*base, command, "--design", spec]
+    floor = ["--min-case-speedup", "1"] if image else []
     baseline = f"MERLIN_{prefix}_BASELINE"
     held = f"MERLIN_{prefix}_QUALIFICATION"
     tiers = [
         dict(name="format", argv=[*base, "check", "--input", "merlin.placed", "--verdict"]),
         dict(name="functional", argv=[*grade, "--verdict"]),
-        dict(name="speed", measure=True, argv=[*grade, "--baseline-env", baseline, "--verdict"]),
+        dict(name="speed", measure=True, argv=[*grade, "--baseline-env", baseline, *floor, "--verdict"]),
         dict(name="heldout", final=True, argv=[*grade, "--panel-env", held + "_PANEL",
-                                              "--baseline-env", held + "_BASELINE", "--verdict"]),
+                                              "--baseline-env", held + "_BASELINE", *floor, "--verdict"]),
     ]
     prep = {key: evaluation[key] for key in ("development", "qualification")}
     prep["files"] = evaluation["inputs"]
