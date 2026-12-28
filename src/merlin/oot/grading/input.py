@@ -28,7 +28,28 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
     lowered, host_only, search_text = None, False, None
     manifest = getattr(plan, "manifest", None)
     text = program.text
-    if getattr(manifest, "input", PREPARED) in PLACED_INPUTS and not (program.interface or forms.is_form(program.family)):
+    placed = getattr(manifest, "input", PREPARED) in PLACED_INPUTS
+    needs_lowering = placed and not (program.interface or forms.is_form(program.family))
+    profile = (env or {}).get("MERLIN_COMPILER_PROFILE", os.environ.get("MERLIN_COMPILER_PROFILE"))
+    reusable = (env or {}).get("MERLIN_REQUIRE_REUSABLE_PLAN", os.environ.get("MERLIN_REQUIRE_REUSABLE_PLAN"))
+    controls = None
+    # Preplaced inputs skip lowering, but still compile with the candidate's policy.
+    if needs_lowering or (placed and (profile or reusable == "1")):
+        try:
+            controls = hooks.load(repo, manifest)
+            if controls.problems:
+                raise hooks.HookRefusal([message for _, message in controls.problems])
+            placement = controls.plan["placement"]
+            if profile in hooks.WITHOUT_LIBRARY and controls.plan.get("transforms"):
+                raise hooks.HookRefusal(["this condition excludes optional shared library passes"])
+            if profile == "framework" and (placement.get("automatic") is not None or placement.get("shared_operands")):
+                raise hooks.HookRefusal(["this condition uses basic placement without optional optimization policies"])
+            if profile or reusable == "1":
+                if problem := hooks.production_plan_problem(controls.plan):
+                    raise hooks.HookRefusal([problem])
+        except (OSError, ValueError) as exc:
+            return f"compiler plan: {exc}"
+    if needs_lowering:
         from merlin.compiler.frontend.prepare import FrontendProgram
         from merlin.compiler.pipeline import lower_prepared
         from merlin.contracts import load_design
@@ -38,19 +59,6 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             design = load_design(path)
             if design.name != manifest.target:
                 raise ValueError(f"{path} declares {design.name}, expected {manifest.target}")
-            controls = hooks.load(repo, manifest)
-            if controls.problems:
-                raise hooks.HookRefusal([message for _, message in controls.problems])
-            profile = (env or {}).get("MERLIN_COMPILER_PROFILE", os.environ.get("MERLIN_COMPILER_PROFILE"))
-            placement = controls.plan["placement"]
-            if profile in hooks.WITHOUT_LIBRARY and controls.plan.get("transforms"):
-                raise hooks.HookRefusal(["this condition excludes optional shared library passes"])
-            if profile == "framework" and (placement.get("automatic") is not None or placement.get("shared_operands")):
-                raise hooks.HookRefusal(["this condition uses basic placement without optional optimization policies"])
-            reusable = (env or {}).get("MERLIN_REQUIRE_REUSABLE_PLAN", os.environ.get("MERLIN_REQUIRE_REUSABLE_PLAN"))
-            if profile or reusable == "1":
-                if problem := hooks.production_plan_problem(controls.plan):
-                    raise hooks.HookRefusal([problem])
             recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None
             if problems := hooks.admit_recipe(controls.schemes, recipe):
                 raise hooks.HookRefusal(problems)
@@ -98,7 +106,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
                 if manifest.outlined_dispatches or (jail is not None and program.bundle):
                     path = design_path(manifest.target, program.design, env)
                     recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None
-                    settings = _context(hooks.load(repo, manifest), load_design(path), path, text, recipe, dialects)
+                    settings = _context(controls or hooks.load(repo, manifest), load_design(path), path, text, recipe, dialects)
                     context = source.parent / "context.json"
                     context.write_text(json.dumps(settings) + "\n")
                     values["context"] = str(context)

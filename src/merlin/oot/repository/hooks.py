@@ -419,8 +419,12 @@ def _plan_part(hooks: Hooks, path: str, schema: str, field: str) -> dict | None:
 
 def production_plan_problem(plan):
     """Input-bound overrides may be replay artifacts, but cannot drive a released compiler."""
-    placement = (plan or {}).get("placement", {})
-    automatic = placement.get("automatic") or {}
+    from merlin.compiler.placement import PlacementError, _validate
+
+    placement = plan.get("placement", {})
+    if not isinstance(placement, dict):
+        return "a reusable compiler plan requires a placement object"
+    automatic = placement.get("automatic", {})
     if not isinstance(automatic, dict):
         return "a reusable compiler plan requires automatic placement to be an object"
     pinned = sorted(key for key in ("selections", "covers", "tile_reuse", "cost_models") if automatic.get(key))
@@ -428,6 +432,10 @@ def production_plan_problem(plan):
         pinned.append("sites")
     if pinned:
         return "store input-bound choices with experiment receipts and publish a reusable compiler policy: " + ", ".join(pinned)
+    try:
+        _validate(placement, placement.get("units", []))
+    except (PlacementError, TypeError, ValueError) as exc:
+        return f"invalid placement policy: {exc}"
     return ""
 
 

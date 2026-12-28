@@ -767,3 +767,17 @@ def test_a_pass_can_be_left_out_of_a_repository(tmp_path):
     hooks.without_pass(repo, "layout.propagate")
     left = hooks.load(repo, load(repo))
     assert [p.name for p in left.passes] == ["two"] and not left.plan["transforms"] and not left.problems
+
+
+def test_placed_probe_cannot_bypass_the_production_policy(tmp_path, monkeypatch):
+    repo = _iface_compiler(tmp_path / "backend", accepts=("dispatch",))
+    _edit(repo / hooks.PLAN, lambda plan: plan.update(placement={"sites": {"site0": "host"}}))
+    monkeypatch.setenv("MERLIN_REQUIRE_REUSABLE_PLAN", "1")
+    result = probe.probe(repo, count=1, seed=11)
+    assert not result.passed
+    assert "input-bound choices" in result.results[0].detail
+
+
+@pytest.mark.parametrize("automatic", [[], {"case_id": 7}, {"fusion": {"site": "site0"}}])
+def test_production_policy_rejects_undeclared_selectors(automatic):
+    assert hooks.production_plan_problem({"placement": {"automatic": automatic}})
