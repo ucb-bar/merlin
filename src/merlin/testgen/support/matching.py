@@ -16,7 +16,8 @@ from merlin.contracts.indexed import (
     sum_over,
 )
 from merlin.contracts.isa.policy import forbidden, instruction_uses
-from merlin.contracts.numerics.arithmetic import signed_dot_derivation
+from merlin.contracts.kernels import identity
+from merlin.contracts.numerics.indexed import signed_panel
 
 from .expressions import Expression, normalize
 
@@ -119,34 +120,53 @@ def _lower(graph):
 
 
 def _products(design, equations, sites, excluded):
-    """Existing signed reductions can realize a window's arithmetic. Layout is separate."""
+    """Keep proved panel arithmetic distinct from an admitted instruction or a native window."""
     candidates = []
     for eq in equations:
-        if eq.op != "sum_product" or [t.dtype for t in eq.inputs] != ["int8", "int8"]:
+        if eq.op != "sum_product" or {eq.numerical_policy, *eq.input_policies} != {"exact"}:
             continue
         result = eq.output.tensor
-        if result.dtype != "int32":
-            continue
         site = sites[result.name]
         depth = prod(axis.extent for axis in eq.axes[len(result.shape):])
-        for key in design.software["mappings"]:
-            proof = signed_dot_derivation(design, key, depth)
+        for key, mapping in design.software["mappings"].items():
             bindings = design.software.get("readout_bindings", {}).get(key, {})
-            if not proof:
-                continue
             raw = [b for b in bindings if not design.numerics["readouts"][b]["steps"]
                    and not excluded.intersection(instruction_uses(design, key, b))]
-            if raw:
-                candidates.append({"site": site.id, "mapping": key, "proof": proof,
-                                   "readouts": raw, "requires": ["tiling", "storage", "placement"]
-                                   + (["window_indexing"] if site.op == "conv2d" else [])})
+            if not raw or not (derived := signed_panel(design, key, depth)):
+                continue
+            panel, proof = derived
+            if (result.dtype != panel.output.tensor.dtype
+                    or any(a.dtype != b.dtype for a, b in zip(eq.inputs, panel.inputs, strict=True))):
+                continue
+            descriptor = panel.descriptor(key, input_storages=(mapping["operand_storage"],) * 2,
+                                          output_storage=mapping["result_storage"])
+            same = descriptor.accepts(eq.node(), eq.input_nodes())
+            rule = design.numerics["reductions"][mapping["reduction"]]
+            widths = {role: design.numerics["formats"][rule[role]]["bits"]
+                      for role in ("operand", "partial_sum", "accumulator", "result")}
+            requires = ["zero_seed", "storage", "placement", "compiler_admission"]
+            if not same:
+                requires.append("tiling")
+            if site.op == "conv2d":
+                requires.append("window_indexing")
+            if mapping["transpose_weights"]:
+                requires.append("weight_transpose")
+            if depth % mapping["tile"][2]:
+                requires.append("reduction_tail")
+            if depth > proof["panel_length"]:
+                requires.append("panel_accumulation")
+            candidates.append({
+                "site": site.id, "mapping": key, "proof": proof, "readouts": raw, "requires": requires,
+                "panel": {"equation": panel.record(), "signature": identity(panel), "tile_mnk": mapping["tile"],
+                          "signed_bits": widths, "source_matches": same},
+            })
     return candidates
 
 
 _DEFAULT_BUDGET = Budget()
 
 
-def analyze(exported, design, *, budget: Budget = _DEFAULT_BUDGET) -> dict:
+def analyze(exported, design, *, budget: Budget = _DEFAULT_BUDGET, include_graph: bool = False) -> dict:
     """Derive candidates from a real export. This does not run an OOT compiler."""
     cutoff = {"schema": "merlin.indexed_equivalence.v1", "design_sha256": design.sha256,
               "complete": False, "limit": "nodes", "matches": [], "fusion_candidates": [],
@@ -160,7 +180,7 @@ def analyze(exported, design, *, budget: Budget = _DEFAULT_BUDGET) -> dict:
     # Count uses before normalization. Unsupported consumers still keep a value live.
     shared = {n.name for n in exported.graph.nodes if len(n.users) > 1}
     preserve = {key for key, node in sites.items() if node.id in graph.outputs or node.id in shared}
-    report = discover_indexed(design, equations, preserve, budget)
+    report = discover_indexed(design, equations, preserve, budget, include_graph=include_graph)
     excluded = set(forbidden(design))
     for match in report["matches"]:
         node = sites[match["site"]]

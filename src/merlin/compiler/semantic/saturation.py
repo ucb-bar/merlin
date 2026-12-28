@@ -9,6 +9,7 @@ from typing import Any
 from merlin.contracts.indexed import Equation
 from merlin.contracts.kernels import Kernel, identity
 
+from .egraph import IndexedGraph
 from .model import IndexMap, SemanticNode, pointwise_identity_maps
 
 
@@ -40,18 +41,16 @@ def _compose(read: IndexMap, domain: IndexMap) -> IndexMap:
                           for row, offset in zip(read.coefficients, read.offsets, strict=True)))
 
 
-class _Graph:
-    """Hash-cons typed terms modulo equivalent children. Input identity is observable."""
+class _Search:
+    """Guarded tensor rules and a bounded driver for xDSL EqSat."""
 
     def __init__(self, budget: Budget) -> None:
         self.deadline = monotonic() + budget.milliseconds / 1000
         self.budget = budget
         self.checks = 0
         self.terms: list[SemanticNode] = []
-        self.parent: list[int] = []
-        self.keys: dict[tuple[Any, ...], int] = {}
+        self.graph = IndexedGraph()
         self.sources: dict[str, int] = {}
-        self.proofs: list[dict[str, Any]] = []
 
     def check(self) -> None:
         if monotonic() >= self.deadline:
@@ -60,38 +59,14 @@ class _Graph:
             raise _Limit("checks")
         self.checks += 1
 
-    def root(self, i: int) -> int:
-        while self.parent[i] != i:
-            self.parent[i] = self.parent[self.parent[i]]
-            i = self.parent[i]
-        return i
-
-    def key(self, node: SemanticNode) -> tuple[Any, ...]:
-        if node.effect == "input":
-            return ("input", node.id, node.type)
-        return (node.semantic_key(), *(self.root(self.sources[x]) for x in node.inputs))
-
     def insert(self, node: SemanticNode, *, source: bool = False) -> int:
         self.check()
-        key = self.key(node)
-        # Preserve individual SSA sites even when congruence will merge their classes.
-        if not source and key in self.keys:
-            return self.keys[key]
-        index = len(self.terms)
-        if index >= self.budget.nodes:
+        index = self.graph.add(node, tuple(self.sources[x] for x in node.inputs), source=source, limit=self.budget.nodes)
+        if index is None:
             raise _Limit("nodes")
-        self.terms.append(node)
-        self.parent.append(index)
-        self.keys[key] = index
+        if index == len(self.terms):
+            self.terms.append(node)
         return index
-
-    def union(self, i: int, j: int, rule: str) -> None:
-        a, b = self.root(i), self.root(j)
-        if a != b:
-            if self.terms[a].type != self.terms[b].type:
-                raise ValueError("rewrite changed shape, dtype or numerical policy")
-            self.parent[max(a, b)] = min(a, b)
-            self.proofs.append({"rule": rule, "terms": [i, j]})
 
     def source(self, eq: Equation) -> None:
         for node in eq.input_nodes():
@@ -117,69 +92,73 @@ class _Graph:
         domain, result = reduction.index_maps
         reads = tuple(_compose(m, domain) for m in product.index_maps[:-1])
         dot = replace(reduction, op="sum_product", inputs=product.inputs, index_maps=(*reads, result))
-        self.union(i, self.insert(dot), "exact_widening_product_sum")
+        self.graph.union(i, self.insert(dot), "exact_widening_product_sum")
 
     def step(self) -> bool:
-        before = len(self.proofs)
+        before = len(self.graph.proofs)
         for i, node in enumerate(tuple(self.terms)):
             self.check()
             if node.effect != "pure":
                 continue
             args = [self.terms[self.sources[x]] for x in node.inputs]
             if node.op == "identity" and args[0].type == node.type:
-                self.union(i, self.sources[node.inputs[0]], "identity_view")
+                self.graph.union(i, self.sources[node.inputs[0]], "identity_view")
             if not all(n.type.dtype in {"int8", "int16", "int32", "int64"}
                        and n.type.numerical_policy in {"exact", "wrap"} for n in (*args, node)):
                 continue
-            if node.op == "sum" and args[0].op == "mul":
-                self.absorb_product(i, node, args[0])
+            if node.op == "sum":
+                for j in self.graph.members(self.sources[node.inputs[0]]):
+                    self.check()
+                    if self.terms[j].op == "mul":
+                        self.absorb_product(i, node, self.terms[j])
             if node.op in {"add", "mul", "sum_product"}:
                 left, right, out = node.index_maps
                 swap = replace(node, inputs=node.inputs[::-1], index_maps=(right, left, out))
-                self.union(i, self.insert(swap), "integer_operand_exchange")
+                self.graph.union(i, self.insert(swap), "integer_operand_exchange")
             if node.op == "max_zero" and args[0].type == node.type and node.type.shape:
                 maps = pointwise_identity_maps(len(node.type.shape), 1)
-                if args[0].op == "max_zero" and node.index_maps == maps == args[0].index_maps:
-                    self.union(i, self.sources[node.inputs[0]], "idempotent_integer_relu")
-        self.keys.clear()
-        for i, node in enumerate(self.terms):
-            self.check()
-            other = self.keys.setdefault(self.key(node), i)
-            self.union(i, other, "congruence")
-        return len(self.proofs) != before
+                for j in self.graph.members(self.sources[node.inputs[0]]):
+                    self.check()
+                    inner = self.terms[j]
+                    if inner.op == "max_zero" and node.index_maps == maps == inner.index_maps:
+                        self.graph.union(i, j, "idempotent_integer_relu")
+                        break
+        self.graph.repair_classes()
+        return len(self.graph.proofs) != before
 
 
 def saturate(equations: tuple[Equation, ...], kernels: tuple[Kernel, ...],
-             budget: Budget = Budget()) -> dict[str, Any]:
+             budget: Budget = Budget(), *, include_graph: bool = False) -> dict[str, Any]:
     """Return alternatives with proof edges. No rule changes rounding or reduction order."""
-    graph = _Graph(budget)
+    search = _Search(budget)
+    graph = search.graph
     matches: list[dict[str, Any]] = []
     reason = None
     rounds = 0
     try:
         for eq in equations:
-            graph.source(eq)
+            search.source(eq)
         for rounds in range(1, budget.iterations + 1):
-            if not graph.step():
+            if not search.step():
                 break
         else:
             reason = "iterations"
         descriptors = []
         for kernel in kernels:
-            graph.check()
+            search.check()
             descriptors.append((kernel, kernel.descriptor(), identity(kernel.equation)))
-        for i, term in enumerate(graph.terms):
+        for i, term in enumerate(search.terms):
             if term.effect != "pure":
                 continue
-            inputs = tuple(graph.terms[graph.sources[x]] for x in term.inputs)
+            inputs = tuple(search.terms[search.sources[x]] for x in term.inputs)
             for kernel, descriptor, digest in descriptors:
-                graph.check()
+                search.check()
                 if not descriptor.accepts(term, inputs):
                     continue
                 # Repeated inputs constrain which SSA values may feed the ports.
                 bound: dict[str, int] = {}
                 for tensor, value in zip(kernel.equation.inputs, term.inputs, strict=True):
-                    root = graph.root(graph.sources[value])
+                    root = graph.root(search.sources[value])
                     if bound.setdefault(tensor.name, root) != root:
                         break
                 else:
@@ -188,8 +167,9 @@ def saturate(equations: tuple[Equation, ...], kernels: tuple[Kernel, ...],
                                     "inputs": list(term.inputs), "instruction": kernel.instruction})
     except _Limit as error:
         reason = str(error)
-    return {"schema": "merlin.indexed_equivalence.v1", "complete": reason is None, "limit": reason,
-            "iterations": rounds, "checks": graph.checks, "budget": vars(budget).copy(),
-            "nodes": [dict(n.record(), eclass=graph.root(i)) for i, n in enumerate(graph.terms)],
-            "values": {key: graph.root(i) for key, i in graph.sources.items()},
+    return {**({"egraph_mlir": graph.finish(search.sources)} if include_graph else {}),
+            "schema": "merlin.indexed_equivalence.v1", "engine": "xdsl.eqsat", "complete": reason is None, "limit": reason,
+            "iterations": rounds, "checks": search.checks, "budget": vars(budget).copy(),
+            "nodes": [dict(n.record(), eclass=graph.root(i)) for i, n in enumerate(search.terms)],
+            "values": {key: graph.root(i) for key, i in search.sources.items()},
             "equalities": graph.proofs, "matches": matches}

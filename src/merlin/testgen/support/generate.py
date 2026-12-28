@@ -215,7 +215,10 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
     if row.get("source") in {"operator_family", "indexed"}:
         from .matching import analyze
 
-        math = analyze(exported, design)
+        math = analyze(exported, design, include_graph=True)
+        if graph := math.pop("egraph_mlir", None):
+            (folder / "egraph.mlir").write_text(graph)
+            row["egraph"] = "egraph.mlir"
         _write(folder / "math.json", math)
         if row["source"] == "indexed":
             def matched(result):
@@ -638,8 +641,8 @@ def _index(report):
             link = f" [Evidence]({row['directory']}/math.json)" if "directory" in row else ""
             lines.append(f"- {row['mapping']} · {row['overload']} · {row['status']}{link}")
     if "lane_equivalence" in report:
-        lines += ["", "## Unary BF16 arithmetic", "",
-                  ("[Exhaustive comparison](lanes.json) records each input domain, counterexample and raw digest. "
+        lines += ["", "## BF16 arithmetic", "",
+                  ("[Lane evidence](lanes.json) includes exhaustive unary comparisons and sampled pair and row probes. "
                   "Device placement requires separate verification.")]
     if "observations" in report:
         lines += [
@@ -652,6 +655,7 @@ def _index(report):
 def generate_support(design, out, bundles=(), *, repository=None):
     import torch
 
+    from merlin.contracts.numerics.identity import contracts
     from merlin.testgen.qualification.admission import Admission
     from merlin.testgen.support.registry import binary_schemas
 
@@ -676,6 +680,7 @@ def generate_support(design, out, bundles=(), *, repository=None):
             generate_indexed(root, design, rows)
         report = {
             "schema": "merlin.design_support",
+            "numerical_contracts": contracts(design),
             "design_sha256": design.sha256,
             "torch": str(torch.__version__),
             "family_admission": backend.identity if backend else None,

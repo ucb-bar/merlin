@@ -115,6 +115,7 @@ def register(subparsers):
     match.add_argument("spec", type=Path)
     match.add_argument("program", type=Path, help="trusted torch.export .pt2 artifact")
     match.add_argument("--out", type=Path, required=True)
+    match.add_argument("--egraph", type=Path, help="save the verified xDSL equivalence graph as MLIR")
     match.add_argument("--nodes", type=int, default=2048)
     match.add_argument("--iterations", type=int, default=12)
     match.add_argument("--checks", type=int, default=16384)
@@ -369,7 +370,15 @@ def _match(args):
     budget = Budget(args.nodes, args.iterations, args.checks, args.milliseconds)
     if args.out.exists() or args.out.is_symlink():
         raise FileExistsError("select a new output file")
-    report = analyze(torch.export.load(args.program), load_design(args.spec), budget=budget)
+    if args.egraph and (args.egraph.resolve() == args.out.resolve() or args.egraph.exists() or args.egraph.is_symlink()):
+        raise FileExistsError("select a separate new MLIR file")
+    report = analyze(torch.export.load(args.program), load_design(args.spec), budget=budget,
+                     include_graph=args.egraph is not None)
+    if args.egraph and (text := report.pop("egraph_mlir", None)):
+        args.egraph.parent.mkdir(parents=True, exist_ok=True)
+        with args.egraph.open("x") as stream:
+            stream.write(text)
+        report["egraph_sha256"] = sha256_file(args.egraph)
     report["program_sha256"] = sha256_file(args.program)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write_pretty_json(args.out, report)

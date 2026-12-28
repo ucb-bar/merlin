@@ -16,6 +16,7 @@ from .isa.stream import stream_rules
 from .isa.transitions import validate as validate_controllers
 from .iteration import Contraction
 from .numerics.arithmetic import validate_scalar
+from .views import Record
 
 SCHEMA = "merlin.design"
 UNIT_TIMING = ("rows", "row_ii", "first_result_cycles", "last_row_launch", "last_result_cycles", "weight_read_cycles",
@@ -412,7 +413,7 @@ class Design:
         validate_workloads(self.application["workloads"], seen)
         canonical(self.record())
 
-    def reduction_policy(self, mapping):
+    def reduction_policy(self, mapping: str) -> Record:
         reduction = self.software["mappings"][mapping]["reduction"]
         return self.numerics["reductions"][reduction].get("policy", self.numerics["policy"])
 

@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from merlin.common.digest import canonical_sha256
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.contracts.isa.semantics import describe
+from merlin.contracts.numerics.identity import lane_contract, product_contract
 
 
 @dataclass(frozen=True)
@@ -42,14 +43,15 @@ def operations(design):
         yield name, Operation(
             "product", (mapping["operation"],),
             {role: formats[reduction[role]] for role in ("operand", "partial_sum", "accumulator", "result")},
-            key, canonical_sha256(reduction), tuple(s["instruction"] for s in mapping["stages"]), shape)
+            key, canonical_sha256(product_contract(design, name, signatures.get(name))),
+            tuple(s["instruction"] for s in mapping["stages"]), shape)
     for name, mapping in design.software.get("elementwise_mappings", {}).items():
         key = mapping["semantics"]
         rule = design.numerics["elementwise"][key]
         instruction = mapping.get("instruction", {}).get("id")
         yield name, Operation(
             "elementwise", tuple(rule["operations"]), {"lane": formats[rule["format"]]},
-            key, canonical_sha256(rule), (instruction,) if instruction else (),
+            key, canonical_sha256(lane_contract(design, name)), (instruction,) if instruction else (),
             (mapping["max_rows"], mapping["columns"]) if "columns" in mapping else ())
     for name, mapping in design.software.get("move_mappings", {}).items():
         yield name, Operation("move", (name,), {key: formats[key] for key in mapping["formats"]},

@@ -1,12 +1,16 @@
 """Generate typed, pre-allocation contraction ops from a mapping and its numerical contract."""
 
-from dataclasses import dataclass, replace
 import inspect
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
+from ..numerics import anchored, mx_block
 from ..numerics.arithmetic import bounded_signed_dot
 from ..numerics.declarations import Codebook
 from ..numerics.recipes import PROVED_EXPONENT_RANGES
-from ..numerics import anchored, mx_block
+
+if TYPE_CHECKING:
+    from ..model import Design
 
 
 def integer_tile_product(activation, weight, m, n, k, transposed):
@@ -254,7 +258,7 @@ def _mx_packed_signature(design, name, mapping):
     return VirtualTileSignature((m, n, k), False, "i8", "bf16", tuple(map(tuple, lanes)), fmt, codebook=tile)
 
 
-def virtual_tile_signatures(design):
+def virtual_tile_signatures(design: "Design") -> dict[str, VirtualTileSignature]:
     """Derive the set of pure reduction ops eligible for virtual dialect generation."""
     signatures = {}
     for name, mapping in design.software["mappings"].items():

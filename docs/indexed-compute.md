@@ -76,7 +76,8 @@ PyTorch programs and design packages.
 out=out/tools/testgen/indexed-example
 python -m tests.integration.contracts.test_math_machine "$out"
 spec="$out/filter-vector/spec"
-merlin design match "$spec" "$out/block.pt2" --out "$out/matches.json"
+merlin design match "$spec" "$out/block.pt2" --out "$out/matches.json" \
+    --egraph "$out/egraph.mlir"
 merlin design support "$spec" --out "$out/recheck"
 MERLIN_DESIGN_SPEC="$spec" python -m pytest -q "$out/recheck/tests/test_support.py"
 ```
@@ -106,12 +107,32 @@ both individual matches and removes the handoff.
 * `support/support.json` records generated probes. A checked indexed case agrees
   with eager PyTorch, exported replay and interpreted MLIR. Both the graph and
   MLIR must match the intended binding. Each case saves the program, tensors,
-  MLIR, `math.json`, `candidates.json` and placement evidence.
+  MLIR, `math.json`, `egraph.mlir`, `candidates.json` and placement evidence.
+  `numerical_contracts` in the report shares mapping digests with TestGen's
+  qualification catalog and CCA's frozen ISA candidates. The digest covers
+  referenced arithmetic, formats, policy, table hashes and the resolved tile
+  representation. In particular, packed codebook storage and lane precision
+  are observable. A missing tensor ABI means the representation is unresolved.
+* `egraph.mlir` contains the verified xDSL graph used for matching. Its
+  `indexed.sites` and `indexed.classes` attributes follow the yield order.
+  A class can own several alternative terms. Applications of local laws and
+  congruence merges are recorded under `equalities` in the JSON report.
+  A source-size cutoff occurs before graph construction and produces only JSON.
 * `block.json` records normalized source values, equations, equalities, matches,
   refusals and handoffs. `block.mlir.json` reads the MLIR independently. The
   compiler discovery API exposes this result as `indexed_candidates`, separate
   from executable regions. `product_candidates` can carry pending tiling,
   storage and window-indexing obligations for an existing matrix capability.
+  The signed panel equation is derived from the reduction proof and the
+  mapping's logical axes. Compare `panel.source_matches` with the obligations
+  for tails, seed handling, accumulation across panels and transpose.
+* `fusion_candidates` extends compatible pairs along declared engine edges.
+  Every extension keeps the same intermediate term, port storage and engine.
+  The result lists escaping outputs and logical lifetimes. Resident storage
+  assumes distinct densely packed results with inputs retiring before outputs.
+  A peak above capacity rules out that residency assumption. A peak below it
+  still leaves aliasing, banking, external inputs and in-flight work to check.
+  See the [four-stage example](../tests/unit/compiler/test_indexed_chains.py).
 * The equation digest includes the domain, maps, repeated inputs, operand types,
   output type and policies. Axis and tensor names can change. Use
   `merlin.tools.cca.equations.declarations(design, report, selected)` with explicit
@@ -132,6 +153,8 @@ can produce explicit gaps. The MLIR reader currently checks signed byte
 contractions into zero-initialized i32 accumulators and the signed select form of
 i32 ReLU. Its decisions use maps and scalar operations independently of provenance.
 
+Merlin uses xDSL's EqSat interpreter, operation cache and class repair for
+both indexed expressions and readout order. See [equality saturation](equality-saturation.md).
 The search merges equivalent subexpressions and checks congruence. It can remove
 an identity, exchange integer products or sums with their operand maps, collapse
 repeated pointwise integer ReLU, and compose an exact widened byte product into
@@ -142,7 +165,8 @@ edges have no external proof certificate.
 `complete` means the bounded indexed search finished. Check `refusals`,
 `integer_lowering_complete`, coverage per site and `device_execution` separately.
 The default bounds are 2,048 nodes, 12 iterations, 16,384 checks and 1,000 ms
-for saturation. Handoff enumeration has its own check counter. Neither loading
+for saturation. Handoffs use the remaining time and check allowance, with
+work recorded in `dispatch_checks`. Neither loading
 a program nor executing numerical probes is timed by the saturation clock.
 A cutoff reports `limit` and the CLI returns a nonzero status.
 
@@ -156,4 +180,7 @@ For BF16 lane tables, `lanes.json` screens at most 128 ATen expressions against
 all 65,536 input words. Inspect each match's guard, raw digest, counterexample,
 PyTorch version and CPU capability. Whole-domain agreement on that invocation
 does not transfer automatically to a different runtime, dtype, reduction or
-device. The lane screen is separate from integer saturation.
+device. Binary and row probes record deterministic edge cases, seeded samples,
+counterexamples and counts on finite inputs. A single mismatch refutes an
+unconditional match. Sample agreement never authorizes an equality rewrite.
+The lane screen is separate from integer saturation.

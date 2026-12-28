@@ -4,17 +4,19 @@ from collections import defaultdict
 
 from merlin.common.digest import canonical_sha256
 
+from ..numerics.identity import contracts
 from .operands import commands, references, results
 
 
 def _numerics(design):
     """A stage is a candidate, never evidence that the entire mapping was executed."""
     by_instruction = defaultdict(list)
+    receipts = contracts(design)
     for name, mapping in design.software.get("mappings", {}).items():
         key = mapping["reduction"]
         for stage in mapping["stages"]:
             by_instruction[stage["instruction"]].append({
-                "mapping": name, "stage": stage["role"], "reduction": key,
+                **receipts[name], "mapping": name, "stage": stage["role"], "reduction": key,
                 "sha256": canonical_sha256(design.numerics["reductions"][key]),
             })
     for name, mapping in design.software.get("elementwise_mappings", {}).items():
@@ -22,7 +24,7 @@ def _numerics(design):
             key = mapping["semantics"]
             rule = design.numerics["elementwise"][key]
             by_instruction[mapping["instruction"]["id"]].append({
-                "mapping": name, "rule": key, "operations": rule["operations"],
+                **receipts[name], "mapping": name, "rule": key, "operations": rule["operations"],
                 "sha256": canonical_sha256(rule),
             })
     return by_instruction

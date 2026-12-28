@@ -2,7 +2,27 @@
 
 A rewrite can change how many products the compiler computes without changing a single output. Merlin groups equivalent expressions before physical scheduling. Each rewrite requires a specific arithmetic or indexing guard.
 
-The [indexed search](indexed-compute.md) uses local arithmetic and indexing guards. Its proof edges are distinct from the Lean certificates described here.
+## Shared xDSL engine
+
+The [indexed search](indexed-compute.md) and the readout search share
+[one EqSat runtime](../src/merlin/compiler/semantic/egraph.py) using the
+repository's pinned xDSL. `equivalence.graph` contains typed terms and
+`equivalence.class` groups alternatives. The runtime uses
+`EqsatPDLInterpFunctions` for class union and congruence repair, and its
+`KnownOps` table for common subexpressions. Merlin supplies guarded Python
+rewrites and controls the search budget. Running these rules requires no
+external PDL compiler.
+
+For example, a reduction can discover a widening multiply through an
+identity view after the view and its source become one class. The alternative
+must satisfy the same arithmetic and indexing guards as a direct multiply.
+Changing the intermediate to byte arithmetic with wrap prevents this merge.
+The [round-trip tests](../tests/unit/compiler/test_indexed_eqsat.py) show how
+to load the graph with the `Indexed`, `Equivalence` and `Builtin` dialects.
+
+## Readout certificates
+
+Indexed proof edges are distinct from the Lean certificates described here.
 
 ```sh
 spec=examples/designs/gemmini/spec

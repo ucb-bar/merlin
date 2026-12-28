@@ -9,6 +9,8 @@ import numpy as np
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator, floating
 from merlin.contracts.numerics.elementwise import reference_table
 
+from .lane_probes import bounded_rows
+
 _WORDS = 1 << 16
 _BF16 = floating("bf16.raw", 16)
 
@@ -84,7 +86,7 @@ def qualify_lanes(design, *, max_candidates: int = 128) -> dict:
         "cpu_capability": torch.backends.cpu.get_cpu_capability(),
         "torch_version": str(torch.__version__), "device_status": "requires_separate_admission",
         "domain_words": _WORDS, "candidates_tested": 0, "rows": [], "truncated": False, "excluded": {},
-        "execution": "CPU ATen, contiguous BF16 input in ascending raw word order",
+        "execution": "CPU ATen, exhaustive unary BF16 words in ascending order, sampled pairs and reductions",
     }
     references = []
     for name, rule in sorted(design.numerics.get("elementwise", {}).items()):
@@ -99,6 +101,7 @@ def qualify_lanes(design, *, max_candidates: int = 128) -> dict:
             continue
         row["reference_sha256"] = sha256(expected.tobytes()).hexdigest()
         references.append((row, expected))
+    report["rows"].extend(bounded_rows(design))
     if not references:
         return report
 
