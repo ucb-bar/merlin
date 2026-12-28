@@ -15,6 +15,8 @@ def capture(design, mapping, lhs, rhs, directory, *, full_reduction):
 
     model = CalibratedMatmul(design, mapping, lhs, rhs)
     m, n, k = model.m, model.n, model.step
+    if lhs.shape[0] < m or rhs.shape[1] < n:
+        raise ValueError("expected a complete output tile")
     if not full_reduction and (lhs.shape != (m, k) or rhs.shape != (k, n)):
         raise ValueError("single-instruction capture requires two exact panels")
     logical = torch.as_tensor(lhs[:m]).contiguous(), torch.as_tensor(rhs[:, :n]).contiguous()
