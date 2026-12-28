@@ -124,20 +124,43 @@ def _panel(evaluation, spec):
     return prep, dict(snapshot=True, tiers=tiers, private_inputs=["$" + key for key in hidden])
 
 
+def _coordination(run, design, authors):
+    """Bind the active measures to the same spec probes used by the panel generators."""
+    from merlin.testgen.workload.study_geometry import dense_probes, readout_probes
+
+    stage, = run["stages"]
+    measures = []
+    for tier in run["grader"]["tiers"]:
+        if not tier.get("measure") or tier["name"] not in stage["tiers"]:
+            continue
+        argv = tier["argv"]
+        option = "--family" if "--family" in argv else "--kind"
+        family = argv[argv.index(option) + 1]
+        probes = {"dense": dense_probes, "int8-readout": readout_probes}.get(family)
+        if not probes:
+            raise ConfigError(f"no coordination probes for {family}")
+        names = [key for mapping in sorted(design.software["mappings"]) for key in probes(design, mapping)]
+        if not names:
+            raise ConfigError(f"{design.name} has no supported {family} coordination probes")
+        for name in names:
+            argv.extend(["--case", name])
+        measures.append(tier["name"])
+    if not measures:
+        raise ConfigError("coordination requires a measurement tier")
+    stage["objective"].update(tier=measures[0], also=measures[1:])
+    groups = [[name] for name in measures] if authors == "specialists" else [measures]
+    stage.update(arms=len(groups), case_tiers=groups, focus=[f"Improve {', '.join(group)}." for group in groups])
+    run["budget"]["max_total_tokens"] //= len(groups)
+
+
 def _configure_authors(run, raw):
     if "allocation" in raw:
         policy = "auto-fixed" if raw["allocation"] == "fixed" else "auto"
         stage = {"specialists": policy, "max_concurrent_authors": 3}
-    elif raw.get("authors") == "delegated":
+        return _merge_settings(run, {"stages": {"performance": stage}})
+    if raw.get("authors") == "delegated":
         run["codex"]["helpers"] = 2
-        return run
-    elif raw.get("authors") == "specialists":
-        run["budget"]["max_total_tokens"] //= 2
-        stage = {"arms": 2, "focus": ["Improve dense contraction.", "Improve scaled readout."],
-                 "case_tiers": [["dense-speed"], ["int8-readout-speed"]]}
-    else:
-        return run
-    return _merge_settings(run, {"stages": {"performance": stage}})
+    return run
 
 
 def _dense(settings, raw, spec):
@@ -289,6 +312,12 @@ def expand(path, raw):
         settings.pop("runs")
         settings["arms"] = [{k: v for k, v in raw["configurations"][0].items() if k != "run"}]
     run = settings["run"] = _configure_authors(settings["run"], raw)
+    if template == "coordination":
+        from merlin.contracts import load_design
+        from merlin.testgen.workload import study_geometry
+
+        _coordination(run, load_design(file.parents[1] / "spec"), raw.get("authors", "solo"))
+        sources = (*sources, Path(study_geometry.__file__))
     if template == "team":
         from merlin.agent.nodes.tools.checkpoint import MAX_REPLAYS
 

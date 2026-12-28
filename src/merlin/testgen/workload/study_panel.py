@@ -16,7 +16,7 @@ from merlin.contracts.isa.policy import instruction_uses
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.oot.grading.qualify import sites
 from merlin.testgen.workload.applications import declared_capture
-from merlin.testgen.workload.study_geometry import AXES, operand_obligation, shape_probes
+from merlin.testgen.workload.study_geometry import AXES, dense_probes, operand_obligation, shape_probes
 from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
 from merlin.testgen.workload.study_report import fx_modules
 
@@ -241,6 +241,17 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
                                                "padded_storage_bytes": _storage(tile, tile)})
             case["covers"].add(label)
             panels[key + ":aligned"] = {"cases": [key], "covers": {f"{name}:native_tile"}, "cost": prod(tile)}
+
+        # Keep the same resource probes available with any application capture.
+        probes = dense_probes(design, name)
+        if probes:
+            label = f"{name}:operand_strips"
+            for key, shape in probes.items():
+                case = candidates.setdefault(key, {"shape_mkn": shape, "mapping": name, "covers": set(),
+                                                   "anchors": set(), "cost": prod(shape),
+                                                   "padded_storage_bytes": _storage(shape, tile)})
+                case["covers"].add(label + ":witness")
+            panels[label] = {"cases": list(probes), "covers": {label}, "cost": sum(map(prod, probes.values()))}
 
     # The report is a design-capacity screen. Actual schedule legality and measured
     # crossovers require candidate schedules and matching execution receipts.

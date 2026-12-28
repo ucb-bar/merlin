@@ -6,10 +6,10 @@ from math import isqrt, prod, sqrt
 
 from merlin.common.digest import canonical_sha256, write_pretty_json
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
+from merlin.testgen.workload.study_geometry import readout_name, readout_probes
 from merlin.testgen.workload.study_operators import convolution_options
 
 SCHEMA = "merlin.study_timing.v1"
-SCALED_STEPS = ["convert_f32_rne", "multiply_f32_rne", "round_even", "saturate"]
 
 
 def packed_convolution(options, kernel, image, weights, bias=None):
@@ -98,11 +98,12 @@ def _dense(design, report):
     roster = report["performance_cover"]["selected_cases"]
     candidates = report["performance_candidates"]
     for contract in report["functional_mapping_contracts"]:
-        if "tile_mkn" not in contract or "scaled" not in contract["readouts"]:
-            continue
-        if design.numerics["readouts"]["scaled"]["steps"] != SCALED_STEPS:
+        if "tile_mkn" not in contract:
             continue
         mapping, tile = contract["mapping"], tuple(contract["tile_mkn"])
+        probes = readout_probes(design, mapping)
+        if not probes:
+            continue
         shapes = [tuple(candidates[key]["shape_mkn"]) for key in roster if candidates[key]["mapping"] == mapping]
         ranked = sorted(shapes, key=lambda shape: (prod(shape), shape))
         tail = next((shape for shape in ranked if min(shape) > 1 and
@@ -304,13 +305,11 @@ def emit_performance(design, report, destination, *, development=False):
         reduction = design.numerics["reductions"][design.software["mappings"][mapping]["reduction"]]
         formats = design.numerics["formats"]
         operand = formats[reduction["operand"]]
-        output = formats[design.numerics["readouts"]["scaled"]["output"]]
-        if any(fmt["kind"] != "signed_integer" or fmt["bits"] != 8 for fmt in (operand, output)):
-            raise ValueError("the PyTorch timing generator requires signed INT8 inputs and outputs")
+        # readout_probes admits only a bound scaled exit returning to the operand grid.
         bounds[mapping] = signed_bounds(operand["bits"])
         shape = f"{m}x{k}x{n}"
-        model = Projection(signed_bounds(output["bits"]), 0.5)
-        capture("int8-readout", f"int8_{mapping}_{shape}", model, [(k, n), (m, k)], bounds[mapping])
+        model = Projection(bounds[mapping], 0.5)
+        capture("int8-readout", readout_name(mapping, (m, k, n)), model, [(k, n), (m, k)], bounds[mapping])
         spec = design.software["mappings"][mapping]
         if "rhs" not in spec.get("retained_inputs", ()):
             continue
@@ -336,6 +335,11 @@ def emit_performance(design, report, destination, *, development=False):
     sources = {}
     usage = Counter()
     for mapping, operand_bounds in bounds.items():
+        if not development:
+            # The cheapest captured tail can differ from the compact joint tail.
+            for name, (m, k, n) in readout_probes(design, mapping).items():
+                if name not in families["int8-readout"]:
+                    capture("int8-readout", name, Projection(operand_bounds, 0.5), [(k, n), (m, k)], operand_bounds)
         sources.update(capture_blocks(design, report, mapping, tiles[mapping], operand_bounds, capture, development))
         for app in report["captures"]:
             for phase in app["phases"]:

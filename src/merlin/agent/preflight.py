@@ -376,6 +376,21 @@ def require_timing_baselines(run_config, environment, *, variant=None):
             target = settings.get("oot", {}).get("target") or settings["design"]
             engine = run.select(target, fidelity="cycle-approx").engine_build
             paper.timed_reference(Path(environment[name]), Path(environment[panel.PANEL_ENV["paper"]]) / "cases.json", engine)
+        kind = option(argv, "--kind")
+        if "grade-panel" in argv and "--case" in argv and kind in {"dense", "performance"}:
+            role = option(argv, "--panel-env", panel.PANEL_ENV[kind])
+            path = option(argv, "--panel") or environment.get(role)
+            if not path:
+                raise ConfigError(f"{tier['name']} requires the prepared {role} panel")
+            catalog = settings_base(run_config) / tier.get("cwd", ".") / path
+            if kind == "performance":
+                catalog /= "panel.json"
+            record = json.loads(catalog.read_text())
+            roster = (record.get("selected_cases", []) if kind == "dense"
+                      else record.get("families", {}).get(option(argv, "--family"), []))
+            requested = {argv[i + 1] for i, arg in enumerate(argv) if arg == "--case"}
+            if missing := requested.difference(roster):
+                raise ConfigError(f"{tier['name']}: regenerate {role}, missing cases {sorted(missing)}")
         if "--qualified-baseline-env" not in argv:
             continue
         protocol = measurement.invocation_protocol(option(argv, "--invocation"), default_warm=True)

@@ -6,6 +6,49 @@ from math import prod
 AXES = ("m", "k", "n")
 
 
+def dense_probes(design, mapping):
+    """Cross one output tile with row-sized inputs, then stream a long, narrow reduction."""
+    from merlin.contracts.numerics.arithmetic import bounded_signed_dot
+
+    spec = design.software["mappings"][mapping]
+    movers = design.software["transfers"]
+    if spec["operation"] != "matmul" or len(movers) != 1:
+        return {}
+    mover, = movers.values()
+    m, n, k = spec["tile"]
+    # The signed-dot contract below requires byte operands. Size the long K
+    # for a pair of full-width operand strips in the declared operand store.
+    width = mover["load"]["max_row_bytes"]
+    capacity = design.memory(spec["operand_storage"])["bytes"]
+    depth = capacity // (2 * width * k) * k
+    shapes = [(rows, width, width) for rows in (m - 1, m, m + 1) if rows > 0]
+    if depth > width:
+        shapes.append((1, depth, n + 1))
+    if not all(bounded_signed_dot(design, mapping, length) for length in {s[1] for s in shapes}):
+        return {}
+    return {f"{mapping}:{'x'.join(map(str, shape))}": shape for shape in shapes}
+
+
+def readout_name(mapping, shape):
+    return f"int8_{mapping}_{'x'.join(map(str, shape))}"
+
+
+def readout_probes(design, mapping):
+    """A native tile and a joint tail on the mapping's bound signed-byte scaled exit."""
+    from merlin.contracts.numerics.arithmetic import bounded_signed_dot
+    from merlin.contracts.numerics.formats import mapping_formats
+
+    spec = design.software["mappings"][mapping]
+    m, n, k = spec["tile"]
+    if spec["operation"] != "matmul" or not bounded_signed_dot(design, mapping, k):
+        return {}
+    if not mapping_formats(design, mapping)["static_int8_adapter"]["readout"]:
+        return {}
+    tile = m, k, n
+    tail = tuple(max(1, extent - 1) for extent in tile)
+    return {readout_name(mapping, shape): shape for shape in (tile, tail)}
+
+
 def landmarks(tile):
     """Cover low lane utilization and both sides of the first two tile multiples."""
     if tile < 1:

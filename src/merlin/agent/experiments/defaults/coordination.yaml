@@ -18,20 +18,15 @@ run:
     tiers:
       dense-speed:
         argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense, --fidelity, cycle-approx,
-               --runtime-evidence,
-               --case, "matmul:15x64x64", --case, "matmul:16x64x64", --case, "matmul:17x64x64",
-               --case, "matmul:1x2048x17", --verdict]
+               --runtime-evidence, --verdict]
       int8-readout-speed:
         argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
-               --runtime-evidence, --family, int8-readout,
-               --case, int8_matmul_16x16x16, --case, int8_matmul_15x15x15, --verdict]
+               --runtime-evidence, --family, int8-readout, --verdict]
   stages:
     - name: performance
       tiers: [functional-panel, offload, rtl-checks, layer-forms, small-rtl, transfer-boundaries, biased-convolution, dense-speed, int8-readout-speed]
       team: true
       assign_cases: true
-      focus: [Improve dense contraction and scaled readout.]
-      case_tiers: [[dense-speed, int8-readout-speed]]
       grade_seed: true
       reuse_executions: true
       keep_verified_improvements: true
@@ -39,4 +34,4 @@ run:
       integration: false
       integration_lanes: 2
       experiment: {feedback_level: profile}
-      objective: {metric: peak_percent, tier: dense-speed, also: [int8-readout-speed], min_gain: 0.02}
+      objective: {metric: peak_percent, min_gain: 0.02}
