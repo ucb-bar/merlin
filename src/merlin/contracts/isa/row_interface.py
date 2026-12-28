@@ -24,9 +24,7 @@ class LocalAddress:
 @dataclass(frozen=True, kw_only=True)
 class BankedDMA:
     config: Instruction
-    command: str
     load: Instruction
-    store: str
     load_mode: str
     store_mode: str
     selector: str
@@ -74,13 +72,19 @@ class RowInterface:
         binding.command(product.stages.setup, reads=(product.preload,), requires=product.preload_requires)
         unused = target.programming["row_transfer"]["unused_operand"]
         binding.operation("matmul", extra_reads=(unused,), requires=product.product_requires)
+        if len(target.dot) != 1 or target.dot[0].readout is None:
+            raise ValueError("expected one array with a declared readout")
+        readout = target.dot[0].readout.instruction
+        if isa[readout.name] is not readout:
+            raise ValueError("readout belongs to a different catalog")
+        physical = {name: rtl for rtl, name in isa.aliases.items()}
         banked_rows(
             binding,
             target,
             config=dma.config.name,
-            config_command=dma.command,
+            config_command=physical.get(dma.config.name, dma.config.name),
             load=dma.load.name,
-            store=dma.store,
+            store=physical.get(readout.name, readout.name),
             load_mode=dma.load_mode,
             store_mode=dma.store_mode,
             selector=dma.selector,

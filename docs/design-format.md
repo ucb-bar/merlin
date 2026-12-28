@@ -133,6 +133,54 @@ individual output. Availability, guards, aliasing and arbitration still constrai
 particular execution. The effect scope distinguishes unknown local access from an
 explicit declaration of no local access. A footprint entry can itself be conditional.
 
+### Hardware-controlled work
+
+First describe the setup commands, launch, slots and reset rules in `isa.py`. If the
+physical decoder uses a different name for an instruction, attach that name to its
+encoding, for example `FETCH = Command(2, layout, rtl="READ_PORT")`. A second alias
+table in `sw.py` would duplicate the decoder. Merlin checks the names before
+hardware facts are available. The physical binding still checks mask and match.
+
+Choose the smallest declaration that describes the mechanism.
+
+| Hardware fact | Declaration | Merlin derives |
+|---|---|---|
+| One operand comes from a register loaded by setup | `PreloadedRows` | Required sentinel bits, holding register, accumulation and stride fields from the product case |
+| A matrix port has a base, outer stride, burst pitch and skip bit | `Panel` | Null and skip handling, enabled tile transfers |
+| A retained operand is shared across tiles | `TiledProduct.stationary` | Product counts and independent host read and write bounds |
+| Several ports read contiguous tile groups | `PanelLoads` | Enables, burst counts, addresses and address-width guards |
+| A weight tile slides over byte images | `Stencil`, `Sampling`, `Pooling` | Filter reuse, input halo, pre-pool extents and output writes |
+| A controller pairs tiles or splits output beats | `PairAxis`, `TileWrite`, `Raster` | Iteration counts, odd tails and final beat conditions |
+| A launch has a custom state machine | `Sequence` and `Setup` | Checked setup fields, ordered equations, command totals and conditional invalidations |
+
+Use the [matrix and convolution declarations](../examples/designs/gemmini/spec/sw.py)
+for stationary products. The [block-scaled example](../examples/designs/mx_gemmini/spec/sw.py)
+shares setup roles between the engine and the controller. A role names a particular
+command even if another register has identically named fields.
+
+For a protocol with two independent dimension registers, the following fragment
+binds by command identity.
+
+```python
+setup = Setup(primary="SET", secondary="AUX")
+```
+
+Within a `Sequence`, use `self.registers.primary.size` and
+`self.registers.secondary.size`. The [runnable three-slot example](../tests/unit/contracts/test_sequence.py)
+deliberately declares the two commands in the opposite order. The same file exercises
+a four-lane array and unequal input and output sizes.
+
+```sh
+python -m pytest -q tests/unit/contracts/test_sequence.py
+```
+
+Only declare what the sequencer forces. Leave software choices such as grouping,
+fusion and prefetch distance to the compiler author. An issue count and a bounded
+host range have separate guards. For example, an orientation change may preserve
+the number of products while invalidating a contiguous transfer model. A count
+provides no evidence about overlap, arbitration or completion. Keep the analysis
+conditional when only some layouts or modes have a verified projection.
+
 Inspect the [complete example](../examples/designs/atlas/spec/sw.py) from the repository root.
 
 ```python

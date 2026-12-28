@@ -1,0 +1,108 @@
+"""Declarative view of the effects of one hardware launch."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import ClassVar
+
+from ..formulas import Formula
+from ..views import Record
+from .equations import Equations, LoopInputs, Scalar
+from .rocc import Instruction, InstructionCatalog
+from .rocc_binding import Fields, settings
+from .traversal import Launch
+
+
+class Setup:
+    """Role names shared between an engine and its internal sequencer."""
+
+    def __init__(self, *groups: Setup, **roles: str) -> None:
+        bound: dict[str, str] = {}
+        for group in (*(g.roles for g in groups), roles):
+            for role, name in group.items():
+                if not role.isidentifier() or role.startswith("_") or not name.isidentifier():
+                    raise ValueError("expected named setup ports and commands")
+                if role in bound or name in bound.values():
+                    raise ValueError(f"duplicate controller port or command {role}={name}")
+                bound[role] = name
+        self.roles: Mapping[str, str] = MappingProxyType(bound)
+
+    def instructions(self, isa: InstructionCatalog) -> dict[str, Instruction]:
+        return {role: isa[name] for role, name in self.roles.items()}
+
+
+class Registers:
+    """Bind by command identity even when two settings have identical field names."""
+
+    def __init__(self, isa: InstructionCatalog, launch: str, ports: Setup) -> None:
+        if not ports.roles:
+            raise ValueError("expected at least one named setup port")
+        fields = settings(isa, launch, *ports.roles.values())
+        self._groups = dict(zip(ports.roles, fields, strict=True))
+
+    def __getattr__(self, role: str) -> Fields:
+        if role not in self._groups:
+            raise AttributeError(f"unknown setup port {role}")
+        return self._groups[role]
+
+
+class Sequence(ABC):
+    """A sequencer samples its own setup registers. Only silicon-defined behavior belongs here.
+
+    Keep internal command counts independent of host traffic. A command with
+    no host transfer can still alter controller state. The catalog supplies
+    slots and reset behavior when the launch is bound.
+    """
+
+    command: ClassVar[str]
+    setup: ClassVar[Setup]
+    source: ClassVar[str]
+    when: ClassVar[Formula]
+    counts: ClassVar[Mapping[str, Scalar]]
+    overwrites: ClassVar[Mapping[str, Scalar]]
+    constants: ClassVar[Equations]
+
+    def __init__(self, isa: InstructionCatalog) -> None:
+        self.registers = Registers(isa, self.command, self.setup)
+
+    @abstractmethod
+    def inputs(self) -> LoopInputs: ...
+
+    @abstractmethod
+    def equations(self) -> Equations: ...
+
+    @abstractmethod
+    def reads(self) -> Record: ...
+
+    @abstractmethod
+    def writes(self) -> Record: ...
+
+    def expand(self) -> Launch:
+        if not self.source or not isinstance(self.when, Formula):
+            raise ValueError("expected a sourced sequence and a symbolic launch guard")
+        return Launch(
+            source=self.source,
+            inputs=self.inputs(),
+            constants=dict(self.constants),
+            equations=(dict(self.equations()),),
+            when=self.when,
+            counts=dict(self.counts),
+            overwrites=dict(self.overwrites),
+            reads=self.reads(),
+            writes=self.writes(),
+        )
+
+
+def invalidates(*updates: tuple[Formula, Scalar]) -> Mapping[str, Scalar]:
+    """Controller-owned settings that must be refreshed after the launch."""
+    rules: dict[str, Scalar] = {}
+    for path, condition in updates:
+        key = str(path)
+        if key in rules or not all(part.isidentifier() for part in key.split(".")):
+            raise ValueError(f"invalid or repeated setting {key}")
+        if not isinstance(condition, Formula) and not (type(condition) is int and condition in (0, 1)):
+            raise TypeError("expected an invalidation predicate")
+        rules[key] = condition
+    return MappingProxyType(rules)

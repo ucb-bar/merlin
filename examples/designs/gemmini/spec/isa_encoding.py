@@ -21,7 +21,7 @@ class GemminiEncoding:
     """A RoCC word selects a command. CONFIG also checks the low two bits of rs1."""
 
     rocc = word(ROCC_OPCODE, xlen=XLEN)
-    CONFIG = Command(0)
+    CONFIG = Command(0, rtl="CONFIG_CMD")
 
     class Config:
         selector = bits("config_type", 1, 0)
@@ -89,20 +89,20 @@ class GemminiEncoding:
         mesh = (*address, columns, rows)
 
         load = SourceRegisters(rs1=host, rs2=prefixed("destination", move))
-        MVIN2 = Command(1, load)
-        MVIN = Command(2, load)
-        MVIN3 = Command(14, load)
-        MVOUT = Command(3, rs1=host, rs2=prefixed("source", move))
+        MVIN2 = Command(1, load, rtl="LOAD2_CMD")
+        MVIN = Command(2, load, rtl="LOAD_CMD")
+        MVIN3 = Command(14, load, rtl="LOAD3_CMD")
+        MVOUT = Command(3, rs1=host, rs2=prefixed("source", move), rtl="STORE_CMD")
         STORE_SPAD = Command(
-            23,
+            23, rtl="STORE_SPAD_CMD",
             rs1=(*prefixed("destination", address), bits("stride", 63, 32, unit="scratchpad_row")),
             rs2=prefixed("source", move),
         )
 
         product = SourceRegisters(rs1=prefixed("a", mesh), rs2=prefixed("b", mesh))
-        COMPUTE_PRELOADED = Command(4, product)
-        COMPUTE_ACCUMULATE = Command(5, product)
-        PRELOAD = Command(6, rs1=prefixed("preload", mesh), rs2=prefixed("destination", mesh))
+        COMPUTE_PRELOADED = Command(4, product, rtl="COMPUTE_AND_FLIP_CMD")
+        COMPUTE_ACCUMULATE = Command(5, product, rtl="COMPUTE_AND_STAY_CMD")
+        PRELOAD = Command(6, rs1=prefixed("preload", mesh), rs2=prefixed("destination", mesh), rtl="PRELOAD_CMD")
 
     class MatrixLoop:
         """Hardware-controlled matrix or residual loop. B's end is exclusive."""
@@ -175,7 +175,7 @@ class GemminiEncoding:
         LOOP_CONV_WS_CONFIG_6 = Command.pair(21, "bias_address", "input_address")
 
     class Control:
-        FLUSH = Command(7, rs1=(bits("skip", 0),))
+        FLUSH = Command(7, rs1=(bits("skip", 0),), rtl="FLUSH_CMD")
         CLKGATE_EN = Command(22, rs1=(bits("enable", 0),))
         COUNTER_OP = Command(
             126,

@@ -1,0 +1,114 @@
+"""Physical groups on tiled axes and whole-beat transfers of packed tables."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..formulas import Formula, all_of, ceil_div
+from ..views import Record
+from .equations import Axis, BeatAxis, Bytes, PairedRows, Scalar, walk
+
+
+@dataclass(frozen=True)
+class PairAxis:
+    """An optional pair shares one iteration. A final singleton leaves half a group unused."""
+
+    tiles: Formula
+    paired: Formula
+    lanes: Formula
+
+    def __post_init__(self) -> None:
+        if not all(isinstance(x, Formula) for x in (self.tiles, self.paired, self.lanes)):
+            raise TypeError("pairing requires symbolic tile count, selector and lane count")
+
+    @property
+    def iterations(self) -> Formula:
+        return self.paired * ceil_div(self.tiles, 2) + (1 - self.paired) * self.tiles
+
+    @property
+    def width(self) -> Formula:
+        return (1 + self.paired) * self.lanes
+
+    @property
+    def unused(self) -> Formula:
+        return self.paired * (self.tiles % 2) * self.lanes
+
+    def padding(self, tail: Formula) -> Formula:
+        """The controller counts tail lanes modulo the widest group."""
+        return (tail + self.unused) % (2 * self.lanes)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PackedTable:
+    """An integral number of entries per table, rounded once per transfer."""
+
+    entries: int
+    beat_bytes: int
+    count_bits: int
+    null_disables: bool
+
+    def __post_init__(self) -> None:
+        if type(self.null_disables) is not bool:
+            raise TypeError("expected explicit null-address behavior")
+        if any(type(x) is not int or x <= 0 for x in (self.entries, self.beat_bytes, self.count_bits)):
+            raise ValueError("expected a positive table size, beat size and count width")
+
+    def read(self, name: str, address: Formula, count: Formula, width: Scalar) -> Record:
+        if not isinstance(width, Formula) and (type(width) is not int or width < 1):
+            raise ValueError("expected a positive entry bit width")
+        if self.entries % 8:
+            beats = ceil_div(count * self.entries * width, 8 * self.beat_bytes)
+        else:
+            beats = ceil_div(count * (self.entries // 8) * width, self.beat_bytes)
+        return walk(
+            name,
+            address,
+            width=Bytes(beats * self.beat_bytes),
+            when=address != 0 if self.null_disables else None,
+            requires=beats < 1 << self.count_bits,
+        )
+
+
+@dataclass(frozen=True)
+class TileWrite:
+    """Two-dimensional block strides. Only full column tiles can emit a second beat."""
+
+    rows: Axis
+    columns: BeatAxis
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.rows, Axis)
+            or isinstance(self.rows, BeatAxis)
+            or not isinstance(self.columns, BeatAxis)
+        ):
+            raise TypeError("expected a row axis and a two-beat column axis")
+
+    def emit(
+        self,
+        port: PairedRows,
+        name: str,
+        address: Formula,
+        *,
+        rows: Formula,
+        tail: str,
+        tail_rows: Formula,
+        offset_limit: Formula,
+        requires: tuple[Formula, ...],
+    ) -> tuple[Record, ...]:
+        if not isinstance(self.rows.count, Formula):
+            raise TypeError("the final tile needs a symbolic row count")
+        last_row = self.rows.count - 1
+        last_column = self.columns.count - 1
+        last = last_row * self.rows.pitch.value + last_column * self.columns.pitch.value
+        bound = last < offset_limit
+        return port.blocks(
+            name,
+            address,
+            rows=rows,
+            tail=tail,
+            tail_rows=tail_rows,
+            block=Axis(last_row, self.rows.pitch),
+            outer=(self.columns,),
+            requires=all_of(*requires, bound) if requires else bound,
+        )

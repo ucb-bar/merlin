@@ -74,12 +74,17 @@ class Assembly:
         record = self.build()
         return Design(record["sw"], record["nums"], record["isa"], record["app"], {}, record["config"])
 
+    def _aliases(self) -> dict[str, str]:
+        if hasattr(self.sw, "COMMAND_ALIASES"):
+            return self.sw.COMMAND_ALIASES
+        return getattr(self.isa.CATALOG, "aliases", {})
+
     def check_equations(self) -> None:
         from .isa.command_binding import check_equations
 
-        check_equations(self._design(), self.command_binding(), getattr(self.sw, "COMMAND_ALIASES", {}))
+        check_equations(self._design(), self.command_binding(), self._aliases())
 
     def architecture(self) -> Record:
         from .isa.architecture_report import describe_architecture
 
-        return describe_architecture(self._design(), self.command_binding(), getattr(self.sw, "COMMAND_ALIASES", {}))
+        return describe_architecture(self._design(), self.command_binding(), self._aliases())

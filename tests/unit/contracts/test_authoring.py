@@ -59,7 +59,7 @@ def test_spec_rejects_extra_evaluator_files(tmp_path, entry):
         ("isa.py", "ISA = gemmini.build()", "ISA = gemmini.build()\nISA.reverse()", "final catalog"),
         ("app.py", "def application()", "def other()", "application"),
         ("isa_encoding.py", "class GemminiEncoding", "class Other", "GemminiEncoding"),
-        ("sw.py", "dim = cfg.mesh_dim", "dim = isa.build()", "assembles catalogs"),
+        ("sw.py", "self.cfg.mesh_dim", "self.isa.build()", "assembles catalogs"),
         ("sw.py", "def transfers(self)", "def traffic(self)", "derives traffic"),
         ("sw.py", "def compute(self)", "def compute(isa, cfg)", "compute"),
         ("sw.py", "def interface(self)", "def interface(self, cfg: GemminiConfig)", "interface"),
@@ -79,6 +79,7 @@ def test_lint_rejects_drift_without_importing(tmp_path, file, before, after, err
     for name in ENTRY_POINTS:
         copyfile(SPEC / name, tmp_path / name)
     source = tmp_path / file
+    assert before in source.read_text(), f"missing mutation site in {file}"
     source.write_text("raise RuntimeError('do not import')\n" + source.read_text().replace(before, after))
     with pytest.raises(ValueError, match=error):
         check_structure(tmp_path)

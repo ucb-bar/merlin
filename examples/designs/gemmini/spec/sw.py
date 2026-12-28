@@ -1,32 +1,26 @@
 """Bind matrix products, DMA, readout and completion to Gemmini instructions."""
 
 from merlin.contracts.architecture import Architecture, Compute, Execution, Interface, Storage, Transfers, VectorUnit
-from merlin.contracts.formulas import (
-    Formula, Symbols, all_of, any_of, ceil_div, implies, negate, positive_counts, select, within,
-)
-from merlin.contracts.isa.effects import footprint
-from merlin.contracts.isa.equations import Bytes, walk
-from merlin.contracts.isa.spatial import FilterTile, PoolWindow, SpatialTile, WindowAxis
-from merlin.contracts.isa.rocc_binding import Fields
-from merlin.contracts.isa.row_interface import BankedDMA, LocalAddress, ProductPort, RowInterface
-from merlin.contracts.isa.traversal import ProductLoop, ProductStages, TileGrid
-from merlin.contracts.iteration import MATMUL
-from merlin.contracts.programming import (
-    PRODUCT_INDEXING, MatrixCapability, MatrixOperands, Memory, Mover, RegisterFile, RowTransfer,
-    reservation_station, signed_result,
-)
-from merlin.contracts.views import Record
+from merlin.contracts.formulas import Symbols, all_of, negate
+from merlin.contracts.isa.contraction import ElementWidths, Panel, TiledProduct
+from merlin.contracts.isa.rocc_binding import settings
+from merlin.contracts.isa.row_interface import BankedDMA, LocalAddress, RowInterface
+from merlin.contracts.isa.row_products import PreloadedRows
+from merlin.contracts.isa.spatial import PoolWindow
+from merlin.contracts.isa.stencil import Bias, FilterPlane, ImagePlane, Pooling, Sampling, Stencil
+from merlin.contracts.isa.traversal import ProductLoop, ProductStages
+from merlin.contracts.programming import Memory, Mover, reservation_station, signed_result
 
 from .config import HOST, POOL_BITS, TARGET, GemminiConfig
 from .isa import WEIGHTS_STAY, GemminiISA
-from .isa_encoding import GemminiEncoding
 from .nums import ACCUMULATOR_BITS, LANES, MATRIX, OPERAND_BITS
 
 
 # The reservation station accepts primitive commands or work issued by a sequencer.
 STAGES = ProductStages("PRELOAD_CMD", "COMPUTE_AND_FLIP_CMD", "COMPUTE_AND_STAY_CMD")
 v = Symbols()
-OFFSET_LIMIT = 1 << 32
+WIDTH = ElementWidths(OPERAND_BITS, ACCUMULATOR_BITS)
+OFFSET_BITS = 32
 
 
 class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
@@ -35,28 +29,28 @@ class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
 
     def storage(self) -> Storage:
         cfg = self.cfg
-        scratchpad = Memory.view("scratchpad", cfg.scratchpad, format="operand", bits=OPERAND_BITS,
-                                  bank_mapping="contiguous_rows")
-        accumulator = Memory.view("accumulator", cfg.accumulator, format="accumulator", bits=ACCUMULATOR_BITS)
-        return Storage((scratchpad, accumulator))
+        return Storage((
+            Memory.view("scratchpad", cfg.scratchpad, format="operand", bits=OPERAND_BITS,
+                        bank_mapping="contiguous_rows"),
+            Memory.view("accumulator", cfg.accumulator, format="accumulator", bits=ACCUMULATOR_BITS),
+        ))
 
     def transfers(self) -> Transfers:
         width = max(mem.row_bytes for mem in self.memory.memories)
-        dma = Mover.symmetric("dma", self.cfg.dma, minimum_bytes=width, unordered=("load", "store"))
-        return Transfers((dma,))
+        return Transfers((Mover.symmetric("dma", self.cfg.dma, minimum_bytes=width, unordered=("load", "store")),))
+
+    def array(self) -> PreloadedRows:
+        return PreloadedRows(
+            isa=self.isa, stages=STAGES, config="CONFIG", execute="execute",
+            unused="b", destination_flag="destination_is_accumulator",
+        )
 
     def compute(self) -> Compute:
-        cfg, isa = self.cfg, self.isa
-        dim = cfg.mesh_dim
+        isa, dim = self.isa, self.cfg.mesh_dim
         scratchpad, accumulator = self.memory.memories
-        # PRELOAD supplies the weights, so the product's second operand is the unused-address sentinel.
-        preload = isa.step("PRELOAD", destination_accumulate="accumulate_destination", destination_is_accumulator=1)
-        product = isa.step("COMPUTE_PRELOADED", b_row=cfg.scratchpad.rows - 1, b_garbage=1, b_read_full=1,
-                           b_accumulate=1, b_is_accumulator=1)
-        unit = MatrixCapability(
-            "matmul", (dim,) * 3, MatrixOperands(scratchpad, RegisterFile("mesh", isa.mesh), accumulator),
-            MATRIX, signed_result(ACCUMULATOR_BITS), retained=("rhs",), indexing=PRODUCT_INDEXING,
-            load_weights=preload, first_product=product, next_product=product,
+        unit = self.array().mapping(
+            "matmul", tile=(dim,) * 3, registers=isa.mesh, operand=scratchpad, accumulator=accumulator,
+            equation=MATRIX, result=signed_result(ACCUMULATOR_BITS), accumulate="accumulate_destination",
             readout=isa.step("MVOUT", source_is_accumulator=1, source_read_full=1),
         )
         exits = unit.scaled_readout(
@@ -67,23 +61,12 @@ class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
         return Compute((unit,), VectorUnit.local(accumulator, *LANES), readouts={unit.name: exits})
 
     def execution(self) -> Execution:
-        """A store retires at dispatch. Host visibility requires a separate synchronization rule."""
-        load = self.isa.step("CONFIG", "load")
-        execute = self.isa.step("CONFIG", "execute")
-        store = self.isa.step("CONFIG", "store")
-        rows = RowTransfer(
-            flush=self.isa["FLUSH"].name,
-            host_pitch=load.field("host_stride_bytes", store),
-            input_pitch=execute.field("a_stride"),
-            output_pitch=execute.field("c_stride"),
-            gain=execute.field("accumulator_scale_bits", store),
-            repeat=load.field("pixel_repeats"),
-            unused_operand="b",
+        rows = self.array().rows(
+            flush="FLUSH", load="load", store="store", host_pitch="host_stride_bytes",
+            gain="accumulator_scale_bits", repeat="pixel_repeats",
         )
         protocol = reservation_station(
-            rows=rows,
-            ingress="rocc_ready_valid",
-            load_ready="local rows written",
+            rows=rows, ingress="rocc_ready_valid", load_ready="local rows written",
             store_ready="local rows dispatched",
             host_visibility="Bind the final host memory write and its visibility to the software completion event.",
         )
@@ -92,170 +75,71 @@ class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
     def interface(self) -> Interface:
         isa = self.isa
         dma = BankedDMA(
-            config=isa["CONFIG"], command="CONFIG_CMD", load=isa["MVIN"], store="STORE_CMD",
-            load_mode="load", store_mode="store", selector="destination_is_accumulator",
-            width=v.sw.mesh_dim, address_bits=v.config.DMA_ADDRESS_BITS, copy_fields=("shrink", "scale_bits"),
+            config=isa["CONFIG"], load=isa["MVIN"], load_mode="load", store_mode="store",
+            selector="destination_is_accumulator", copy_fields=("shrink", "scale_bits"),
+            width=v.sw.mesh_dim, address_bits=v.config.DMA_ADDRESS_BITS,
             broadcast_zero_stride=True, zero_is_period=True,
         )
+        products = self.array().port(
+            preload="preload", mode=("dataflow", WEIGHTS_STAY), require_clear=("transpose_a", "strides_only"),
+        )
         return RowInterface(
-            host=HOST, banks=self.cfg.memories(), dma=dma, products=self.product_port(),
+            host=HOST, banks=self.cfg.memories(), dma=dma, products=products,
             local=LocalAddress(row="_row", select="_is_accumulator", garbage="_garbage"),
             controls=("FLUSH_CMD", "CLKGATE_EN", "COUNTER_OP"), moves=("STORE_SPAD_CMD",),
-            controllers={"LOOP_WS": matrix(self.cfg), "LOOP_CONV_WS": convolution(self.cfg)},
+            controllers={"LOOP_WS": self.matrix(), "LOOP_CONV_WS": self.convolution()},
         )
 
-    def product_port(self) -> ProductPort:
-        """Only unit-stride weight-stationary products have checked row effects."""
-        execute = Fields(GemminiEncoding.Config.execute, scope="CONFIG_CMD.execute")
-        preload = GemminiEncoding.Tiles.PRELOAD
-        dest = Fields(preload, operand="destination")
-        prior = Fields(preload, scope=STAGES.setup, operand="destination")
-        ws = execute.dataflow == WEIGHTS_STAY
-        unit = execute.c_stride == 1
-        return ProductPort(
-            stages=STAGES, preload="preload", preload_requires=all_of(ws, unit, dest.is_accumulator),
-            product_requires=all_of(ws, negate(execute.transpose_a), negate(execute.strides_only),
-                                    unit, prior.is_accumulator),
+    def matrix(self) -> ProductLoop:
+        """A, B and the seed sample different load contexts. C uses the store context."""
+        bounds, ab, dc, inputs, outputs, _ = settings(self.isa, "LOOP_WS")
+        load, store = v.CONFIG_CMD.load, v.CONFIG_CMD.store
+        product = TiledProduct(
+            tile=self.cfg.mesh_dim, offset_bits=OFFSET_BITS,
+            bounds=dict(i=bounds.max_i, j=bounds.max_j, k=bounds.max_k),
+            padding=(bounds.pad_i, bounds.pad_j, bounds.pad_k),
+            lhs=Panel("A", ab.a_address, inputs.a_stride, load.state0.host_stride_bytes, v.skip_load_a, WIDTH.narrow),
+            rhs=Panel("B", ab.b_address, inputs.b_stride, load.state1.host_stride_bytes, v.skip_load_b, WIDTH.narrow),
+            seed=Panel("D", dc.d_address, outputs.d_stride, load.state2.host_stride_bytes, v.skip_load_d, WIDTH.narrow_if(v.low_d)),
+            result=Panel("C", dc.c_address, outputs.c_stride, store.host_stride_bytes, v.skip_store, WIDTH.full_if(v.full_c)),
+        )
+        return product.stationary(
+            "rhs", STAGES, source="LoopMatmul.scala", overwrites={"CONFIG_CMD": 1},
+            bypass=v.residual_add, skip=v.skip_execute, local=v.scratchpad_only,
+            transposed=(v.transpose_a, v.transpose_b), requires=(v.activation <= 1,),
         )
 
-
-def matrix(cfg: GemminiConfig) -> ProductLoop:
-    """LoopMatmul groups contiguous column tiles and uses each load port's live pitch inside a tile."""
-    tile = cfg.mesh_dim
-    bounds = v.LOOP_WS_CONFIG_BOUNDS
-    ab, dc = v.LOOP_WS_CONFIG_ADDRS_AB, v.LOOP_WS_CONFIG_ADDRS_DC
-    strides, out = v.LOOP_WS_CONFIG_STRIDES_AB, v.LOOP_WS_CONFIG_STRIDES_DC
-    load = v.CONFIG_CMD.load
-    padding = bounds.pad_i, bounds.pad_j, bounds.pad_k
-    valid = all_of(negate(v.transpose_a), negate(v.transpose_b), negate(v.residual_add),
-                   negate(v.scratchpad_only), negate(v.skip_execute), v.activation <= 1,
-                   *(n > 0 for n in (v.i, v.j, v.k)),
-                   *(n < tile for n in padding))
-
-    tiles = MATMUL.bind(v.i, v.j, v.k)
-    grid = TileGrid(tiles, padding, Formula.constant(tile), OFFSET_LIMIT)
-    a = grid.optional("lhs", "A", ab.a_address, skip=v.skip_load_a, stride=strides.a_stride,
-                      pitch=Bytes(load.state0.host_stride_bytes), element=Bytes(1))
-    b = grid.optional("rhs", "B", ab.b_address, skip=v.skip_load_b, stride=strides.b_stride,
-                      pitch=Bytes(load.state1.host_stride_bytes), element=Bytes(1))
-    seed = grid.optional("out", "D", dc.d_address, skip=v.skip_load_d, stride=out.d_stride,
-                         pitch=Bytes(load.state2.host_stride_bytes), element=Bytes(4 - 3 * v.low_d))
-    result = grid.optional("out", "C", dc.c_address, skip=v.skip_store, stride=out.c_stride,
-                           pitch=Bytes(v.CONFIG_CMD.store.host_stride_bytes), element=Bytes(1 + 3 * v.full_c))
-    return ProductLoop(
-        source="LoopMatmul.scala",
-        dimensions=dict(i=bounds.max_i, j=bounds.max_j, k=bounds.max_k),
-        counts=STAGES.stationary(tiles, "rhs"),
-        when=all_of(negate(v.residual_add), negate(v.skip_execute), negate(v.scratchpad_only)),
-        overwrites={"CONFIG_CMD": 1},
-        reads=footprint(*a.regions(), *b.regions(), *seed.regions(), requires=valid),
-        writes=footprint(*result.regions(), requires=valid),
-    )
-
-
-# Each register group describes one part of the convolution window.
-image, window, kernel = v.LOOP_CONV_WS_CONFIG_1, v.LOOP_CONV_WS_CONFIG_2, v.LOOP_CONV_WS_CONFIG_3
-layout, out, inp = v.LOOP_CONV_WS_CONFIG_4, v.LOOP_CONV_WS_CONFIG_5, v.LOOP_CONV_WS_CONFIG_6
-
-
-def convolution(cfg: GemminiConfig) -> ProductLoop:
-    """Mesh reuse depends on the number of positions sharing a weight block."""
-    dim = cfg.mesh_dim
-    channel_tiles = ceil_div(v.channels, dim) * ceil_div(v.kernel_channels, dim)
-    h = select(v.no_pool, v.rows, layout.output_rows)
-    w = select(v.no_pool, v.columns, layout.output_columns)
-    positions = select(v.transpose_input_3120, ceil_div(v.batches, dim) * h * w, v.batches * h * ceil_div(w, dim))
-    vertical = WindowAxis(h, v.kernel_rows, kernel.up_padding, kernel.down_padding)
-    horizontal = WindowAxis(w, v.kernel_columns, kernel.left_padding, kernel.right_padding)
-    blocks = channel_tiles * vertical.active_taps(v.input_dilated) * horizontal.active_taps(v.input_dilated)
-
-    # Count expanded inputs only when every active filter tap has the same reuse.
-    uniform = all_of(negate(v.downsample), negate(v.transpose_input_3120),
-                     image.stride == 1, layout.kernel_dilation == 1,
-                     vertical.equal_parity_groups(), horizontal.equal_parity_groups(dim), blocks > 0)
-    positions = select(v.input_dilated, v.batches * ceil_div(h, 2) * ceil_div(w, 2 * dim), positions)
-    reads, writes = convolution_dma()
-    return ProductLoop(
-        source="LoopConv.scala",
-        dimensions=dict(batches=window.batches, rows=window.rows, columns=window.columns, channels=window.channels,
-                        kernel_rows=kernel.kernel_rows, kernel_columns=kernel.kernel_columns,
-                        kernel_channels=kernel.kernel_channels),
-        counts=STAGES.uniform(blocks, positions),
-        when=all_of(v.max_pixels_per_row <= 1, h > 0, w > 0, any_of(negate(v.input_dilated), uniform),
-                    negate(v.depthwise)),
-        overwrites={"CONFIG_CMD.load": 1, "CONFIG_CMD.execute": 1, "CONFIG_CMD.store": negate(v.no_pool)},
-        reads=reads, writes=writes,
-    )
-
-
-def convolution_dma() -> tuple[Record, Record]:
-    """Pooling changes the output plane. The input spans the unpooled window."""
-    oh, ow = layout.output_rows, layout.output_columns
-    vertical = WindowAxis(oh, v.kernel_rows, kernel.up_padding, kernel.down_padding)
-    horizontal = WindowAxis(ow, v.kernel_columns, kernel.left_padding, kernel.right_padding)
-    h = vertical.span(image.stride, layout.kernel_dilation)
-    w = horizontal.span(image.stride, layout.kernel_dilation)
-    factor = 1 + v.input_dilated + v.downsample
-    height = vertical.samples(image.stride, layout.kernel_dilation, factor)
-    width = horizontal.samples(image.stride, layout.kernel_dilation, factor)
-
-    pool = PoolWindow(stride=window.pool_stride, size=window.pool_size, field_bits=POOL_BITS,
-                      left=kernel.pool_left_padding, top=layout.pool_up_padding)
-    pooled = image.pool_output_rows, window.pool_output_columns
-    pooling = all_of(negate(v.transpose_output_1203), *pool.limits(
-        rows=v.rows, columns=v.columns, image=pooled, counter_bits=8,
-        counters=(oh, ow, v.rows, v.columns, window.pool_output_columns),
-    ))
-    downsampling = all_of(
-        image.stride == 2, window.kernel_dim == 1, v.no_pool, negate(v.input_dilated),
-        negate(v.transpose_input_3120), kernel.up_padding + kernel.down_padding == 0,
-        kernel.left_padding + kernel.right_padding == 0,
-    )
-    batch_inner, output_batch_inner = v.transpose_input_3120, v.transpose_output_1203
-    channel_outer, swap = v.transpose_weight_1203, v.transpose_weight_0132
-    cin, cout = image.input_channels, image.output_channels
-    valid = all_of(
-        v.max_pixels_per_row <= 1, negate(v.depthwise), image.stride > 0, layout.kernel_dilation > 0,
-        select(v.no_pool, all_of(oh == v.rows, ow == v.columns), pooling),
-        negate(all_of(channel_outer, swap)), negate(all_of(batch_inner, swap)),
-        implies(batch_inner, v.batches == image.batch), implies(v.downsample, downsampling),
-        implies(v.input_dilated, image.stride == 1),
-        *within((height, width, v.batches), (image.input_rows, kernel.input_columns, image.batch)),
-        *within((oh, ow), (image.output_rows, image.output_columns)),
-        *within((v.kernel_rows, v.kernel_columns), (window.kernel_dim, window.kernel_dim)),
-        *within((v.kernel_channels, v.channels), (cin, cout)),
-        v.kernel_channels <= layout.input_stride, v.channels <= layout.weight_stride,
-        v.channels <= layout.output_stride,
-        *positive_counts(15, height, width, h, w, oh, ow, v.batches, v.channels,
-                         v.kernel_channels, v.kernel_rows, v.kernel_columns, v.rows, v.columns),
-    )
-
-    inputs = SpatialTile(v.batches, height, width, v.kernel_channels)
-    filters = FilterTile(v.kernel_rows, v.kernel_columns, v.kernel_channels, v.channels)
-    outputs = SpatialTile(v.batches, v.rows, v.columns, v.channels)
-    activation = inputs.activation(
-        "input", inp.input_address, image=(image.input_rows, kernel.input_columns), pitch=layout.input_stride,
-        batch_inner=batch_inner, batch_pitch=image.batch, step=1 + v.downsample, limit=OFFSET_LIMIT,
-    )
-    weights = filters.read(
-        "weights", out.weight_address, side=window.kernel_dim, channels=(cin, cout), pitch=layout.weight_stride,
-        input_outer=channel_outer, swap=swap, limit=OFFSET_LIMIT,
-    )
-    bias = walk("bias", inp.bias_address, width=Bytes(v.channels * (ACCUMULATOR_BITS // 8)),
-                when=all_of(negate(v.no_bias), inp.bias_address != 0))
-
-    pitch = select(output_batch_inner, image.batch * cout, layout.output_stride)
-    result = outputs.result(
-        "output", out.output_address, pitch=pitch, batch_inner=output_batch_inner, batch_pitch=cout,
-        image=(select(v.no_pool, image.output_rows, pooled[0]), select(v.no_pool, image.output_columns, pooled[1])),
-        requires=any_of(negate(v.no_pool), v.CONFIG_CMD.store.host_stride_bytes == pitch), limit=OFFSET_LIMIT,
-    )
-    return footprint(activation, weights, bias, requires=valid), footprint(result, requires=valid)
-
-
-# Controller mnemonics used in the equations, paired with the ISA declarations.
-COMMAND_ALIASES = dict(
-    FLUSH_CMD="FLUSH", STORE_SPAD_CMD="STORE_SPAD", LOAD_CMD="MVIN", LOAD2_CMD="MVIN2", LOAD3_CMD="MVIN3",
-    CONFIG_CMD="CONFIG", STORE_CMD="MVOUT", PRELOAD_CMD="PRELOAD",
-    COMPUTE_AND_FLIP_CMD="COMPUTE_PRELOADED", COMPUTE_AND_STAY_CMD="COMPUTE_ACCUMULATE",
-)
+    def convolution(self) -> ProductLoop:
+        """The filter slides over the unpooled image. Pooling changes the store geometry."""
+        image, tile, kernel, layout, out, inp = settings(self.isa, "LOOP_CONV_WS")
+        sampling = Sampling(
+            stride=image.stride, dilation=layout.kernel_dilation, expand=v.input_dilated, decimate=v.downsample,
+            vertical=(kernel.up_padding, kernel.down_padding), horizontal=(kernel.left_padding, kernel.right_padding),
+        )
+        pool = Pooling(
+            bypass=v.no_pool, image=(image.pool_output_rows, tile.pool_output_columns), counter_bits=8,
+            window=PoolWindow(stride=tile.pool_stride, size=tile.pool_size, field_bits=POOL_BITS,
+                              left=kernel.pool_left_padding, top=layout.pool_up_padding),
+        )
+        stencil = Stencil(
+            batch=image.batch, tile=dict(batches=tile.batches, rows=tile.rows, columns=tile.columns, channels=tile.channels),
+            reduction=dict(kernel_rows=kernel.kernel_rows, kernel_columns=kernel.kernel_columns,
+                           kernel_channels=kernel.kernel_channels),
+            before_pool=(layout.output_rows, layout.output_columns), sampling=sampling, pool=pool,
+            inputs=ImagePlane(inp.input_address, (image.input_rows, kernel.input_columns),
+                              image.input_channels, layout.input_stride, v.transpose_input_3120),
+            weights=FilterPlane(out.weight_address, tile.kernel_dim, layout.weight_stride,
+                                v.transpose_weight_1203, v.transpose_weight_0132),
+            outputs=ImagePlane(out.output_address, (image.output_rows, image.output_columns),
+                               image.output_channels, layout.output_stride, v.transpose_output_1203),
+            bias=Bias(inp.bias_address, v.no_bias, WIDTH.full), counter_bits=15, offset_bits=OFFSET_BITS,
+        )
+        return stencil.stationary(
+            STAGES, source="LoopConv.scala", lanes=self.cfg.mesh_dim, store_pitch=v.CONFIG_CMD.store.host_stride_bytes,
+            unpacked=v.max_pixels_per_row <= 1, dense=negate(v.depthwise), pool_when=negate(v.transpose_output_1203),
+            decimate_when=all_of(image.stride == 2, tile.kernel_dim == 1, v.no_pool, negate(v.input_dilated),
+                                 negate(v.transpose_input_3120), *sampling.unpadded()),
+            layout_limits=(negate(all_of(v.transpose_weight_1203, v.transpose_weight_0132)),
+                           negate(all_of(v.transpose_input_3120, v.transpose_weight_0132))),
+            overwrites={"CONFIG_CMD.load": 1, "CONFIG_CMD.execute": 1, "CONFIG_CMD.store": negate(v.no_pool)},
+        )

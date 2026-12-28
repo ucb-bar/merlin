@@ -199,16 +199,21 @@ class Command:
 
     The attribute name supplies the mnemonic. Omit the registers for a command
     with several selected forms. Pass SourceRegisters() for an empty payload.
+    Specify rtl only when the physical decoder spells this instruction differently.
     """
 
     def __init__(self, funct: int, registers: SourceRegisters | None = None, *, rs1: Layout | None = None,
-                 rs2: Layout | None = None, description: str | None = None, reserved: str | None = None) -> None:
+                 rs2: Layout | None = None, description: str | None = None, reserved: str | None = None,
+                 rtl: str | None = None) -> None:
         if type(funct) is not int or funct < 0:
             raise ValueError("expected a nonnegative function code")
         if rs1 is not None or rs2 is not None:
             if registers is not None:
                 raise ValueError("supply either a layout or named source registers")
             registers = SourceRegisters(rs1, rs2)
+        if rtl is not None and not rtl.isidentifier():
+            raise ValueError("expected an RTL command identifier")
+        self.rtl = rtl
         self.description = description
         self.reserved = reserved
         self.funct = funct
@@ -530,8 +535,23 @@ class InstructionCatalog:
             raise ValueError(f"{name}: select one of {[p.name for p in op.payloads]}")
         return Step(op, form, **controls)
 
-    def _check_encoding(self) -> None:
-        """Every named encoding must be declared once and have a reachable decoder."""
+    @property
+    def aliases(self) -> dict[str, str]:
+        """Map physical decoder names to ISA names, with one owner for each spelling."""
+        if self.encoding is None:
+            return {}
+        commands = self._commands()
+        names = {op.name for op in commands}
+        aliases: dict[str, str] = {}
+        for op in commands:
+            if op.rtl is None or op.rtl == op.name:
+                continue
+            if op.name is None or op.rtl in aliases or op.rtl in names:
+                raise ValueError(f"ambiguous RTL command {op.rtl}")
+            aliases[op.rtl] = op.name
+        return aliases
+
+    def _commands(self) -> list[Command]:
         def commands(group: type | Encoding) -> Iterator[Command]:
             for item in vars(group).values():
                 if isinstance(item, Command):
@@ -541,7 +561,16 @@ class InstructionCatalog:
 
         if self.encoding is None:
             raise ValueError("expected a catalog encoding")
-        declared = list(commands(self.encoding))
+        if isinstance(self.encoding, type):
+            return list(commands(self.encoding))
+        return [*commands(type(self.encoding)), *commands(self.encoding)]
+
+    def _check_encoding(self) -> None:
+        """Every named encoding must be declared once and have a reachable decoder."""
+        if self.encoding is None:
+            raise ValueError("expected a catalog encoding")
+        declared = self._commands()
+        _ = self.aliases
         expected = {command.name: command for command in declared if command.name is not None}
         if len(declared) != len(expected):
             raise ValueError("duplicate mnemonic in encoding")

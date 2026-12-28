@@ -27,8 +27,9 @@ primitives belong in merlin.contracts with an independent example and a negative
   instruction field, Annotated for a numerical port or a bound operand, and Formula
   for hardware equations. Keep inferred hardware facts distinguishable from measurements.
 - Use the ISA's configuration and storage names directly. Declare an alias only when
-  the controller and ISA genuinely use different names. Check it against the actual
-  build before claiming hardware support.
+  the controller and ISA genuinely use different names. On a RoCC command, declare
+  the physical spelling with `rtl=` in isa_encoding.py. Keep alias tables out of sw.py.
+  Check the actual build before claiming hardware support.
 - Keep the mathematical update in nums.py. Put the event that invokes it in isa.py.
   Use sw.py for issue order imposed by hardware, slot reuse, resource limits, visibility
   and completion. A command count alone cannot establish overlap or completion.
@@ -47,8 +48,10 @@ primitives belong in merlin.contracts with an independent example and a negative
   Prefer named ports, ordered shape and pitch pairs, and register storage mappings
   over loops building serialized command records.
 - Share loop projections between controller counts and DMA geometry. Use
-  `MATMUL.bind`, `TileGrid.port`, `Window` and `ProductStages` when the hardware
-  matches their semantics. Declare port exceptions such as full-row fetches.
+  `Panel`, `TiledProduct`, `Stencil` or `Raster` when their semantics match.
+  For custom sequencers, bind shared command identities with `Setup` and put
+  hardware equations in a `Sequence`. Check the count and transfer guards
+  separately. Declare port exceptions such as full-row fetches.
   Keep logical elements, physical packing, tile counts and byte units distinct.
 - State address units, layout, padding, alignment and live intervals. Require a
   declared bank mapping before making a bank-locality claim. Avoid guessed timing.

@@ -19,6 +19,7 @@ from .rocc import Instruction, InstructionCatalog, SourceRegisters
 from .rocc_binding import Fields
 from .row_interface import LocalAddress
 from .row_port import ScalarPort
+from .sequence import Sequence
 from .traffic import Traffic
 from .traversal import Launch, Launches, ProductStages
 
@@ -110,7 +111,8 @@ class ResidentProduct:
 class BlockPort:
     """Bind a declaration to the selected catalog. Preserve absence of effects on unmodeled forms."""
 
-    def __init__(self, isa: InstructionCatalog, aliases: dict[str, str], stages: ProductStages) -> None:
+    def __init__(self, isa: InstructionCatalog, stages: ProductStages) -> None:
+        aliases = isa.aliases
         self.isa = isa
         self.stages = stages
         self.instructions = isa.build()
@@ -299,6 +301,14 @@ class BlockPort:
             writes=writes,
             operation=action("readout", width=str(source.columns), base=str(source.row), rows=str(source.rows)),
         )
+
+    def sequencers(
+        self, *models: type[Sequence], settings: tuple[str, ...], **products: Record
+    ) -> Launches:
+        if len({model.command for model in models}) != len(models):
+            raise ValueError("a launch has more than one sequencer model")
+        controllers = {model.command: model(self.isa).expand() for model in models}
+        return self.launch(controllers, settings=settings, **products)
 
     def launch(self, controllers: dict[str, Launch], *, settings: tuple[str, ...], **products: Record) -> Launches:
         launches = Launches.bind(self.isa.controllers, self.stages, **controllers)

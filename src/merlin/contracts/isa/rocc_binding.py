@@ -8,7 +8,7 @@ from ..formulas import Formula
 from ..hardware.configuration import BankedMemory
 from ..views import Record
 from .effects import _record
-from .rocc import Command, InstructionForm, SourceRegisters
+from .rocc import Command, InstructionCatalog, InstructionForm, SourceRegisters
 from .traversal import Launches, ProductLoop, ProductStages
 
 
@@ -34,6 +34,25 @@ class Fields:
         if name not in self._fields:
             raise ValueError(f"{name}: no such field in the bound layout")
         return Formula.symbol(self._prefix + field)
+
+
+def settings(isa: InstructionCatalog, launch: str, *commands: str) -> tuple[Fields, ...]:
+    """The checked register groups sampled by a launch, in the declaration's order by default."""
+    rule = isa.controllers.get(launch)
+    if not rule or rule["kind"] != "launch":
+        raise ValueError(f"{launch} is not a sequencer launch")
+    members = rule["configured_by"]
+    selected = commands or tuple(members)
+    if len(set(selected)) != len(selected) or set(selected) - set(members):
+        raise ValueError(f"expected distinct setup commands of {launch}")
+    groups = []
+    physical = {name: rtl for rtl, name in isa.aliases.items()}
+    for name in selected:
+        forms = isa[name].payloads
+        if len(forms) != 1:
+            raise ValueError(f"{name} requires an explicit payload selection")
+        groups.append(Fields(forms[0].registers, scope=physical.get(name, name)))
+    return tuple(groups)
 
 
 @dataclass
