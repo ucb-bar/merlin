@@ -138,4 +138,3 @@ def mapping(design, name, moves):
         raise InterfaceError("the element type of the moves is not declared by the mapping")
     if any(shape != tuple(declared["tile"]) for shape in moves.results):
         raise InterfaceError("a move dispatch returns complete tiles of its mapping")
-

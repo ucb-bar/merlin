@@ -61,6 +61,7 @@ class Result:
     queued_s: float | None = None
     # The round whose grade this is, when the snapshot was identical to that round's.
     same_as: int | None = None
+    finished_at: float | None = None
 
 
 @dataclass
@@ -248,8 +249,11 @@ class Grades:
             with contextlib.suppress(OSError):
                 marker.unlink(missing_ok=True)
         done = time.monotonic()
+        finished_at = time.time()
         with self._cond:
-            grade.result = Result(verdict, round(done - started, 3), round(started - grade.submitted, 3))
+            grade.result = Result(
+                verdict, round(done - started, 3), round(started - grade.submitted, 3), finished_at=finished_at
+            )
             self._dispatch()
             self._cond.notify_all()
 
@@ -282,6 +286,9 @@ def fill(record: RoundRecord, result: Result, round_dir: Path) -> None:
     """Put a finished grade into its round's record and write the round's ``verdict.json``."""
     record.verdict = result.verdict.to_dict()
     record.grade_s = result.grade_s
+    # A reused verdict belongs to its original snapshot. Do not charge
+    # the later round for time since that original evaluation.
+    record.grader_finished_at = result.finished_at if result.same_as is None else None
     record.graded_at = time.time()
     record.queued_s = result.queued_s
     record.same_as = result.same_as

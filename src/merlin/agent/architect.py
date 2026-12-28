@@ -71,7 +71,7 @@ from merlin.agent.nodes.tools import (
     unbindable,
 )
 from merlin.agent.prices import cost
-from merlin.agent.state import STATE_FILE, RoundRecord, RunState
+from merlin.agent.state import CHECKPOINT, STATE_FILE, RoundRecord, RunState
 from merlin.agent.subagents import ROLES, Session
 from merlin.common import cache, disk
 from merlin.common import experiment as experiment_record
@@ -189,12 +189,12 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
       must not read what the tool would have been given.
     """
     run = config.run_dir
-    records = ("utilization.jsonl", "rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final", "baseline",
+    records = ("utilization.jsonl", "rounds", "oot.git", "versions", CHECKPOINT, "summary.json", "broker", "toolsets", "final", "baseline",
                "measure", "gates", "oot-run", "grant.json")
     own = [run / name for name in records]
     siblings = []
     if run.parent.is_dir():
-        siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
+        siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / STATE_FILE).exists()]
     # Both lists apply: a launcher's own list must not switch off what the checkout says this machine holds.
     listed = (os.environ.get("MERLIN_AGENT_DENY", ""), read_dotenv(repo_root() / ".env").get("MERLIN_AGENT_DENY", ""))
     machine = [Path(p) for paths in listed for p in paths.split(os.pathsep) if p]
@@ -966,7 +966,7 @@ class Architect:
     def grade_final(self) -> dict:
         """Grade a stopped run's final tiers again, without agent turns.
 
-        Updates ``state.json`` and ``summary.json``; the version tag and its records stay as released.
+        Updates ``checkpoint/state.json`` and ``summary.json``; the version tag and its records stay as released.
         """
         if not (self.run_dir / STATE_FILE).is_file():
             raise RunError(f"no run in {self.run_dir}")

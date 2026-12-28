@@ -99,6 +99,8 @@ class Broker:
 
     def bound(self, tool: ToolSpec, action: Action) -> dict[str, Path]:
         """The parameters of ``action`` the run supplies."""
+        if action.name == "oot_compare" and "schedule_products" in self.actions:
+            return {"schedule_design": self.bindings["schedule"]["design"]}
         names = {p.name for p in action.params}
         return {k: v for k, v in self.bindings.get(tool.name, {}).items() if k in names}
 
@@ -211,8 +213,9 @@ class Broker:
         except (OSError, RuntimeError) as exc:
             return self._log(record, start, f"error: could not submit: {exc}", True)
         record["job"] = job.id
-        note = (f"submitted; keep working. {tool.name}_status reports its state and place in the queue, "
-                f"{tool.name}_result returns its result. Jobs end with this session (your turn).")  # fmt: skip
+        owner = "oot" if tool.name == "ablation" else tool.name
+        note = (f"Job submitted. You can keep working. Use {owner}_status to check the queue and {owner}_result to collect the result. "
+                "Jobs end with this turn.")
         return self._log(record, start, json.dumps({**self.jobs.status(job.id), "note": note}, indent=1), False)
 
     def _job_call(self, record, start, tool: ToolSpec, action: Action, arguments: dict[str, Any]) -> tuple[str, bool]:
@@ -264,6 +267,15 @@ class Broker:
         return self._log(record, start, self._redacted(text, self.bindings.get(tool.name, {})), error)
 
     def _log(self, record: dict[str, Any], start: float, text: str, error: bool, **extra: Any) -> tuple[str, bool]:
+        # Keep the paired verdict even when the author collected it from a background job.
+        if not error and record["action"] in ("oot_compare", "oot_result"):
+            payload = text.partition("\n")[2] if text.startswith("job ablation-") else text
+            try:
+                result = json.loads(payload)
+            except ValueError:
+                result = None
+            if isinstance(result, dict) and {"decision", "pass", "cycles"} <= result.keys():
+                record["comparison"] = result
         if len(text) > OUTPUT_CAP:
             text = text[: OUTPUT_CAP // 2] + "\n...[output elided]...\n" + text[-OUTPUT_CAP // 2 :]
         if self.log is not None:

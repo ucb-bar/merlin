@@ -1,13 +1,24 @@
+When `oot_compare` is available, test each new pass in the current pipeline.
+The `schedule` field compares final commands and changed tensor payloads
+in [without, with] order. If a later pass undoes reuse or adds transfers,
+compare both pass orders on the same seed. Try shapes on either side of a
+resource limit and include a partial tile. Keep a reusable guard only when
+outputs pass and timed results support it. A change in issue order can
+improve cycles with identical transfer counts.
+
 Use `schedule_program` on placed MLIR to inspect the host/device graph, SSA result ports, and residency requests. Request `group_candidates: true` for contiguous dispatches connected by SSA dependencies. For independent products with a common input, use `development_choices`.
 
 When authoring dense lowering, construct a `schedule.plan` from the original operation, hardware facts and assigned storage. `schedule_verify` checks the proposal and can compare its binding to a placed dispatch. Your compiler must consume the plan through the verified lowering and emit command SCF. Use `schedule_applied` with your authored proposal and `command-scf-lowering.json` to recheck the decision, command materialization and emission artifact digests.
 
-If the OOT compiler declares a `commands` level, inspect its stage or the
-before/after IR recorded for a target pass. Use `schedule_products` with
+If the OOT compiler declares a `commands` level, read the `commands` path
+in `command-schedules.json` relative to the compile directory. For a single
+pass, use its recorded before/after IR paths. Use `schedule_products` with
 that stage and, when available, its `before` file. It replays the products
 against the evaluator's design, including buffer bounds and reduction
-coverage. Apply the reusable pass through the OOT pipeline and use the
-ordinary correctness and timing tools on the linked output.
+coverage. Compare each routine’s `tensor_payloads` with `before.tensor_payloads`.
+Fewer transfers at equal bytes indicate coalescing. Fewer input bytes can
+indicate reuse. These are logical payloads including repeats. Use the
+linked program to measure actual cycles and check numerical outputs.
 
 Use `schedule_commands` to inspect SSA event edges and storage ranges. Request `stream_out` to save bounded synchronous command operands with buffer-relative byte offsets. `schedule_rolling` rechecks an emitted convolution window against its source and compile receipt. Use `development_replay` with an `out` directory to retain the checked compiler artifacts and timing for an assigned case. Promote the reusable rule and policy in the OOT compiler. Keep input-specific choices with their evidence.
 

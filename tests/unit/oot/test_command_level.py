@@ -322,3 +322,29 @@ def test_empty_placed_compiler_uses_standalone_symbol_hook(tmp_path):
     hook = runpy.run_path(str(repo / "conversion/isa_to_llvm/__init__.py"))["device_symbols"]
     assert hook({"dispatches": []}) == {}
     assert hook({"dispatches": [{"index": 0}]}) == {"0": "device_0"}
+
+
+def test_ablation_replays_final_stages_and_refuses_stale_evidence(repo, tmp_path):
+    from merlin.oot.grading import run, versions
+    from merlin.oot.grading.schedule_feedback import compare_schedules
+
+    source = tmp_path / "source.mlir"
+    source.write_text(forms.placed_program("dispatch", 30, 32, 13, design=load_design(GEMMINI)))
+    reports = []
+    for name, passes in (("without", []), ("with", [PASSES[2]])):
+        declare(repo, passes)
+        root = tmp_path / name
+        build = root / "tail" / "compile"
+        build.parent.mkdir(parents=True)
+        probe.compile(repo, source, build, design=GEMMINI)
+        result = run.Outcome("tail", "matmul", {}, True)
+        reports.append(run.RunReport("test", 0, [{"name": "tail"}], [result], out=str(root)))
+    grading = versions.Grading([versions.Version(n, n, repo) for n in ("without", "with")], reports)
+    feedback = compare_schedules(grading, GEMMINI)
+    routine, = feedback["programs"]["tail"]["routines"].values()
+    assert routine["changed_tensors"]["lhs"] == {"direction": "load", "bytes": [960, 960], "transfers": [4, 2]}
+    record = json.loads((build / command_level.RECEIPT).read_text())
+    (build / record["commands"]).write_text("stale")
+    assert "unavailable" in compare_schedules(grading, GEMMINI)["programs"]["tail"]
+    result.passed = False
+    assert "both versions must pass" == compare_schedules(grading, GEMMINI)["programs"]["tail"]["unavailable"]

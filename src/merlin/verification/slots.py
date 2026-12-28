@@ -91,7 +91,8 @@ class _UnitState:
 
 
 class _SlotReplay:
-    def __init__(self, machine, tensors):
+    def __init__(self, machine, tensors, profile=None):
+        self.profile = profile
         self.machine = machine
         self.lhs, self.rhs, self.out = tensors
         self.registers = [_Tile() for _ in range(machine.registers["count"])]
@@ -161,6 +162,8 @@ class _SlotReplay:
         self.after(tile.written, f"register {register} is still being written")
         self.transfer = done = self.now + cycles
         self.idle = max(self.idle, done)
+        if self.profile is not None:
+            self.profile.record(tensor.name, "store" if tensor is self.out else "load", size)
         return tile, tensor, offset // size, done, waits
 
     def tile_load(self, register, memory):
@@ -249,9 +252,9 @@ class _SlotReplay:
         self.idle = max(self.idle, done + 1)
 
 
-def check(design, tensors, commands) -> dict:
+def check(design, tensors, commands, *, profile=None) -> dict:
     """``commands`` are ``(call, its operands, the loop indices)``; returns how many there are and the cycles they take."""
-    state = _SlotReplay(SlotMachine.of(design), tensors)
+    state = _SlotReplay(SlotMachine.of(design), tensors, profile)
     for call, operands, loops in commands:
         try:
             _need(not call.awaits and call.produces is None, "uses events")

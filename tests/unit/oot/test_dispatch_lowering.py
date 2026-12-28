@@ -408,7 +408,7 @@ def test_pool_command_proof_checks_every_window_and_keeps_a_store_in_one_bank():
     assert verify() == verify(base=512) == {"loads": 2, "stores": 1, "fences": 1}
     for change, message in ((dict(base=508), "past the 512 it waits for"), (dict(border=10), "does not hold its operands"),
                             (dict(image=0x110), "outside the admitted"), (dict(window=(1, 1)), "does not hold its operands"),
-                            (dict(upper=1), "not described for"), (dict(out_rows=1), "do not cover")):
+                            (dict(upper=1), "zero padding differs"), (dict(out_rows=1), "do not cover")):
         with raises(ValueError, contains=message):
             verify(**change)
 

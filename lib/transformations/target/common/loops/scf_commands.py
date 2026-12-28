@@ -493,9 +493,14 @@ def read_scf_commands(module):
     verify_scf_commands(module)
     entry = _entry(module)
     signature = _typed_value(entry.attributes.get(SCHEDULE), builtin.DictionaryAttr)
+    if not {"types", "access", "shapes", "name"} <= signature.keys():
+        raise ValueError("the SCF command signature requires types, access modes, shapes and a name")
     names = tuple(_tensors(entry))
     types, access = _typed_names(signature["types"]), _typed_names(signature["access"])
-    shapes = [tuple(shape.get_values()) for shape in _typed_value(signature["shapes"], builtin.ArrayAttr)]
+    arrays = _typed_value(signature["shapes"], builtin.ArrayAttr)
+    if any(type(shape) is not builtin.DenseArrayBase or shape.elt_type != builtin.i64 for shape in arrays):
+        raise ValueError("the SCF command signature requires i64 shape arrays")
+    shapes = [tuple(shape.get_values()) for shape in arrays]
     tensors = tuple(TensorArg(*row) for row in zip(names, shapes, types, access, strict=True))
     used = set()
 
@@ -507,27 +512,47 @@ def read_scf_commands(module):
         used.add(chosen)
         return Var(chosen)
 
+    def select_index(op, env):
+        # A stepped SCF induction variable is low + step * i in the
+        # zero-based counted schedule. Only invert the actual induction
+        # variable. Arbitrary arithmetic on i may have wrapped in i64.
+        condition = op.cond.owner
+        if type(condition) is arith.ConstantOp:
+            return env[op.lhs if condition.value.value.data else op.rhs]
+        if type(condition) is not arith.CmpiOp:
+            raise ValueError("arith.select needs a constant or an equality on an SCF induction variable")
+        iv, bound = condition.lhs, condition.rhs
+        if type(iv.owner) is arith.ConstantOp:
+            iv, bound = bound, iv
+        if type(iv.owner) is arith.ConstantOp and type(bound.owner) is arith.ConstantOp:
+            return env[op.lhs if env[iv] == env[bound] else op.rhs]
+        if iv not in indices or type(bound.owner) is not arith.ConstantOp:
+            raise ValueError("arith.select needs an SCF induction variable compared with an i64 constant")
+        var, low, high, step = indices[iv]
+        value = bound.owner.value.value.data
+        if not low <= value < high or (value - low) % step:
+            return env[op.rhs]
+        return select(var, (value - low) // step, env[op.lhs], env[op.rhs])
+
+    indices = {}
+
     def body(block, env):
         statements = []
         for op in block.ops:
+            if type(op) in (arith.AddiOp, arith.MuliOp, arith.SelectOp) and op.result.type != builtin.i64:
+                raise ValueError("counted command arithmetic requires i64 indices")
             if type(op) is arith.ConstantOp:
                 env[op.result] = Const(op.value.value.data)
             elif type(op) in (arith.AddiOp, arith.MuliOp):
                 env[op.result] = (add if type(op) is arith.AddiOp else mul)(env[op.lhs], env[op.rhs])
-            elif type(op) is arith.CmpiOp:
-                if op.predicate.value.data != 0:
-                    raise ValueError("a counted command comparison must test equality")
-                env[op.result] = env[op.lhs], env[op.rhs]
             elif type(op) is arith.SelectOp:
-                var, equals = env[op.cond]
-                if type(var) is not Var or type(equals) is not Const:
-                    raise ValueError("a command select compares a loop variable with a constant")
-                env[op.result] = select(var, equals.value, env[op.lhs], env[op.rhs])
+                env[op.result] = select_index(op, env)
             elif type(op) is scf.ForOp:
                 if op.iter_args or ISSUE_GROUP in op.attributes:
                     raise ValueError("a schedule with events or issue groups cannot be read back yet")
                 low, high, step = _bounds(op)
                 var = name(op)
+                indices[op.body.block.args[0]] = (var, low, high, step)
                 index = add(mul(var, step), low)
                 inner = body(op.body.block, {**env, op.body.block.args[0]: index})
                 if high > low and inner:
@@ -600,12 +625,38 @@ def read_schedules(text):
 def _schedules(text):
     from merlin.compiler.frontend import ir
 
-    schedules = {}
-    for program in ir.parse(text, dialects=(llvm.LLVM,)).body.block.ops:
-        if type(program) is not builtin.ModuleOp or program.sym_name is None or program.sym_name.data in schedules:
+    module = ir.parse(text, dialects=(llvm.LLVM,))
+    return {name: read_scf_commands(program) for name, program in command_programs(module).items()}
+
+
+def command_programs(module):
+    """Index the closed per-routine programs in an OOT commands-level module."""
+    programs = {}
+    for program in module.body.block.ops:
+        if type(program) is not builtin.ModuleOp or program.sym_name is None or program.sym_name.data in programs:
             raise ValueError("the commands level holds one named command program per device routine")
-        schedules[program.sym_name.data] = read_scf_commands(program)
-    return schedules
+        _entry(program)
+        programs[program.sym_name.data] = program
+    return programs
+
+
+def select_program(module, dispatch=None):
+    """Select a standalone program or one named OOT routine in lexical order."""
+    if SCHEMA in module.attributes:
+        _entry(module)
+        if dispatch not in (None, 0):
+            raise ValueError("a standalone program has only dispatch 0")
+        return module
+    programs = command_programs(module)
+    if not programs:
+        raise ValueError("SCF command program requires its explicit source binding")
+    if dispatch is None:
+        if len(programs) != 1:
+            raise ValueError(f"select --dispatch for one of {len(programs)} routines: {', '.join(programs)}")
+        dispatch = 0
+    if not 0 <= dispatch < len(programs):
+        raise ValueError(f"dispatch must be in [0, {len(programs)})")
+    return list(programs.values())[dispatch]
 
 
 def map_schedules(text, rewrite):
@@ -723,10 +774,28 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
     """
     if type(allow_persistent_state) is not bool:
         raise ValueError("persistent state opt-in must be an explicit Boolean")
+    # xDSL verifies operand types but permits forward references. Replay
+    # evaluates SSA in program order, so validate dominance before decoding.
+    def check_scope(block, outer):
+        visible = outer.union(block.args)
+        for op in block.ops:
+            for index, operand in enumerate(op.operands):
+                if operand not in visible:
+                    owner = operand.owner
+                    source = getattr(owner, "name", "block argument")
+                    raise ValueError(
+                        f"{op.name} operand {index} from {source} is out of scope or used before its definition"
+                    )
+            for region in op.regions:
+                for child in region.blocks:
+                    check_scope(child, visible)
+            visible.update(op.results)
+
     module.verify()
     entry = _entry(module)
     if sum(1 for _ in module.walk()) > max_operations:
         raise ValueError("SCF command program exceeds its explicit operation budget")
+    check_scope(entry.body.block, set())
     declarations = {
         op.sym_name.data: op for op in module.body.block.ops if type(op) is func.FuncOp and not op.body.blocks
     }
@@ -793,7 +862,7 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
                 scf.YieldOp,
                 func.ReturnOp,
             ):
-                raise ValueError("unsupported operation in command control program")
+                raise ValueError(f"unsupported operation in command control program: {op.name}")
             if type(op) in (arith.ConstantOp, arith.AddiOp, arith.MuliOp, arith.CmpiOp, arith.SelectOp):
                 if (
                     any(v.type not in (builtin.i64, builtin.i1) for v in (*op.operands, *op.results))
@@ -916,13 +985,9 @@ def verify_scf_completion(module, machine, *, max_operations=65536, allow_persis
     checked, work = [], 0
     for (instruction, fields), events in waits:
         wait = syncs.get(instruction)
-        if wait is None or not wait.discharges_dependence or wait.depth not in (None, 0):
+        if wait is None:
             raise ValueError(f"{instruction}: wait has no qualified full completion")
         scope = wait.scope
-        if scope is not None and (wait.producers is None or scope not in fields):
-            raise ValueError(f"{instruction}: wait needs a qualified constant {scope}")
-        if scope is not None and not wait.valid_scope(instruction, fields[scope]):
-            raise ValueError(f"{instruction}: {scope} is outside the qualified ISA scope")
         todo, seen = list(events), set()
         while todo:
             value = todo.pop()
@@ -936,12 +1001,7 @@ def verify_scf_completion(module, machine, *, max_operations=65536, allow_persis
                 todo.extend(sources[value])
                 continue
             producer, produced_fields = launches[value]
-            if scope is not None and produced_fields.get(scope) != fields[scope]:
-                raise ValueError(f"{instruction}: {producer} does not issue on the same qualified {scope}")
-            if not wait.accepts(producer, produced_fields):
-                raise ValueError(f"{instruction}: {producer} has no qualified launch at these operands")
-            if scope is not None and not wait.valid_scope(producer, produced_fields[scope]):
-                raise ValueError(f"{producer}: {scope} is outside the qualified ISA scope")
+            wait.require_completion(fields, producer, produced_fields)
             checked.append({
                 "producer": producer, "wait": instruction,
                 "scope": scope, "scope_value": fields.get(scope),

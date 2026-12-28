@@ -283,8 +283,8 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
     from merlin.agent.architect import hidden_paths
 
     sibling = tmp_path / "other-run"
-    sibling.mkdir()
-    (sibling / "state.json").write_text("{}")
+    (sibling / "checkpoint").mkdir(parents=True)
+    (sibling / "checkpoint/state.json").write_text("{}")
     (tmp_path / "not-a-run").mkdir()
     reference = tmp_path / "reference-compiler"
     monkeypatch.setenv("MERLIN_AGENT_DENY", f"{reference}{os.pathsep}{tmp_path}")  # tmp_path holds the workspace
@@ -295,7 +295,7 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
     for path in (
         run / "rounds",
         run / "oot.git",
-        run / "state.json",
+        run / "checkpoint",
         run / "final",
         sibling.resolve(),
         future.resolve(),
@@ -306,7 +306,7 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
     assert tmp_path.resolve() not in hidden  # would hide the workspace itself
     arch = Architect(config, runners={"author": ScriptedRunner(config.workspace, [])})
     grading = arch.grader.graders[0].env["MERLIN_LOOP_DENY"].split(os.pathsep)
-    assert str(run / "rounds") not in grading and str(run / "state.json") in grading  # the snapshot stays readable
+    assert str(run / "rounds") not in grading and str(run / "checkpoint") in grading  # the snapshot stays readable
 
 
 # ---- final tiers --------------------------------------------------------------------------

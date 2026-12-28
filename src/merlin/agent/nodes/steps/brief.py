@@ -148,10 +148,7 @@ def _verdict_lines(graded, level: str, *, group_failures: bool = False) -> list[
     if names:
         if v.summary:
             lines += ["", "## Grader summary", "", v.summary]
-        failing = v.failing()
-        if failing:
-            lines += ["", f"## Failing checks after round {last.index}", ""]
-            lines += _check_lines(failing, group=group_failures)
+        lines += _diagnostic_lines(v, group=group_failures, index=last.index)
         if regressed:
             lines += ["", "## Regressions", "", "These passed in an earlier round and fail now:", ""]
             lines += [f"- `{name}`" for name in regressed]
@@ -196,7 +193,7 @@ def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failure
         state = "passed" if verdict.passed else "failed"
         grade = f"It {state} {verdict.n_passed}/{len(verdict.checks)} checks."
         if _at_least(level, "checks"):
-            failing = _check_lines(verdict.failing(), group=group_failures)
+            failing = _diagnostic_lines(verdict, group=group_failures)
             grade += "\n".join(["", *([""] if failing else []), *failing, *_side_lines(verdict)])
     text = prompts.render("turns/seed", source=seed["source"], commit=seed["commit"][:12], grade=grade)
     return text + "\n"
@@ -424,6 +421,36 @@ def take_notice(run_dir: Path, round_dir: Path) -> str | None:
     return f"## Note from the operator\n\n{kept.read_text().strip()}\n"
 
 
+def _unavailable(check) -> str | None:
+    detail = check.detail or ""
+    if "bwrap: Can't bind mount" in detail:
+        return "sandbox"
+    if detail.startswith("not run:"):
+        return "skipped"
+    return None
+
+
+def _diagnostic_lines(verdict, *, group: bool, index: int | None = None) -> list[str]:
+    """Give failed checks a separate display budget. Keep every grade unchanged."""
+    failures, skipped, sandbox = [], [], []
+    buckets = {None: failures, "skipped": skipped, "sandbox": sandbox}
+    for check in verdict.failing():
+        buckets[_unavailable(check)].append(check)
+    lines = []
+    if failures:
+        if index is not None:
+            lines += ["", f"## Failing checks after round {index}", ""]
+        lines += _check_lines(failures, group=group)
+    if sandbox:
+        lines += ["", "## Sandbox launch failures", "",
+                  "A bind mount failed before compilation. These checks need a new grade.", ""]
+        lines += [f"- `{check.name}`" for check in sandbox[:MAX_FAILURES]]
+    if skipped:
+        lines += ["", "## Checks not run", ""]
+        lines += _check_lines(skipped, group=True)
+    return lines
+
+
 def _check_lines(failing, *, group: bool = False) -> list[str]:
     groups = {}
     for check in failing:
@@ -454,7 +481,7 @@ def _regressions(graded) -> list[str]:
     if len(graded) < 2:
         return []
     ever_passed = {c.name for r in graded[:-1] for c in r.verdict_obj.checks if c.passed}
-    return [c.name for c in graded[-1].verdict_obj.failing() if c.name in ever_passed]
+    return [c.name for c in graded[-1].verdict_obj.failing() if c.name in ever_passed and not _unavailable(c)]
 
 
 # ---- tiers outside the ladder ------------------------------------------------------------------------

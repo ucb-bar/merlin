@@ -298,3 +298,18 @@ def test_refused_timing_keeps_correctness_and_does_not_leak_simulator_text():
     assert "1 correct program" in text and "no correct program" not in text
     assert "paired speedup unavailable" in text and "store ranges" in text
     assert "/private" not in text
+
+
+def test_unavailable_checks_do_not_hide_compiler_errors_or_count_as_regressions():
+    from merlin.agent.nodes.steps.brief import MAX_FAILURES
+
+    skipped = [Check(f"proof/{i}", False, "not run: no declared passes") for i in range(MAX_FAILURES)]
+    mount = Check("proof/mount", False, "compile: bwrap: Can't bind mount /private/run")
+    error = Check("proof/build", False, "undeclared identifier")
+    before = _verdict(checks=[Check(c.name, True) for c in [*skipped, mount]])
+    state = _state(before, _verdict(checks=[*skipped, mount, error]))
+    text = build(state)
+    assert text.index("undeclared identifier") < text.index("Sandbox launch failures") < text.index("Checks not run")
+    assert "no declared passes" in text and "/private" not in text
+    assert "Regressions" not in text and "Regressions" not in build(state, "verdict")
+    assert not state.rounds[-1].verdict_obj.passed

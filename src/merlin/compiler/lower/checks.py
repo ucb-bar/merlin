@@ -14,7 +14,7 @@ from merlin.compiler.schedule.commands.ir import ConcretePtr, Loop, concretize, 
 from merlin.compiler.target.common.loops.scf_commands import read_schedules
 from merlin.contracts.isa.encoding import decode_payload
 from merlin.verification import rewrite, slots
-from merlin.verification.schedule import COMMAND_LIMIT, ScheduleError, check_schedule
+from merlin.verification.schedule import COMMAND_LIMIT, ScheduleError, TransferProfile, check_schedule
 
 #: Tensors lie this far apart in the host memory the commands address, so none reaches into another.
 APART = 1 << 40
@@ -66,7 +66,7 @@ def _issued(selected, design):
         yield where, call.instr, found
 
 
-def check_product(schedule, design) -> dict:
+def check_product(schedule, design, *, profile=None) -> dict:
     """The routine computes its product, convolution, sum or pool; returns how many commands it issues."""
     count = len(schedule.args)
     if not 2 <= count <= 4 or [tensor.access for tensor in schedule.args] != [*["read"] * (count - 1), "write"]:
@@ -74,15 +74,17 @@ def check_product(schedule, design) -> dict:
     if design.software.get("programming", {}).get("hazard_policy") == "software_scheduled":
         if schedule.window or schedule.offset is not None:
             raise ScheduleError("a unit whose software places the waits has no window or sum schedule yet")
-        return slots.check(design, schedule.args, ((call, concretize(call, loops), loops) for call, loops in _instances(schedule)))
+        commands = ((call, concretize(call, loops), loops) for call, loops in _instances(schedule))
+        return slots.check(design, schedule.args, commands, profile=profile)
     selected = select(schedule, design)
     tensors = [{"name": tensor.name, "address": at * APART, "shape": tensor.shape, "bytes": tensor.nbytes // prod(tensor.shape)}
                for at, tensor in enumerate(selected.args, 1)]
     tensors.append(tensors.pop(count - 1))  # the constant that the lowering adds is an input
-    return check_schedule(design, _issued(selected, design), *tensors, window=schedule.window, offset=schedule.offset)
+    return check_schedule(design, _issued(selected, design), *tensors, window=schedule.window,
+                          offset=schedule.offset, profile=profile)
 
 
-def check_schedules(before: str | None, after: str, design) -> dict:
+def check_schedules(before: str | None, after: str, design, *, profile=False) -> dict:
     """Every schedule of the ``commands`` text ``after`` computes its product, and ``before``'s products remain."""
     old, new = _read(before) if before is not None else {}, _read(after)
     if not new or before is not None and {s: computes(r) for s, r in old.items()} != {s: computes(r) for s, r in new.items()}:
@@ -92,12 +94,17 @@ def check_schedules(before: str | None, after: str, design) -> dict:
         try:
             for version in (schedule, old[symbol]) if symbol in old else (schedule,):
                 if version not in checked:
-                    checked[version] = check_product(version, design)
+                    traffic = TransferProfile() if profile else None
+                    checked[version] = check_product(version, design, profile=traffic)
+                    if traffic is not None:
+                        checked[version]["tensor_payloads"] = traffic.tensors
                 if checked[version].get("readout") != checked[schedule].get("readout"):
                     raise ScheduleError("the pass changed the scaled readout")
         except ValueError as error:
             raise ScheduleError(f"{symbol}: {error}") from None
-        report[symbol] = checked[schedule]
+        report[symbol] = dict(checked[schedule])
+        if profile and symbol in old:
+            report[symbol]["before"] = checked[old[symbol]]
     return report
 
 

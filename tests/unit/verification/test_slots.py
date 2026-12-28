@@ -78,3 +78,15 @@ def test_a_missing_store_or_final_wait_is_refused():
     store = find(schedule, "tile_store", -1)
     with pytest.raises(ScheduleError, match="1 registers of the output are never stored"):
         check(replace(schedule, body=schedule.body[:store] + schedule.body[store + 1:]))
+
+
+@pytest.mark.parametrize("unit", SCHEDULES)
+def test_profile_measures_whole_register_payloads(unit):
+    schedule = SCHEDULES[unit]
+    text = print_schedules({"p": schedule})
+    result = check_schedules(text, text, ATLAS, profile=True)["p"]
+    assert result["before"]["tensor_payloads"] == result["tensor_payloads"]
+    for tensor in schedule.args:
+        transfer = result["tensor_payloads"][tensor.name]
+        assert transfer["direction"] == ("load" if tensor.access == "read" else "store")
+        assert transfer["bytes"] >= tensor.nbytes

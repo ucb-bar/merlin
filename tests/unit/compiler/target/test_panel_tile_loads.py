@@ -501,3 +501,29 @@ def test_original_readout_qualification_and_bias_remain_live_after_widening():
     for changed in (replace(original, bias_source=None), replace(original, readout_qualification_identity="changed")):
         with raises(ValueError, contains="changed"):
             replace(result, original=changed).revalidate()
+
+
+def test_partial_band_only_joins_a_proven_suffix_with_equal_height():
+    law = TileLoadAddressLaw(4, 2, 12, 2, 24, 2, "row", dma_bounds(24))
+    i = Var("column")
+
+    def project(call):
+        args = dict(call.args)
+        return TileLoadMapping("host", "local", args["offset"], args["base"], args["height"], args["width"], law)
+
+    def encode(call, width):
+        return replace(call, args=tuple({**dict(call.args), "width": Const(width)}.items()))
+
+    def issue(height, width, limit=3):
+        args = (("offset", i * 8), ("base", i * 2), ("height", height), ("width", width))
+        source = CommandSchedule("tiles", (), (Loop(i.name, 3, (Call("load", args),)),))
+        result, _ = propose_tile_load_coalescing(source, project=project, encode=encode,
+                                                 max_tiles=limit, coalesce_tail=True)
+        return [evaluate(project(call).columns, env) for call, env in instances(result)]
+
+    last = select(i, 2, 1, 4)
+    assert issue(Const(2), last) == [9]
+    assert issue(Const(2), last, 2) == [8, 1]
+    assert issue(Const(2), last, 1) == [4, 4, 1]
+    assert issue(select(i, 1, 1, 2), last) == [4, 4, 1]
+    assert issue(Const(2), select(i, 1, 1, 4)) == [4, 1, 4]

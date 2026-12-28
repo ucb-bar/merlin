@@ -63,3 +63,23 @@ def test_partition_rejects_noninteger_dense_cuts():
     })
     with raises(VerifyException, contains="interior cuts must be i64"):
         proposal.verify()
+
+
+def test_dispatch_members_are_distinct_schedule_handles():
+    from xdsl.dialects import arith
+    from xdsl.dialects.builtin import StringAttr, i64
+    from xdsl.utils.exceptions import VerifyException
+
+    first, second = [s.BindOp(result_types=[s.HandleType()], properties={"target": StringAttr(name)}).handle
+                     for name in ("a", "b")]
+
+    def group(*items):
+        return s.GroupDispatchOp.create(
+            operands=items, properties={"granularity": s.DispatchGranularityAttr(s.DispatchGranularity.FUSED_REGION)}
+        )
+
+    group(first, second).verify()
+    with pytest.raises(VerifyException, match="distinct handles"):
+        group(first, first).verify()
+    with pytest.raises(VerifyException, match="schedule.handle"):
+        group(first, arith.ConstantOp.from_int_and_width(1, i64).result).verify()

@@ -632,7 +632,7 @@ def _staged_state(run: PlannedRun, record: dict) -> RunState:
     state = RunState(record["name"], stop_reason=stop, final=record.get("final"))
     # Account for every author branch, including candidates discarded at selection.
     for path in sorted((run.run_dir / "stages").rglob(STATE_FILE)):
-        child = RunState.load(path.parent)
+        child = RunState.load(path.parent.parent)
         state.usage = (Usage(**state.usage) + Usage(**child.usage)).to_dict()
         state.usage_complete &= child.usage_complete
         for round_record in (*child.rounds, *child.overrun):
@@ -752,7 +752,7 @@ def _timed_objective(record, run_dir):
     endings, hits = [], []
     root = run_dir / "stages" / stage["name"]
     for path in sorted(root.glob(f"gen-*/arm-0/{STATE_FILE}")):
-        state = RunState.load(path.parent)
+        state = RunState.load(path.parent.parent)
         for rd in state.rounds:
             if rd.graded_at is None or rd.graded_at < start:
                 continue
@@ -880,7 +880,7 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def _run(planned: PlannedRun, state: RunState, price: Price | None, *, stages=None) -> dict[str, Any]:
-    """One finished run, from state.json; summary.json and reproduce.json only fill gaps."""
+    """One finished run, from checkpoint/state.json; summary.json and reproduce.json only fill gaps."""
     summary = _read(planned.run_dir / "summary.json")
     final = state.final or {}
     reproduce = _read(planned.run_dir / "workspace" / "experiment" / "reproduce.json")

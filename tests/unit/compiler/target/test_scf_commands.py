@@ -599,3 +599,35 @@ def test_real_transform_orders_preserve_commands_and_completion_regions(order):
     assert completions == ["enter", "complete"] * 2
     assert verify_scf_commands(original)["command_ir_sha256"] == verify_scf_commands(
         materialize_scf_commands(kernel))["command_ir_sha256"]
+
+
+@pytest.mark.parametrize("cut,expected", [(5, [16, 7, 16]), (6, [16, 16, 16]), (11, [16, 16, 16])])
+@pytest.mark.parametrize("swap", [False, True])
+def test_stepped_loop_preserves_tail_select_in_counted_replay(cut, expected, swap):
+    from merlin.compiler.target.common.loops.scf_commands import read_scf_commands, replay_scf_commands
+
+    width = select(Var("tile"), cut, 7, 16)
+    kernel = CommandSchedule("tail", (), (Loop("tile", 11, (Call("load", (("width", width),)),)),))
+    module = materialize_scf_commands(kernel)
+    loop = next(op for op in module.walk() if isinstance(op, scf.ForOp))
+    loop.lb.owner.properties["value"] = builtin.IntegerAttr(2, builtin.i64)
+    loop.step.owner.properties["value"] = builtin.IntegerAttr(3, builtin.i64)
+    if swap:
+        cmp = next(op for op in module.walk() if isinstance(op, arith.CmpiOp))
+        cmp.set_operands((cmp.rhs, cmp.lhs))
+    normalized = materialize_scf_commands(read_scf_commands(module))
+    assert replay_scf_commands(normalized) == replay_scf_commands(module) == [("load", {"width": n}) for n in expected]
+
+
+def test_counted_readback_rejects_boolean_arithmetic_cleanly():
+    from merlin.compiler.target.common.loops.scf_commands import read_scf_commands
+
+    width = select(Var("tile"), 1, 7, 16)
+    kernel = CommandSchedule("tail", (), (Loop("tile", 2, (Call("load", (("width", width),)),)),))
+    module = materialize_scf_commands(kernel)
+    choice = next(op for op in module.walk() if isinstance(op, arith.SelectOp))
+    flag = arith.AddiOp(choice.cond, choice.cond)
+    choice.parent_block().insert_op_before(flag, choice)
+    choice.set_operands((flag.result, choice.lhs, choice.rhs))
+    with raises(ValueError, contains="i64 indices"):
+        read_scf_commands(module)

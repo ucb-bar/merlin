@@ -79,7 +79,7 @@ def widen_loads(text: str, design, unchanged: dict | None = None) -> str:
     mover, = design.software["transfers"]
     bounds = resolve_transfer_bounds(derive(design), mover, "load")
     width = unit.tile[1] * unit.operand_bytes
-    most = bounds.max_row_bytes // width
+    most = min(unit.wide, bounds.max_row_bytes // width)
     if most < 2:
         return text
 
@@ -90,7 +90,7 @@ def widen_loads(text: str, design, unchanged: dict | None = None) -> str:
             if call.instr not in ("lhs_load", "weight_load"):
                 return None
             op = project(call)
-            law = TileLoadAddressLaw(unit.tile[1], width, bounds.max_row_bytes, unit.operand_bytes,
+            law = TileLoadAddressLaw(unit.tile[1], unit.tile[0], most * unit.tile[1], unit.operand_bytes,
                                      pitch[op.role].shape[-1] * unit.operand_bytes, unit.tile[0], mover, bounds)
             return TileLoadMapping(op.role, unit.operands, (op.dram_row * law.source_pitch_bytes
                                    + op.dram_col * unit.operand_bytes), op.row, op.rows, op.cols, law)

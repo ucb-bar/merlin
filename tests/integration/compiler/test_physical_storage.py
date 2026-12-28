@@ -104,7 +104,7 @@ def test_atlas_declared_row_or_operand_mismatch_cannot_qualify(atlas, change, re
     elif change == "early-vload":
         wait, vector = vector, wait
     elif change == "wrong-vload-immediate":
-        vector = replace(vector, args=_fields(rs1=768, destination=3, immediate=1))
+        vector = replace(vector, args=_fields(rs1=768, destination=3, immediate=8))
     with pytest.raises(ValueError, match=reason):
         verify_scf_command_storage(_module((launch, wait, vector)), *atlas)
 

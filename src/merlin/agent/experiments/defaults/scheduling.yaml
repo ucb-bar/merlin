@@ -2,6 +2,7 @@
 parallel: 1
 balance_arms: true
 full_stages: true
+sample_seconds: 5
 defer_final: true
 eval_seed: 2026
 grading_drain_seconds: 1200

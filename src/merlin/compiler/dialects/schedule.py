@@ -221,12 +221,14 @@ if HAS_XDSL:
         """schedule.group_dispatch — groups ops into one dispatch/command-buffer region."""
 
         name = "schedule.group_dispatch"
-        items = var_operand_def()
+        items = var_operand_def(HandleType)
         granularity = prop_def(DispatchGranularityAttr)
 
         def verify_(self) -> None:
             if not self.items:
                 raise VerifyException("schedule.group_dispatch needs at least one item")
+            if len(set(self.items)) != len(self.items):
+                raise VerifyException("schedule.group_dispatch requires distinct handles")
 
     @irdl_op_definition
     class ProgramOp(IRDLOperation):

@@ -520,3 +520,52 @@ def test_a_transfer_with_no_footprint_says_its_coverage_went_unchecked():
     )
     assert report.problems == ()
     assert any("no Stage footprint" in note for note in report.unchecked), report.unchecked
+
+
+@pytest.mark.parametrize("hazards", ["interlocked", "explicit"])
+@pytest.mark.parametrize("change, reason", [
+    ("full", None),
+    ("partial", "no qualified full completion"),
+    ("wait_domain", "wait: tag is outside"),
+    ("launch_domain", "load: tag is outside"),
+    ("different_tag", "same qualified tag"),
+    ("wrong_producer", "no qualified launch"),
+    ("override_constant", "no qualified launch"),
+])
+def test_counted_and_scf_waits_require_the_same_launch_evidence(hazards, change, reason):
+    from merlin.compiler.target.common.loops.scf_commands import materialize_scf_commands, verify_scf_completion
+
+    wait = Sync("wait", "completion", depth=2 if change == "partial" else 0,
+                scope=None if change == "wrong_producer" else "tag", producers=("load",),
+                producer_requirements=(("load", "size % quantum == 0", ("size", "quantum")),),
+                constants=(("quantum", 4),), scope_domains=(("load", 0, 2, 1), ("wait", 0, 3, 1)))
+    machine = Machine("device", hazards, syncs=(wait,))
+    tag = {"launch_domain": 3, "wait_domain": 4}.get(change, 1)
+    operands = dict(size=7, quantum=1) if change == "override_constant" else dict(size=8)
+    launch = call("other" if change == "wrong_producer" else "load", tag=tag, produces="e",
+                  stages=(LOADED,), **operands)
+    finish = call("wait", tag=2 if change == "different_tag" else tag, awaits="e")
+    schedule = CommandSchedule("copy", ARG, (launch, finish, call("use", stages=(READ,))))
+    module = materialize_scf_commands(schedule)
+    problems = check_sync(schedule, machine).problems
+    if reason is None:
+        assert not problems
+        assert verify_scf_completion(module, machine)["completion_binding"]["checked_launch_wait_pairs"]
+    else:
+        assert any(reason in problem for problem in problems)
+        if hazards == "explicit":
+            assert any("before any completion wait" in problem for problem in problems)
+        with pytest.raises(ValueError, match=reason):
+            verify_scf_completion(module, machine)
+
+
+def test_ambiguous_completion_rules_are_refused():
+    from merlin.compiler.schedule.machine import MachError
+
+    wait = Sync("wait", "completion")
+    with pytest.raises(MachError, match="duplicate sync"):
+        Machine("unit", "explicit", syncs=(wait, wait))
+    with pytest.raises(MachError, match="conflicting"):
+        Machine("unit", "explicit", syncs=(wait,), unknowns=(Unknown("sync.completion", "unverified", "wait"),))
+    with pytest.raises(MachError, match="selector domain"):
+        replace(wait, scope_domains=(("wait", 0, 4, 0),))

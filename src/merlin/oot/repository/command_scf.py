@@ -120,13 +120,14 @@ def check_applied(receipt, proposal, *, dispatch=None):
 
     directory = Path(receipt).parent
     data, row = _published_row(receipt, dispatch)
-    authored, source = check_dense_schedule_proposal(proposal)
+    kernel = parse_command_schedule(_read(directory, row.get("plan")))
+    authored, source = check_dense_schedule_proposal(proposal, kernel=kernel)
     selected, selected_source = check_dense_schedule_proposal(_read(directory, row.get("schedule")))
     canonical = dense_schedule_text(authored)
     if source != selected_source or source != row.get("dispatch_sha256") or canonical != dense_schedule_text(selected):
         raise ValueError("the compiler receipt records a different bound schedule proposal")
     module = ir.parse(_read(directory, row.get("ir")), dialects=(LLVM, get_dialect()))
-    checked = verify_scf_materialization(module, parse_command_schedule(_read(directory, row.get("plan"))))
+    checked = verify_scf_materialization(module, kernel)
     if checked != row.get("verification"):
         raise ValueError("command SCF replay differs from the compile receipt")
     artifacts = data.get("emission_artifacts")
@@ -170,15 +171,15 @@ def verify(out, record, source, design, *, defined, emitted, dialects=(), input_
         dispatch = dispatches[index]
         if row["dispatch_sha256"] != ir_digest(dispatch.function):
             raise ValueError("command SCF does not bind the selected dispatch function")
+        kernel = parse_command_schedule(_read(out, row["plan"]))
         if "schedule" in row:
             from merlin.compiler.target.systolic.dense.plans import check_dense_schedule_proposal
 
-            _, binding = check_dense_schedule_proposal(_read(out, row["schedule"]))
+            _, binding = check_dense_schedule_proposal(_read(out, row["schedule"]), kernel=kernel)
             if binding != row["dispatch_sha256"]:
                 raise ValueError("authored schedule binds a different placed dispatch")
         inputs, outputs = tuple(dispatch.call.operands), tuple(dispatch.call.results)
         types = [value.type for value in (*inputs, *outputs)]
-        kernel = parse_command_schedule(_read(out, row["plan"]))
         if (not isinstance(ports, list) or any(type(port) is not int for port in ports)
                 or sorted(ports) != list(range(len(types))) or len(ports) != len(kernel.args)):
             raise ValueError("command SCF ports must bind every original dispatch operand and result once")

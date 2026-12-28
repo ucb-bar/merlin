@@ -109,7 +109,7 @@ class Rows(Machine):
         size, pitch = self.host_row("store", into, image.format, 1, image.columns)
         width, held = image.columns * size, [self.held.get(at) for *_, at in self.lines(image, image.rows, image.columns)]
         self.counts["stores"] += 1
-        for r, window in windows:
+        for r, window in windows.materialized():
             self.stored(StridedBytes(into.at + r * pitch, 1, pitch, width), {0: [(0, width, [held[pixel] for pixel in window])]})
 
     def matmul(self, op, sources, into):

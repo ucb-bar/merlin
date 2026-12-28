@@ -553,11 +553,29 @@ class SyncReport:
         return self.decidable and not self.problems
 
 
-def _calls(body) -> list:
-    out = []
-    for stmt in body:
-        out.extend(_calls(stmt.body) if isinstance(stmt, Loop) else [stmt])
-    return out
+def _wait_error(call, producer, syncs, unresolved):
+    """Only a qualified edge retires a pending transfer in the row hazard check."""
+    if call.instr in unresolved:
+        return f"{call.instr}: no qualified completion scope"
+    wait = syncs.get(call.instr)
+    if wait is None:
+        # Abstract consumer edges are allowed unless the producer needs a named wait.
+        if producer and any(producer.instr in (s.producers or ()) for s in syncs.values()):
+            return f"{call.instr}: {producer.instr} requires a qualified command completion"
+        return None
+    if not wait.discharges_dependence:
+        return f"{call.instr}: orders {wait.orders!r}, not completion"
+    if producer is None:
+        return f"{call.instr}: no earlier launch for this wait"
+
+    def constants(command):
+        return {name: arg.value for name, arg in command.args if isinstance(arg, Const)}
+
+    try:
+        wait.require_completion(constants(call), producer.instr, constants(producer))
+    except ValueError as error:
+        return str(error)
+    return None
 
 
 def _wrong_kind_of_wait(calls, machine) -> tuple[list[str], tuple[str, ...]]:
@@ -582,31 +600,10 @@ def _wrong_kind_of_wait(calls, machine) -> tuple[list[str], tuple[str, ...]]:
         )
     producers = {}
     problems = []
-    scoped_producers = {name for sync in syncs.values() for name in sync.producers or ()}
     for call in calls:
-        declared = syncs.get(call.instr)
-        if call.awaits and call.instr in unresolved:
-            problems.append(f"{call.instr}: no qualified completion scope for {list(call.awaits)}")
-        elif call.awaits and declared is not None:
-            if not declared.discharges_dependence:
-                problems.append(f"{call.instr}: awaits {list(call.awaits)}, but {machine.target} declares "
-                                f"it orders {declared.orders!r}, not completion.")
-            elif declared.producers is not None and declared.scope is not None:
-                channel = dict(call.args).get(declared.scope)
-                for token in call.awaits:
-                    producer = producers.get(token)
-                    if (not isinstance(channel, Const) or producer is None or producer.instr not in declared.producers
-                            or dict(producer.args).get(declared.scope) != channel):
-                        problems.append(f"{call.instr}: {token!r} does not name a producer on the same "
-                                        f"qualified {declared.scope}")
-                    elif not declared.accepts(producer.instr, {
-                        name: value.value for name, value in producer.args if isinstance(value, Const)
-                    }):
-                        problems.append(f"{call.instr}: {producer.instr} has no qualified launch at these operands")
-        elif declared is None:
-            scoped = [token for token in call.awaits if token in producers and producers[token].instr in scoped_producers]
-            if scoped:
-                problems.append(f"{call.instr}: {scoped} requires a qualified command completion")
+        for token in call.awaits:
+            if error := _wait_error(call, producers.get(token), syncs, unresolved):
+                problems.append(f"{error} (event {token!r})")
         if call.produces is not None:
             producers[call.produces] = call
     return problems, ()
@@ -646,9 +643,9 @@ def _uncovered_accesses(body, machine) -> tuple[list[str], int]:
                     walk(stmt.body, pending, True)
                 continue
             declared = syncs.get(stmt.instr)
-            if stmt.instr not in unresolved and (declared is None or declared.discharges_dependence):
-                for token in stmt.awaits:
-                    pending.pop(token, None)
+            for token in stmt.awaits:
+                if token in pending and not _wait_error(stmt, pending[token], syncs, unresolved):
+                    del pending[token]
             # A declared synchronisation instruction waits; it does not touch the rows it waits for.
             if declared is None:
                 for token, producer in pending.items():

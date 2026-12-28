@@ -332,12 +332,20 @@ class Sync:
             raise MachError("Sync.instr must be non-empty")
         if self.orders not in SYNC_ORDERS:
             raise MachError(f"Sync {self.instr!r}: orders {self.orders!r} not in {list(SYNC_ORDERS)}")
-        if self.depth is not None and self.depth < 0:
+        if self.depth is not None and (type(self.depth) is not int or self.depth < 0):
             raise MachError(f"Sync {self.instr!r}: depth must be non-negative, got {self.depth}")
+
+        if len(dict(self.constants)) != len(self.constants):
+            raise MachError(f"{self.instr}: duplicate completion constants")
+        domains = set()
+        for member, first, last, step in self.scope_domains:
+            if member in domains or any(type(i) is not int for i in (first, last, step)) or first > last or step <= 0:
+                raise MachError(f"{self.instr}: invalid or duplicate selector domain for {member}")
+            domains.add(member)
 
     @property
     def discharges_dependence(self) -> bool:
-        """Whether waiting on this establishes that a producer's result exists."""
+        """Classify the ordered event. A particular dependence also requires a qualified pair."""
         return self.orders in DISCHARGES_DEPENDENCE
 
     def accepts(self, instruction: str, fields: Mapping[str, int]) -> bool:
@@ -346,11 +354,32 @@ class Sync:
 
         if self.producers is not None and instruction not in self.producers:
             return False
+        constants = dict(self.constants)
+        if any(name in fields and fields[name] != value for name, value in self.constants):
+            return False
         for producer, expression, operands in self.producer_requirements:
             if producer == instruction:
-                result = Expr(expression, set(operands))({**dict(self.constants), **fields})
-                return result is not None and result != 0
+                result = Expr(expression, set(operands))({**fields, **constants})
+                if not result:
+                    return False
         return True
+
+    def require_completion(self, fields: Mapping[str, int], producer: str, issued: Mapping[str, int]) -> None:
+        """Prove that this particular wait covers a launch. Visibility is a separate obligation."""
+        if not self.discharges_dependence or self.depth not in (None, 0):
+            raise ValueError(f"{self.instr}: wait has no qualified full completion")
+        scope = self.scope
+        if scope is not None:
+            if self.producers is None or scope not in fields:
+                raise ValueError(f"{self.instr}: wait needs a qualified constant {scope}")
+            if not self.valid_scope(self.instr, fields[scope]):
+                raise ValueError(f"{self.instr}: {scope} is outside the qualified ISA scope")
+            if issued.get(scope) != fields[scope]:
+                raise ValueError(f"{self.instr}: {producer} does not issue on the same qualified {scope}")
+            if not self.valid_scope(producer, issued[scope]):
+                raise ValueError(f"{producer}: {scope} is outside the qualified ISA scope")
+        if not self.accepts(producer, issued):
+            raise ValueError(f"{self.instr}: {producer} has no qualified launch at these operands")
 
     def valid_scope(self, instruction: str, value: int) -> bool:
         """Check known ISA bounds on a constant issue or wait selector."""
@@ -453,6 +482,11 @@ class Machine:
                     f"Machine {self.target!r}: {lat.instr!r}@{lat.unit!r} completes by elapsed cycles, "
                     "but the machine declares no delay instruction to emit them with"
                 )
+        if len({s.instr for s in self.syncs}) != len(self.syncs):
+            raise MachError(f"Machine {self.target!r}: duplicate sync instructions")
+        for sync in self.syncs:
+            if self._has_unknown("sync.completion", where=sync.instr):
+                raise MachError(f"{sync.instr}: conflicting declared and unresolved completion")
         emitted = [(s.instr, "sync") for s in self.syncs]
         if self.delay_instruction is not None:
             emitted.append((self.delay_instruction, "delay_instruction"))

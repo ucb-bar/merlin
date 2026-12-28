@@ -255,12 +255,12 @@ def coalesce_tile_load_loops(kernel, *, project, encode, max_tiles, max_static_n
     Only innermost loops containing one synchronous exact load are eligible.
     No load moves across another effect, configuration or dependency. Original
     compact/source checks must run first; this rewrite preserves their exact
-    byte-to-local-cell mapping. Partial/nonaffine tiles retain the old route.
+    byte-to-local-cell mapping. Nonaffine addresses retain the old route.
     ``project`` decodes actual operands; ``encode(first_call, columns)`` emits
     the consumer's real wide instruction, which is projected and checked again.
     The budget counts static nodes, never dynamic tile instances.
-    Explicit ``coalesce_tail`` also joins the complete leftover tiles into one
-    independently decoded shorter command; it does not pad or merge partial tiles.
+    With ``coalesce_tail``, an exact final short tile can join its neighbours
+    when the selected transfer law admits the actual byte count.
     """
     return _coalesce_tile_load_loops(
         kernel,
@@ -280,7 +280,7 @@ def propose_tile_load_coalescing(kernel, *, project, encode, max_tiles, max_stat
     This proposal retains every non-load effect and completion boundary, but
     supplies no permission to issue an overlapping command. A consumer must
     decode the final calls, expand ALL bands and recheck their actual epochs.
-    ``coalesce_tail`` optionally includes a shorter leftover complete-tile band;
+    ``coalesce_tail`` optionally includes a shorter leftover band, including a partial last tile;
     its actual encoding is checked identically to the main band.
     """
     return _coalesce_tile_load_loops(
@@ -309,6 +309,8 @@ def _coalesce_tile_load_loops(kernel, *, project, encode, max_tiles, max_static_
     ):
         raise ValueError("tile coalescing requires valid counted IR, actual codecs and finite bounds")
     check_integer_domain(kernel, 64)
+    from merlin.compiler.schedule.commands.ir import Select, render
+
     nodes, changes, refusals = 0, [], []
 
     def rewrite(loop):
@@ -325,58 +327,67 @@ def _coalesce_tile_load_loops(kernel, *, project, encode, max_tiles, max_static_
         if type(mapping.law) is not law_type:
             raise ValueError("tile load rewrite requires its distinct selected completion or address-only law")
         try:
-            rows, columns = _linear(mapping.rows), _linear(mapping.columns)
-            source, local = _linear(mapping.source_byte), _linear(mapping.local_row)
             law = mapping.law
-            if (
-                rows[1]
-                or not 0 < rows[0] <= min(law.max_rows, law.local_block_stride)
-                or columns != (law.tile_columns, {})
-                or source[1].get(loop.var, 0) != law.tile_columns * law.element_bytes
-                or local[1].get(loop.var, 0) != law.local_block_stride
-            ):
+            tile = law.tile_columns
+            # Height may change between bands, never within a merged band.
+            height = mapping.rows
+            if type(height) is Select and height.var != loop.var:
+                heights = (height.then, height.other)
+            else:
+                heights = (height,)
+            if any(type(h) is not Const or not 0 < h.value <= min(law.max_rows, law.local_block_stride)
+                   for h in heights):
                 return None
-            width = min(max_tiles, law.max_columns // law.tile_columns, loop.extent)
+            source, local = _linear(mapping.source_byte), _linear(mapping.local_row)
+            if (source[1].get(loop.var) != tile * law.element_bytes
+                    or local[1].get(loop.var) != law.local_block_stride):
+                return None
+            width = min(max_tiles, law.max_columns // tile, loop.extent)
             if width < 2:
                 return None
-            law.transfer.check_row(
-                width * law.tile_columns * law.element_bytes,
-                what=f"coalesced row of {width * law.tile_columns} columns",
-            )
+
+            def checked_width(original, columns):
+                # The encoder is allowed to change only the decoded width.
+                law.transfer.check_row(columns * law.element_bytes, what="coalesced row")
+                actual = encode(original, columns)
+                if type(actual) is not Call or not _plain(actual):
+                    raise ValueError("coalesced target encoder added unknown or asynchronous effects")
+                expected = replace(project(original), columns=Const(columns))
+                if not _same_mapping(project(actual), expected):
+                    raise ValueError("coalesced actual target operands change source or local mapping")
+                return actual
+
+            # Split off the last group if its last tile is short. The main
+            # loop then has constant width and needs no conditional padding.
+            columns = mapping.columns
+            short = 0
+            if columns != Const(tile):
+                if not (coalesce_tail and type(columns) is Select and columns.var == loop.var
+                        and columns.equals == loop.extent - 1 and columns.other == Const(tile)
+                        and type(columns.then) is Const and 0 < columns.then.value < tile):
+                    return None
+                law.transfer.check_row(columns.then.value * law.element_bytes, what="partial tile")
+                short = tile - columns.then.value
             trips, remainder = divmod(loop.extent, width)
-            first = _replace_call(call, loop.var, Var(loop.var) * width)
-            first_mapping = project(first)
-            if type(first_mapping) is not TileLoadMapping:
-                raise ValueError("substituted tile load lost its actual mapping")
-            actual = encode(first, width * law.tile_columns)
-            if type(actual) is not Call or not _plain(actual):
-                raise ValueError("coalesced target encoder added unknown or asynchronous effects")
-            expected = replace(first_mapping, columns=Const(width * law.tile_columns))
-            if not _same_mapping(project(actual), expected):
-                raise ValueError("coalesced actual target operands change source or local mapping")
-            body = [Loop(loop.var, trips, (actual,))]
+            if short and not remainder:
+                trips, remainder = trips - 1, width
+            body = []
+            if trips:
+                full = checked_width(call, tile) if short else call
+                first = _replace_call(full, loop.var, Var(loop.var) * width)
+                body.append(Loop(loop.var, trips, (checked_width(first, width * tile),)))
             tail_commands = remainder
             if remainder:
-                if coalesce_tail and remainder > 1:
-                    tail = _replace_call(call, loop.var, Const(trips * width))
-                    tail_mapping = project(tail)
-                    if type(tail_mapping) is not TileLoadMapping:
-                        raise ValueError("tail tile load lost its actual mapping")
-                    encoded_tail = encode(tail, remainder * law.tile_columns)
-                    if (
-                        type(encoded_tail) is not Call
-                        or not _plain(encoded_tail)
-                        or not _same_mapping(
-                            project(encoded_tail), replace(tail_mapping, columns=Const(remainder * law.tile_columns))
-                        )
-                    ):
-                        raise ValueError("coalesced tail actual target operands change source or local mapping")
-                    body.append(Loop(loop.var, 1, (encoded_tail,)))
+                offset = trips * width
+                if coalesce_tail:
+                    tail = _replace_call(call, loop.var, Const(offset))
+                    if remainder > 1:
+                        tail = checked_width(tail, remainder * tile - short)
+                    body.append(Loop(loop.var, 1, (tail,)))
                     tail_commands = 1
                 else:
-                    body.append(
-                        Loop(loop.var, remainder, (_replace_call(call, loop.var, Var(loop.var) + trips * width),))
-                    )
+                    body.append(Loop(loop.var, remainder, (_replace_call(call, loop.var, Var(loop.var) + offset),)))
+            expected = project(body[0].body[0])
             changes.append(
                 dict(
                     variable=loop.var,
@@ -396,8 +407,9 @@ def _coalesce_tile_load_loops(kernel, *, project, encode, max_tiles, max_static_
                         destination=expected.destination,
                         source_byte_affine=_linear(expected.source_byte),
                         local_row_affine=_linear(expected.local_row),
-                        rows=rows[0],
-                        columns=width * law.tile_columns,
+                        rows=height.value if type(height) is Const else render(height),
+                        columns=expected.columns.value,
+                        tail_columns=remainder * tile - short if coalesce_tail and remainder else None,
                     ),
                     addressing_law=("local_row+floor(column/tile_columns)*block_stride+row; lane=column%tile_columns"),
                 )

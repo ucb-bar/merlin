@@ -164,6 +164,11 @@ def test_background_grading_decides_exactly_as_blocking_grading(tmp_path, script
                        delay=DELAYS[name], turn_s=0.02, **spec)  # fmt: skip
         result = arch.run()
         assert outcome(result) == expected, (name, lanes, ahead)
+        for record in result.state.rounds:
+            if record.same_as is None:
+                assert 0 < record.grader_finished_at <= record.graded_at
+            else:
+                assert record.grader_finished_at is None
         # The workspace is left as blocking mode leaves it (rounds past the stop are undone).
         assert (arch.config.workspace / "kernel.py").read_text() == workspace
         summary = json.loads((arch.run_dir / "summary.json").read_text())

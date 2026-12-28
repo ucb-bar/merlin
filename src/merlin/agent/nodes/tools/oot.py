@@ -158,7 +158,9 @@ TOOLS = (
                     Param("families", "str", "program families, comma-separated (default: the manifest's)"),
                     Param("max_dim", "int", f"largest m, k or n, at most {COMPARE_DIM} (default {COMPARE_DIM})"),
                     Param("isa", "str", "spike --isa, e.g. rv64gcv for vector code"),
+                    Param("schedule_design", "path", "Evaluator-bound design for schedule replay"),
                 ),
+                bound_only=("schedule_design",),
                 background=True,
             ),
         ),
@@ -176,6 +178,7 @@ def register(commands) -> None:
     compare = commands.add_parser("compare")
     compare.add_argument("repo", nargs="?", type=Path)
     compare.add_argument("--without", required=True)
+    compare.add_argument("--schedule-design", type=Path)
     for name in ("fidelity", "engine", "families", "isa"):
         compare.add_argument(f"--{name}")
     for name, default in (("count", MAX_COUNT), ("seed", PUBLIC_SEED), ("max-dim", COMPARE_DIM)):
@@ -290,7 +293,7 @@ def _compare(args) -> int:
     from merlin.oot.grading import run as execution
     from merlin.oot.grading import versions
     from merlin.oot.repository.hooks import without_pass
-    from merlin.oot.repository.manifest import load
+    from merlin.oot.repository.manifest import SHARED_COMMANDS, load
 
     if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= COMPARE_DIM:
         print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{COMPARE_DIM}")
@@ -299,19 +302,28 @@ def _compare(args) -> int:
     if not _timing_request(args, repo):
         return 2
     fidelity = args.fidelity or (None if args.engine else "cycle-approx")
-    out = Path(tempfile.mkdtemp(prefix="merlin-oot-compare-", dir=os.environ.get(SCRATCH_ENV) or None))
     jobs = execution.jobs_for(2 * args.count)
-    with _without(HIDDEN_ENV):
+    feedback = {}
+    scratch = tempfile.TemporaryDirectory(prefix="merlin-oot-compare-", dir=os.environ.get(SCRATCH_ENV) or None)
+    with scratch as tmp, _without(HIDDEN_ENV):
+        out = Path(tmp)
         try:
             other = cache.copy_tree(repo, out / "without", ignore=IGNORE)
             without_pass(other, args.without)
+            manifest = load(repo)
+            inspect = args.schedule_design is not None and any(d.name == SHARED_COMMANDS for d in manifest.dialects)
             grading = cpu.run_at(
                 cpu.priority(cpu_pool.CHECK), versions.grade, [f"without={other}", f"with={repo}"], cpus=jobs,
                 label=f"oot_compare {out.name}", engine=args.engine, fidelity=fidelity, count=args.count,
                 seed=agent_seed(args.seed), families=_families(args), sandbox=True, out=out / "runs",
-                timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, jobs=jobs,
+                timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, jobs=jobs, keep=inspect,
             )  # fmt: skip
-            engine = declarations.option(declarations.sims_dir(load(repo).target), grading.reports[0].engine)
+            engine = declarations.option(declarations.sims_dir(manifest.target), grading.reports[0].engine)
+            if inspect:
+                from merlin.oot.grading.schedule_feedback import compare_schedules
+
+                feedback["schedule"] = cpu.run_at(cpu.priority(cpu_pool.CHECK), compare_schedules,
+                                                  grading, args.schedule_design, label="paired schedule replay")
         except (execution.ToolsMissing, RuntimeError, ValueError, OSError) as exc:
             print(f"error: {exc}")
             return 2
@@ -320,7 +332,7 @@ def _compare(args) -> int:
     print(json.dumps({**versions.decide(grading, noise or 0), "pass": args.without, "engine": report.engine,
                       "fidelity": report.fidelity, "noise_cycles": noise if noise is not None else "not measured",
                       "speedup": comparison["speedup"]["with"],
-                      "cycles": comparison["cycles"], "seed": args.seed}, indent=1))
+                      "cycles": comparison["cycles"], "seed": args.seed, **feedback}, indent=1))
     return 0
 
 

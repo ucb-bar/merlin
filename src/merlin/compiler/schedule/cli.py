@@ -27,7 +27,7 @@ def register(commands):
     commands_ir.add_argument("--commands", type=Path, help="target command bindings for those CIRCT facts")
     commands_ir.add_argument("--receipt", action="store_true",
                              help="read an OOT command-SCF verification receipt and verify its published IR")
-    commands_ir.add_argument("--dispatch", type=int, help="lexical dispatch index in an OOT command-SCF receipt")
+    commands_ir.add_argument("--dispatch", type=int, help="lexical routine index in commands MLIR or an OOT command-SCF receipt")
     commands_ir.add_argument("--stream-out", type=Path, help="write the bounded buffer-relative operand stream")
     commands_ir.set_defaults(func=_commands)
 
@@ -84,7 +84,9 @@ def _verify(args):
     try:
         proposal, binding = check_dense_schedule_proposal(args.schedule.read_text())
         if args.source is not None:
-            sites = tuple(outlined.dispatches(ir.parse_stage(args.source.read_text())))
+            module = ir.parse_stage(args.source.read_text())
+            outlined.verify(module)
+            sites = tuple(outlined.dispatches(module))
             index = 0 if args.dispatch is None and len(sites) == 1 else args.dispatch
             if index is None or not 0 <= index < len(sites):
                 raise ValueError("select a lexical dispatch index in the placed input")
@@ -153,6 +155,7 @@ def _commands(args):
     from merlin.compiler.target.common.loops.scf_commands import (
         describe_scf_commands,
         replay_scf_commands,
+        select_program,
         verify_scf_commands,
         verify_scf_completion,
     )
@@ -165,10 +168,10 @@ def _commands(args):
 
             command_text = read_published(source, dispatch=args.dispatch)
         else:
-            if args.dispatch is not None:
-                raise ValueError("--dispatch requires --receipt")
             command_text = source.read_text()
         module = ir.parse(command_text, dialects=(LLVM, get_dialect()))
+        if not args.receipt:
+            module = select_program(module, args.dispatch)
         report = inspect(module)
         options = (args.design, args.facts, args.commands)
         if any(options) or args.physical_storage:
@@ -209,7 +212,7 @@ def _products(args):
         source = args.source.read_text()
         before = args.before.read_text() if args.before is not None else None
         design = load_design(args.design)
-        routines = check_schedules(before, source, design)
+        routines = check_schedules(before, source, design, profile=True)
     except (OSError, ValueError) as exc:
         raise SystemExit(f"schedule products: {exc}") from None
     result = {"design_sha256": design.sha256, "commands_sha256": sha256_text(source), "routines": routines}

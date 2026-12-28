@@ -319,3 +319,76 @@ def test_two_orders_on_same_original_source_change_commands_and_preserve_mac_cov
         assert macs == p.m * p.k * p.n
         assert result.realization["output_tiles"] == p.tiles[0] * p.tiles[2]
         result.revalidate()
+
+
+@pytest.mark.parametrize("mutation, reason", [
+    ("duplicate", "one executable completion"),
+    ("missing", "missing or unsupported"),
+    ("extra", "missing or unsupported"),
+    ("binding", "unsupported annotations"),
+])
+def test_inspection_and_lowering_reject_the_same_invalid_proposals(mutation, reason):
+    from xdsl.dialects.builtin import BoolAttr
+    from merlin.compiler.dialects.schedule import PanelPipelineOp
+    from merlin.compiler.target.systolic.dense.plans import check_dense_schedule_proposal
+
+    p, r, s = fixture()
+    plan = proposal(p, r, s)
+    block = plan.body.block.first_op.body.block
+    if mutation == "duplicate":
+        for _ in range(2):
+            block.add_op(PanelPipelineOp(operands=[block.first_op.handle],
+                                         properties={"prefetch": BoolAttr.from_bool(True)}))
+    elif mutation == "missing":
+        del decision(plan).attributes["row_bases"]
+    elif mutation == "extra":
+        decision(plan).attributes["other_order"] = StringAttr("n")
+    else:
+        block.first_op.attributes["override"] = StringAttr("p")
+    with pytest.raises(ValueError, match=reason):
+        check_dense_schedule_proposal(dense_schedule_text(plan))
+    with pytest.raises(ValueError, match=reason):
+        schedule(p, r, s, schedule_plan=plan, source_identity=SOURCE)
+
+
+def test_inspection_binds_static_sites_to_the_emitted_command_plan():
+    from merlin.compiler.target.systolic.dense.plans import check_dense_schedule_proposal
+
+    p, r, s = fixture()
+    plan = proposal(p, r, s)
+    kernel = schedule(p, r, s, schedule_plan=plan, source_identity=SOURCE).kernel
+    assert check_dense_schedule_proposal(dense_schedule_text(plan), kernel=kernel)[1] == SOURCE
+    decision(plan).attributes["static_commands"] = IntegerAttr(0, i64)
+    with pytest.raises(ValueError, match="static command count"):
+        check_dense_schedule_proposal(dense_schedule_text(plan), kernel=kernel)
+
+
+def test_schedule_cli_checks_the_placed_module_even_when_the_function_digest_matches(tmp_path, capsys):
+    from argparse import Namespace
+    from xdsl.dialects.builtin import DictionaryAttr
+    from merlin.common.placed_ir import UNITS
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.interface.tiles import tile_program
+    from merlin.compiler.ir.certificates import ir_digest
+    from merlin.compiler.placement import outlined
+    from merlin.compiler.schedule.cli import _verify
+    from merlin.contracts import load_design
+    from merlin.oot.designs import root
+
+    design = load_design(root() / "gemmini/spec")
+    module = ir.parse(tile_program(design, "matmul", outlined=True))
+    dispatch, = outlined.dispatches(module)
+    p, r, s = fixture(shape=(16, 16, 16))
+    plan = make_dense_schedule_plan(
+        p, r, s, ADAPTER, source_identity=ir_digest(dispatch.function), dtypes=("i8", "i8", "i32"),
+        static_budget=80, block_tiles=(1, 1, 1),
+    )
+    args = Namespace(schedule=tmp_path / "plan.mlir", source=tmp_path / "placed.mlir", dispatch=0)
+    args.schedule.write_text(dense_schedule_text(plan))
+    args.source.write_text(ir.print_generic(module))
+    _verify(args)
+    assert "schedule.block_contraction" in capsys.readouterr().out
+    module.attributes[UNITS] = DictionaryAttr({design.name: StringAttr("0" * 64)})
+    args.source.write_text(ir.print_generic(module))
+    with pytest.raises(SystemExit, match="unit pin"):
+        _verify(args)

@@ -352,3 +352,20 @@ def test_diagnostics_follow_the_graded_digest_and_exclude_private_values(tmp_pat
     result = background.Result(background.Verdict(False), 1)
     background.fill(SimpleNamespace(digest="snapshot"), result, directory)
     assert diagnostics.failures(tmp_path) == rows
+
+
+def test_comparison_feedback_requires_schedule_grant_and_pinned_design(tmp_path):
+    for names, pins, enabled in [
+        (["ablation"], {"schedule": {"design": DESIGN}}, False),
+        (["ablation", "schedule"], {}, False),
+        (["ablation", "schedule"], {"schedule": {"design": DESIGN}}, True),
+    ]:
+        broker = Broker([TOOLS[n] for n in names], tmp_path, [], None, pins)
+        tool, action = broker.actions["oot_compare"]
+        assert "schedule_design" not in broker._schema(tool, action)["properties"]
+        bound = broker.bound(tool, action)
+        assert bound == ({"schedule_design": DESIGN} if enabled else {})
+        argv = action.argv(broker._checked(action, {"without": "example"}, bound))
+        assert ("--schedule-design" in argv) == enabled
+        text, error = broker.call("oot_compare", {"without": "example", "schedule_design": "."})
+        assert error and "supplied by the run" in text

@@ -10,6 +10,7 @@ A unit whose software places the waits also needs a clock: :mod:`merlin.verifica
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from math import prod
 
 from merlin.contracts.numerics.readout import scale_bits, scale_value
@@ -25,11 +26,26 @@ class ScheduleError(ValueError):
     """The schedule breaks a declared limit or computes something else."""
 
 
+@dataclass
+class TransferProfile:
+    """Logical tensor payloads in verified schedule replay, including repeated transfers."""
+
+    tensors: dict[str, dict] = field(default_factory=dict)
+
+    def record(self, name: str, direction: str, size: int) -> None:
+        row = self.tensors.setdefault(name, {"direction": direction, "transfers": 0, "bytes": 0})
+        if row["direction"] != direction:
+            raise ScheduleError(f"{name}: mixed input and output access in a single product")
+        row["transfers"] += 1
+        row["bytes"] += size
+
+
 class Flat(Machine):
     """Turns each command into what it does to rows of the tensors, the last of which is the output. ``found`` holds that
     of the last command. A tensor counts as a matrix with rows as long as its last axis."""
 
-    def __init__(self, design, tensors):
+    def __init__(self, design, tensors, profile=None):
+        self.profile = profile
         super().__init__(design)
         self.tensors, self.spaces, self.found, self.readouts = tensors, {}, [], set()
 
@@ -48,6 +64,8 @@ class Flat(Machine):
                     raise Refuted(f"moves {rows} x {columns} elements at byte {start} of {tensor['name']}, which are no tile of it")
                 if (direction == "store") != (which == len(self.tensors) - 1):
                     raise Refuted(f"{direction}s a tile of {tensor['name']}")
+                if self.profile is not None:
+                    self.profile.record(tensor["name"], direction, rows * columns * size)
                 return which, start // size, pitch // size
         raise Refuted("moves bytes of no tensor")
 
@@ -137,7 +155,7 @@ class Flat(Machine):
         (_, columns, space, at), = self.used(image, image.rows, image.columns)
         width = self.tensors[which]["shape"][-1]
         self.found = [windows.Highest(space, tuple(at + pixel for pixel in window), *divmod(first + r * step, width), columns)
-                      for r, window in pixels]
+                      for r, window in pixels.materialized()]
         self.readouts |= {(store.host_col, columns, bits, bool(relu)) for store in self.found}
 
 
@@ -156,7 +174,7 @@ def _readout(readouts, width):
     return {"scale_bits": bits[0] if len({*bits}) == 1 else bits, "relu": True in relus}
 
 
-def check_schedule(design, stream, *tensors, window=(), offset=None) -> dict:
+def check_schedule(design, stream, *tensors, window=(), offset=None, profile=None) -> dict:
     """The commands compute the last tensor from the others: each a name, an address, a shape and the bytes of one element.
 
     With three tensors and nothing else it is their product. A convolution gives its ``window``, and may have a bias as its
@@ -166,7 +184,7 @@ def check_schedule(design, stream, *tensors, window=(), offset=None) -> dict:
     The stream is that of :func:`merlin.verification.command_stream.check_matmul`, which also checks numbers but is far
     slower. Returns how many commands there are, without settings, and the readout when stores round.
     """
-    flat, now, count, shapes = Flat(design, tensors), "the schedule", 0, [tuple(tensor["shape"]) for tensor in tensors]
+    flat, now, count, shapes = Flat(design, tensors, profile), "the schedule", 0, [tuple(tensor["shape"]) for tensor in tensors]
 
     def commands():
         nonlocal now, count

@@ -181,3 +181,83 @@ def test_a_change_that_makes_the_program_too_large_is_left_out(monkeypatch):
     monkeypatch.setattr(passes, "materialize_scf_commands", refuse)
     why, text = {}, planned(1, 256, 48)
     assert overlap_loads(text, GEMMINI, why) == text and [*why.values()] == [["too large"]]
+
+
+def test_command_inspection_and_product_replay_accept_the_same_oot_ir(tmp_path, capsys):
+    import argparse
+    import json
+
+    from merlin.compiler.schedule.cli import register
+
+    parser = argparse.ArgumentParser()
+    register(parser.add_subparsers())
+    source = tmp_path / "commands.mlir"
+    source.write_text(planned(16, 64, 64))
+    args = parser.parse_args(["commands", str(source), "--effects"])
+    args.func(args)
+    assert json.loads(capsys.readouterr().out)["source_schedule_sha256"]
+    source.write_text(print_schedules({"first": plan((16, 64, 64), GEMMINI), "second": plan((32, 32, 32), GEMMINI)}))
+    with pytest.raises(SystemExit, match="select --dispatch"):
+        args.func(args)
+    args.dispatch = 1
+    args.func(args)
+    assert json.loads(capsys.readouterr().out)["source_schedule_sha256"]
+    args.dispatch = 2
+    with pytest.raises(SystemExit, match="dispatch must be"):
+        args.func(args)
+
+
+def test_command_operand_must_dominate_its_use():
+    from xdsl.dialects import arith
+
+    from merlin.compiler.target.common.loops.scf_commands import materialize_scf_commands, read_scf_commands
+
+    module = materialize_scf_commands(plan((32, 64, 64), GEMMINI))
+    multiply = next(op for op in module.walk() if isinstance(op, arith.MuliOp))
+    block = multiply.parent_block()
+    block.detach_op(multiply)
+    block.insert_op_before(multiply, block.last_op)
+    with pytest.raises(ValueError, match="arith.muli.*before its definition"):
+        read_scf_commands(module)
+
+
+def test_schedule_products_reports_coalescing_and_actual_reuse(tmp_path, capsys):
+    import argparse
+    import json
+
+    from merlin.compiler.schedule.cli import register
+
+    parser = argparse.ArgumentParser()
+    register(parser.add_subparsers())
+    before, after = tmp_path / "before.mlir", tmp_path / "after.mlir"
+    source = planned(784, 512, 128)
+    before.write_text(source)
+    after.write_text(widen_loads(reuse_operands(source, GEMMINI), GEMMINI))
+    args = parser.parse_args(["products", str(after), "--before", str(before), "--design", str(DESIGNS / "gemmini/spec")])
+    args.broker_evidence = {}
+    args.func(args)
+    evidence = json.loads(capsys.readouterr().out)
+    assert evidence == args.broker_evidence
+    routine = evidence["routines"]["p"]
+    old, new = routine["before"]["tensor_payloads"], routine["tensor_payloads"]
+    assert old["lhs"]["bytes"] == new["lhs"]["bytes"] == 784 * 512
+    assert old["lhs"]["transfers"] > new["lhs"]["transfers"]
+    assert old["rhs"]["bytes"] > new["rhs"]["bytes"] == 512 * 128
+    assert old["output"] == new["output"]
+    assert new["output"]["direction"] == "store" and new["output"]["bytes"] == 784 * 128 * 4
+
+
+@pytest.mark.parametrize("depth", [17, 63, 64, 65, 95, 127, 129])
+def test_wide_rows_cover_the_exact_last_column_without_padding(depth):
+    from math import ceil
+
+    from merlin.compiler.target.systolic.dense.products import resolve
+
+    source = planned(30, depth, 13)
+    wide = widen_loads(source, GEMMINI)
+    report = check_schedules(source, wide, GEMMINI, profile=True)["p"]
+    unit = resolve(GEMMINI)
+    loads = ceil(30 / unit.tile[0]) * ceil(depth / (unit.wide * unit.tile[1]))
+    assert report["tensor_payloads"]["lhs"] == {"direction": "load", "bytes": 30 * depth, "transfers": loads}
+    assert report["before"]["tensor_payloads"]["lhs"]["bytes"] == 30 * depth
+    assert report["before"]["tensor_payloads"]["rhs"] == report["tensor_payloads"]["rhs"]

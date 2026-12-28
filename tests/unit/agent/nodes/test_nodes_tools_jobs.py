@@ -302,3 +302,18 @@ def test_grader_tiers_run_in_the_grade_class(tmp_path):
     assert CommandGrader(tier).grade(tmp_path, 0, tmp_path).summary == "GRADE"
     override = CommandGrader(tier, env={"MERLIN_CPU_PRIORITY": "PREPARE"})
     assert override.grade(tmp_path, 0, tmp_path).summary == "PREPARE"
+
+
+def test_pass_comparison_advertises_the_available_result_action(tmp_path):
+    broker = Broker([TOOLS["oot"], TOOLS["ablation"]], _workspace(tmp_path), [], tmp_path / "calls.jsonl")
+    verdict = {"decision": "mixed", "pass": "join", "cycles": {}}
+    broker._jobs = Jobs(tmp_path / "jobs", 1, command=lambda *_: [sys.executable, "-c", f"print({json.dumps(verdict)!r})"])
+    try:
+        text, error = broker.call("oot_compare", {"without": "join", "wait": False})
+        assert not error
+        submitted = json.loads(text)
+        assert all(name in submitted["note"] and name in broker.actions for name in ("oot_status", "oot_result"))
+        text, error = broker.call("oot_result", {"job": submitted["job"]})
+        assert not error and json.loads((tmp_path / "calls.jsonl").read_text().splitlines()[-1])["comparison"] == verdict
+    finally:
+        broker.close()
