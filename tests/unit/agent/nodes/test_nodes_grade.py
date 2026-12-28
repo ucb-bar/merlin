@@ -1,6 +1,8 @@
 import sys
 from dataclasses import replace
 
+import pytest
+
 from merlin.agent.config import GradeTier
 from merlin.agent.nodes.steps.grade import CommandGrader, Ladder, parse_verdict
 
@@ -30,6 +32,17 @@ def test_parse_verdict_defaults_score_to_check_fraction():
         'noise\n{"passed": false, "checks": [{"name": "x", "passed": true}, {"name": "y", "passed": false}]}'
     )
     assert v.score == 0.5 and v.n_passed == 1
+
+
+@pytest.mark.parametrize("text", [
+    '{"passed": true, "checks": [{"passed": "false"}]}',
+    '{"passed": true, "checks": [{"passed": false}]}',
+    '{"passed": true, "checks": ["ok"]}',
+    '{"passed": true, "score": Infinity}',
+])
+def test_inconsistent_or_malformed_grades_cannot_pass(text):
+    with pytest.raises(ValueError):
+        parse_verdict(text)
 
 
 def test_broken_verifier_stops_running_gates(tmp_path):

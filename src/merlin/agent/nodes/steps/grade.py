@@ -65,6 +65,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import json
+import math
 import os
 import shutil
 import signal
@@ -161,18 +162,20 @@ def parse_verdict(stdout: str) -> Verdict:
         if isinstance(data, dict) and isinstance(data.get("passed"), bool):
             if data.get("error"):
                 return Verdict(False, error=clip(str(data["error"]), 2000))
-            checks = tuple(
-                Check(
-                    str(c.get("name", f"check{i}")),
-                    bool(c.get("passed")),
-                    str(c.get("detail", "")),
-                )
-                for i, c in enumerate(data.get("checks") or ())
-                if isinstance(c, dict)
-            )
+            rows = data.get("checks", [])
+            if not isinstance(rows, list) or any(
+                not isinstance(c, dict) or type(c.get("passed")) is not bool for c in rows
+            ):
+                raise ValueError("each verdict check needs a boolean 'passed' field")
+            checks = tuple(Check(str(c.get("name", f"check{i}")), c["passed"], str(c.get("detail", "")))
+                           for i, c in enumerate(rows))
+            if data["passed"] and any(not c.passed for c in checks):
+                raise ValueError("a passing verdict contains a failed check")
             score = data.get("score")
-            if not isinstance(score, (int, float)) or isinstance(score, bool):
+            if score is None:
                 score = (sum(c.passed for c in checks) / len(checks)) if checks else float(data["passed"])
+            elif type(score) not in (int, float) or not math.isfinite(score):
+                raise ValueError("verdict score must be finite")
             metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
             artifacts = tuple(a for a in data.get("artifacts") or () if isinstance(a, dict))
             return Verdict(

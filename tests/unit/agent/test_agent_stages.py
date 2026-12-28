@@ -536,7 +536,7 @@ def test_parallel_arms_are_graded_together_and_the_best_passing_one_wins(tmp_pat
 
 def test_select_ranks_passing_versions_by_the_metric_then_failing_ones():
     def v(passed, speedup=None, n=1, error=None):
-        measured = {"perf": {"metrics": {"speedup": speedup}}} if speedup is not None else {}
+        measured = {"perf": {"passed": True, "metrics": {"speedup": speedup}}} if speedup is not None else {}
         checks = (Check("public/a", passed),) * n
         return Verdict(passed, checks, tier="public" if passed else None, error=error, measured=measured)
 
@@ -550,6 +550,18 @@ def test_select_ranks_passing_versions_by_the_metric_then_failing_ones():
     crashed = Verdict(True, measured={"perf": {"error": "simulator crashed"}})
     assert stages.grade_error(crashed, stages.Objective("perf")) == "simulator crashed"
     assert stages.grade_error(crashed, None) is None and stages.grade_error(v(True, 1.0), stages.Objective("perf")) is None
+
+
+def test_invalid_measurements_cannot_win_a_single_tier_or_a_specialist_trial():
+    for objective in (stages.Objective("speed"), stages.Objective("all", also=("speed",)).for_tier("speed")):
+        for result in ({"passed": False}, {}, {"passed": True, "error": "grader failed"},
+                       {"passed": True, "metrics": {"speedup": 9, "incorrect": ["bad"]}}):
+            row = {"metrics": {"speedup": 9}, **result}
+            candidate = Verdict(True, (Check("public/a", True),), measured={"speed": row})
+            selection = stages.select({"candidate": candidate}, ["public"], objective)
+            assert selection["scores"]["candidate"] is None
+            assert selection["winner"] is None
+            assert not stages.beats(candidate, None, ["public"], objective)
 
 
 def test_select_rejects_a_dense_winner_that_regresses_on_a_required_phase():

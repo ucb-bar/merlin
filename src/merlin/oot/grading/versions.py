@@ -41,6 +41,7 @@ baseline.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
@@ -709,6 +710,10 @@ _COMPARE = {">=": float.__ge__, "<=": float.__le__, "==": float.__eq__, "!=": fl
             "<": float.__lt__}  # fmt: skip
 
 
+def _finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def _numeric_gate(text):
     for op in _COMPARE:
         name, present, bound = map(str.strip, text.partition(op))
@@ -716,7 +721,8 @@ def _numeric_gate(text):
             digits = bound.removeprefix("-")
             if digits and digits[0] in "0123456789" and all(ch in "0123456789.eE+-" for ch in digits):
                 try:
-                    return name, op, bound, float(bound)
+                    if _finite(limit := float(bound)):
+                        return name, op, bound, limit
                 except ValueError:
                     break
     return None
@@ -754,7 +760,7 @@ def select(grading: Grading, gates=("passed",), metric: str = "speedup") -> Sele
             elif parsed := _numeric_gate(gate):
                 name, op, bound, limit = parsed
                 got = value(grading, label, name, verdicts=verdicts, comparison=comparison)
-                passes = isinstance(got, (int, float)) and _COMPARE[op](float(got), limit)
+                passes = _finite(got) and _COMPARE[op](float(got), limit)
                 reason = None if passes else f"{name} {got} is not {op} {bound}"
             else:
                 check = next((c for c in one.get("checks", ()) if c.get("name") == gate), None)
@@ -763,7 +769,8 @@ def select(grading: Grading, gates=("passed",), metric: str = "speedup") -> Sele
             if reason:
                 reasons.append(reason)
         got = value(grading, label, metric, verdicts=verdicts, comparison=comparison)
-        if isinstance(got, bool) or not isinstance(got, (int, float)):
+        if not _finite(got):
+            got = None
             reasons.append(f"no {metric}")
         (excluded if reasons else eligible).append((order, {"label": label, "value": got, "eligible": not reasons,
                                                             "reasons": reasons}))  # fmt: skip

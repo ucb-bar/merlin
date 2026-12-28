@@ -164,12 +164,24 @@ def _figure(verdict, tier: str, metric: str) -> float | None:
     return float(value) if type(value) in (int, float) and math.isfinite(value) else None
 
 
+def _timing_only(row) -> bool:
+    """Only the grader can distinguish a timeout from a wrong result."""
+    return (row.get("passed") is False and not row.get("error")
+            and (row.get("metrics") or {}).get("incorrect") == [])
+
+
 def missed(verdict, objective: Objective) -> list[str]:
     """The measured tiers where the version lacks a complete figure, or one at its required minimum."""
     def short(tier, minimum):
-        complete = not objective.minimums or (verdict.measured.get(tier) or {}).get("passed", True)
-        value = _figure(verdict, tier, objective.metric) if complete else None
-        return value is None or value < minimum
+        row = verdict.measured.get(tier) or {}
+        if row.get("error") or (row.get("metrics") or {}).get("incorrect"):
+            return True
+        # Peak scoring penalizes timeouts explicitly. A partial speedup cannot win.
+        penalty = objective.metric == "peak_percent" and not objective.minimums and _timing_only(row)
+        if row.get("passed") is not True and not penalty:
+            return True
+        value = _figure(verdict, tier, objective.metric)
+        return value is None or value < minimum or (bool(objective.also) and value <= 0)
 
     return [t for t in objective.tiers if short(t, objective.minimums.get(t, -math.inf))]
 
@@ -184,8 +196,9 @@ def objective_value(verdict, objective: Objective) -> float | None:
 
 def incorrect(verdict) -> bool:
     """Whether a measured program failed for any reason but time; a failing tier that does not say why counts."""
-    return any(not tier.get("passed", True) and bool((tier.get("metrics") or {}).get("incorrect", True))
-               for tier in verdict.measured.values())
+    return any(row.get("error") or (row.get("metrics") or {}).get("incorrect")
+               or (row.get("passed") is not True and not _timing_only(row))
+               for row in verdict.measured.values())
 
 
 def shortfall_key(verdict, objective: Objective) -> tuple:

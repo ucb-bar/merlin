@@ -885,6 +885,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
     could not time. The speedup still uses only cases with a genuine estimate on both sides.
     """
     others = {r.program: r for r in baseline.results} if baseline else {}
+    incorrect = []
     checks, cycles, speedups, profiles, base_cycles, base_failed, untimed = [], {}, {}, {}, {}, {}, []
     for r in report.results:
         passed, detail = r.passed, r.detail
@@ -907,10 +908,18 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
                 detail += f", baseline {b.cycles} cycles, speedup {speedups[r.program]}x"
         checks.append({"name": r.program, "passed": passed, "detail": detail})
         b = others.get(r.program)
+        if not passed:
+            # Only engine evidence can distinguish an interrupted simulation from a bad result.
+            timeout = r.profile.get("timeout_s")
+            timed_out = (not r.passed and r.cycles is None and type(timeout) in (int, float)
+                         and math.isfinite(timeout) and timeout > 0)
+            if not timed_out or (gate and baseline is not None and (b is None or not b.passed)):
+                incorrect.append(r.program)
         if r.passed and (not r.cycles or (b is not None and b.passed and not b.cycles)):
             untimed.append(r.program)
     for name, failed in (("build", report.build_error), ("baseline build", gate and baseline and baseline.build_error)):
         if failed:
+            incorrect.insert(0, name)
             checks.insert(0, {"name": name, "passed": False, "detail": failed})
     engine_build = report.engine_build or {"pinned": False, "state": "unchecked"}
     metrics = {"cycles": geomean(cycles.values()), "cycles_by_program": cycles, "engine": report.engine,
@@ -953,8 +962,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
                  | ({"pruned": True} if r.pruned else {}) for r in report.results if r.elf]  # fmt: skip
     passed = bool(checks) and all(c["passed"] for c in checks)
     if not passed:  # what is wrong, as opposed to too slow to time
-        metrics["incorrect"] = [c["name"] for c in checks if not c["passed"] and c["name"] != "complete-timing"
-                                and "timed out after " not in c["detail"]]
+        metrics["incorrect"] = incorrect
     correct = sum(c["passed"] for c in checks)
     # The summary says only what is correct: the agent's brief shows it at every feedback level, while
     # cycles and speedups (in metrics) reach the agent only at the performance level.

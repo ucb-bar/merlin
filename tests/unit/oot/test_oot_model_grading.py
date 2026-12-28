@@ -579,6 +579,20 @@ def test_unchanged_versions_reuse_site_outcomes_keyed_by_their_operands(tmp_path
 # ---- choosing a version ---------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("invalid", [True, math.inf, -math.inf, math.nan])
+def test_a_version_needs_finite_measurements_to_win_or_clear_a_gate(invalid):
+    grading = SimpleNamespace(
+        labels=["base", "candidate"], baseline=0, comparison=lambda: {},
+        verdicts=lambda: {name: {"passed": True, "metrics": {"speedup": speed, "coverage": coverage}}
+                          for name, speed, coverage in [("base", 1, 1), ("candidate", invalid, 2)]},
+    )
+    for gates, metric in [(["passed"], "speedup"), (["speedup >= 1"], "coverage")]:
+        decision = versions.select(grading, gates, metric)
+        assert decision.winner == "base" and not decision.fallback
+        assert decision.ranking[-1]["reasons"]
+        json.dumps(decision.to_dict(), allow_nan=False)
+
+
 def test_select_takes_the_fastest_passing_version_ties_to_the_earlier_and_falls_back_to_the_baseline(tmp_path, fake):
     grading = _sites(fake, tmp_path, "slow", "picky", "fast", "fast_copy", "broken", count=None, max_macs=0)
     chosen = versions.select(grading, ["passed"], "speedup")

@@ -554,7 +554,7 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
     The contract of ``merlin.oot.grading.versions.select`` (graded versions, gates, metric): versions that
     pass every gate rank first, by the objective's metric (higher is better; one without it after those
     with it), then by checks passed; failing versions follow, by checks passed. Ties keep the given order.
-    ``winner`` is the first passing version, or None when none passes. When required timings leave no
+    A scored winner needs a valid measurement. When required timing floors leave no
     passing version, it is the best one that only misses timings (:func:`shortfall_key`).
     """
     rows = []
@@ -569,8 +569,9 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
 
     rows.sort(key=key)
     timed = bool(objective and objective.minimums)
-    passing = [r for r in rows if r[1] and (not timed or r[2] is not None)]
-    slow = [r for r in rows if timed and r[1] and not incorrect(r[3])]
+    passing = [r for r in rows if r[1] and (objective is None or r[2] is not None)]
+    slow = [r for r in rows if timed and r[1] and not incorrect(r[3])
+            and all(r[3].measured.get(tier) for tier in objective.tiers)]
     winner = passing[0] if passing else max(slow, key=lambda r: shortfall_key(r[3], objective), default=None)
     reasons = {}
     name = objective.metric if objective else None
@@ -583,6 +584,8 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
             reasons[label] = "passes every correctness gate; " + (
                 "fails a measured program" if incorrect(v)
                 else f"misses the required timing of {', '.join(missed(v, objective))}")
+        elif winner is None:
+            reasons[label] = f"passes every gate; no verified {name}"
         elif label == winner[0]:
             reasons[label] = "passes every gate" + (f"; best {name} {value:.4g}" if value is not None else "")
         elif objective is None:
@@ -608,7 +611,7 @@ def beats(new: Verdict, old: Verdict | None, gates: Sequence[str], objective: Ob
     """Whether ``new`` passes every gate and is better than ``old`` (by ``min_gain`` with an objective)."""
     if new.error or failed_gates(new, gates):
         return False
-    if objective and objective.minimums and metric(new, objective) is None:
+    if objective and metric(new, objective) is None:
         return False
     if old is None or old.error or failed_gates(old, gates):
         return True

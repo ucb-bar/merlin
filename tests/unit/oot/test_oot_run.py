@@ -172,7 +172,9 @@ def _report(cycles, engine="spike", failed=()):
 
 def test_a_verdict_names_what_is_wrong_apart_from_what_is_slow():
     report = _report({"late": None, "wrong": 100}, engine="spike-timing", failed=("late", "wrong"))
-    report.results[0].detail, report.results[1].detail = "spike-timing: timed out after 600s", "3 output elements wrong"
+    report.results[0].profile["timeout_s"] = 600
+    report.results[0].detail = "execution interrupted"
+    report.results[1].detail = "3 output elements wrong; timed out after 600s"
     assert execution.verdict(report, require_candidate_timing=True)["metrics"]["incorrect"] == ["wrong"]
 
 
