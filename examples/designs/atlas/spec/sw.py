@@ -85,7 +85,37 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
             slot_bytes=cfg.tile * cfg.tile * (nums.BF16.bits // 8), imem_bytes=cfg.imem_bytes,
             frame_bytes=cfg.frame_bytes, frame_guard_bytes=cfg.frame_guard_bytes,
             separate_ports=("i32",), headroom=nums.SCALED_PACK_HEADROOM,
+            register_holds=self.register_holds(),
         )
+
+    def register_holds(self) -> dict[str, dict[str, int]]:
+        """Busy masks in AtlasCore.scala:238–261. Only the checked full-tile operations."""
+        # VectorFSM.scala:200–218,442–481 consumes one BF16 beat per cycle.
+        # The output remains busy through the two writeback stages.
+        beats = self.cfg.tile * config.REGISTERS_PER_BF16_ROW
+        holds = {
+            "VLOAD": {"destination": self.links.cycles["VLOAD"]},
+            "VSTORE": {"source": self.links.cycles["VSTORE"]},
+            "VRELU": {"source": beats, "destination": beats + 2},
+        }
+        for name in ("VADD_BF16", "VSUB_BF16", "VMUL_BF16"):
+            holds[name] = {"lhs": beats, "rhs": beats, "destination": beats + 2}
+        # The matrix sequencers transfer a row per cycle after the command register.
+        for unit in self.engines.matrix:
+            timing = unit.tracker
+            assert timing and unit.load_weights and unit.readout and unit.first_product and unit.next_product
+            holds[unit.load_weights.instruction.name] = {
+                "source": timing.rows + 1,
+                "weight_slot": timing.rows if timing.serialize_weight_fill else 1,
+            }
+            holds[unit.readout.instruction.name] = {"destination": timing.rows + 1}
+            for product in (unit.first_product, unit.next_product):
+                holds[product.instruction.name] = {
+                    "activation": timing.last_row_launch + 2,
+                    "accumulator": timing.first_result_cycles,
+                    "weight_slot": timing.weight_read_cycles,
+                }
+        return holds
 
     def interface(self) -> Interface:
         cfg, isa = self.cfg, self.isa

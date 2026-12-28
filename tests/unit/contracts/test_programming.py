@@ -74,3 +74,12 @@ def test_issue_accounts_for_register_spans_readers_and_instruction_positions():
     isa["state"]["window"]["wraps"] = False
     with pytest.raises(ValueError, match="storage boundary"):
         list(schedule(isa, [pair], timing=timing))
+
+
+def test_same_slot_numbers_on_separate_units_do_not_alias():
+    design = load_design(DESIGNS / "atlas/spec")
+    product = "VMATMUL_MXU0", dict(activation=0, weight_slot=0, accumulator=0)
+    for engine, distance in ((0, 64), (1, 1)):
+        pop = f"VMATPOP_BF16_MXU{engine}", dict(destination=2, accumulator=0)
+        rows = list(schedule(design.isa, [product, pop], timing=design.software["timing"], interlocked=True))
+        assert rows[-1]["issue"] == distance
