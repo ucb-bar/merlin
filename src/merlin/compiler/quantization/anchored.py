@@ -57,10 +57,10 @@ class CalibratedMatmul(torch.nn.Module):
             raise ValueError("unsupported FP8 scale or rounding policy")
         self.m, self.n, self.step = virtual_tile_signatures(design)[mapping].mnk
         a, b = torch.as_tensor(lhs), torch.as_tensor(rhs)
-        if (a.ndim != 2 or b.ndim != 2 or a.shape[1] != b.shape[0] or a.shape[1] == 0
-                or a.shape[0] < self.m or b.shape[1] < self.n or a.dtype != b.dtype or a.dtype != torch.float32):
-            raise ValueError("expected compatible FP32 matrices covering a complete output tile")
-        self.depth = a.shape[1]
+        if (a.ndim != 2 or b.ndim != 2 or a.shape[1] != b.shape[0] or min(*a.shape, *b.shape) == 0
+                or a.dtype != b.dtype or a.dtype != torch.float32):
+            raise ValueError("expected compatible nonempty FP32 matrices")
+        self.rows, self.depth, self.columns = a.shape[0], a.shape[1], b.shape[1]
         self.exponents = tuple(_exponent(x, encoding["finite_max"]) for x in (a, b))
         if (not all(scale["exponent"][0] <= x <= scale["exponent"][1] for x in self.exponents)
                 or not scale["sum"][0] <= sum(self.exponents) <= scale["sum"][1]):
@@ -70,15 +70,22 @@ class CalibratedMatmul(torch.nn.Module):
                                              "output_shape": [self.m, self.n]})
 
     def pack(self, lhs, rhs):
+        if (lhs.ndim != 2 or rhs.ndim != 2 or lhs.shape[1] != self.depth or rhs.shape[0] != self.depth
+                or not 0 < len(lhs) <= self.rows or not 0 < rhs.shape[1] <= self.columns):
+            raise ValueError("expected a leading window with the full calibrated depth")
         torch._assert_async(torch.isfinite(lhs.bfloat16()).all() & torch.isfinite(rhs.bfloat16()).all(),
                             "expected finite BF16 source operands")
         tail = -self.depth % self.step
         return _encode(lhs, self.exponents[0], tail), _encode(rhs.T, self.exponents[1], tail)
 
-    def forward(self, lhs, rhs):
+    def _product(self, a, b):
         from m2m.contract_tile import tile
 
-        a, b = self.pack(lhs, rhs)
+        rows, columns = len(a), len(b)
+        if rows < self.m:
+            a = torch.nn.functional.pad(a, (0, 0, 0, self.m - rows))
+        if columns < self.n:
+            b = torch.nn.functional.pad(b, (0, 0, 0, self.n - columns))
         result = None
         for pos in range(0, self.depth, self.step):
             result = tile(a[:, pos:pos+self.step].contiguous(), b[:, pos:pos+self.step].contiguous(),
@@ -87,12 +94,17 @@ class CalibratedMatmul(torch.nn.Module):
         for value in (result, restored):
             normal = torch.isfinite(value) & (value.abs() >= torch.finfo(torch.bfloat16).smallest_normal)
             torch._assert_async(torch.where(result == 0, value == 0, normal).all(), "invalid BF16 readout")
-        return restored
+        return restored[:rows, :columns]
+
+    def forward(self, lhs, rhs):
+        a, b = self.pack(lhs, rhs)
+        left, right = a.split(self.m), b.split(self.n)
+        return torch.cat([torch.cat([self._product(a, w) for w in right], dim=1) for a in left], dim=0)
 
     def _check(self, node):
         if len(node.args) != 2 or node.kwargs:
             return "expected two positional matmul operands"
-        for arg, shape in zip(node.args, ((self.m, self.depth), (self.depth, self.n)), strict=True):
+        for arg, shape in zip(node.args, ((self.rows, self.depth), (self.depth, self.columns)), strict=True):
             value = arg.meta.get("val") if isinstance(arg, torch.fx.Node) else None
             if (not isinstance(value, torch.Tensor) or value.shape != shape
                     or value.dtype != torch.float32 or value.device.type != "cpu"):
