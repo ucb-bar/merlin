@@ -386,15 +386,17 @@ def configure(parser):
     parser.add_argument("--aten-support", type=Path, help="join an existing operator witness report to the registry table")
 
 
-def _emit_selected(design, report, destination, seed):
+def _selected(report):
+    return {key: report["performance_candidates"][key] for key in report["performance_cover"]["selected_cases"]}
+
+
+def _emit_selected(design, report, destination, seed, rows):
     """Export the selected dense probes and cache their checked interfaces."""
-    selected = report["performance_cover"]["selected_cases"]
-    rows = report["performance_candidates"]
-    cases = {key: (rows[key]["mapping"], tuple(rows[key]["shape_mkn"])) for key in selected}
+    cases = {key: (row["mapping"], tuple(row["shape_mkn"])) for key, row in rows.items()}
     if report["design_sha256"] != design.sha256:
         raise ValueError("dense probes require the study panel's exact design")
-    tiled = [key for key in selected if "grid_mkn" in rows[key]]
-    if tiled and len(tiled) != len(selected):
+    tiled = [key for key, row in rows.items() if "grid_mkn" in row]
+    if tiled and len(tiled) != len(rows):
         raise ValueError("signed and seeded tile cases require separate bundles")
     if tiled:
         from merlin.testgen.workload.study_tiles import emit_tiles
@@ -408,7 +410,7 @@ def _emit_selected(design, report, destination, seed):
 
 
 def emit_kernels(design, report, destination):
-    receipt = _emit_selected(design, report, destination, seed=None)
+    receipt = _emit_selected(design, report, destination, None, _selected(report))
     write_dense_panel(design, report, destination)
     return receipt
 

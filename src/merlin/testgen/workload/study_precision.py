@@ -8,7 +8,8 @@ from merlin.contracts.numerics.arithmetic import bounded_signed_dot
 from merlin.contracts.numerics.formats import mapping_formats
 from merlin.contracts.numerics.recipes import recipe
 from merlin.testgen.workload.study_geometry import (
-    AXES, attention_batch_cases, attention_candidates, contraction_shape_cases, convolution_candidates, physical_shape_cases,
+    AXES, attention_batch_cases, attention_candidates, contraction_shape_cases, convolution_candidates, fits_probe,
+    physical_shape_cases, tile_grid,
 )
 
 
@@ -129,10 +130,8 @@ def shape_cohorts(captures):
         ordered = sorted(by_shape, key=lambda shape: canonical_sha256([family, shape]))
         split = 1 if len(ordered) > 1 else 0
 
-        def rows(shapes):
-            return [{"mkn": shape, "signatures": sorted(by_shape[shape])} for shape in shapes]
-
-        result[family] = {"development": rows(ordered[split:]), "holdout_candidates": rows(ordered[:split])}
+        rows = [{"mkn": shape, "signatures": sorted(by_shape[shape])} for shape in ordered]
+        result[family] = {"development": rows[split:], "holdout_candidates": rows[:split]}
     return result
 
 
@@ -142,9 +141,26 @@ def dense_holdout(design, report):
     picked = set()
     cases = {}
     for contract in report["functional_mapping_contracts"]:
+        mapping = contract["mapping"]
+        grids = {tuple(row["grid_mkn"]) for row in report["performance_candidates"].values()
+                 if row["mapping"] == mapping and "grid_mkn" in row}
+        if grids:
+            # New K grids, not simply different padding of a public case.
+            m, k, n = contract["logical_tile_mkn"]
+            for offset in (-1, 1):
+                for boundary in range(2, len(grids) + 4):
+                    shape = (m, boundary * k + offset, n)
+                    grid = tile_grid(shape, (m, k, n))
+                    if grid in grids or not fits_probe(grid, (m, k, n)):
+                        continue
+                    key = f"{mapping}:{'x'.join(map(str, shape))}"
+                    cases[key] = {"mapping": mapping, "shape_mkn": shape, "grid_mkn": grid,
+                                  "axis": "k", "boundary": boundary * k, "offset": offset}
+                    grids.add(grid)
+                    break
+            continue
         if "tile_mkn" not in contract:
             continue
-        mapping = contract["mapping"]
         tile = tuple(contract["tile_mkn"])
         anchors = {tuple(row["shape_mkn"]) for row in report["performance_candidates"].values()
                    if row["mapping"] == mapping and row.get("application_occurrences")}

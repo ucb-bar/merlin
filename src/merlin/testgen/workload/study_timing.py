@@ -230,18 +230,24 @@ def _witness_weight_boundary(options, tile, operand_rows):
 
 def _tile_performance(design, report, destination, development):
     from merlin.oot.grading.probe import eval_seed
-    from merlin.testgen.workload.study_panel import _emit_selected
+    from merlin.testgen.workload.study_panel import _emit_selected, _selected
+    from merlin.testgen.workload.study_precision import dense_holdout
 
+    rows = _selected(report)
+    if development:
+        rows = {key: row for key, row in rows.items() if row["family"] != "application-window"}
+    else:
+        # Reserve whole physical grids, even when a public shape has a padded tail.
+        rows.update(_selected(dense_holdout(design, report)))
     seed = None if development else ["qualification", eval_seed(None)]
-    receipt = _emit_selected(design, report, destination, seed)
+    receipt = _emit_selected(design, report, destination, seed, rows)
     families, sources = {}, {}
-    for key in report["performance_cover"]["selected_cases"]:
-        row = report["performance_candidates"][key]
+    for key, row in rows.items():
         name = "perf_" + key.replace(":", "_")
-        if sites := row.get("application_sites"):
+        if not development and (sites := row.get("application_sites")):
             sources[name] = {"source_sha256": canonical_sha256(sites), "occurrences": row["application_occurrences"],
                              "sites": sites}
-        families.setdefault(row["family"], []).append(name)
+        families.setdefault(row.get("family", "unseen-grid"), []).append(name)
     return _write_panel(design, report, destination, development, receipt, families, sources, {}, {})
 
 

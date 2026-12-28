@@ -11,23 +11,37 @@ from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.testgen.workload import study_tiles
 from merlin.testgen.workload.study_geometry import seeded_probes
 from merlin.testgen.workload.study_panel import _seeded_cases, emit_kernels
+from merlin.testgen.workload.study_precision import dense_holdout
 from merlin.testgen.workload.study_timing import emit_performance
 from merlin.verification.numerical import load_program
 
 SPEC = Path(__file__).parents[4] / "examples/designs/atlas/spec"
 
 
-def _report(design):
+def _report(design, *, application=False):
     candidates, contracts = {}, []
     for mapping, signature in virtual_tile_signatures(design).items():
         probes = seeded_probes(design, mapping, signature)
         m, n, k = signature.mnk
         contracts.append({"mapping": mapping, "logical_tile_mkn": (m, k, n)})
-        for row in _seeded_cases(mapping, signature, probes, [], {}, {}):
+        phases = {("sample", "decode"): {"invocations": 3, "program": "forward"}}
+        precision = [{"mapping": mapping, "mkn": (1, 4 * k, n),
+                      "origins": [{"application": "sample", "phase": "decode", "sites": ["project"]}]}]
+        for row in _seeded_cases(mapping, signature, probes, precision if application else [], phases, {}):
             key = f"{mapping}:{'x'.join(map(str, row['shape_mkn']))}"
             candidates[key] = dict(row, covers=sorted(row["covers"]), anchors=[])
     return {"design_sha256": design.sha256, "functional_mapping_contracts": contracts,
             "performance_candidates": candidates, "performance_cover": {"selected_cases": sorted(candidates)}}
+
+
+def test_unseen_grids_exclude_the_development_panel():
+    design = load_design(SPEC)
+    report = _report(design)
+    seen = {row["grid_mkn"] for row in report["performance_candidates"].values()}
+    assert len(report["performance_candidates"]) == 8
+    hidden = dense_holdout(design, report)["performance_candidates"]
+    assert len(hidden) == 4
+    assert all(row["grid_mkn"] not in seen for row in hidden.values())
 
 
 def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeypatch):
@@ -38,23 +52,31 @@ def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeyp
     monkeypatch.setenv("MERLIN_CACHE", str(tmp_path / "cache"))
     monkeypatch.setenv("MERLIN_EVAL_SEED", "72")
     design = load_design(SPEC)
-    report = _report(design)
+    report = _report(design, application=True)
     report["performance_cover"]["selected_cases"] = [
-        key for key, row in report["performance_candidates"].items() if row["grid_mkn"] in ((2, 1, 1), (2, 3, 1))
+        key for key, row in report["performance_candidates"].items() if row["grid_mkn"] in ((2, 1, 1), (2, 3, 1), (1, 4, 1))
     ]
     public, private = tmp_path / "development", tmp_path / "qualification"
     for folder in public, private:
         panel = emit_performance(design, report, folder, development=folder == public)
         bundle = folder / "bundle"
-        assert {family: len(rows) for family, rows in panel["families"].items()} == {
-            "shared-projection": 2, "reduction": 2,
-        }
+        expected = {"shared-projection": 2, "reduction": 2}
+        if folder == private:
+            expected.update({"unseen-grid": 4, "application-window": 2})
+            assert panel["application_occurrences"] == {"application-window": 3}
+        else:
+            assert not panel["sources"]
+        assert {family: len(rows) for family, rows in panel["families"].items()} == expected
         cases = []
         for family, names in panel["families"].items():
             for name in names:
                 data = load_program(bundle, name, io_only=True)
-                assert len(data.goldens) == 2
-                if family == "shared-projection":
+                assert len(data.goldens) == (1 if family in {"unseen-grid", "application-window"} else 2)
+                if family == "application-window":
+                    assert len(data.arguments) == 8
+                elif family == "unseen-grid":
+                    assert len(data.arguments) in (4, 6)
+                elif family == "shared-projection":
                     assert len(data.arguments) == 3
                 else:
                     assert len(data.arguments) == 9
@@ -75,13 +97,14 @@ def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeyp
 
     receipt = json.loads((public / "package.json").read_text())
     monkeypatch.setattr(study_tiles, "_build", lambda *_: pytest.fail("expected a cache hit"))
-    assert emit_kernels(design, report, tmp_path / "again") == receipt
+    emit_performance(design, report, tmp_path / "again", development=True)
+    assert json.loads((tmp_path / "again/package.json").read_text()) == receipt
     entry = cache.lookup("tests", receipt["cache_key"]) / "panel"
     pin = entry / "bundle/pytorch-reference.json"
     pin.unlink()
     pin.write_text("{}")
     with pytest.raises(ValueError, match="changed matrix tile bundle"):
-        emit_kernels(design, report, tmp_path / "changed")
+        emit_performance(design, report, tmp_path / "changed", development=True)
 
 
 def test_renamed_design_only_admits_checked_grids(tmp_path, monkeypatch):
