@@ -59,6 +59,11 @@ primitives belong in merlin.contracts with an independent example and a negative
   declared bank mapping before making a bank-locality claim. Avoid guessed timing.
 - Record unresolved behavior, disabled features and unsupported inputs explicitly.
   Never encode an expert schedule, expected trace or optimization verdict in a spec.
+- Use typed arithmetic and geometry declarations for numerical policies and derived
+  limits. Keep simulator pins, machine selectors and unresolved assumptions explicit.
+  `CIRCT` must use literal arguments so the offline extractor can read it safely.
+- Choose target applications in `app.py`. Reuse the shared `Capture` presets for
+  unqualified models. Require independent evidence for placement and quality.
 
 ## Before integration
 

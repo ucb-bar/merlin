@@ -6,11 +6,13 @@ from functools import lru_cache
 from math import exp, fsum, isfinite
 
 from merlin.contracts.applications import Matmul as MatrixCase
-from merlin.contracts.applications import workloads
+from merlin.contracts.applications import Capture, workloads
+from merlin.contracts.numerics.blocks import PackedFormat
+from merlin.contracts.numerics.scaled import DecoderStudy
 from merlin.contracts.views import Application
 
 from .config import MODEL
-from .nums import QUALITY_METRIC
+
 
 # region 1. Decoder layer inputs and projection shapes
 
@@ -151,7 +153,15 @@ Applications = application_spec(MODEL)
 
 # region 3. Compiler-visible workloads
 
-QUALITY_BOUND = {"unresolved": "Supply checkpoint, corpus, token policy and perplexity-ratio acceptance bound."}
+QUALITY_METRIC = "token-weighted perplexity ratio against the same reference evaluation"
+MISSING_BOUND = "Supply checkpoint, corpus, token policy and perplexity-ratio acceptance bound."
+
+
+def decoder_study(dense: PackedFormat, compact: PackedFormat) -> DecoderStudy:
+    return DecoderStudy(
+        attention=dense, cache=dense, router=dense, experts=(dense, compact),
+        weight_shift=(compact, 2), quality_metric=QUALITY_METRIC, missing_bound=MISSING_BOUND,
+    )
 
 
 def application(applications: DecoderApplications = Applications, quality_metric: str = QUALITY_METRIC) -> Application:
@@ -159,7 +169,7 @@ def application(applications: DecoderApplications = Applications, quality_metric
     expert = applications.mixture_of_experts
     decoders = [{
         "id": layer.name, "phases": list(applications.phases), "decoder": asdict(layer),
-        "quality": {"metric": quality_metric, "bound": dict(QUALITY_BOUND)},
+        "quality": {"metric": quality_metric, "bound": {"unresolved": MISSING_BOUND}},
         "revision": {"unresolved": "Pin model checkpoint and revision."},
         "dataset": {"unresolved": "Pin corpus, preprocessing and token policy."},
     } for layer in applications.decoder_layers]
@@ -175,7 +185,7 @@ def application(applications: DecoderApplications = Applications, quality_metric
     return workloads(
         "mx_gemmini",
         matmuls=(matrix,),
-        probes=(*decoders, routing),
+        probes=(*decoders, routing, Capture.resnet50(), Capture.tiny_llama(), Capture.smolvla()),
         acceptance=dict(kind="unresolved", scope="Exact BF16 kernel bits require the selected independent golden. "
                         "Whole-model perplexity acceptance remains unbound."),
         unresolved=(

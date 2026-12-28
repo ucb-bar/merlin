@@ -1,15 +1,17 @@
 """MX operand assignments, per-lane reduction precision and quality criteria."""
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass
 
 from merlin.contracts import unsigned
 from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, ceil_div, maximum, negate
 from merlin.contracts.isa.equations import Equations
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.blocks import BlockScale, PackedFormat, PackedLayout
-from merlin.contracts.numerics.declarations import BinaryFloat, Codebook, ScalarArithmetic, external_reduction
-from merlin.contracts.views import Numerics, Record
+from merlin.contracts.numerics.declarations import BinaryFloat, Codebook, ScalarArithmetic
+from merlin.contracts.numerics.scaled import BlockProduct, LaneSchedule, ScaledDot, Truncate
+from merlin.contracts.views import Numerics
 
+from .app import decoder_study
 from .config import CONFIG, PROJECTION, SCALE_BLOCK
 from .isa_encoding import MX_FP4, MX_FP6, MX_FP8
 
@@ -31,8 +33,6 @@ FP6_LUT = PackedFormat(
     tile=Codebook(16, E3M2.bits, group_size=2, activation_fit="group", weight_fit="group", max_iterations=50),
 )
 FP4_QUAD = PackedFormat("fp4", E2M1, MX_FP4, 2, (4, 8, 16), PACKING)
-PROJECTIONS = (FP8_SINGLE, FP6_LUT, FP4_QUAD)
-PRODUCT_FORMAT = E4M3
 
 
 @dataclass(frozen=True)
@@ -99,22 +99,6 @@ E8M0_SCALE = BlockScale(
 SCALAR_VPU_ARITHMETIC = ScalarArithmetic(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
 
 
-def lane_precision(dim: int) -> tuple[tuple[int, int], ...]:
-    """(Exponent bits, fraction bits) in reduction order for the profiled meshes."""
-    if dim in (4, 8):
-        return ((8, 7),) * dim
-    if dim in (16, 32):
-        return ((4, 4),) * 8 + ((4, 5),) * 2 + ((4, 6),) * 5 + ((8, 7),) * (dim - 15)
-    raise ValueError("no lane precision profile for this mesh")
-
-
-def select_projection(name: str) -> PackedFormat:
-    for profile in PROJECTIONS:
-        if name == profile.name:
-            return profile
-    raise ValueError(f"unknown projection profile {name!r}")
-
-
 FORMATS = {
     "operand": E4M3.record(),
     "fp6": E3M2.record(), "fp4": E2M1.record(),
@@ -124,92 +108,35 @@ FORMATS = {
     "lane_storage": unsigned(16),
 }
 
-PACKED_BLOCK = "The block-scaled recurrence is evaluated by the typed tile reference."
-QUALITY_METRIC = "token-weighted perplexity ratio against the same reference evaluation"
-
-
-def block(operand: str, engine: str, reason: str, **arithmetic: object) -> Record:
-    """All three reductions restore the paired scale and accumulate tiles in BF16."""
-    policy = dict(
-        model=dict(engine=engine, version=1),
-        scale_domain="paired_exponent_in_normal_range",
-        output_domain="normal_or_zero_bf16",
-        **arithmetic,
-    )
-    return external_reduction(
-        operand=operand, partial_sum="lane_storage", accumulator="bf16", result="bf16",
-        unsupported=reason, policy=policy,
-    )
-
-
-def packed_block(name: str, operand: str, projection: PackedFormat, product: str) -> Record:
-    return block(
-        operand, "mx_packed_block_reference", PACKED_BLOCK,
-        format=name, execute_format=projection.config_code,
-        codebook_bytes_per_pair=projection.codebook_bytes, product=product,
-        **({"tile_codebook": projection.tile.record()} if projection.tile else {}),
-        layout="codes_then_e8m0_then_codebook",
-        activation_pairs=projection.packing.activation, weight_pairs=projection.packing.weight,
-    )
-
-
 FP8_PRODUCT = "mx_fp8"
 FP4_PRODUCT = "mx_fp4"
 LUT_PRODUCT = "mx_fp6_lut"
+PACKED = "mx_packed_block_reference"
+TILE_REFERENCE = "The block-scaled recurrence is evaluated by the typed tile reference."
 
-REDUCTIONS = {
-    FP8_PRODUCT: block(
-        "operand", "mx_fp8_block_reference",
-        "MX block-scaled arithmetic uses the selected packed block contract. "
-        "The scalar integer reference does not evaluate it.",
-        activation="e4m3_codes_with_final_e8m0_column", weight="e4m3_codes_with_final_e8m0_row",
-        result="bf16", product="truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
-        input_domain="finite_e4m3_codes_and_finite_e8m0_scales",
+DOT = ScaledDot(
+    accumulator=BF16,
+    scale=E8M0_SCALE,
+    # Each group gives a lane count, exponent width and fraction width. The tail uses BF16.
+    lanes=(
+        LaneSchedule((4, 8)),
+        LaneSchedule((16, 32), groups=((8, 4, 4), (2, 4, 5), (5, 4, 6))),
     ),
-    FP4_PRODUCT: packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
-    LUT_PRODUCT: packed_block("fp6_lut", "fp6", FP6_LUT, "truncate_to_3_fraction_bits_saturate_at_448"),
-}
-
-
-def numerical_spec(dim: int, projection: PackedFormat) -> Record:
-    if projection not in PROJECTIONS or dim not in projection.decoder_meshes:
-        raise ValueError("decoder projection format and mesh have no upstream workload profile")
-    return {
-        "selected_projection": projection.name,
-        "projection_formats": [profile.record() for profile in PROJECTIONS],
-        "scale_block": SCALE_BLOCK,
-        "operand_scale": E8M0_SCALE.record("E8M0"),
-        "input_scale_direction": "divide",
-        "output_scale_direction": "multiply",
-        "product": "truncate to three fraction bits, flush below 2^-16 and saturate at magnitude 448",
-        "lane_precision_by_mesh": {str(mesh): [list(lane) for lane in lane_precision(mesh)]
-                                   for mesh in (4, 8, 16, 32)},
-        "reduction": "round the incoming sum and the product to lane precision (nearest even), add them, and "
-                     "round the sum to lane precision (nearest even)",
-        "tile_accumulation": "scale tile sum, round to BF16, accumulate tiles in BF16",
-        "fp4_rounding": "Round BF16 to E3M1 ties-to-even, then pack to saturating E2M1",
-        "fp6_lut_assignment": "Normalized input to E3M2, nearest entry in the codebook, "
-                              "ties to the lowest original index",
-        "attention_format": FP8_SINGLE.name,
-        "kv_cache_format": FP8_SINGLE.name,
-        "vpu_format": BF16.name,
-        "moe_expert_formats": [FP8_SINGLE.name, FP4_QUAD.name],
-        "moe_router_format": FP8_SINGLE.name,
-        "moe_fp4_weight_scale": asdict(replace(E8M0_SCALE, exponent_shift=2)),
-        "mixed_k_mask": f"One bit per {SCALE_BLOCK} K values; zero selects plain E4M3 or direct FP6, "
-                        "one selects the primary format.",
-        "scale_codec_requirement": "Alternate codecs require mx_flex_scales.",
-        "kernel_comparison": "exact BF16 bits against the selected independent kernel golden",
-        "screening": ["relative_frobenius_error", "cosine_similarity"],
-        "quality_metric": QUALITY_METRIC,
-        "quality_bound": {"unresolved": "Supply checkpoint, corpus, token policy and perplexity-ratio "
-                                        "acceptance bound."},
-        "host_packing": projection.packing.equations(),
-        "optional_scale_codecs": ["E8M0", "E8M0_RNE", *(f"E{x}M{8 - x}_unsigned_relative_base" for x in range(2, 8))],
-    }
-
-
-SELECTED = select_projection(PROJECTION)
+    direct=BlockProduct(
+        FP8_PRODUCT, FP8_SINGLE, Truncate(3, flush_below_exp=-16, saturate=448),
+        engine="mx_fp8_block_reference",
+        unsupported="MX block-scaled arithmetic uses the selected packed block contract. "
+                    "The scalar integer reference does not evaluate it.",
+    ),
+    pairs=(
+        BlockProduct(LUT_PRODUCT, FP6_LUT, Truncate(3, saturate=448), PACKED, TILE_REFERENCE),
+        BlockProduct(FP4_PRODUCT, FP4_QUAD, Truncate(3), PACKED, TILE_REFERENCE),
+    ),
+    intermediate=(3, 1),  # Round to E3M1 before packing FP4.
+    mixed_with=FP6_LUT,
+    alternate_codecs_require="mx_flex_scales",
+)
+SELECTED = DOT.select(PROJECTION)
 
 
 def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Numerics:
@@ -217,8 +144,8 @@ def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Nume
         "mx_gemmini",
         formats=FORMATS,
         functions={},
-        reductions=REDUCTIONS,
-        policy=numerical_spec(dim, projection),
+        reductions=DOT.reductions(),
+        policy=DOT.policy(dim, projection, vector=BF16, study=decoder_study(FP8_SINGLE, FP4_QUAD)),
         unresolved=(
             "Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
             "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need "

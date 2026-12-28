@@ -153,6 +153,30 @@ def unqualified_model(name: str, phases: tuple[str, ...], *, capture: str | None
     return result
 
 
+class Capture:
+    """Common phase names for models without a pinned evaluation roster."""
+
+    @staticmethod
+    def resnet50() -> Record:
+        return unqualified_model("resnet50", ("forward",), capture="resnet50_v1_5")
+
+    @staticmethod
+    def tiny_llama() -> Record:
+        return unqualified_model("tiny_llama", ("prefill", "decode"))
+
+    @staticmethod
+    def smolvla() -> Record:
+        return unqualified_model(
+            "smolvla", ("prefix", "denoise", "action_decode"),
+            dependencies=(
+                ("prefix", "denoise", "context"),
+                ("denoise", "denoise", "action state"),
+                ("denoise", "action_decode", "final action state"),
+            ),
+            aliases={"prefix": "prefix_encode", "denoise": "flow_denoise"},
+        )
+
+
 @dataclass(frozen=True)
 class Model:
     id: str

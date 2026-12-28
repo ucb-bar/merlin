@@ -1,19 +1,26 @@
-"""Atlas instruction layouts grouped by the commands that use them."""
+"""Atlas 32-bit instruction words.
+
+bits(name, high, low) includes both endpoints. Commands.by lists selector
+values in decoder order. Register operands describe reads, writes and groups.
+"""
 
 from typing import ClassVar
 
 from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.operands import Registers
-from merlin.contracts.isa.rv32 import Commands, InstructionForm, RegisterBankEncoding, RV32Arithmetic, RV32I, signed
+from merlin.contracts.isa.rv32 import Commands, Match, RegisterBankEncoding, RV32Core, RV32I, signed
 
-from .config import AtlasConfig
+from .config import CONFIG as cfg
+from .config import MATRIX_ENGINES, REGISTERS_PER_BF16_ROW
 
-cfg = AtlasConfig()
+PAIR = REGISTERS_PER_BF16_ROW
 
 
 class MReg:
     """The vector LSU, MXUs and VPU address the same six-bit register fields."""
-    bank = RegisterBankEncoding("mreg", holds=Registers(cfg.matrix_registers, cfg.tile, cfg.tile, "operand", wraps=True))
+    bank = RegisterBankEncoding(
+        "mreg", holds=Registers(cfg.matrix_registers, cfg.tile, cfg.tile, "operand", wraps=True),
+    )
     destination = bank.write(12, 7, name="destination")
     source = bank.read(18, 13, name="source")
     second_source = bank.read(24, 19, name="source")
@@ -24,7 +31,9 @@ scale_source = scale_register.read(17, 13)
 
 
 class AtlasEncoding:
-    class Scalar(RV32Arithmetic):
+    """The opcode selects the unit. Each unit defines its own function bits."""
+
+    class Scalar(RV32Core):
         # Branch and jump offsets count instruction words on Atlas.
         branch_offset = signed("offset", *RV32I.branch_bits, unit="instruction_word")
         branch = Commands.by(RV32I.branch_word.with_operands(RV32I.rs1, RV32I.rs2, branch_offset),
@@ -32,21 +41,16 @@ class AtlasEncoding:
         jump_relative = (RV32I.rd, signed("offset", *RV32I.jump_bits, unit="instruction_word"))
         jump_register = (RV32I.rd, RV32I.rs1, signed("offset", RV32I.imm, unit="instruction_word"))
         delay = (bits("cycles", 31, 20, unit="cycle"),)
-        jump = Commands(RV32I.custom(0x6F, selectors=(RV32I.funct3,)), {
-            "JAL": dict(opcode=0x6F), "JALR": dict(opcode=0x67, funct3=0), "DELAY": dict(opcode=0x67, funct3=1),
-        })
-        upper = Commands.by(RV32I.upper, "opcode", LUI=0x37, AUIPC=0x17)
-        # Bit 14 selects the five-bit literal source in place of rs1.
-        csr_action = (bits("literal", 14), bits("action", 13, 12))
-        csr_reg = InstructionForm(0x73, (RV32I.rd, RV32I.rs1, RV32I.csr), csr_action, (("literal", 0),))
-        csr_imm = InstructionForm(0x73, (RV32I.rd, bits("immediate", 19, 15, unit="raw_bits"), RV32I.csr),
-                                  csr_action, (("literal", 1),))
-        csr_register = Commands.by(csr_reg, "action", CSRRW=1, CSRRS=2, CSRRC=3)
-        csr_literal = csr_register.derive(csr_imm, "action", CSRRWI="CSRRW", CSRRSI="CSRRS", CSRRCI="CSRRC")
-        trap = Commands.by(RV32I.system, "word", ECALL=0x00000073, EBREAK=0x00100073)
-        fence = Commands.by(RV32I.fence, "funct3", FENCE=0)
+        jump = Commands.cases(
+            RV32I.custom(0x6F, selectors=(RV32I.funct3,)),
+            JAL=Match(opcode=0x6F),
+            JALR=Match(opcode=0x67, funct3=0),
+            DELAY=Match(opcode=0x67, funct3=1),
+        )
 
     class Memory:
+        """Scalar offsets count bytes. Vector offsets count VMEM words."""
+
         byte_offset = signed("offset", RV32I.imm, unit="vmem_byte")
         load = Commands.by(RV32I.load_word.with_operands(RV32I.rd, RV32I.rs1, byte_offset),
                            "funct3", LB=0, LH=1, LW=2, LBU=4, LHU=5, SELD=6)
@@ -65,27 +69,35 @@ class AtlasEncoding:
         store_vector = (MReg.destination.read_as("source"), RV32I.rs1, vector_offset)
 
     class DMA:
-        # Bits 14:12 carry the channel, so funct3 never selects a transfer.
+        """Bits 14 through 12 carry the channel. The transfer selector lives in funct7."""
+
         transfer = Commands.by(RV32I.custom(0x7B, selectors=(RV32I.funct7,)), "funct7",
                                DMA_LOAD_ANY=0, DMA_STORE_ANY=1)
         control_word = RV32I.custom(0x7F, selectors=(RV32I.rd.field, RV32I.rs1.field, RV32I.imm), fixed={"rd": 0})
-        control = Commands(control_word, {
-            "DMA_CONFIG_ANY": dict(immediate=0), "DMA_WAIT_ANY": dict(immediate=0x20, rs1=0),
-        })
+        control = Commands.cases(
+            control_word,
+            DMA_CONFIG_ANY=Match(immediate=0),
+            DMA_WAIT_ANY=Match(immediate=0x20, rs1=0),
+        )
         channel = bits("channel", 14, 12, unit="dma_channel")
         size = RV32I.rs2.renamed("size_register")
         load = (RV32I.rd.read_as("local_address_register"), channel, RV32I.rs1.renamed("host_address_register"), size)
         store = (RV32I.rd.read_as("host_address_register"), channel, RV32I.rs1.renamed("local_address_register"), size)
-        # The channel bits are ignored here. They stay a field so older words that set them still decode.
+        # Control words ignore the channel. Existing binaries can still set those bits.
         set_base = (channel, RV32I.rs1.renamed("host_base_register"))
         wait = (channel,)
 
     class MXU:
+        """Bit 25 chooses a matrix engine. Bits 31 through 26 select its operation."""
+
         engine = bits("engine", 25)
-        engines: ClassVar[dict[str, int]] = {"_MXU0": 0, "_MXU1": 1}
-        command = Commands.by(RV32I.custom(0x77, selectors=(engine,), function=(31, 26)), "function",
-                              VMATPUSH_W=0, VMATPUSH_AFP8=1, VMATPUSH_ABF16=2, VMATPOP_FP8=3,
-                              VMATPOP_BF16=4, VMATMUL=5, VMATMUL_ACC=6)
+        engines: ClassVar[dict[str, int]] = {f"_MXU{i}": i for i in MATRIX_ENGINES}
+        command = Commands.by(
+            RV32I.custom(0x77, selectors=(engine,), function=(31, 26)), "function",
+            VMATPUSH_W=0, VMATPUSH_AFP8=1, VMATPUSH_ABF16=2,
+            VMATPOP_FP8=3, VMATPOP_BF16=4,
+            VMATMUL=5, VMATMUL_ACC=6,
+        )
         weights = RegisterBankEncoding("mxu_weight_slot", "weight_slot",
                                        holds=Registers(cfg.weight_slots, cfg.tile, cfg.tile, "operand"))
         accumulators = RegisterBankEncoding("mxu_accumulator_slot", "accumulator",
@@ -94,18 +106,20 @@ class AtlasEncoding:
 
         push_weight = (MReg.source, weights.write(7))
         push_fp8 = (MReg.source, write_acc)
-        push_bf16 = (MReg.source.group(2), write_acc)  # MREG 63 pairs with 0
+        push_bf16 = (MReg.source.group(PAIR), write_acc)  # MREG 63 pairs with 0
         pop_fp8 = (MReg.destination, scale_source, read_acc)
-        pop_bf16 = (MReg.destination.group(2), read_acc)
+        pop_bf16 = (MReg.destination.group(PAIR), read_acc)
         activation, weight = MReg.source.renamed("activation"), weights.read(19)
         matmul = (activation, write_acc, weight)
         matmul_accumulate = (activation, accumulators.update(7), weight)
 
     class VPU:
+        """BF16 arithmetic uses aligned register pairs. Conversion also takes a scale."""
+
         vector_word = RV32I.custom(0x57, selectors=(RV32I.funct7,))
-        destination_pair = MReg.destination.group(2, alignment=2)
-        source_pair = MReg.source.group(2, alignment=2)
-        second_pair = MReg.second_source.group(2, alignment=2)
+        destination_pair = MReg.destination.group(PAIR, alignment=PAIR)
+        source_pair = MReg.source.group(PAIR, alignment=PAIR)
+        second_pair = MReg.second_source.group(PAIR, alignment=PAIR)
         unary = Commands.by(
             vector_word.with_operands(destination_pair, source_pair), "funct7",
             VREDSUM_BF16=0x01, VREDMIN_BF16=0x05, VREDMAX_BF16=0x07,

@@ -357,3 +357,17 @@ def test_operand_storage_modes_cover_the_selector_table():
         assert Expr(str(code.table_bits), set(env))(env) == (6 if kind == 1 and lookup else 8)
         assert Expr(str(code.direct), set(env))(env) == (kind == 1 and not lookup)
         assert Expr(str(code.primary_fp8()), set(env))(env) == (kind == 0 and not alt)
+
+
+def test_mixed_word_selectors_reject_ambiguity_at_declaration():
+    from merlin.contracts.isa.rv32 import Commands, Match, RV32I
+
+    word = RV32I.custom(0x0B, selectors=(RV32I.funct3, RV32I.funct7))
+    group = Commands.cases(word, READ=Match(funct3=1), WRITE=Match(funct3=2, funct7=6))
+    assert group.form.word(group.selectors["WRITE"])[1] == 0x0B | (2 << 12) | (6 << 25)
+    with pytest.raises(ValueError, match="overlapping"):
+        Commands.cases(word, FIRST=Match(funct3=1), SECOND=Match(funct3=1, funct7=3))
+    with pytest.raises(ValueError, match="fit"):
+        Commands.cases(word, OUTSIDE=Match(funct3=8))
+    with pytest.raises(ValueError, match="unknown selector"):
+        Commands.cases(word, WRONG=Match(absent=2))

@@ -1,10 +1,12 @@
 """Geometry of one Atlas build. VMEM addresses count tile-width lines."""
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import ClassVar
 
 from merlin.contracts.formulas import Symbols
-from merlin.contracts.hardware.configuration import RTL, Domain, configuration_record
+from merlin.contracts.hardware.configuration import RTL, Domain
+from merlin.contracts.hardware.geometry import Geometry, PhysicalStorage
 from merlin.contracts.hardware.images import ImageLayout, WordImage
 from merlin.contracts.hardware.storage import BankedMemory, KiB
 from merlin.contracts.isa.ports import WordPort
@@ -12,6 +14,10 @@ from merlin.contracts.views import Configuration, Record
 
 REVISION = "0079c0541111197741a231c002e3843fa6f545b2"
 PROFILE = "atlas-native-default-0079c054"
+MATRIX_ENGINES = (0, 1)
+TILE_WIDTHS = (16, 32)
+REGISTER_BANKS = (32, 64)
+REGISTERS_PER_BF16_ROW = 2
 
 # Address map seen by the host and the scalar core.
 IMEM_BASE, CSR_BASE, VMEM_BASE = 0x00020000, 0x00040000, 0x20000000
@@ -68,20 +74,15 @@ class AtlasConfig:
     inner_product_trackers: ClassVar[int] = 2
 
     def __post_init__(self) -> None:
-        if type(self.tile) is not int or self.tile not in (16, 32):
+        if type(self.tile) is not int or self.tile not in TILE_WIDTHS:
             raise ValueError("Atlas tile width must be 16 or 32")
-        if type(self.mreg_banks) is not int or self.mreg_banks not in (32, 64):
+        if type(self.mreg_banks) is not int or self.mreg_banks not in REGISTER_BANKS:
             raise ValueError("64 architectural registers occupy 32 or 64 physical banks")
         if type(self.pe_rows_per_stage) is not int or self.pe_rows_per_stage < 1:
             raise ValueError("PE rows per stage must be a positive integer")
         if self.vmem_bank_bytes < self.vmem.row_bytes or self.vmem_bank_bytes & (self.vmem_bank_bytes - 1):
             raise ValueError("a VMEM bank holds a power-of-two number of bytes and at least one line")
-        if self.dma_outstanding < 1 or 1 << self.dma_source_bits != self.dma_outstanding:
-            raise ValueError("every outstanding DMA transfer needs its own link source ID")
-
-    @property
-    def mreg_bank_rows(self) -> int:
-        return (self.matrix_registers // self.mreg_banks) * self.tile
+        self.geometry()  # Check physical bank and link dimensions at construction.
 
     @property
     def vmem(self) -> BankedMemory:
@@ -91,49 +92,35 @@ class AtlasConfig:
 
     @property
     def bf16_lanes(self) -> int:
-        return self.tile // 2           # one BF16 row spans an MREG pair
+        return self.tile // REGISTERS_PER_BF16_ROW
 
-    @property
-    def dma_source_bits(self) -> int:
-        return (self.dma_outstanding - 1).bit_length()
+    def geometry(self) -> Geometry:
+        g = Geometry(tile=self.tile, imem_bytes=self.imem_bytes, pe_rows_per_stage=self.pe_rows_per_stage,
+                     inner_product_cuts=self.inner_product_cuts)
+        g.lines("vmem", self.vmem)
+        g.registers("mreg", count=self.matrix_registers, banks=self.mreg_banks, rows=self.tile, row_bytes=self.tile)
+        g.tagged_link("dma", channels=self.dma_channels, inflight=self.dma_outstanding,
+                      beat_bytes=self.vmem.row_bytes, max_bytes=self.dma_max_bytes)
+        return g
 
 
 CONFIG = AtlasConfig()
 
 
 def configuration(cfg: AtlasConfig) -> Configuration:
-    vmem = cfg.vmem
-    line_bits = vmem.address_bits
-    byte_bits = (vmem.size - 1).bit_length()
-    geometry = dict(
-        tile=cfg.tile, mreg_banks=cfg.mreg_banks, vmem_banks=cfg.vmem_banks,
-        vmem_bank_bytes=cfg.vmem_bank_bytes, vmem_line_bytes=vmem.row_bytes, imem_bytes=cfg.imem_bytes,
-        dma_channels=cfg.dma_channels, dma_inflight=cfg.dma_outstanding,
-        pe_rows_per_stage=cfg.pe_rows_per_stage, inner_product_cuts=list(cfg.inner_product_cuts),
-    )
-    return configuration_record(
-        "atlas",
-        parameters=geometry | asdict(PLATFORM),
-        export_parameters=geometry,
+    return cfg.geometry().export(
+        IMAGE.namespace, platform=asdict(PLATFORM), revision=REVISION, profile=PROFILE,
         domains=dict(
-            tile=(16, 32),
-            mreg_banks=Domain("microarchitectural", (32, 64)),
+            tile=TILE_WIDTHS,
+            mreg_banks=Domain("microarchitectural", REGISTER_BANKS),
             inner_product_cuts=Domain("microarchitectural"),
             vmem_line_bytes=Domain("derived"),
         ),
-        revision=REVISION, profile=PROFILE, last_tile_row=cfg.tile - 1, mregs=cfg.matrix_registers,
-        mreg_index_mask=cfg.matrix_registers - 1, mreg_bank_rows=cfg.mreg_bank_rows,
-        mreg_row_bytes=cfg.tile, mreg_pair_size=2, bf16_lanes_per_mreg_row=cfg.bf16_lanes,
-        bf16_tile_beats=2 * cfg.tile, vmem_lines_per_bank=vmem.bank_rows,
-        vmem_lines=vmem.rows, vmem_bytes=vmem.size,
-        vmem_bank_bits=max(1, (cfg.vmem_banks - 1).bit_length()),
-        vmem_row_bits=(vmem.bank_rows - 1).bit_length(), vmem_line_address_bits=line_bits,
-        vmem_byte_address_bits=byte_bits, vmem_line_mask=(1 << line_bits) - 1,
-        vmem_byte_mask=(1 << byte_bits) - 1, imem_base=IMEM_BASE, csr_base=CSR_BASE, csr_bytes=CSR_BYTES,
-        csr_implemented_bytes=CSR_IMPLEMENTED_BYTES, vmem_base=VMEM_BASE,
-        dma_beat_bytes=vmem.row_bytes, dma_max_bytes=cfg.dma_max_bytes,
-        dma_source_bits=cfg.dma_source_bits, dma_source_ids=1 << cfg.dma_source_bits,
-        dma_link_source_ids=cfg.dma_outstanding, vpu_lanes=cfg.bf16_lanes, vpu_row_lanes=2 * cfg.bf16_lanes,
+        imem_base=IMEM_BASE, vmem_base=VMEM_BASE, csr_base=CSR_BASE,
+        csr_bytes=CSR_BYTES, csr_implemented_bytes=CSR_IMPLEMENTED_BYTES,
+        mregs=cfg.matrix_registers, last_tile_row=cfg.tile - 1, mreg_pair_size=REGISTERS_PER_BF16_ROW,
+        bf16_lanes_per_mreg_row=cfg.bf16_lanes, bf16_tile_beats=REGISTERS_PER_BF16_ROW * cfg.tile,
+        vpu_lanes=cfg.bf16_lanes, vpu_row_lanes=cfg.tile,
         weight_slots=cfg.weight_slots, accumulators=cfg.accumulators,
         systolic_trackers=cfg.systolic_trackers, inner_product_trackers=cfg.inner_product_trackers,
         unresolved=(("Instruction field widths describe this selected snapshot. "
@@ -141,6 +128,7 @@ def configuration(cfg: AtlasConfig) -> Configuration:
     )
 
 
+# The extractor reads these pins without importing the Python specification.
 CIRCT = RTL(
     name="atlas",
     top="AtlasCore",
@@ -151,6 +139,32 @@ CIRCT = RTL(
         "AtlasCore/mxu1/wbuf:weightSlot0", "AtlasCore/mxu1/wbuf:weightSlot1",
     ),
 )
+
+
+def storage(cfg: AtlasConfig) -> PhysicalStorage:
+    """Use the same register paths for the command interface and the RTL extractor."""
+    v = Symbols()
+    sw, hw = v.sw, v.config
+    files = PhysicalStorage()
+    files.bind("vmem", cfg.vmem.rtl, row_bytes=sw.vmem_line_bytes,
+               rows=sw.vmem_banks * sw.vmem_bank_bytes // sw.vmem_line_bytes)
+    files.bind("mreg", "storage.MregFile.banks", rows=hw.MREGS * sw.tile, row_bytes=hw.MREG_ROW_BYTES)
+    files.bind("scale_registers", CIRCT.register_arrays[0], row_bytes=1, optional=True)
+    for i in MATRIX_ENGINES:
+        files.bind(f"mxu{i}_accumulator", "storage.AccumulationBuffers.buffer", copies=cfg.accumulators,
+                   instance=f"AtlasCore/mxu{i}/accBuf", rows=hw.ACCUMULATORS * sw.tile,
+                   row_bytes=sw.tile * v.bytes.accumulator)
+        files.bind(f"mxu{i}_weights", f"AtlasCore/mxu{i}/wbuf:weightSlot", copies=cfg.weight_slots,
+                   rows=hw.WEIGHT_SLOTS * sw.tile, row_bytes=sw.tile * v.bytes.operand, optional=True)
+    if files.selectors != CIRCT.register_arrays:
+        raise ValueError("physical register files disagree with the extractor pins")
+    return files
+
+
+def physical_storage(cfg: AtlasConfig, engines: Mapping[str, int]) -> Record:
+    if sorted(engines.values()) != list(MATRIX_ENGINES):
+        raise ValueError("instruction selectors disagree with the physical matrix engines")
+    return storage(cfg).files
 
 
 # Physical storage paths and the RTL locations establishing their layout.
@@ -175,28 +189,3 @@ EFFECT_SOURCES = [
     f"atlas-npu@{REVISION}:src/main/scala/{file}.scala:{line}"
     for file, *numbers in SOURCES for line in numbers
 ]
-
-
-def physical_storage(cfg: AtlasConfig, engines: Record) -> Record:
-    """One physical accumulator and weight store per matrix engine."""
-    v = Symbols()
-    sw, hw = v.sw, v.config
-    line = sw.vmem_line_bytes
-    files = dict(
-        vmem=dict(rtl=cfg.vmem.rtl, rows=sw.vmem_banks * sw.vmem_bank_bytes // line,
-                  row_bytes=line),
-        mreg=dict(rtl="storage.MregFile.banks", rows=hw.MREGS * sw.tile, row_bytes=hw.MREG_ROW_BYTES),
-        scale_registers=dict(rtl="register_array.AtlasCore.scalar.scaleRF.reg", row_bytes="1", allow_missing=True),
-    )
-    for engine in engines.values():
-        unit = f"mxu{engine}"
-        files[f"{unit}_accumulator"] = dict(
-            rtl=[f"storage.AccumulationBuffers.buffer{i}" for i in range(cfg.accumulators)],
-            instance=f"AtlasCore/{unit}/accBuf", rows=hw.ACCUMULATORS * sw.tile,
-            row_bytes=sw.tile * v.bytes.accumulator,
-        )
-        files[f"{unit}_weights"] = dict(
-            rtl=[f"register_array.AtlasCore.{unit}.wbuf.weightSlot{i}" for i in range(cfg.weight_slots)],
-            rows=hw.WEIGHT_SLOTS * sw.tile, row_bytes=sw.tile * v.bytes.operand, allow_missing=True,
-        )
-    return files

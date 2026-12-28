@@ -1,6 +1,6 @@
 """Numerical probes and model captures independent of the selected tile size."""
 
-from merlin.contracts.applications import Matmul, Phase, Tensor, attention, unqualified_model, workloads
+from merlin.contracts.applications import Capture, Matmul, Phase, Tensor, attention, workloads
 from merlin.contracts.views import Application, Record
 
 
@@ -27,17 +27,7 @@ def application() -> Application:
         "atlas",
         matmuls=(matrix,),
         probes=(
-            unqualified_model("resnet50", ("forward",), capture="resnet50_v1_5"),
-            unqualified_model("tiny_llama", ("prefill", "decode")),
-            unqualified_model(
-                "smolvla", ("prefix", "denoise", "action_decode"),
-                dependencies=(
-                    ("prefix", "denoise", "context"),
-                    ("denoise", "denoise", "action state"),
-                    ("denoise", "action_decode", "final action state"),
-                ),
-                aliases=dict(prefix="prefix_encode", denoise="flow_denoise"),
-            ),
+            Capture.resnet50(), Capture.tiny_llama(), Capture.smolvla(),
             probe,
             dot_relu_add(),
         ),

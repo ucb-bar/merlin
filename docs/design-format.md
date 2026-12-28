@@ -54,6 +54,40 @@ Use the [return types](../src/merlin/contracts/views.py) `Configuration`, `Numer
 
 A parameter domain can list several builds. Only the selected build determines the current encodings. Changing geometry requires regenerating and qualifying the layouts. The configuration digest binds the selected parameters, constants and domains.
 
+### Geometry and hardware pins
+
+In `config.py`, use `Geometry.rows` for row-addressed stores and `Geometry.lines` for
+line-addressed stores. The latter derives bank counts, widths, address masks and
+line counts from one `BankedMemory`. Use `Geometry.registers` for a banked register
+file and `Geometry.tagged_link` for an interface with outstanding transactions.
+`ProductWindows` describes alternating local windows and grouped scales. Keep
+physical capacity separate from a simulator's `ModelLimit` and its source pins.
+
+Keep all `CIRCT = RTL(...)` arguments literal. The offline extractor reads the
+assignment without importing or evaluating any other Python. Check register
+selectors against `PhysicalStorage.selectors` and command pins against the declared
+host interface. For RV32 encodings, `RV32Core` supplies standard integer, CSR,
+trap and fence forms. Use `Commands.by` for a single selector and `Commands.cases`
+with `Match` for words with different selector fields.
+
+### Arithmetic declarations
+
+Choose rounding boundaries explicitly. The [two matrix engines](../examples/designs/atlas/spec/nums.py)
+share a `NarrowDot` but use different rules. `rounded_mac` rounds every step.
+`anchored_sum` aligns products, wraps the integer sum and rounds at the end
+of the instruction. A `Vertical` lane mapping declares which port changes direction.
+
+In the [block-scaled example](../examples/designs/mx_gemmini/spec/nums.py),
+`ScaledDot` shares one scale, accumulator and set of lane schedules across
+`BlockProduct` declarations. Each schedule lists its mesh widths and the groups
+of lanes that precede the accumulator-precision tail. For example,
+`LaneSchedule((6,), groups=((2, 4, 3),))` assigns the first two lanes four
+exponent bits and three fraction bits. Four lanes use accumulator precision.
+A missing or repeated mesh, or a prefix leaving no final accumulator lane, is an error.
+The typed product limit supplies both the description and the identifier used by
+the virtual dialect. Keep the decoder's expert and cache choices in the
+[application study](../examples/designs/mx_gemmini/spec/app.py).
+
 ### Working in an editor
 
 Open `$OUT/editor/design.code-workspace` in VS Code. The build task runs strict source checks and effect validation. Open `declarations.md` for links to the top-level classes and functions in each source file. The generated `design_fields.pyi` exposes instruction and payload fields for completion in editor scratch files. For example, use `from design_fields import CONFIG` in a type-checking context to browse `CONFIG.load`. Keep these static declarations out of runtime imports. Regenerate after changing a layout.
@@ -317,6 +351,10 @@ has different requirements. For example, `prefill.initializes(decode, cache, lab
 checks the initial transfer and checks that each decode produces the state for its successor.
 Use `unqualified_model` to describe a capture whose checkpoint, dataset or acceptance
 criteria are still open. Such a capture cannot establish model quality.
+The shared `Capture.resnet50()`, `Capture.tiny_llama()` and `Capture.smolvla()`
+presets supply the phase names and, for SmolVLA, recurrent dependencies.
+Add them to `probes` in `app.py`. A design with pinned datasets and quality
+metrics can supply the complete `Model` declarations for those same applications.
 
 A design that allows independent work on two engines can declare
 `dataflow(path, parallel=((systolic, tree),))`. Only assert this with hardware evidence.

@@ -178,11 +178,35 @@ class RV32I:
     fence = InstructionForm(0x0F, (), (funct3,))
 
 
+class Match:
+    """Fixed selector values for one instruction with a nonuniform encoding."""
+
+    def __init__(self, **values: int) -> None:
+        if not values or any(type(value) is not int for value in values.values()):
+            raise ValueError("expected explicit integer selectors")
+        self.values = values
+
+
 @dataclass(frozen=True)
 class Commands:
     """One word layout and the selector values fixed by each mnemonic."""
     form: InstructionForm
     selectors: dict[str, dict[str, int]]
+
+    @classmethod
+    def cases(cls, form: InstructionForm, **commands: Match) -> Commands:
+        """Check selector widths and reject overlapping instruction words in this group."""
+        words: list[tuple[int, int]] = []
+        for name, case in commands.items():
+            mask, word = form.word(case.values)
+            if word < 0 or word >= 1 << XLEN or not name.isidentifier():
+                raise ValueError(f"invalid instruction {name}")
+            if any((word ^ other) & mask & bits == 0 for bits, other in words):
+                raise ValueError(f"overlapping instruction {name}")
+            words.append((mask, word))
+        if not commands:
+            raise ValueError("expected at least one instruction")
+        return cls(form, {key: dict(case.values) for key, case in commands.items()})
 
     @classmethod
     def by(cls, form: InstructionForm, selector: str, **values: int) -> Commands:
@@ -207,6 +231,24 @@ class RV32Arithmetic:
     immediate = alu.derive(RV32I.immediate_alu, "funct3", ADDI="ADD", SLTI="SLT", SLTIU="SLTU",
                            XORI="XOR", ORI="OR", ANDI="AND")
     shift = alu.derive(RV32I.shift, "funct3", "funct7", SLLI="SLL", SRLI="SRL", SRAI="SRA")
+
+class RV32Core(RV32Arithmetic):
+    """Standard RV32 integer, upper immediate, fence, trap and Zicsr words."""
+
+    upper = Commands.by(RV32I.upper, "opcode", LUI=0x37, AUIPC=0x17)
+    trap = Commands.by(RV32I.system, "word", ECALL=0x00000073, EBREAK=0x00100073)
+    fence = Commands.by(RV32I.fence, "funct3", FENCE=0)
+
+    # Bit 14 selects the five-bit literal in place of rs1.
+    csr_action = (bits("literal", 14), bits("action", 13, 12))
+    csr_reg = InstructionForm(0x73, (RV32I.rd, RV32I.rs1, RV32I.csr), csr_action, (("literal", 0),))
+    csr_imm = InstructionForm(
+        0x73, (RV32I.rd, bits("immediate", 19, 15, unit="raw_bits"), RV32I.csr),
+        csr_action, (("literal", 1),),
+    )
+    csr_register = Commands.by(csr_reg, "action", CSRRW=1, CSRRS=2, CSRRC=3)
+    csr_literal = csr_register.derive(csr_imm, "action", CSRRWI="CSRRW", CSRRSI="CSRRS", CSRRCI="CSRRC")
+
 
 @dataclass(frozen=True)
 class Instruction:
