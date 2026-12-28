@@ -364,6 +364,7 @@ def configure(parser):
     parser.add_argument("--emit-kernels", type=Path, help="fresh output directory for runnable selected dense witnesses")
     parser.add_argument("--emit-performance", type=Path, help="fresh output for qualification timing probes")
     parser.add_argument("--emit-timing-witnesses", type=Path, help="fresh output for small public timing replays")
+    parser.add_argument("--image-runner", type=Path, help="pin each checked timing bundle for grade-images")
     parser.add_argument("--emit-biased-windows", type=Path, help="fresh output for checked biased convolution probes")
     parser.add_argument("--biased-window-seed", type=int, default=1, help="input seed for biased convolution probes")
     parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
@@ -492,6 +493,9 @@ def emit_dense_cases(design, cases, destination, *, seed=None):
 def run(args):
     from merlin.contracts import load_design
 
+    if args.image_runner and not (args.emit_kernels or args.emit_timing_witnesses or args.emit_performance
+                                  or args.emit_dense_holdout):
+        raise ValueError("--image-runner requires a timing or dense panel")
     if args.emit_fusion and not args.oot:
         raise ValueError("--emit-fusion requires --oot")
     if args.discovery_only and (not args.emit_fusion or args.replay_budget or args.timing_budget):
@@ -518,8 +522,18 @@ def run(args):
 
         torch.set_num_threads(1)
 
+    def pin_images(folder):
+        if args.image_runner:
+            from merlin.oot.grading.image_panel import create_panel
+
+            programs = load_bundle(folder / "bundle").programs
+            cases = [(p.name, folder / "lowered" / p.name / "interface.mlir", folder / "bundle", p.name)
+                     for p in programs]
+            create_panel(args.spec, args.image_runner, cases, folder / "image-panel.json")
+
     if args.emit_kernels:
         receipt = emit_kernels(design, report, args.emit_kernels)
+        pin_images(args.emit_kernels)
         print(f"{len(receipt['programs'])} checked PyTorch dense probes in {args.emit_kernels}")
     for destination, development in ((args.emit_performance, False), (args.emit_timing_witnesses, True)):
         if not destination:
@@ -527,6 +541,7 @@ def run(args):
         from merlin.testgen.workload.study_timing import emit_performance
 
         timing = emit_performance(design, report, destination, development=development)
+        pin_images(destination)
         print(f"{sum(map(len, timing['families'].values()))} checked PyTorch timing probes in {destination}")
     if args.emit_biased_windows:
         from merlin.testgen.workload.study_timing import emit_biased_windows
@@ -538,6 +553,7 @@ def run(args):
 
         holdout = dense_holdout(design, report)
         receipt = emit_kernels(design, holdout, args.emit_dense_holdout)
+        pin_images(args.emit_dense_holdout)
         write_pretty_json(args.emit_dense_holdout / "holdout.json", holdout)
         print(f"{len(receipt['programs'])} checked PyTorch dense holdout probes in {args.emit_dense_holdout}")
     if args.emit_operators:
