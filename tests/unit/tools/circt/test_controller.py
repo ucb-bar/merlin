@@ -68,3 +68,25 @@ def test_arbitration_is_separate_from_payloads_and_tick_numbers():
     assert stream["multiset_sha256"] != stream_identity([[4, 1, 2], [5, 3, 4]])["multiset_sha256"]
     with pytest.raises(ValueError, match="ready period"):
         _harness(PINS, ready_period=0)
+
+
+def test_sampled_pressure_verifies_transfers_and_queue_service(tmp_path):
+    from merlin.tools.circt.pressure import summarize
+
+    path = tmp_path / "handshakes.txt"
+    args = dict(inputs=1, outputs=[[4, 10]], credits=[dict(tick=5, port="return_slot", occupancy=1)],
+                ports=["return_slot"], period=2, ready_period=2)
+    text = ("3 1 1 1 0 1 0\n4 0 1 1 1 1 0\n5 0 0 0 0 1 1\n"
+            "6 0 1 0 1 0 0\n7 0 1 0 0 0 0\n8 0 1 0 1 0 0\n9 0 1 0 0 0 0\n")
+    path.write_text(text)
+    report = summarize(path, **args)
+    assert report["input_blocked_ticks"] == 0 and report["output_blocked_ticks"] == 1
+    queue = report["queues"]["return_slot"]
+    assert queue["entry_ticks"] == queue["peak"] == queue["after_last_output"] == 1
+    with pytest.raises(ValueError, match="completion"):
+        summarize(path, **dict(args, credits=[]))
+    with pytest.raises(ValueError, match="transfer"):
+        summarize(path, **dict(args, outputs=[[3, 10]]))
+    path.write_text(text.split("9 0")[0])
+    with pytest.raises(ValueError, match="drain"):
+        summarize(path, **args)

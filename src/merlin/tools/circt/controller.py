@@ -19,7 +19,7 @@ def _harness(pins, module=None, period=0, ready_period=1):
     """Return at most one credit per observed nonempty queue on each service tick."""
     if type(ready_period) is not int or not 1 <= ready_period <= 1_000_000:
         raise ValueError("invalid output ready period")
-    service, empty = [], ["true"]
+    service, empty, samples = [], ["true"], []
     if period:
         if type(period) is not int or not 1 <= period <= 1_000_000 or not pins.get("completions"):
             raise ValueError("service requires a bounded period and declared occupancy counters")
@@ -28,6 +28,7 @@ def _harness(pins, module=None, period=0, ready_period=1):
         for port, counter in pins["completions"].items():
             port = _pin(port)
             occupancy = f"m.rootp->{_pin(module)}__DOT__{_pin(counter)}"
+            samples.append(f" << ' ' << uint64_t({occupancy})")
             empty.append(f"!{occupancy}")
             service.append(f"m.{port} = t >= 3 && (t - 3) % {period} == 0 && {occupancy} != 0;")
             service.append(f'if (m.{port}) std::cerr << t << " {port} " << uint64_t({occupancy}) << std::endl;')
@@ -38,10 +39,12 @@ def _harness(pins, module=None, period=0, ready_period=1):
     return f'''#include "Vcontroller.h"
 #include "Vcontroller___024root.h"
 #include <iostream>
+#include <fstream>
 #include <cstdint>
 int main(int argc, char **argv) {{
     Verilated::commandArgs(argc, argv);
     Vcontroller m;
+    std::ofstream trace("handshakes.txt");
     uint64_t data[{len(ports)}] = {{}};
     unsigned n, limit, accepted = 0, quiet = 0;
     bool data_valid = false;
@@ -58,6 +61,10 @@ int main(int argc, char **argv) {{
         {" ".join(service)}
         m.{clk} = 0;
         m.eval();
+        if (!m.{reset})
+            trace << t << ' ' << int(m.{src}_valid) << ' ' << int(m.{src}_ready)
+                  << ' ' << int(m.{dst}_valid) << ' ' << int(m.{dst}_ready)
+                  << ' ' << int(m.{busy}){"".join(samples)} << std::endl;
         if (m.{dst}_valid && m.{dst}_ready && !m.{reset})
             std::cout << t{read} << std::endl;
         if (m.{src}_valid && m.{src}_ready) {{
@@ -130,6 +137,9 @@ def _simulate(args, pins, rows, harness_text):
             if port not in pins.get("completions", {}) or int(count) < 1:
                 raise ValueError("unrecognized completion or empty queue")
             credits.append(dict(tick=int(tick), port=port, occupancy=int(count)))
+        from shutil import copyfile
+
+        copyfile(work / "handshakes.txt", args.out / "handshakes.txt")
         return [list(map(int, line.split())) for line in proc.stdout.splitlines()], credits
 
 
@@ -145,6 +155,7 @@ def run(args):
     from merlin.tools.cca.stages import _attrs
 
     from merlin.tools.circt.configuration import rtl_declaration
+    from merlin.tools.circt.pressure import summarize
 
     _, config = rtl_declaration(args.target.name, args.target)
     pins = config["controller_stream"]
@@ -165,6 +176,8 @@ def run(args):
     ready_period = getattr(args, "ready_period", 1)
     harness = _harness(pins, args.module, period, ready_period)
     raw, credits = _simulate(args, pins, rows, harness)
+    pressure = summarize(args.out / "handshakes.txt", inputs=len(rows), outputs=raw, credits=credits,
+                         ports=list(pins["completions"]) if period else [], period=period, ready_period=ready_period)
     write_pretty_json(args.out / "output.json", raw)
     commands = decode(target, pins, raw)
     launch_names = {lift["events"][i]["name"] for i in launches}
@@ -181,6 +194,8 @@ def run(args):
                       service_period=period, ready_period=ready_period, modeled_completions=len(credits),
                       commands=len(commands), unknown_effects=unknown, **stream)
     lines = ["module {", f'  "cca.coverage"() {coverage} : () -> ()']
+    for port, metrics in pressure["queues"].items():
+        lines.append(f'  "cca.queue_pressure"() {_attrs(port=port, **metrics)} : () -> ()')
     for i, event in enumerate(commands):
         attrs = _attrs(index=i, tick=event["tick"], command=event["command"], role=event["role"],
                        form=event["form"], fields=event["fields"], unknown=event["effects"].get("unknown"))
@@ -191,7 +206,7 @@ def run(args):
     mlir.write_text("\n".join([*lines, "}", ""]))
     report = dict(schema="merlin.controller_replay.v1", module=args.module, interface=pins,
                   scope="isolated reset, selector and operands, undeclared inputs zero",
-                  output_ready_period=ready_period, stream=stream,
+                  output_ready_period=ready_period, stream=stream, pressure=pressure,
                   service={"policy": "periodic_model" if period else "disabled",
                            "period": period, "completions": credits},
                   timing="unmeasured", input_commands=len(rows), outputs=commands,
