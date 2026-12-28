@@ -1,36 +1,22 @@
-"""MX array, scale memory and BF16 vector operations.
-
-The host chooses commands. Only hardware-imposed traversal belongs here.
-MatrixLoop and ConvolutionLoop describe work performed inside the sequencers.
-"""
+"""Both hardware sequencers share the host readout and scale port."""
 
 from merlin.contracts.architecture import Architecture, Compute, Execution, Interface, MatrixEngine, Option, Storage, Transfers, result
-from merlin.contracts.formulas import (
-    UNKNOWN, Formula, Symbols, all_of, any_of, bits, ceil_div, maximum, minimum, negate,
+from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, bits, maximum, negate
+from merlin.contracts.controllers import (
+    action, Axis, BlockConversion, BlockPort, BlockStream, Bytes, DualReadout, Equations, FilterSweep,
+    FilterTile, footprint, InterleavedRows, invalidates, LocalAddress, LoopInputs, PackedTable, PairAxis,
+    PairedTiles, PanelFormat, PanelLoads, ProductStages, Raster, RasterProduct, requires, ResidentProduct,
+    Retained, ScalarPort, Sequence, Sideband, SpatialTile, TileGrid, walk,
 )
-from merlin.contracts.isa.block_stream import BlockConversion, BlockPort, BlockStream, ResidentProduct, Retained
-from merlin.contracts.isa.contraction import Panel, PanelLoads
-from merlin.contracts.isa.effects import action, footprint, requires
-from merlin.contracts.isa.equations import (
-    Address, Axis, BeatAxis, Bytes, Equations, LoopInputs, PairedRows, Rows, Transfer, Window, walk,
-)
-from merlin.contracts.isa.packing import PackedTable, PairAxis, TileWrite
-from merlin.contracts.isa.raster import FilterSweep, Raster, clipped_span
-from merlin.contracts.isa.row_interface import LocalAddress
-from merlin.contracts.isa.row_port import ScalarPort
-from merlin.contracts.isa.sequence import Sequence, Setup, invalidates
-from merlin.contracts.isa.spatial import FilterTile, SpatialTile, WindowAxis
-from merlin.contracts.isa.traversal import ProductStages, TileGrid
 from merlin.contracts.iteration import MATMUL
 from merlin.contracts.programming import MatrixOperands, Memory, Mover, TransferLimit, fenced_queues
 from merlin.contracts.views import Record
 
 from . import config, nums
-from . import isa_encoding as layouts
 from .config import DMA_ALIGNED_TO, DMA_MAX_BYTES, SCALE_BLOCK, MxGemminiConfig
 from .isa import MxGemminiISA
 from .isa_encoding import FULL_PRECISION, SKIP, MxGemminiEncoding
-from .nums import BF16, FP6_LUT, FP8_SINGLE, FP32, SCALAR_VPU_ARITHMETIC, SELECTED
+from .nums import BF16, FP6_LUT, FP8_SINGLE, FP32, Packing, SCALAR_VPU_ARITHMETIC, SELECTED
 
 
 PRODUCT = ProductStages("PRELOAD_CMD", "COMPUTE_AND_FLIP_CMD", "COMPUTE_AND_STAY_CMD")
@@ -39,35 +25,9 @@ LOCAL = "vpu_scratchpad"
 ROW_BYTES = "config.VECTOR_LANES * bytes.bf16"
 
 
-def scalar_vpu_binding(isa: MxGemminiISA) -> ScalarPort:
-    if SCALAR_VPU_ARITHMETIC.format != BF16:
-        raise ValueError("MX scalar VPU arithmetic requires BF16")
-    return ScalarPort.from_catalog(
-        isa, "VPU_EXEC", selector="op", disabled="broadcast", memory="scratchpad",
-        storage=LOCAL, row_bytes=ROW_BYTES, format="bf16", arithmetic=SCALAR_VPU_ARITHMETIC, live_buffers=2,
-    )
-
-
-BF16_RESULT = result(BF16, FP32)
-MATRIX_PORTS = Setup(
-    bind_scales="LOOP_WS_CONFIG_SCALES", bind_scale_strides="LOOP_WS_CONFIG_SCALE_STRIDES",
-    bounds="LOOP_WS_CONFIG_BOUNDS", operands="LOOP_WS_CONFIG_ADDRS_AB", result="LOOP_WS_CONFIG_ADDRS_DC",
-    operand_strides="LOOP_WS_CONFIG_STRIDES_AB", result_stride="LOOP_WS_CONFIG_STRIDES_DC",
-)
-CODEBOOKS = Setup(bind_weight_codebooks="LOOP_WS_CONFIG_LUTS")
-
-
 class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
     name = config.IMAGE.namespace
-    unresolved = (
-        "The source host profile specifies accumulator row capacity but not its bank partition.",
-        "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
-        "Native projection uses separate scale and codebook windows per loop half. See "
-        "config.py for limits. The physical scale banks do not define the logical window mapping "
-        "or arbitration.",
-        "The DMA bound covers operand rows. Wider accumulator-type loads require an explicit row width.",
-        "Bind the selected MX hardware implementation and memory visibility before claiming device execution.",
-    )
+    unresolved = config.UNRESOLVED
 
     def storage(self) -> Storage:
         cfg = self.cfg
@@ -83,10 +43,11 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
     def compute(self) -> Compute:
         isa, dim = self.isa, self.cfg.dim
         array = MatrixEngine(
-            isa=isa, launch=isa[MatrixLoop.command], result=BF16_RESULT,
+            isa=isa, launch=isa[MatrixLoop.command], result=result(BF16, FP32),
             operands=MatrixOperands(self.memory["scratchpad"], None, self.memory["accumulator"]),
             state={"configure": isa["CONFIG"]},
-            settings=MATRIX_PORTS.instructions(isa),
+            settings=isa.matrix.settings("bind_scales", "bind_scale_strides", "bounds", "operands",
+                                         "result", "operand_strides", "result_stride"),
         )
         packed = (2 * dim, 2 * dim, SCALE_BLOCK)
         return Compute((
@@ -94,7 +55,7 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
             array.bind("matmul_fp4", packed, math=nums.FP4_PRODUCT),
             array.bind("matmul_fp6_lut", packed, math=nums.LUT_PRODUCT,
                        state={"load_activation_codebooks": isa["MX_LOAD_LUT"]},
-                       settings=CODEBOOKS.instructions(isa)),
+                       settings=isa.matrix.settings("bind_weight_codebooks")),
         ))
 
     def execution(self) -> Execution:
@@ -111,18 +72,16 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
 
     def interface(self) -> Interface:
         """Issue paths and visibility of resident codes, scales and readout."""
-        bus = BlockPort(self.isa, PRODUCT)
-        configure(bus)
-        host_transfers(bus)
+        bus, ports = self.host(), self.isa.matrix.ports
         direct = requires(skip_stages=SKIP.mask("A", "B", "D"), spad_only=1, transpose_a=0,
                           transpose_b=0, activation=0, full_c=0, resadd=0)
         launches = bus.sequencers(
             MatrixLoop, ConvolutionLoop,
-            settings=("LOOP_WS_CONFIG_SPAD_AB", "LOOP_WS_CONFIG_BOUNDS"),
+            settings=(ports["local"], ports["bounds"]),
             LOOP_WS=action("product", "accumulate", destination="c_spad_row", advance="inc_acc_address",
                            tiled="reuse_tiled", when=direct),
         )
-        bus.vector(scalar_vpu_binding(self.isa))
+        bus.vector(self.vector())
         return BlockStream(
             bus=bus, host=config.HOST, image=config.IMAGE, launches=launches,
             local=LocalAddress(row="_row", select="_is_accumulator", garbage="_garbage"),
@@ -133,7 +92,7 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
             ),
             product=ResidentProduct(
                 format=FP8_SINGLE, encoding="E4M3", scale_encoding="E8M0", dma_alignment=32,
-                outputs={layouts.MX_FP8: "tiled E4M3", FULL_PRECISION: "BF16"},
+                outputs={FP8_SINGLE.config_code: "tiled E4M3", FULL_PRECISION: "BF16"},
                 accumulator_group=2, accumulator_bits=64, left_base="A_spad", right_end="B_spad_end",
                 unused_addresses=("A_lut", "B_lut", "A_scale", "B_scale"),
             ),
@@ -146,116 +105,129 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
 
     def profile(self, profile: Record) -> Option:
         selected = config.select_vpu(self.cfg, profile)
-        vpu = scalar_vpu_binding(self.isa)
         return Option("mx_vpu_profile", selected, (
-            vpu.mapping("vpu_scalar", semantics="scalar_bf16", tile_rows=self.cfg.dim),
+            self.vector().mapping("vpu_scalar", semantics="scalar_bf16", tile_rows=self.cfg.dim),
         ))
+
+    def vector(self) -> ScalarPort:
+        if SCALAR_VPU_ARITHMETIC.format != BF16:
+            raise ValueError("MX scalar VPU arithmetic requires BF16")
+        return ScalarPort.from_catalog(
+            self.isa, "VPU_EXEC", selector="op", disabled="broadcast", memory="scratchpad",
+            storage=LOCAL, row_bytes=ROW_BYTES, format="bf16", arithmetic=SCALAR_VPU_ARITHMETIC, live_buffers=2,
+        )
+
+    def host(self) -> BlockPort:
+        """Direct commands share load state and readout with both sequencers."""
+        isa = self.isa
+        bus = BlockPort(isa, PRODUCT)
+        execute = requires(
+            "execute", ws=1, a_stride=1, c_stride=1, strides_only=0, lut=0, alt_format=0,
+            weight_alt_xor=0, a_format=0, b_format=0, transpose_a=0, transpose_b=0, activation=0,
+        )
+        bus.setting(isa["CONFIG"], retained=(OUTPUT_MODE,),
+                    execute=action("configure", when=execute, output="execute.out_format"))
+        bus.select(isa["CONFIG_SCALE_MEM"], "i", "j", "k", "resident",
+                   left="act_half", right="weight_half", when=requires(managed=0, act_in_place=0))
+        bus.controls(reset=isa["FLUSH"], wait=isa["QUEUE_FREE"],
+                     settings=(isa["MX_SCALE_FMT"], isa["MX_LUT_DISABLE"]),
+                     other=(isa["CLKGATE_EN"], isa["COUNTER_OP"]))
+        port = load.stream0
+        bus.codes(isa["MVIN"], label="scratchpad tile", memory="scratchpad", buffer=LOCAL,
+                  port=port, width=dim, element=Bytes(size.operand), when=(
+                      negate(v.destination_is_accumulator), negate(v.destination_accumulate),
+                      negate(v.destination_garbage), port.pixel_repeats == 1),
+                  copy=(port.shrunk, port.scale), address_limit=ADDRESS_LIMIT)
+        bus.planes(isa["MX_LOAD_SCALES"], label="E8M0 scale DMA", address_limit=ADDRESS_LIMIT)
+        bus.read(isa["MX_LOAD_LUT"], footprint(
+            TABLES.read("codebooks", v.dram, v.books, v.entry_bits),
+            requires=all_of(v.books > 0, v.entry_bits == FP6_LUT.operand.bits, negate(v.gated), negate(v.half_mode)),
+        ))
+        self.readout(bus)
+        return bus
+
+    def readout(self, bus: BlockPort) -> None:
+        """A local store can also write scales to the host."""
+        command = self.isa["MVOUT"]
+        out = bus.store(command, memory="scratchpad", setting="store", port=store)
+        data = DualReadout(select=v.from_acc, rows=v.n, columns=v.c, lanes=dim, max_bytes=64,
+                           raw="scratchpad rows", converted="accumulator rows")
+        scales_out = SCALES.write(all_of(v.from_acc, negate(v.bf16)))
+        bus.readout(command, out, buffer=LOCAL,
+                    when=all_of(negate(v.source_is_accumulator), negate(v.source_garbage),
+                                store.pool_stride == 0, store.pool_size == 0),
+                    writes=data.writes(out, selector=v.source_is_accumulator, pitch=Bytes(v.S), mode=STORE_MODE,
+                                       port=ROWS, split=v.paired, second=v.apart, requires=store.pool_size == 0,
+                                       auxiliary=(scales_out,)))
+        local = Equations(from_acc=v.source_is_accumulator, **LOCAL_MODE, **CONFIGURED)
+        bus.move(self.isa["STORE_SPAD"], writes=footprint(scales_out, values=local))
 
 
 # Shared geometry and state sampled by both hardware sequencers.
 v = Symbols()
-sw, size = v.sw, v.bytes
-dim = sw.mesh_dim
-D = v.DIM
-OFFSET_LIMIT = Formula.constant(1) << 32
-ADDRESS_LIMIT = Formula.constant(1) << 40
-load, store = v.CONFIG_CMD.load, v.CONFIG_CMD.store
-scales = v.CONFIG_SCALE_MEM
+sw, size, dim, D = v.sw, v.bytes, v.sw.mesh_dim, v.DIM
+OFFSET_LIMIT = Formula.constant(1) << config.OFFSET_BITS
+ADDRESS_LIMIT = Formula.constant(1) << config.ADDRESS_BITS
+load, store, scales = v.CONFIG_CMD.load, v.CONFIG_CMD.store, v.CONFIG_SCALE_MEM
 
 TABLES = PackedTable(entries=FP6_LUT.codebook_entries, beat_bytes=8, count_bits=7, null_disables=True)
-GEOMETRY = Equations(DIM=dim, dma_bytes=Formula.constant(DMA_MAX_BYTES), addr_bits=Formula.constant(40),
-                     acc_bytes=v.config.ACCUMULATOR_ROW_BYTES // D)
+GEOMETRY = Equations(DIM=dim, dma_bytes=Formula.constant(DMA_MAX_BYTES),
+                     addr_bits=Formula.constant(config.ADDRESS_BITS), acc_bytes=v.config.ACCUMULATOR_ROW_BYTES // D)
 BLOCKS = Equations(block_len=maximum(v.dma_bytes // (D * size.operand), 1),
                    block_len_acc=maximum(v.dma_bytes // (D * v.acc_bytes), 1))
 
 
-def _readout(*, split: bool) -> Equations:
-    """Sample the retained mode. A stride-only configuration leaves it intact."""
-    cfg = OUTPUT_MODE.fields
-
-    def quad(fmt: Formula, alt: Formula) -> Formula:
-        direct = all_of(fmt == layouts.MX_FP6, negate(v.uselut))
-        return all_of(any_of(fmt != layouts.MX_FP8, alt), negate(direct))
-
-    formats = Equations(
-        fmt_a=cfg.a_format, fmt_w=cfg.b_format, alt=cfg.alt_format, uselut=cfg.lut,
-        alt_w=(cfg.alt_format + cfg.weight_alt_xor) % 2, out_format=cfg.out_format,
-        act_quad=quad(v.fmt_a, v.alt), weight_quad=quad(v.fmt_w, v.alt_w),
-        bf16=v.out_format == FULL_PRECISION, beat=(1 + v.bf16) * dim * size.bf16,
-    )
-    if split:
-        formats["apart"] = any_of(v.bf16, all_of(v.out_format == layouts.MX_FP8, negate(v.alt)),
-                                  all_of(v.out_format == layouts.MX_FP6, negate(v.uselut)))
-    return Equations(formats, S=store.byte_stride)
-
-
-# The scale walker uses the larger of the grouped and packed plane extents.
-groups = v.scale_tiles_j * (1 + v.weight_quad) * dim // sw.scale_block
-SCALE_WALK = Equations(
-    walk_rows=(1 - v.act_quad) * ceil_div(v.scale_tiles_i, 2) + v.act_quad * v.scale_tiles_i,
-    walk_bytes=maximum(groups * v.walk_rows * 2 * dim, v.scale_tiles_j // 2 * v.scale_tiles_i * dim),
+# A stride-only update preserves the previous format.
+mode = OUTPUT_MODE.fields
+FORMATS = Equations(
+    fmt_a=mode.a_format, fmt_w=mode.b_format, alt=mode.alt_format, uselut=mode.lut,
+    alt_w=(mode.alt_format + mode.weight_alt_xor) % 2, out_format=mode.out_format,
+    act_quad=Packing.activation.quad, weight_quad=Packing.weight.quad,
+    bf16=v.out_format == FULL_PRECISION, beat=(1 + v.bf16) * dim * size.bf16,
 )
-CONFIGURED = Equations(Equations(scale_base=scales.dram, scale_tiles_i=scales.i, scale_tiles_j=scales.j), SCALE_WALK)
-STORE_MODE = Equations(_readout(split=True), CONFIGURED, paired=negate(v.act_quad), P=(1 + v.paired) * v.S)
+LOCAL_MODE = Equations(FORMATS, S=store.byte_stride)
+HOST_MODE = Equations(FORMATS, apart=Packing.separate, S=store.byte_stride)
+CONFIGURED = Equations(Equations(scale_base=scales.dram, scale_tiles_i=scales.i, scale_tiles_j=scales.j), Packing.scales)
+STORE_MODE = Equations(HOST_MODE, CONFIGURED, paired=negate(v.act_quad), P=(1 + v.paired) * v.S)
+ROWS = InterleavedRows(width=Bytes(v.beat), pitch=Bytes(v.P))
+SCALES = Sideband("requantizer scales", v.scale_base, Bytes(v.walk_bytes), config.SCALE_DMA_BYTES)
 
 
-def _store_port(split: Formula, second: Formula, *, when: Formula | None = None) -> PairedRows:
-    return PairedRows(split=split, width=Bytes(v.beat), pitch=Bytes(v.P), offset=Bytes(v.P // 2),
-                      when=when, second_when=second)
-
-
-def _scale_words(when: Formula) -> Record:
-    beat = config.SCALE_DMA_BYTES
-    return walk("requantizer scales", v.scale_base, width=Bytes(ceil_div(v.walk_bytes, beat) * beat), when=when)
-
-
-def _scale_region(name: str, address: Formula, width: Formula, pitch: Formula, enabled: Formula) -> Record:
-    stride = bits(pitch, 0, 24)
+def scale_plane(name: str, address: Formula, width: Formula, pitch: Formula, enabled: Formula) -> Record:
+    """A zero encoded stride advances by one contiguous scale row."""
+    stride = bits(pitch, 0, config.SCALE_PITCH_BITS)
     rows = Axis(v.scale_rows, Bytes(stride + (stride == 0) * width))
-    return walk(name, bits(address, 0, 40), rows, width=Bytes(width), when=enabled)
-
-
-def _lut_width(fmt: Formula) -> Formula:
-    encoded = all_of(fmt == layouts.MX_FP6, v.uselut)
-    return FP6_LUT.operand.bits * encoded + FP8_SINGLE.operand.bits * (1 - encoded)
+    return walk(name, bits(address, 0, config.ADDRESS_BITS), rows, width=Bytes(width), when=enabled)
 
 
 class MatrixLoop(Sequence):
-    """A product may reuse resident codes, scales or accumulators across launches."""
+    """A null activation address leaves the resident scale policy unknown."""
 
     command = "LOOP_WS"
-    setup = Setup(MATRIX_PORTS, CODEBOOKS, local="LOOP_WS_CONFIG_SPAD_AB")
     source = "LoopMatmul.scala (gemmini 6ef699ba)"
     constants = Equations(GEOMETRY, T=maximum(sw.scale_block // D, 1))
-    when = all_of(v.I > 0, v.J > 0, v.K > 0, negate(v.resadd), negate(v.kmix), negate(v.akmix), negate(v.layernorm))
+    active = (v.I > 0, v.J > 0, v.K > 0, negate(v.resadd), negate(v.kmix), negate(v.akmix))
+    when = all_of(*active, negate(v.layernorm))
 
-    # Both the number of loads and their host ranges follow these projections.
-    # The weight port fetches complete row groups, even at a padded edge.
-    GRID = TileGrid(MATMUL.bind(v.I, v.J, v.K), (v.pad_I, v.pad_J, v.pad_K), D, OFFSET_LIMIT)
-    PANELS = PanelLoads(GRID, {
-        "LOAD_CMD": ("lhs", Panel("A", v.A, v.A_stride, load.stream0.byte_stride, v.skip_A,
-                                   size.operand, transpose=v.transpose_a), v.block_len),
-        "LOAD2_CMD": ("rhs", Panel("B", v.B, v.B_stride, load.stream1.byte_stride, v.skip_B,
-                                    size.operand, transpose=v.transpose_b, trim=False), v.block_len),
-        "LOAD3_CMD": ("out", Panel("D", v.D, v.D_stride, load.stream2.byte_stride, v.skip_D,
-                                    v.low_d * size.operand + (1 - v.low_d) * v.acc_bytes,
-                                    requires=v.low_d == load.stream2.shrunk),
-                      v.low_d * v.block_len + (1 - v.low_d) * v.block_len_acc),
+    grid = TileGrid(MATMUL.bind(v.I, v.J, v.K), (v.pad_I, v.pad_J, v.pad_K), D, OFFSET_LIMIT)
+    codes = PanelFormat(size.operand, v.block_len)
+    seed = codes.select(v.low_d, PanelFormat(v.acc_bytes, v.block_len_acc))
+    panels = PanelLoads(grid, {
+        "LOAD_CMD": codes.load("lhs", v.A, load.stream0.byte_stride, transpose=v.transpose_a),
+        "LOAD2_CMD": codes.load("rhs", v.B, load.stream1.byte_stride, transpose=v.transpose_b, trim=False),
+        "LOAD3_CMD": seed.load("out", v.D, load.stream2.byte_stride, requires=v.low_d == load.stream2.shrunk),
     })
-    BURSTS = PANELS.bursts
+    output = PairedTiles(rows=PairAxis(v.I, v.ipair, D), columns=PairAxis(v.J, v.pair, D),
+                         columns_per_unit=2, column_tail=v.pad_J,
+                         address_limit=1 << v.addr_bits, offset_limit=OFFSET_LIMIT)
     counts = Equations(
-        MX_LOAD_SCALES=v.A_scales_loaded + v.scale_managed,
-        MX_LOAD_LUT=(v.A_lut != 0) + (v.B_lut != 0),
-        **BURSTS.counts,
-        CONFIG_SCALE_MEM=v.executes * v.scale_managed,
-        **PRODUCT.stationary(GRID.domain, "rhs", enabled=v.executes),
-        STORE_CMD=v.stores_C * v.iter_I * v.iter_J,
-        STORE_SPAD_CMD=v.stores_spad * v.iter_J * (v.iter_I + v.tsplit * (v.iter_I - 1 + (v.st_pad_I < D))),
+        MX_LOAD_SCALES=v.A_scales_loaded + v.scale_managed, MX_LOAD_LUT=(v.A_lut != 0) + (v.B_lut != 0),
+        **panels.bursts.counts, CONFIG_SCALE_MEM=v.executes * v.scale_managed,
+        **PRODUCT.stationary(grid.domain, "rhs", enabled=v.executes),
+        STORE_CMD=output.requests(v.stores_C), STORE_SPAD_CMD=output.requests(v.stores_spad, split=v.tsplit),
     )
-    overwrites = invalidates(
-        (v.CONFIG_SCALE_MEM, all_of(v.executes, v.scale_managed)),
-        (v.CONFIG_CMD.norm, all_of(v.stores_C, v.layernorm)),
-    )
+    overwrites = invalidates((v.CONFIG_SCALE_MEM, all_of(v.executes, v.scale_managed)),
+                             (v.CONFIG_CMD.norm, all_of(v.stores_C, v.layernorm)))
 
     def inputs(self) -> LoopInputs:
         r = self.registers
@@ -275,44 +247,30 @@ class MatrixLoop(Sequence):
     def equations(self) -> Equations:
         return Equations(
             Equations(kmix=v.LOOP_WS_CONFIG_KMIX, akmix=v.LOOP_WS_CONFIG_KMIX_A), SKIP.decode(prefix="skip_"),
-            _readout(split=True), self.paired_tiles(), BLOCKS, self.BURSTS.equations,
-            self.stage_enables(), self.scale_layout(), SCALE_WALK,
+            HOST_MODE, self.layout(), BLOCKS, self.panels.bursts.equations, self.panels.enables,
+            Equations(
+                executes=negate(v.skip_ex), scale_managed=v.A_scale != 0,
+                A_scales_loaded=all_of(v.scale_managed, any_of(v.A != 0, UNKNOWN)),
+                stores_C=all_of(v.C != 0, negate(v.skip_store), negate(v.spad_only)),
+                stores_spad=all_of(negate(v.skip_store), v.spad_only),
+                byte_codes=Packing.byte_codes,
+                tsplit=all_of(v.reuse_tiled, v.stores_spad, v.ipair, v.byte_codes),
+            ),
+            self.scale_layout(), Packing.scales,
         )
 
-    def paired_tiles(self) -> Equations:
-        """A pair shares an iteration. Row padding counts lanes, column padding counts packed bytes."""
-        rows, cols = PairAxis(v.I, v.ipair, D), PairAxis(v.J, v.pair, D)
-        pairing = Equations(
-            narrow_act=any_of(v.act_quad, v.A_lut != 0), narrow_type=any_of(v.weight_quad, v.B_lut != 0),
-            shared=all_of(negate(v.narrow_act), negate(v.narrow_type)),
-            ipair=negate(v.narrow_act), pair=negate(v.narrow_type),
-            iter_I=rows.iterations, iter_J=cols.iterations,
-            st_pad_I=rows.padding(self.registers.bounds.pad_i), pair_pad=cols.unused // 2,
-            rows_full=rows.width, rows_last=v.rows_full - v.st_pad_I,
-            last_col_full=v.pad_J + v.pair_pad == 0, quad_nd=v.pair * v.J + (1 - v.pair) * 2 * v.J,
-        )
-        # Full, BF16 and block-scaled outputs advance in different units.
+    def layout(self) -> Equations:
+        """Full, BF16 and packed outputs use different tile increments."""
         narrow_row = v.bf16 * 4 * D * v.C_stride + (1 - v.bf16) * v.quad_nd * D
         narrow_col = v.bf16 * 4 * D + (1 - v.bf16) * D // 8
         return Equations(
-            pairing,
+            Packing.pairing, self.output.geometry(self.registers.bounds.pad_i),
+            quad_nd=v.pair * v.J + (1 - v.pair) * 2 * v.J,
             C_row_tile=v.full_c * 2 * D * v.C_stride + (1 - v.full_c) * narrow_row,
             C_col_tile=v.full_c * D * D // 2 + (1 - v.full_c) * narrow_col,
             tag_paired=any_of(all_of(v.weight_quad, negate(v.act_quad)), v.shared),
             tag_split=any_of(v.act_quad, v.weight_quad, v.shared),
             P=(1 + v.tag_paired) * v.S, layernorm=any_of(v.activation == 2, v.activation == 4),
-        )
-
-    def stage_enables(self) -> Equations:
-        """A null activation address leaves the resident scale policy unknown."""
-        return Equations(
-            self.PANELS.enables, executes=negate(v.skip_ex),
-            scale_managed=v.A_scale != 0, A_scales_loaded=all_of(v.scale_managed, any_of(v.A != 0, UNKNOWN)),
-            stores_C=all_of(v.C != 0, negate(v.skip_store), negate(v.spad_only)),
-            stores_spad=all_of(negate(v.skip_store), v.spad_only),
-            byte_codes=any_of(all_of(v.out_format == layouts.MX_FP6, negate(v.uselut)),
-                              all_of(v.out_format == layouts.MX_FP8, negate(v.alt), UNKNOWN)),
-            tsplit=all_of(v.reuse_tiled, v.stores_spad, v.ipair, v.byte_codes),
         )
 
     def scale_layout(self) -> Equations:
@@ -321,7 +279,8 @@ class MatrixLoop(Sequence):
         books = maximum(v.J * D << v.narrow_type >> v.G, 1)
         repetitions = v.lut_per_k_block * (v.K // v.T) + (1 - v.lut_per_k_block)
         return Equations(
-            G=bits(scales.lut_log2_rows, 0, 5), lut_bits_a=_lut_width(v.fmt_a), lut_bits_b=_lut_width(v.fmt_w),
+            G=bits(scales.lut_log2_rows, 0, 5),
+            lut_bits_a=Packing.activation.table_bits, lut_bits_b=Packing.weight.table_bits,
             act_books=v.I * D << v.narrow_act >> v.G, weight_books=books * repetitions,
             scale_rows=maximum(bits(v.K // v.T, 0, 8), 1),
             A_scale_row=(v.I << v.narrow_act) * D // 8 * 8, B_scale_row=(v.J << v.narrow_type) * D // 8 * 8,
@@ -332,173 +291,73 @@ class MatrixLoop(Sequence):
 
     def reads(self) -> Record:
         return footprint(
-            *self.BURSTS.regions(),
-            _scale_region("A scales", v.A_scale, v.A_scale_row, v.A_scale_stride, v.A_scales_loaded),
-            _scale_region("B scales", v.B_scale, v.B_scale_row, v.B_scale_stride, v.scale_managed),
+            *self.panels.bursts.regions(),
+            scale_plane("A scales", v.A_scale, v.A_scale_row, v.A_scale_stride, v.A_scales_loaded),
+            scale_plane("B scales", v.B_scale, v.B_scale_row, v.B_scale_stride, v.scale_managed),
             TABLES.read("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
             TABLES.read("weight codebooks", v.B_lut, v.weight_books, v.lut_bits_b),
-            requires=all_of(v.I > 0, v.J > 0, v.K > 0, negate(v.resadd), negate(v.kmix), negate(v.akmix),
-                            *self.PANELS.bounds(1 << v.addr_bits)))
-
-    def output_tiles(self) -> tuple[Record, ...]:
-        tiles = TileWrite(
-            Axis(v.iter_I, Bytes(v.C_row_tile)),
-            BeatAxis(v.iter_J, Bytes(v.C_col_tile), complete=v.iter_J - 1 + v.last_col_full),
-        )
-        port = _store_port(v.tag_paired, all_of(v.stores_C, v.tag_split, v.apart), when=v.stores_C)
-        return tiles.emit(
-            port, "C", v.C, rows=v.rows_full, tail="C last row tile", tail_rows=v.rows_last, offset_limit=OFFSET_LIMIT,
-            requires=(v.st_pad_I < v.rows_full, v.pad_J + v.pair_pad < D, v.C < 1 << v.addr_bits,
-                      v.C_stride < 1 << v.addr_bits, store.pool_size == 0),
+            requires=all_of(*self.active, *self.panels.bounds(1 << v.addr_bits)),
         )
 
     def writes(self) -> Record:
+        port = ROWS.port(v.tag_paired, all_of(v.stores_C, v.tag_split, v.apart), when=v.stores_C)
         return footprint(
-            *self.output_tiles(),
-            _scale_words(all_of(any_of(v.stores_C, v.stores_spad), negate(v.bf16))),
+            *self.output.write(port, v.C, v.C_stride, pitches=(v.C_row_tile, v.C_col_tile),
+                               requires=(store.pool_size == 0,)),
+            SCALES.write(all_of(any_of(v.stores_C, v.stores_spad), negate(v.bf16))),
             requires=all_of(v.I > 0, v.J > 0, negate(v.resadd), negate(v.layernorm)),
         )
 
 
 class ConvolutionLoop(Sequence):
-    """Traverse the output in pixel blocks. A partial block omits the second beat."""
+    """Reuse each filter group across the pixel raster. Only full blocks send a second beat."""
 
     command = "LOOP_CONV_WS"
-    setup = Setup(
-        image="LOOP_CONV_WS_CONFIG_1", kernel="LOOP_CONV_WS_CONFIG_2", padding="LOOP_CONV_WS_CONFIG_3",
-        strides="LOOP_CONV_WS_CONFIG_4", arrays="LOOP_CONV_WS_CONFIG_5", io="LOOP_CONV_WS_CONFIG_6",
-    )
     source = "LoopConv.scala (gemmini 6ef699ba)"
     constants = GEOMETRY
-    when = all_of(v.batches > 0, v.orows > 0, v.ocols > 0, v.pochs > 0, v.krows > 0, v.kcols > 0, v.kchs > 0)
-
-    pixels = Raster(SpatialTile(v.batches, v.orows, v.ocols, v.pochs),
-                    (v.out_rows, v.out_cols), Bytes(v.out_stride), pixels=D, channels=D)
-    filters = FilterSweep(FilterTile(v.krows, v.kcols, v.kchs, v.pochs),
-                          (v.kernel_dim, v.in_channels, v.weight_stride), Bytes(size.operand), lanes=D)
-    counts = Equations(
-        LOAD2_CMD=(v.weights != 0) * v.weight_loads,
-        LOAD3_CMD=pixels.visits(v.bias != 0, channels=v.bias_och_step),
-        **PRODUCT.counted(v.matmuls, v.new_weights),
-        STORE_CMD=pixels.visits(v.output != 0, channels=D),
-        CONFIG_CMD=(v.bias != 0) + (v.input != 0) + (v.weights != 0),
+    sweep = RasterProduct(
+        Raster(SpatialTile(v.batches, v.orows, v.ocols, v.pochs),
+               (v.out_rows, v.out_cols), Bytes(v.out_stride), pixels=D, channels=D),
+        FilterSweep(FilterTile(v.krows, v.kcols, v.kchs, v.pochs),
+                    (v.kernel_dim, v.in_channels, v.weight_stride), Bytes(size.operand), lanes=D),
+        activation=v.input, weights=v.weights, bias=v.bias, output=v.output,
+        address_limit=1 << v.addr_bits, offset_limit=OFFSET_LIMIT,
     )
-    overwrites = invalidates((load, any_of(v.bias != 0, v.input != 0, v.weights != 0)))
+    when = sweep.nonempty
+    visits, counts = sweep.stationary(
+        PRODUCT, taps=(v.pixels_per_row_eff, v.pixels_per_row),
+        load=("LOAD2_CMD", v.weight_och_step, v.block_len * D, v.weight_loads),
+        seed=("LOAD3_CMD", v.bias_och_step, v.block_len_acc * D),
+        groups=v.new_weights, products=v.matmuls, remainder=v.last_pixels, store="STORE_CMD", configure="CONFIG_CMD",
+    )
+    overwrites = invalidates((load, sweep.configured))
 
     def inputs(self) -> LoopInputs:
         r = self.registers
-        shape, kernel, padding = r.image, r.kernel, r.padding
-        strides, arrays, io = r.strides, r.arrays, r.io
+        im, k, pad, s = r.image, r.kernel, r.padding, r.strides
         return LoopInputs(
-            shape=dict(batch_size=shape.batch, in_rows=shape.input_rows, in_cols=padding.input_cols,
-                       in_channels=shape.input_channels, out_rows=shape.output_rows, out_cols=shape.output_columns,
-                       out_channels=shape.output_channels, kernel_dim=kernel.kernel_size, stride=shape.stride,
-                       padding=shape.padding, batches=kernel.batches, orows=strides.output_rows,
-                       ocols=strides.output_cols, pochs=kernel.channels, krows=padding.kernel_rows,
-                       kcols=padding.kernel_cols, kchs=padding.kernel_channels),
-            addresses=dict(input=io.input, weights=arrays.weights, bias=io.bias, output=arrays.output),
-            strides=dict(in_stride=strides.input_stride, weight_stride=strides.weight_stride,
-                         out_stride=strides.output_stride),
+            shape=dict(batch_size=im.batch, in_rows=im.input_rows, in_cols=pad.input_cols,
+                       in_channels=im.input_channels, out_rows=im.output_rows, out_cols=im.output_columns,
+                       out_channels=im.output_channels, kernel_dim=k.kernel_size, stride=im.stride,
+                       padding=im.padding, batches=k.batches, orows=s.output_rows, ocols=s.output_cols,
+                       pochs=k.channels, krows=pad.kernel_rows, kcols=pad.kernel_cols, kchs=pad.kernel_channels),
+            addresses=dict(input=r.io.input, weights=r.arrays.weights, bias=r.io.bias, output=r.arrays.output),
+            strides=dict(in_stride=s.input_stride, weight_stride=s.weight_stride, out_stride=s.output_stride),
         )
 
     def equations(self) -> Equations:
-        padding, strides = self.registers.padding, self.registers.strides
-        rows = WindowAxis(v.orows, v.krows, v.upad, v.dpad)
-        cols = WindowAxis(v.ocols, v.kcols, v.lpad, v.rpad)
-        return Equations(
-            Equations(lpad=padding.left_pad, dpad=padding.down_pad, upad=padding.up_pad, rpad=padding.right_pad,
-                 kernel_dilation=strides.kernel_dilation),
-            STORE_MODE,
-            Equations(irows_unpadded=clipped_span(rows, v.stride, v.kernel_dilation),
-                      icols_unpadded=clipped_span(cols, v.stride, v.kernel_dilation)),
-            BLOCKS,
-            Equations(
-                pixels_per_row_eff=maximum(v.pixels_per_row, 1),
-                bias_och_step=minimum(v.pochs, v.block_len_acc * D),
-                weight_och_step=minimum(v.pochs, v.block_len * D),
-                weight_loads=self.filters.groups(v.weight_och_step),
-                new_weights=self.filters.groups(D, taps=v.pixels_per_row_eff),
-                matmuls=self.pixels.visits(v.new_weights), last_pixels=self.pixels.tail,
-            ),
-        )
+        p, s = self.registers.padding, self.registers.strides
+        padding = Equations(lpad=p.left_pad, dpad=p.down_pad, upad=p.up_pad, rpad=p.right_pad,
+                            kernel_dilation=s.kernel_dilation)
+        window = self.sweep.spans(v.irows_unpadded, v.icols_unpadded, v.stride, v.kernel_dilation,
+                                  vertical=(v.upad, v.dpad), horizontal=(v.lpad, v.rpad))
+        return Equations(padding, STORE_MODE, window, BLOCKS, self.visits)
 
     def reads(self) -> Record:
-        image = Window((v.batches, v.irows_unpadded, v.icols_unpadded, v.kchs),
-                       (v.in_rows, v.in_cols, v.in_stride), Bytes(size.operand))
-        dense = self.filters.dense("weights", v.weights)
-        depthwise = self.filters.depthwise("weights depthwise", v.weights, outputs=v.block_len * D)
-        return footprint(
-            image.transfer("input", Address(v.input)).when(v.input != 0,
-                requires=all_of(negate(v.downsample), v.irows_unpadded > 0, v.icols_unpadded > 0,
-                                v.kchs > 0, image.last.value < OFFSET_LIMIT)),
-            dense.when(all_of(v.weights != 0, negate(v.depthwise))),
-            depthwise.when(all_of(v.weights != 0, v.depthwise)),
-            walk("bias", v.bias, width=Bytes(v.pochs * v.acc_bytes), when=all_of(v.bias != 0, negate(v.no_bias))),
-            requires=all_of(v.batches > 0, v.pochs > 0, v.input < 1 << v.addr_bits,
-                            v.weights < 1 << v.addr_bits, v.bias < 1 << v.addr_bits))
+        return self.sweep.read((v.irows_unpadded, v.icols_unpadded), (v.in_rows, v.in_cols, v.in_stride),
+                               contiguous=negate(v.downsample), depthwise=v.depthwise, outputs=v.block_len * D,
+                               bias_bytes=Bytes(v.acc_bytes), use_bias=negate(v.no_bias))
 
     def writes(self) -> Record:
-        return footprint(
-            *self.pixels.paired("output", v.output, _store_port(v.paired, v.apart),
-                           tail="output last pixel block", remainder=v.last_pixels),
-            _scale_words(negate(v.bf16)),
-            when=v.output != 0,
-            requires=all_of(v.batches > 0, v.pochs > 0, v.orows > 0, v.ocols > 0,
-                            v.output < 1 << v.addr_bits, store.pool_size == 0, self.pixels.last.value < OFFSET_LIMIT),
-        )
-
-
-# Commands issued directly by the host
-def _load_mode() -> tuple[Formula, ...]:
-    return (negate(v.destination_is_accumulator), negate(v.destination_accumulate),
-            negate(v.destination_garbage), load.stream0.pixel_repeats == 1)
-
-
-def configure(bus: BlockPort) -> None:
-    execute = requires(
-        "execute", ws=1, a_stride=1, c_stride=1, strides_only=0, lut=0, alt_format=0,
-        weight_alt_xor=0, a_format=0, b_format=0, transpose_a=0, transpose_b=0, activation=0,
-    )
-    bus.setting(bus.isa["CONFIG"], retained=(OUTPUT_MODE,),
-                execute=action("configure", when=execute, output="execute.out_format"))
-    isa = bus.isa
-    bus.select(isa["CONFIG_SCALE_MEM"], "i", "j", "k", "resident",
-               left="act_half", right="weight_half", when=requires(managed=0, act_in_place=0))
-    bus.controls(reset=isa["FLUSH"], wait=isa["QUEUE_FREE"],
-                 settings=(isa["MX_SCALE_FMT"], isa["MX_LUT_DISABLE"]),
-                 other=(isa["CLKGATE_EN"], isa["COUNTER_OP"]))
-
-
-def host_transfers(bus: BlockPort) -> None:
-    isa = bus.isa
-    bus.codes(isa["MVIN"], label="scratchpad tile", memory="scratchpad", buffer=LOCAL,
-              port=load.stream0, width=dim, element=Bytes(size.operand), when=_load_mode(),
-              copy=(load.stream0.shrunk, load.stream0.scale), address_limit=ADDRESS_LIMIT)
-    bus.planes(isa["MX_LOAD_SCALES"], label="E8M0 scale DMA", address_limit=ADDRESS_LIMIT)
-    bus.read(isa["MX_LOAD_LUT"], footprint(
-        TABLES.read("codebooks", v.dram, v.books, v.entry_bits),
-        requires=all_of(v.books > 0, v.entry_bits == FP6_LUT.operand.bits, negate(v.gated), negate(v.half_mode)),
-    ))
-    out = bus.store(isa["MVOUT"], memory="scratchpad", setting="store", port=store)
-    bus.readout(isa["MVOUT"], out, buffer=LOCAL,
-        when=all_of(negate(v.source_is_accumulator), negate(v.source_garbage),
-                    store.pool_stride == 0, store.pool_size == 0),
-        writes=footprint(
-            Transfer("scratchpad rows", Address(out.address), Bytes(v.c),
-                Rows(v.n), Bytes(v.S)).when(negate(v.from_acc), requires=v.c <= 64),
-            *_store_port(v.paired, all_of(v.from_acc, v.c == sw.mesh_dim, v.apart), when=v.from_acc).pair(
-                "accumulator rows", Address(out.address), v.n, requires=all_of(v.c >= 1, v.c <= sw.mesh_dim)),
-            _scale_words(all_of(v.from_acc, negate(v.bf16))),
-            requires=store.pool_size == 0,
-            values=Equations(
-                from_acc=v.source_is_accumulator,
-                n=out.rows, c=out.columns,
-                **STORE_MODE,
-            ),
-        ),
-    )
-    bus.move(isa["STORE_SPAD"], writes=footprint(
-            _scale_words(all_of(v.from_acc, negate(v.bf16))),
-            values=Equations(from_acc=v.source_is_accumulator, **_readout(split=False), **CONFIGURED),
-        ),
-    )
+        return self.sweep.write(ROWS.port(v.paired, v.apart), SCALES.write(negate(v.bf16)),
+                                remainder=v.last_pixels, requires=store.pool_size == 0)

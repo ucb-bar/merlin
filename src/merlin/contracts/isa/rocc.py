@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, TypedDict, Unpack, overload
 
 from ..views import Record
@@ -267,6 +268,8 @@ class Sequencer:
         if not name or name not in active or group.commands.get(name) is not self.launch:
             raise ValueError("sequencer needs an active launch in its own family")
         del active[name]
+        if set(group.ports.values()) - active.keys():
+            raise ValueError("sequencer ports must name active setup commands")
         resets: dict[str, int] = {}
         for entry in self.clear:
             cmd, selected = entry if isinstance(entry, tuple) else (entry, None)
@@ -293,6 +296,7 @@ class BehaviorOptions(TypedDict, total=False):
 
 
 class CommandOptions(BehaviorOptions, total=False):
+    port: str
     funct: int
     operands: SourceRegisters
     hw_ctrl: bool
@@ -306,8 +310,28 @@ class InstructionFamily:
         self.form, self.catalog, self.hw_ctrl = form, catalog, hw_ctrl
         self.members: list[Instruction] = []
         self.commands: dict[str, Command] = {}
+        self._ports: dict[str, str] = {}
 
-    def setting(self, command: Command, effect: str, *, requirement: str | None = None) -> None:
+    @property
+    def ports(self) -> Mapping[str, str]:
+        return MappingProxyType(self._ports)
+
+    def settings(self, *ports: str) -> dict[str, Instruction]:
+        """Select named setup operations exposed to an engine."""
+        if len(ports) != len(set(ports)) or set(ports) - self.ports.keys():
+            raise ValueError("expected distinct declared setup ports")
+        members = {op.name: op for op in self.members}
+        return {key: members[self.ports[key]] for key in ports}
+
+    def _port(self, role: str, name: str) -> None:
+        if not self.hw_ctrl or not role.isidentifier() or role.startswith("_"):
+            raise ValueError("expected a named sequencer port")
+        if role in self.ports or name in self.ports.values():
+            raise ValueError(f"duplicate sequencer port or command {role}={name}")
+        self._ports[role] = name
+
+    def setting(self, command: Command, effect: str, *, port: str | None = None,
+                requirement: str | None = None) -> None:
         """Latch the entire payload until the next write, with no bank or conditional updates."""
         if not isinstance(command, Command) or command.registers is None:
             raise ValueError("a setting needs one command with a register layout")
@@ -318,6 +342,8 @@ class InstructionFamily:
         latch.__doc__ = effect
         if command.name is None:
             raise ValueError("a setting requires a named command")
+        if port is not None:
+            self._port(port, command.name)
         self.behavior(command, name=command.name.lower(), requirement=requirement)(latch)
 
     def variants(self, *variants: tuple[Command, Setting]) -> Callable[[Callable[..., None]], None]:
@@ -389,6 +415,10 @@ class InstructionFamily:
         controlled = self.hw_ctrl if hw_ctrl is None else hw_ctrl
         if type(controlled) is not bool:
             raise ValueError("hw_ctrl must be a boolean")
+        if "port" in options:
+            if not effect or options.get("availability") in ("reserved", "disabled"):
+                raise ValueError("a port needs an active setup command")
+            self._port(options["port"], mnemonic)
         instruction = Instruction(mnemonic, self.form, funct, [], controlled)
         self.catalog.append(instruction)
         self.members.append(instruction)

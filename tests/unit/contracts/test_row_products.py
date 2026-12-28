@@ -13,7 +13,7 @@ from merlin.contracts.isa.rocc import (
     bits,
     word,
 )
-from merlin.contracts.isa.row_products import PreloadedRows
+from merlin.contracts.isa.row_products import PreloadedRows, ScaledRows
 from merlin.contracts.isa.traversal import ProductStages
 from merlin.contracts.programming import Memory, signed_result
 
@@ -59,7 +59,7 @@ def test_latched_product_uses_its_own_operand_constraints():
             (bits("ld", 5, 0), bits("st", 11, 6), bits("g", 16, 12), bits("fixed", 17)),
         ),
         form("ingress", (bits("pitch", 8, 0), bits("rep", 12, 9))),
-        form("emit", (bits("pitch", 8, 0), bits("g", 16, 12))),
+        form("emit", (bits("pitch", 8, 0), bits("g", 16, 12), bits("act", 19, 18))),
     )
     op("RESET", form("reset", ()))
     op("READ", form("read", ()))
@@ -101,6 +101,46 @@ def test_latched_product_uses_its_own_operand_constraints():
     port = array.port(preload="panel", mode=("fixed", 1), require_clear=())
     assert str(port.product_requires) == "SET.issue.fixed == 1 and SET.issue.st == 1 and CAPTURE.wide"
 
+    output = {
+        "op": "rescale",
+        "when": [[["this", "hi"], False], [["this", "sums"], True]],
+        "reads": [{"memory": "sum"}, ["last", "emit", "g"], ["==", ["last", "emit", "act"], 3]],
+        "writes": [{"memory": "host", "stride": ["last", "emit", "pitch"]}],
+    }
+    op("SEND", form("send", (bits("sums", 0), bits("hi", 1)), (output,)))
+    isa["SET"].payloads[1].behavior["bank"] = "port"
+    host_read = {"memory": "host", "stride": ["last", "ingress", 2, "pitch"]}
+    op("FILL", form("fill", (bits("wide", 0),), ({"reads": [host_read]},)))
+    linked = ScaledRows(
+        isa=isa,
+        stages=stage,
+        config="SET",
+        execute="issue",
+        unused="aux",
+        destination_flag="wide",
+        load=("FILL", "ingress"),
+        store=("SEND", "emit"),
+        source_flag="sums",
+        full="hi",
+    )
+    unit = replace(product, readout=linked.raw)
+    exits = linked.scaled(unit)
+    assert exits["scaled"]["relu_after_narrow"] == ["SET", "emit", "rs1", "act", 3]
+    assert exits["scaled"]["scale"] == ["SET", "emit", "rs1", "g"]
+    assert linked.transfer(flush="RESET", repeat="rep") == rows
+    assert str(linked.store_pitch) == "SET.emit.pitch"
+    assert str(linked.load_pitch("FILL")) == "SET.ingress.port2.pitch"
+    second = {"memory": "host", "stride": ["last", "ingress", 1, "pitch"]}
+    isa["FILL"].payloads[0].behavior["cases"].append({"reads": [second]})
+    with pytest.raises(ValueError, match="single load context"):
+        linked.load_pitch("FILL")
+    with pytest.raises(ValueError, match="raw readout"):
+        linked.scaled(product)
+    with pytest.raises(ValueError, match="select the accumulator"):
+        replace(linked, full="sums", source_flag="hi").scaled(unit)
+    with pytest.raises(ValueError, match="persistent field"):
+        replace(linked, store=("SEND", "ingress")).scaled(unit)
+
     with pytest.raises(ValueError, match="select its destination"):
         mapping(replace(array, destination_flag="bad"))
     with pytest.raises(ValueError, match="unused operand"):
@@ -108,3 +148,15 @@ def test_latched_product_uses_its_own_operand_constraints():
     case["when"][-1][-1] = False
     with pytest.raises(ValueError, match="unused operand"):
         mapping(array)
+
+
+def test_project_ordered_axes_without_reserving_field_names():
+    from merlin.contracts.isa.rocc_binding import Fields, axis_fields
+
+    setup = Fields(SourceRegisters(rs1=(bits("bank", 0), bits("w", 1))), scope="TILE")
+    selected = axis_fields(setup, "w", "bank")
+    assert list(map(str, selected.values())) == ["TILE.w", "TILE.bank"]
+    with pytest.raises(ValueError, match="no such field"):
+        axis_fields(setup, "missing")
+    with pytest.raises(ValueError, match="distinct"):
+        axis_fields(setup, "w", "w")

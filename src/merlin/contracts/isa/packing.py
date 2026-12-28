@@ -4,9 +4,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..formulas import Formula, all_of, ceil_div
+from ..formulas import Formula, all_of, ceil_div, negate
 from ..views import Record
-from .equations import Axis, BeatAxis, Bytes, PairedRows, Scalar, walk
+from .effects import footprint
+from .equations import (
+    Address,
+    Axis,
+    BeatAxis,
+    Bytes,
+    Equations,
+    PairedRows,
+    Rows,
+    Scalar,
+    Transfer,
+    walk,
+)
+from .projections import RowDMA
 
 
 @dataclass(frozen=True)
@@ -111,4 +124,108 @@ class TileWrite:
             block=Axis(last_row, self.rows.pitch),
             outer=(self.columns,),
             requires=all_of(*requires, bound) if requires else bound,
+        )
+
+
+@dataclass(frozen=True)
+class Sideband:
+    """Auxiliary data emitted in whole bus beats alongside a payload."""
+
+    name: str
+    base: Formula
+    length: Bytes
+    beat_bytes: int
+
+    def __post_init__(self) -> None:
+        if type(self.beat_bytes) is not int or self.beat_bytes < 1:
+            raise ValueError("expected a positive sideband beat")
+        if not isinstance(self.length, Bytes) or not isinstance(self.base, Formula):
+            raise TypeError("expected a symbolic base and byte count")
+
+    def write(self, when: Formula) -> Record:
+        count = ceil_div(self.length.value, self.beat_bytes)
+        return walk(self.name, self.base, width=Bytes(count * self.beat_bytes), when=when)
+
+
+@dataclass(frozen=True)
+class InterleavedRows:
+    """A pair of equal-width beats separated by half of the row pitch."""
+
+    width: Bytes
+    pitch: Bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.width, Bytes) or not isinstance(self.pitch, Bytes):
+            raise TypeError("interleaved widths and pitches must be bytes")
+        if isinstance(self.pitch.value, int) and (self.pitch.value == 0 or self.pitch.value % 2):
+            raise ValueError("expected a positive even pitch")
+
+    def port(self, split: Formula, second: Formula, *, when: Formula | None = None) -> PairedRows:
+        return PairedRows(
+            split=split,
+            width=self.width,
+            pitch=self.pitch,
+            offset=Bytes(self.pitch.value // 2),
+            when=when,
+            second_when=second,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class DualReadout:
+    """A row store selecting raw bytes or an interleaved conversion on a shared port.
+
+    Bind the three local equation names explicitly. Only complete converted rows
+    use the second beat. Auxiliary streams have their own write predicates.
+    """
+
+    select: Formula
+    rows: Formula
+    columns: Formula
+    raw: str
+    converted: str
+    max_bytes: int
+    lanes: Formula
+
+    def __post_init__(self) -> None:
+        symbols = {str(f) for f in (self.select, self.rows, self.columns)}
+        if len(symbols) != 3 or not all(n.isidentifier() for n in symbols):
+            raise ValueError("expected three distinct local symbols")
+        if type(self.max_bytes) is not int or self.max_bytes < 1:
+            raise ValueError("expected a positive raw row limit")
+
+    def writes(
+        self,
+        source: RowDMA,
+        *,
+        selector: Formula,
+        pitch: Bytes,
+        port: InterleavedRows,
+        split: Formula,
+        second: Formula,
+        mode: Equations,
+        requires: Formula,
+        auxiliary: tuple[Record, ...] = (),
+    ) -> Record:
+        if source.direction != "store":
+            raise ValueError("a readout requires a store port")
+        values = Equations(
+            {
+                str(self.select): selector,
+                str(self.rows): source.rows,
+                str(self.columns): source.columns,
+            },
+            mode,
+        )
+        addr = Address(source.address)
+        raw = Transfer(self.raw, addr, Bytes(self.columns), Rows(self.rows), pitch)
+        paired = port.port(split, all_of(self.select, self.columns == self.lanes, second), when=self.select)
+        return footprint(
+            raw.when(negate(self.select), requires=self.columns <= self.max_bytes),
+            *paired.pair(
+                self.converted, addr, self.rows, requires=all_of(self.columns >= 1, self.columns <= self.lanes)
+            ),
+            *auxiliary,
+            requires=requires,
+            values=values,
         )

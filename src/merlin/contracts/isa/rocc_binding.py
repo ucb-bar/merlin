@@ -30,10 +30,20 @@ class Fields:
         return cls(registers, scope="{bank}")
 
     def __getattr__(self, field: str) -> Formula:
+        return self[field]
+
+    def __getitem__(self, field: str) -> Formula:
         name = f"{self._operand}_{field}" if self._operand else field
         if name not in self._fields:
             raise ValueError(f"{name}: no such field in the bound layout")
         return Formula.symbol(self._prefix + field)
+
+
+def axis_fields(group: Fields, *names: str) -> dict[str, Formula]:
+    """Select ordered axes by their encoded names without shadowing any instruction field."""
+    if not names or len(set(names)) != len(names):
+        raise ValueError("expected distinct register fields")
+    return {name: group[name] for name in names}
 
 
 def settings(isa: InstructionCatalog, launch: str, *commands: str) -> tuple[Fields, ...]:

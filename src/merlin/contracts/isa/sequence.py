@@ -57,7 +57,7 @@ class Sequence(ABC):
     """
 
     command: ClassVar[str]
-    setup: ClassVar[Setup]
+    setup: ClassVar[Setup | None] = None
     source: ClassVar[str]
     when: ClassVar[Formula]
     counts: ClassVar[Mapping[str, Scalar]]
@@ -65,7 +65,10 @@ class Sequence(ABC):
     constants: ClassVar[Equations]
 
     def __init__(self, isa: InstructionCatalog) -> None:
-        self.registers = Registers(isa, self.command, self.setup)
+        named = next((group.ports for rule, group in isa.sequencers if rule.launch.name == self.command), {})
+        if named and self.setup is not None:
+            raise ValueError("declare setup ports once, on the ISA or on the sequence")
+        self.registers = Registers(isa, self.command, self.setup or Setup(**named))
 
     @abstractmethod
     def inputs(self) -> LoopInputs: ...

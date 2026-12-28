@@ -337,3 +337,23 @@ def test_unpinned_model_is_only_a_probe(name):
         if "revision" in row:
             with pytest.raises(ValueError, match="evaluation roster"):
                 require_model_quality(row)
+
+
+def test_operand_storage_modes_cover_the_selector_table():
+    from itertools import product
+
+    from examples.designs.mx_gemmini.spec.nums import Code
+    from merlin.contracts.formulas import Symbols
+    from merlin.contracts.isa.effect_expression import Expr
+
+    q = Symbols()
+    code = Code(q.kind, q.alt, q.lookup)
+    # Encoding order is primary FP8, FP6, FP4. Alternate FP8 and the FP6
+    # index path use packed groups. A direct FP6 occupies a byte.
+    for kind, alt, lookup in product(range(3), range(2), range(2)):
+        env = {"kind": kind, "alt": alt, "lookup": lookup}
+        expected = (bool(alt), bool(lookup), True)[kind]
+        assert Expr(str(code.quad), set(env))(env) == expected
+        assert Expr(str(code.table_bits), set(env))(env) == (6 if kind == 1 and lookup else 8)
+        assert Expr(str(code.direct), set(env))(env) == (kind == 1 and not lookup)
+        assert Expr(str(code.primary_fp8()), set(env))(env) == (kind == 0 and not alt)

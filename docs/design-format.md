@@ -141,7 +141,8 @@ encoding, for example `FETCH = Command(2, layout, rtl="READ_PORT")`. A second al
 table in `sw.py` would duplicate the decoder. Merlin checks the names before
 hardware facts are available. The physical binding still checks mask and match.
 
-Choose the smallest declaration that describes the mechanism.
+Import hardware declarations from `merlin.contracts.controllers`. Choose the
+smallest declaration that describes the mechanism.
 
 | Hardware fact | Declaration | Merlin derives |
 |---|---|---|
@@ -151,27 +152,44 @@ Choose the smallest declaration that describes the mechanism.
 | Several ports read contiguous tile groups | `PanelLoads` | Enables, burst counts, addresses and address-width guards |
 | A weight tile slides over byte images | `Stencil`, `Sampling`, `Pooling` | Filter reuse, input halo, pre-pool extents and output writes |
 | A controller pairs tiles or splits output beats | `PairAxis`, `TileWrite`, `Raster` | Iteration counts, odd tails and final beat conditions |
-| A launch has a custom state machine | `Sequence` and `Setup` | Checked setup fields, ordered equations, command totals and conditional invalidations |
+| A store selects raw or scaled output | `ScaledRows` | Banked load pitches and the scale, activation and pitch used by the store |
+| A transfer format selects both width and burst size | `PanelFormat.select` | The paired byte and burst limits under the same condition |
+| Two axes can pair independently | `PairedTiles` | Loop counts, odd tails, partial beats and output bounds |
+| A filter group remains resident across the output raster | `RasterProduct` | Issue counts, clipped input geometry and dense or depthwise weight transfers |
+| One store emits raw or converted rows and auxiliary bytes | `DualReadout`, `InterleavedRows`, `Sideband` | Source guards, split rows, whole beats and auxiliary traffic |
+| A launch has a custom state machine | `Sequence` and named ports | Checked setup fields, ordered equations, command totals and conditional invalidations |
 
 Use the [matrix and convolution declarations](../examples/designs/gemmini/spec/sw.py)
 for stationary products. The [block-scaled example](../examples/designs/mx_gemmini/spec/sw.py)
 shares setup roles between the engine and the controller. A role names a particular
 command even if another register has identically named fields.
 
-For a protocol with two independent dimension registers, the following fragment
-binds by command identity.
+Name each port where the ISA declares the command. For example, these two
+commands both have a field named `n`.
 
 ```python
-setup = Setup(primary="SET", secondary="AUX")
+group = isa.sequencer(launch=Layout.GO, slots=1)
+group(Layout.OFFSET, "Set shift", port="offset")
+group.setting(Layout.SIZE, "Set size", port="size")
+group(Layout.GO, "Launch")
 ```
 
-Within a `Sequence`, use `self.registers.primary.size` and
-`self.registers.secondary.size`. The [runnable three-slot example](../tests/unit/contracts/test_sequence.py)
-deliberately declares the two commands in the opposite order. The same file exercises
-a four-lane array and unequal input and output sizes.
+In the corresponding `Sequence`, read `self.registers.size.n` and
+`self.registers.offset.n`. The engine can request `group.settings("size")`.
+The order of declaration does not change which register each expression reads.
+Existing catalogs can use `Setup` on the sequence instead. Defining both is an error.
+
+The [packing example](../examples/designs/mx_gemmini/spec/nums.py) defines the
+format selectors once. The hardware description selects which state feeds each
+selector. The precision of a lookup entry, the number of codes per tile and
+the number of bus beats are distinct quantities. A packing rule alone cannot
+establish that a format is enabled on the current hardware.
+
+Run the standalone examples for reversed register order, asymmetric arrays,
+paired rows, sideband rounding and an independent pixel raster.
 
 ```sh
-python -m pytest -q tests/unit/contracts/test_sequence.py
+python -m pytest -q tests/unit/contracts/test_{sequence,row_products,packing,paired,raster_product}.py
 ```
 
 Only declare what the sequencer forces. Leave software choices such as grouping,

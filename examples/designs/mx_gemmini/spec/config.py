@@ -25,6 +25,9 @@ SCALE_DMA_BYTES = 32
 # and the host address alignment.
 DMA_MAX_BYTES = 64
 DMA_ALIGNED_TO = 1
+ADDRESS_BITS = 40
+OFFSET_BITS = 32
+SCALE_PITCH_BITS = 24
 
 IMAGE = BlockImage(
     namespace="mx_gemmini", model="spike-mx", revision_field="gemmini_revision",
@@ -166,6 +169,16 @@ def select_vpu(cfg: MxGemminiConfig, profile: Record) -> Selection:
         raise ValueError("MX VPU profile and selected design disagree on storage or VPU resources")
     return selected
 
+
+UNRESOLVED = (
+    "The source host profile specifies accumulator row capacity but not its bank partition.",
+    "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
+    "Native projection uses separate scale and codebook windows per loop half. See "
+    "config.py for limits. The physical scale banks do not define the logical window mapping "
+    "or arbitration.",
+    "The DMA bound covers operand rows. Wider accumulator-type loads require an explicit row width.",
+    "Bind the selected MX hardware implementation and memory visibility before claiming device execution.",
+)
 
 MODEL_LIMITS = {
     "spike-mx": {

@@ -151,22 +151,22 @@ class MxGemminiISA(InstructionCatalog):
     def matrix_loop(self, op: MxGemminiEncoding) -> None:
         command = self.matrix
         command(op.LOOP_WS, "Launch the configured weight-stationary loop.")
-        command.setting(op.LOOP_WS_CONFIG_BOUNDS, "Set loop padding and tile counts.",
+        command.setting(op.LOOP_WS_CONFIG_BOUNDS, "Set loop padding and tile counts.", port="bounds",
                         requirement="With scales bound by LOOP_WS_CONFIG_SCALES, i, j and k must be below 512.")
-        command.setting(op.LOOP_WS_CONFIG_ADDRS_AB, "Set operand base addresses.")
-        command.setting(op.LOOP_WS_CONFIG_ADDRS_DC, "Set bias and result addresses.")
-        command.setting(op.LOOP_WS_CONFIG_STRIDES_AB, "Set operand row pitches.")
-        command.setting(op.LOOP_WS_CONFIG_STRIDES_DC, "Set bias and result row pitches.")
+        command.setting(op.LOOP_WS_CONFIG_ADDRS_AB, "Set operand base addresses.", port="operands")
+        command.setting(op.LOOP_WS_CONFIG_ADDRS_DC, "Set bias and result addresses.", port="result")
+        command.setting(op.LOOP_WS_CONFIG_STRIDES_AB, "Set operand row pitches.", port="operand_strides")
+        command.setting(op.LOOP_WS_CONFIG_STRIDES_DC, "Set bias and result row pitches.", port="result_stride")
 
     def convolution_loop(self, op: MxGemminiEncoding) -> None:
         command = self.convolution
         command(op.LOOP_CONV_WS, "Launch the configured convolution.")
-        command(op.LOOP_CONV_WS_CONFIG_1, "Set input and output geometry.")
-        command(op.LOOP_CONV_WS_CONFIG_2, "Set pooling, kernel and output tile extents.")
-        command(op.LOOP_CONV_WS_CONFIG_3, "Set kernel tile extents and padding.")
-        command(op.LOOP_CONV_WS_CONFIG_4, "Set output bounds, kernel dilation and strides.")
-        command(op.LOOP_CONV_WS_CONFIG_5, "Set weights and output addresses.")
-        command(op.LOOP_CONV_WS_CONFIG_6, "Set bias and input addresses.")
+        command(op.LOOP_CONV_WS_CONFIG_1, "Set input and output geometry.", port="image")
+        command(op.LOOP_CONV_WS_CONFIG_2, "Set pooling, kernel and output tile extents.", port="kernel")
+        command(op.LOOP_CONV_WS_CONFIG_3, "Set kernel tile extents and padding.", port="padding")
+        command(op.LOOP_CONV_WS_CONFIG_4, "Set output bounds, kernel dilation and strides.", port="strides")
+        command(op.LOOP_CONV_WS_CONFIG_5, "Set weights and output addresses.", port="arrays")
+        command(op.LOOP_CONV_WS_CONFIG_6, "Set bias and input addresses.", port="io")
 
     def scratchpad_commands(self, op: MxGemminiEncoding) -> None:
         command = self.command
@@ -174,7 +174,7 @@ class MxGemminiISA(InstructionCatalog):
                 requirement="The destination is a scratchpad row. Bit 63 of rs1 (the top bit of stride) marks the "
                             "step as absolute; without it the step is multiplied by j of CONFIG_SCALE_MEM and a "
                             "factor of the operand and output formats.")
-        self.matrix.setting(op.LOOP_WS_CONFIG_SPAD_AB, "Set local A start and exclusive B end.")
+        self.matrix.setting(op.LOOP_WS_CONFIG_SPAD_AB, "Set local A start and exclusive B end.", port="local")
 
         self.matrix(op.LOOP_WS_CONFIG_SPAD_C, "Consume the selector without updating the loop configuration.",
                   availability="reserved",
@@ -218,11 +218,11 @@ class MxGemminiISA(InstructionCatalog):
 
     def mixed_precision_loop(self, op: MxGemminiEncoding) -> None:
         command = self.matrix
-        command.setting(op.LOOP_WS_CONFIG_SCALES, "Bind scale planes to the loop.",
+        command.setting(op.LOOP_WS_CONFIG_SCALES, "Bind scale planes to the loop.", port="bind_scales",
                         requirement="Addresses are multiples of 8 bytes. 0 means the loop does not manage scales.")
-        command.setting(op.LOOP_WS_CONFIG_SCALE_STRIDES, "Bind scale byte pitches.",
+        command.setting(op.LOOP_WS_CONFIG_SCALE_STRIDES, "Bind scale byte pitches.", port="bind_scale_strides",
                         requirement="Pitches are multiples of 8 bytes.")
-        command.setting(op.LOOP_WS_CONFIG_LUTS, "Bind activation and weight codebooks.",
+        command.setting(op.LOOP_WS_CONFIG_LUTS, "Bind activation and weight codebooks.", port="bind_weight_codebooks",
                         requirement="Needs loop-managed scales bound by LOOP_WS_CONFIG_SCALES.")
 
         command.setting(op.LOOP_WS_CONFIG_KMIX, "Select alternate B and direct FP6 subformat.",

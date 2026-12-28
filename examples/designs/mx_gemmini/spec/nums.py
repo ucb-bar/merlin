@@ -1,8 +1,10 @@
 """MX operand assignments, per-lane reduction precision and quality criteria."""
 
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 
 from merlin.contracts import unsigned
+from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, ceil_div, maximum, negate
+from merlin.contracts.isa.equations import Equations
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.blocks import BlockScale, PackedFormat, PackedLayout
 from merlin.contracts.numerics.declarations import BinaryFloat, Codebook, ScalarArithmetic, external_reduction
@@ -31,6 +33,59 @@ FP6_LUT = PackedFormat(
 FP4_QUAD = PackedFormat("fp4", E2M1, MX_FP4, 2, (4, 8, 16), PACKING)
 PROJECTIONS = (FP8_SINGLE, FP6_LUT, FP4_QUAD)
 PRODUCT_FORMAT = E4M3
+
+
+@dataclass(frozen=True)
+class Code:
+    """A format selector and the two modifiers that determine its physical representation."""
+
+    format: Formula
+    alternate: Formula
+    lookup: Formula
+
+    @property
+    def direct(self) -> Formula:
+        return all_of(self.format == FP6_LUT.config_code, negate(self.lookup))
+
+    @property
+    def quad(self) -> Formula:
+        packed = any_of(self.format != FP8_SINGLE.config_code, self.alternate)
+        return all_of(packed, negate(self.direct))
+
+    @property
+    def table_bits(self) -> Formula:
+        encoded = all_of(self.format == FP6_LUT.config_code, self.lookup)
+        return FP6_LUT.operand.bits * encoded + FP8_SINGLE.operand.bits * (1 - encoded)
+
+    def primary_fp8(self, *conditions: Formula) -> Formula:
+        """FP8 output can contain sub-byte indices if the codebook remains enabled."""
+        return all_of(self.format == FP8_SINGLE.config_code, negate(self.alternate), *conditions)
+
+
+class Packing:
+    """Packing equations shared by host readout, matrix products and convolution."""
+
+    v = Symbols()
+    activation = Code(v.fmt_a, v.alt, v.uselut)
+    weight = Code(v.fmt_w, v.alt_w, v.uselut)
+    output = Code(v.out_format, v.alt, v.uselut)
+    separate = any_of(v.bf16, output.primary_fp8(), output.direct)
+    byte_codes = any_of(output.direct, output.primary_fp8(UNKNOWN))
+
+    # Pairs occupy one iteration. A lookup table forces a packed index.
+    pairing = Equations(
+        narrow_act=any_of(v.act_quad, v.A_lut != 0), narrow_type=any_of(v.weight_quad, v.B_lut != 0),
+        shared=all_of(negate(v.narrow_act), negate(v.narrow_type)),
+        ipair=negate(v.narrow_act), pair=negate(v.narrow_type),
+    )
+
+    # Scale storage must cover both the grouped and the packed plane.
+    lanes = v.sw.mesh_dim
+    groups = v.scale_tiles_j * (1 + v.weight_quad) * lanes // v.sw.scale_block
+    scales = Equations(
+        walk_rows=(1 - v.act_quad) * ceil_div(v.scale_tiles_i, 2) + v.act_quad * v.scale_tiles_i,
+        walk_bytes=maximum(groups * v.walk_rows * 2 * lanes, v.scale_tiles_j // 2 * v.scale_tiles_i * lanes),
+    )
 
 
 E8M0_SCALE = BlockScale(

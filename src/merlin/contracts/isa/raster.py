@@ -4,19 +4,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..formulas import Formula, ceil_div, minimum
+from ..formulas import Formula, all_of, any_of, ceil_div, maximum, minimum, negate
 from ..views import Record
+from .effects import footprint
 from .equations import (
     Address,
     Axis,
     BeatAxis,
     Bytes,
+    Equations,
     PairedRows,
     Rows,
     Transfer,
     Window,
+    walk,
 )
 from .spatial import FilterTile, SpatialTile, WindowAxis
+from .traversal import ProductStages
 
 
 def clipped_span(axis: WindowAxis, stride: Formula, dilation: Formula) -> Formula:
@@ -131,5 +135,153 @@ class FilterSweep:
             repeat=(
                 (Rows(t.rows), Bytes(self.inner[0] * e.value)),
                 (Rows(t.columns), e),
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class RasterProduct:
+    """A filter shared across a pixel raster. Null pointers disable individual ports.
+
+    The DMA reads a contiguous NHWC window, an HWIO or depthwise filter and a bias
+    vector. Arbitrary layouts require a different projection. Transfer validity is
+    independent of the positive shape guard used for command counts.
+    """
+
+    raster: Raster
+    filters: FilterSweep
+    activation: Formula
+    weights: Formula
+    bias: Formula
+    output: Formula
+    address_limit: Formula
+    offset_limit: Formula
+
+    def __post_init__(self) -> None:
+        names = {str(p) for p in (self.activation, self.weights, self.bias, self.output)}
+        if len(names) != 4 or not all(name.isidentifier() for name in names):
+            raise ValueError("expected distinct raster port names")
+        if str(self.raster.tile.channels) != str(self.filters.tile.outputs):
+            raise ValueError("filter outputs must match the raster channels")
+        if not all(isinstance(limit, Formula) for limit in (self.address_limit, self.offset_limit)):
+            raise TypeError("expected symbolic address and offset limits")
+
+    @property
+    def nonempty(self) -> Formula:
+        t, f = self.raster.tile, self.filters.tile
+        return all_of(*(n > 0 for n in (t.batches, t.rows, t.columns, t.channels, f.rows, f.columns, f.inputs)))
+
+    def stationary(
+        self,
+        stages: ProductStages,
+        *,
+        taps: tuple[Formula, Formula],
+        load: tuple[str, Formula, Formula, Formula],
+        seed: tuple[str, Formula, Formula],
+        groups: Formula,
+        products: Formula,
+        remainder: Formula,
+        store: str,
+        configure: str,
+    ) -> tuple[Equations, Equations]:
+        """Hold one group over the raster. Derive both the group projections and command counts."""
+        read, step, limit, fetches = load
+        bias, batch, width = seed
+        taps_name, taps_per_group = taps
+        channels = self.raster.tile.channels
+        eq = Equations(
+            {str(taps_name): maximum(taps_per_group, 1)},
+            {str(batch): minimum(channels, width)},
+            {str(step): minimum(channels, limit)},
+            {str(fetches): self.filters.groups(step)},
+            {str(groups): self.filters.groups(self.raster.channels, taps=taps_name)},
+            {str(products): self.raster.visits(groups)},
+            {str(remainder): self.raster.tail},
+        )
+        counts = Equations(
+            {read: (self.weights != 0) * fetches},
+            {bias: self.raster.visits(self.bias != 0, channels=batch)},
+            stages.counted(products, groups),
+            {store: self.raster.visits(self.output != 0, channels=self.raster.channels)},
+            {configure: (self.bias != 0) + (self.activation != 0) + (self.weights != 0)},
+        )
+        return eq, counts
+
+    def spans(
+        self,
+        height: Formula,
+        width: Formula,
+        stride: Formula,
+        dilation: Formula,
+        *,
+        vertical: tuple[Formula, Formula],
+        horizontal: tuple[Formula, Formula],
+    ) -> Equations:
+        t, f = self.raster.tile, self.filters.tile
+        rows = WindowAxis(t.rows, f.rows, *vertical)
+        cols = WindowAxis(t.columns, f.columns, *horizontal)
+        return Equations(
+            {str(height): clipped_span(rows, stride, dilation)},
+            {str(width): clipped_span(cols, stride, dilation)},
+        )
+
+    @property
+    def configured(self) -> Formula:
+        return any_of(self.bias != 0, self.activation != 0, self.weights != 0)
+
+    def read(
+        self,
+        shape: tuple[Formula, Formula],
+        inner: tuple[Formula, Formula, Formula],
+        *,
+        contiguous: Formula,
+        depthwise: Formula,
+        outputs: Formula,
+        bias_bytes: Bytes,
+        use_bias: Formula,
+    ) -> Record:
+        t, f = self.raster.tile, self.filters.tile
+        h, w = shape
+        image = Window((t.batches, h, w, f.inputs), inner, self.filters.element)
+        valid = all_of(contiguous, h > 0, w > 0, f.inputs > 0, image.last.value < self.offset_limit)
+        dense = self.filters.dense(str(self.weights), self.weights)
+        diagonal = self.filters.depthwise(f"{self.weights} depthwise", self.weights, outputs=outputs)
+        return footprint(
+            image.transfer(str(self.activation), Address(self.activation)).when(
+                self.activation != 0, requires=valid
+            ),
+            dense.when(all_of(self.weights != 0, negate(depthwise))),
+            diagonal.when(all_of(self.weights != 0, depthwise)),
+            walk(
+                str(self.bias),
+                self.bias,
+                width=Bytes(t.channels * bias_bytes.value),
+                when=all_of(self.bias != 0, use_bias),
+            ),
+            requires=all_of(
+                t.batches > 0,
+                t.channels > 0,
+                self.activation < self.address_limit,
+                self.weights < self.address_limit,
+                self.bias < self.address_limit,
+            ),
+        )
+
+    def write(self, port: PairedRows, *extras: Record, remainder: Formula, requires: Formula) -> Record:
+        t = self.raster.tile
+        return footprint(
+            *self.raster.paired(
+                str(self.output), self.output, port, tail=f"{self.output} last pixel block", remainder=remainder
+            ),
+            *extras,
+            when=self.output != 0,
+            requires=all_of(
+                t.batches > 0,
+                t.channels > 0,
+                t.rows > 0,
+                t.columns > 0,
+                self.output < self.address_limit,
+                requires,
+                self.raster.last.value < self.offset_limit,
             ),
         )

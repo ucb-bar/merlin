@@ -68,3 +68,42 @@ def test_partial_column_never_sends_a_second_beat():
     assert value(other["repeat"][0][0], full=2) == 2
     with pytest.raises(TypeError, match="two-beat"):
         TileWrite(grid.columns, grid.columns)
+
+
+def test_dual_store_selects_only_full_second_beats_and_rounds_metadata():
+    from dataclasses import replace
+
+    from merlin.contracts.formulas import all_of, negate
+    from merlin.contracts.isa.equations import Equations
+    from merlin.contracts.isa.packing import DualReadout, InterleavedRows, Sideband
+    from merlin.contracts.isa.projections import RowDMA
+
+    q = Symbols()
+    store = RowDMA("store", q.dst, q.local, q.height, q.width, q.step)
+    layout = DualReadout(select=q.fancy, rows=q.y, columns=q.x, raw="pixels",
+                         converted="channels", max_bytes=7, lanes=Formula.constant(5))
+    pair = InterleavedRows(Bytes(5), Bytes(16))
+    tags = Sideband("tags", q.tags, Bytes(q.nbytes), 3)
+    transfer = layout.writes(
+        store, selector=q.flag, pitch=Bytes(q.step), mode=Equations(),
+        port=pair, split=q.split, second=q.second, requires=negate(q.blocked),
+        auxiliary=(tags.write(all_of(q.fancy, q.send)),),
+    )
+    raw, first, second, tags_out = transfer["regions"]
+    assert str(transfer["values"]["x"]) == "width"
+    assert str(transfer["values"]["y"]) == "height"
+    assert str(transfer["values"]["fancy"]) == "flag"
+    assert not value(raw["when"], fancy=1)
+    assert value(first["when"], fancy=1)
+    assert value(second["address"], dst=40) == 48
+    assert value(second["when"], fancy=1, x=5, second=1)
+    assert not value(second["when"], fancy=1, x=4, second=1)
+    assert not value(first["requires"], x=6)
+    assert value(tags_out["row_bytes"], nbytes=7) == 9
+    assert not value(tags_out["when"], fancy=0, send=1)
+    with pytest.raises(ValueError, match="distinct"):
+        replace(layout, columns=q.fancy)
+    with pytest.raises(ValueError, match="even"):
+        replace(pair, pitch=Bytes(3))
+    with pytest.raises(ValueError, match="positive"):
+        replace(tags, beat_bytes=0)

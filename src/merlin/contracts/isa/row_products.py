@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cached_property
 
-from ..formulas import all_of, negate
+from ..formulas import Formula, all_of, negate
 from ..programming import (
     PRODUCT_INDEXING,
     MatrixCapability,
@@ -19,7 +19,7 @@ from ..views import Record
 from .operands import Registers
 from .rocc import Form, InstructionCatalog
 from .rocc_binding import Fields
-from .row_interface import ProductPort
+from .row_interface import BankedDMA, ProductPort
 from .traversal import ProductStages
 
 
@@ -151,15 +151,15 @@ class PreloadedRows:
             unused_operand=self.unused,
         )
 
+    def _config_scope(self, form: str) -> str:
+        physical = next((key for key, name in self.isa.aliases.items() if name == self.config), self.config)
+        return f"{physical}.{form}"
+
     def port(self, *, preload: str, mode: tuple[str, int], require_clear: tuple[str, ...]) -> ProductPort:
         """A contiguous projection applies only to a full configuration with unit output pitch."""
         setup = self._form(self.stages.setup)
         config = self._form(self.config, self.execute)
-        rtl = next(
-            (key for key, name in self.isa.aliases.items() if name == self.config),
-            self.config,
-        )
-        settings = Fields(config.registers, scope=f"{rtl}.{config.name}")
+        settings = Fields(config.registers, scope=self._config_scope(config.name))
         (dest,) = self.product["writes"]
         unit = getattr(settings, _previous(dest["stride"], self.execute)) == 1
         active = getattr(settings, mode[0]) == mode[1]
@@ -175,4 +175,116 @@ class PreloadedRows:
                 unit,
                 prior,
             ),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScaledRows(PreloadedRows):
+    """Banked row loads and accumulator stores sharing a host pitch and scale setting.
+
+    Each port names an instruction and its configuration form. A scaled write
+    reads the gain and activation selector from that form. The raw case selects
+    the same memory and flips only the width control.
+    """
+
+    load: tuple[str, str]
+    store: tuple[str, str]
+    source_flag: str
+    full: str
+
+    @cached_property
+    def _readout(self) -> tuple[str, str, int, str]:
+        opcode, form = self.store
+        cases = self._form(opcode).behavior["cases"]
+        scaled = [case for case in cases if case["op"] == "rescale"]
+        if len(scaled) != 1 or self.source_flag == self.full:
+            raise ValueError("expected a single scaled store and two distinct readout controls")
+        (case,) = scaled
+        source, factor, activation = case["reads"]
+        (dest,) = case["writes"]
+        (result,) = self.product["writes"]
+        if (
+            source["memory"] != result["memory"]
+            or dest["memory"] != "host"
+            or [["this", self.full], False] not in case["when"]
+            or [["this", self.source_flag], True] not in case["when"]
+        ):
+            raise ValueError("scaled readout must select the accumulator with the full-width flag clear")
+        match activation:
+            case ["==", selector, int(value)] if type(value) is int:
+                return _previous(factor, form), _previous(selector, form), value, _previous(dest["stride"], form)
+        raise ValueError("expected activation selected by equality with a constant")
+
+    @property
+    def raw(self) -> Step:
+        return self.isa.step(self.store[0], None, **{self.source_flag: 1, self.full: 1})
+
+    def scaled(self, unit: MatrixCapability) -> Record:
+        gain, activation, value, _ = self._readout
+        if unit.readout is None or unit.readout.instruction is not self.raw.instruction or unit.readout != self.raw:
+            raise ValueError("expected the raw readout of this array")
+        controls: dict[str, int | str] = {activation: value, gain: "scale"}
+        return unit.scaled_readout(
+            full=self.full,
+            bias=self.isa.step(self.load[0], None, **{self.destination_flag: 1}),
+            setting=self.isa.step(self.config, self.store[1], **controls),
+            scale=gain,
+            relu=activation,
+            columns=unit.tile[1],
+        )
+
+    def transfer(self, *, flush: str, repeat: str) -> RowTransfer:
+        gain, _, _, pitch = self._readout
+        return self.rows(
+            flush=flush, load=self.load[1], store=self.store[1], host_pitch=pitch, gain=gain, repeat=repeat
+        )
+
+    @property
+    def store_pitch(self) -> Formula:
+        form = self._form(self.config, self.store[1])
+        if form.behavior.get("bank"):
+            raise ValueError("expected a single store context")
+        return Fields(form.registers, scope=self._config_scope(form.name))[self._readout[3]]
+
+    def load_pitch(self, command: str) -> Formula:
+        """A controller samples the same bank as the corresponding explicit load."""
+        config = self._form(self.config, self.load[1])
+        bank = config.behavior.get("bank")
+        if not bank:
+            raise ValueError("expected banked load contexts")
+        contexts = set()
+        for case in self._form(command).behavior["cases"]:
+            (source,) = (x for x in case["reads"] if isinstance(x, dict) and x["memory"] == "host")
+            match source["stride"]:
+                case ["last", form, int(slot), field] if (
+                    type(slot) is int and slot >= 0 and form == config.name and field == self._readout[3]
+                ):
+                    contexts.add(slot)
+                case _:
+                    raise ValueError("expected the shared host pitch in a load context")
+        if len(contexts) != 1:
+            raise ValueError("expected a single load context")
+        scope = f"{self._config_scope(config.name)}.{bank}{contexts.pop()}"
+        return Fields(config.registers, scope=scope)[self._readout[3]]
+
+    def dma(
+        self,
+        *,
+        width: Formula,
+        address_bits: Formula,
+        copy_fields: tuple[str, ...],
+        broadcast_zero_stride: bool,
+        zero_is_period: bool,
+    ) -> BankedDMA:
+        return BankedDMA(
+            config=self.isa[self.config],
+            load=self.isa[self.load[0]],
+            load_mode=self.load[1],
+            store_mode=self.store[1],
+            selector=self.destination_flag,
+            copy_fields=copy_fields,
+            width=width,
+            address_bits=address_bits,
+            broadcast_zero_stride=broadcast_zero_stride,
+            zero_is_period=zero_is_period,
         )

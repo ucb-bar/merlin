@@ -49,8 +49,10 @@ primitives belong in merlin.contracts with an independent example and a negative
   over loops building serialized command records.
 - Share loop projections between controller counts and DMA geometry. Use
   `Panel`, `TiledProduct`, `Stencil` or `Raster` when their semantics match.
-  For custom sequencers, bind shared command identities with `Setup` and put
-  hardware equations in a `Sequence`. Check the count and transfer guards
+  For custom sequencers, name setup ports with `port=` at the ISA declaration
+  and read them through `self.registers` in a `Sequence`. Use `Setup` only
+  for a catalog without named ports. Keep format selection and packing rules in
+  `nums.py`. Check the count and transfer guards
   separately. Declare port exceptions such as full-row fetches.
   Keep logical elements, physical packing, tile counts and byte units distinct.
 - State address units, layout, padding, alignment and live intervals. Require a

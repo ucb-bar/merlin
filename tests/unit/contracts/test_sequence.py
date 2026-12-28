@@ -211,3 +211,49 @@ def test_transfer_widths_come_from_the_element_formats():
         ElementWidths(6, 32)
     with pytest.raises(ValueError, match="smaller"):
         ElementWidths(64, 16)
+
+
+def test_setup_roles_declared_at_the_instruction_follow_their_command():
+    class Layout:
+        rocc = word(0x0B)
+        SIZE = Command(4, rs1=(bits("n", 4, 0),))
+        OFFSET = Command(5, rs1=(bits("n", 4, 0),), rtl="SHIFT")
+        GO = Command(6, SourceRegisters())
+
+    isa = InstructionCatalog(encoding=Layout())
+    group = isa.sequencer(launch=Layout.GO, slots=1)
+    group(Layout.OFFSET, "Set shift", port="offset")
+    group.setting(Layout.SIZE, "Set size", port="size")
+    group(Layout.GO, "Launch")
+
+    class Scan(Sequence):
+        command = "GO"
+        source = "Test"
+        when = v.length > 0
+        constants = Equations()
+        counts = Equations(ISSUE=v.length)
+        overwrites = invalidates()
+
+        def inputs(self):
+            return LoopInputs(shape={"length": self.registers.size.n, "start": self.registers.offset.n})
+
+        def equations(self):
+            return Equations()
+
+        def reads(self):
+            return footprint()
+
+        def writes(self):
+            return footprint()
+
+    inputs = Scan(isa).expand().inputs
+    assert str(inputs.shape["length"]) == "SIZE.n"
+    assert str(inputs.shape["start"]) == "SHIFT.n"
+    assert group.settings("size", "offset") == {"size": isa["SIZE"], "offset": isa["OFFSET"]}
+    with pytest.raises(ValueError, match="distinct declared"):
+        group.settings("other")
+    with pytest.raises(ValueError, match="duplicate"):
+        group.setting(Layout.OFFSET, "Ambiguous", port="size")
+    Scan.setup = Setup(size="OFFSET")
+    with pytest.raises(ValueError, match="once"):
+        Scan(isa)
