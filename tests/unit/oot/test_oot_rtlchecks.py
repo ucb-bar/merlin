@@ -252,9 +252,9 @@ def test_gated_rules_fail_the_tier_and_the_others_stay_advisory():
     verdict = R.gated(R.verdict(report), gate)
     assert verdict["passed"] is False and verdict["advisory"] is False and verdict["gate"] == list(gate)
     assert "1 gating finding(s)" in verdict["summary"] and "advisory finding(s)" in verdict["summary"]
-    names = {c["name"] for c in verdict["checks"]}
+    names = {c["name"] for c in verdict["checks"] + verdict["observations"]}
     assert {"nofence/fence_before_return", "bounds/local_address_bounds", "broken/trace"} <= names
-    assert not next(c for c in verdict["checks"] if c["name"] == "bounds/local_address_bounds")["passed"]
+    assert not next(c for c in verdict["observations"] if c["name"] == "bounds/local_address_bounds")["passed"]
     # Without the fence fault the program that was never traced still fails the tier.
     report.results = [r for r in report.results if r.program != "nofence"]
     unchecked = R.gated(R.verdict(report), gate)
@@ -263,7 +263,8 @@ def test_gated_rules_fail_the_tier_and_the_others_stay_advisory():
     # Without it only the advisory finding is left: it is listed, and the tier passes.
     report.results = [r for r in report.results if r.program != "broken"]
     clean = R.gated(R.verdict(report), gate)
-    assert clean["passed"] is True and any(not c["passed"] for c in clean["checks"])
+    assert clean["passed"] is True and any(not c["passed"] for c in clean["observations"])
+    assert all(c["passed"] for c in clean["checks"])
     # Below the tier's level only the gated rules are reported (and why a program has none).
     below = R.gated(R.verdict(_gate_report()), gate, advisory=False)
     assert {c["name"].rsplit("/", 1)[-1] for c in below["checks"]} == {*gate, "trace"}
@@ -271,6 +272,23 @@ def test_gated_rules_fail_the_tier_and_the_others_stay_advisory():
     # A gated rule that applied to no program has checked nothing, so the tier fails.
     absent = R.gated(R.verdict(report), (*gate, "program_result"))
     assert absent["passed"] is False and "never applied: program_result" in absent["summary"]
+
+
+def test_no_declared_passes_preserves_program_proof_in_the_agent_verdict():
+    import json
+
+    from merlin.agent.nodes.steps.grade import parse_verdict
+
+    program = R.ProgramChecks("probe", "renamed", {}, [
+        command_checks.Check("program_result", "error", "pass", "proved"),
+        command_checks.Check("pass_results", "error", "not_run", "no declared passes to compare"),
+    ])
+    report = R.Report("renamed", 7, programs=[{"name": "probe"}], results=[program])
+    result = R.gated(R.verdict(report), ("program_result", "pass_results"))
+    grade = parse_verdict(json.dumps(result))
+    assert grade.passed and len(grade.checks) == 1 and grade.metrics["undecided"] == 1
+    assert result["observations"][0]["name"] == "probe/pass_results"
+    assert not R.gated(R.verdict(report), ("pass_results",))["passed"]
 
 
 def test_required_proof_and_internal_failure_are_distinct(tmp_path, monkeypatch):

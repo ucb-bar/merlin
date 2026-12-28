@@ -324,7 +324,14 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
             return f"{forbidden.CODE}: {forbidden.describe_hit(label, hits[0], policy)}"
         if names.get(stage["level"]) == command_level.DIALECT:
             continue  # its operations are standard loops and calls; command_level judges what they compute
-        if not any(op.startswith(prefix) for op in operations) and not (host_only and stage["level"] != OUTPUT):
+        # With zero placed calls the shared host compiler builds the entire
+        # program. An empty device module is valid only with an empty binding
+        # map. _materialize_host rederives every call from the placed source.
+        empty_device = (host_only and stage["level"] == OUTPUT and interface_text is not None
+                        and plan.manifest.host_compilation == "merlin" and record.get("device_symbols") == {}
+                        and not list(module.ops))
+        if (not any(op.startswith(prefix) for op in operations)
+                and not (host_only and stage["level"] != OUTPUT) and not empty_device):
             return f"stage {stage['level']}: {stage['ir']} holds no {prefix}* operations, so this level was skipped"
     final = text
     hooks = load_hooks(plan.root, plan.manifest)

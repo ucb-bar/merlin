@@ -577,9 +577,23 @@ def gated(result: dict, gate: tuple[str, ...], *, advisory: bool = True) -> dict
         complete = bool(required) and len(required) == len(result["programs"]) and proofs == Counter(required)
         if not complete:
             summary += ", whole-program proof incomplete"
-    return {**result, "passed": complete and bool(keep) and not findings and not missing and not absent, "advisory": False, "gate": list(gate),
+    # The agent verdict parser treats each entry in checks as a required
+    # pass. Preserve advisory and undecided findings separately, even for a
+    # successful tier. Required whole-program evidence stays fail closed.
+    required_checks, observations = [], []
+    for check in keep:
+        name = rule(check)
+        if (check["name"] == "build" or name == "trace"
+                or (name in gate and (name == "program_result" or not check["detail"].startswith("not run:")))):
+            required_checks.append(check)
+        else:
+            observations.append(check)
+    passed = complete and bool(required_checks) and not findings and not missing and not absent
+    return {**result, "passed": passed, "advisory": False, "gate": list(gate),
             "decided": {name: {k: count[k] for k in ("passed", "failed", "undecided")} for name, count in states.items()},
-            "summary": summary, "checks": keep}  # fmt: skip
+            "summary": summary, "checks": required_checks,
+            "observations": observations,
+            "metrics": {**result.get("metrics", {}), "undecided": undecided, "advisory_findings": others}}
 
 
 def granted_level() -> int | None:
