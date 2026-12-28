@@ -24,11 +24,11 @@ def scaling(design, mapping, *, recipe="tensor"):
     else:
         raise ValueError(f"{mapping} does not declare scale recipe {recipe!r}")
     if (not isinstance(spec, dict) or set(spec) != {"activation", "weight", "activation_rule", "weight_rule"}
-            or spec["activation"] != "static" or spec["weight"] not in ("tensor", "panel")
+            or spec["activation"] not in ("static", "block") or spec["weight"] not in ("tensor", "panel")
             or any(spec[key] not in ("reference", "never_clip") for key in ("activation_rule", "weight_rule"))):
         raise ValueError("unsupported source scale grouping or exponent rule")
-    _, n, _ = virtual_tile_signatures(design)[mapping].mnk
-    return {**spec, "recipe": recipe, "activation_rows": None,
+    m, n, _ = virtual_tile_signatures(design)[mapping].mnk
+    return {**spec, "recipe": recipe, "activation_rows": m if spec["activation"] == "block" else None,
             "weight_rows": n if spec["weight"] == "panel" else None}
 
 
@@ -47,11 +47,15 @@ def _exponent(value, maximum, *, never_clip=False):
     return exponent + int(never_clip and peak > math.ldexp(maximum, exponent))
 
 
+def _power(exponent):
+    return torch.exp2(exponent) if isinstance(exponent, torch.Tensor) else math.ldexp(1., exponent)
+
+
 def _encode(value, exponent, padding):
     from torchao.float8.float8_utils import to_fp8_saturated
 
     source = value.bfloat16().float()
-    scaled = source * math.ldexp(1., -exponent)
+    scaled = source * _power(-exponent)
     fmt = torch.finfo(torch.float8_e4m3fn)
     keep = ((source.abs() >= torch.finfo(torch.bfloat16).smallest_normal)
             & (scaled.abs() >= fmt.smallest_normal * (1 - fmt.eps / 4)))
@@ -81,19 +85,32 @@ class CalibratedMatmul(torch.nn.Module):
                 or a.dtype != b.dtype or a.dtype != torch.float32):
             raise ValueError("expected compatible nonempty FP32 matrices")
         self.rows, self.depth, self.columns = a.shape[0], a.shape[1], b.shape[1]
-        self.maximum = encoding["finite_max"]
-        self.activation = _exponent(a, self.maximum, never_clip=groups["activation_rule"] == "never_clip")
+        self.scale, self.maximum = scale, encoding["finite_max"]
+        self.offset = math.floor(math.log2(self.maximum))
+        self.never_clip = groups["activation_rule"] == "never_clip"
+        self.activation = None if groups["activation_rows"] else _exponent(a, self.maximum, never_clip=self.never_clip)
         panels = b.T.split(self.n) if groups["weight_rows"] else (b,)
         self.weights = tuple(_exponent(w, self.maximum, never_clip=groups["weight_rule"] == "never_clip")
                              for w in panels)
         lo, hi = scale["exponent"]
         lower, upper = scale["sum"]
         if (any(not lo <= w <= hi for w in self.weights)
-                or not lo <= self.activation <= hi
-                    or any(not lower <= self.activation + w <= upper for w in self.weights)):
+                or self.activation is not None and (not lo <= self.activation <= hi
+                    or any(not lower <= self.activation + w <= upper for w in self.weights))):
             raise ValueError("calibrated exponent outside the declared domain")
         self.identity = register_tile(body, {"kind": "anchored_fp8_bf16", "unit": design.name,
                                              "output_shape": [self.m, self.n]})
+
+    def _live_exponent(self, block):
+        """The peak and the no-clipping correction stay in the exported graph."""
+        peak = block.bfloat16().float().abs().amax(dim=1, keepdim=True).amax(dim=0, keepdim=True)
+        exponent = torch.floor(torch.log2(torch.where(peak == 0, 1., peak))) - self.offset
+        exponent = torch.where(peak == 0, 0., exponent)
+        if self.never_clip:
+            exponent = torch.where(peak > self.maximum * torch.exp2(exponent), exponent + 1., exponent)
+        lo, hi = self.scale["exponent"]
+        torch._assert_async(((lo <= exponent) & (exponent <= hi)).all(), "invalid live exponent")
+        return exponent
 
     def _operands(self, lhs, rhs):
         if (lhs.ndim != 2 or rhs.ndim != 2 or lhs.shape[1] != self.depth or rhs.shape[0] != self.depth
@@ -109,11 +126,11 @@ class CalibratedMatmul(torch.nn.Module):
                 return [(row, shifts[0]) for row in packed.split(rows)]
             result = []
             for index, block in enumerate(value.split(rows)):
-                shift = shifts[index]
+                shift = shifts[index] if shifts else self._live_exponent(block)
                 result.append((_encode(block, shift, tail), shift))
             return result
 
-        left = panels(lhs, self.m, (self.activation,))
+        left = panels(lhs, self.m, () if self.activation is None else (self.activation,))
         return left, panels(rhs.T, self.n, self.weights)
 
     def pack(self, lhs, rhs):
@@ -126,6 +143,9 @@ class CalibratedMatmul(torch.nn.Module):
         a, x = left
         b, w = right
         shift = x + w
+        if isinstance(shift, torch.Tensor):
+            lo, hi = self.scale["sum"]
+            torch._assert_async(((lo <= shift) & (shift <= hi)).all(), "invalid paired exponent")
         rows, columns = len(a), len(b)
         if rows < self.m:
             a = torch.nn.functional.pad(a, (0, 0, 0, self.m - rows))
@@ -135,7 +155,7 @@ class CalibratedMatmul(torch.nn.Module):
         for pos in range(0, self.depth, self.step):
             result = tile(a[:, pos:pos+self.step].contiguous(), b[:, pos:pos+self.step].contiguous(),
                           *self.identity, result)
-        restored = (result.float() * math.ldexp(1., shift)).bfloat16()
+        restored = (result.float() * _power(shift)).bfloat16()
         for value in (result, restored):
             normal = torch.isfinite(value) & (value.abs() >= torch.finfo(torch.bfloat16).smallest_normal)
             torch._assert_async(torch.where(result == 0, value == 0, normal).all(), "invalid BF16 readout")
