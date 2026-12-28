@@ -18,9 +18,9 @@ class LaneOps:
     bindings: dict[str, Record] = field(default_factory=dict)
 
     @classmethod
-    def ports(cls, isa: rocc.InstructionCatalog, command: str, *, selector: str, rows: str) -> "LaneOps":
-        """The operations of one command. ``selector`` chooses among them and ``rows`` counts the rows. A binding has the value
-        of every field that its case tests."""
+    def ports(cls, isa: rocc.InstructionCatalog, command: str, *, rows: str) -> "LaneOps":
+        """The operations that one command computes for different values of its fields. ``rows`` names the field that counts
+        rows. A binding has the value of every field that its case tests."""
         instructions = isa.build()
         form, = next(row for row in instructions if row["id"] == command)["payloads"]
         operations: dict[str, str] = {}
@@ -33,8 +33,6 @@ class LaneOps:
             fields = {test[1][1]: test[2] for test, holds in case["when"] if holds and test[0] == "=="}
             fields |= {test[1]: 0 for test, holds in case["when"] if not holds and test[0] == "this"}
             op = case.get("identity") or case["op"]
-            if selector not in fields or not op or rule in rules or op in operations:
-                raise ValueError(f"{command}: ambiguous selection of {rule}")
             operations[op] = rules[rule] = command
             bindings[rule] = {"id": command, "payload": form["name"], "fields": fields, "rows": rows}
         return cls(isa, operations, rules, bindings)

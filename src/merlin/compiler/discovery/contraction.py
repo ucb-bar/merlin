@@ -5,9 +5,14 @@ from dataclasses import asdict
 from itertools import product
 from math import prod
 
+from xdsl.dialects import arith
+from xdsl.dialects.linalg.ops import FillOp
 from xdsl.ir.affine import AffineExpr
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface import InterfaceError
+from merlin.compiler.interface.device_float import mapping as require_float, product_formats, swaps
+from merlin.compiler.interface.moves import SETUP, casts
 from merlin.contracts.numerics.arithmetic import signed_bounds, signed_dot_derivation
 from merlin.contracts.numerics.readout import SCALED, GroupedScale, column_scale, scale_values
 
@@ -283,6 +288,52 @@ def _unserved_contraction(op):
     if ir.integer_reduction(op) or op.name in ("linalg.matmul", "linalg.batch_matmul"):
         return "noncanonical_integer_contraction"
     return None
+
+
+def float_product_body(members, *, transposed):
+    """The narrow factors of a float product and a clone of it, with the casts that widen them. With ``transposed``, the
+    transpose of the second factor belongs to the clone."""
+    from .elementwise import clone
+
+    root = members[0]
+    around = dict.fromkeys(value.owner for value in root.inputs)
+    sources = [value.owner.inputs[0] for value in root.inputs]
+    if transposed:
+        around[sources[1].owner] = None
+        sources[1] = sources[1].owner.inputs[0]
+    if sources[0] is sources[1]:
+        raise InterfaceError("a float product has two different factors")
+    pending = [value for op in (*around, *members) for value in op.operands]
+    for value in pending:
+        if isinstance(value.owner, (*SETUP, FillOp)):
+            around[value.owner] = None
+            pending.extend(value.owner.operands)
+    ops = [op for op in root.parent_block().ops if op in around or op in members]
+    return sources, clone(sources, ops, members[-1], shared=around)
+
+
+def float_products(design, ops):
+    """The products of widened narrow numbers that a mapping takes within the error limit that the design declares."""
+    declared, positions, matches = product_formats(design), {op: i for i, op in enumerate(ops)}, []
+    for root in ops if declared else ():
+        if not ir.float_product(root) or not all(casts(value.owner, arith.ExtFOp) for value in root.inputs):
+            continue
+        members, uses = [root], [use.operation for use in root.results[0].uses]
+        if len(uses) == 1 and uses[0] in positions and casts(uses[0], arith.TruncFOp):
+            members += uses
+        turned = swaps(root.inputs[1].owner.inputs[0].owner)
+        for name in declared:
+            try:
+                _, body = float_product_body(
+                    members, transposed=turned and design.software["mappings"][name]["transpose_weights"])
+                found = require_float(design, name, body.block)
+            except InterfaceError:
+                continue
+            matches.append({"ops": [positions[op] for op in members], "mapping": name, "exit": found.result,
+                            "parameters": {"device_float": asdict(found)},
+                            "original_sites": list(dict.fromkeys(attr.data for op in members
+                                if (attr := op.attributes.get("prov.region_id")) is not None))})
+    return matches
 
 
 def dispatch_candidates(design, ops, *, limit, regions_only):

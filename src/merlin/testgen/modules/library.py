@@ -1,8 +1,6 @@
 """PyTorch modules for transformer, vision, signal processing and loss functions.
 Register a module with @example and give one shape per input. The constructor
 can ask for width, hidden or tokens. A sweep varies m, k and n independently.
-
-Adapted from Graham Anderson, feat/compiler-from-spec at 14cb00f0ff.
 """
 
 from __future__ import annotations
@@ -22,25 +20,22 @@ from .sizes import AXES, around, usual
 
 @dataclass(frozen=True)
 class Example:
-    """A module to test. ``computes`` names operations of a design that it computes with several PyTorch calls (``scope.CALLS``)."""
-
     module: type
     inputs: tuple       # a shape, or a function that draws the input from a random generator and the sizes
     sweep: bool         # is it tested with many shapes around a tile?
-    computes: tuple = ()
 
 
 EXAMPLES: dict[str, Example] = {}
 
 
-def example(*inputs, sweep=False, computes=()):
+def example(*inputs, sweep=False):
     """Register a module with its inputs. A shape stands for normally distributed numbers."""
     def register(module):
         name = "".join(f"_{c.lower()}" if c.isupper() and i and not module.__name__[i - 1].isupper() else c.lower()
                        for i, c in enumerate(module.__name__))
         if name in EXAMPLES and EXAMPLES[name].module.__module__ != module.__module__:
             raise ValueError(f"there are two modules with the name {name}")
-        EXAMPLES[name] = Example(module, inputs, sweep, tuple(computes))
+        EXAMPLES[name] = Example(module, inputs, sweep)
         return module
     return register
 
@@ -120,19 +115,6 @@ class ReluFeedForward(nn.Module):
 
     def forward(self, x):
         return x + self.down(torch.relu(self.up(x)))
-
-
-@example(("tokens", "width"))
-class HalfStepFeedForward(nn.Module):
-    """The first half of a block of Conformer: a feed-forward block that counts half. One half is exact
-    in every format, so a vector unit that rounds as PyTorch does computes the multiply bit for bit."""
-
-    def __init__(self, width, hidden):
-        super().__init__()
-        self.up, self.down = nn.Linear(width, hidden, bias=False), nn.Linear(hidden, width, bias=False)
-
-    def forward(self, x):
-        return 0.5 * self.down(torch.relu(self.up(x)))
 
 
 @example(("tokens", "width"))
@@ -236,7 +218,7 @@ class InvertedResidual(nn.Module):
         return x + self.down(torch.relu(self.each(torch.relu(self.up(x)))))
 
 
-@example((1, "width", 8, 8), (1, "width", 8, 8), computes=("saturating_sum",))
+@example((1, "width", 8, 8), (1, "width", 8, 8))
 class QuantizedResidual(nn.Module):
     """The end of a quantized block of ResNet: the sum of two images, which are read as int8 and kept inside of int8."""
 
@@ -337,15 +319,6 @@ def cases(name, mkn, sweep=True, *, sizes=None, examples=EXAMPLES):
     return {f"{name}_{label}": sizes for label, sizes in around(mkn).items()}
 
 
-def instantiate(one, sizes, *, seed):
-    """A module and its inputs as FP32 numbers, which are the same whichever others are chosen."""
-    rng, takes = torch.Generator().manual_seed(seed), inspect.signature(one.module).parameters
-    with torch.random.fork_rng(devices=[]):
-        torch.random.default_generator.manual_seed(seed)
-        made = one.module(**{size: sizes[size] for size in takes if size in sizes}).eval()
-    return made, tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng) for draw in one.inputs)
-
-
 def build(params, *, seed):
     """Build the selected modules with deterministic weights and inputs."""
     from m2m.workload import Program
@@ -353,5 +326,16 @@ def build(params, *, seed):
     examples = registry(params.get("files", ()))
     formats = Formats(**params["formats"])
 
-    return [Program(program, *native(*instantiate(examples[name], sizes, seed=seed), formats)) for name in params["names"]
-            for program, sizes in cases(name, params["mkn"], params["sweep"], sizes=params.get("sizes"), examples=examples).items()]
+    def module(name, sizes):
+        """A module and its inputs, which are the same whichever others are chosen."""
+        one, rng = examples[name], torch.Generator().manual_seed(seed)
+        takes = inspect.signature(one.module).parameters
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(seed)
+            made = one.module(**{size: sizes[size] for size in takes if size in sizes}).eval()
+        inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng) for draw in one.inputs)
+        return native(made, inputs, formats)
+
+    return [Program(program, *module(name, sizes)) for name in params["names"]
+            for program, sizes in cases(name, params["mkn"], params["sweep"], sizes=params.get("sizes"),
+                                        examples=examples).items()]

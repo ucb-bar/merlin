@@ -24,7 +24,7 @@ def test_placed_aten_probes(design, tmp_path, monkeypatch):
         outcomes = result["mapping_decisions"]
         assert "shape" in outcomes["multiply_large_33_32"]["scale"]["reason"]
         assert programs["multiply_large_32_32"]["placements"] == {"scale": 1}
-        assert programs["multiply_small_32_32"]["placements"] == {"scale": 1}
+        assert programs["multiply_small_32_32"]["forms"] == {"dispatch_device_float": 1}
         assert not programs["multiply_large_33_32"]["placements"]
     else:
         assert programs["chain_16_16_16"]["chains"]["gemmini->host->gemmini"] == 1

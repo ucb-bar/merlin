@@ -892,20 +892,8 @@ def test_automatic_elementwise_placement_has_host_fallback(spec):
         np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
 
 
-def test_a_product_of_bf16_numbers_rounds_once_through_f32():
-    """Every number times every significand, scaled so that all products near the smallest BF16 numbers occur."""
-    x = (np.arange(1, 0x1000, dtype=np.uint32) << 16).view(np.float32)
-    for significand in range(128, 256):
-        factor = significand * 2.0**-20
-        words = (x * np.float32(factor)).view(np.uint32)
-        found = (words >> 16) + ((words & 0xffff) + (words >> 16 & 1) > 0x8000)
-        exact = x.astype(np.float64) * factor
-        unit = np.exp2(np.maximum(np.frexp(exact)[1] - 1, -126) - 7)
-        np.testing.assert_array_equal((found.astype(np.uint32) << 16).view(np.float32), np.rint(exact / unit) * unit)
-
-
 @pytest.mark.parametrize(("operation", "immediate", "error"), [("multiply", 1.1015625, None),
-    ("multiply", 0.75, None), ("multiply", 1.10001, "exactly representable"),
+    ("multiply", 0.75, "double round"), ("multiply", 1.10001, "exactly representable"),
     ("add", 1.1015625, "double round")])
 def test_widened_scalar_recovers_only_proven_bf16_rounding(spec, operation, immediate, error):
     module = ir.parse(witness(spec, "vpu_scalar", operation, 17))
@@ -950,7 +938,7 @@ def test_widened_scalar_recovers_only_proven_bf16_rounding(spec, operation, imme
     Rewriter.erase_op(old_constant)
     if error is None:
         outlined.verify(module, [spec])
-        assert region.elementwise().immediate_bits == int(np.float32(immediate).view(np.uint32)) >> 16
+        assert region.elementwise().immediate_bits == 0x3f8d
     else:
         with pytest.raises(ValueError, match=error):
             outlined.verify(module, [spec])

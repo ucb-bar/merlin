@@ -77,6 +77,13 @@ def _keep_contractions(before, module):
     return after
 
 
+def _takes_floats(design, supports_region):
+    """Whether the compiler of a design takes float computations that the design does within a declared error limit."""
+    limits = design.application["acceptance"].get("device_errors", {}).get("maximum", ())
+    return any(supports_region is None or supports_region(
+        {"ops": [], "mapping": name, "exit": None, "parameters": {"device_float": {}}}) for name in limits)
+
+
 def _layout_opportunities(module, designs, *, trace_origins):
     """Count verified window exits and lane operations on the IR placement would see.
 
@@ -88,9 +95,8 @@ def _layout_opportunities(module, designs, *, trace_origins):
 
     from merlin.common.digest import canonical_sha256
     from merlin.contracts.numerics.elementwise import SUM
-    from merlin.compiler.discovery.contraction import dispatch_candidates
+    from merlin.compiler.discovery.contraction import dispatch_candidates, float_products
     from merlin.compiler.discovery.convolution_window import direct_regions
-    from merlin.compiler.discovery.device_float import regions as device_floats
     from merlin.compiler.discovery.elementwise import regions as lanes
 
     cleaned = module.clone()
@@ -99,9 +105,8 @@ def _layout_opportunities(module, designs, *, trace_origins):
     counts = Counter()
     for design in designs:
         dots = dispatch_candidates(design, ops, regions_only=True, limit=None)["regions"]
-        exact = lanes(design, ops)
-        for region in chain(dots, direct_regions(design, ops, dots), exact,
-                            device_floats(design, ops, exact={i for row in exact for i in row["ops"]})[0]):
+        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops, floats=True),
+                            float_products(design, ops)):
             params = region["parameters"]
             if "direct_convolution" in params:
                 kind = "direct_convolution"
@@ -474,7 +479,6 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                     dispatch_runner, tile_recipe, dialects, outlined, supports_region=None,
                     structured=False) -> list[Lowered]:
     from merlin.compiler.interface import verify as verify_interface
-    from merlin.compiler.interface.device_float import mappings as float_mappings
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.interface.tiles import SOURCE, materialize_tiles, reuse_options, select_reuse
     from merlin.compiler.normalize import normalize
@@ -501,12 +505,9 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         elementwise_designs = [design for design in designs if outlined and design.name in units]
         # A plan may ask that a fused or shared operation names every site that came into it.
         trace_origins = plan["placement"].get("trace_origins", False)
-        float_designs = [design for design in elementwise_designs if any(
-            supports_region is None or supports_region(
-                {"ops": [], "mapping": name, "exit": result, "parameters": {"device_float": {}}})
-            for name, result in float_mappings(design).items())]
         normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs,
-                               float_designs=float_designs)
+                               float_designs=[design for design in elementwise_designs
+                                              if _takes_floats(design, supports_region)])
         lap("normalize")
         if keep_stages:
             stages["normalized"] = normalized.text

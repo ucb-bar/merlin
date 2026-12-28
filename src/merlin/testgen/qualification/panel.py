@@ -16,23 +16,26 @@ from merlin.common.digest import (
     write_pretty_json,
 )
 from merlin.compiler.frontend import ir, open_bundle, prepare
+from merlin.compiler.interface.device_float import FloatLanes, computed_by, device_lanes
 from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, source_tiles
+from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.compiler.pipeline import lower, write
+from merlin.compiler.placement.outlined import dispatches
 from merlin.compiler.schedule.program import dispatch_steps
+from merlin.contracts.applications import accepted_device_error
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.oot.repository.forms import forms_of
 from merlin.oot.repository.hooks import HookRefusal, recipe_of
 from merlin.testgen.qualification.admission import Admission, decisions
 from merlin.testgen.qualification.covers import enumerate_covers, search_options
-from merlin.testgen.qualification.device_arithmetic import measure, problems
 from merlin.verification import reference
 from merlin.verification.numerical import (
     FloatPolicy,
     compare,
     load_program,
     rewrite_equivalence,
-    tile_error,
 )
+from merlin.verification.tile_numerics import matrix_product
 
 
 def _arguments(values):
@@ -55,6 +58,37 @@ def _index(bundle):
     return index
 
 
+def _tile_error(actual, expected, tile):
+    """The relative error of the worst tile of an output.
+
+    Compare against both local and average energy. Overlap the final tile with its
+    predecessor so a short tail cannot dominate the score.
+    """
+    if not expected.size:
+        return 0.0
+    columns = (expected.shape or (1,))[-1]
+    wanted = expected.astype(np.float64).reshape(-1, columns)
+    observed = actual.astype(np.float64).reshape(wanted.shape)
+    finite = np.isfinite(wanted) & np.isfinite(observed)
+    wanted = np.where(finite, wanted, 0)
+    squared = np.square(wanted)
+    average = (squared.sum() or 1.0) / squared.size
+    height, width = (min(n, limit) for n, limit in zip(wanted.shape, tile, strict=True))
+
+    def energy(values):
+        for axis, step in enumerate((height, width)):
+            tail = values.shape[axis] % step
+            if tail:
+                head, _ = np.split(values, [-tail], axis=axis)
+                last = np.take(values, range(-step, 0), axis=axis)
+                values = np.concatenate((head, last), axis=axis)
+        return values.reshape(values.shape[0] // height, height, -1, width).sum(axis=(1, 3))
+
+    delta = np.where(finite, observed, 0) - wanted
+    ratio = energy(np.square(delta)) / (energy(squared) + average * height * width)
+    return float(np.sqrt(ratio.max()))
+
+
 def _output(actual, golden, policy, tile=None):
     actual, golden = np.asarray(actual), np.asarray(golden)
     if actual.dtype != golden.dtype or actual.shape != golden.shape:
@@ -71,7 +105,7 @@ def _output(actual, golden, policy, tile=None):
     if "rel_l2" in distances:
         if tile and different:
             distances["tile"] = list(tile)
-            distances["tile_rel_l2"] = tile_error(actual, expected, tile)
+            distances["tile_rel_l2"] = _tile_error(actual, expected, tile)
         unusual = ~(np.isfinite(actual) & np.isfinite(expected))
         distances["same_nonfinite"] = bool(np.array_equal(actual[unusual], expected[unusual], equal_nan=True))
     return {**distances, "dtype": str(golden.dtype),
@@ -128,6 +162,40 @@ def _source(single, program, elements, row, design):
     row.update(rewrite=rewrite, outputs=checks, exact=all(c["words_equal"] for c in checks))
 
 
+def _device_arithmetic(design, result, data, dialects):
+    """Compute every placed float dispatch as the device does it, and compare that with the operations of the program on
+    the same operands. The numbers come from the tile contracts of the design, not from a simulator."""
+    module = reference.parse(result.text, dialects=dialects)
+    placed = {call.call: call for call in dispatches(module) if call.is_device_float}
+    rows = []
+
+    def compute(op, _index, results, env):
+        if (call := placed.get(op)) is None:
+            return
+        payload, name = call.device_float(), call.mapping
+        operands = [env[id(value)] for value in op.operands]
+        if isinstance(payload, FloatLanes):
+            choice, tile = computed_by(design, call.block, [name])[name], payload.shape
+            found = device_lanes(design, name, [operands[value].view(np.uint16) if kind == "operand" else value
+                                                for kind, value in choice], tile)
+        else:
+            left, right = (np.ascontiguousarray(value).view(np.uint8) for value in operands)
+            if payload.transposed:
+                right = right.swapaxes(-1, -2)
+            tile = design.software["mappings"][name]["tile"][:2]
+            found = np.stack([matrix_product(design, name, a, b) for a, b in zip(
+                left.reshape(-1, payload.m, payload.k), right.reshape(-1, payload.k, payload.n), strict=True)])
+        wanted, limit = results[0], accepted_device_error(design, name)
+        found = found.astype("<u2").view(wanted.dtype).reshape(wanted.shape)
+        error = _output(found, wanted, FloatPolicy(), tile)
+        rows.append({"mapping": name, "sites": list(call.sites), "maximum": limit, **error,
+                     "ok": error["same_nonfinite"] and error.get("tile_rel_l2", 0.0) <= limit})
+
+    layouts = map(WeightLayout.from_record, result.record["normalized"]["weight_layouts"])
+    reference.evaluate(module, bind_layouts(list(layouts), data.arguments), substitute=compute)
+    return rows
+
+
 def _only(product, design, admits):
     """Admit no product but the ones of this mapping, so placement cannot choose another unit for it."""
     others = design.software["mappings"].keys() - {product}
@@ -158,8 +226,8 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
             raise ValueError("bound program lacks a reference check for every output")
         row.update(exact=all(words), outputs=[{"words_equal": ok} for ok in words])
     if any(form["form"] == "dispatch_device_float" for form in forms):
-        row["device_arithmetic"] = measure(design, result.text, result.record["normalized"]["weight_layouts"],
-                                           load_program(bundle.path, program.name, io_only=True), dialects=bundle.dialects)
+        row["device_arithmetic"] = _device_arithmetic(
+            design, result, load_program(bundle.path, program.name, io_only=True), bundle.dialects)
     result.record["bundle"] = None  # The report binds the manifest, independent of the local path.
     write([result], folder, options.get("plan"))
     if result.program_schedule is None:
@@ -197,7 +265,7 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
 def _passes(row, tolerance):
     if "refusal" in row or not row["interface_check"]["ok"] or not row.get("rewrite", {"ok": True})["ok"]:
         return False
-    if "device_arithmetic" in row and problems(row["device_arithmetic"]):
+    if not all(error["ok"] for error in row.get("device_arithmetic", ())):
         return False
     return all(c["words_equal"] or (tolerance > 0 and c.get("rel_l2", 1) <= tolerance
                and c.get("tile_rel_l2", 0) <= tolerance

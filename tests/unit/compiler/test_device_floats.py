@@ -11,7 +11,8 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.device_float import mapping as require
 from merlin.contracts import load_design
-from merlin.contracts.dialects.virtual import evaluate_float_product, evaluate_virtual_tile, virtual_tile_signatures
+from merlin.contracts.dialects.virtual import evaluate_virtual_tile, virtual_tile_signatures
+from merlin.verification.tile_numerics import matrix_product
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 MAPPINGS = {"gemmini": [], "atlas": ["mxu0_matmul", "mxu1_matmul"], "mx_gemmini": ["projection"]}
@@ -23,8 +24,7 @@ WIDE = """
     %{out} = linalg.generic {{indexing_maps = [{map}, {map}], {parallel}}} ins(%{source} : tensor<{shape}xf8E4M3FN>)
         outs(%{out}e : tensor<{shape}xf32>) {{
     ^bb0(%x : f8E4M3FN, %y : f32):
-      %half = arith.extf %x : f8E4M3FN to bf16
-      %w = arith.extf %half : bf16 to f32
+      %w = arith.extf %x : f8E4M3FN to f32
       linalg.yield %w : f32
     }} -> tensor<{shape}xf32>"""
 
@@ -55,7 +55,7 @@ def program(bias=False):
 
 def found(design, text):
     report = discover(design, text)
-    return ([row["mapping"] for row in report.get("device_floats", ())],
+    return ([row["mapping"] for key in ("float_products", "elementwise") for row in report.get(key, ())],
             [row["code"] for row in report["refusals"]])
 
 
@@ -72,9 +72,9 @@ def test_a_product_is_found_by_its_formats_and_not_by_the_name_of_the_design(nam
 @pytest.mark.parametrize("name", ["atlas", "mx_gemmini"])
 def test_a_product_stays_on_the_host_without_a_limit_or_a_rounding_of_its_own(name):
     design = deepcopy(load_design(DESIGNS / name / "spec"))
-    assert found(design, program(bias=True)) == ([], ["float_product_not_rounded"])
+    assert found(design, program(bias=True)) == ([], ["unsupported_float_contraction"])
     del design.application["acceptance"]["device_errors"]
-    assert found(design, program()) == ([], ["float_product_without_error_limit"])
+    assert found(design, program()) == ([], ["unsupported_float_contraction"])
 
 
 @pytest.mark.parametrize(("name", "mapping"), [(name, one) for name in MAPPINGS for one in MAPPINGS[name]])
@@ -89,10 +89,8 @@ def test_a_product_of_one_tile_is_the_tile_of_the_device(name, mapping):
         signature.lane_precision) else None
     tile = [np.hstack([left, unscaled[:m]]), np.vstack([right, unscaled[:n].T])] if signature.lane_precision else [
         left, right.T if signature.transposed else right]
-    seed = [bytes(2 * m * n)] if signature.seeded else []
-    expected = evaluate_virtual_tile(design, mapping, *(part.tobytes() for part in tile), *seed)
-    weights = right.T if signature.transposed else right
-    assert evaluate_float_product(design, mapping, left.tobytes(), weights.tobytes(), m=m, k=k, n=n) == expected
+    expected = evaluate_virtual_tile(design, mapping, *(part.tobytes() for part in tile))
+    assert matrix_product(design, mapping, left, right).tobytes() == expected
 
 
 BODIES = {

@@ -39,6 +39,16 @@ def copies(op):
             and op.indexing_maps.data[1].data == AffineMap.identity(len(op.iterator_types)))
 
 
+def casts(op, kind) -> bool:
+    """Whether ``op`` applies only the scalar cast ``kind`` to each element."""
+    if not isinstance(op, GenericOp) or len(op.inputs) != 1 or len(op.body.block.ops) != 2:
+        return False
+    cast, end = op.body.block.ops
+    return (isinstance(cast, kind) and cast.operands[0] is op.body.block.args[0]
+            and list(end.operands) == list(cast.results)
+            and all(attr.data == AffineMap.identity(len(op.iterator_types)) for attr in op.indexing_maps))
+
+
 def is_move(op):
     view = _yields_input(op.regions[0].block) if isinstance(op, TransposeOp) else isinstance(op, VIEWS)
     return (view or copies(op)) and all(

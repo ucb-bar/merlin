@@ -204,7 +204,7 @@ def test_missing_region_can_pass_global_tolerance(missing):
 def test_local_error_allows_small_roundoff_and_handles_tiny_results():
     for shape in ((), (7,), (3, 19, 5), (2, 0)):
         expected = np.ones(shape, np.float32)
-        assert panel.tile_error(expected * 1.001, expected, (8, 16)) < 0.001
+        assert panel._tile_error(expected * 1.001, expected, (8, 16)) < 0.001
 
 
 def test_zeroing_a_masked_operator_gives_no_coverage():

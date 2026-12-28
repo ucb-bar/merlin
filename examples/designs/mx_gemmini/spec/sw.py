@@ -58,7 +58,7 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
         packed = (2 * dim, 2 * dim, SCALE_BLOCK)
         scalar = self.vector().mapping(self.memory["scratchpad"], semantics="scalar_bf16", tile_rows=dim)
         vector = VectorUnit.lanes(
-            LaneOps.ports(isa, "VPU_EXEC", selector="op", rows="rows"), width=scalar["columns"], rows=scalar["max_rows"],
+            LaneOps.ports(isa, "VPU_EXEC", rows="rows"), width=scalar["columns"], rows=scalar["max_rows"],
             math=nums.ELEMENTWISE, equations=(), scalar={"vpu_scalar": scalar},
         )
         return Compute((

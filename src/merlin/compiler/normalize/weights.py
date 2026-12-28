@@ -58,14 +58,13 @@ def _permutation(op) -> tuple[int, ...]:
     return tuple(op.permutation.get_values())
 
 
-def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, str], *, absorbed=()) -> list[WeightLayout]:
-    """Bind the layouts. ``absorbed`` holds the ids of the transposes that a device performs as part of a product."""
+def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, str]) -> list[WeightLayout]:
     layouts = []
     for arg in list(function.body.block.args):
         if kinds.get(arg.index) not in STORED or not arg.uses:
             continue
         users = [use.operation for use in arg.uses]
-        if any(u.name != "linalg.transpose" or u.operands[0] is not arg or id(u) in absorbed for u in users):
+        if any(u.name != "linalg.transpose" or u.operands[0] is not arg for u in users):
             continue
         permutations = {_permutation(u) for u in users}
         if len(permutations) != 1:
@@ -92,8 +91,6 @@ def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, s
         if kinds.get(arg.index) not in STORED or (found := _flattened_transposes(arg)) is None:
             continue
         leading, transposes = found
-        if any(id(transpose) in absorbed for transpose in transposes):
-            continue
         shape = arg.type.get_shape()
         rotation = (*range(leading, len(shape)), *range(leading))
         index, element = arg.index, arg.type.element_type

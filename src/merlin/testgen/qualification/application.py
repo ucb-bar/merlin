@@ -3,8 +3,12 @@
 import numpy as np
 
 from merlin.common.digest import canonical_sha256, sha256_bytes, sha256_file, write_pretty_json
-from merlin.contracts.dialects.virtual import evaluate_virtual_tile, sample_virtual_tile, virtual_tile_signatures
-from merlin.contracts.numerics.mx_block import mx_fp8_panels
+from merlin.contracts.dialects.virtual import (
+    evaluate_panels,
+    evaluate_virtual_tile,
+    sample_virtual_tile,
+    virtual_tile_signatures,
+)
 from merlin.testgen.matmul.generate import generate_matmul
 
 
@@ -50,18 +54,10 @@ def _execute(design, case, sig, folder):
     panels = list(_panels(design, case, sig, np.random.default_rng(case["seed"])))
     m, n, depth = sig.mnk
 
-    def evaluate(sequence):
-        if sig.lane_precision:
-            return mx_fp8_panels(sequence, m, n, sig.lane_precision)
-        seed = bytes(m * n * 2)
-        for lhs, rhs in sequence:
-            seed = evaluate_virtual_tile(design, name, lhs, rhs, seed)
-        return seed
-
     # Reversing whole K panels preserves the exact real product. Floating point order can still matter.
-    result = evaluate(panels)
-    reverse = evaluate(reversed(panels))
-    if evaluate(panels[:1]) != evaluate_virtual_tile(design, name, *panels[0]):
+    result = evaluate_panels(design, name, panels)
+    reverse = evaluate_panels(design, name, reversed(panels))
+    if evaluate_panels(design, name, panels[:1]) != evaluate_virtual_tile(design, name, *panels[0]):
         raise ValueError("first panel disagrees with the declared tile evaluator")
     words = np.frombuffer(result, "<u2").reshape(m, n)
     diff = np.count_nonzero(words.ravel() != np.frombuffer(reverse, "<u2"))

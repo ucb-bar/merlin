@@ -50,7 +50,7 @@ def uncovered_reductions(ops, search):
 def _sources(region, ops, positions):
     params = region["parameters"]
     first = ops[region["ops"][0]]
-    if "elementwise" in params:
+    if params.keys() & {"elementwise", "device_float"} and "k" not in params.get("device_float", ()):
         return computation(ops[region["ops"][-1]], positions)[0]
     if "direct_convolution" in params:
         window = whole_window(first) or match(*first.inputs, first.results[0])

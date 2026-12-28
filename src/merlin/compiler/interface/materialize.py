@@ -279,21 +279,26 @@ def _argument_index(value: Any) -> int | None:
 
 
 def _elementwise_dispatch(module, unit, region, sites, members, positions, names, trace_origins):
+    from merlin.compiler.discovery.contraction import float_product_body
     from merlin.compiler.discovery.elementwise import computation
     from merlin.compiler.interface.elementwise import emit_binary
     from merlin.compiler.placement.outlined import insert_boundary
 
+    kind, parameters = next(iter(region["parameters"].items()))
+    if "k" in parameters:
+        sources, body = float_product_body(members, transposed=parameters["transposed"])
+        return insert_boundary(module, sources, body, unit, region["mapping"], kind, sites, names=names)
     sources, recovered, body = computation(members[-1], positions, shared_setup=trace_origins)
     if recovered != tuple(members):
         raise OutlineError(f"{sites}: the selected elementwise region changed before outlining")
-    lane = region["parameters"]["elementwise"]
-    if members[-1].doc is None and lane.get("nan") is not None and lane.get("immediate_bits") is not None:
+    if members[-1].doc is None and parameters.get("nan") is not None and parameters.get("immediate_bits") is not None:
         block = Block(arg_types=[source.type for source in sources])
-        empty, compute = emit_binary({"operations": [lane["operation"]], **lane}, block.args[0], lane["immediate_bits"])
+        empty, compute = emit_binary({"operations": [parameters["operation"]], **parameters}, block.args[0],
+                                     parameters["immediate_bits"])
         compute.attributes.update(members[-1].attributes)
         block.add_ops([empty, compute, func.ReturnOp(*compute.results)])
         body = Region(block)
-    return insert_boundary(module, sources, body, unit, region["mapping"], "elementwise", sites, names=names)
+    return insert_boundary(module, sources, body, unit, region["mapping"], kind, sites, names=names)
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
@@ -354,7 +359,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         # Earlier dispatches may have replaced inputs of this region.
         products, outputs, members = computation(region)
         point = InsertPoint.before(anchor)
-        if "elementwise" in region["parameters"]:
+        if region["parameters"].keys() & {"elementwise", "device_float"}:
             dispatch = _elementwise_dispatch(module, unit, region, sites, members, position, names, trace_origins)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
@@ -365,17 +370,6 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
             sources, body = clone(members, outputs)
             dispatch = insert_boundary(module, sources, body, unit, region["mapping"], "move", sites, names=names,
                                        sha256=region["parameters"]["moves"]["sha256"])
-            Rewriter.insert_op(dispatch, point)
-            results = dispatch.results
-        elif "device_float" in region["parameters"]:
-            from merlin.compiler.discovery.device_float import computation as clone, is_product, lane_computation
-            from merlin.compiler.placement.outlined import insert_boundary
-
-            if is_product(region):
-                sources, body = clone(members, transposed=region["parameters"]["device_float"]["transposed"])
-            else:
-                sources, _, body = lane_computation(members[-1], position, shared_setup=trace_origins)
-            dispatch = insert_boundary(module, sources, body, unit, region["mapping"], "device_float", sites, names=names)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
         elif region["parameters"].keys() & PACKING:

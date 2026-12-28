@@ -8,7 +8,7 @@ import pytest
 from merlin.common.paths import repo_root
 from merlin.contracts import load_design
 from merlin.testgen.modules.sizes import around
-from merlin.testgen.modules.suite import profiles
+from merlin.testgen.modules.suite import _runs, _users, profiles
 from merlin.testgen.qualification.operations import catalog
 from merlin.testgen.workload.study_geometry import AXES, landmarks
 from tests.assertions import raises
@@ -65,27 +65,26 @@ def test_extension_registration_is_local_and_rejects_duplicates(tmp_path):
     assert "my_layer" not in registry([])
 
 
-@pytest.mark.parametrize(("name", "mapping", "instruction"), [
-    ("atlas", "scale", "VMUL_BF16"), ("mx_gemmini", "vpu_scalar", "VPU_EXEC.vpu_exec")])
-def test_the_specification_selects_the_modules(name, mapping, instruction):
-    """A module runs because a mapping of the design needs it, and an instruction without a mapping is reported."""
+@pytest.mark.parametrize(("name", "mapping", "size"), [("atlas", "scale", "32x32"), ("mx_gemmini", "vpu_scalar", "32x8")])
+def test_the_mappings_of_the_design_select_the_modules(name, mapping, size):
+    """A module runs because a mapping needs it, and again at the tile size of that mapping."""
     pytest.importorskip("torch")
     from merlin.testgen.modules.library import EXAMPLES
-    from merlin.testgen.modules.scope import scope
 
     design = deepcopy(load_design(repo_root() / "examples/designs" / name / "spec"))
-    module = {"half_step_feed_forward": EXAMPLES["half_step_feed_forward"]}
-    found = scope(design, catalog(design), module, (64, 64, 64), {})
-    assert mapping in found["modules"]["half_step_feed_forward"] and instruction not in found["unmapped"]
-    tile, = found["sizes"]["half_step_feed_forward"]
-    assert tile["width"] == design.software["elementwise_mappings"][mapping]["columns"]
-    del design.application["acceptance"]["device_errors"]
-    for other in [key for key, row in design.software["elementwise_mappings"].items()
-                  if "multiply" in design.numerics["elementwise"][row["semantics"]]["operations"]]:
+    calls = {"gelu_layer": {"linear", "mul"}, "max_pool": {"max_pool2d"}}
+    table = catalog(design)
+    users = _users(table, calls)
+    assert users[mapping] == ["gelu_layer"] and not any("max_pool" in found for found in users.values())
+    available, _ = profiles(design, table)
+    product = min(available)
+    runs = _runs(["gelu_layer"], users, table, EXAMPLES, available, product)
+    assert set(runs) == {"gelu_layer", f"gelu_layer_{size}"}
+    others = {f"matmul_edges_{other}" for other in available.keys() - {product}}
+    assert set(_runs(["matmul_edges"], users, table, EXAMPLES, available, product)) == {"matmul_edges"} | others
+    for other in [key for key, row in table["mappings"].items() if "multiply" in row["operations"]]:
         del design.software["elementwise_mappings"][other]
-    found = scope(design, catalog(design), module, (64, 64, 64), {})
-    assert mapping not in found["mappings"] and "multiply" in found["unmapped"][instruction]
-    assert all("no error limit" in row["excluded"] for row in found["mappings"].values() if row["family"] == "product")
+    assert mapping not in _users(catalog(design), calls)
 
 
 def test_seed_is_independent_of_module_selection():

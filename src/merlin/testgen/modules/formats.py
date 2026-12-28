@@ -1,8 +1,6 @@
 """PyTorch source probes use the product operand and vector storage formats.
 The integer scales are fixture choices. FP8 casts do not simulate block scaling.
 Placement and numerical agreement are measured separately by qualification.
-
-Adapted from Graham Anderson, feat/compiler-from-spec at 14cb00f0ff.
 """
 
 from __future__ import annotations
@@ -13,6 +11,8 @@ import torch
 from torch import nn
 from torch.overrides import TorchFunctionMode
 
+from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
+
 STORED = {"i8": torch.int8, "i32": torch.int32, "f8E4M3FN": torch.float8_e4m3fn, "bf16": torch.bfloat16}
 LARGEST_FP8 = 448
 PER_ONE = 32            # the int8 number that stands for 1
@@ -20,6 +20,12 @@ AFTER_PRODUCT = 2.0**-7         # the scale of an int32 number, such as a sum of
 PRODUCTS = {"matmul", "__matmul__", "__rmatmul__", "linalg_matmul", "mm", "linear", "conv1d", "conv2d", "inner", "tensordot"}
 POOLED = {"max_pool1d", "max_pool2d", "_max_pool1d", "_max_pool2d"}
 TURNED = {"transpose", "t", "permute"}
+CALLS = {               # the PyTorch calls that compute an operation of a design. Any other operation has the name of its call
+    "matmul": PRODUCTS, MAX_POOL: POOLED, SUM: {"clamp"}, "transpose_e4m3": TURNED,
+    "add": {"add", "radd", "iadd"}, "subtract": {"sub", "rsub"}, "multiply": {"mul", "rmul", "square"},
+    "square": {"square", "pow"}, "cube": {"pow"}, "maximum": {"maximum", "relu", "clamp_min"},
+    "row_max_total_broadcast": {"amax"}, "row_sum_f32_tree_broadcast": {"sum"},
+}
 
 
 @dataclass(frozen=True)
@@ -66,11 +72,11 @@ class Formats:
 
 class _Products(TorchFunctionMode):
     """Converts the operands of every product, and widens a narrow number that anything else reads. ``others`` collects what
-    is read by something else than a product, by the number that ``names`` has for it."""
+    is read by something else than a product, by the number that ``names`` has for it. ``calls`` collects the names of all calls."""
 
     def __init__(self, formats, names=None):
         super().__init__()
-        self.formats, self.names, self.others = formats, names or {}, set()
+        self.formats, self.names, self.others, self.calls = formats, names or {}, set(), set()
 
     def _wide(self, value):
         self.others.add(self.names.get(id(value)))
@@ -82,6 +88,7 @@ class _Products(TorchFunctionMode):
 
     def __torch_function__(self, call, types, args=(), kwargs=None):
         name, kwargs = getattr(call, "__name__", "").partition(".")[0], kwargs or {}       # matmul.default is a matmul
+        self.calls.add(name.strip("_"))
         if name in PRODUCTS:
             first, second, *rest = args     # a bias is among the rest: it is added
             return call(self.formats.factor(first), self.formats.factor(second), *self._all_wide(rest), **kwargs)
@@ -99,11 +106,11 @@ class _Products(TorchFunctionMode):
 
 
 class Native(nn.Module):
-    """A module that computes in the formats of a design."""
+    """A module that computes in the formats of a design. ``calls`` has the PyTorch functions that it calls."""
 
-    def __init__(self, module, formats):
+    def __init__(self, module, formats, calls):
         super().__init__()
-        self.module, self.formats = module, formats
+        self.module, self.formats, self.calls = module, formats, calls
 
     def forward(self, *inputs):
         with _Products(self.formats):
@@ -124,7 +131,7 @@ def native(module, inputs, formats):
     for i, (owner, name, value) in enumerate(weights):
         if ("weight", i) not in watch.others:
             _set(owner, name, formats.start(value.detach(), formats.operand))
-    return Native(module, formats), tuple(
+    return Native(module, formats, watch.calls), tuple(
         narrow if ("input", i) in watch.others else formats.start(inputs[i], formats.operand) for i, narrow in enumerate(wide))
 
 

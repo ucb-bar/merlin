@@ -37,11 +37,6 @@ def direct(binding):
     return "opcodes" not in binding
 
 
-def complete_tile(binding):
-    """Whether an instruction always computes all rows of its tile. Otherwise it has a field for their number."""
-    return "rows" not in binding
-
-
 def is_nan(word):
     return 0 <= word <= 0xffff and word & 0x7fff > 0x7f80
 
@@ -234,8 +229,7 @@ def validate_elementwise(design, instructions):
                 or isinstance(binding, dict) and direct(binding)):
             if (len(operations) != 1 or not isinstance(binding, dict)
                     or set(binding) not in ({"id"}, {"id", "payload", "fields", "rows"})
-                    or not isinstance(binding["id"], str) or binding["id"] not in instructions
-                    or len(binding) > 1 and not _selects(binding, instructions[binding["id"]], mapping["max_rows"])):
+                    or not isinstance(binding["id"], str) or binding["id"] not in instructions):
                 raise ValueError(f"{name}: a direct lane mapping requires one operation and one explicit instruction")
             refuse(forbidden(design), [binding["id"]], f"elementwise mapping {name}")
         else:
@@ -265,21 +259,6 @@ def validate_moves(design, instructions):
                 or any(type(size) is not int or size <= 0 for size in row["tile"])):
             raise ValueError(f"{name}: a move mapping requires two positive tile sizes")
         refuse(forbidden(design), row["instructions"], f"move mapping {name}")
-
-
-def _limits(field):
-    return range(field.get("minimum", 0), field.get("maximum", (1 << field["width"]) - 1) + 1, field.get("step", 1))
-
-
-def _selects(binding, instruction, max_rows):
-    """Whether the fields that select an operation exist, take their values and can count the rows."""
-    form = next((p for p in instruction.get("payloads", ()) if p["name"] == binding["payload"]), {})
-    fields = {field["name"]: field for register in form.get("registers", ()) for field in register["fields"]}
-    chosen, rows = binding["fields"], binding["rows"]
-    return (form.get("availability") in (None, "available") and isinstance(chosen, dict) and bool(chosen)
-            and isinstance(rows, str) and chosen.keys() | {rows} <= fields.keys() and rows not in chosen
-            and all(type(value) is int and value in _limits(fields[key]) for key, value in chosen.items())
-            and all(count in _limits(fields[rows]) for count in (1, max_rows)))
 
 
 def _validate_instruction(name, binding, instructions, operations, max_rows, policy):

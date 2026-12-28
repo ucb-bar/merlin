@@ -21,8 +21,8 @@ The choice among legal alternatives is the plan's (``merlin.plan``, ``placement`
      "sites": {"matmul_7": "host", "matmul_9": {"unit": "unit_a", "variant": 0}}}
 
 A plan can only choose from the menu; any other choice is refused. Float contractions are
-listed as sites too. A unit takes one only with an error limit that its design declares
-(``merlin.compiler.interface.device_float``); the record says why any other stays on the host.
+listed as sites too, so the record says why one stays on the host. A unit takes one only within the
+error limit that its design declares (``merlin.compiler.interface.device_float``).
 """
 
 from __future__ import annotations
@@ -156,7 +156,6 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
           identity=None, dialects=(), tile_recipe=None, supports_region=None, elementwise=False) -> Placement:
     """Place contractions, bound tiles and admitted scalar regions in a normalized program."""
     from merlin.compiler.discovery import discover
-    from merlin.compiler.discovery.device_float import is_product
     from merlin.compiler.interface.tiles import source_tiles
     from merlin.compiler.lower.quant.tile_body import supports_host
 
@@ -180,11 +179,9 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     moved = [row["ops"] for _, report in discovered for row in report.get("moves", ()) if elementwise]
     move_regions, claimed = {row[-1] for row in moved}, {i for row in moved for i in row}
     for _, report in discovered:  # An operation of a marked region belongs to no other candidate.
-        for key in {"regions", "elementwise", "direct_convolutions", "grouped_products", "device_floats"} & report.keys():
+        for key in {"regions", "elementwise", "direct_convolutions", "grouped_products", "float_products"} & report.keys():
             report[key] = [row for row in report[key] if claimed.isdisjoint(row["ops"])]
-    scalar_regions = ({row["ops"][-1] for _, report in discovered for row in (
-                          *report.get("elementwise", ()),
-                          *(row for row in report.get("device_floats", ()) if not is_product(row)))}
+    scalar_regions = ({row["ops"][-1] for _, report in discovered for row in report.get("elementwise", ())}
                       if elementwise else set())
     indices = [i for i, op in enumerate(ops)
                if i in bound or i in integer or i in scalar_regions or i in move_regions or ir.float_contraction(op)]
@@ -244,18 +241,13 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         pairs.extend((design.name, r) for r in available if "retain" in r["parameters"])
         if plan["automatic"] is not None:
             stacks.extend((design.name, r) for r in admitted(found.get("grouped_products", ())))
-        for region in base:
+        for region in (*base, *(admitted(found.get("float_products", ())) if elementwise else ())):
             root = region["ops"][0]
             menus[root].setdefault(design.name, []).append(region)
-        floats = list(admitted(found.get("device_floats", ()))) if elementwise else []
-        for region in floats:
-            menus[region["ops"][0 if is_product(region) else -1]].setdefault(design.name, []).append(region)
-        inside = {i for region in floats for i in region["ops"]}
         for region in admitted(found.get("direct_convolutions", ())):
             menus[region["ops"][0]].setdefault(design.name, []).append(region)
         if elementwise:
-            lanes = (row for row in found.get("elementwise", ()) if inside.isdisjoint(row["ops"]))
-            for region in (*admitted(lanes), *admitted(found.get("moves", ()))):
+            for region in (*admitted(found.get("elementwise", ())), *admitted(found.get("moves", ()))):
                 menus[region["ops"][-1]].setdefault(design.name, []).append(region)
     for index, site in sites.items():
         site.alternatives = [

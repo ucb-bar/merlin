@@ -178,7 +178,6 @@ def build(params, *, seed):
             def draw():
                 return tuple(torch.randn(row["shape"], generator=rng).bfloat16() for _ in range(count))
 
-        # Graham Anderson's c632b58923 sensitivity check, using the exact ATen probe oracle.
         connected = op in {"chain", "bias", "boundary"} or op.endswith("_chain")
         for _ in range(16):
             args = draw()

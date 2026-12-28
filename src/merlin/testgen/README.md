@@ -32,22 +32,17 @@ merlin design module-tests examples/designs/gemmini/spec \
   --module matmul_edges --seed 11 --require-dispatch --out out/scratch/matmul-edges
 ```
 
-Without `--module`, the design selects the modules. [`scope.py`](modules/scope.py) reads the mappings and the instruction effects of the specification, and runs the modules that call for one of those operations. Under `operations`, `report.json` has a status for every declared mapping:
+Without `--module`, the mappings of the design select the modules: a module runs if one of its PyTorch calls computes an operation that a mapping declares (`CALLS` in [`formats.py`](modules/formats.py)). A module that calls for a vector operation runs once more at the size of its tile, for example as `rms_norm_16x16`, because the compiler tiles matrix products only. Every matmul mapping that placement would not choose by itself gets its own run of `matmul_edges`. Under `operations`, `report.json` has a status for every mapping:
 
 | Status | Meaning |
 | --- | --- |
-| `placed` | A checked program uses it. `instructions` and `placed_in` say what and where. |
+| `placed` | A checked program uses it. |
 | `offered` | It fits a checked program, but placement chose another mapping. |
-| `failed` | It only fits programs that did not pass. |
 | `unmatched` | Modules call for the operation, but not with the arithmetic and shape of the device. |
 | `untested` | No module calls for the operation. |
-| `excluded` | The suite cannot test it, for the given `reason`. |
+| `excluded` | The suite has no format for it, see `unavailable`. |
 
-`unmapped_instructions` lists instructions that compute something no mapping offers to the compiler. `undescribed_instructions` lists those whose effect the specification leaves open.
-
-A module with vector operations runs a second time at the size of their tile, for example as `rms_norm_32x8`. The compiler tiles matrix products only, so larger vector operations stay on the host.
-
-A device rounds in other places than PyTorch. The suite computes each `dispatch_device_float` again with the arithmetic of the device, and a program fails if the error exceeds the limit that `app.py` declares for the mapping. The result is in `device_arithmetic` of `programs.json`. This evaluates the specification and runs no simulator. The limit of Atlas's `mxu0_matmul` is provisional: the array counts subnormal FP8 numbers as zero, which costs `log_mel` up to 34 % because most of its weights are below 2**-6.
+A device rounds in other places than PyTorch. The suite computes each `dispatch_device_float` again with the tile contracts of the design, and a program fails if an error exceeds the limit that `app.py` declares for the mapping. The errors are under `device_arithmetic` in `programs.json`. No simulator runs.
 
 The operator screen exercises a bounded domain. A support report records its shapes, dtypes, positive and negative obligations, and accepted registry calls. Capsule production combines those witnesses with the applicable numerical checks and supplied application phases. The discovery and proof rules live in [the compiler](../compiler/discovery/). Downstream graders use the published cases and workload frequencies. Historical OOT suites can use their original Python import paths through the static re-exports in [_compat](_compat). See the [capsule and replay walkthrough](../../../docs/derivation-capsules.md) for the full frontend and proof-tool setup.
 
@@ -60,9 +55,9 @@ Use [captured_contraction](workload/contraction_tiles.py) when a test starts at 
 
 ### Does a broken operator change the answer?
 
-Two checks build on [Graham Anderson’s module tests](https://github.com/ucb-bar/merlin/tree/14cb00f0ffd083767647e1cb046378f805a85137).
+Two checks answer this.
 
-* [Connected probes](https://github.com/ucb-bar/merlin/commit/c632b589237bd80f78a3983ba1dc2529284af31b) zero each computation separately in FX and require a change in the final tensor under exact comparison. Each probe draws from its own seed and fails after 16 unsuccessful draws. This checks sensitivity to zeroing, not arbitrary faults.
-* [Local output error](https://github.com/ucb-bar/merlin/commit/7bd429faba77cd0b8ee582b750da973beae73d42) supplements the whole-output tolerance in pre-OOT source qualification. For a design with product tiles, use the minimum declared height and width across mappings. The last window overlaps its neighbor at a short edge. The report saves the largest local error so cached captures can be rescored. Bound recipes still require exact results.
+* [Connected probes](qualification/probes.py) zero each computation separately in FX and require a change in the final tensor under exact comparison. Each probe draws from its own seed and fails after 16 unsuccessful draws. This checks sensitivity to zeroing, not arbitrary faults.
+* [Local output error](qualification/panel.py) supplements the whole-output tolerance in pre-OOT source qualification. For a design with product tiles, use the minimum declared height and width across mappings. The last window overlaps its neighbor at a short edge. The report saves the largest local error so cached captures can be rescored. Bound recipes still require exact results.
 
 Run `python -m pytest -q tests/unit/test_testgen_qualification.py` with PyTorch and model2MLIR installed.

@@ -137,7 +137,7 @@ class MxGemminiISA(InstructionCatalog):
             @command.behavior(instruction, name=instruction.name.lower())
             def load(host: Annotated[Host, stream], destination: Annotated[Local, stream]) -> None:
                 "Transfer a tile using the configured load or store stream."
-                # libgemmini 6ef699ba treats the all-zero scale word as identity.
+                # libgemmini treats the all-zero scale word as identity.
                 # Keep every signed-byte product inside the model's signed 64-bit conversion.
                 if stream.scale == 0 or stream.scale == ONE:
                     destination[:] = host

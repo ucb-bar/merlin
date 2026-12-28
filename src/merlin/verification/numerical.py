@@ -162,37 +162,6 @@ def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> di
     return row
 
 
-def tile_error(actual, expected, tile):
-    """Graham Anderson's local error check (7bd429faba), generalized to rectangular tiles.
-
-    Compare against both local and average energy. Overlap the final tile with its
-    predecessor so a short tail cannot dominate the score.
-    """
-    if not expected.size:
-        return 0.0
-    columns = (expected.shape or (1,))[-1]
-    wanted = expected.astype(np.float64).reshape(-1, columns)
-    observed = actual.astype(np.float64).reshape(wanted.shape)
-    finite = np.isfinite(wanted) & np.isfinite(observed)
-    wanted = np.where(finite, wanted, 0)
-    squared = np.square(wanted)
-    average = (squared.sum() or 1.0) / squared.size
-    height, width = (min(n, limit) for n, limit in zip(wanted.shape, tile, strict=True))
-
-    def energy(values):
-        for axis, step in enumerate((height, width)):
-            tail = values.shape[axis] % step
-            if tail:
-                head, _ = np.split(values, [-tail], axis=axis)
-                last = np.take(values, range(-step, 0), axis=axis)
-                values = np.concatenate((head, last), axis=axis)
-        return values.reshape(values.shape[0] // height, height, -1, width).sum(axis=(1, 3))
-
-    delta = np.where(finite, observed, 0) - wanted
-    ratio = energy(np.square(delta)) / (energy(squared) + average * height * width)
-    return float(np.sqrt(ratio.max()))
-
-
 def conversion_index(op) -> int | None:
     """``k`` of an op marked ``prov.int8_conversion = k`` (a recorded float -> int8 conversion)."""
     mark = op.attributes.get("prov.int8_conversion")

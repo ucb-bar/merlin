@@ -819,10 +819,7 @@ def _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, e
 
 
 def _ordered_matmul(op, env):
-    """Run the named operation's scalar region in K order, including the seed and each rounding.
-
-    Adapted from Graham Anderson's compiler-from-spec reference at 14cb00f0ff.
-    """
+    """Run the named operation's scalar region in K order, including the seed and each rounding."""
     from xdsl.ir.affine import AffineDimExpr, AffineMap
 
     maps = [AffineMap(3, 0, tuple(map(AffineDimExpr, dims))) for dims in ((0, 2), (2, 1), (0, 1))]

@@ -17,7 +17,7 @@ from merlin.contracts.isa.issue import Data, NoCommand, issues, registers
 from merlin.contracts.isa.operands import pooling_rows
 from merlin.contracts.numerics.arithmetic import signed
 from merlin.contracts.numerics.elementwise import (
-    BINARY, EXACT, MAX_POOL, PREDICATES, SUM, UNARY, complete_tile, direct, is_nan, reference_table, table_operation,
+    BINARY, EXACT, MAX_POOL, PREDICATES, SUM, UNARY, direct, is_nan, reference_table, table_operation,
 )
 from merlin.contracts.numerics.readout import scale_bits
 
@@ -145,12 +145,7 @@ def _expressions(block, shape):
 
 
 def scalar(block):
-    """Recognize strict BF16 scalar add/multiply, including an exact widened multiply.
-
-    The product of two BF16 numbers has at most 16 significant bits, so f32 holds it exactly unless it is below 2**-133.
-    There a second rounding could only differ for a product with 17 bits. f32 overflow also overflows BF16. A widened sum
-    can round twice, so it is refused.
-    """
+    """Recognize strict BF16 scalar add/multiply, including an exact widened multiply."""
     _require(len(block.args) == 1, "elementwise dispatch takes exactly one input tensor")
     typ = block.args[0].type
     _require(isinstance(typ, TensorType) and typ.element_type == bf16 and isinstance(typ.encoding, NoneAttr)
@@ -175,7 +170,10 @@ def scalar(block):
     bits = int.from_bytes(struct.pack(">f", rhs[2]), "big")
     _require(bits & 0x7f800000 != 0x7f800000 and bits & 0xffff == 0,
              "elementwise immediate must be exactly representable as finite BF16")
-    _require(not widened or operation == "multiply",
+    # With a BF16 immediate of magnitude >= 1, the f32 product is exact
+    # through the BF16 subnormal boundary. f32 overflow also overflows BF16.
+    # Other widened expressions need an independent proof against double rounding.
+    _require(not widened or operation == "multiply" and (abs(rhs[2]) >= 1 or rhs[2] == 0),
              "widened elementwise arithmetic can double round before the BF16 boundary")
     return Scalar(operation, bits >> 16, shape)
 
@@ -382,7 +380,7 @@ def mapping(design, name, result):
              "elementwise body exceeds the mapping's shape or numerical limits")
     if isinstance(result, Binary):
         _require(direct(declared["instruction"]), "binary lanes require a direct mapping")
-    if complete_tile(declared["instruction"]):
+    if "rows" not in declared["instruction"]:
         _require(rows == declared["max_rows"], "direct mapping requires the complete declared tile")
     return declared
 

@@ -1,20 +1,22 @@
 """Generate a repeatable workload per module and check its actual pre-OOT placement.
 
-The design says what to test (:mod:`.scope`): its matmul mappings give the formats and sizes, and a module runs if it calls for
-an operation that the design declares. A module with vector operations gets one more run at the size of their tile. Every
-matmul mapping that placement would not choose by itself gets a run of its own with ``PRODUCT``, a module that is nothing but one
-matmul. The report says for every declared operation whether a checked program placed it, or why none did.
+The mappings that the design declares choose what runs. A module runs if one of its PyTorch calls computes an operation of a
+mapping (``formats.CALLS``), and once more at the tile size of a vector operation that its usual size does not fit. Every
+matmul mapping that placement would not choose by itself gets a run of ``PRODUCT``, a module that is nothing but one matmul.
+The report says for every mapping whether a checked program placed it.
 """
 
 import json
+from collections import Counter
+from inspect import signature
 from pathlib import Path
 
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.contracts.isa.policy import forbidden, instruction_uses
 from merlin.contracts.numerics.arithmetic import floating, signed
-from merlin.testgen.qualification.device_arithmetic import problems
 from merlin.testgen.qualification.operations import catalog
 
+from .sizes import usual
 
 PRODUCT = "matmul_edges"
 
@@ -46,17 +48,55 @@ def profiles(design, table):
     return usable, missing
 
 
-def _workload(folder, name, profile, seed, sweep, files, sizes=None):
+def _workload(folder, name, profile, seed, sweep, files, sizes):
     folder.mkdir()
     (folder / "model.py").write_text("from merlin.testgen.modules.library import build\n")
     (folder / "workload.toml").write_text(
         'schema = "m2m.workload"\nname = "module_tests"\nentry = "model:build"\n'
         f'seed = {seed}\n\n[params]\nnames = {json.dumps([name])}\nmkn = {json.dumps(profile["mkn"])}\n'
-        f'sweep = {json.dumps(sweep)}\nfiles = {json.dumps(files)}\n\n'
-        + (f"[params.sizes]\n{chr(10).join(f'{key} = {size}' for key, size in sizes.items())}\n\n" if sizes else "")
-        + '[params.formats]\n'
-        f'operand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\nadmitted = {json.dumps(profile.get("admitted", []))}\n'
+        f'sweep = {json.dumps(sweep)}\nfiles = {json.dumps(files)}\n\n[params.formats]\n'
+        f'operand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\nadmitted = {json.dumps(profile.get("admitted", []))}\n\n'
+        + "\n".join(["[params.sizes]", *(f"{key} = {size}" for key, size in sizes.items()), ""])
     )
+
+
+def _users(table, calls):
+    """The modules that call for each mapping."""
+    from .formats import CALLS
+
+    return {name: sorted(module for module, found in calls.items()
+                         if any(found & CALLS.get(op, {op}) for op in row["operations"]))
+            for name, row in table["mappings"].items()}
+
+
+def _runs(names, users, table, examples, available, mapping):
+    """{run: (module, the only matmul mapping it may use, sizes)}"""
+    runs = {name: (name, None, {}) for name in names}
+    longest = max(available[mapping]["mkn"])
+    for name, row in table["mappings"].items():
+        if row["family"] != "elementwise" or not row["geometry"]:
+            continue
+        rows, columns = row["geometry"]
+        tile = {"tokens": min(rows, longest), "width": columns, "hidden": columns}
+        for module in set(names).intersection(users[name]):
+            takes = {"tokens", "width", *signature(examples[module].module).parameters}
+            if not examples[module].sweep and any(usual(longest)[size] > tile[size] for size in takes & tile.keys()):
+                runs[f"{module}_{tile['tokens']}x{columns}"] = module, None, tile
+    if PRODUCT in names:
+        runs |= {f"{PRODUCT}_{other}": (PRODUCT, other, {}) for other in sorted(available.keys() - {mapping})}
+    return runs
+
+
+def _coverage(users, missing, results):
+    """What the checked programs did with each mapping. An ``offered`` one had a region, but placement chose another mapping. An
+    ``unmatched`` one has modules that call for it, but no region with its arithmetic and shape."""
+    placed, offered = Counter(), Counter()
+    for row in results:
+        placed.update(row["placements"])
+        offered.update(row["candidates"])
+    return {name: {"modules": modules, "dispatches": placed[name], "status":
+                   "excluded" if name in missing else "placed" if placed[name] else "offered" if offered[name]
+                   else "unmatched" if modules else "untested"} for name, modules in users.items()}
 
 
 def _failure(row):
@@ -66,21 +106,21 @@ def _failure(row):
         return "rewrite check failed"
     if not row["interface_check"]["ok"]:
         return "final interface check failed"
-    if "device_arithmetic" in row and (found := problems(row["device_arithmetic"])):
-        return "; ".join(found)
+    if above := [error for error in row.get("device_arithmetic", ()) if not error["ok"]]:
+        return "above the error limit of the design: " + ", ".join(
+            f"{error['mapping']} {error['tile_rel_l2']:.4g} > {error['maximum']}" for error in above)
     return "source output outside tolerance"
 
 
 def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, files=(), compiler=None,
                 tolerance=0.0):
-    """Run the modules that the design has operations for, or ``names``. One refusal cannot remove the results of another module."""
+    """Run the modules that the design has mappings for, or ``names``. One refusal cannot remove the results of another module."""
     import torch
     from m2m.capture import capture
 
     from merlin.testgen.qualification.panel import qualify
 
-    from .library import EXAMPLES, registry
-    from .scope import coverage, scope
+    from .library import EXAMPLES, build, registry
 
     if not 0 <= tolerance < 1:
         raise ValueError("expected a relative tolerance in [0, 1)")
@@ -93,32 +133,26 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
     profile = available[mapping]
     files = [str(Path(f).resolve(strict=True)) for f in files]
     examples = registry(files)
-    found = scope(design, table, examples, profile["mkn"], missing)
-    chosen = names is None
-    names = list(names or sorted(name for name in examples if found["modules"][name] or name not in EXAMPLES))
+    calls = {program.name: program.module.calls for program in build(
+        {"names": sorted(examples), "mkn": profile["mkn"], "sweep": False, "files": files,
+         "formats": {key: profile[key] for key in ("operand", "vector")}}, seed=seed)}
+    users = _users(table, calls)
+    names = list(names or sorted(examples.keys() - EXAMPLES.keys() | set().union(*users.values())))
     if len(names) != len(set(names)) or any(n not in examples or not n.isidentifier() for n in names):
         raise ValueError(f"expected distinct registered module names from {sorted(examples)}")
     out = Path(out)
     out.mkdir(parents=True)
     write_pretty_json(out / "operations.json", table)
-    runs = {}
-    for name in names:
-        runs[name] = name, None, None
-        runs |= {f"{name}_{tile['tokens']}x{tile['width']}": (name, None, tile) for tile in found["sizes"].get(name, ())}
-    if chosen and PRODUCT in names:
-        runs |= {f"{PRODUCT}_{other}": (PRODUCT, other, None) for other in sorted(available.keys() - {mapping})}
-    rows, results = {}, {}
+    runs = _runs(names, users, table, examples, available, mapping)
+    rows, results = {}, []
     report = {
         "schema": "merlin.module_tests.v1", "design_sha256": design.sha256, "seed": seed,
         "source_profile": profile, "profile_mapping": mapping, "available_profiles": available, "tolerance": tolerance,
         "unavailable": missing, "sweep": sweep, "modules": rows, "device_execution": "unmeasured",
         "scope": "source storage formats and pre-OOT placement only; no block scale simulation",
-        "skipped": {name: "the design declares no operation that it calls for" for name in examples if name not in names}
-        if chosen else {},
-        "unmapped_instructions": found["unmapped"], "undescribed_instructions": found["undescribed"],
         "requested": names, "torch": str(torch.__version__),
         "library_sha256": {name: sha256_file(Path(__file__).with_name(name))
-                           for name in ("library.py", "formats.py", "scope.py", "sizes.py")},
+                           for name in ("library.py", "formats.py", "sizes.py")},
         "files": {path: sha256_file(Path(path)) for path in files},
     }
     for name, (module, product, sizes) in runs.items():
@@ -136,7 +170,7 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
                 "programs", "checked", "exact_outputs", "checked_with_dispatch", "checked_placements",
                 "without_checked_dispatch", "refused")}
             programs = json.loads((folder / stage / "programs.json").read_text())
-            results[name] = programs, set(checked["checked_programs"])
+            results += [programs[program] for program in checked["checked_programs"]]
             rows[name]["failures"] = {
                 program: _failure(row)
                 for program, row in programs.items() if program not in checked["checked_programs"]
@@ -144,7 +178,7 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         except (ValueError, RuntimeError, NotImplementedError) as exc:
             rows[name] = {"stage": stage, "refusal": f"{type(exc).__name__}: {exc}"}
         report["complete"] = len(rows) == len(runs)
-        report["operations"] = coverage(found, results)
+        report["operations"] = _coverage(users, missing, results)
         report["summary"] = {
             "module_refusals": sum("refusal" in row for row in rows.values()),
             **{field: sum(row.get(field, 0) for row in rows.values())

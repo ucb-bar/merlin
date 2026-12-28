@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from .applications import validate_device_errors, validate_workloads
+from .applications import validate_workloads
 from .hardware.facts import TRANSFER_DIRECTIONS, TRANSFER_LIMITS
 from .isa.encoding import validate_modes
 from .isa.operands import validate as validate_operands
@@ -411,7 +411,6 @@ class Design:
         if generators.keys() - seen:
             raise ValueError("authored input generator references an unknown case")
         validate_workloads(self.application["workloads"], seen)
-        validate_device_errors(self.application, self.software, self.numerics)
         canonical(self.record())
 
     def reduction_policy(self, mapping: str) -> Record:
