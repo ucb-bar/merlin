@@ -133,8 +133,7 @@ class BlockInterface:
                  "missing or inconsistent block format, scale or output binding")
         _require(len({code.lower(), codec.lower(), result}) == 3, "ambiguous code, scale and result types")
         seed = profile.get("initial_accumulator", {}).get(row["reduction"])
-        _require(isinstance(seed, str) and seed and seed not in ("bias", "accumulator"),
-                 "missing constant initial accumulator for the selected reduction")
+        _require(seed == "zero", "a five-port reduction requires an explicit zero initial accumulator")
         return cls(block, seed, code.lower(), codec.lower(), result, output["bits"] // 8,
                    "requantize" in actions, canonical_sha256(design.numerics))
 

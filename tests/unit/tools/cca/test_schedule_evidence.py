@@ -131,6 +131,9 @@ def test_changed_block_design_requires_its_own_numerical_and_conversion_bindings
     protocol["commands"] = {k: v for k, v in protocol["commands"].items() if v.get("action") != "requantize"}
     with pytest.raises(ValueError, match="requantizer"):
         check_contract(conversion, interface=BlockInterface.selected(design, binding))
+    profile["initial_accumulator"] = dict.fromkeys(profile["initial_accumulator"], "unspecified")
+    with pytest.raises(ValueError, match="initial accumulator"):
+        BlockInterface.selected(design, binding)
     del profile["initial_accumulator"]
     with pytest.raises(ValueError, match="initial accumulator"):
         BlockInterface.selected(design, binding)
