@@ -1,10 +1,11 @@
-"""A mixed tile panel must carry both CPU recipes through capture and replay."""
+"""A mixed tile panel must carry both CPU recipes through capture, replay and cache hits."""
 
 import json
 from pathlib import Path
 
 import pytest
 
+from merlin.common import cache
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.testgen.workload import study_tiles
@@ -71,6 +72,16 @@ def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeyp
     model.write_text(json.dumps(metadata))
     with pytest.raises(ValueError, match="different tile mapping"):
         list(load_programs(private / "bundle"))
+
+    receipt = json.loads((public / "package.json").read_text())
+    monkeypatch.setattr(study_tiles, "_build", lambda *_: pytest.fail("expected a cache hit"))
+    assert emit_kernels(design, report, tmp_path / "again") == receipt
+    entry = cache.lookup("tests", receipt["cache_key"]) / "panel"
+    pin = entry / "bundle/pytorch-reference.json"
+    pin.unlink()
+    pin.write_text("{}")
+    with pytest.raises(ValueError, match="changed matrix tile bundle"):
+        emit_kernels(design, report, tmp_path / "changed")
 
 
 def test_renamed_design_only_admits_checked_grids(tmp_path, monkeypatch):
