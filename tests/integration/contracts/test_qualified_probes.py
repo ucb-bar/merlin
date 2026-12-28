@@ -22,10 +22,9 @@ def test_placed_aten_probes(design, tmp_path, monkeypatch):
     if design == "atlas":
         assert programs["multiply_chain_32_32"]["chains"]["atlas->host->atlas"] == 1
         outcomes = result["mapping_decisions"]
-        assert "double round" in outcomes["multiply_small_32_32"]["scale"]["reason"]
         assert "shape" in outcomes["multiply_large_33_32"]["scale"]["reason"]
         assert programs["multiply_large_32_32"]["placements"] == {"scale": 1}
-        assert not programs["multiply_small_32_32"]["placements"]
+        assert programs["multiply_small_32_32"]["placements"] == {"scale": 1}
         assert not programs["multiply_large_33_32"]["placements"]
     else:
         assert programs["chain_16_16_16"]["chains"]["gemmini->host->gemmini"] == 1

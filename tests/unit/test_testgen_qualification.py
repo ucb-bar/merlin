@@ -99,7 +99,7 @@ def test_operation_formats_come_from_the_contract_not_physical_storage():
     design = load_design(ROOT / "examples/designs/mx_gemmini/spec")
     table = catalog(design)
     assert table["mappings"]["projection"]["geometry"] == (16, 32, 16)
-    assert len({op["semantics_sha256"] for op in table["mappings"].values()}) == 3
+    assert len({op["semantics_sha256"] for op in table["mappings"].values()}) == len(table["mappings"])
     assert table["forms"]["LOOP_WS.loop_ws"]["persistent_reads"] is None
     assert table["forms"]["MVIN.mvin"]["persistent_reads"]
     changed = replace(design, **{k: {**getattr(design, k), "target": "test_unit"}
@@ -107,7 +107,8 @@ def test_operation_formats_come_from_the_contract_not_physical_storage():
     renamed = catalog(changed)
     assert renamed["forms"] == table["forms"]
     assert renamed["mappings"] == table["mappings"]
-    assert not generate_plain(changed)["cases"]
+    assert {name for case in generate_plain(changed)["cases"].values() for name in case["requested"]} == {
+        "add", "subtract", "multiply", "maximum", "vpu_scalar"}
 
 
 @pytest.mark.parametrize("name", ["gemmini", "mx_gemmini"])
@@ -203,7 +204,7 @@ def test_missing_region_can_pass_global_tolerance(missing):
 def test_local_error_allows_small_roundoff_and_handles_tiny_results():
     for shape in ((), (7,), (3, 19, 5), (2, 0)):
         expected = np.ones(shape, np.float32)
-        assert panel._tile_error(expected * 1.001, expected, (8, 16)) < 0.001
+        assert panel.tile_error(expected * 1.001, expected, (8, 16)) < 0.001
 
 
 def test_zeroing_a_masked_operator_gives_no_coverage():

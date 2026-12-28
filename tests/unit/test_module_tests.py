@@ -1,5 +1,6 @@
 """Source recipes follow the selected product, its availability and its actual tile."""
 
+from copy import deepcopy
 from dataclasses import replace
 
 import pytest
@@ -62,6 +63,29 @@ def test_extension_registration_is_local_and_rejects_duplicates(tmp_path):
     with raises(ValueError, contains="two modules with the name my_layer"):
         registry([extension, extension])
     assert "my_layer" not in registry([])
+
+
+@pytest.mark.parametrize(("name", "mapping", "instruction"), [
+    ("atlas", "scale", "VMUL_BF16"), ("mx_gemmini", "vpu_scalar", "VPU_EXEC.vpu_exec")])
+def test_the_specification_selects_the_modules(name, mapping, instruction):
+    """A module runs because a mapping of the design needs it, and an instruction without a mapping is reported."""
+    pytest.importorskip("torch")
+    from merlin.testgen.modules.library import EXAMPLES
+    from merlin.testgen.modules.scope import scope
+
+    design = deepcopy(load_design(repo_root() / "examples/designs" / name / "spec"))
+    module = {"half_step_feed_forward": EXAMPLES["half_step_feed_forward"]}
+    found = scope(design, catalog(design), module, (64, 64, 64), {})
+    assert mapping in found["modules"]["half_step_feed_forward"] and instruction not in found["unmapped"]
+    tile, = found["sizes"]["half_step_feed_forward"]
+    assert tile["width"] == design.software["elementwise_mappings"][mapping]["columns"]
+    del design.application["acceptance"]["device_errors"]
+    for other in [key for key, row in design.software["elementwise_mappings"].items()
+                  if "multiply" in design.numerics["elementwise"][row["semantics"]]["operations"]]:
+        del design.software["elementwise_mappings"][other]
+    found = scope(design, catalog(design), module, (64, 64, 64), {})
+    assert mapping not in found["mappings"] and "multiply" in found["unmapped"][instruction]
+    assert all("no error limit" in row["excluded"] for row in found["mappings"].values() if row["family"] == "product")
 
 
 def test_seed_is_independent_of_module_selection():

@@ -24,8 +24,11 @@ TURNED = {"transpose", "t", "permute"}
 
 @dataclass(frozen=True)
 class Formats:
+    """The formats of a product. ``admitted`` has the ranges of FP8 codes that it takes, if the design limits them."""
+
     operand: str        # MLIR types
     vector: str
+    admitted: tuple = ()
 
     @property
     def integer(self):
@@ -38,7 +41,13 @@ class Formats:
         if self.integer:
             narrow = torch.clamp(torch.round(value * PER_ONE), -128, 127)
             return (narrow if kind == self.operand else narrow / AFTER_PRODUCT).to(STORED[kind])
-        return torch.clamp(value, -LARGEST_FP8, LARGEST_FP8).to(STORED[kind]) if kind == self.operand else value.to(STORED[kind])
+        if kind != self.operand:
+            return value.to(STORED[kind])
+        narrow = torch.clamp(value, -LARGEST_FP8, LARGEST_FP8).to(STORED[kind])
+        if self.admitted:
+            codes = narrow.view(torch.uint8)
+            codes[~sum((codes >= low) & (codes <= high) for low, high in self.admitted).bool()] = 0
+        return narrow
 
     def narrow(self, value):
         """The same number in the format ``operand``."""
