@@ -413,7 +413,7 @@ def readable_roots(environment: Mapping[str, str] | None = None) -> tuple[Path, 
 def mlir_dir() -> Path | None:
     """MLIR's CMake package: ``MLIR_DIR``, else ``$MERLIN_MLIR_INSTALL/lib/cmake/mlir``.
 
-    ``tools/build-llvm.sh`` builds that install from the ``third_party/llvm-project`` submodule.
+    ``third_party/build-llvm.sh`` builds that install from the ``third_party/llvm-project`` submodule.
     """
     install = env("MERLIN_MLIR_INSTALL")
     for candidate in (env("MLIR_DIR"), install and str(Path(install) / "lib" / "cmake" / "mlir")):

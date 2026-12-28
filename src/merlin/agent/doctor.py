@@ -196,7 +196,7 @@ def _mlir() -> Check:
     found = mlir_dir()
     return Check(
         "MLIR toolchain (C++ repositories)", "info",
-        str(found) if found else "not found: run tools/build-llvm.sh and set MERLIN_MLIR_INSTALL",
+        str(found) if found else "not found: run third_party/build-llvm.sh and set MERLIN_MLIR_INSTALL",
     )
 
 

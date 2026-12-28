@@ -28,7 +28,7 @@ For native verification, build the pinned LLVM with CMake 3.31 or newer and Ninj
 
 ```sh
 export MERLIN_MLIR_INSTALL="$PWD/out/toolchains/llvm"
-tools/build-llvm.sh "$MERLIN_MLIR_INSTALL"
+third_party/build-llvm.sh "$MERLIN_MLIR_INSTALL"
 export PATH="$MERLIN_MLIR_INSTALL/bin:$PATH"
 ```
 
