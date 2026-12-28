@@ -29,6 +29,31 @@ def test_raw_image_is_little_endian_and_requires_complete_words(tmp_path):
     assert load_image(path).words == [0x73]
 
 
+def test_transfer_completion_protects_local_rows_and_cyclic_command_slots():
+    abi = dict(load="in", store="out", wait="sync", local="scratch")
+    controller = dict(channel="tag", ring_slots=2)
+
+    def check(*commands):
+        events = []
+        for pc, (name, channel, row) in enumerate(commands):
+            access = dict(memory="scratch", rows=[row, row + 1], columns=4)
+            effects = {"local_writes" if name == "in" else "local_reads": [access]}
+            events.append(dict(seq=pc, pc=pc, name=name, fields={"tag": channel}, effects=effects,
+                               reads={"ranges": [[0, 4]]}))
+        return atlas._dma_schedule(events, None, abi, controller)[0]
+
+    load = "in", 0, 2
+    wait = "sync", 0, 0
+    reader = "read", 0, 2
+    assert check(wait, load, ("read", 0, 3), wait, reader)[0]["wait"] == 3
+    with pytest.raises(ValueError, match="before DMA wait"):
+        check(load, ("sync", 1, 0), reader, wait)
+    with pytest.raises(ValueError, match="pending DMA"):
+        check(load)
+    with pytest.raises(ValueError, match="command slot"):
+        check(load, ("in", 1, 3), ("sync", 1, 0), ("in", 1, 3), wait)
+
+
 def test_branch_slot_and_stalls_are_checked_against_words():
     design = load_design(DESIGN)
     # BEQ x0, x0, +2 words. One ADDI delay slot, seven explicit cycles, ECALL.

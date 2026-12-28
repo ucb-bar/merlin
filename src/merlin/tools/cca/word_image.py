@@ -196,29 +196,46 @@ def _verify_map(word_map, physical, words, target, design):
     return rows
 
 
-def _dma_schedule(events, buffers, abi):
-    """Bind each transfer to a host interval, a physical VMEM range and its channel wait."""
+def _dma_schedule(events, buffers, abi, controller):
+    """Check channel retirement and local hazards. Bind host intervals when buffers are known."""
     transfers, pending, logical = [], {}, []
+    ring = controller.get("ring_slots")
+    field = controller["channel"]
     for event in events:
         name, pc = event["name"], event["pc"]
         if name == abi["wait"]:
-            channel = event["fields"]["channel"]
-            if channel not in pending:
-                raise ValueError(f"unmatched DMA wait at word {pc}")
-            pending.pop(channel)["wait"] = event["seq"]
+            channel = event["fields"][field]
+            if channel in pending:
+                pending.pop(channel)["wait"] = event["seq"]
+            continue
+        for side in ("local_reads", "local_writes"):
+            for access in event["effects"].get(side, ()):
+                if access["memory"] != abi["local"]:
+                    continue
+                start, end = access["rows"]
+                for channel, transfer in pending.items():
+                    if side == "local_reads" and transfer["direction"] == "write":
+                        continue
+                    lo, hi = transfer["local_rows"]
+                    if start < hi and lo < end:
+                        raise ValueError(f"word {pc} uses local rows before DMA wait on channel {channel}")
         if name not in (abi["load"], abi["store"]):
             continue
         read = name == abi["load"]
-        channel = event["fields"]["channel"]
+        channel = event["fields"][field]
+        if ring and len(transfers) >= ring and "wait" not in transfers[-ring]:
+            raise ValueError(f"word {pc} reuses a DMA command slot before its channel wait")
         access = event.get("reads") if read else event["effects"].get("host_writes")
         if (not access or len(access.get("ranges", [])) != 1 or access.get("relative_to") or channel in pending):
             raise ValueError(f"unresolved or overlapping DMA at word {pc}")
         lo, hi = access["ranges"][0]
-        matches = [k for k, v in buffers.items() if v["address"] <= lo < hi <= v["address"] + v["bytes"]]
-        if len(matches) != 1:
-            raise ValueError(f"DMA at word {pc} escapes the declared buffers")
-        tensor, = matches
-        address = buffers[tensor]["address"]
+        tensor, address = None, 0
+        if buffers is not None:
+            matches = [k for k, v in buffers.items() if v["address"] <= lo < hi <= v["address"] + v["bytes"]]
+            if len(matches) != 1:
+                raise ValueError(f"DMA at word {pc} escapes the declared buffers")
+            tensor, = matches
+            address = buffers[tensor]["address"]
         interval = (name, tensor, lo - address, hi - address)
         local, = event["effects"]["local_writes" if read else "local_reads"]
         if local["memory"] != abi["local"] or (local["rows"][1] - local["rows"][0]) * local["columns"] != hi - lo:
@@ -266,7 +283,8 @@ def bind(lifted, target, directory, *, emitter, compile_input=None):
         raise ValueError("emitter changed or the published physical program differs from its re-emission")
     rows = _verify_map(word_map, physical, image.words, target, design)
     sites = {site["pc"]: int(site["word"], 16) for site in lifted["sites"]}
-    transfers, dma = _dma_schedule(lifted["events"], buffers, abi)
+    controller = design.isa["controllers"][abi["wait"]]
+    transfers, dma = _dma_schedule(lifted["events"], buffers, abi, controller)
     tensors = {row["event"]: [row["tensor"]] for row in transfers}
     occurrences = []
     for event in lifted["events"]:
