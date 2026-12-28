@@ -110,6 +110,23 @@ def capture_blocks(design, report, mapping, tile, bounds, capture, development):
             scores = dot(query, key.transpose(-1, -2)).float() * self.scale
             return torch.softmax(scores, -1) @ value.float()
 
+    class GroupedAttention(torch.nn.Module):
+        """Independent queries per KV head. Expose the shared transpose in FX."""
+
+        def __init__(self, scale, groups, fanout):
+            super().__init__()
+            self.scale, self.groups, self.fanout = scale, groups, fanout
+
+        def forward(self, *args):
+            keys = tuple(key.transpose(-1, -2) for key in args[:self.groups])
+            values = args[self.groups:2 * self.groups]
+            queries = args[2 * self.groups:]
+            scores = tuple(dot(query, keys[i // self.fanout]) for i, query in enumerate(queries))
+            return tuple(
+                torch.softmax(score.float() * self.scale, -1) @ values[i // self.fanout].float()
+                for i, score in enumerate(scores)
+            )
+
     class Connected(torch.nn.Module):
         def __init__(self, shift, observe):
             super().__init__()
@@ -140,6 +157,18 @@ def capture_blocks(design, report, mapping, tile, bounds, capture, development):
         name = "attention_" + suffix
         capture("attention", name, Attention(scale), [(m, k), (s, k), (s, n)], bounds)
         sources[name] = source | {"kind": "mixed_attention", "scale": scale}
+        # A derived stress test. Two distinct keys and two readers per key
+        # are the minimum that distinguish row stacking from batched stacks.
+        # Change both query length and fan-out on the evaluation panel.
+        groups, fanout = 2, 2 if development else 3
+        if "rhs" in design.software["mappings"][mapping].get("retained_inputs", ()):
+            name = f"grouped_attention_{groups}x{fanout}_{suffix}"
+            shapes = [(s, k)] * groups + [(s, n)] * groups + [(m, k)] * (groups * fanout)
+            capture("attention", name, GroupedAttention(scale, groups, fanout), shapes, bounds)
+            sources[name] = source | {
+                "kind": "derived_grouped_attention", "scale": scale,
+                "groups": groups, "queries_per_group": fanout,
+            }
         if not bounded_signed_dot(design, mapping, s):
             continue
         # A separate numerical contract, never a substitution for float softmax.

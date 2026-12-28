@@ -2,7 +2,15 @@ Use `development_guides()` to list guides whose hardware requirements match the 
 
 Use `development_choices()` when it is listed to inspect the prepared development model's legal dispatches. Pass a site ID, such as `matmul_0`, for its alternatives and covers. For a capture with multiple phases, include `program`, such as `prefill`. Rewrites that change the graph require a fresh search. Compare candidates through numerical execution and timing before selecting a policy.
 
-Study configurations may supply public dispatch examples through this tool. Use their program names to inspect native INT8 readout, shared weights, and direct convolution. `requires_backend_support` lists discovered regions whose lowering still needs to be implemented.
+Inspect `connections_to_check` by site or program for producer exits, layout changes and other consumers. Check `admitted` on both routes. A source edge alone gives no permission to retain a value. Prove the layout, precision, lifetime and completion at the consumer, and preserve every observable use.
+
+Inspect `reductions_to_check` by program even when every placement site runs on the device. An unmatched reduction can have no site. Check the scalar body and input types before proposing a rewrite.
+
+Use `program` and `site` to inspect a public case. The first page samples different routes. Increment `page` while `has_next_page` is true. Check `component_covers` for search limits. `requires_backend_support` identifies regions missing a form or schedule in the initial backend. Implement and verify the lowering before declaring support.
+
+For tile residency, pass `program` and omit `site`. Page through `tile_residency` to inspect producer and consumer pairs separately from site choices.
+
+Compare the separate calls with grouped and split covers. `concat_bytes` is the input volume of logical concatenations. Inspect buffer copies, executed loads, fences and whole-program cycles to decide if grouping helps. A smaller dispatch count alone does not establish a gain.
 
 Use the same public case ID for inspection and replay. The source in `public-tests/` precedes placement. Check the outlined function in `development_witness(case=...)` and compare its ABI with your emitted loads and stores. For a collapsed view, the reassociation groups describe exactly which axes are merged. Flatten each group separately to preserve untouched axes. A plain contraction cannot verify a biased or narrowed result. Replay the actual biased case and check command evidence.
 

@@ -120,6 +120,73 @@ def _prepared_panels(environment, *, development, qualification):
                 verifier.check_study_panels(environment)
 
 
+def publish_dispatch_catalogs(study, supplied, destination):
+    """Generate public choices from the same fresh backend profile used for authoring."""
+    from merlin.agent.config import _oot
+    from merlin.contracts import load_design
+    from merlin.oot.repository import dispatch_catalog, scaffold
+
+    roles = declared_inputs(study)
+    profiles = set()
+    for config in load_study(study).run_configs:
+        raw = read_run_settings(config.path, variant=config.variant)
+        if "development" in raw.get("task", {}).get("tool_inputs", {}):
+            profiles.add(_oot(raw.get("oot"), Path))
+    if len(profiles) != 1:
+        raise ConfigError("catalog generation requires one shared development compiler profile")
+    profile, = profiles
+    if not profile or profile.extends or not profile.author_lowering:
+        raise ConfigError("catalog generation requires a fresh author-lowered compiler")
+    from merlin.oot.grading.input import design_path
+
+    spec = design_path(profile.target)
+    design = load_design(spec)
+    sources = {
+        "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": ("model", roles["development"]),
+        "MERLIN_DEVELOPMENT_WITNESS_CATALOG": ("witnesses", "MERLIN_PUBLIC_FRONTEND_BUNDLE"),
+    }
+    scaffold.create(destination, design=spec, target=profile.target, flavor=profile.flavor,
+                    levels=list(profile.levels), unit=profile.unit, input=profile.input,
+                    accepts=profile.accepts, dispatch_schedules=profile.dispatch_schedules,
+                    author_lowering=True, host_compilation=profile.host_compilation,
+                    outlined_dispatches=profile.outlined_dispatches, split_pipeline=profile.split_pipeline,
+                    output=profile.output)
+    generated = {}
+    for variable, (name, source) in sources.items():
+        if variable in roles["files"]:
+            bundle = supplied.get(source) or paths.env(source)
+            if not bundle:
+                raise ConfigError(f"catalog generation requires {source}")
+            directory, _ = dispatch_catalog.publish(bundle, design, destination, catalog=name)
+            generated[variable] = directory / "catalog.json"
+    return generated
+
+
+def _check_public_catalogs(environment, configs):
+    """Bind the proposed regions to the public programs and the initial backend."""
+    timing = environment.get("MERLIN_DEVELOPMENT_TIMING_WITNESSES")
+    public = json.loads(Path(timing).read_text()) if timing else None
+    frontend = environment.get("MERLIN_PUBLIC_FRONTEND_BUNDLE")
+    if public and frontend and sha256_file(Path(frontend) / "bundle.json") != public["bundle_sha256"]:
+        raise ValueError("public frontend and development timing bundles differ")
+    for key in ("MERLIN_DEVELOPMENT_DISPATCH_CATALOG", "MERLIN_DEVELOPMENT_WITNESS_CATALOG"):
+        if key not in environment:
+            continue
+        record = json.loads(Path(environment[key]).read_text())
+        if public and key == "MERLIN_DEVELOPMENT_WITNESS_CATALOG":
+            names = {name for cases in public["families"].values() for name in cases}
+            if record["bundle_sha256"] != public["bundle_sha256"] or set(record["programs"]) != names:
+                raise ValueError(f"{key} must cover the current development timing bundle")
+        for config in configs:
+            run = read_run_settings(config.path, variant=config.variant)
+            oot = run.get("oot", {})
+            if "development" not in run.get("task", {}).get("tool_inputs", {}) or not oot.get("author_lowering"):
+                continue
+            if (set(oot.get("accepts", ())) != set(record.get("scaffold_accepts", ()))
+                    or set(oot.get("dispatch_schedules", ())) != set(record.get("scaffold_schedules", ()))):
+                raise ValueError(f"{key} must match the initial dispatch forms and schedules of {config.name}")
+
+
 def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
     roles = declared_inputs(study)
     configs = load_study(study).run_configs
@@ -149,6 +216,7 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
             files[name] = tree_digest(path)
         else:
             files[name] = sha256_file(member)
+    _check_public_catalogs(environment, configs)
     distinct = None
     if bundles:
         training, held = bundles
@@ -203,19 +271,28 @@ def _panel_digest(variable, path, development_bundle, *, target=None):
         pinned(catalog.parent, {"path": "bundle/bundle.json", "sha256": panel["bundle_sha256"]})
     if variable not in {"MERLIN_DEVELOPMENT_DISPATCH_CATALOG", "MERLIN_DEVELOPMENT_WITNESS_CATALOG"}:
         return digest
-    from merlin.oot.repository.dispatch_catalog import SCHEMA, choices
+    from merlin.oot.repository.dispatch_catalog import SCHEMA, check_discovery, choices
 
     record = json.loads(path.read_text())
     if record.get("schema") != SCHEMA or not record.get("programs"):
         raise ValueError("expected a published development dispatch catalog")
-    if record.get("validation", {}).get("cpu_checked") is False:
+    check_discovery(record)
+    if record.get("validation", {}).get("cpu_checked") is not True:
         raise ValueError("the development dispatch catalog needs a CPU-checked baseline")
+    if target:
+        from merlin.contracts import load_design
+        from merlin.oot.grading.input import design_path
+
+        if record.get("design") != target or record.get("design_sha256") != load_design(design_path(target)).sha256:
+            raise ValueError(f"{variable} does not match the selected design spec. Regenerate the catalog.")
     if variable == "MERLIN_DEVELOPMENT_DISPATCH_CATALOG" and record.get("bundle_sha256") != development_bundle:
         raise ValueError("development dispatch catalog names a different model capture")
     for program, entry in record["programs"].items():
         if not entry.get("sha256", {}).get("search"):
             raise ValueError(f"{program}: development dispatch catalog has no search digest")
         _, search = choices(path.parent, record, program)
+        if target and any("total_covers" not in component for component in search["components"]):
+            raise ValueError(f"{program}: refresh the dispatch catalog with --refresh-dispatch")
         if search["selected"] != search["baseline"] or search.get("comparisons"):
             raise ValueError(f"{program}: development dispatch catalog must start from the untuned baseline")
     return digest

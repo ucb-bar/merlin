@@ -192,16 +192,36 @@ def agent_seed(seed: int | None) -> int:
     return SEED_SPACE + (PUBLIC_SEED if seed is None else seed) % SEED_SPACE
 
 
+@contextlib.contextmanager
+def _candidate(args):
+    """Run foreground checks with the same source exclusions as background grading."""
+    from merlin.agent.nodes.steps.snapshot import IGNORE
+    from merlin.common import cache
+    from merlin.oot.cli import _repo
+
+    repo = _repo(args)
+    if not (repo / "merlin-oot.json").is_file():
+        yield repo  # Let the checker diagnose the missing manifest.
+        return
+    with tempfile.TemporaryDirectory(dir=os.environ.get(SCRATCH_ENV) or None) as temp:
+        if Path(temp).resolve().is_relative_to(repo):
+            raise ValueError("the check snapshot needs scratch storage outside the compiler repository")
+        yield cache.copy_tree(repo, Path(temp) / "candidate", ignore=IGNORE)
+
+
 def _probe(args) -> int:
+    from copy import copy
     from merlin.oot.cli import _probe as probe
 
+    args = copy(args)
     args.seed, args.sandbox = agent_seed(args.seed), True
-    with _without(HIDDEN_ENV):
+    with _without(HIDDEN_ENV), _candidate(args) as repo:
+        args.repo = repo
         return probe(args)
 
 
 def _offload(args) -> int:
-    from merlin.oot.cli import _families, _repo
+    from merlin.oot.cli import _families
     from merlin.oot.grading import offload
 
     if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= MAX_DIM:
@@ -209,9 +229,10 @@ def _offload(args) -> int:
         return 2
     with _without(HIDDEN_ENV), tempfile.TemporaryDirectory(dir=os.environ.get(SCRATCH_ENV)) as temp:
         try:
-            report = offload.offload(_repo(args), count=args.count, seed=agent_seed(args.seed),
-                                     families=_families(args), sandbox=True, out=Path(temp),
-                                     timeout_s=TIMEOUT_S, max_dim=args.max_dim)
+            with _candidate(args) as repo:
+                report = offload.offload(repo, count=args.count, seed=agent_seed(args.seed),
+                                         families=_families(args), sandbox=True, out=Path(temp),
+                                         timeout_s=TIMEOUT_S, max_dim=args.max_dim)
         except (offload.ToolsMissing, RuntimeError, ValueError) as exc:
             print(f"error: {exc}")
             return 2
@@ -256,10 +277,10 @@ def _run(args) -> int:
             print(f"error: cannot create output directory: {exc}")
             return 2
     jobs = execution.jobs_for(args.count)
-    with _without(HIDDEN_ENV):
+    with _without(HIDDEN_ENV), _candidate(args) as repo:
         try:
             report = cpu.run_at(
-                cpu.priority(cpu_pool.CHECK), execution.run, _repo(args), cpus=jobs, label=f"oot_run {out.name}",
+                cpu.priority(cpu_pool.CHECK), execution.run, repo, cpus=jobs, label=f"oot_run {out.name}",
                 count=args.count, seed=agent_seed(args.seed), families=_families(args), sandbox=True, out=out,
                 timeout_s=TIMEOUT_S, max_dim=args.max_dim, isa=args.isa, jobs=jobs, **_simulator(args),
             )  # fmt: skip

@@ -216,7 +216,10 @@ def preview(settings):
         configurations.append({
             "id": grant.id,
             "tools": list(grant.names),
-            "stages": {s["name"]: s["tiers"] for s in run["stages"]},
+            "stages": {
+                s["name"]: [*s["tiers"], *(["<prepared timing families>"] if "timing_families" in s else [])]
+                for s in run["stages"]
+            },
             "final": [tier["name"] for tier in tiers if tier.get("final")],
         })
     from merlin.contracts import load_design

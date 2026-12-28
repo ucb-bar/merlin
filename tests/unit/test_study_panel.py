@@ -4,8 +4,33 @@ from merlin.testgen.workload.study_dataflow import attention_chains
 from merlin.testgen.workload.study_geometry import attention_candidates, landmarks, matmul_geometry, operand_obligation, shape_probes
 from merlin.testgen.workload.study_operators import attention_products, compact_geometry, convolution_options
 from merlin.testgen.workload.study_panel import _cover, _shapes
-from merlin.testgen.workload.study_precision import choose_schedules
+from merlin.testgen.workload.study_precision import choose_schedules, dense_holdout
 from merlin.testgen.workload.study_timing import _shared_witness_shapes, _witness_weight_boundary
+
+
+def test_dense_holdout_avoids_visible_geometry_on_every_axis():
+    from pathlib import Path
+
+    from merlin.contracts import load_design
+
+    design = load_design(Path(__file__).parents[2] / "examples/designs/gemmini/spec")
+    mapping = next(iter(design.software["mappings"]))
+    m, n, k = design.software["mappings"][mapping]["tile"]
+    tile = (m, k, n)
+    visible = (3 * tile[0] + 1, *tile[1:])
+    report = {
+        "functional_mapping_contracts": [{"mapping": mapping, "tile_mkn": tile}],
+        "performance_candidates": {
+            "seen": {"mapping": mapping, "shape_mkn": visible, "application_occurrences": 1},
+        },
+    }
+    holdout = dense_holdout(design, report)
+    cases = holdout["performance_candidates"]
+    assert set(holdout["performance_cover"]["selected_cases"]) == set(cases)
+    assert {(c["axis"], c["offset"]) for c in cases.values()} == {
+        (axis, offset) for axis in "mkn" for offset in (-1, 1)
+    }
+    assert visible not in {tuple(c["shape_mkn"]) for c in cases.values()}
 
 
 def test_boundary_candidates_use_padded_extents_and_buffer_occupancy():

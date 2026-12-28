@@ -365,8 +365,8 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
 
         for run in runs[::study.repeats]:
             config = arm_config(study, run.experiment, study.out / "_plan")
-            stages.load(config.source, config)
-            for tier in config.tiers:
+            expanded = stages.load(config.source, config)
+            for tier in expanded.base.tiers:
                 if "grade-panel" in tier.argv:
                     for variable, path in required_inputs(tier.argv, tier.cwd):
                         if not path or not path.is_file():

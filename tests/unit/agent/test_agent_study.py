@@ -307,22 +307,26 @@ def test_prepared_study_rejects_stale_inputs(tmp_path, monkeypatch):
 
 
 def test_preflight_requires_an_untuned_development_catalog(tmp_path):
-    from merlin.oot.repository.dispatch_catalog import SCHEMA
+    from merlin.oot.repository.dispatch_catalog import SCHEMA, discovery_digest
 
     search = tmp_path / "dispatch-search.json"
     catalog = tmp_path / "catalog.json"
     record = {"program_key": "program", "baseline": ["raw"], "selected": ["raw"], "comparisons": [],
               "trial_queue": [], "components": []}
 
-    def write_catalog():
+    def write_catalog(digest=discovery_digest()):
         search.write_text(json.dumps(record))
-        catalog.write_text(json.dumps({"schema": SCHEMA, "bundle_sha256": "capture",
+        catalog.write_text(json.dumps({"schema": SCHEMA, "bundle_sha256": "capture", "validation": {"cpu_checked": True},
+                                      "discovery_sha256": digest,
                                       "programs": {"forward": {"program_key": "program", "search": search.name,
                                                                "sha256": {"search": sha256_file(search)}}}}))
 
     write_catalog()
     variable = "MERLIN_DEVELOPMENT_DISPATCH_CATALOG"
     assert _panel_digest(variable, catalog, "capture") == sha256_file(catalog)
+    write_catalog("0" * 64)
+    with raises(ValueError, contains="--refresh-dispatch"):
+        _panel_digest(variable, catalog, "capture")
     for changes in ({"selected": ["fused"]}, {"selected": ["raw"], "comparisons": [{"cycles": 42}]}):
         record.update(changes)
         write_catalog()
@@ -661,3 +665,28 @@ def test_smaller_study_reuses_only_its_declared_inputs(tmp_path):
     assert reusable_inputs(config, receipt) == {"PUBLIC": str(tmp_path / "visible")}
     with pytest.raises(ValueError, match="undeclared"):
         resolve_inputs(config, {"PRIVATE": "grader"})
+
+
+def test_public_witnesses_require_same_capture_programs_and_backend(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.agent import preflight
+
+    timing = tmp_path / "panel.json"
+    timing.write_text(json.dumps({"bundle_sha256": "new", "families": {"scores": ["a", "b"]}}))
+    catalog = tmp_path / "catalog.json"
+    environment = {"MERLIN_DEVELOPMENT_TIMING_WITNESSES": str(timing),
+                   "MERLIN_DEVELOPMENT_WITNESS_CATALOG": str(catalog)}
+    config = SimpleNamespace(path=tmp_path, variant=None, name="compiler")
+    run = {"task": {"tool_inputs": {"development": {}}},
+           "oot": {"author_lowering": True, "accepts": ["dispatch_batched"], "dispatch_schedules": ["window"]}}
+    monkeypatch.setattr(preflight, "read_run_settings", lambda *args, **kwargs: run)
+    record = {"programs": {"a": {}, "b": {}}, "bundle_sha256": "new",
+              "scaffold_accepts": ["dispatch_batched"], "scaffold_schedules": ["window"]}
+    catalog.write_text(json.dumps(record))
+    preflight._check_public_catalogs(environment, [config])
+    for change in ({"programs": {"a": {}}}, {"bundle_sha256": "old"},
+                   {"scaffold_accepts": ["dispatch"]}, {"scaffold_schedules": []}):
+        catalog.write_text(json.dumps(record | change))
+        with pytest.raises(ValueError, match="MERLIN_DEVELOPMENT_WITNESS_CATALOG"):
+            preflight._check_public_catalogs(environment, [config])

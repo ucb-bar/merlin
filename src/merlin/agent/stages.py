@@ -201,11 +201,13 @@ def load(path: Path, base: RunConfig) -> Plan:
     workflow = None
     from merlin.agent.workflow import automatic
 
-    if any(isinstance(item, dict) and automatic(item.get("specialists")) for item in items):
-        from merlin.agent.workflow import derive
+    prepared = any(isinstance(item, dict) and "timing_families" in item for item in items)
+    if prepared or any(isinstance(item, dict) and automatic(item.get("specialists")) for item in items):
+        from merlin.agent.workflow import derive, prepared_scores
 
         try:
-            base, items, workflow = derive(base, items)
+            expand = prepared_scores if prepared else derive
+            base, items, workflow = expand(base, items)
         except (OSError, KeyError, TypeError, ValueError) as exc:
             raise ConfigError(f"cannot derive compiler workflow: {exc}") from exc
     stages = tuple(_stage(item, i, base) for i, item in enumerate(items))

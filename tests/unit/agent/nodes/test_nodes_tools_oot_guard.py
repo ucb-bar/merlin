@@ -9,6 +9,19 @@ from merlin.agent.config import ConfigError, load_config
 from merlin.agent.nodes.tools import oot
 
 
+def test_foreground_checks_exclude_unsnapshotted_debug_files(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    (root / ".tmp").mkdir(parents=True)
+    (root / ".tmp/context.json").write_text("workspace only")
+    (root / "merlin-oot.json").write_text("{}")
+    monkeypatch.setenv("MERLIN_AGENT_SCRATCH", str(tmp_path))
+    with oot._candidate(argparse.Namespace(repo=root)) as candidate:
+        assert (candidate / "merlin-oot.json").is_file()
+        assert not (candidate / ".tmp").exists()
+    assert not candidate.exists()
+    assert (root / ".tmp/context.json").is_file()
+
+
 def test_agent_probe_is_sandboxed_in_its_own_seed_space(monkeypatch):
     seen = {}
 

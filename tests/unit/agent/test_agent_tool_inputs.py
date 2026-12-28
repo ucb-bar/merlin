@@ -352,6 +352,25 @@ def test_an_input_the_task_hands_the_author_stays_readable_when_a_tool_takes_it_
     assert public not in deny and hidden / "facts" in deny
 
 
+def test_grader_identity_tracks_code_instead_of_live_jobs(tmp_path, monkeypatch):
+    from merlin.agent import architect
+    from merlin.agent.config import GradeTier
+
+    code = tmp_path / "merlin"
+    code.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(architect, "merlin_source", lambda: code)
+    tiers = [GradeTier("panel", ("{python}", "-m", "merlin.oot", "grade-panel"), work),
+             GradeTier("custom", ("python", "grade.py"), work)]
+    before = architect.grader_digests(tiers)
+    (work / "waiter").touch()
+    during = architect.grader_digests(tiers)
+    assert before["panel"] == during["panel"] and before["custom"] != during["custom"]
+    (code / "grade.py").write_text("raise ValueError")
+    assert during["panel"] != architect.grader_digests(tiers)["panel"]
+
+
 def test_the_grant_and_the_experiment_record_carry_each_inputs_digest(tmp_path):
     hidden, bound = _bound(tmp_path)
     arch = _architect(tmp_path, 4, bound, [(RIGHT, TurnStatus.COMPLETED, report("done"))])
@@ -504,6 +523,15 @@ def test_doctor_probes_call_the_real_broker(tmp_path, facts):
     (tmp_path / "cca.json").write_text(json.dumps({"schema": "wrong"}))
     bad = doctor._probe_cca({"target": tmp_path / "cca.json", "facts": facts}, (tmp_path,))
     assert bad.status == "fail" and "merlin.cca_target" in bad.detail
+
+
+def test_native_grader_requires_a_linker_before_authoring(tmp_path, monkeypatch):
+    from merlin.agent import doctor
+
+    monkeypatch.setenv("MERLIN_EXT_CHIPYARD", str(tmp_path))
+    monkeypatch.setenv("RISCV", str(tmp_path))
+    check = doctor._grader_python(native=True)
+    assert check.status == "fail" and "MERLIN_EXT_CHIPYARD" in check.detail
 
 
 def test_doctor_checks_the_bundle_a_model_tier_names(tmp_path, monkeypatch):

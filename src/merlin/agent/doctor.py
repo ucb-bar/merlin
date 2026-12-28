@@ -166,7 +166,7 @@ def _sandbox() -> Check:
     return Check("sandbox hides Merlin's source", "ok", f"{source}: Permission denied inside the sandbox")
 
 
-def _grader_probe() -> None:
+def _grader_probe(*, native=False) -> None:
     """Exercise the symbolic input path in the exact interpreter used to grade."""
     from merlin.runtime.abi import signature
     from merlin.verification import reference, rows, whole_program
@@ -176,18 +176,23 @@ def _grader_probe() -> None:
     _, (result,) = rows.Tensors(reference.parse(source), inputs).run()
     if result.tolist() != [inputs.first[0], inputs.first[0] + 1] or not callable(rows.pairs):
         raise RuntimeError("symbolic verifier lost input identity")
+    if native:
+        from merlin.runtime.toolchain import Tools
+
+        Tools.find()
     print(json.dumps({"passed": True}))
 
 
-def _grader_python() -> Check:
+def _grader_python(*, native=False) -> Check:
     from merlin.agent.config import GradeTier
     from merlin.agent.nodes.steps.grade import CommandGrader
 
     with tempfile.TemporaryDirectory() as d:
         script = Path(d) / "imports.py"
-        script.write_text("from merlin.agent.doctor import _grader_probe\n_grader_probe()\n")
+        script.write_text(f"from merlin.agent.doctor import _grader_probe\n_grader_probe(native={native!r})\n")
         verdict = CommandGrader(GradeTier("doctor", ("{python}", str(script)), Path(d), 60)).grade(Path(d), 0, Path(d))
-    return Check("graders can import Merlin", "ok" if verdict.passed else "fail", verdict.error or sys.executable)
+    name = "panel grader toolchain" if native else "graders can import Merlin"
+    return Check(name, "ok" if verdict.passed else "fail", verdict.error or sys.executable)
 
 
 def _mlir() -> Check:
@@ -499,6 +504,11 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
     if config.compiler_profile:
         checks.append(_compiler_cmake(hidden_paths(config)))
     target = config.oot.target if config.oot else config.native_target
+    if (config.oot and config.oot.author_lowering
+            and any("merlin.oot" in t.argv and "grade-panel" in t.argv for t in config.tiers)):
+        # Fresh scaffolds use the default host profile. A pinned simulator
+        # alone does not supply the compiler and runtime used to link a panel.
+        checks.append(_grader_python(native=True))
     if target and any("cycle-approx" in tier.argv for tier in config.tiers):
         from merlin.oot.engines import ToolsMissing, select
 

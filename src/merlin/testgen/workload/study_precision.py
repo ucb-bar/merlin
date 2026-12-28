@@ -159,7 +159,7 @@ def dense_holdout(design, report):
                         continue
                     if not bounded_signed_dot(design, mapping, shape[1]):
                         continue
-                    key = f"holdout:{mapping}:{'x'.join(map(str, shape))}"
+                    key = f"{mapping}:{'x'.join(map(str, shape))}"
                     picked.add(shape)
                     cases[key] = {"mapping": mapping, "shape_mkn": shape, "anchor": anchor,
                                   "axis": axis, "boundary": center, "offset": direction}

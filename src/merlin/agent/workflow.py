@@ -188,6 +188,59 @@ def _public_gate(name, example):
     )
 
 
+def _measurement(name, reference, *, peak):
+    """Only speedup studies need a baseline for each discovered family."""
+    return GradeTier(
+        f"{name}-speed",
+        ("{python}", "-m", "merlin.oot", "grade-panel", "--kind", "performance",
+         "--family", name, "--runtime-evidence", "--require-reusable-plan",
+         *(() if peak else ("--catalog-baseline",)),
+         "--fidelity", "cycle-approx", "--timeout", "900", "--verdict"),
+        reference.cwd,
+        timeout_s=reference.timeout_s,
+        measure=True,
+    )
+
+
+def prepared_scores(base, items):
+    """Bind one common objective for all levels without granting authors access to the panels."""
+    if len(items) != 1 or items[0].get("timing_families") != "prepared":
+        raise ConfigError("timing_families requires one construction stage and a prepared panel")
+    item = dict(items[0])
+    item.pop("timing_families")
+    objective = dict(item["objective"])
+    if objective.get("metric") != "peak_percent":
+        raise ConfigError("prepared timing families require a peak_percent objective")
+    public = env("MERLIN_DEVELOPMENT_TIMING_WITNESSES")
+    if not public:
+        raise ConfigError("prepare MERLIN_DEVELOPMENT_TIMING_WITNESSES for the timing objective")
+    design = load_design(base.inputs["DESIGN"])
+    groups = evidence(Path(public), design)
+    if not groups:
+        raise ConfigError("no prepared public timing families")
+    # Keep the separate dense proof and application objectives. Replace all
+    # inherited family defaults, including any absent from this design.
+    tiers = [t for t in base.tiers if not (
+        t.measure and "grade-panel" in t.argv and _arg(t, "--kind") == "performance"
+    )]
+    reference = next((t for t in tiers if t.name == objective["tier"] and t.measure), None)
+    if reference is None:
+        raise ConfigError("prepared scores need a primary measurement outside the timing panel")
+    scores = []
+    for name, details in groups.items():
+        tier = _measurement(name, reference, peak=True)
+        tiers.append(tier)
+        scores.append(tier.name)
+        details.update(measure=tier.name, evidence_tiers=[])
+    objective["also"] = [*objective.get("also", []), *scores]
+    item.update(tiers=[*item["tiers"], *scores], objective=objective)
+    expanded = dataclasses.replace(base, tiers=tuple(tiers))
+    expanded.validate()
+    report = dict(target=design.name, design_sha256=design.sha256, families=groups,
+                  public_sha256=sha256_file(Path(public)))
+    return expanded, [item], report
+
+
 def _check_dense(design, dense, bundle):
     """A panel may predate a spec edit. Reconcile its actual operand contracts."""
     programs = {
@@ -291,31 +344,7 @@ def derive(base, items):
     roles, early = {}, {}
     for name, details in groups.items():
         if name not in measures:
-            # Only speedup studies need a baseline for each discovered family.
-            tier = GradeTier(
-                f"{name}-speed",
-                (
-                    "{python}",
-                    "-m",
-                    "merlin.oot",
-                    "grade-panel",
-                    "--kind",
-                    "performance",
-                    "--family",
-                    name,
-                    "--runtime-evidence",
-                    "--require-reusable-plan",
-                    *(() if peak else ("--catalog-baseline",)),
-                    "--fidelity",
-                    "cycle-approx",
-                    "--timeout",
-                    "900",
-                    "--verdict",
-                ),
-                reference.cwd,
-                timeout_s=reference.timeout_s,
-                measure=True,
-            )
+            tier = _measurement(name, reference, peak=peak)
             tiers.append(tier)
             measures[name] = tier
         if not dedicated.get(name):
@@ -417,7 +446,8 @@ def pin(config, environment):
     from merlin.oot.grading import measurement, panel
 
     settings = read_run_settings(config.path, variant=config.variant)
-    if not any(automatic(row.get("specialists")) for row in settings.get("stages", ())):
+    if not any(automatic(row.get("specialists")) or "timing_families" in row
+               for row in settings.get("stages", ())):
         return None
     with patch.dict(os.environ, environment):
         base = load_config(config.path, variant=config.variant)
@@ -428,7 +458,9 @@ def pin(config, environment):
         if (
             catalog.get("design_sha256") != report["design_sha256"]
             or catalog.get("target") != report["target"]
+            or catalog.get("development")
             or set(catalog["families"]) != set(report["families"]) - {"dense"}
+            or any(not isinstance(names, list) or not names for names in catalog["families"].values())
         ):
             raise ConfigError(
                 "public and scored timing families must match the selected spec"

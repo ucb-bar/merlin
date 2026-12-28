@@ -18,6 +18,10 @@ In the [fresh studies](../examples/experiments/README.md#compare-compiler-levels
 
 EL1 and EL2 share a driver loop, public workloads, grading gates and authoring budget. EL2 also gets the frontend, host path and a self-test tool. Use this comparison for the cost of building a working compiler. To measure one optimization, start both authors from the same qualified compiler and vary one grant.
 
+The level studies score dense contractions, model blocks and every timing family in the prepared public panel. Preparation checks the family names against the private scoring panel and records them in `workflow.json`. Adding a family needs a public witness and a scored case. The full functional roster runs after freeze, separate from the shorter development checks.
+
+For a fresh compiler with the development tool, add `--refresh-dispatch` to `merlin agent prepare`. Use a new output directory. This rebuilds both CPU-checked catalogs from the initial backend settings, the public model and the public timing bundle. Preparation rejects stale program lists, changed design or compiler sources and incompatible backend forms. In `development_choices`, inspect `component_covers` to see how much of the search was listed. Use `page` to reach later alternatives. [Dispatch selection](dispatch-selection.md) explains the counts and replay controls.
+
 ## Pick the comparison
 
 | Question | Hold fixed | Change |

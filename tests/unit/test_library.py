@@ -266,6 +266,8 @@ def test_each_level_preserves_the_common_grader_and_only_its_own_tools():
         assert study["arms"][0]["level"] == level
         assert (study["repeats"], study["authoring_seconds"], study["cpu_budget"]) == (3, 14400, 15)
         assert study["run"]["grader"] == runs[0]["grader"]
+        full, = (tier for tier in study["run"]["grader"]["tiers"] if "--all-functional" in tier["argv"])
+        assert full["final"] and full["name"] not in study["run"]["stages"][0]["tiers"]
         assert study["run"]["stages"] == runs[0]["stages"]
         assert ("MERLIN_EXPERT_CATALOG" in study["preparation"]["files"]) == (level == 4)
         assert ("cca" in study["run"]["task"].get("tool_inputs", {})) == (level == 4)

@@ -264,6 +264,12 @@ def _prepare(args: argparse.Namespace) -> int:
                 raise ConfigError("dense preparation requires a fresh --out directory")
             generated = materialize(dense, study, args.out.resolve() / "dense")
             supplied.update(generated)
+        if args.refresh_dispatch:
+            from merlin.agent.preflight import publish_dispatch_catalogs
+
+            catalogs = publish_dispatch_catalogs(study, supplied, args.out.resolve() / "dispatch")
+            generated.update(catalogs)
+            supplied.update(catalogs)
         environment = resolve_inputs(study, supplied)
         args.out.mkdir(parents=True, exist_ok=True)
         argv = [sys.executable, "-m", "merlin.agent", "doctor", str(study)]
@@ -524,6 +530,8 @@ def register(commands) -> None:
     workflow.set_defaults(func=_workflow)
     prepare.add_argument("study", type=Path)
     prepare.add_argument("--reuse-inputs", type=Path, help="reuse paths from prep.json and recheck every input")
+    prepare.add_argument("--refresh-dispatch", action="store_true",
+                         help="rebuild CPU-checked public catalogs from the initial compiler profile")
     prepare.add_argument("--input", action="append", default=[], metavar="NAME=PATH")
     prepare.add_argument("--out", type=Path, help="exact directory, overriding the study output policy")
     prepare.set_defaults(func=_prepare)

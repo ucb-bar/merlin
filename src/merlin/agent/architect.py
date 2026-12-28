@@ -52,7 +52,7 @@ from merlin.agent.codex import Runner, create_runner
 from merlin.agent.codex import version as codex_version
 from merlin.agent.codex.tools import Toolset, install_skills
 from merlin.agent.codex.transcript import write_json
-from merlin.agent.config import RunConfig
+from merlin.agent.config import GradeTier, RunConfig
 from merlin.agent.experiments import Grant
 from merlin.agent.loops import Loop
 from merlin.agent.nodes.steps import snapshot as snapshots
@@ -116,6 +116,23 @@ LIBRARY_PACKAGES = frozenset({"__init__.py", "common", "compiler", "contracts", 
 def merlin_source() -> Path:
     """The Merlin package directory, hidden from agents so levels and ablations hold."""
     return Path(importlib.import_module("merlin").__file__).resolve().parent
+
+
+def grader_digests(tiers: Sequence[GradeTier]) -> dict[str, str | None]:
+    """Identify built-in graders by their code. Their cwd can contain live jobs."""
+    result = {}
+    builtin = None
+    for tier in tiers:
+        if tier.argv[1:3] != ("-m", "merlin.oot"):
+            result[tier.name] = provenance.digest(tier.cwd)
+            continue
+        if builtin is None:
+            root = merlin_source()
+            # The two library directories can be symlinks in a checkout.
+            paths = (root, root / "compiler/global_opt", root / "compiler/target")
+            builtin = provenance.text_digest(json.dumps([provenance.digest(path) for path in paths]))
+        result[tier.name] = builtin
+    return result
 
 
 def library_hidden(library: Path, readable: set[Path]) -> list[Path]:
@@ -900,7 +917,7 @@ class Architect:
             "passed": None,
             "fraction": None,
             "seed": self.config.eval_seed,
-            "graders": {t.name: provenance.digest(t.cwd) for t in self.final_tiers},
+            "graders": grader_digests(self.final_tiers),
             "commit": None,
             "round": None,
             "artifacts": [],
@@ -1066,6 +1083,7 @@ class Architect:
             flags.append(f"--max-rounds {cfg.budget.max_rounds}")
         if cfg.source_variant is not None:
             flags += [f"--variant {cfg.source_variant}"]
+        digests = grader_digests(cfg.tiers)
         grader = [
             {
                 "name": t.name,
@@ -1073,7 +1091,7 @@ class Architect:
                 "timeout_s": t.timeout_s,
                 "final": t.final,
                 "advisory": t.advisory,
-                "directory_sha256": provenance.digest(t.cwd),
+                "source_sha256": digests[t.name],
             }
             for t in cfg.tiers
         ]

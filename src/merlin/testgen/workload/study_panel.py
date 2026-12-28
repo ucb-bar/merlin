@@ -454,7 +454,7 @@ def run(args):
 
         holdout = dense_holdout(design, report)
         receipt = emit_kernels(design, holdout, args.emit_dense_holdout)
-        write_pretty_json(args.emit_dense_holdout / "panel.json", holdout)
+        write_pretty_json(args.emit_dense_holdout / "holdout.json", holdout)
         print(f"{len(receipt['programs'])} checked PyTorch dense holdout probes in {args.emit_dense_holdout}")
     if args.emit_operators:
         from merlin.testgen.workload.study_operators import emit_operators

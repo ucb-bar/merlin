@@ -76,6 +76,51 @@ def test_public_only(timing):
         path.write_text(json.dumps(r))
 
 
+def test_fresh_levels_score_the_same_prepared_families(timing, monkeypatch):
+    from merlin.agent import stages
+    from merlin.agent.config import load_config
+    from merlin.agent.study import load_study
+
+    path, _ = timing
+    root = DESIGNS.parent / "experiments/full"
+    monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", "gemmini")
+    design = load_design(DESIGNS / "gemmini/spec")
+    public = json.loads(path.read_text())
+    public.update(target=design.name, design_sha256=design.sha256,
+                  families={"projection": ["a"], "new-family": ["b"]})
+    path.write_text(json.dumps(public))
+    scored = path.parent / "scored"
+    scored.mkdir()
+    catalog = scored / "panel.json"
+    private = dict(public, development=False, families={"projection": ["hidden"], "new-family": ["held"]})
+    catalog.write_text(json.dumps(private))
+    environment = {"MERLIN_DEVELOPMENT_TIMING_WITNESSES": str(path), "MERLIN_STUDY_TIMING_PANEL": str(scored)}
+    for key, value in environment.items():
+        monkeypatch.setenv(key, value)
+    for name in ("el1-native", "el2-framework", "el3-optimizer", "el4-experts"):
+        source = root / f"{name}.yaml"
+        cfg = load_config(source)
+        plan = stages.load(source, cfg)
+        stage, = plan.stages
+        assert stage.objective.tiers == ("model-development", "dense-speed", "new-family-speed", "projection-speed")
+        assert all(plan.tier(t).measure and t in stage.tiers for t in stage.objective.tiers)
+        assert plan.base.tool_inputs == cfg.tool_inputs
+        assert "hidden" not in json.dumps(plan.workflow)
+        assert {t.name for t in plan.base.tiers if t.measure} == set(stage.objective.tiers)
+        if name == "el1-native":
+            assert not cfg.bound("development")
+    config, = load_study(root / "el1-native.yaml").run_configs
+    assert workflow.pin(config, environment)["workflow"]["families"].keys() == public["families"].keys()
+    private["families"]["projection"] = []
+    catalog.write_text(json.dumps(private))
+    with pytest.raises(ConfigError, match="public and scored"):
+        workflow.pin(config, environment)
+    private["families"].pop("projection")
+    catalog.write_text(json.dumps(private))
+    with pytest.raises(ConfigError, match="public and scored"):
+        workflow.pin(config, environment)
+
+
 def test_timing_only_derivation(timing):
     path, design = timing
 

@@ -4,7 +4,7 @@ from os.path import relpath
 from pathlib import Path
 
 from merlin.common.digest import canonical_sha256, sha256_file, write_pretty_json
-from merlin.oot.repository.dispatch_catalog import choices, publish, read_catalog, replay, tune
+from merlin.oot.repository.dispatch_catalog import choices, discovery_digest, publish, read_catalog, replay, tune
 from merlin.oot.repository.hooks import PLAN
 
 
@@ -21,7 +21,7 @@ def emit_fusion(design, report, repository, destination, *, bundles=(), elements
     captured.extend((path, sha256_file(Path(path) / "bundle.json")) for path in bundles)
     receipts = {}
     plan = Path(repository) / PLAN
-    configuration = canonical_sha256([design.sha256, sorted(elements), limit, verify_cpu,
+    configuration = canonical_sha256([design.sha256, discovery_digest(), sorted(elements), limit, verify_cpu,
                                       sha256_file(plan) if plan.is_file() else None])[:8]
     output = {"schema": "merlin.study.fusion.v1", "study_panel_sha256": canonical_sha256(report),
               "replay_budget_per_program": replay_budget, "catalogs": receipts, "finished": False}
@@ -53,11 +53,13 @@ def emit_fusion(design, report, repository, destination, *, bundles=(), elements
             options, search = choices(catalog, index, program)
             measurable |= bool(options)
             published = index["programs"][program]
-            row = {"covers": len(search["components"]), "choices": options, "verified": [],
+            row = {"choices": options, "verified": [],
                    "complete": published["components_complete_for_candidates"],
                    "refusals": search.get("refusals", []),
                    **{field: published[field] for field in ("source_sites", "device_sites", "host_sites",
-                      "candidate_regions", "connected_regions", "conditional_candidates", "bound_tiles",
+                      "candidate_regions", "conditional_candidates", "bound_tiles",
+                      "components", "listed_component_covers", "capped_components", "multi_op_regions",
+                      "multi_site_regions", "sites_with_device_alternatives",
                       "rule_partitions_complete", "components_complete_for_candidates")}}
             receipt["programs"][program] = row
             for option in options[:replay_budget]:

@@ -29,12 +29,12 @@ run:
       layer-forms: {gate_group: correctness}
   stages:
     - name: construction
-      tiers: [functional-panel, offload, rtl-checks, layer-forms, dense-speed, convolution-speed,
-              int8-readout-speed, shared-projection-speed, model-development]
+      timing_families: prepared
+      tiers: [functional-panel, offload, rtl-checks, layer-forms, dense-speed, model-development]
       objective:
         metric: peak_percent
         tier: model-development
-        also: [dense-speed, convolution-speed, int8-readout-speed, shared-projection-speed]
+        also: [dense-speed]
       repair: false
 
 runs:
