@@ -132,3 +132,34 @@ def test_legacy_bundle_profile_rejects_mismatched_access_map(tmp_path):
         dot.attributes["prov.aten"] = StringAttr("aten.convolution.default")
         match = _convolution(dot)
         assert (match and match[0]) == expected
+
+
+def test_repackaging_held_out_inputs_cannot_supply_sampling_evidence(tmp_path, monkeypatch):
+    import shutil
+
+    from merlin.testgen.workload.families import grading_profile
+
+    spec = write_design(app(["initial"]), tmp_path / "spec")
+    design = load_design(spec)
+    held = FIXTURES / "session-int8"
+    copy = shutil.copytree(held, tmp_path / "development")
+    manifest = copy / "bundle.json"
+    data = json.loads(manifest.read_text())
+    data["environment"]["threads"] += 1
+    write_pretty_json(manifest, data)
+    profile = workload_profile(design, [copy])
+    receipt = tmp_path / "profile.json"
+    write_pretty_json(receipt, profile)
+    monkeypatch.setenv("MERLIN_UNSEEN_BUNDLE", str(held))
+    monkeypatch.delenv("MERLIN_FAMILY_PROFILE", raising=False)
+    monkeypatch.delenv("MERLIN_FAMILY_BUNDLES", raising=False)
+    monkeypatch.setenv("MERLIN_DEVELOPMENT_BUNDLE", str(copy))
+    with pytest.raises(ValueError, match="held-out bundle"):
+        grading_profile(spec, design.name)
+    monkeypatch.setenv("MERLIN_FAMILY_PROFILE", str(receipt))
+    with pytest.raises(ValueError, match="held-out bundle"):
+        grading_profile(spec, design.name)
+    del profile["captures"][0]["phase_input_sha256s"]
+    write_pretty_json(receipt, profile)
+    with pytest.raises(ValueError, match="phase input hashes"):
+        grading_profile(spec, design.name)

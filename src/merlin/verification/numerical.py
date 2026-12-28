@@ -73,16 +73,26 @@ def read_npz(path: Path) -> dict[str, np.ndarray]:
         return {key: data[key] for key in data.files}
 
 
-def load_arguments(program) -> list[np.ndarray]:
+def load_arguments(program, *, inputs_only=False) -> list[np.ndarray]:
     """Read argument values in the order of an admitted frontend program."""
     files, values = {}, []
     for argument in program.arguments:
+        if inputs_only and argument.kind != "input":
+            continue
         ref = argument.tensor
         if ref.file not in files:
             read = read_safetensors if ref.file.endswith(".safetensors") else read_npz
             files[ref.file] = read(program.directory / ref.file)
         values.append(files[ref.file][ref.key])
     return values
+
+
+def phase_inputs(bundle):
+    """Hash the ordered input tensors independently of packaging, labels and weights."""
+    from merlin.common.digest import sha256_bytes
+
+    return {program.name: [sha256_bytes(value.tobytes()) for value in load_arguments(program, inputs_only=True)]
+            for program in bundle.programs}
 
 
 @dataclass

@@ -12,7 +12,7 @@ from merlin.api import load_bundle
 from merlin.common import paths
 from merlin.common.digest import sha256_bytes, sha256_file
 from merlin.common.text import identifier
-from merlin.verification.numerical import load_arguments
+from merlin.verification.numerical import phase_inputs as _phase_inputs
 
 BUNDLE_VARIABLES = ("MERLIN_DEVELOPMENT_BUNDLE", "MERLIN_QUALIFY_BUNDLE")
 PANEL_VARIABLES = {
@@ -153,9 +153,7 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
     if bundles:
         training, held = bundles
         _prepared_panels(environment, development=training, qualification=held)
-        distinct = _distinct_inputs(phase_inputs, bundles) and not set(
-            map(tuple, phase_inputs[training].values())
-        ).intersection(map(tuple, phase_inputs[held].values()))
+        distinct = _distinct_inputs(phase_inputs, bundles)
     from merlin.agent.workflow import pin
 
     workflows = {}
@@ -223,16 +221,11 @@ def _panel_digest(variable, path, development_bundle, *, target=None):
     return digest
 
 
-def _phase_inputs(bundle):
-    return {program.name: [sha256_bytes(tensor.tobytes()) for arg, tensor in
-                           zip(program.arguments, load_arguments(program), strict=True) if arg.kind == "input"]
-            for program in bundle.programs}
-
-
 def _distinct_inputs(phase_inputs, names=BUNDLE_VARIABLES):
     training, held = map(phase_inputs.get, names)
     return bool(training and held and training.keys() == held.keys()
-                and all(training[name] and held[name] and training[name] != held[name] for name in training))
+                and all(training.values()) and all(held.values())
+                and set(map(tuple, training.values())).isdisjoint(map(tuple, held.values())))
 
 
 def _prompt_digests(path, *, variant=None):
