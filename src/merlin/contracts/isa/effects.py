@@ -98,7 +98,9 @@ def bind_controls(instructions: list[Record], loops: Record) -> list[str]:
             referenced.update(node.id for node in ast.walk(ast.parse(str(expression), mode="eval"))
                               if isinstance(node, ast.Name))
         settings = [name for name in controls if name in referenced and name not in loops]
-        loop["configured_by"] = settings
+        if "configured_by" in loop and set(loop["configured_by"]) != set(settings):
+            raise ValueError("controller settings disagree with the ISA launch")
+        loop.setdefault("configured_by", settings)
         configured.update(settings)
     if active != configured.union(loops):
         raise ValueError(f"hardware controls and ISA disagree: {sorted(active ^ configured.union(loops))}")

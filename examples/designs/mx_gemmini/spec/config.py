@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 
 from merlin.contracts.hardware.configuration import RTL, configuration_record
+from merlin.contracts.hardware.images import BlockImage
 from merlin.contracts.hardware.profile import Profile, Selection
+from merlin.contracts.hardware.storage import SRAM, BankedMemory, KiB
 from merlin.contracts.isa.ports import HostPort
 from merlin.contracts.views import Configuration, Record
 
@@ -23,6 +25,16 @@ SCALE_DMA_BYTES = 32
 # and the host address alignment.
 DMA_MAX_BYTES = 64
 DMA_ALIGNED_TO = 1
+
+IMAGE = BlockImage(
+    namespace="mx_gemmini", model="spike-mx", revision_field="gemmini_revision",
+    layout="requant_scale_layout", scale_axes=("column_group", "row"),
+    ordered_outputs=dict(output_tile_major_bf16="physical16", tile_major_fp8="tiled8",
+                         group_major_e8m0_scales="group_major8"),
+    host_word_bytes=SCALE_DMA_BYTES, scale_word_bytes=8,
+)
+# Physical banks in the selected build. The sequencer owns logical placement.
+SCALE_MEMORY = BankedMemory(16 * KiB, banks=8, row_bytes=16, rtl="storage.ScalingFactorMem.subs")
 
 # The selected projection format and decoder layer.
 PROJECTION = "fp8"
@@ -61,60 +73,48 @@ class MxGemminiConfig:
         return 3 if self.mixed_products else 2
 
     @property
-    def scratchpad_bytes(self) -> int:
-        return (128 if self.dim == 4 else 256) * 1024
+    def scratchpad(self) -> BankedMemory:
+        capacity = (128 if self.dim == 4 else 256) * KiB
+        return BankedMemory(capacity, banks=4, row_bytes=self.dim, rtl="storage.ScratchpadBank.mem")
 
     @property
-    def scratchpad_rows(self) -> int:
-        return self.scratchpad_bytes // self.dim
+    def accumulator(self) -> SRAM:
+        # Each physical lane occupies eight bytes. The profile leaves the bank partition open.
+        return SRAM(64 * KiB, banks=None, row_bytes=8 * self.dim, rtl="storage.AsymmetricTwoPortSyncMem.banks")
 
     @property
     def row_bits(self) -> int:
-        return max(14, self.scratchpad_address_bits)
-
-    @property
-    def accumulator_bytes(self) -> int:
-        return 64 * 1024
-
-    @property
-    def accumulator_row_bytes(self) -> int:
-        # One 8-byte accumulator entry per lane.
-        return 8 * self.dim
-
-    @property
-    def accumulator_rows(self) -> int:
-        return self.accumulator_bytes // self.accumulator_row_bytes
-
-    @property
-    def bf16_results_per_row(self) -> int:
-        return self.accumulator_row_bytes // 2
-
-    @property
-    def scratchpad_address_bits(self) -> int:
-        return (self.scratchpad_rows - 1).bit_length()
-
-    @property
-    def vector_lanes(self) -> int:
-        return self.dim // 2
-
-    @property
-    def scratchpad_banks(self) -> int:
-        return 4
-
-    @property
-    def bank_bytes(self) -> int:
-        return self.scratchpad_rows * self.dim // self.scratchpad_banks
+        return max(14, self.scratchpad.address_bits)
 
 
 CONFIG = MxGemminiConfig()
 
 
+def loop_resources(cfg: MxGemminiConfig, elements_per_byte: int) -> Record:
+    """Physical constraints. The compiler chooses tiling, issue order and buffer reuse."""
+    return dict(
+        contiguous_operands=True,
+        m_and_n_multiple=cfg.dim * elements_per_byte,
+        m_and_n_multiple_of_eight=True,
+        k_multiple=SCALE_BLOCK,
+        scale_layouts=dict(a=f"[K/{SCALE_BLOCK}][M]", b=f"[K/{SCALE_BLOCK}][N]"),
+        buffer_alignment=dict(scales_and_luts_bytes=8, bf16_output_bytes=2),
+        loop_storage=dict(
+            scratchpad_halves=2, accumulator_halves=2,
+            scale_elements_per_half=cfg.scale_elements_per_half,
+            codebook_tables_per_half=cfg.codebooks_per_half,
+        ),
+        row_pitch_bytes=dict(a="K", b="N // elements_per_byte", store="2 * elements_per_byte * N"),
+    )
+
+
 def configuration(cfg: MxGemminiConfig, *, native_projection: Record) -> Configuration:
     """Selected parameters, named constants and the source parameter domain."""
+    spad, acc = cfg.scratchpad, cfg.accumulator
     geometry = dict(
         mesh_dim=cfg.dim, projection=PROJECTION, model=MODEL, scale_block=SCALE_BLOCK,
-        scratchpad_rows=cfg.scratchpad_rows, row_address_bits=cfg.row_bits,
-        accumulator_rows=cfg.accumulator_rows,
+        scratchpad_rows=spad.rows, row_address_bits=cfg.row_bits,
+        accumulator_rows=acc.rows,
     )
     return configuration_record(
         "mx_gemmini",
@@ -122,12 +122,12 @@ def configuration(cfg: MxGemminiConfig, *, native_projection: Record) -> Configu
         export_parameters=geometry,
         domains=dict(mesh_dim=(4, 8, 16, 32)),
         xlen=XLEN, rocc_opcode=ROCC_OPCODE, dma_max_bytes=DMA_MAX_BYTES, dma_aligned_to=DMA_ALIGNED_TO,
-        scratchpad_bytes=cfg.scratchpad_bytes, scratchpad_banks=cfg.scratchpad_banks,
-        scratchpad_bank_bytes=cfg.bank_bytes, vector_lanes=cfg.vector_lanes,
-        scratchpad_address_bits=cfg.scratchpad_address_bits, codebook_tables=cfg.codebook_tables,
+        scratchpad_bytes=spad.size, scratchpad_banks=spad.banks,
+        scratchpad_bank_bytes=spad.bank_bytes, vector_lanes=spad.lanes(16),
+        scratchpad_address_bits=spad.address_bits, codebook_tables=cfg.codebook_tables,
         codebooks_per_half=cfg.codebooks_per_half, mixed_products=cfg.mixed_products,
-        significand_fragment_bits=cfg.significand_fragment_bits, accumulator_bytes=cfg.accumulator_bytes,
-        accumulator_row_bytes=cfg.accumulator_row_bytes, bf16_results_per_row=cfg.bf16_results_per_row,
+        significand_fragment_bits=cfg.significand_fragment_bits, accumulator_bytes=acc.size,
+        accumulator_row_bytes=acc.row_bytes, bf16_results_per_row=acc.lanes(16),
         unresolved=(("Instruction field widths describe this selected snapshot. "
                      "Regenerate and qualify the catalog before selecting another configuration."),),
     )
@@ -160,7 +160,7 @@ def select_vpu(record: Record, cfg: MxGemminiConfig, profile: Record) -> Selecti
     vpu = resources.get("vpu_config")
     if (not isinstance(vpu, dict) or type(vpu.get("units")) is not int or vpu["units"] < 1
             or scratchpad["address_unit"]["bytes"] != cfg.dim
-            or cfg.scratchpad_rows * cfg.dim != scratchpad["bytes"]
+            or cfg.scratchpad.size != scratchpad["bytes"]
             or resources.get("scratchpad_bytes") != scratchpad["bytes"]
             or resources.get("scratchpad_banks") != scratchpad["banks"]
             or resources.get("accumulator_bytes") != record["sw"]["memories"]["accumulator"]["bytes"]):

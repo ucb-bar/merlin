@@ -99,7 +99,7 @@ class Design:
         }
         optional = {
             "sw": {"readout_bindings", "storage_resources", "resources", "elementwise_mappings", "timing", "host", "move_mappings",
-                   "row_programs"},
+                   "row_programs", "dataflow"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256", "state", "controllers"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
@@ -369,6 +369,11 @@ class Design:
         validate_elementwise(self, instructions)
         validate_row_programs(self, instructions)
         validate_moves(self, instructions)
+        if "dataflow" in self.software:
+            from .dataflow import validate
+            names = {name for group in ("mappings", "elementwise_mappings", "move_mappings")
+                     for name in self.software.get(group, {})}
+            validate(self.software["dataflow"], names)
         seen = set()
         generators = self.application.get("reference_kernels", {})
         if not isinstance(generators, dict):

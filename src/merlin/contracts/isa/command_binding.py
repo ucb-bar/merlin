@@ -283,6 +283,7 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
         "projection_formats": (design.numerics.get("policy") or {}).get("projection_formats", []),
         "state": design.isa.get("state", {}),
         "timing": design.software.get("timing", {}),
+        **({"dataflow": design.software["dataflow"]} if "dataflow" in design.software else {}),
         "registers": {i["id"]: [v for v in i.get("register_operands", ())
                                  if v["register_file"] != spec["host_registers"]]
                       for i in instructions if i["id"] in joined},

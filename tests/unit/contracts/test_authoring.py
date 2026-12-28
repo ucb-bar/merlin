@@ -59,8 +59,11 @@ def test_spec_rejects_extra_evaluator_files(tmp_path, entry):
         ("isa.py", "ISA = gemmini.build()", "ISA = gemmini.build()\nISA.reverse()", "final catalog"),
         ("app.py", "def application()", "def other()", "application"),
         ("isa_encoding.py", "class GemminiEncoding", "class Other", "GemminiEncoding"),
-        ("sw.py", "def target(cfg: GemminiConfig, isa: GemminiISA)", "def target(isa, cfg)", "target"),
-        ("sw.py", "def programming(isa: GemminiISA)", "PROGRAMMING = {}\ndef programming(isa: GemminiISA)", "typed declaration"),
+        ("sw.py", "def target(self)", "def target(isa, cfg)", "target"),
+        ("sw.py", "def traffic(self)", "def traffic(self, cfg: GemminiConfig)", "traffic"),
+        ("sw.py", "Software[GemminiConfig, GemminiISA]", "Software[GemminiConfig, OtherISA]", "GemminiSoftware"),
+        ("sw.py", "class GemminiSoftware", "def traffic(): pass\nclass GemminiSoftware", "mix software"),
+        ("sw.py", "class GemminiSoftware", "PROGRAMMING = {}\nclass GemminiSoftware", "typed declaration"),
         (
             "nums.py",
             "return signed_reduction(",
@@ -214,7 +217,7 @@ def test_store_requires_consistent_isa_cases():
     from copy import deepcopy
     from examples.designs.gemmini.spec import sw
 
-    software = deepcopy(sw.target(config.CONFIG, isa.CATALOG))
+    software = deepcopy(sw.GemminiSoftware(config.CONFIG, isa.CATALOG).target())
     unit, = software.dot
     store, = unit.readout.instruction.payloads
     case = store.behavior["cases"][0]

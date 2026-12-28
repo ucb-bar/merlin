@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..formulas import Formula, all_of, ceil_div, minimum, negate
 from ..iteration import Domain, Operand
 from ..views import Record
 from .effects import tiled_rows
-from .equations import Address, Bytes, Scalar
+from .equations import Address, Bytes, Controller, LoopInputs, Scalar
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,12 @@ class TileGrid:
             raise ValueError("expected one tail per loop")
         if not all(isinstance(n, Formula) for n in (*self.domain.extents, *self.padding, self.tile)):
             raise TypeError("tile grid requires symbolic extents, padding and tile size")
+
+    def optional(self, operand: Operand, name: str, base: Formula, *, skip: Formula, stride: Formula,
+                 pitch: Bytes, element: Bytes) -> TilePort:
+        """A zero pointer or an explicit skip disables this port."""
+        return self.port(operand, name, Address(base), stride=stride, pitch=pitch, element=element,
+                         when=all_of(base != 0, negate(skip)))
 
     def port(self, operand: Operand, name: str, base: Address, *, stride: Formula, pitch: Bytes,
              element: Bytes, when: Formula, transpose: Formula | None = None, trim: bool = True,
@@ -144,6 +150,35 @@ class ProductStages:
 
 
 @dataclass(frozen=True, kw_only=True)
+class Launch:
+    """One sequencer with explicit guards, ordered equations and both memory directions."""
+
+    source: str
+    inputs: LoopInputs
+    counts: dict[str, Scalar]
+    when: Formula
+    overwrites: dict[str, Scalar]
+    reads: Record
+    writes: Record
+    constants: Record = field(default_factory=dict)
+    equations: tuple[Record, ...] = ()
+
+    def expansion(self, rule: Record, stages: ProductStages) -> Record:
+        if rule.get("kind") != "launch":
+            raise ValueError("expected a launch protocol")
+        values: Record = {}
+        for group in (self.constants, self.inputs.values, *self.equations):
+            if repeated := values.keys() & group.keys():
+                raise ValueError(f"controller equations redefine {sorted(repeated)}")
+            values.update(group)
+        return Controller(self.source, rule["slots"], stages.order).expand(
+            configured_by=rule["configured_by"], resets=rule["resets"] or None,
+            axes=self.inputs.axes, values=values, when=self.when, counts=self.counts,
+            overwrites={key: str(flag) for key, flag in self.overwrites.items()},
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
 class ProductLoop:
     """An issue model over positive iteration counts and two independent DMA footprints."""
 
@@ -156,16 +191,37 @@ class ProductLoop:
     writes: Record
 
     def expansion(self, rule: Record, stages: ProductStages) -> Record:
-        from .equations import Controller, LoopInputs
-
-        if rule.get("kind") != "launch":
-            raise ValueError("expected a launch protocol")
-        ports = LoopInputs(shape=self.dimensions)
-        controller = Controller(self.source, rule["slots"], stages.order)
         nonempty = (Formula.symbol(name) > 0 for name in self.dimensions)
-        return controller.expand(
-            configured_by=rule["configured_by"], axes=ports.axes, values=ports.values,
-            when=all_of(self.when, *nonempty), counts=self.counts,
-            overwrites={key: str(flag) for key, flag in self.overwrites.items()},
-            resets=rule["resets"] or None,
-        )
+        return Launch(
+            source=self.source, inputs=LoopInputs(shape=self.dimensions), counts=self.counts,
+            when=all_of(self.when, *nonempty), overwrites=self.overwrites,
+            reads=self.reads, writes=self.writes,
+        ).expansion(rule, stages)
+
+
+@dataclass(frozen=True)
+class Launches:
+    """Join every sequencer to one expansion from the same ISA."""
+
+    loops: dict[str, Launch | ProductLoop]
+    expansions: dict[str, Record]
+
+    @classmethod
+    def bind(cls, controllers: dict[str, Record], stages: ProductStages,
+             **loops: Launch | ProductLoop) -> Launches:
+        launches = {key: rule for key, rule in controllers.items() if rule["kind"] == "launch"}
+        if launches.keys() != loops.keys():
+            raise ValueError("expected one expansion per product sequencer")
+        return cls(loops, {key: loop.expansion(launches[key], stages) for key, loop in loops.items()})
+
+    def reads(self, **commands: Record) -> Record:
+        return self._combine(commands, {key: loop.reads for key, loop in self.loops.items()})
+
+    def writes(self, **commands: Record) -> Record:
+        return self._combine(commands, {key: loop.writes for key, loop in self.loops.items()})
+
+    @staticmethod
+    def _combine(commands: Record, loops: Record) -> Record:
+        if repeated := commands.keys() & loops.keys():
+            raise ValueError(f"duplicate memory effects for {sorted(repeated)}")
+        return commands | loops

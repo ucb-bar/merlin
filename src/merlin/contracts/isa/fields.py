@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from ..formulas import Formula
+from ..formulas import bits as extract
 from ..views import Record
 
 
@@ -51,3 +53,25 @@ class OperandField:
 
 
 bits = OperandField.bits
+
+
+@dataclass(frozen=True)
+class Flags:
+    """Name bits of a packed operand once, from least to most significant."""
+
+    field: OperandField
+    names: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (not self.names or len(self.names) != self.field.bit_width or len(set(self.names)) != len(self.names)
+                or any(not name.isidentifier() for name in self.names)):
+            raise ValueError("expected a distinct name for every flag bit")
+
+    def mask(self, *names: str) -> int:
+        if len(set(names)) != len(names) or set(names) - set(self.names):
+            raise ValueError(f"duplicate or unknown flag in {names}")
+        return sum(1 << self.names.index(name) for name in names)
+
+    def decode(self, *, prefix: str = "") -> dict[str, Formula]:
+        operand = Formula.symbol(self.field.name)
+        return {prefix + name: extract(operand, i, 1) for i, name in enumerate(self.names)}

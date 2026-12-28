@@ -70,6 +70,7 @@ class Local(Operand):
             image=(store.out_rows, store.out_columns),
             out=(store.pool_out_rows, store.pool_out_columns),
             line=store.pool_out_dim,
+            zero_padding=(store.upper_padding, store.left_padding),
             bank=cfg.accumulator.bank_rows,
         )
 
@@ -115,10 +116,10 @@ class GemminiISA(InstructionCatalog):
             assume(pixel_repeats <= 1 and (scale_bits == ONE or not shrink))
 
         @configure(config.store)
-        def store(pool_stride: Value, pool_size: Value, upper_padding: Value, left_padding: Value) -> None:
+        def store(pool_stride: Value, pool_size: Value) -> None:
             "Set store stride, scale and pooling window. A size without a stride is another kind of store."
             if pool_stride:
-                assume(pool_size and not upper_padding and not left_padding)
+                assume(pool_size)
             else:
                 assume(not pool_size)
 

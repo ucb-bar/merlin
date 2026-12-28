@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from math import isfinite
 from string import ascii_letters, digits, hexdigits
 
-from .views import Application
+from .views import Application, Record
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,14 @@ class Phase:
             if consumer.inputs.count(tensor) != 1:
                 raise ValueError(f"{consumer.id}: expected exactly one input for {tensor.name}")
         return self.id, consumer.id, label
+
+    def initializes(self, consumer: Phase, *state: Tensor, label: str) -> tuple[tuple[str, str, str], ...]:
+        """Pass initial state to a repeated phase, then carry its updated state between calls."""
+        if self.id == consumer.id or type(consumer.invocations) is not int or consumer.invocations < 2:
+            raise ValueError("initialization needs a distinct repeated consumer")
+        if len(set(state)) != len(state):
+            raise ValueError("duplicate state tensor")
+        return self.carries(consumer, *state, label=label), consumer.carries(consumer, *state, label=label)
 
     def record(self) -> dict:
         def tensors(items):
@@ -117,6 +125,32 @@ def quality(kind: str, *, outputs: tuple[tuple[str, int], ...], admission: tuple
         admission=[metric.record() for metric in admission],
         **options,
     )
+
+
+def unqualified_model(name: str, phases: tuple[str, ...], *, capture: str | None = None,
+                      dependencies: tuple[tuple[str, str, str], ...] = (),
+                      aliases: dict[str, str] | None = None) -> Record:
+    """Declare a capture without implying a pinned checkpoint or numerical acceptance."""
+    if not name or not phases or not all(phases) or len(set(phases)) != len(phases):
+        raise ValueError("expected a model and distinct named phases")
+    if aliases and (aliases.keys() - set(phases) or not all(aliases.values())):
+        raise ValueError("expected aliases for known phases")
+    for producer, consumer, label in dependencies:
+        if producer not in phases or consumer not in phases or not label:
+            raise ValueError("expected a labelled dependency between known phases")
+    result: Record = {
+        "id": name, "capture": capture or name, "phases": list(phases),
+        "revision": {"unresolved": "Pin the model checkpoint and revision."},
+        "dataset": {"unresolved": "Freeze samples, preprocessing and evaluation split."},
+        "quality": {"unresolved": {
+            "subject": "numerical_acceptance", "reason": "Define error limits and a held-out evaluation set.",
+        }},
+    }
+    if dependencies:
+        result["dependencies"] = [list(edge) for edge in dependencies]
+    if aliases:
+        result["capture_phases"] = dict(aliases)
+    return result
 
 
 @dataclass(frozen=True)

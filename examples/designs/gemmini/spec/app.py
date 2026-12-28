@@ -52,10 +52,7 @@ def tiny_llama() -> Model:
         "tiny_llama",
         revision="fe8a4ea1ffedaf415f4da2f062534de366a451e6",
         phases=(prefill, decode),
-        dependencies=(
-            prefill.carries(decode, kv, positions, label="KV and position"),
-            decode.carries(decode, kv, positions, label="KV and position"),
-        ),
+        dependencies=prefill.initializes(decode, kv, positions, label="KV and position"),
         calibration=Calibration(
             count=1024, planes=(("softmax_output", 2), ("softmax_partner", 2)),
             min_cosine=0.947588, max_relative_rmse=0.457351,

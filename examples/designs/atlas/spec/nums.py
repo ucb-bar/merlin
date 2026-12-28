@@ -10,6 +10,7 @@ from merlin.contracts.numerics.arithmetic import word_equation
 from merlin.contracts.numerics.declarations import (
     BinaryFloat, bf16_tables, external_reduction, lane, lane_function, sequential_reduction,
 )
+from merlin.contracts.numerics.rows import ClampedExp, Normalization, TanhGELU, phase, residual_add
 from merlin.contracts.views import Numerics, Record
 
 from .config import CONFIG
@@ -17,6 +18,14 @@ from .config import CONFIG
 E4M3 = BinaryFloat("fp8.e4m3.raw", exponent_bits=4, fraction_bits=3, bias=7)
 BF16 = BinaryFloat("bf16.raw", exponent_bits=8, fraction_bits=7, bias=127)
 OPERAND, ACCUMULATOR = E4M3.record(), BF16.record()
+# Encoded BF16 constants. Clamp exp inputs at -128 to prevent wrap on masked lanes.
+EXP = ClampedExp(floor=0xc300, zero=0, one=0x3f80, max_identity=0xff80)
+GELU = TanhGELU(cubic=0x3d37, scale=0x3f4c, one=0x3f80, half=0x3f00)  # 0.044715 and sqrt(2/pi)
+NORM = Normalization(zero=0)
+# Numerical witnesses for checking a row result. The compiler chooses its implementation.
+ROW_EQUATIONS = (phase, EXP.sigmoid, EXP.silu, GELU.gelu_tanh, residual_add,
+                 NORM.rms_norm, NORM.layer_norm, EXP.softmax)
+
 EXPONENT = signed(32)
 
 # MXU0 admits normal operand exponents 1–15 and signed zeros, flushing subnormals. Field 15 reaches

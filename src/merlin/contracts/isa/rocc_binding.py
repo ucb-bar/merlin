@@ -8,14 +8,18 @@ from ..formulas import Formula
 from ..hardware.configuration import BankedMemory
 from ..views import Record
 from .effects import _record
-from .rocc import InstructionForm, SourceRegisters
-from .traversal import ProductLoop, ProductStages
+from .rocc import Command, InstructionForm, SourceRegisters
+from .traversal import Launches, ProductLoop, ProductStages
 
 
 class Fields:
     """Resolve fields from a selected register layout before emitting any expression."""
 
-    def __init__(self, registers: SourceRegisters, *, scope: str = "", operand: str = "") -> None:
+    def __init__(self, registers: SourceRegisters | Command, *, scope: str = "", operand: str = "") -> None:
+        if isinstance(registers, Command):
+            if registers.registers is None:
+                raise ValueError(f"{registers.name}: choose one register layout")
+            registers = registers.registers
         self._fields = {item.name for layout in (registers.rs1, registers.rs2) for item in layout or ()}
         self._prefix = (scope + "." if scope else "") + (operand + "_" if operand else "")
         self._operand = operand
@@ -127,9 +131,7 @@ class RoCCBinding:
     def products(self, controllers: dict[str, Record], stages: ProductStages, **loops: ProductLoop) -> Record:
         """The same loop owns its issue counts, loads and stores."""
         launches = {key: rule for key, rule in controllers.items() if rule["kind"] == "launch"}
-        if launches.keys() != loops.keys():
-            raise ValueError("expected one expansion per product sequencer")
-        counts = {key: loop.expansion(launches[key], stages) for key, loop in loops.items()}
+        counts = Launches.bind(controllers, stages, **loops).expansions
         transfers = {key: (loop.reads, loop.writes) for key, loop in loops.items()}
         result: Record = self.with_loops(controllers=launches, counts=counts, transfers=transfers)
         return result

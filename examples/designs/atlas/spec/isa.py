@@ -9,7 +9,7 @@ from merlin.contracts.isa.rv32 import XLEN as XLEN
 from merlin.contracts.isa.rv32 import Commands, InstructionCatalog, InstructionFamily, Operand as WordOperand
 from merlin.contracts.isa.transitions import wait
 
-from .config import AtlasConfig
+from .config import CONFIG
 from .isa_encoding import STATE as REGISTERS
 from .isa_encoding import AtlasEncoding, MReg
 from .nums import DIRECT
@@ -118,7 +118,7 @@ class AtlasISA(InstructionCatalog):
         self.issue.on("SELI", bank="scale_register")
         self.issue.on("SELD", LoadSetting(
             memory="vmem", base="rs1", offset="offset", alignment=4, bytes=1,
-            address_bits=(AtlasConfig().vmem_bytes - 1).bit_length(), setting="SELI",
+            address_bits=(CONFIG.vmem.size - 1).bit_length(), setting="SELI",
             selector="scale_register", field="scale_bits", latency=4, interval=2,
         ))
         store = self.family(encoding.store, note=byte_range)
@@ -127,8 +127,11 @@ class AtlasISA(InstructionCatalog):
         store("SW", "Store word.")
         self.loads, self.stores = load.instructions, store.instructions
 
-        vector_move = self.family(encoding.vector_word,
-                                  note="Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.")
+        vector_move = self.family(
+            encoding.vector_word,
+            note="Bits 18:3 of the word address select the first VMEM line. Align to one register "
+                 "and keep the entire transfer inside one VMEM bank.",
+        )
 
         @vector_move("VLOAD", operands=encoding.load_vector)
         def vload(destination: Value, rs1: Value, offset: Value) -> None:
@@ -269,9 +272,11 @@ class AtlasISA(InstructionCatalog):
         fill = self.vector_family(encoding.fill, destination=pair)
         one = dict(destination=lambda reg: Tile("mreg", reg, columns=MReg.bank.storage.lanes // 2, format="accumulator"))
         fill("VLI_ALL", "fill_all", "Fill both registers.")
-        fill("VLI_ROW", "fill_row", "Fill row zero of both registers.")
-        fill("VLI_COL", "fill_col", "Fill lane zero in each row.", operands=encoding.fill_single, shapes=one)
-        fill("VLI_ONE", "fill_one", "Fill lane zero in row zero.", operands=encoding.fill_single, shapes=one)
+        fill("VLI_ROW", "fill_row", "Fill row zero of both registers and clear the remaining rows.")
+        fill("VLI_COL", "fill_col", "Fill lane zero in each row and clear all other lanes.",
+             operands=encoding.fill_single, shapes=one)
+        fill("VLI_ONE", "fill_one", "Fill lane zero in row zero and clear all other lanes.",
+             operands=encoding.fill_single, shapes=one)
         transpose = self.family(AtlasEncoding.transpose)
         transpose("VTRPOSE_XLU", "Transpose an FP8 tile.", body=lanewise("transpose", mreg, source=mreg))
 

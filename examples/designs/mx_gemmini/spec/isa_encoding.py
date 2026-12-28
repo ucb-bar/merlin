@@ -1,11 +1,14 @@
 """MX-Gemmini instruction layouts grouped by the commands that use them."""
 
+from merlin.contracts.isa.fields import Flags
 from merlin.contracts.isa.rocc import (
     Command, ConfiguredEncoding, OperandField, SourceRegisters, bits, flags, halfwords, limit, packed, prefixed,
     whole, word, words,
 )
 
 from .config import MxGemminiConfig, ROCC_OPCODE, XLEN
+
+SKIP = Flags(bits("skip_stages", 7, 3), ("A", "B", "D", "ex", "store"))
 
 VPU_OPS = (
     "add",
@@ -54,7 +57,7 @@ class MxGemminiEncoding(ConfiguredEncoding):
         if cfg.row_bits not in (14, 15) or opcode not in (0x7B, 0x5B):
             raise ValueError("unsupported MX row-address width or RoCC opcode")
         tiles = self.Tiles(cfg.row_bits)
-        matrix = self.MatrixLoop(cfg.scratchpad_rows)
+        matrix = self.MatrixLoop(cfg.scratchpad.rows)
         conv = self.ConvolutionLoop
         scales = self.ScaleMemory(cfg.codebook_tables)
         mixed = self.MixedPrecisionLoop
@@ -173,7 +176,7 @@ class MxGemminiEncoding(ConfiguredEncoding):
             self.launch = SourceRegisters(
                 (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8, maximum=NO_ACTIVATION),
                  *limit(loop_halves, "a_half", "b_half", maximum=2)),
-                (*flags("transpose_a", "transpose_b", "resadd"), bits("skip_stages", 7, 3),
+                (*flags("transpose_a", "transpose_b", "resadd"), SKIP.field,
                  bits("inc_acc_address", 8), bits("spad_only", 9), bits("reuse_tiled", 10),
                  bits("lut_per_k_block", 12), bits("c_spad_row", 63, 32, maximum=scratchpad_rows - 1)))
             self.bounds = SourceRegisters(prefixed("pad", loop_bounds), loop_bounds)

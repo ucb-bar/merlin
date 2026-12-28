@@ -3,7 +3,7 @@
 from importlib import import_module
 
 from .model import assemble
-from .programming import SoftwareTarget
+from .programming import Software, SoftwareTarget
 
 
 class Assembly:
@@ -16,10 +16,22 @@ class Assembly:
         self.nums = import_module(".nums", package)
         self.app = import_module(".app", package)
 
+        prefix = type(self.isa.CATALOG).__name__.removesuffix("ISA")
+        declaration = getattr(self.sw, prefix + "Software", None)
+        self.software = None
+        if declaration is not None:
+            if not isinstance(declaration, type) or not issubclass(declaration, Software):
+                raise ValueError(f"expected {prefix}Software to inherit Software")
+            self.software = declaration(self.config.CONFIG, self.isa.CATALOG)
+
     def target(self) -> SoftwareTarget:
+        if self.software is not None:
+            return self.software.target()
         return self.sw.target(self.config.CONFIG, self.isa.CATALOG)
 
     def command_binding(self) -> dict:
+        if self.software is not None:
+            return self.software.traffic()
         if hasattr(self.sw, "traffic"):
             return self.sw.traffic(self.config.CONFIG, self.isa.CATALOG)
         return self.sw.command_binding(self.isa)
@@ -28,7 +40,10 @@ class Assembly:
         cfg, isa, sw = self.config.CONFIG, self.isa, self.sw
         if isa.ISA != isa.CATALOG.build():
             raise ValueError("ISA differs from its catalog. Declare effects before export")
-        parameters = sw.configuration_inputs(cfg) if hasattr(sw, "configuration_inputs") else {}
+        if self.software is not None:
+            parameters = self.software.configuration_inputs()
+        else:
+            parameters = sw.configuration_inputs(cfg) if hasattr(sw, "configuration_inputs") else {}
         controllers = getattr(isa, "CONTROLLERS", None)
         if declared := getattr(isa.CATALOG, "controllers", None):
             if controllers is not None:
@@ -46,9 +61,12 @@ class Assembly:
             unresolved=isa.UNRESOLVED,
         )
         if profile is not None:
-            if not hasattr(sw, "apply_profile"):
+            if self.software is not None:
+                self.software.apply_profile(record, profile)
+            elif hasattr(sw, "apply_profile"):
+                sw.apply_profile(record, cfg, profile)
+            else:
                 raise ValueError("design declares no profile selection")
-            sw.apply_profile(record, cfg, profile)
         return record
 
     def check_equations(self) -> None:

@@ -2,7 +2,7 @@
 
 The [MX-Gemmini ISA](spec/isa.py) lists each command by family, and [isa_encoding.py](spec/isa_encoding.py) declares the mixed-precision layouts. Merlin loads the [design package](../../../docs/design-format.md) in `spec/` directly. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
 
-The [software view](spec/sw.py) connects commands to memory
+[`MxGemminiSoftware.traffic()`](spec/sw.py) connects commands to memory
 ranges for trace analysis. Its [hardware assumptions](../../../docs/mx-controller-effects.md) cover
 scale state, mode changes and loop expansion. Emission permissions remain in the ISA.
 
@@ -17,8 +17,8 @@ python -m mx_gemmini_support.prep_oot --design out/mx-vpu-design \
 ```
 
 The optional view binds strict BF16 immediate add and multiply. The rounding
-comes from [nums.py](spec/nums.py), and [sw.py](spec/sw.py) uses the selector
-order in [isa_encoding.py](spec/isa_encoding.py). The current Rocket backend
+comes from [nums.py](spec/nums.py), and [sw.py](spec/sw.py) derives the selector values and
+register ownership from the decoded cases in [isa.py](spec/isa.py). The current Rocket backend
 uses eight lanes per row and two disjoint DMA-aligned scratchpad spans, with a
 fence at completion. The loader checks the selected profile's VPU and storage
 geometry. The row limit comes from the encoded row count, source and result

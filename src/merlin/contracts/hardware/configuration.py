@@ -5,35 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..views import Configuration
-
-
-@dataclass(frozen=True)
-class BankedMemory:
-    size: int
-    banks: int
-    row_bytes: int
-    rtl: str
-
-    def __post_init__(self):
-        if not all(type(v) is int and v > 0 for v in (self.size, self.banks, self.row_bytes)):
-            raise ValueError("memory dimensions must be positive integers")
-        if self.size % (self.banks * self.row_bytes):
-            raise ValueError("each local memory bank must contain whole rows")
-
-    @classmethod
-    def from_lanes(cls, size: int, banks: int, lanes: int, bits: int, *, rtl: str) -> BankedMemory:
-        """Dense rows of equal-width elements, including packed sub-byte formats."""
-        if not all(type(n) is int and n > 0 for n in (lanes, bits)) or lanes * bits % 8:
-            raise ValueError("a positive number of lanes must fill whole bytes")
-        return cls(size, banks, lanes * bits // 8, rtl)
-
-    @property
-    def rows(self):
-        return self.size // self.row_bytes
-
-    @property
-    def bank_rows(self):
-        return self.rows // self.banks
+from .storage import BankedMemory as BankedMemory  # noqa: PLC0414 - public re-export
 
 
 @dataclass(frozen=True)

@@ -196,6 +196,43 @@ class Controller:
         return result
 
 
+@dataclass(frozen=True)
+class Axis:
+    """Count and byte pitch of one physical traversal dimension."""
+
+    count: Scalar
+    pitch: Bytes
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.pitch, Bytes):
+            raise TypeError("an axis needs a byte pitch")
+        if not isinstance(self.count, Formula) and (type(self.count) is not int or self.count < 1):
+            raise ValueError("expected a positive axis extent")
+
+    @property
+    def step(self) -> tuple[Rows, Bytes]:
+        return Rows(self.count), self.pitch
+
+
+@dataclass(frozen=True)
+class BeatAxis(Axis):
+    """Only the first complete groups on this axis use both beats."""
+
+    complete: Formula
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not isinstance(self.complete, Formula):
+            raise TypeError("expected a symbolic count of complete groups")
+
+
+def walk(name: str, base: Formula, *axes: Axis, width: Bytes,
+         when: Formula | None = None, requires: Formula | None = None) -> Record:
+    """A contiguous run nested inside zero or more loops, outermost first."""
+    return strided(name, base, shape=tuple(a.count for a in axes), pitches=tuple(a.pitch for a in axes),
+                   width=width, when=when, requires=requires)
+
+
 def strided(name: str, base: Formula, *, width: Bytes, shape: tuple[Scalar, ...] = (),
             pitches: tuple[Bytes, ...] = (), when: Formula | None = None,
             requires: Formula | None = None) -> Record:
@@ -206,3 +243,55 @@ def strided(name: str, base: Formula, *, width: Bytes, shape: tuple[Scalar, ...]
     rows, stride = axes[0] if axes else (None, None)
     walk = Transfer(name, Address(base), width, rows, stride, tuple(axes[1:]))
     return walk.record(when=when, requires=requires)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PairedRows:
+    """A two-beat port. In split mode, odd rows go to the second beat."""
+
+    split: Formula
+    width: Bytes
+    pitch: Bytes
+    offset: Bytes
+    second_when: Formula
+    when: Formula | None = None
+
+    def pair(self, name: str, address: Address, count: Formula, *,
+             repeat: tuple[tuple[Rows, Bytes], ...] = (),
+             second_repeat: tuple[tuple[Rows, Bytes], ...] | None = None,
+             requires: Formula | None = None, second_name: str | None = None) -> tuple[Record, Record]:
+        from ..formulas import ceil_div
+
+        if not isinstance(count, Formula) or not isinstance(self.split, Formula):
+            raise TypeError("paired rows require a symbolic row count and split flag")
+        if second_repeat is not None and len(second_repeat) != len(repeat):
+            raise ValueError("both beats need the same outer axes")
+
+        def rows(half: Formula) -> Rows:
+            return Rows(self.split * half + (1 - self.split) * count)
+
+        first = Transfer(name, address, self.width, rows(ceil_div(count, 2)), self.pitch, repeat)
+        second = Transfer(second_name or f"{name}, second beats", address.offset(self.offset),
+                          self.width, rows(count // 2), self.pitch, second_repeat or repeat)
+        return first.record(when=self.when, requires=requires), second.record(when=self.second_when)
+
+    def blocks(self, name: str, base: Formula, *, block: Axis, rows: Formula,
+               tail: str, tail_rows: Formula, outer: tuple[Axis, ...] = (), inner: tuple[Axis, ...] = (),
+               tail_base: Formula | None = None, requires: Formula | None = None) -> tuple[Record, ...]:
+        """The final block has a separate row count and can have a separate start address."""
+        if isinstance(block, BeatAxis):
+            raise TypeError("the split block axis must be common to both beats")
+
+        def pair(label: str, address: Address, length: Formula, *, last: bool) -> tuple[Record, Record]:
+            axes = outer + (() if last else (block,)) + inner
+            first = tuple(axis.step for axis in axes)
+            full = tuple((Rows(a.complete), a.pitch) if isinstance(a, BeatAxis) else a.step for a in axes)
+            return self.pair(label, address, length, repeat=first, second_repeat=full,
+                             second_name=None if last else f"{name} second beats",
+                             requires=None if last else requires)
+
+        start = Address(base)
+        end = start.offset(Rows(block.count).pitch(block.pitch)) if tail_base is None else Address(tail_base)
+        body = pair(name, start, rows, last=False)
+        final = pair(tail, end, tail_rows, last=True)
+        return body[0], final[0], body[1], final[1]

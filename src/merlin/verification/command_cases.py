@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from math import gcd, lcm
 
 from merlin.contracts.hardware.placement import RowLayout
-from merlin.contracts.isa.operands import commands, is_setting, references, results, satisfy, tiles
+from merlin.contracts.isa.operands import commands, is_setting, pool_inputs, references, results, satisfy, tiles
 from merlin.contracts.numerics.readout import rescale, scale_value
 from merlin.verification.command_stream import Abstained, Machine, Place, Refuted
 
@@ -438,7 +438,8 @@ class Generator:
                     owner = self.isa.settings[ref[1]]
                     draft.assign(ref, self.isa.limits[owner][ref[-1]] // 2)
         if case["op"] == "pool":
-            windows, written = self.windows(draft, case["reads"][3:])
+            reads, padding = pool_inputs(case["reads"])
+            windows, written = self.windows(draft, reads[3:], padding)
         for index, tile in enumerate(case["reads"]):
             if parallel and tile in case["reads"][:index]:
                 continue
@@ -593,11 +594,20 @@ class Generator:
         self.readbacks = ((split, self.next_output - self.output.start), (0, split))
         self.draft = draft
 
-    def windows(self, draft, numbers):
+    def windows(self, draft, numbers, padding):
         """Choose which windows to pool. Returns where the image has to fit, and how many rows the output spans."""
         *nodes, bank = numbers
         size, stride, *out = (self.random.randint(1, draft.limit(node, 3)) for node in (*nodes[:2], *nodes[4:6]))
-        image, line = [(n - 1) * stride + size + self.random.randint(0, 1) for n in out], out[1] + self.random.randint(0, 2)
+        image = [(n - 1) * stride + size for n in out]
+        if padding:
+            for axis, field in enumerate(padding):
+                before = self.random.randint(0, draft.limit(field, size - 1))
+                after = self.random.randint(0, min(size - 1, image[axis] - before - 1))
+                draft.assign(field, before)
+                image[axis] -= before + after
+        else:
+            image = [n + self.random.randint(0, 1) for n in image]
+        line = out[1] + self.random.randint(0, 2)
         for node, value in zip(nodes, (size, stride, *image, *out, line), strict=True):
             draft.assign(node, value)
         return {"pixels": image[0] * image[1], "bank": bank}, (out[0] - 1) * line + out[1]

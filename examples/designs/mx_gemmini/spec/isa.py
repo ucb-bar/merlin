@@ -2,16 +2,17 @@
 
 from typing import Annotated, Unpack
 
+from merlin.contracts.isa.blocks import BlockWriter
 from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.issue_rules import Acquire, ClearFlag, LoadPlane
 from merlin.contracts.isa.operands import (
-    HostOptions, Operand, Result, Setting, Tile, TileOptions, Value, assume, last, rescale, write_outputs,
+    HostOptions, Operand, Result, Setting, Tile, TileOptions, Value, assume, last, rescale,
 )
 from merlin.contracts.isa.rocc import Command, InstructionCatalog
 
-from .config import CONFIG, SCALE_BLOCK, MxGemminiConfig
+from .config import CONFIG, MxGemminiConfig
 from .isa_encoding import VPU_OPS, MxGemminiEncoding
-from .nums import SCALAR_VPU_ARITHMETIC
+from .nums import BF16, E8M0_SCALE, FP4_QUAD, FP6_LUT, FP8_SINGLE, SCALAR_VPU_ARITHMETIC
 
 ONE = 0x3F800000  # binary32
 
@@ -76,7 +77,7 @@ class MxGemminiISA(InstructionCatalog):
         self.scale_memory(op, cfg)
         self.mixed_precision_loop(op)
         self.control(op)
-        self.vector_commands(op, cfg.dim)
+        self.vector_commands(op, cfg)
         self.issue.unavailable("spike", "MX_SCALE_FMT", "QUEUE_FREE", "CLKGATE_EN")
 
     def config_and_tiles(self, op: MxGemminiEncoding, dim: int) -> None:
@@ -242,7 +243,7 @@ class MxGemminiISA(InstructionCatalog):
         command(op.QUEUE_FREE, "Return free raw command queue entries in rd.")
         command(op.COUNTER_OP, "Read the selected live or snapshotted counter in rd and apply requested updates.")
 
-    def vector_commands(self, codes: MxGemminiEncoding, dim: int) -> None:
+    def vector_commands(self, codes: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
         command = self.command
 
         @command.behavior(codes.VPU_EXEC)
@@ -264,6 +265,11 @@ class MxGemminiISA(InstructionCatalog):
                 vector(dst)[:] = Result("muls", vector(src1), immediate,
                                            numerical=dict(operations=["multiply"], rounding=rounding))
 
+        writer = BlockWriter(
+            memory="scratchpad", storage=cfg.scratchpad, source=BF16, source_format="bf16",
+            scale=E8M0_SCALE, scale_format="scale_byte", multiple=32, limit=2048, mode_flag="codebook_enabled",
+        )
+
         @command.behavior(codes.SPAD_REQUANT, name="spad_requant",
                 requirement="M*N/32 must be a multiple of 32 and at most 2048. With lut set, this configuration has "
                             "a finder only for fp6 1 and alt 0. The command reads the live codebook flag (see "
@@ -277,24 +283,17 @@ class MxGemminiISA(InstructionCatalog):
                 assume(fp6 and not fp4)
                 book = last.mx_load_lut[2]
                 table = dict(base=book.dram, count=book.books, bits=book.entry_bits,
-                             log_rows=lut_log2_rows, entries=16, entry_width=6, distance_bits=8)
-                codec = "e3m2_index"
+                             log_rows=lut_log2_rows, distance_bits=8)
+                encoding, codec = FP6_LUT, "e3m2_index"
             else:
                 assume(not fp6)
-                codec = "e2m1_via_e3m1" if fp4 else "e4m3fn"
-            packing = 1 if codec == "e4m3fn" else 2
-            source = Tile("scratchpad", src, m * n // (dim // 2), dim // 2, format="bf16")
-            codes = Tile("scratchpad", dst, m * n // (dim * packing), dim,
-                         format="operand" if packing == 1 else "packed_byte")
-            scales = Tile("host", scale_dram, n // SCALE_BLOCK, m, stride=m, format="scale_byte")
-            layout = dict(rows=m, columns=n, elements=SCALE_BLOCK, order="block_major",
-                          multiple=32, limit=2048, row_step=dim, packing=packing, codec=codec,
-                          tile=dim if tiled else None, mirror="activation_scales" if resident else None)
-            layout["mode_flag"] = "codebook_enabled"
-            if table:
-                layout["codebook"] = table
-            write_outputs((codes, Result("block_codes", source)), (scales, Result("block_scales", source)),
-                          block=layout)
+                encoding, codec = (FP4_QUAD, "e2m1_via_e3m1") if fp4 else (FP8_SINGLE, "e4m3fn")
+
+            writer.write(
+                src, dst, scale_dram, shape=(m, n), encoding=encoding, codec=codec, table=table,
+                code_format="operand" if encoding.elements_per_byte == 1 else "packed_byte",
+                tile=cfg.dim if tiled else None, mirror="activation_scales" if resident else None,
+            )
 
 
 cfg = CONFIG

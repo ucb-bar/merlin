@@ -24,7 +24,7 @@ Follow a value across six files. For example, the 16-lane mesh reads a row of
 | [nums.py](spec/nums.py) | Signed port widths, `@equation` arithmetic and readout modes | Executable scalar functions and the exported reduction contract |
 | [isa_encoding.py](spec/isa_encoding.py) | `GemminiEncoding` selects the fields of each register | Layouts for the selected geometry. `bits(name, high, low)` includes both ends |
 | [isa.py](spec/isa.py) | `GemminiISA` lists families in decode order. Decorated functions describe effects and preconditions | Instruction records and constrained bindings to the RTL command stream |
-| [sw.py](spec/sw.py) | `target(cfg, isa)` binds memory, transfers, products and completion | Each bound field must exist on its instruction form |
+| [sw.py](spec/sw.py) | `GemminiSoftware.target()` binds memory and products. `traffic()` derives transfer effects | Each bound field must exist on its instruction form |
 | [app.py](spec/app.py) | `application()` groups each model's phases, repeated calls, calibration and metrics | Dependencies and observable output indices must refer to declared phases |
 
 ### Evaluation inputs
@@ -68,7 +68,10 @@ reads the store cases, register widths and software readout flags. It rejects
 inconsistent layouts. For a plain store, it counts complete mesh-width blocks and a
 final block of 1 to 16 columns. A 16-column full-width store writes 64 bytes
 per row. The corresponding scaled store writes 16 bytes. A pooled store
-does not satisfy that guard.
+uses a separate window rule. Samples outside the image contribute zero. A signed
+max pool that needs a minimum border must still materialize it. Merlin declines
+windows with no image samples. Check the border cases with
+`python -m pytest tests/unit/verification/test_pool_store.py`.
 
 For configuration commands, `Config.load` assigns bits 4 through 3 to `state` and caps its value at 2.
 `@configure(config.load, bank="state")` selects the context whose stride

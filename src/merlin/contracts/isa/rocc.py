@@ -499,6 +499,26 @@ class InstructionCatalog:
         """The instruction a mapping binds."""
         return {instruction.name: instruction for instruction in self.instructions}[name]
 
+    def launch_inputs(self, launch: str, *, state: dict[str, str], **settings: str) -> tuple[tuple[str, Step], ...]:
+        """Bind input roles to persistent state and sequencer settings. No software issue times."""
+        from ..programming import Step
+
+        rule = self.controllers.get(launch)
+        if not rule or rule["kind"] != "launch":
+            raise ValueError(f"{launch} is not a sequencer launch")
+        members = set(rule["configured_by"])
+        if invalid := set(settings.values()) - members:
+            raise ValueError(f"{launch} has no settings {sorted(invalid)}")
+        if (state.keys() & settings.keys() or "compute" in state or "compute" in settings
+                or (members | {launch}).intersection(state.values())):
+            raise ValueError("expected separate state, setting and compute roles")
+        for name in state.values():
+            op = self[name]
+            if op.hw_ctrl or not any(f.availability not in ("disabled", "reserved") for f in op.payloads):
+                raise ValueError(f"{name} is not an available external state input")
+        ports = {**state, **settings, "compute": launch}
+        return tuple((role, Step(self[command])) for role, command in ports.items())
+
     def step(self, name: str, form: str | None = None, **controls: int | str) -> Step:
         """Bind a programming step. A command with several forms needs an explicit selection."""
         from ..programming import Step

@@ -1,5 +1,8 @@
 """Derive host rows from the ISA's square-window pool result and its configuration."""
 
+from .operands import pool_inputs
+
+
 def _guard(tests, resolve, config=None):
     def term(expr):
         if type(expr) is int:
@@ -24,7 +27,8 @@ def complete(recipe, cases, linked, resolve):
     if not (plain := ordinary.get("when")) or len(pooled) != 1:
         raise ValueError("ambiguous ordinary and pooling store modes")
     case, = pooled
-    source, *_, size, step, height, width, rows, columns, line, bank = case["reads"]
+    reads, padding = pool_inputs(case["reads"])
+    source, *_, size, step, height, width, rows, columns, line, bank = reads
     output, = case["writes"]
     if (output["memory"] != "host" or not output["format"] or output["transposed"]
             or source["transposed"] or type(bank) is not int or bank < 1
@@ -39,13 +43,24 @@ def complete(recipe, cases, linked, resolve):
     when = f"({_guard(case['when'], resolve)}) and ({settings})"
     count, stride, h, w, y, x, pitch = map(resolve, (size, step, height, width, rows, columns, line))
     start, channels = map(resolve, (source["at"], source["columns"]))
+
     # Same geometric requirements as verification.command_stream.Windows. Ambiguous,
     # empty, wrapped and out-of-bank requests cannot establish a bounded footprint.
+    def fits(extent, outputs, before):
+        last = f"({outputs} - 1) * {stride}"
+        if before is None:
+            return f"{last} + {count} <= {extent}"
+        pad = resolve(before)
+        return f"{pad} >= 0 and {pad} < {count} and {last} - {pad} < {extent}"
+
+    top, left = padding or (None, None)
+    host_stride = resolve(output["stride"])
     valid = (f"{channels} > 0 and {count} > 0 and {stride} > 0 and {y} > 0 and {x} > 0 and "
-             f"({y} - 1) * {stride} + {count} <= {h} and ({x} - 1) * {stride} + {count} <= {w} and "
+             f"{h} > 0 and {w} > 0 and {fits(h, y, top)} and {fits(w, x, left)} and "
+             f"({y} * {x} == 1 or {host_stride} >= {channels} * element_bytes) and "
              f"({y} == 1 or {pitch} >= {x}) and {start} % {bank} + {h} * {w} <= {bank}")
     region = dict(name="pooled pixels", when=when, requires=valid, address=resolve(output["at"]),
                   element_bytes=[dict(format=output["format"])], row_bytes=f"{channels} * element_bytes",
-                  rows=x, row_stride=resolve(output["stride"]), repeat=[[y, f"{pitch} * {resolve(output['stride'])}"]])
+                  rows=x, row_stride=host_stride, repeat=[[y, f"{pitch} * {host_stride}"]])
     supported = f"(({plain}) != 0) != (({when}) != 0)"
     return dict(recipe, regions=[ordinary, region], requires=f"({recipe.get('requires', '1')}) and ({supported})")

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .operands import commands, satisfy, tiles
+from .operands import commands, pool_inputs, satisfy, tiles
 
 
 @dataclass(frozen=True)
@@ -123,9 +123,15 @@ def issues(instructions, operation: str, reads, write: Data, *, usable=lambda in
                 continue
             solver = _Solver()
             try:
-                if len(case["reads"]) != len(reads):
+                inputs = case["reads"]
+                if operation == "pool" and len(inputs) != len(reads):
+                    # Existing schedules materialize their own border. Keep hardware offsets zero.
+                    inputs, padding = pool_inputs(inputs)
+                    for field in padding:
+                        solver.bind(field, 0)
+                if len(inputs) != len(reads):
                     raise _Mismatch("has other operands")
-                for declared, wanted in zip([*case["reads"], *case["writes"]], [*reads, write]):
+                for declared, wanted in zip([*inputs, *case["writes"]], [*reads, write]):
                     solver.tile(declared, wanted, registers) if isinstance(wanted, Data) else wanted is None or solver.bind(declared, wanted)
                 if not satisfy(case, solver.values):
                     raise _Mismatch("is not described for these values")

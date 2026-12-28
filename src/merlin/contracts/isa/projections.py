@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import product
 from typing import Literal, TypeVar
 
-from ..formulas import Formula
+from ..formulas import Formula, all_of, any_of, ceil_div, negate
 from ..views import Record
+from .effect_expression import Expr
+from .effects import footprint
 from .equations import Address, Bytes, Rows, Transfer
 from .operands import results
 
@@ -98,6 +101,7 @@ class BlockOutputs:
     elements: int
     multiple: int
     limit: int
+    variants: tuple[Record, ...] = ()
 
     @classmethod
     def derive(cls, variants: list[Record]) -> BlockOutputs:
@@ -119,4 +123,126 @@ class BlockOutputs:
         if any(type(n) is not int or n <= 0 for n in (size, multiple, limit)):
             raise ValueError("invalid block dimensions")
         return cls(Formula.symbol(src_name), Formula.symbol(dst_name), Formula.symbol(base),
-                   Formula.symbol(rows), Formula.symbol(cols), size, multiple, limit)
+                   Formula.symbol(rows), Formula.symbol(cols), size, multiple, limit, tuple(variants))
+
+    @classmethod
+    def from_command(cls, instructions: list[Record], name: str, *, elements: int) -> BlockOutputs:
+        """Require a Boolean encoding before proving the selector table by enumeration."""
+        variants = cases(instructions, name)
+        op, = (entry for entry in instructions if entry["id"] == name)
+        form, = op.get("payloads") or [op]
+        fields = [field for reg in form["registers"] for field in reg["fields"]]
+        for selector in {_direct(expr) for variant in variants for expr, _ in variant["when"]}:
+            matches = [field for field in fields if field["name"] == selector]
+            if len(matches) != 1 or matches[0]["width"] != 1 or matches[0]["step"] != 1:
+                raise ValueError(f"{name} needs one Boolean field for {selector}")
+        result = cls.derive(variants)
+        if result.elements != elements:
+            raise ValueError("requantization and hardware scale groups differ")
+        return result
+
+    def local(self, memory: str, *, group: Formula, width: Formula, input_bytes: Formula) -> Record:
+        """Infer simple mode relationships, then prove them against the complete case table."""
+        if not self.variants:
+            raise ValueError("expected a decoded block instruction")
+        fields = [_direct(expr) for expr, _ in self.variants[0]["when"]]
+        if not fields or len(fields) > 12:
+            raise ValueError("expected one to twelve Boolean selectors")
+        rows = [{_direct(expr): bit for expr, bit in variant["when"]} for variant in self.variants]
+        if any(row.keys() != set(fields) for row in rows):
+            raise ValueError("every block variant must resolve the same selectors")
+
+        # Factor constant, tied and mutually exclusive flags. More complex guards
+        # can still be stated explicitly and checked by paired_rows.
+        independent: dict[tuple[bool, ...], Formula] = {}
+        guards = []
+        for field in fields:
+            column = tuple(row[field] for row in rows)
+            flag = Formula.symbol(field)
+            if len(set(column)) == 1:
+                guards.append(flag if column[0] else negate(flag))
+            elif column in independent:
+                guards.append(independent[column] == flag)
+            else:
+                independent[column] = flag
+        for i, (left, a) in enumerate(independent.items()):
+            for right, b in list(independent.items())[:i]:
+                if not any(x and y for x, y in zip(left, right, strict=True)):
+                    guards.append(negate(all_of(a, b)))
+
+        tiled = tuple(v["block"]["tile"] is not None for v in self.variants)
+        paired = tuple(v["block"]["packing"] == 2 for v in self.variants)
+        flags = [flag for col, flag in independent.items()
+                 if all(not x or y for x, y in zip(col, paired, strict=True))]
+        if tiled not in independent or not flags:
+            raise ValueError("expected a tile selector and independent packing flags")
+        return self.paired_rows(memory=memory, group=group, width=width, input_bytes=input_bytes,
+                                packed_by=tuple(sorted(flags, key=str)), tiled=independent[tiled], guards=tuple(guards) or (Formula.constant(1),))
+
+    def paired_rows(self, *, memory: str, group: Formula, width: Formula,
+                    input_bytes: Formula, packed_by: tuple[Formula, ...], tiled: Formula,
+                    guards: tuple[Formula, ...]) -> Record:
+        """Contiguous rows with one or two codes per byte. Check every Boolean selector combination."""
+        modes: dict[tuple[int, ...], Record] = {}
+        fields = sorted({_direct(expr) for case in self.variants for expr, _ in case["when"]})
+        if not self.variants or not guards or len(fields) > 12:
+            raise ValueError("expected ISA cases with guards on at most twelve selectors")
+        for case in self.variants:
+            flags = {_direct(expr): int(bit) for expr, bit in case["when"] if type(bit) is bool}
+            if len(flags) != len(case["when"]) or len(flags) != len(fields):
+                raise ValueError("expected one Boolean value per selector")
+            key = tuple(flags[name] for name in fields)
+            if key in modes:
+                raise ValueError("ambiguous packing mode")
+            modes[key] = case
+        valid = [Expr(str(test), set(fields)) for test in guards]
+        if not packed_by:
+            raise ValueError("expected a packing selector")
+        packed, density = packed_by[0], 1 + packed_by[0]
+        for flag in packed_by[1:]:
+            packed, density = packed + flag, density + flag
+        pair = Expr(str(packed), set(fields))
+        tile = Expr(str(tiled), set(fields))
+        for key in product((0, 1), repeat=len(fields)):
+            env = dict(zip(fields, key, strict=True))
+            if all(test(env) for test in valid) != (key in modes):
+                raise ValueError(f"local storage guard disagrees with ISA for {env}")
+            if key not in modes:
+                continue
+            block = modes[key]["block"]
+            count = pair(env)
+            if (count is None or count not in (0, 1) or tile(env) not in (0, 1) or block["packing"] != 1 + count
+                    or block["tile"] != (block["row_step"] if tile(env) else None)):
+                raise ValueError(f"packing disagrees with ISA for {env}")
+        m, n = self.rows, self.columns
+        groups = m * (n // group)
+        return {
+            "requires": all_of(*guards, m > 0, m % (width * (1 + tiled * packed)) == 0,
+                            groups <= self.limit, groups % self.multiple == 0, n >= group, n % group == 0),
+            "scope": "operand_only",
+            "reads": [{"memory": memory, "row": self.src, "rows": m * n * input_bytes // width, "columns": width}],
+            "writes": [{"memory": memory, "row": self.dst, "rows": m * n // (width * density), "columns": width}],
+        }
+
+    def aligned_scales(self, group: Formula, *, beat: int) -> Record:
+        """Round the partial-group bound up to a full DMA beat."""
+        if type(beat) is not int or beat < 1:
+            raise ValueError("expected a positive beat width")
+        bound = ceil_div(self.rows * self.columns // group, beat) * beat
+        return self.byte_scales(group, alignment=beat, partial_bytes=Bytes(bound))
+
+    def byte_scales(self, group: Formula, *, alignment: int, partial_bytes: Bytes) -> Record:
+        """One scale byte per group and row. The port supplies its partial-block byte bound."""
+        if type(alignment) is not int or alignment <= 0:
+            raise ValueError("expected positive alignment")
+        groups = self.columns // group
+        count = self.rows * groups
+        base = Address(self.scales)
+        exact = Transfer("scales [group][row]", base, Bytes(self.rows), Rows(groups), Bytes(self.rows))
+        partial = Transfer("scale DMA byte bound", base, partial_bytes)
+        return footprint(
+            exact.record(when=all_of(self.columns % group == 0, count % self.multiple == 0)),
+            partial.record(when=any_of(self.columns % group != 0, count % self.multiple != 0)),
+            when=all_of(self.rows != 0, self.columns >= group),
+            requires=self.scales % alignment == 0,
+        )

@@ -14,12 +14,37 @@ ENTRY_POINTS = {
 }
 
 
+def _software_class(tree: ast.Module) -> ast.ClassDef | None:
+    declarations = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name.endswith("Software")]
+    if len(declarations) > 1:
+        raise ValueError("expected a single software declaration")
+    return declarations[0] if declarations else None
+
+
+def _check_software(path: Path, tree: ast.Module, node: ast.ClassDef, prefix: str) -> None:
+    base = f"Software[{prefix}Config, {prefix}ISA]"
+    if node.name != prefix + "Software" or [ast.unparse(b) for b in node.bases] != [base]:
+        raise ValueError(f"{path}:{node.lineno}: expected {prefix}Software({base})")
+    if not any(isinstance(n, ast.ImportFrom) and n.module == "merlin.contracts.programming"
+               and any(a.name == "Software" and not a.asname for a in n.names) for n in tree.body):
+        raise ValueError(f"{path}: import Software from merlin.contracts.programming")
+    for name, result in (("target", "SoftwareTarget"), ("traffic", "Record")):
+        methods = [m for m in node.body if isinstance(m, ast.FunctionDef) and m.name == name]
+        if (len(methods) != 1 or methods[0].decorator_list or ast.unparse(methods[0].args) != "self"
+                or not isinstance(methods[0].returns, ast.Name) or methods[0].returns.id != result):
+            raise ValueError(f"{path}:{node.lineno}: expected def {name}(self) -> {result}")
+
+
 def _view(path, source):
     try:
         tree = ast.parse(source, filename=str(path))
     except SyntaxError as error:
         raise ValueError(f"{path}:{error.lineno}: {error.msg}") from error
     functions = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+    if path.name == "sw.py" and _software_class(tree):
+        if set(functions) & {"traffic", "target", "command_binding", "configuration_inputs", "apply_profile"}:
+            raise ValueError(f"{path}: do not mix software methods and module entry points")
+        return tree
     if path.name == "sw.py" and functions.count("traffic") + functions.count("command_binding") != 1:
         raise ValueError(f"{path}: expected a single traffic(cfg, isa) declaration")
     for name in ENTRY_POINTS[path.name]:
@@ -160,7 +185,7 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
         "app.py": ("application", "Application", {}),
         "sw.py": ("target", "SoftwareTarget", {"cfg": prefix + "Config", "isa": prefix + "ISA"}),
     }
-    if path.name in signatures:
+    if path.name in signatures and not (path.name == "sw.py" and _software_class(tree)):
         entry, result, inputs = signatures[path.name]
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry)
         if not isinstance(fn.returns, ast.Name) or fn.returns.id != result:
@@ -224,12 +249,15 @@ def _check_views(root, files):
         classes = [node.name for node in views[file].body if isinstance(node, ast.ClassDef)]
         if classes.count(prefix + suffix) != 1:
             raise ValueError(f"{root / file}: expected one {prefix}{suffix} class")
-    software = next(n for n in views["sw.py"].body if isinstance(n, ast.FunctionDef) and n.name == "target")
-    if [p.arg for p in software.args.args] != ["cfg", "isa"] or not any(
+    owner = _software_class(views["sw.py"])
+    if owner:
+        _check_software(root / "sw.py", views["sw.py"], owner, prefix)
+    software = next(n for n in (owner or views["sw.py"]).body if isinstance(n, ast.FunctionDef) and n.name == "target")
+    if (owner is None and [p.arg for p in software.args.args] != ["cfg", "isa"]) or not any(
         isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "SoftwareTarget"
         for n in ast.walk(software)
     ):
-        raise ValueError(f"{root / 'sw.py'}: target(cfg, isa) must construct a SoftwareTarget")
+        raise ValueError(f"{root / 'sw.py'}: target must construct a SoftwareTarget")
     for file, tree in views.items():
         _check_view_types(root / file, tree, prefix)
         _check_declarations(root / file, tree)

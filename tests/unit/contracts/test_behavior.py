@@ -177,6 +177,12 @@ def test_sequencer_policy_and_reuse(monkeypatch):
         scan = sequencer(group, launch=group.GO, slots=2, clear=((group.WINDOW, ("first",)),))
 
     catalog = Catalog()
+    ports = catalog.launch_inputs("GO", state={}, extent="WINDOW")
+    assert dict(ports)["extent"].instruction.name == "WINDOW"
+    with pytest.raises(ValueError, match="no settings"):
+        catalog.launch_inputs("GO", state={}, extent="UNUSED")
+    with pytest.raises(ValueError, match="separate"):
+        catalog.launch_inputs("GO", state={"size": "WINDOW"})
     design = SimpleNamespace(isa={"instructions": catalog.build(), "controllers": catalog.controllers})
     monkeypatch.delenv(EXCLUDE_HW_CTRL, raising=False)
     report = control_summary(design)
@@ -255,3 +261,56 @@ def test_port_projection_requires_known_storage_and_selectors():
         register_effects([{**op, "fixed": {}}], ["FILL"], files=files)
     with pytest.raises(ValueError, match="distinct"):
         HostPort(port="port", base=16, extensions="i", logging=("done",), exits=("done",))
+
+
+def test_encoded_flag_order_and_mask_share_one_definition():
+    from merlin.contracts.isa.effect_expression import Expr
+    from merlin.contracts.isa.fields import Flags, bits
+
+    control = Flags(bits("mode", 10, 8), ("start", "hold", "end"))
+    flags = control.decode(prefix="is_")
+    value = control.mask("end", "start")
+    assert value == 5
+    assert [Expr(str(flag), {"mode"})({"mode": value}) for flag in flags.values()] == [1, 0, 1]
+    with pytest.raises(ValueError, match="unknown flag"):
+        control.mask("stop")
+    with pytest.raises(ValueError, match="every flag"):
+        Flags(bits("mode", 2, 0), ("start", "end"))
+
+
+def test_split_rows_only_issue_the_odd_tail_on_the_first_beat():
+    from merlin.contracts.isa.equations import PairedRows, Rows
+
+    port = PairedRows(split=v.mask, width=Bytes(2), pitch=Bytes(8), offset=Bytes(4),
+                      second_when=v.count > 1)
+    bursts = compiled(*port.pair("pixels", Address(v.base), v.count))
+    for length in (1, 2, 5, 6):
+        for split in (0, 1):
+            report = bursts.evaluate({"base": 0, "count": length, "mask": split}, 255)
+            got = {byte for lo, hi in report["ranges"] for byte in range(lo, hi)}
+            rows = length if split or length == 1 else length * 2
+            assert got == {4 * i + b for i in range(rows) for b in (0, 1)}
+    with pytest.raises(ValueError, match="outer axes"):
+        port.pair("pixels", Address(v.base), v.count, repeat=((Rows(2), Bytes(16)),), second_repeat=())
+
+
+def test_scaled_exit_refuses_an_ambiguous_binding():
+    unit = load_target(Path("examples/designs/gemmini/spec")).dot[0]
+    with pytest.raises(ValueError, match="full-width"):
+        unit.scaled_readout(full="no_flag", bias=unit.readout, setting=unit.readout,
+                            scale="scale", relu="relu", columns=1)
+    with pytest.raises(ValueError, match="one bias control"):
+        unit.scaled_readout(full="source_read_full", bias=unit.readout, setting=unit.readout,
+                            scale="scale", relu="relu", columns=1)
+
+
+def test_block_scale_footprint_preserves_the_typed_ports():
+    block = BlockOutputs(v.input, v.codes, v.scale, v.height, v.width, 8, 4, 64)
+    result = block.byte_scales(v.group, alignment=4, partial_bytes=Bytes(v.bound))
+    exact, partial = result["regions"]
+    assert str(exact["address"]) == "scale"
+    assert str(exact["row_stride"]) == "height"
+    assert str(exact["rows"]) == "width // group"
+    assert str(partial["row_bytes"]) == "bound"
+    with pytest.raises(ValueError, match="alignment"):
+        block.byte_scales(v.group, alignment=0, partial_bytes=Bytes(4))

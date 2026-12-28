@@ -7,13 +7,16 @@ ISA's own instruction objects. ``SoftwareTarget.software`` prints the record Mer
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, ParamSpec, TypedDict, Unpack
+from typing import TYPE_CHECKING, Generic, ParamSpec, TypedDict, TypeVar, Unpack
 
+from .dataflow import Dataflow, Engine
 from .hardware.configuration import DMA, BankedMemory
 from .hardware.placement import RowLayout
 from .hardware.schedule import Buffer, Issue, Placement, Reservation, Resource, place
+from .hardware.storage import SRAM
 from .iteration import MATMUL, Contraction, Domain, Operand
 from .numerics.declarations import ScalarArithmetic
 from .views import Record
@@ -48,6 +51,18 @@ class Memory:
     unit: str = "local_row"
     unit_bytes: int | None = None   # None: one row
     bank_mapping: str | None = None
+
+    @classmethod
+    def view(cls, name: str, memory: SRAM, *, format: str, bits: int,
+             **options: Unpack[MemoryOptions]) -> Memory:
+        """Expose a densely packed logical format over a physical store."""
+        if memory.banks is None and "bank_mapping" in options:
+            raise ValueError("a bank mapping requires a known partition")
+        if "unit_bytes" in options:
+            unit = options["unit_bytes"]
+            if type(unit) is not int or unit < 1 or memory.row_bytes % unit:
+                raise ValueError("address units must divide a physical row")
+        return cls(name, memory.size, memory.row_bytes, memory.lanes(bits), format, memory.banks, **options)
 
     @classmethod
     def from_banks(cls, name: str, memory: BankedMemory, *, lanes: int, format: str,
@@ -203,10 +218,29 @@ class MatrixCapability:
     retained: tuple[str, ...] | None = None  # operands that may stay loaded between tiles
     indexing: Record | None = None
 
+    def engine(self, name: str) -> Engine:
+        return Engine(name, (self.name,))
+
     @property
     def domain(self) -> Domain[int]:
         projection = MATMUL if self.indexing is None else Contraction.read_matmul(self.indexing)
         return projection.bind(*self.tile)
+
+    def scaled_readout(self, *, full: str, bias: Step, setting: Step, scale: str, relu: str, columns: int) -> Record:
+        """A one-bit full/narrow selector and a separately programmed scale and activation."""
+        raw = self.readout
+        if raw is None or raw.controls.get(full) != 1:
+            raise ValueError("expected an enabled full-width readout flag")
+        if len(bias.controls) != 1 or type(columns) is not int or columns <= 0:
+            raise ValueError("expected one bias control and positive scale width")
+        if scale == relu or not {scale, relu} <= setting.controls.keys():
+            raise ValueError("expected separate scale and activation controls")
+        narrow = Step(raw.instruction, raw.form, **{full: 0})
+        return {
+            "raw": {"bias_preload": bias.binding(next(iter(bias.controls))), "control": raw.binding(full)},
+            "scaled": {"control": narrow.binding(full), "scale": setting.binding(scale),
+                       "scale_columns": columns, "relu_after_narrow": setting.binding(relu)},
+        }
 
     def tile_shape(self, operand: Operand) -> tuple[int, int]:
         rows, cols = self.domain.shape(operand)
@@ -292,6 +326,28 @@ class Mover:
 
 
 @dataclass(frozen=True)
+class AddressSpace:
+    unit: str
+    bytes_per_unit: int
+
+    def __post_init__(self) -> None:
+        if not self.unit or type(self.bytes_per_unit) is not int or self.bytes_per_unit <= 0:
+            raise ValueError("an address space needs a unit and a positive byte width")
+
+
+@dataclass(frozen=True)
+class Move:
+    format: str
+    tile: tuple[int, int]
+    instructions: tuple[rv32.Instruction, ...]
+
+    def record(self) -> Record:
+        if not self.instructions or len(self.tile) != 2 or any(type(n) is not int or n < 1 for n in self.tile):
+            raise ValueError("expected a move with a positive tile and at least one instruction")
+        return {"formats": [self.format], "tile": list(self.tile), "instructions": [i.name for i in self.instructions]}
+
+
+@dataclass(frozen=True)
 class SoftwareTarget:
     """What a compiler may use of one design. ``dot`` lists its matrix units."""
     name: str
@@ -307,6 +363,38 @@ class SoftwareTarget:
     extra: Record = field(default_factory=dict)               # optional views, by record key
 
     resources: tuple[Resource, ...] = ()
+    flow: Dataflow | None = None
+    storage: dict[str, BankedMemory] = field(default_factory=dict)
+    readouts: dict[str, Record] = field(default_factory=dict)
+    extensions: tuple[str, ...] = ()
+    lanes: dict[str, Record] = field(default_factory=dict)
+    references: dict[str, Record] = field(default_factory=dict)
+    moves: dict[str, Move] = field(default_factory=dict)
+
+    def _capabilities(self) -> Record:
+        result: Record = {}
+        if self.readouts:
+            if self.readouts.keys() - {unit.name for unit in self.dot}:
+                raise ValueError("readout names an unknown matrix unit")
+            result["readout_bindings"] = self.readouts
+        if self.storage:
+            if self.storage.keys() & {m.name for m in self.memories}:
+                raise ValueError("duplicate managed and directly addressed storage")
+            result["storage_resources"] = {
+                name: {"bytes": mem.size, "banks": mem.banks, "row_bytes": mem.row_bytes, "rtl_fact": mem.rtl}
+                for name, mem in self.storage.items()
+            }
+        if self.extensions:
+            result["host"] = {"extensions": list(self.extensions)}
+        if self.lanes:
+            result["elementwise_mappings"] = self.lanes
+        if self.references:
+            result["row_programs"] = self.references
+        if self.moves:
+            result["move_mappings"] = {k: move.record() for k, move in self.moves.items()}
+        if shared := self.extra.keys() & result.keys():
+            raise ValueError(f"duplicate software declarations: {sorted(shared)}")
+        return result | self.extra
 
     @property
     def issue_resources(self) -> tuple[Resource, ...]:
@@ -325,7 +413,7 @@ class SoftwareTarget:
 
     def software(self, parameters: Record) -> Record:
         """The ``sw`` view of the design record."""
-        spaces = self.address_spaces or {
+        spaces = {k: asdict(v) if isinstance(v, AddressSpace) else v for k, v in self.address_spaces.items()} or {
             memory.name: {"unit": memory.unit, "bytes_per_unit": memory.address_unit} for memory in self.memories}
         return {
             "schema": "merlin.design.sw", "target": self.name, "configuration": parameters,
@@ -335,7 +423,8 @@ class SoftwareTarget:
             "mappings": {unit.name: unit.record() for unit in self.dot},
             "programming": self.programming, "unresolved": list(self.unresolved),
             **({"resources": [asdict(r) for r in self.resources]} if self.resources else {}),
-            **self.timing(), **self.extra,
+            **self.timing(), **self._capabilities(),
+            **({"dataflow": self.flow.record()} if self.flow else {}),
         }
 
 
@@ -414,6 +503,10 @@ class RowPrograms:
         self.records: dict[str, Record] = {}
 
     def __call__(self, function: Callable[P, None]) -> Callable[P, None]:
+        self.add_equation(function)
+        return function
+
+    def add_equation(self, function: Callable[..., None]) -> None:
         from inspect import signature
 
         _context, *inputs = signature(function).parameters
@@ -424,7 +517,6 @@ class RowPrograms:
         if trace(row, *row._values.values()) is not None or not row._stages:
             raise ValueError("assign at least one named row result")
         self.records[function.__name__] = {"inputs": inputs, "stages": row._stages}
-        return function
 
 
 def tagged_dma(*, ingress: str, wait: tuple[rv32.Instruction, ...], ready_region: str, scalar_halt: Record, host_visibility: str) -> Record:
@@ -554,3 +646,28 @@ class ImmediateRows:
         bound = {"semantics": semantics, "columns": columns, "max_rows": count, "instruction": instruction}
         record["nums"]["elementwise"] = {**ops, semantics: op}
         record["sw"]["elementwise_mappings"] = {**mappings, mapping: bound}
+
+ConfigT = TypeVar("ConfigT")
+CatalogT = TypeVar("CatalogT")
+
+
+@dataclass(frozen=True)
+class Software(ABC, Generic[ConfigT, CatalogT]):
+    """One selected hardware configuration and instruction catalog for both software views."""
+
+    cfg: ConfigT
+    isa: CatalogT
+
+    @abstractmethod
+    def target(self) -> SoftwareTarget:
+        """What can software issue and which resources can it use?"""
+
+    @abstractmethod
+    def traffic(self) -> Record:
+        """What happens when those commands execute?"""
+
+    def configuration_inputs(self) -> Record:
+        return {}
+
+    def apply_profile(self, record: Record, profile: Record) -> None:
+        raise ValueError("design declares no profile selection")

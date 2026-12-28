@@ -1,25 +1,7 @@
 """Numerical probes and model captures independent of the selected tile size."""
 
-from merlin.contracts.applications import Matmul, Phase, Tensor, attention, workloads
+from merlin.contracts.applications import Matmul, Phase, Tensor, attention, unqualified_model, workloads
 from merlin.contracts.views import Application, Record
-
-
-def model(name: str, phases: tuple[str, ...], *, capture: str | None = None,
-          dependencies: tuple[tuple[str, ...], ...] = (), aliases: Record | None = None) -> Record:
-    """A capture with open evaluation requirements stays outside numerical admission."""
-    record: Record = dict(
-        id=name, capture=capture or name, phases=list(phases),
-        revision=dict(unresolved="Pin the model checkpoint and revision."),
-        dataset=dict(unresolved="Freeze samples, preprocessing and evaluation split."),
-        quality=dict(unresolved=dict(
-            subject="numerical_acceptance", reason="Define error limits and a held-out evaluation set.",
-        )),
-    )
-    if dependencies:
-        record["dependencies"] = [list(edge) for edge in dependencies]
-    if aliases:
-        record["capture_phases"] = aliases
-    return record
 
 
 def dot_relu_add() -> Record:
@@ -45,9 +27,9 @@ def application() -> Application:
         "atlas",
         matmuls=(matrix,),
         probes=(
-            model("resnet50", ("forward",), capture="resnet50_v1_5"),
-            model("tiny_llama", ("prefill", "decode")),
-            model(
+            unqualified_model("resnet50", ("forward",), capture="resnet50_v1_5"),
+            unqualified_model("tiny_llama", ("prefill", "decode")),
+            unqualified_model(
                 "smolvla", ("prefix", "denoise", "action_decode"),
                 dependencies=(
                     ("prefix", "denoise", "context"),

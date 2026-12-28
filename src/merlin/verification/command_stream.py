@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from itertools import product
 from math import prod
 
-from merlin.contracts.isa.operands import commands, is_setting, references, results
+from merlin.contracts.isa.operands import commands, is_setting, pool_inputs, references, results
 
 UNKNOWN, UNDESCRIBED, ZERO = ("unknown",), ("undescribed",), Counter()
 HOST_STORE = "host.store"  # the stream entry for a write by host code
@@ -82,23 +82,40 @@ class Place:
 class Windows:
     """The windows of a pooling store: for each row it writes, the image rows it takes the maximum over."""
 
-    def __init__(self, image, into, size, stride, rows, columns, out_rows, out_columns, line, bank):
+    def __init__(self, image, into, size, stride, rows, columns, out_rows, out_columns, line, bank, *padding):
         self.size, self.stride, self.line = size, stride, line
         self.columns, self.out_rows, self.out_columns = columns, out_rows, out_columns
-        if min(size, out_rows, out_columns) < 1:
+        self.rows = rows
+        self.top, self.left = padding or (0, 0)
+        if min(size, stride, rows, columns, out_rows, out_columns, image.columns) < 1:
             raise Refuted("pools nothing")
-        if (out_rows - 1) * stride + size > rows or (out_columns - 1) * stride + size > columns:
-            raise Refuted("pools windows that reach outside their image")
+        for extent, count, before in ((rows, out_rows, self.top), (columns, out_columns, self.left)):
+            last = (count - 1) * stride - before
+            if not padding and last + size > extent:
+                raise Refuted("pools windows that reach outside their image")
+            if not 0 <= before < size or last >= extent:
+                raise Abstained("pooling window has no image samples")
         if out_rows > 1 and line < out_columns:
             raise Refuted("pools two output pixels into one row")
         if image.first % bank + rows * columns > bank:
             raise Refuted(f"pools {rows * columns} rows from row {image.first} on, past the {bank} it waits for")
         image.rows, into.rows = rows * columns, (out_rows - 1) * line + out_columns
 
+    def materialized(self):
+        """Signed max-pool schedules must supply the minimum value explicitly at the border."""
+        for r, window in self:
+            if None in window:
+                raise Refuted("zero padding differs from the requested minimum-value pool padding")
+            yield r, window
+
     def __iter__(self):
         for y, x in product(range(self.out_rows), range(self.out_columns)):
-            yield y * self.line + x, [(y * self.stride + i) * self.columns + x * self.stride + j
-                                      for i, j in product(range(self.size), repeat=2)]
+            top, left = y * self.stride - self.top, x * self.stride - self.left
+            # None denotes a literal zero, never a negative index or a memory read.
+            yield y * self.line + x, [
+                r * self.columns + c if 0 <= r < self.rows and 0 <= c < self.columns else None
+                for r in range(top, top + self.size) for c in range(left, left + self.size)
+            ]
 
 
 @dataclass(frozen=True)
@@ -457,7 +474,11 @@ class Machine:
             sources = [self.place(s, value) if isinstance(s, dict) else value(s) for s in reads]
             into = self.place(dest, value)
             if op == "pool":
-                sources[3:] = [Windows(sources[0], into, *sources[3:])]
+                inputs, padding = pool_inputs(sources)
+                image = sources[0]
+                sources[3:] = [Windows(image, into, *inputs[3:], *padding)]
+                if into.rows > 1 and into.stride < image.columns * (self.bits[into.format] // 8):
+                    raise Refuted("overlapping pooled pixels in host memory")
             effects.append((op, sources, into))
         return effects
 
@@ -570,8 +591,14 @@ class Machine:
     def pool(self, op, sources, into):
         rows, factor, relu, windows = sources
         read = self.reader(rows, into.format, rows.rows, rows.columns)
+
+        def sample(pixel, c):
+            if pixel is None:
+                return self.zero
+            return self.rescaled(read(pixel, c), factor, bool(relu), self.bits[into.format])
+
         self._output(into, None, into.rows, rows.columns, {
-            (r, c): self.highest([self.rescaled(read(pixel, c), factor, bool(relu), self.bits[into.format]) for pixel in window])
+            (r, c): self.highest([sample(pixel, c) for pixel in window])
             for r, window in windows for c in self.across(rows.columns, into, rows)})
 
     def rescaled(self, value, factor, relu, bits):

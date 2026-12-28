@@ -209,14 +209,28 @@ def rescale(rows: Operand | Tile, factor: Value, *, to: str, relu: bool | Value 
     return Result("rescale", rows, factor, relu, format=to, scaler_driver=scaler_driver)
 
 
-def pool(pixels: Result, *, size: Value, stride: Value, image: tuple, out: tuple, line: object, bank: object) -> Result:
+def pool(pixels: Result, *, size: Value, stride: Value, image: tuple[Value, Value], out: tuple[Value, Value],
+         line: Value, bank: int, zero_padding: tuple[Value, Value] | None = None) -> Result:
     """The maximum over square windows of a rescaled image that has one pixel in each row.
 
-    ``image`` and ``out`` are heights and widths. Output pixel (y, x) is the maximum over the size x size pixels from
-    (y * stride, x * stride) on, and goes to row y * line + x. The command waits only for loads into the ``bank`` rows
-    that its first row is in.
+    Output (y, x) goes to row y * line + x. With zero_padding=(top, left), its window starts at
+    (y * stride - top, x * stride - left). Every out-of-image sample contributes zero directly
+    to the maximum. Without this declaration every sample must lie inside the image.
     """
-    return Result("pool", *pixels.reads, size, stride, *image, *out, line, bank, format=pixels.format)
+    if pixels.op != "rescale" or len(pixels.reads) != 3:
+        raise ValueError("a pooling store requires a rescaled image")
+    return Result("pool", *pixels.reads, size, stride, *image, *out, line, *(zero_padding or ()), bank,
+                  format=pixels.format)
+
+
+def pool_inputs(reads: list[Any]) -> tuple[list[Any], list[Any]]:
+    """Split the existing pool operands from the optional top and left zero-padding controls."""
+    # Image, scale, activation, window, stride, two shapes, output line and bank.
+    if len(reads) == 11:
+        return reads, []
+    if len(reads) == 13:
+        return reads[:-3] + reads[-1:], reads[-3:-1]
+    raise ValueError("expected a pooling store with either no padding or two zero-padding controls")
 
 
 def undescribed(*reads):
@@ -449,6 +463,8 @@ def validate(isa, memories, formats, numerics=None):
         if not form["cases"]:
             raise ValueError(f"{key}: no case is described")
         for case in form["cases"]:
+            if case["op"] == "pool":
+                pool_inputs(case["reads"])
             if "numerical" in case:
                 binding = case["numerical"]
                 if case["op"] in ("parallel", "config") or not isinstance(binding, dict):
