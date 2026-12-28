@@ -3,7 +3,8 @@
 A load widens bytes and sets or adds to rows of the partial-sum memory, and a store narrows them again, so the
 unit's array is not needed. The tensors are read as one line of bytes: the sum is the same in every layout they share.
 
-A row of a transfer is as wide as the data mover allows, because each row is a memory request of its own.
+By default a transfer uses the full supported width. A schedule can restrict the
+number of adjacent tiles when comparing legal transfer widths.
 
     for each part of the tensors that fits the memory:
         load a, setting the rows          with an offset, set the rows to it and add a later
@@ -25,13 +26,17 @@ def _call(name, host=None, **values):
     return Call(name, (*((key, as_expr(value)) for key, value in values.items()), *host))
 
 
-def plan_sum(shape, design, *, offset: int = 0, name: str = "sum", storage: str | None = None) -> CommandSchedule:
+def plan_sum(shape, design, *, offset: int = 0, name: str = "sum", storage: str | None = None,
+             transfer_tiles: int | None = None) -> CommandSchedule:
     """Plan the sum of two signed byte tensors of ``shape`` and ``offset``, saturated to bytes."""
     unit, (mover,), loops = resolve(design), design.software["transfers"].values(), Loops()
     if storage not in (None, unit.sums) or (unit.operand_bytes, unit.sum_bytes) != (DTYPE_BYTES["i8"], DTYPE_BYTES["i32"]):
         raise ScheduleRefused(f"{unit.mapping} does not add bytes into 32-bit sums")
     m, _, n = unit.tile
-    wide = min(unit.wide, unit.sum_rows // m)   # how many tiles share one row; each lies a tile's rows further on
+    maximum = min(unit.wide, unit.wide_store, unit.sum_rows // m)
+    wide = maximum if transfer_tiles is None else transfer_tiles
+    if type(wide) is not int or not 1 <= wide <= maximum:
+        raise ScheduleRefused(f"sum transfers require between 1 and {maximum} tiles")
     line, held = n * wide, unit.sum_rows // (m * wide) * m * n * wide
 
     def part(first, size):
@@ -68,7 +73,7 @@ def plan_sum(shape, design, *, offset: int = 0, name: str = "sum", storage: str 
     return CommandSchedule(name, tuple(tensors), body, offset=offset)
 
 
-def plan_function(function, design, *, name: str, mapping: str) -> CommandSchedule:
+def plan_function(function, design, *, name: str, mapping: str, sum_transfer_tiles: int | None = None) -> CommandSchedule:
     """Plan an outlined sum or pool. Its body is checked against the declared mapping first."""
     from merlin.compiler.interface import elementwise
     from merlin.compiler.target.systolic.elementwise.pools import plan_pool
@@ -77,4 +82,5 @@ def plan_function(function, design, *, name: str, mapping: str) -> CommandSchedu
     storage = elementwise.mapping(design, mapping, found)["storage"]
     if found.operation == elementwise.MAX_POOL:
         return plan_pool(found.window, design, name=name, storage=storage)
-    return plan_sum(found.shape, design, offset=found.offset, name=name, storage=storage)
+    return plan_sum(found.shape, design, offset=found.offset, name=name, storage=storage,
+                    transfer_tiles=sum_transfer_tiles)

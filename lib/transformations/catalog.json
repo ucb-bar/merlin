@@ -2,6 +2,25 @@
   "schema": "merlin.lib.catalog",
   "entries": [
     {
+      "id": "mean.to_dot",
+      "contract": {
+        "precondition": "Static trailing spatial axes and identical rounded bytes over the full input range",
+        "storage": "one signed byte per reduction element and one accumulator bias",
+        "expected_effect": "replace floating reduction and requantization with a biased dot",
+        "possible_cost": "low column utilization and extra transfers"
+      },
+      "family": "global",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.global_opt.quantized_mean:rewrite_module",
+      "checker": "merlin.compiler.pipeline:check",
+      "proof": "checked",
+      "test": "tests/unit/compiler/pipeline/test_quantized_mean.py::test_spatial_mean_becomes_one_biased_dot",
+      "relieves": ["movement"],
+      "when": "Inspect host reductions between byte regions. Compare the complete program after placement.",
+      "effect": "Forms a standard signed dot with a column of ones. The original reduction stays in place when the FP32 error bound crosses a rounding boundary."
+    },
+    {
       "id": "layout.propagate",
       "contract": {
         "precondition": "Consumers agree on the permutation and padding",

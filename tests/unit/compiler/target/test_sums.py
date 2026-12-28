@@ -65,6 +65,24 @@ def test_a_sum_moves_rows_as_wide_as_the_data_mover_allows():
     assert {(call["rows"], call["cols"]) for call in moves} == {(Const(16), Const(64))} and len(moves) == 2 * 3
 
 
+def test_transfer_choice_preserves_tail_and_offset_with_asymmetric_store():
+    from merlin.compiler.target.systolic.dense.products import ScheduleRefused
+
+    software = deepcopy(GEMMINI.software)
+    for mover in software["transfers"].values():
+        mover["load"]["max_row_bytes"] = 128
+    design = replace(GEMMINI, software=software)
+    shape = (3, 257)
+    a, b = draw(shape)
+    for tiles in (None, 1, 2, 4):
+        schedule = plan_sum(shape, design, transfer_tiles=tiles, offset=-128)
+        assert np.array_equal(execute(schedule, a, b, 16), np.clip(a + b - 128, -128, 127))
+        check_schedules(print_schedules({"p": schedule}), print_schedules({"p": schedule}), design)
+    for tiles in (True, 0, 5):
+        with pytest.raises(ScheduleRefused, match="sum transfers"):
+            plan_sum(shape, design, transfer_tiles=tiles)
+
+
 def test_loads_that_finish_in_order_need_no_fence():
     software = deepcopy(GEMMINI.software)
     for mover in software["transfers"].values():
