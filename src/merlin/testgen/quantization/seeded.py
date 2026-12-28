@@ -51,9 +51,9 @@ def capture(design, mapping, lhs, rhs, directory, *, full_reduction):
     write_pretty_json(directory / "recipe.json", recipe(design, mapping))
     np.savez(directory / "tensors.npz", lhs=logical[0].numpy(), rhs=logical[1].numpy(),
              lhs_fp8=a.view(torch.uint8).numpy(), rhs_fp8=b.view(torch.uint8).numpy(),
-             lhs_exponent=np.int32(model.exponents[0]), rhs_exponent=np.int32(model.exponents[1]),
+             lhs_exponent=np.int32(model.activation), rhs_exponent=np.int32(model.weights[0]),
              result_bf16=raw, restored_bf16=restored)
-    report = dict(mapping=mapping, checked_result_words=raw.size, scale_exponents=list(model.exponents),
+    report = dict(mapping=mapping, checked_result_words=raw.size, scale_exponents=[model.activation, model.weights[0]],
                   physical_windows=len(windows) // 2, depth=model.depth, machine_execution="unmeasured")
     write_pretty_json(directory / "verification.json", report)
     return report

@@ -77,7 +77,13 @@ class AtlasMath:
         magnitude sig * 2^(24 + e - H) before the wrapping sum. Restore
         the scale only after the last readout.
         """
-        return DOT.anchored_sum(instruction_k=self.tile, wrap_bits=32, version=47)
+        policy = DOT.anchored_sum(instruction_k=self.tile, wrap_bits=32, version=47)
+        # These are source quantizers. Every K continuation sees the same two scales.
+        panel = {"weight": "panel", "weight_rule": "never_clip"}
+        policy["scale"]["recipes"] = {
+            "tile_static": {**panel, "activation": "static", "activation_rule": "reference"},
+        }
+        return policy
 
     @property
     def policy(self) -> Record:
