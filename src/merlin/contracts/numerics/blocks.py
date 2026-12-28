@@ -28,6 +28,14 @@ class BlockScale:
         if not isfinite(self.minimum_absmax) or self.minimum_absmax <= 0:
             raise ValueError("peak floor must be finite and positive")
 
+    @property
+    def exponent_codec(self) -> str:
+        """An all-ones reserved code identifies the width of an exponent-only scale."""
+        width = self.nonfinite_code.bit_length()
+        if self.nonfinite_code != (1 << width) - 1:
+            raise ValueError("cannot infer scale width without an all-ones reserved code")
+        return f"E{width}M0"
+
     def encode(self, values: Sequence[float]) -> int:
         if len(values) != self.elements:
             raise ValueError(f"expected {self.elements} decoded operand values")

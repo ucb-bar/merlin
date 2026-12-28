@@ -17,6 +17,7 @@ from ..programming import (
 )
 from ..views import Record
 from .operands import Registers
+from .projections import load_context
 from .rocc import Form, InstructionCatalog
 from .rocc_binding import Fields
 from .row_interface import BankedDMA, ProductPort
@@ -252,19 +253,10 @@ class ScaledRows(PreloadedRows):
         bank = config.behavior.get("bank")
         if not bank:
             raise ValueError("expected banked load contexts")
-        contexts = set()
-        for case in self._form(command).behavior["cases"]:
-            (source,) = (x for x in case["reads"] if isinstance(x, dict) and x["memory"] == "host")
-            match source["stride"]:
-                case ["last", form, int(slot), field] if (
-                    type(slot) is int and slot >= 0 and form == config.name and field == self._readout[3]
-                ):
-                    contexts.add(slot)
-                case _:
-                    raise ValueError("expected the shared host pitch in a load context")
-        if len(contexts) != 1:
-            raise ValueError("expected a single load context")
-        scope = f"{self._config_scope(config.name)}.{bank}{contexts.pop()}"
+        form, slot, field = load_context(self._form(command).behavior["cases"])
+        if form != config.name or field != self._readout[3]:
+            raise ValueError("expected the shared host pitch in a load context")
+        scope = f"{self._config_scope(config.name)}.{bank}{slot}"
         return Fields(config.registers, scope=scope)[self._readout[3]]
 
     def dma(

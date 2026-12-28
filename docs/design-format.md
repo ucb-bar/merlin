@@ -175,6 +175,51 @@ individual output. Availability, guards, aliasing and arbitration still constrai
 particular execution. The effect scope distinguishes unknown local access from an
 explicit declaration of no local access. A footprint entry can itself be conditional.
 
+### State and transfers
+
+For a tagged DMA pair, use `TaggedChannel.from_wait(isa, beat_bytes=beat, address_bits=bits)`.
+The wait controller identifies its two operations. Their read and write operands
+determine the direction. The upper host address must come from a separate
+unconditional configuration. Supply `wait=` when several wait controllers exist.
+See the [independent channel example](../tests/unit/contracts/test_tagged_channel.py)
+where the store appears first.
+
+For a block stream, pass a `HostInterface` to `BlockStream`. Declare the retained
+configuration, control instructions, loads and stores. Each projection binds
+the declaration to the selected ISA and builds a fresh command view.
+
+| Declaration | What the architect specifies | What Merlin resolves |
+|---|---|---|
+| `Retained.writes` | Output selector and supported direct modes | Full update guard and fields fixed by the encoding |
+| `TileLoad` | Width, element size, copied fields and additional guards | Shape, source address, pitch and bank from host reads |
+| `PlaneLoad` | Command and direct operands | Two plane selectors and the unmanaged path from the acquisition rule |
+| `TableLoad` | Packed table geometry and transfer command | Base, count and entry width shared by the consumers, guarded by the configuration case |
+| `RowStore` | Local source selection, row layout and auxiliary writes | Host transfer geometry and any shared local write |
+
+A sequencer can sample the same state as a direct load. For example, inside
+a sequencer with `grid` and `codes` declarations, the left operand path is
+
+```python
+a = self.load_port("MVIN")
+panels = PanelLoads(self.grid, {
+    a.command: self.codes.load("lhs", v.A, a.pitch, transpose=v.transpose_a),
+})
+```
+
+The author chooses the operand and transpose rule. The pitch follows the
+host read in every active case. Cases that read different pitch banks require
+a more specific model. Merlin rejects an ambiguous binding. A second retained
+operand such as a gain can read a different bank without changing the pitch.
+
+When store-visible state changes, distinguish program order from dispatch time.
+`Execution.fenced` takes a source and `StoreUpdates` for each category. A
+`Retained` declaration also supplies `full_update(isa)` for a guarded writer.
+The architecture report exposes the selected writers, forms, predicates and
+citation in `store_updates`. These facts describe a store's view of state.
+They do not establish a host completion event or authorize a reordering.
+See the [execution example](../tests/unit/contracts/test_execution_updates.py)
+and the [host interface tests](../tests/unit/contracts/test_host_interface.py).
+
 ### Hardware-controlled work
 
 First describe the setup commands, launch, slots and reset rules in `isa.py`. If the
@@ -286,6 +331,7 @@ bindings. Direct readout requires a bound, enabled setting.
 Run the standalone examples from the repository root.
 
 ```sh
+python -m pytest -q tests/unit/contracts/test_{host_interface,execution_updates,tagged_channel}.py
 python -m pytest -q tests/unit/contracts/test_{sequence,staged_sequence,resident_product,scaled_dot}.py
 python -m pytest -q tests/unit/contracts/test_{row_products,packing,paired,raster_product}.py
 ```

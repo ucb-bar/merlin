@@ -13,6 +13,8 @@ from .effect_expression import Expr
 from .effects import footprint
 from .equations import Address, Bytes, Rows, Transfer
 from .operands import results
+from .rocc import Form, InstructionCatalog
+from .rocc_binding import Fields
 
 T = TypeVar("T")
 
@@ -29,6 +31,58 @@ def _direct(value: object) -> str:
         case ["this", str(name)] if name.isidentifier():
             return name
     raise ValueError(f"expected a direct field, got {value}")
+
+
+def load_context(variants: list[Record]) -> tuple[str, int, str]:
+    """Only a host read's pitch selects the stream. Other retained operands may use different banks."""
+    contexts: set[tuple[str, int, str]] = set()
+    for case in variants:
+        (source,) = (x for x in case["reads"] if isinstance(x, dict) and x["memory"] == "host")
+        match source["stride"]:
+            case ["last", str(form), int(slot), str(field)] if type(slot) is int and slot >= 0:
+                contexts.add((form, slot, field))
+            case _:
+                raise ValueError("expected the shared host pitch in a load context")
+    if len(contexts) != 1:
+        raise ValueError("expected a single load context")
+    return contexts.pop()
+
+
+@dataclass(frozen=True)
+class LoadPort:
+    """The configuration sampled by a host read, shared by direct and sequenced transfers."""
+
+    command: str
+    setting: str
+    form: Form
+    bank: int
+    scope: Formula
+    pitch: Formula
+    fields: Fields
+
+    @classmethod
+    def resolve(cls, isa: InstructionCatalog, command: str) -> LoadPort:
+        aliases = isa.aliases
+        physical = {name: alias for alias, name in aliases.items()}
+        load = isa[aliases.get(command, command)]
+        (payload,) = load.payloads
+        if payload.availability in ("disabled", "reserved"):
+            raise ValueError(f"unavailable load {command}")
+        name, slot, field = load_context(payload.behavior["cases"])
+        settings = [
+            (op, form) for op in isa.instructions for form in op.payloads
+            if form.name == name and form.availability not in ("disabled", "reserved") and form.behavior.get("bank")
+        ]
+        if len(settings) != 1:
+            raise ValueError(f"expected one active banked setting for {command}")
+        ((config, form),) = settings
+        selector = form.behavior["bank"]
+        if not form.registers[selector].accepts(slot, xlen=config.form.xlen):
+            raise ValueError("invalid load context index")
+        setting = f"{physical.get(config.name, config.name)}.{name}"
+        scope = f"{setting}.{selector}{slot}"
+        fields = Fields(form.registers, scope=scope)
+        return cls(physical.get(load.name, load.name), setting, form, slot, Formula.symbol(scope), fields[field], fields)
 
 
 def cases(instructions: list[Record], command: str) -> list[Record]:

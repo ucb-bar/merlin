@@ -102,12 +102,24 @@ class LinePort:
 
 @dataclass(frozen=True, kw_only=True)
 class TaggedChannel:
-    load: Instruction
-    store: Instruction
+    """The wait protocol owns issue membership. Operand equations determine direction."""
+
     wait: Instruction
-    configure: Instruction
     beat_bytes: Formula
     address_bits: int
+
+    @classmethod
+    def from_wait(
+        cls, isa: InstructionCatalog, *, beat_bytes: Formula, address_bits: int, wait: str | None = None
+    ) -> TaggedChannel:
+        waits = [name for name, rule in isa.controllers.items() if rule["kind"] == "wait"]
+        if wait is None:
+            if len(waits) != 1:
+                raise ValueError("select one DMA wait controller")
+            wait = waits[0]
+        if wait not in waits:
+            raise ValueError(f"{wait} is not a wait controller")
+        return cls(wait=isa[wait], beat_bytes=beat_bytes, address_bits=address_bits)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -138,10 +150,7 @@ class WordStream:
         commands = {item["id"]: item for item in isa.build()}
         channel, lines = self.dma, self.lines
         for op in (
-            channel.load,
-            channel.store,
             channel.wait,
-            channel.configure,
             self.fence,
             lines.load,
             lines.store,
@@ -151,8 +160,6 @@ class WordStream:
                 raise ValueError(f"{op.name} belongs to a different catalog")
         dma = AlignedDMA.channel(
             commands,
-            load=channel.load.name,
-            store=channel.store.name,
             wait=channel.wait.name,
             rule=isa.controllers[channel.wait.name],
             line_slice=lines.line_slice,
@@ -187,7 +194,7 @@ class WordStream:
             commands.values(), moves + compute + settings + list(loads), files=files, ignore=(self.scalar,)
         )
         effects.update(dma.effects(lines.row_bytes))
-        effects.update({name: {} for name in (channel.configure.name, delay, self.fence.name)})
+        effects.update({name: {} for name in (dma.transfer.configure, delay, self.fence.name)})
         memory = dma.transfer.memory
         vector = lines.transfer(memory, commands)
         stores = vector.bind(effects, load=lines.load.name, store=lines.store.name)
@@ -206,7 +213,7 @@ class WordStream:
                 "store": [dma.store],
                 "move": moves,
                 "compute": compute,
-                "config": [channel.configure.name, *loads, *settings],
+                "config": [dma.transfer.configure, *loads, *settings],
                 "sync": [dma.wait, self.fence.name],
                 "control": [delay],
             },

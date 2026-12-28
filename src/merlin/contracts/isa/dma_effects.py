@@ -9,7 +9,10 @@ from ..views import Record
 
 
 def _ports(op: Record) -> tuple[Record, Record]:
-    (case,) = op["cases"]
+    cases = op.get("cases", ())
+    if len(cases) != 1 or op.get("availability") in ("disabled", "reserved"):
+        raise ValueError("expected one active DMA case")
+    (case,) = cases
     if case["op"] != "move" or case["when"]:
         raise ValueError("DMA must be an unconditional move")
     (src,) = case["reads"]
@@ -33,6 +36,7 @@ def _ports(op: Record) -> tuple[Record, Record]:
 class AlignedDMA:
     """Upper address bits come from a configuration, lower bits from the issuing command."""
 
+    configure: str
     memory: str
     address: str
     size: str
@@ -85,6 +89,7 @@ class AlignedDMA:
         count = f"bits({size}, 0, {width})"
         aligned = f"{count} % {beat_bytes} == 0 and {low} % {beat_bytes} == 0"
         return cls(
+            command,
             local["memory"],
             address,
             count,
@@ -122,8 +127,8 @@ class AlignedDMA:
         cls,
         instructions: Record,
         *,
-        load: str,
-        store: str,
+        load: str | None = None,
+        store: str | None = None,
         wait: str,
         rule: Record,
         line_slice: tuple[int, int],
@@ -132,13 +137,18 @@ class AlignedDMA:
         address_bits: int,
     ) -> Channel:
         """Bind the DMA pair and its completion event from one wait protocol."""
+        issues = rule.get("issues", ())
         if (
-            len({load, store, wait}) != 3
-            or wait not in instructions
-            or rule.get("kind") != "wait"
-            or set(rule["issues"]) != {load, store}
+            rule.get("kind") != "wait" or len(issues) != 2 or len({wait, *issues}) != 3
+            or not {wait, *issues} <= instructions.keys()
         ):
             raise ValueError("wait must retire exactly the two DMA operations")
+        first, second = issues
+        if _ports(instructions[first])[0]["memory"] != "host":
+            first, second = second, first
+        if (load, store) not in ((None, None), (first, second)):
+            raise ValueError("declared directions disagree with the DMA operands")
+        load, store = first, second
         dma = cls.from_moves(
             instructions[load],
             instructions[store],
@@ -148,6 +158,13 @@ class AlignedDMA:
             address_bits=address_bits,
             reset_high=rule["initial"],
         )
+        config = instructions.get(dma.configure, {})
+        cases = config.get("cases", ())
+        if (
+            dma.configure in {load, store, wait} or config.get("availability") in ("disabled", "reserved")
+            or len(cases) != 1 or cases[0]["op"] != "config" or cases[0]["when"]
+        ):
+            raise ValueError("upper DMA address must come from a separate setting")
         return Channel(dma, load, store, wait, rule["channel"])
 
 

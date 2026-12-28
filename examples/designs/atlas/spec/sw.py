@@ -32,7 +32,7 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
     unresolved = ("Bind platform memory visibility before claiming completed device execution.",)
 
     def storage(self) -> Storage:
-        vmem = Memory.view("vmem", self.cfg.vmem, format="operand", bits=8, unit="word", unit_bytes=WORD_BYTES)
+        vmem = Memory.view("vmem", self.cfg.vmem, format="operand", bits=nums.E4M3.bits, unit="word", unit_bytes=WORD_BYTES)
         return Storage((vmem,), spaces={
             "instruction": AddressSpace("word", WORD_BYTES),
             "scalar": AddressSpace("byte", 1),
@@ -93,9 +93,7 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
         line = v.sw.vmem_line_bytes
         return WordStream(
             port=config.INSTRUCTIONS, image=config.IMAGE, capacity=cfg.imem_bytes, tile=cfg.tile,
-            dma=TaggedChannel(load=isa["DMA_LOAD_ANY"], store=isa["DMA_STORE_ANY"],
-                              wait=isa["DMA_WAIT_ANY"], configure=isa["DMA_CONFIG_ANY"],
-                              beat_bytes=v.sw.system_bytes, address_bits=PLATFORM.address_bits),
+            dma=TaggedChannel.from_wait(isa, beat_bytes=v.sw.system_bytes, address_bits=PLATFORM.address_bits),
             lines=LinePort(load=isa["VLOAD"], store=isa["VSTORE"], row_bytes=line, rows=v.sw.tile,
                            line_slice=cfg.vmem.row_slice(unit_bytes=WORD_BYTES), byte_mask=v.config.VMEM_BYTE_MASK,
                            capacity=v.config.VMEM_LINES, bank_rows=v.sw.vmem_bank_bytes // line),

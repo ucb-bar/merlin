@@ -27,7 +27,7 @@ from merlin.contracts.isa.rocc import (
     packed,
     word,
 )
-from merlin.contracts.numerics.blocks import PackedFormat, PackedLayout
+from merlin.contracts.numerics.blocks import BlockScale, PackedFormat, PackedLayout
 from merlin.contracts.numerics.declarations import BinaryFloat
 
 
@@ -83,8 +83,7 @@ def test_resident_product_uses_only_its_own_launch_ports():
         advance="next",
         tiled="packed",
         format=byte,
-        encoding="E5M2",
-        scale_encoding="E8M0",
+        scale=BlockScale(elements=16, bias=31, minimum_absmax=2.0**-20, nonfinite_code=63),
         dma_alignment=4,
         outputs={1: "packed"},
         accumulator_group=1,
@@ -93,6 +92,11 @@ def test_resident_product_uses_only_its_own_launch_ports():
         right_end="end",
         unused_addresses=(),
     )
+    protocol = product.record(order, {})
+    assert protocol["encoding"] == "E5M2"
+    assert protocol["scale_encoding"] == "E6M0"
+    with pytest.raises(ValueError, match="all-ones"):
+        replace(product, scale=replace(product.scale, nonfinite_code=62)).record(order, {})
     with pytest.raises(ValueError, match="distinct declared setup"):
         replace(product, settings=("missing",)).bind(bus, bus.commands, ())
     with pytest.raises(ValueError, match="resident address"):

@@ -1,0 +1,43 @@
+"""Host writes to store-visible state on an independent two-command controller."""
+
+import pytest
+
+from merlin.contracts.architecture import Execution, StoreUpdates
+from merlin.contracts.isa.rocc import (
+    Command,
+    InstructionCatalog,
+    SourceRegisters,
+    packed,
+    word,
+)
+
+
+def test_ordered_writers_are_distinct_from_dispatch_time_changes():
+    class Layout:
+        rocc = word(0x0B)
+        SET = Command(1, rs1=packed(partial=1, value=5))
+        CLEAR = Command(2, SourceRegisters())
+        OLD = Command(3, SourceRegisters())
+
+    isa = InstructionCatalog(encoding=Layout())
+    setup = isa.family(Layout.rocc)
+    setup(Layout.SET, "Update the destination")
+    setup(Layout.CLEAR, "Clear pending status")
+    setup(Layout.OLD, "No longer available", availability="disabled")
+    destination = StoreUpdates(destination=isa.step("SET", partial=0))
+    flag = StoreUpdates(flag=isa.step("CLEAR"))
+    protocol = Execution.fenced(
+        isa, ingress="host", source="test", ordered=destination, dispatched=flag, visibility="Wait for host visibility."
+    ).protocol
+    assert protocol["retirement"] == "fence_before_host_observation"
+    assert protocol["store_updates"] == {
+        "source": "test",
+        "ordered": {"destination": [{"instruction": "SET", "form": "set", "when": {"partial": 0}}]},
+        "dispatched": {"flag": [{"instruction": "CLEAR", "form": "clear", "when": {}}]},
+    }
+    with pytest.raises(ValueError, match="both ordered"):
+        Execution.fenced(isa, ingress="host", source="test", ordered=destination, dispatched=destination, visibility="Fence")
+    with pytest.raises(ValueError, match="unavailable"):
+        StoreUpdates(unknown=isa.step("OLD")).bind(isa)
+    with pytest.raises(ValueError, match="guard"):
+        StoreUpdates(flag=isa.step("SET", partial=2)).bind(isa)

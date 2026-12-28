@@ -12,10 +12,6 @@ from .blocks import BlockScale, PackedFormat
 from .declarations import BinaryFloat, external_reduction
 
 
-def _layout(fmt: BinaryFloat) -> str:
-    return f"E{fmt.exponent_bits}M{fmt.fraction_bits}"
-
-
 def _dtype(fmt: BinaryFloat) -> str:
     return fmt.name.removesuffix(".raw")
 
@@ -106,7 +102,7 @@ class BlockProduct:
             "output_domain": f"normal_or_zero_{result}",
         }
         if fmt.elements_per_byte == 1:
-            dtype, scale = _layout(fmt.operand).lower(), codec.lower()
+            dtype, scale = fmt.operand.layout.lower(), codec.lower()
             policy.update(
                 activation=f"{dtype}_codes_with_final_{scale}_column",
                 weight=f"{dtype}_codes_with_final_{scale}_row",
@@ -232,7 +228,7 @@ class ScaledDot:
         raise ValueError(f"unknown projection profile {name!r}")
 
     def reductions(self) -> dict[str, Record]:
-        return {op.name: op.reduction(self.accumulator, "E8M0") for op in self.products}
+        return {op.name: op.reduction(self.accumulator, self.scale.exponent_codec) for op in self.products}
 
     def contract(
         self, target: str, mesh: int, projection: PackedFormat, *, vector: BinaryFloat,
@@ -274,7 +270,7 @@ class ScaledDot:
             "selected_projection": projection.name,
             "projection_formats": [f.record() for f in self.formats],
             "scale_block": self.scale.elements,
-            "operand_scale": self.scale.record("E8M0"),
+            "operand_scale": self.scale.record(self.scale.exponent_codec),
             "input_scale_direction": "divide",
             "output_scale_direction": "multiply",
             "product": self.direct.product.describe(),
@@ -289,17 +285,17 @@ class ScaledDot:
             fmt = op.format
             if fmt.tile:
                 policy[f"{fmt.name}_lut_assignment"] = (
-                    f"Normalized input to {_layout(fmt.operand)}, nearest entry in the codebook, "
+                    f"Normalized input to {fmt.operand.layout}, nearest entry in the codebook, "
                     "ties to the lowest original index"
                 )
             elif self.intermediate is not None:
                 e, m = self.intermediate
                 policy[f"{fmt.name}_rounding"] = (
-                    f"Round {output} to E{e}M{m} ties-to-even, then pack to saturating {_layout(fmt.operand)}"
+                    f"Round {output} to E{e}M{m} ties-to-even, then pack to saturating {fmt.operand.layout}"
                 )
         if self.mixed_with is not None:
             policy["mixed_k_mask"] = (
-                f"One bit per {self.scale.elements} K values; zero selects plain {_layout(self.direct.format.operand)} "
+                f"One bit per {self.scale.elements} K values; zero selects plain {self.direct.format.operand.layout} "
                 f"or direct {self.mixed_with.name.upper()}, one selects the primary format."
             )
         if self.alternate_codecs_require:

@@ -11,6 +11,7 @@ from typing import ClassVar
 from ..formulas import Formula
 from ..views import Record
 from .equations import Equations, LoopInputs, Scalar
+from .projections import LoadPort
 from .rocc import Instruction, InstructionCatalog
 from .rocc_binding import Fields, settings
 from .traversal import Launch
@@ -96,7 +97,12 @@ class Sequencer(ABC):
         )
         if named and self.setup is not None:
             raise ValueError("declare setup ports once, on the ISA or on the sequence")
+        self._isa = isa
         self.registers = Registers(isa, self.command, self.setup or Setup(**named))
+
+    def load_port(self, command: str) -> LoadPort:
+        """Resolve an explicit load's pitch and retained fields inside a sequencer."""
+        return LoadPort.resolve(self._isa, command)
 
     @abstractmethod
     def inputs(self) -> LoopInputs: ...

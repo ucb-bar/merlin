@@ -37,6 +37,22 @@ class OperandField:
             raise ValueError(f"{self.name}: expected a fixed-width field")
         return self.width
 
+    def domain(self, *, xlen: int) -> range:
+        """The unsigned, aligned values in this field, including any declared bounds."""
+        if self.step < 1:
+            raise ValueError(f"{self.name}: expected a positive step")
+        low = max(0, self.minimum or 0)
+        high = (1 << (self.width or xlen)) - 1
+        if self.maximum is not None:
+            high = min(high, self.maximum)
+        first = low + (-low % self.step)
+        if first > high:
+            raise ValueError(f"{self.name}: empty field domain")
+        return range(first, high + 1, self.step)
+
+    def accepts(self, value: object, *, xlen: int) -> bool:
+        return type(value) is int and value in self.domain(xlen=xlen)
+
     def truncate(self, value: Formula) -> Formula:
         """A controller assigning to this field keeps the low bits of the value."""
         return extract(value, 0, self.bit_width)

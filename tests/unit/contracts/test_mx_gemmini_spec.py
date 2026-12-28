@@ -98,3 +98,30 @@ def test_requantization_uses_complete_beats(dim, beat):
     operands["rs2"]["n"] = beat // 2
     with pytest.raises(ValueError, match="n: .*alignment"):
         encode_payload(mode, form["name"], operands)
+
+
+def test_store_visibility_and_binding_across_mesh_sizes():
+    from examples.designs.mx_gemmini.spec.config import MxGemminiConfig
+    from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
+    from examples.designs.mx_gemmini.spec.sw import MxGemminiSoftware
+    from merlin.contracts.authored import _call_bundled
+
+    report, _ = _call_bundled(SPEC, "architecture")
+    for dim in (4, 8, 16, 32):
+        cfg = MxGemminiConfig(dim)
+        model = MxGemminiSoftware(cfg, MxGemminiISA(cfg))
+        updates = model.execution().protocol["store_updates"]
+        assert "6ef699ba" in updates["source"]
+        assert updates["ordered"]["output_format"] == [
+            {"instruction": "CONFIG", "form": "execute", "when": {"strides_only": 0}}
+        ]
+        assert updates["ordered"]["scale_output"][0]["instruction"] == "CONFIG_SCALE_MEM"
+        if dim == 32:
+            assert not updates["dispatched"]
+        else:
+            enable, disable = updates["dispatched"]["codebook_enabled"]
+            assert (enable["instruction"], enable["when"]) == ("MX_LOAD_LUT", {"gated": 0})
+            assert disable["instruction"] == "MX_LUT_DISABLE"
+            assert updates == report["store_updates"]
+        interface = model.interface()
+        assert interface.project(model.device) == model.traffic()

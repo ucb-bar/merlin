@@ -18,6 +18,7 @@ MODEL = "tiny"
 
 # The scale block counts elements. DMA widths and alignments count bytes.
 SCALE_BLOCK = 32
+ACCUMULATOR_LANE_BYTES = 8
 SCALE_DMA_BYTES = 32
 DMA_MAX_BYTES = 64
 DMA_ALIGNED_TO = 1
@@ -58,8 +59,8 @@ class MxGemminiConfig:
 
     @property
     def accumulator(self) -> SRAM:
-        # Each lane occupies eight bytes. The bank partition is unspecified.
-        return SRAM(64 * KiB, banks=None, row_bytes=8 * self.dim, rtl="storage.AsymmetricTwoPortSyncMem.banks")
+        return SRAM(64 * KiB, banks=None, row_bytes=ACCUMULATOR_LANE_BYTES * self.dim,
+                    rtl="storage.AsymmetricTwoPortSyncMem.banks")
 
     @property
     def row_bits(self) -> int:
@@ -126,6 +127,13 @@ CIRCT = RTL(
 if CIRCT.commands != (f"{CIRCT.top}:{HOST.port}_*",):
     raise ValueError("extractor pin must match the host command bus")
 
+# The software-visible ordering fix postdates the VPU and storage evidence.
+STORE_ORDER = Sources(CIRCT.name, "6ef699ba", "src/main/scala/gemmini").cite(
+    "mx_ordered_store_configs enabled, only stores that consume a setting wait for it",
+    lines("GemminiConfigs.scala", (87, 87)),
+    lines("Controller.scala", (1120, 1147), (1154, 1174), (1807, 1814), (1834, 1854)),
+    lines("ReservationStation.scala", (441, 445), (495, 501)),
+)
 RTL_SOURCES = Sources(CIRCT.name, "573c801c", "src/main/scala/gemmini")
 VPU_PROFILE = Profile(
     schema="mx_gemmini.target_profile.v2", transport="rocket_rocc", qualification="structural_unqualified",

@@ -6,14 +6,22 @@ know which internal projection implements each declaration.
 
 from .isa.block_stream import (
     BlockConversion,
-    BlockPort,
     BlockStream,
     ResidentProduct,
-    Retained,
 )
 from .isa.contraction import ElementWidths, Panel, PanelLoads, TiledProduct
 from .isa.effects import action, footprint, requires
 from .isa.equations import Axis, Bytes, Equations, LoopInputs, Rows, walk
+from .isa.host_interface import (
+    BlockPort,
+    Controls,
+    HostInterface,
+    PlaneLoad,
+    Retained,
+    RowStore,
+    TableLoad,
+    TileLoad,
+)
 from .isa.packing import (
     DualReadout,
     InterleavedRows,
@@ -40,12 +48,14 @@ __all__ = [
     "BlockPort",
     "BlockStream",
     "Bytes",
+    "Controls",
     "DualReadout",
     "ElementWidths",
     "Equations",
     "FilterPlane",
     "FilterSweep",
     "FilterTile",
+    "HostInterface",
     "ImagePlane",
     "InterleavedRows",
     "LocalAddress",
@@ -57,6 +67,7 @@ __all__ = [
     "PanelFormat",
     "PanelLoads",
     "PitchedPlane",
+    "PlaneLoad",
     "PoolWindow",
     "Pooling",
     "ProductLoop",
@@ -67,6 +78,7 @@ __all__ = [
     "Retained",
     "RowBuffer",
     "RowInterface",
+    "RowStore",
     "Rows",
     "Sampling",
     "ScalarPort",
@@ -77,7 +89,9 @@ __all__ = [
     "SpatialTile",
     "Stage",
     "Stencil",
+    "TableLoad",
     "TileGrid",
+    "TileLoad",
     "TiledProduct",
     "action",
     "axis_fields",

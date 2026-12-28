@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from typing import TypeVar
 
 from ..formulas import Formula
+from ..views import Record
 from .arithmetic import floating
 
 Word = TypeVar("Word", int, Formula)
@@ -19,7 +20,7 @@ class BinaryFloat:
     fraction_bits: int
     bias: int
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.exponent_bits < 1 or self.fraction_bits < 0:
             raise ValueError("invalid floating-point field widths")
 
@@ -27,7 +28,12 @@ class BinaryFloat:
     def bits(self) -> int:
         return 1 + self.exponent_bits + self.fraction_bits
 
-    def record(self) -> dict:
+    @property
+    def layout(self) -> str:
+        """Exponent and stored fraction widths, independent of the format nickname."""
+        return f"E{self.exponent_bits}M{self.fraction_bits}"
+
+    def record(self) -> Record:
         return floating(self.name, self.bits)
 
     def exponent(self, word: Word) -> Word:
@@ -63,11 +69,11 @@ class ScalarArithmetic:
             raise ValueError("duplicate scalar operation")
 
 
-def sequential_reduction(*, cadence: str) -> dict:
+def sequential_reduction(*, cadence: str) -> Record:
     """Expose the rounding boundary separately from traversal order."""
     if cadence not in ("per_step", "per_instruction"):
         raise ValueError("unknown sequential reduction cadence")
-    return dict(reduction_order="index_sequential", reduction_cadence=cadence)
+    return {"reduction_order": "index_sequential", "reduction_cadence": cadence}
 
 
 @dataclass(frozen=True)
@@ -84,7 +90,7 @@ class Codebook:
     weight_fit: str
     max_iterations: int
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         sizes = self.entries, self.entry_bits, self.group_size, self.max_iterations
         if any(type(n) is not int or n < 1 for n in sizes):
             raise ValueError("codebook dimensions and iteration count must be positive integers")
@@ -96,56 +102,56 @@ class Codebook:
             raise ValueError("codebook fit must be per group or per tensor")
 
     @property
-    def table_bytes(self):
+    def table_bytes(self) -> int:
         return self.entries * self.entry_bits // 8
 
-    def storage(self, extent):
+    def storage(self, extent: int) -> int:
         if type(extent) is not int or extent < 1 or extent % self.group_size:
             raise ValueError("incomplete codebook groups")
         return extent // self.group_size * self.table_bytes
 
-    def record(self) -> dict:
+    def record(self) -> Record:
         return asdict(self)
 
     @classmethod
-    def from_record(cls, record):
+    def from_record(cls, record: Record) -> Codebook:
         try:
             return cls(**record)
         except TypeError as error:
             raise ValueError("invalid codebook fields") from error
 
 
-def external_reduction(*, unsupported: str, policy: dict | None = None, operand: str = "operand", partial_sum: str = "partial_sum",
-                       accumulator: str = "accumulator", result: str = "result") -> dict:
+def external_reduction(*, unsupported: str, policy: Record | None = None, operand: str = "operand", partial_sum: str = "partial_sum",
+                       accumulator: str = "accumulator", result: str = "result") -> Record:
     """Keep the arithmetic boundary explicit even when no independent oracle is available."""
     if not isinstance(unsupported, str) or not unsupported.strip():
         raise ValueError("external reduction requires a reason for declining scalar evaluation")
-    record: dict = dict(operand=operand, partial_sum=partial_sum, accumulator=accumulator, result=result,
-                  mac=None, add=None, readout=None, unsupported=unsupported)
+    record: Record = {"operand": operand, "partial_sum": partial_sum, "accumulator": accumulator, "result": result,
+                  "mac": None, "add": None, "readout": None, "unsupported": unsupported}
     if policy is not None:
         record["policy"] = policy
     return record
 
 
-def lane(operation: str, *, format: str = "result", rounding: str = "exact", nan: int | None = None) -> dict:
+def lane(operation: str, *, format: str = "result", rounding: str = "exact", nan: int | None = None) -> Record:
     """A primitive operation on lanes of the named format."""
-    item: dict = dict(format=format, rounding=rounding, operations=[operation])
+    item: Record = {"format": format, "rounding": rounding, "operations": [operation]}
     if nan is not None:
         item["nan"] = nan
     return item
 
 
-def lane_function(operation: str, function: str, output: str, *, input_format: str = "result", **extra: object) -> dict:
+def lane_function(operation: str, function: str, output: str, *, input_format: str = "result", **extra: object) -> Record:
     return dict(lane(operation, format=input_format, rounding="function"),
                 function=function, output=output, **extra)
 
 
-def unary_reference(operation, sha256, *, format="result"):
+def unary_reference(operation: str, sha256: str, *, format: str = "result") -> Record:
     """Pin the exact output words independently of where an evaluator stores them."""
     return dict(lane(operation, format=format, rounding="table"), sha256=sha256)
 
 
-def bf16_tables(*, sign_insensitive: tuple[str, ...] = (), **digests: str) -> dict:
+def bf16_tables(*, sign_insensitive: tuple[str, ...] = (), **digests: str) -> Record:
     """Pin exhaustive little-endian BF16 output words in input-bit order."""
     if not set(sign_insensitive) <= digests.keys():
         raise ValueError("unknown sign-insensitive BF16 table")

@@ -29,6 +29,8 @@ from .programming import (
     Mover,
     Software,
     SoftwareTarget,
+    Step,
+    fenced_queues,
     tagged_dma,
 )
 from .views import Record
@@ -194,12 +196,56 @@ class Halt:
             raise ValueError("expected a readable halt bit")
 
 
+class StoreUpdates:
+    """Host commands that write state read by the store path, optionally guarded by field constants."""
+
+    def __init__(self, **writers: Step | tuple[Step, ...]) -> None:
+        self.states = {name: steps if isinstance(steps, tuple) else (steps,) for name, steps in writers.items()}
+        if not self.states or any(not name.isidentifier() or not steps for name, steps in self.states.items()):
+            raise ValueError("expected a named store state and at least one writer")
+
+    def bind(self, isa: rocc.InstructionCatalog) -> Record:
+        def writer(step: Step) -> Record:
+            op = step.instruction
+            if not isinstance(op, rocc.Instruction) or isa[op.name] is not op:
+                raise ValueError("store writer belongs to another catalog")
+            form = next((p for p in op.payloads if p.name == step.form), None)
+            if form is None or form.availability in ("reserved", "disabled"):
+                raise ValueError(f"unavailable store writer {op.name}.{step.form}")
+            for key, value in step.controls.items():
+                f = form.registers[key]
+                if not f.accepts(value, xlen=op.form.xlen):
+                    raise ValueError(f"invalid store writer guard {key}={value}")
+            return {"instruction": op.name, "form": form.name, "when": dict(step.controls)}
+
+        return {name: [writer(step) for step in steps] for name, steps in self.states.items()}
+
+
 @dataclass(frozen=True)
 class Execution:
     protocol: Record
     issue_period: int | None = None
     extensions: tuple[str, ...] = ()
     resources: tuple[Resource, ...] = ()
+
+    @classmethod
+    def fenced(
+        cls, isa: rocc.InstructionCatalog, *, ingress: str, visibility: str, source: str,
+        ordered: StoreUpdates, dispatched: StoreUpdates | None = None,
+    ) -> Execution:
+        """Order state with the stores that read it. Dispatch-time changes bypass that ordering."""
+        if not source.strip():
+            raise ValueError("expected a source for store ordering")
+        updates = ordered.bind(isa)
+        immediate = dispatched.bind(isa) if dispatched is not None else {}
+        if updates.keys() & immediate.keys():
+            raise ValueError("store state cannot be both ordered and dispatch-time")
+        description = f"Stores observe updates to {', '.join(updates)} in program order."
+        if immediate:
+            description += f" Host updates to {', '.join(immediate)} take effect at dispatch, outside that order."
+        protocol = fenced_queues(ingress=ingress, store_state=description, host_visibility=visibility)
+        protocol["store_updates"] = {"source": source, "ordered": updates, "dispatched": immediate}
+        return cls(protocol)
 
     @classmethod
     def tagged(

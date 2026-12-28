@@ -1,15 +1,18 @@
 """Both hardware sequencers share the host readout and scale port."""
 
-from merlin.contracts.architecture import Architecture, Compute, Execution, Interface, MatrixEngine, Option, Storage, Transfers, result
+from merlin.contracts.architecture import (
+    Architecture, Compute, Execution, Interface, MatrixEngine, Option, Storage, StoreUpdates, Transfers, result,
+)
 from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, bits, maximum, negate
 from merlin.contracts.controllers import (
-    BlockConversion, BlockPort, BlockStream, Bytes, PitchedPlane, DualReadout, Equations, FilterSweep,
-    FilterTile, footprint, InterleavedRows, invalidates, LocalAddress, LoopInputs, PackedTable, PairAxis,
-    PairedTiles, PanelFormat, PanelLoads, ProductStages, Raster, RasterProduct, requires, ResidentProduct,
-    Retained, RowBuffer, Rows, ScalarPort, Sequencer, Sideband, SpatialTile, Stage, TileGrid,
+    BlockConversion, BlockStream, Bytes, Controls, DualReadout, Equations, FilterSweep, FilterTile,
+    HostInterface, InterleavedRows, invalidates, LocalAddress, LoopInputs, PackedTable, PairAxis, PairedTiles,
+    PanelFormat, PanelLoads, PitchedPlane, PlaneLoad, ProductStages, Raster, RasterProduct, requires,
+    ResidentProduct, Retained, RowBuffer, Rows, RowStore, ScalarPort, Sequencer, Sideband, SpatialTile, Stage,
+    TableLoad, TileGrid, TileLoad,
 )
 from merlin.contracts.iteration import MATMUL
-from merlin.contracts.programming import MatrixOperands, Memory, Mover, TransferLimit, fenced_queues
+from merlin.contracts.programming import MatrixOperands, Memory, Mover, TransferLimit
 from merlin.contracts.views import Record
 
 from . import config, nums
@@ -61,36 +64,36 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
         ))
 
     def execution(self) -> Execution:
-        return Execution(fenced_queues(
-            ingress="rocc_ready_valid",
-            store_state=(
-                "A store reads the output format and CONFIG_SCALE_MEM state last issued before it: the RTL "
-                "applies a CONFIG execute or CONFIG_SCALE_MEM from the host after the older stores that read it "
-                "and before the younger ones. The codebook flag is outside this order: a host MX_LOAD_LUT or "
-                "MX_LUT_DISABLE changes it when it is dispatched."
-            ),
-            host_visibility="Fence before host observation. Bind the selected MX hardware and platform completion event.",
-        ))
+        step = self.isa.step
+        flag = StoreUpdates(codebook_enabled=(step("MX_LOAD_LUT", gated=0), step("MX_LUT_DISABLE")))
+        return Execution.fenced(
+            self.isa, ingress="rocc_ready_valid", source=config.STORE_ORDER,
+            ordered=StoreUpdates(output_format=OUTPUT_MODE.full_update(self.isa),
+                                 scale_output=step("CONFIG_SCALE_MEM")),
+            dispatched=flag if self.cfg.codebook_tables else None,
+            visibility="Fence before host observation. Bind the selected MX hardware and platform completion event.",
+        )
 
     def interface(self) -> Interface:
         """Issue paths and visibility of resident codes, scales and readout."""
         direct = requires(skip_stages=SKIP.mask("A", "B", "D"), spad_only=1, transpose_a=0,
-                          transpose_b=0, activation=0, full_c=0, resadd=0)
+                          transpose_b=0, full_c=0, resadd=0)
         return BlockStream(
             bus=self.host(), host=config.HOST, image=config.IMAGE,
             other_controllers=(ConvolutionLoop,), vector=self.vector(),
             local=LocalAddress(row="_row", select="_is_accumulator", garbage="_garbage"),
             memories={"scratchpad": self.cfg.scratchpad.rtl, "accumulator": self.cfg.accumulator.rtl},
             conversion=BlockConversion(
-                instruction=self.isa["SPAD_REQUANT"], elements=SCALE_BLOCK, group=sw.scale_block,
+                instruction=self.isa["SPAD_REQUANT"], group=sw.scale_block,
                 width=sw.mesh_dim, input_bytes=size.bf16, tiled="tiled", resident="resident",
             ),
             product=ResidentProduct(
                 controller=MatrixLoop, settings=("local", "bounds"), when=direct,
                 accumulate="accumulate", destination="c_spad_row", advance="inc_acc_address", tiled="reuse_tiled",
-                format=FP8_SINGLE, encoding="E4M3", scale_encoding="E8M0", dma_alignment=32,
+                format=FP8_SINGLE, scale=nums.E8M0_SCALE, dma_alignment=config.SCALE_DMA_BYTES,
                 outputs={FP8_SINGLE.config_code: "tiled E4M3", FULL_PRECISION: "BF16"},
-                accumulator_group=2, accumulator_bits=64, left_base="A_spad", right_end="B_spad_end",
+                accumulator_group=2, accumulator_bits=8 * config.ACCUMULATOR_LANE_BYTES,
+                left_base="A_spad", right_end="B_spad_end",
                 unused_addresses=("A_lut", "B_lut", "A_scale", "B_scale"),
             ),
             profile="mx.e4m3_spad.v1", limits=config.MODEL_LIMITS, sources=config.EFFECT_SOURCES,
@@ -113,31 +116,17 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
             format="bf16", arithmetic=SCALAR_VPU_ARITHMETIC, live_buffers=2,
         )
 
-    def host(self) -> BlockPort:
-        """Direct commands share load state and readout with both sequencers."""
+    def host(self) -> HostInterface:
+        """Both sequencers and the direct commands use the same ports."""
         isa = self.isa
-        bus = BlockPort(isa, PRODUCT, buffer=LOCAL, address_limit=ADDRESS_LIMIT)
-        bus.configure(OUTPUT_MODE, output="out_format", ws=1, a_stride=1, c_stride=1, lut=0,
-                      alt_format=0, weight_alt_xor=0, a_format=0, b_format=0, transpose_a=0, transpose_b=0, activation=0)
-        bus.select(isa["CONFIG_SCALE_MEM"], "i", "j", "k", "resident",
-                   left="act_half", right="weight_half", when=requires(managed=0, act_in_place=0))
-        bus.controls(reset=isa["FLUSH"], wait=isa["QUEUE_FREE"],
-                     settings=(isa["MX_SCALE_FMT"], isa["MX_LUT_DISABLE"]),
-                     other=(isa["CLKGATE_EN"], isa["COUNTER_OP"]))
-        port = load.stream0
-        bus.codes(isa["MVIN"], label="scratchpad tile", port=port, width=dim,
-                  element=Bytes(size.operand), when=(
-                      negate(v.destination_is_accumulator), negate(v.destination_accumulate),
-                      negate(v.destination_garbage), port.pixel_repeats == 1),
-                  copy=(port.shrunk, port.scale))
-        bus.planes(isa["MX_LOAD_SCALES"], label="E8M0 scale DMA")
-        bus.read(isa["MX_LOAD_LUT"], footprint(
-            TABLES.read("codebooks", v.dram, v.books, v.entry_bits),
-            requires=all_of(v.books > 0, v.entry_bits == FP6_LUT.operand.bits, negate(v.gated), negate(v.half_mode)),
-        ))
-
+        tile = TileLoad(
+            isa["MVIN"], "scratchpad tile", dim, Bytes(size.operand),
+            when=(negate(v.destination_is_accumulator), negate(v.destination_accumulate),
+                  negate(v.destination_garbage)),
+            context=dict(pixel_repeats=1), copy=("shrunk", "scale"),
+        )
         # Stores to either destination share the auxiliary scale writer.
-        bus.readout(
+        readout = RowStore(
             isa["MVOUT"], DualReadout(select=v.from_acc, rows=v.n, columns=v.c, lanes=dim, max_bytes=64,
                                       raw="scratchpad rows", converted="accumulator rows"),
             port=store, selector=v.source_is_accumulator, pitch=Bytes(v.S), mode=STORE_MODE,
@@ -147,7 +136,22 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
             auxiliary=(SCALES.write(all_of(v.from_acc, negate(v.bf16))),),
             mirror=(isa["STORE_SPAD"], Equations(LOCAL_MODE, CONFIGURED)),
         )
-        return bus
+        return HostInterface(
+            stages=PRODUCT, buffer=LOCAL, address_limit=ADDRESS_LIMIT,
+            configuration=OUTPUT_MODE.writes(
+                "out_format", c_stride=1, lut=0, alt_format=0, weight_alt_xor=0,
+                a_format=0, b_format=0, transpose_a=0, transpose_b=0,
+            ),
+            controls=Controls(reset=isa["FLUSH"], wait=isa["QUEUE_FREE"],
+                              settings=(isa["MX_SCALE_FMT"], isa["MX_LUT_DISABLE"]),
+                              other=(isa["CLKGATE_EN"], isa["COUNTER_OP"])),
+            loads=(
+                tile,
+                PlaneLoad(isa["MX_LOAD_SCALES"], "E8M0 scale DMA", direct=("i", "j", "k", "resident")),
+                TableLoad(isa["MX_LOAD_LUT"], "codebooks", TABLES),
+            ),
+            stores=(readout,),
+        )
 
 
 # The controller assigns values to these exact instruction fields.
@@ -187,11 +191,6 @@ class MatrixLoop(Sequencer):
     grid = TileGrid(MATMUL.bind(v.I, v.J, v.K), (v.pad_I, v.pad_J, v.pad_K), D, OFFSET_LIMIT)
     codes = PanelFormat(size.operand, v.block_len)
     seed = codes.select(v.low_d, PanelFormat(v.acc_bytes, v.block_len_acc))
-    panels = PanelLoads(grid, {
-        "LOAD_CMD": codes.load("lhs", v.A, load.stream0.byte_stride, transpose=v.transpose_a),
-        "LOAD2_CMD": codes.load("rhs", v.B, load.stream1.byte_stride, transpose=v.transpose_b, trim=False),
-        "LOAD3_CMD": seed.load("out", v.D, load.stream2.byte_stride, requires=v.low_d == load.stream2.shrunk),
-    })
     output = PairedTiles(rows=PairAxis(v.I, v.ipair, D), columns=PairAxis(v.J, v.pair, D),
                          columns_per_unit=2, column_tail=v.pad_J,
                          address_limit=1 << v.addr_bits, offset_limit=OFFSET_LIMIT)
@@ -229,19 +228,27 @@ class MatrixLoop(Sequencer):
         scale_tiles_i=managed * scale_config["i"].truncate(v.I) + (1 - managed) * scales.i,
         scale_tiles_j=managed * scale_config["j"].truncate(v.J) + (1 - managed) * scales.j,
     )
-    fetch = panels.fetch(
-        limit=output.address_limit, requires=active,
-        MX_LOAD_SCALES=(
-            PLANES.read("A scales", v.A_scale, Bytes(v.A_scale_row), stride=v.A_scale_stride,
-                        rows=v.scale_rows, when=v.A_scales_loaded),
-            PLANES.read("B scales", v.B_scale, Bytes(v.B_scale_row), stride=v.B_scale_stride,
-                        rows=v.scale_rows, when=v.scale_managed),
-        ),
-        MX_LOAD_LUT=(
-            TABLES.request("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
-            TABLES.request("weight codebooks", v.B_lut, v.weight_books, v.lut_bits_b),
-        ),
-    )
+
+    def fetch(self) -> Stage:
+        a, b, d = self.load_port("MVIN"), self.load_port("MVIN2"), self.load_port("MVIN3")
+        panels = PanelLoads(self.grid, {
+            a.command: self.codes.load("lhs", v.A, a.pitch, transpose=v.transpose_a),
+            b.command: self.codes.load("rhs", v.B, b.pitch, transpose=v.transpose_b, trim=False),
+            d.command: self.seed.load("out", v.D, d.pitch, requires=v.low_d == d.fields.shrunk),
+        })
+        return panels.fetch(
+            limit=self.output.address_limit, requires=self.active,
+            MX_LOAD_SCALES=(
+                PLANES.read("A scales", v.A_scale, Bytes(v.A_scale_row), stride=v.A_scale_stride,
+                            rows=v.scale_rows, when=v.A_scales_loaded),
+                PLANES.read("B scales", v.B_scale, Bytes(v.B_scale_row), stride=v.B_scale_stride,
+                            rows=v.scale_rows, when=v.scale_managed),
+            ),
+            MX_LOAD_LUT=(
+                TABLES.request("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
+                TABLES.request("weight codebooks", v.B_lut, v.weight_books, v.lut_bits_b),
+            ),
+        )
 
     stores = output.store(
         "STORE_CMD", v.C, ROWS.port(v.tag_paired, all_of(v.stores_C, v.tag_split, v.apart), when=v.stores_C),
@@ -257,7 +264,7 @@ class MatrixLoop(Sequencer):
         layout = Equations(Packing.pairing, geometry, Packing.pitches, layernorm=any_of(v.activation == 2, v.activation == 4))
         return (
             Stage(equations=Equations(mixed, SKIP.decode(prefix="skip_"), HOST_MODE, layout, BLOCKS)),
-            self.fetch,
+            self.fetch(),
             Stage(equations=Equations(self.control, self.planes, Packing.scales),
                   counts=Equations(CONFIG_SCALE_MEM=v.executes * v.scale_managed)),
             Stage(counts=PRODUCT.stationary(self.grid.domain, "rhs", enabled=v.executes)),
