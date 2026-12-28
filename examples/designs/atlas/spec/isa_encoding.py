@@ -83,7 +83,7 @@ class AtlasEncoding:
         size = RV32I.rs2.renamed("size_register")
         load = (RV32I.rd.read_as("local_address_register"), channel, RV32I.rs1.renamed("host_address_register"), size)
         store = (RV32I.rd.read_as("host_address_register"), channel, RV32I.rs1.renamed("local_address_register"), size)
-        # Control words ignore the channel. Existing binaries can still set those bits.
+        # Configuration ignores the channel. The wait selects one channel.
         set_base = (channel, RV32I.rs1.renamed("host_base_register"))
         wait = (channel,)
 
