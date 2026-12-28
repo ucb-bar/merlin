@@ -103,13 +103,16 @@ class Packing:
         P=(1 + v.tag_paired) * v.S,
     )
 
-    # The activation codebook is shared across K. Weights can change every block.
-    books = maximum(v.J * D << v.narrow_type >> v.G, 1)
-    repetitions = v.lut_per_k_block * (v.K // v.T) + (1 - v.lut_per_k_block)
-    tables = Equations(
-        lut_bits_a=activation.table_bits, lut_bits_b=weight.table_bits,
-        act_books=v.I * D << v.narrow_act >> v.G, weight_books=books * repetitions,
-    )
+    @classmethod
+    def tables(cls, groups: Formula) -> Equations:
+        """Activation codebooks span K. Weight codebooks can repeat for each complete block."""
+        v = cls.v
+        books = maximum(v.J * cls.D << v.narrow_type >> v.G, 1)
+        repeats = v.lut_per_k_block * groups + (1 - v.lut_per_k_block)
+        return Equations(
+            lut_bits_a=cls.activation.table_bits, lut_bits_b=cls.weight.table_bits,
+            act_books=v.I * cls.D << v.narrow_act >> v.G, weight_books=books * repeats,
+        )
 
     # Scale storage must cover both the grouped and the packed plane.
     lanes = v.sw.mesh_dim

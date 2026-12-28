@@ -232,24 +232,32 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
         "HostInterface": "sw.py", "Controls": "sw.py", "TileLoad": "sw.py", "PlaneLoad": "sw.py",
         "TableLoad": "sw.py", "RowStore": "sw.py", "Retained": "sw.py", "StoreUpdates": "sw.py",
         "TaggedChannel": "sw.py", "BlockStream": "sw.py", "ResidentProduct": "sw.py",
+        "PanelRead": "sw.py", "ScalePlane": "sw.py", "IssueSelectors": "sw.py",
         "LoopInputs": "sw.py", "IndexedTransfer": "sw.py", "RowDMA": "sw.py",
         "Window": "sw.py", "TileGrid": "sw.py", "ProductStages": "sw.py",
         "configuration_record": "config.py", "RTL": "config.py", "workloads": "app.py",
         "numerical_contract": "nums.py", "signed_reduction": "nums.py",
         "SoftwareTarget": "sw.py", "MatrixCapability": "sw.py", "Resource": "sw.py", "Transfer": "sw.py",
     }
-    aliases = {a.asname or a.name: a.name for stmt in tree.body if isinstance(stmt, ast.ImportFrom)
-               and (stmt.module or "").startswith("merlin.contracts") for a in stmt.names}
+    # An application shape and a hardware traversal may have the same mathematical name.
+    qualified = {
+        ("merlin.contracts.applications", "Matmul"): "app.py",
+        ("merlin.contracts.controllers", "Matmul"): "sw.py",
+        ("merlin.contracts.isa.matrix", "Matmul"): "sw.py",
+    }
+    aliases = {a.asname or a.name: (stmt.module, a.name) for stmt in tree.body if isinstance(stmt, ast.ImportFrom)
+               and stmt.module and stmt.module.startswith("merlin.contracts") for a in stmt.names}
     for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
         # A named constructor such as LoopInputs.panels has the same owner as LoopInputs.
         constructor = call.func.value if isinstance(call.func, ast.Attribute) else call.func
         if not isinstance(constructor, ast.Name):
             continue
-        name = aliases.get(constructor.id)
+        module, name = aliases.get(constructor.id, ("", ""))
         if name == "assemble":
             raise ValueError(f"{path}:{call.lineno}: Merlin assembles the six authored files")
-        if name in owners and owners[name] != path.name:
-            raise ValueError(f"{path}:{call.lineno}: declare {name} in {owners[name]}")
+        owner = qualified.get((module, name), owners.get(name))
+        if owner and owner != path.name:
+            raise ValueError(f"{path}:{call.lineno}: declare {name} in {owner}")
 
 
 def check_structure(directory: Path | str, sources: Mapping[str, bytes] | None = None) -> str:

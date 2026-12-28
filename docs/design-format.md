@@ -220,6 +220,78 @@ They do not establish a host completion event or authorize a reordering.
 See the [execution example](../tests/unit/contracts/test_execution_updates.py)
 and the [host interface tests](../tests/unit/contracts/test_host_interface.py).
 
+For a reservation station, `Execution.reserved` distinguishes local row writes
+from store dispatch. A tagged execution binds its wait to the ISA that owns the
+channel. For independent arbitration, `IssueSelectors` assigns each queue a
+resource with capacity one. A scheduler can reserve these resources and check
+a dependency separately. Two different queues may still contend for an
+execution unit, a bank or another port. The declaration gives an upper bound
+on grants and says nothing about achieved overlap. See the
+[selector and completion checks](../tests/unit/contracts/test_issue_selectors.py).
+
+### Matrix operands and reduction groups
+
+Use `Matmul` from `merlin.contracts.controllers` for a sequencer whose bounds
+count square tiles. The three axes are output rows, output columns and
+reduction depth, in that order. The domain projects them onto each panel.
+`Matmul` from `merlin.contracts.applications` describes an application shape.
+
+```python
+domain = Matmul(v.y, v.x, v.depth, tile=lanes, offset_limit=limit)
+groups = domain.grouped_along(v.depth, elements=block_size, step=v.tiles)
+constants = Equations(groups.constants)
+result = domain.paired(rows=v.pair_y, columns=v.pair_x,
+                       columns_per_unit=2, address_limit=address_limit)
+```
+
+In a sequencer method, bind panels to the commands that fetch them.
+
+```python
+left = self.load_port("FETCH")
+right = self.load_port("FILL")
+reads = self.domain.loads(
+    lhs=PanelRead(v.input, via=left, format=self.codes),
+    rhs=PanelRead(v.weights, via=right, format=self.codes, trim=False),
+)
+```
+
+The panel base also names its outer stride and skip flag. For example,
+`v.input` uses `v.input_stride` and `v.skip_input`. A zero base suppresses
+the load. Set `trim=False` only for a port that fetches the full tail.
+For `domain.stationary("rhs", stages, enabled=...)` the array uses
+`x * depth` distinct right panels and visits each one `y` times.
+The declaration describes a physical reuse rule. Choosing loop bounds,
+software tile shapes and placement remains the compiler's job.
+
+`grouped_along` implements complete reduction groups. For four lanes and
+sixteen elements per group, three depth tiles make zero complete groups,
+four make one and eight make two. A pitched scale transfer can still
+request one physical row when the group count is zero. Codebook repetition
+uses the original group count. `ScalePlane` names the base, the shift in
+bytes per lane and the command enable. The port supplies address, pitch
+and row counter widths. Only enabled requests must satisfy the guards.
+`PackedTable.buffer` checks the rounded transfer against a physical
+window sized in native entries.
+
+For an accumulator that folds several column groups into one physical row,
+pass `fold=` to `paired`. Partial physical groups make the active command
+count unknown. When the factor exceeds one, the normal column pitch is
+insufficient to reconstruct the host byte ranges. Merlin leaves those
+ranges unbounded until the design supplies a matching physical layout.
+
+For a convolution whose loader reads a full stride per output, use
+`sweep.window(stride=..., dilation=..., vertical=..., horizontal=...)`.
+Pass the returned equations into the stage and its shape into the image
+read. Clipping accounts for both sides of each spatial axis.
+
+Run the [independent matrix example](../tests/unit/contracts/test_matrix_domains.py)
+and the [named register example](../tests/unit/contracts/test_named_ports.py)
+with the following command.
+
+```sh
+python -m pytest -q tests/unit/contracts/test_{matrix_domains,named_ports,issue_selectors,raster_product}.py
+```
+
 ### Hardware-controlled work
 
 First describe the setup commands, launch, slots and reset rules in `isa.py`. If the
@@ -251,6 +323,11 @@ Use the [matrix and convolution declarations](../examples/designs/gemmini/spec/s
 for stationary products. The [block-scaled example](../examples/designs/mx_gemmini/spec/sw.py)
 shares setup roles between the engine and the controller. A role names a particular
 command even if another register has identically named fields.
+
+For a family with fields only, name roles in the `sequencer` declaration,
+for example `sequencer(Layout, launch=Layout.GO, slots=2, bounds=Layout.RANGE)`.
+Read `isa.registers("GO").bounds` in the software view. Roles bind actual
+command objects and survive changes in declaration order.
 
 Name each port where the ISA declares the command. For example, these two
 commands both have a field named `n`.

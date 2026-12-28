@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..formulas import Formula, all_of, ceil_div, maximum, negate
 from ..views import Record
@@ -41,12 +41,13 @@ class PitchedPlane:
         return maximum(self.count.truncate(value), 1)
 
     def read(
-        self, name: str, base: Formula, width: Bytes, *, stride: Formula, rows: Formula, when: Formula
+        self, name: str, base: Formula, width: Bytes, *, stride: Formula, rows: Formula, when: Formula,
+        requires: Formula | None = None,
     ) -> ConditionalTransfer:
         pitch = self.pitch.truncate(stride)
         distance = Bytes(pitch + (pitch == 0) * width.value)
         transfer = Transfer(name, Address(self.address.truncate(base)), width, Rows(rows), distance)
-        return transfer.when(when)
+        return transfer.when(when, requires=requires)
 
 
 @dataclass(frozen=True)
@@ -86,12 +87,23 @@ class PackedTable:
     beat_bytes: int
     count_bits: int
     null_disables: bool
+    capacity: Bytes | None = None
 
     def __post_init__(self) -> None:
+        if self.capacity is not None and not isinstance(self.capacity, Bytes):
+            raise TypeError("table capacity must be in bytes")
         if type(self.null_disables) is not bool:
             raise TypeError("expected explicit null-address behavior")
         if any(type(x) is not int or x <= 0 for x in (self.entries, self.beat_bytes, self.count_bits)):
             raise ValueError("expected a positive table size, beat size and count width")
+
+    def buffer(self, *, tables: Scalar, entry_bits: int) -> PackedTable:
+        """Size a storage window by its native encoding. A request may use a different width."""
+        if type(entry_bits) is not int or entry_bits <= 0 or (self.entries * entry_bits) % 8:
+            raise ValueError("expected a whole number of bytes per native table")
+        if not isinstance(tables, Formula) and (type(tables) is not int or tables < 0):
+            raise ValueError("expected a nonnegative table capacity")
+        return replace(self, capacity=Bytes(tables * (self.entries * entry_bits // 8)))
 
     def _transfer(self, name: str, address: Formula, count: Formula, width: Scalar) -> tuple[Transfer, Formula]:
         if not isinstance(width, Formula) and (type(width) is not int or width < 1):
@@ -100,7 +112,11 @@ class PackedTable:
             beats = ceil_div(count * self.entries * width, 8 * self.beat_bytes)
         else:
             beats = ceil_div(count * (self.entries // 8) * width, self.beat_bytes)
-        return Transfer(name, Address(address), Bytes(beats * self.beat_bytes)), beats < 1 << self.count_bits
+        size = beats * self.beat_bytes
+        fits = beats < 1 << self.count_bits
+        if self.capacity is not None:
+            fits = all_of(fits, size <= self.capacity.value)
+        return Transfer(name, Address(address), Bytes(size)), fits
 
     def request(self, name: str, address: Formula, count: Formula, width: Scalar) -> ConditionalTransfer:
         """One conditional request for all tables, independent of the number of beats."""

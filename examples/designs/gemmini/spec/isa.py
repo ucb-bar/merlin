@@ -189,9 +189,21 @@ class GemminiISA(InstructionCatalog):
             "Name the weights to load and the rows that receive the next product."
 
     # Each launch rotates two slots. Address, stride and geometry words persist.
-    matrix_loop = sequencer(encoding.MatrixLoop, launch=encoding.MatrixLoop.LOOP_WS, slots=2)
-    convolution_loop = sequencer(encoding.ConvolutionLoop, launch=encoding.ConvolutionLoop.LOOP_CONV_WS,
-                                 slots=2)
+    Matrix = encoding.MatrixLoop
+    matrix_loop = sequencer(
+        Matrix, launch=Matrix.LOOP_WS, slots=2,
+        bounds=Matrix.LOOP_WS_CONFIG_BOUNDS,
+        operands=Matrix.LOOP_WS_CONFIG_ADDRS_AB, results=Matrix.LOOP_WS_CONFIG_ADDRS_DC,
+        input_strides=Matrix.LOOP_WS_CONFIG_STRIDES_AB, output_strides=Matrix.LOOP_WS_CONFIG_STRIDES_DC,
+    )
+
+    Conv = encoding.ConvolutionLoop
+    convolution_loop = sequencer(
+        Conv, launch=Conv.LOOP_CONV_WS, slots=2,
+        image=Conv.LOOP_CONV_WS_CONFIG_1, tile=Conv.LOOP_CONV_WS_CONFIG_2,
+        kernel=Conv.LOOP_CONV_WS_CONFIG_3, strides=Conv.LOOP_CONV_WS_CONFIG_4,
+        outputs=Conv.LOOP_CONV_WS_CONFIG_5, inputs=Conv.LOOP_CONV_WS_CONFIG_6,
+    )
 
     @family(encoding.Control)
     @staticmethod

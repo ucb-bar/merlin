@@ -75,7 +75,7 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
         # The scalar halt and a DMA channel wait are distinct events.
         cfg = self.cfg
         return Execution.tagged(
-            period=1, ingress="host_run_csr", wait=self.isa["DMA_WAIT_ANY"], ready="dma.transfer",
+            self.isa, period=1, ingress="host_run_csr", wait=self.isa["DMA_WAIT_ANY"], ready="dma.transfer",
             halt=Halt(byte_offset=8, mask=1, read="host.csr_read"),
             visibility=(
                 "Bind the DRAM aperture, cache visibility and bus response guarantees or error "

@@ -1,17 +1,16 @@
 """Both hardware sequencers share the host readout and scale port."""
 
 from merlin.contracts.architecture import (
-    Architecture, Compute, Execution, Interface, MatrixEngine, Option, Storage, StoreUpdates, Transfers, result,
+    Architecture, Compute, Execution, Interface, IssueSelectors, MatrixEngine, Option, Storage, StoreUpdates, Transfers, result,
 )
-from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, bits, maximum, negate
 from merlin.contracts.controllers import (
     BlockConversion, BlockStream, Bytes, Controls, DualReadout, Equations, FilterSweep, FilterTile,
-    HostInterface, InterleavedRows, invalidates, LocalAddress, LoopInputs, PackedTable, PairAxis, PairedTiles,
-    PanelFormat, PanelLoads, PitchedPlane, PlaneLoad, ProductStages, Raster, RasterProduct, requires,
+    HostInterface, InterleavedRows, invalidates, LocalAddress, LoopInputs, PackedTable, Matmul,
+    PanelFormat, PanelRead, PitchedPlane, PlaneLoad, ProductStages, Raster, RasterProduct, requires,
     ResidentProduct, Retained, RowBuffer, Rows, RowStore, ScalarPort, Sequencer, Sideband, SpatialTile, Stage,
-    TableLoad, TileGrid, TileLoad,
+    ScalePlane, TableLoad, TileLoad,
 )
-from merlin.contracts.iteration import MATMUL
+from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, bits, implies, maximum, negate
 from merlin.contracts.programming import MatrixOperands, Memory, Mover, TransferLimit
 from merlin.contracts.views import Record
 
@@ -68,6 +67,7 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
         flag = StoreUpdates(codebook_enabled=(step("MX_LOAD_LUT", gated=0), step("MX_LUT_DISABLE")))
         return Execution.fenced(
             self.isa, ingress="rocc_ready_valid", source=config.STORE_ORDER,
+            selectors=IssueSelectors(("load", "execute", "store", "vector"), source=config.ISSUE),
             ordered=StoreUpdates(output_format=OUTPUT_MODE.full_update(self.isa),
                                  scale_output=step("CONFIG_SCALE_MEM")),
             dispatched=flag if self.cfg.codebook_tables else None,
@@ -123,7 +123,7 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
             isa["MVIN"], "scratchpad tile", dim, Bytes(size.operand),
             when=(negate(v.destination_is_accumulator), negate(v.destination_accumulate),
                   negate(v.destination_garbage)),
-            context=dict(pixel_repeats=1), copy=("shrunk", "scale"),
+            context={"pixel_repeats": 1}, copy=("shrunk", "scale"),
         )
         # Stores to either destination share the auxiliary scale writer.
         readout = RowStore(
@@ -148,7 +148,7 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
             loads=(
                 tile,
                 PlaneLoad(isa["MX_LOAD_SCALES"], "E8M0 scale DMA", direct=("i", "j", "k", "resident")),
-                TableLoad(isa["MX_LOAD_LUT"], "codebooks", TABLES),
+                TableLoad(isa["MX_LOAD_LUT"], "codebooks", FULL_TABLES),
             ),
             stores=(readout,),
         )
@@ -163,6 +163,8 @@ ADDRESS_LIMIT = Formula.constant(1) << config.ADDRESS_BITS
 load, store, scales = v.CONFIG_CMD.load, v.CONFIG_CMD.store, v.CONFIG_SCALE_MEM
 
 TABLES = PackedTable(entries=FP6_LUT.codebook_entries, beat_bytes=SCALE_WORD_BYTES, count_bits=7, null_disables=True)
+FULL_TABLES = TABLES.buffer(tables=v.config.CODEBOOK_TABLES, entry_bits=FP6_LUT.operand.bits)
+HALF_TABLES = TABLES.buffer(tables=v.config.CODEBOOKS_PER_HALF, entry_bits=FP6_LUT.operand.bits)
 GEOMETRY = Equations(DIM=dim, dma_bytes=Formula.constant(DMA_MAX_BYTES),
                      addr_bits=Formula.constant(config.ADDRESS_BITS), acc_bytes=v.config.ACCUMULATOR_ROW_BYTES // D)
 BLOCKS = Equations(block_len=maximum(v.dma_bytes // (D * size.operand), 1),
@@ -184,16 +186,21 @@ class MatrixLoop(Sequencer):
 
     command = "LOOP_WS"
     source = "LoopMatmul.scala (gemmini 6ef699ba)"
-    constants = Equations(GEOMETRY, T=maximum(sw.scale_block // D, 1))
-    active = (v.I > 0, v.J > 0, v.K > 0, negate(v.resadd), negate(v.kmix), negate(v.akmix))
-    when = all_of(*active, negate(v.layernorm))
+    domain = Matmul(v.I, v.J, v.K, tile=D, offset_limit=OFFSET_LIMIT)
+    blocks = domain.grouped_along(v.K, elements=sw.scale_block, step=v.T)
+    constants = Equations(GEOMETRY, blocks.constants)
+    active = (*domain.nonempty, negate(v.resadd), negate(v.kmix), negate(v.akmix))
+    # The managed setup command must represent every tile count before assignment.
+    managed = all_of(v.scale_managed, v.executes)
+    fits = domain.fits(scale_config["i"], scale_config["j"], scale_config["k"])
+    when = all_of(*active, negate(v.layernorm), implies(managed, fits))
 
-    grid = TileGrid(MATMUL.bind(v.I, v.J, v.K), (v.pad_I, v.pad_J, v.pad_K), D, OFFSET_LIMIT)
     codes = PanelFormat(size.operand, v.block_len)
     seed = codes.select(v.low_d, PanelFormat(v.acc_bytes, v.block_len_acc))
-    output = PairedTiles(rows=PairAxis(v.I, v.ipair, D), columns=PairAxis(v.J, v.pair, D),
-                         columns_per_unit=2, column_tail=v.pad_J,
-                         address_limit=1 << v.addr_bits, offset_limit=OFFSET_LIMIT)
+    # MxGeom.W column groups occupy one physical accumulator row.
+    fold = maximum(D, sw.scale_block // 2) // D
+    output = domain.paired(rows=v.ipair, columns=v.pair, columns_per_unit=2,
+                           address_limit=1 << v.addr_bits, fold=fold)
     overwrites = invalidates((v.CONFIG_SCALE_MEM, all_of(v.executes, v.scale_managed)),
                              (v.CONFIG_CMD.norm, all_of(v.stores_C, v.layernorm)))
 
@@ -201,8 +208,8 @@ class MatrixLoop(Sequencer):
         r = self.registers
         b, ab, dc = r.bounds, r.operand_strides, r.result_stride
         scale, pitch, lut = r.bind_scales, r.bind_scale_strides, r.bind_weight_codebooks
-        return LoopInputs.panels(
-            dict(I=b.i, J=b.j, K=b.k, pad_I=b.pad_i % D, pad_J=b.pad_j % D, pad_K=b.pad_k % D),
+        return self.domain.inputs(
+            (b.i, b.j, b.k), tails=(b.pad_i % D, b.pad_j % D, b.pad_k % D),
             A_spad=r.local.a, B_spad_end=r.local.b,
             A=(r.operands.a, ab.a_stride), B=(r.operands.b, ab.b_stride),
             C=(r.result.c, dc.c_stride), D=(r.result.d, dc.d_stride),
@@ -218,12 +225,14 @@ class MatrixLoop(Sequencer):
     )
 
     # Only an executing managed product replaces the configured scale geometry.
-    managed = all_of(v.scale_managed, v.executes)
     group = Equations(G=bits(scales.lut_log2_rows, 0, LUT_GROUP_BITS))
+    scales_in = blocks.planes(
+        PLANES, rows=v.scale_rows, beat_bytes=SCALE_WORD_BYTES,
+        lhs=ScalePlane("A scales", v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
+        rhs=ScalePlane("B scales", v.B_scale, shift=v.narrow_type, when=v.scale_managed),
+    )
     planes = Equations(
-        group, Packing.tables, scale_rows=PLANES.rows(v.K // v.T),
-        A_scale_row=(v.I << v.narrow_act) * D // SCALE_WORD_BYTES * SCALE_WORD_BYTES,
-        B_scale_row=(v.J << v.narrow_type) * D // SCALE_WORD_BYTES * SCALE_WORD_BYTES,
+        group, Packing.tables(blocks.complete), scales_in.equations,
         scale_base=(1 - managed) * scales.dram,
         scale_tiles_i=managed * scale_config["i"].truncate(v.I) + (1 - managed) * scales.i,
         scale_tiles_j=managed * scale_config["j"].truncate(v.J) + (1 - managed) * scales.j,
@@ -231,22 +240,17 @@ class MatrixLoop(Sequencer):
 
     def fetch(self) -> Stage:
         a, b, d = self.load_port("MVIN"), self.load_port("MVIN2"), self.load_port("MVIN3")
-        panels = PanelLoads(self.grid, {
-            a.command: self.codes.load("lhs", v.A, a.pitch, transpose=v.transpose_a),
-            b.command: self.codes.load("rhs", v.B, b.pitch, transpose=v.transpose_b, trim=False),
-            d.command: self.seed.load("out", v.D, d.pitch, requires=v.low_d == d.fields.shrunk),
-        })
+        panels = self.domain.loads(
+            lhs=PanelRead(v.A, via=a, format=self.codes, transpose=v.transpose_a),
+            rhs=PanelRead(v.B, via=b, format=self.codes, transpose=v.transpose_b, trim=False),
+            seed=PanelRead(v.D, via=d, format=self.seed, requires=v.low_d == d.fields.shrunk),
+        )
         return panels.fetch(
             limit=self.output.address_limit, requires=self.active,
-            MX_LOAD_SCALES=(
-                PLANES.read("A scales", v.A_scale, Bytes(v.A_scale_row), stride=v.A_scale_stride,
-                            rows=v.scale_rows, when=v.A_scales_loaded),
-                PLANES.read("B scales", v.B_scale, Bytes(v.B_scale_row), stride=v.B_scale_stride,
-                            rows=v.scale_rows, when=v.scale_managed),
-            ),
+            MX_LOAD_SCALES=self.scales_in.requests,
             MX_LOAD_LUT=(
-                TABLES.request("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
-                TABLES.request("weight codebooks", v.B_lut, v.weight_books, v.lut_bits_b),
+                HALF_TABLES.request("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
+                HALF_TABLES.request("weight codebooks", v.B_lut, v.weight_books, v.lut_bits_b),
             ),
         )
 
@@ -255,7 +259,7 @@ class MatrixLoop(Sequencer):
         pitches=(v.C_row_tile, v.C_col_tile), requires=(store.pool_size == 0,),
         local=("STORE_SPAD_CMD", v.stores_spad, v.tsplit),
         auxiliary=(SCALES.write(all_of(any_of(v.stores_C, v.stores_spad), negate(v.bf16))),),
-        valid=all_of(v.I > 0, v.J > 0, negate(v.resadd), negate(v.layernorm)),
+        valid=all_of(v.I > 0, v.J > 0, negate(v.resadd), negate(v.layernorm), implies(managed, fits)),
     )
 
     def stages(self) -> tuple[Stage, ...]:
@@ -267,7 +271,7 @@ class MatrixLoop(Sequencer):
             self.fetch(),
             Stage(equations=Equations(self.control, self.planes, Packing.scales),
                   counts=Equations(CONFIG_SCALE_MEM=v.executes * v.scale_managed)),
-            Stage(counts=PRODUCT.stationary(self.grid.domain, "rhs", enabled=v.executes)),
+            self.domain.stationary("rhs", PRODUCT, enabled=v.executes),
             self.stores,
         )
 
@@ -310,13 +314,11 @@ class ConvolutionLoop(Sequencer):
 
     def stages(self) -> tuple[Stage, ...]:
         p, s = self.registers.padding, self.registers.strides
-        padding = Equations(lpad=p.left_pad, dpad=p.down_pad, upad=p.up_pad, rpad=p.right_pad,
-                            kernel_dilation=s.kernel_dilation)
-        window = self.sweep.spans(v.irows_unpadded, v.icols_unpadded, v.stride, v.kernel_dilation,
-                                  vertical=(v.upad, v.dpad), horizontal=(v.lpad, v.rpad))
+        window = self.sweep.window(stride=v.stride, dilation=s.kernel_dilation,
+                                   vertical=(p.up_pad, p.down_pad), horizontal=(p.left_pad, p.right_pad))
         return (Stage(
-            equations=Equations(padding, STORE_MODE, window, BLOCKS, self.visits), counts=self.counts,
-            reads=self.sweep.read((v.irows_unpadded, v.icols_unpadded), (v.in_rows, v.in_cols, v.in_stride),
+            equations=Equations(STORE_MODE, window.equations, BLOCKS, self.visits), counts=self.counts,
+            reads=self.sweep.read(window.shape, (v.in_rows, v.in_cols, v.in_stride),
                                   contiguous=negate(v.downsample), depthwise=v.depthwise, outputs=v.block_len * D,
                                   bias_bytes=Bytes(v.acc_bytes), use_bias=negate(v.no_bias)),
             writes=self.sweep.write(ROWS.port(v.paired, v.apart), SCALES.write(negate(v.bf16)),

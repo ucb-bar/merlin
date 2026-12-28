@@ -97,7 +97,7 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
     for state in states:
         consumers[f"{state.writer}.{state.field}"].add(state.consumer)
     software = design.software
-    updates = software.get("programming", {}).get("store_updates")
+    programming = software.get("programming", {})
     roles = {names[name]: role for role, group in doc["roles"].items() for name in group}
     limits = []
     if doc.get("register_storage"):
@@ -119,7 +119,7 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
             for (src, dst, kind), ops in sorted(paths.items())
         ],
         "state_consumers": {key: sorted(consumers[key]) for key in sorted(consumers)},
-        **({"store_updates": updates} if updates else {}),
+        **{k: programming[k] for k in ("store_updates", "issue_selectors") if k in programming},
         "banks": banks,
         "controllers": {
             name: {

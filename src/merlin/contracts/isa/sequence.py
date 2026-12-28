@@ -44,7 +44,18 @@ class Setup:
 class Registers:
     """Bind by command identity even when two settings have identical field names."""
 
-    def __init__(self, isa: InstructionCatalog, launch: str, ports: Setup) -> None:
+    def __init__(self, isa: InstructionCatalog, launch: str, ports: Setup | None = None) -> None:
+        named = next(
+            (
+                group.ports
+                for rule, group in isa.sequencers
+                if rule.launch.name == launch
+            ),
+            {},
+        )
+        if named and ports is not None:
+            raise ValueError("declare setup ports once, on the ISA or on the sequence")
+        ports = ports or Setup(**named)
         if not ports.roles:
             raise ValueError("expected at least one named setup port")
         fields = settings(isa, launch, *ports.roles.values())
@@ -87,18 +98,8 @@ class Sequencer(ABC):
     constants: ClassVar[Equations]
 
     def __init__(self, isa: InstructionCatalog) -> None:
-        named = next(
-            (
-                group.ports
-                for rule, group in isa.sequencers
-                if rule.launch.name == self.command
-            ),
-            {},
-        )
-        if named and self.setup is not None:
-            raise ValueError("declare setup ports once, on the ISA or on the sequence")
         self._isa = isa
-        self.registers = Registers(isa, self.command, self.setup or Setup(**named))
+        self.registers = Registers(isa, self.command, self.setup)
 
     def load_port(self, command: str) -> LoadPort:
         """Resolve an explicit load's pitch and retained fields inside a sequencer."""

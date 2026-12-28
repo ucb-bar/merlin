@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..formulas import Formula
+from ..formulas import UNKNOWN, Formula, all_of, select
 from ..iteration import Operand
 from ..views import Record
 from .contraction import Panel
@@ -28,11 +28,14 @@ class PairedTiles:
     column_tail: Formula
     address_limit: Formula
     offset_limit: Formula
+    fold: Formula | None = None
 
     def __post_init__(self) -> None:
         axes = {str(self.rows.tiles), str(self.columns.tiles)}
         if len(axes) != 2 or not all(name.isidentifier() for name in axes):
             raise ValueError("expected two distinct named tile axes")
+        if self.fold is not None and not isinstance(self.fold, Formula):
+            raise TypeError("expected a symbolic folding factor")
         if type(self.columns_per_unit) is not int or self.columns_per_unit <= 0:
             raise ValueError("expected positive column packing")
         if not all(
@@ -67,10 +70,17 @@ class PairedTiles:
         )
 
     def requests(self, enabled: Formula, *, split: Formula | None = None) -> Formula:
+        columns = self.column_groups
+        if self.fold is not None:
+            # Unused stores issue no commands. A partial physical group has no legal count.
+            aligned = all_of(self.fold > 0, columns % self.fold == 0)
+            columns = select(aligned, columns // self.fold, UNKNOWN)
         if split is None:
-            return enabled * self.row_groups * self.column_groups
-        complete = self.row_groups - 1 + (self.row_padding < self.rows.lanes)
-        return enabled * self.column_groups * (self.row_groups + split * complete)
+            count = enabled * self.row_groups * columns
+        else:
+            complete = self.row_groups - 1 + (self.row_padding < self.rows.lanes)
+            count = enabled * columns * (self.row_groups + split * complete)
+        return count if self.fold is None else select(enabled, count, 0)
 
     def store(
         self,
@@ -109,6 +119,9 @@ class PairedTiles:
         name = str(base)
         if not name.isidentifier():
             raise ValueError("expected a named result panel")
+        if self.fold is not None:
+            # A different physical row width requires a separate byte layout.
+            requires = (*requires, self.fold == 1)
         rows, final, complete, padding = map(
             Formula.symbol, ("rows_full", "rows_last", "last_col_full", "pair_pad")
         )

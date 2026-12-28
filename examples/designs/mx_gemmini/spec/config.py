@@ -128,7 +128,13 @@ if CIRCT.commands != (f"{CIRCT.top}:{HOST.port}_*",):
     raise ValueError("extractor pin must match the host command bus")
 
 # The software-visible ordering fix postdates the VPU and storage evidence.
-STORE_ORDER = Sources(CIRCT.name, "6ef699ba", "src/main/scala/gemmini").cite(
+CONTROLLER = Sources(CIRCT.name, "6ef699ba", "src/main/scala/gemmini")
+ISSUE = CONTROLLER.cite(
+    "One ready grant per queue, subject to downstream readiness and dependencies",
+    lines("ReservationStation.scala", (618, 646)),
+    lines("Controller.scala", (1440, 1453), (1640, 1683)),
+)
+STORE_ORDER = CONTROLLER.cite(
     "mx_ordered_store_configs enabled, only stores that consume a setting wait for it",
     lines("GemminiConfigs.scala", (87, 87)),
     lines("Controller.scala", (1120, 1147), (1154, 1174), (1807, 1814), (1834, 1854)),

@@ -1,12 +1,12 @@
 """Gemmini's weight-stationary array accepts explicit products or two hardware loops."""
 
-from merlin.contracts.architecture import Architecture, Compute, Execution, Interface, Storage, Transfers, VectorUnit
-from merlin.contracts.formulas import Symbols, all_of, negate
+from merlin.contracts.architecture import Architecture, Compute, Execution, Interface, RowEvent, Storage, Transfers, VectorUnit
 from merlin.contracts.controllers import (
     axis_fields, Bias, ElementWidths, FilterPlane, ImagePlane, LocalAddress, Panel, Pooling, PoolWindow,
-    ProductLoop, ProductStages, RowInterface, Sampling, ScaledRows, settings, Stencil, TiledProduct,
+    ProductLoop, ProductStages, RowInterface, Sampling, ScaledRows, Stencil, TiledProduct,
 )
-from merlin.contracts.programming import Memory, Mover, reservation_station, signed_result
+from merlin.contracts.formulas import Symbols, all_of, negate
+from merlin.contracts.programming import Memory, Mover, signed_result
 
 from .config import HOST, POOL_BITS, TARGET, GemminiConfig
 from .isa import WEIGHTS_STAY, GemminiISA
@@ -52,12 +52,11 @@ class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
         return Compute((unit,), VectorUnit.local(sums, *LANES), readouts={unit.name: array.scaled(unit)})
 
     def execution(self) -> Execution:
-        protocol = reservation_station(
+        return Execution.reserved(
             rows=self.array().transfer(flush="FLUSH", repeat="pixel_repeats"), ingress="rocc_ready_valid",
-            load_ready="local rows written", store_ready="local rows dispatched",
-            host_visibility="Bind the final host memory write and its visibility to the software completion event.",
+            load=RowEvent.WRITTEN, store=RowEvent.DISPATCHED, extensions=("zba", "zbb", "zbs"),
+            visibility="Bind the final host memory write and its visibility to the software completion event.",
         )
-        return Execution(protocol, extensions=("zba", "zbb", "zbs"))
 
     def interface(self) -> Interface:
         array = self.array()
@@ -73,7 +72,9 @@ class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
         )
 
     def matrix(self) -> ProductLoop:
-        bounds, ab, dc, inputs, outputs, _ = settings(self.isa, "LOOP_WS")
+        loop = self.isa.registers("LOOP_WS")
+        bounds, ab, dc = loop.bounds, loop.operands, loop.results
+        inputs, outputs = loop.input_strides, loop.output_strides
         array = self.array()
         product = TiledProduct(
             tile=self.cfg.mesh_dim, offset_bits=OFFSET_BITS,
@@ -91,7 +92,9 @@ class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
         )
 
     def convolution(self) -> ProductLoop:
-        image, tile, kernel, layout, out, inp = settings(self.isa, "LOOP_CONV_WS")
+        loop = self.isa.registers("LOOP_CONV_WS")
+        image, tile, kernel = loop.image, loop.tile, loop.kernel
+        layout, out, inp = loop.strides, loop.outputs, loop.inputs
         sampling = Sampling(
             stride=image.stride, dilation=layout.kernel_dilation, expand=v.input_dilated, decimate=v.downsample,
             vertical=(kernel.up_padding, kernel.down_padding), horizontal=(kernel.left_padding, kernel.right_padding),

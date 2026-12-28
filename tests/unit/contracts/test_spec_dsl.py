@@ -61,6 +61,7 @@ def test_view_ownership_without_execution(renamed):
 
 @pytest.mark.parametrize(("declaration", "expression"), [
     ("LoopInputs", "alias.panels({})"), ("Stage", "alias()"), ("RowBuffer", "alias()"),
+    ("Matmul", "alias()"), ("PanelRead", "alias()"), ("ScalePlane", "alias()"),
     ("HostInterface", "alias()"), ("TileLoad", "alias()"), ("TableLoad", "alias()"),
 ])
 def test_controller_declarations_belong_in_software(renamed, declaration, expression):

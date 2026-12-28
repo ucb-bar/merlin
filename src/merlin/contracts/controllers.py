@@ -22,6 +22,7 @@ from .isa.host_interface import (
     TableLoad,
     TileLoad,
 )
+from .isa.matrix import Matmul, PanelRead, ScalePlane
 from .isa.packing import (
     DualReadout,
     InterleavedRows,
@@ -60,12 +61,14 @@ __all__ = [
     "InterleavedRows",
     "LocalAddress",
     "LoopInputs",
+    "Matmul",
     "PackedTable",
     "PairAxis",
     "PairedTiles",
     "Panel",
     "PanelFormat",
     "PanelLoads",
+    "PanelRead",
     "PitchedPlane",
     "PlaneLoad",
     "PoolWindow",
@@ -82,6 +85,7 @@ __all__ = [
     "Rows",
     "Sampling",
     "ScalarPort",
+    "ScalePlane",
     "ScaledRows",
     "Sequence",
     "Sequencer",

@@ -17,6 +17,7 @@ from .operands import behavior
 if TYPE_CHECKING:
     from ..programming import Step
     from .operands import Setting
+    from .sequence import Registers
 
 Layout = tuple[OperandField, ...]
 Body = Callable[..., None]
@@ -472,24 +473,33 @@ def family(layout: type, *, forms: Command | None = None,
     return lambda declare: _Family(layout, declare, forms, hw_ctrl)
 
 
-def fields_only(layout: type, *, hw_ctrl: bool = False) -> _Family:
+def fields_only(layout: type, *, hw_ctrl: bool = False, **ports: Command) -> _Family:
     """Register commands with known encodings but no modeled behavior."""
     def declare(command: InstructionFamily, group: type) -> None:
+        roles = {entry: role for role, entry in ports.items()}
+        if len(roles) != len(ports):
+            raise ValueError("duplicate setup command")
         for entry in vars(group).values():
             if not isinstance(entry, Command):
                 continue
             if not entry.description:
                 raise ValueError(f"{entry.name}: missing command description")
-            command(entry, entry.description)
+            if entry in roles:
+                command(entry, entry.description, port=roles.pop(entry))
+            else:
+                command(entry, entry.description)
+        if roles:
+            raise ValueError(f"setup ports outside the declared family: {sorted(roles.values())}")
 
     return family(layout, hw_ctrl=hw_ctrl)(declare)
 
 
 def sequencer(layout: type, *, launch: Command, slots: int,
-              clear: tuple[Command | tuple[Command, tuple[str, ...]], ...] = ()) -> _Family:
+              clear: tuple[Command | tuple[Command, tuple[str, ...]], ...] = (),
+              **ports: Command) -> _Family:
     """Declare a controller whose commands all have descriptions in the encoding."""
     spec = Sequencer(launch, slots, clear)
-    return replace(fields_only(layout, hw_ctrl=True), sequencer=spec)
+    return replace(fields_only(layout, hw_ctrl=True, **ports), sequencer=spec)
 
 
 class InstructionCatalog:
@@ -540,6 +550,12 @@ class InstructionCatalog:
     def __getitem__(self, name: str) -> Instruction:
         """The instruction a mapping binds."""
         return {instruction.name: instruction for instruction in self.instructions}[name]
+
+    def registers(self, launch: str) -> Registers:
+        """The named settings sampled by this sequencer, independent of decode order."""
+        from .sequence import Registers
+
+        return Registers(self, launch)
 
     def launch_inputs(self, launch: str, *, state: dict[str, str], **settings: str) -> tuple[tuple[str, Step], ...]:
         """Bind input roles to persistent state and sequencer settings. No software issue times."""

@@ -140,6 +140,14 @@ class FilterSweep:
 
 
 @dataclass(frozen=True)
+class RasterWindow:
+    """Clipped image extent and the two equations defining it."""
+
+    shape: tuple[Formula, Formula]
+    equations: Equations
+
+
+@dataclass(frozen=True)
 class RasterProduct:
     """A filter shared across a pixel raster. Null pointers disable individual ports.
 
@@ -206,6 +214,16 @@ class RasterProduct:
             {configure: (self.bias != 0) + (self.activation != 0) + (self.weights != 0)},
         )
         return eq, counts
+
+    def window(
+        self, *, stride: Formula, dilation: Formula,
+        vertical: tuple[Formula, Formula], horizontal: tuple[Formula, Formula],
+    ) -> RasterWindow:
+        """Use the same projected span for transfer geometry and the address bound."""
+        h = Formula.symbol(f"{self.activation}_rows")
+        w = Formula.symbol(f"{self.activation}_columns")
+        spans = self.spans(h, w, stride, dilation, vertical=vertical, horizontal=horizontal)
+        return RasterWindow((h, w), spans)
 
     def spans(
         self,

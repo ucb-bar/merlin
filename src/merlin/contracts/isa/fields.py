@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from ..formulas import Formula
+from ..formulas import Formula, all_of
 from ..formulas import bits as extract
 from ..views import Record
 
@@ -52,6 +52,12 @@ class OperandField:
 
     def accepts(self, value: object, *, xlen: int) -> bool:
         return type(value) is int and value in self.domain(xlen=xlen)
+
+    def fits(self, value: Formula) -> Formula:
+        """An asserted assignment must be in range before truncating to the destination field."""
+        legal = self.domain(xlen=self.bit_width)
+        bounds = (value >= legal.start, value < legal.stop)
+        return all_of(*bounds, value % legal.step == 0) if legal.step != 1 else all_of(*bounds)
 
     def truncate(self, value: Formula) -> Formula:
         """A controller assigning to this field keeps the low bits of the value."""

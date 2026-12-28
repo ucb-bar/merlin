@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from enum import Enum
 from functools import cached_property
 from typing import Generic, Protocol
 
@@ -27,10 +28,12 @@ from .programming import (
     Memory,
     Move,
     Mover,
+    RowTransfer,
     Software,
     SoftwareTarget,
     Step,
     fenced_queues,
+    reservation_station,
     tagged_dma,
 )
 from .views import Record
@@ -222,6 +225,33 @@ class StoreUpdates:
 
 
 @dataclass(frozen=True)
+class IssueSelectors:
+    """Independent queue selectors can each grant at most one request per arbitration cycle.
+    A grant still requires satisfied dependencies, downstream readiness and resource capacity.
+    """
+
+    queues: tuple[str, ...]
+    source: str
+
+    def __post_init__(self) -> None:
+        if not self.source.strip() or len(self.queues) < 2 or len(set(self.queues)) != len(self.queues):
+            raise ValueError("expected a source and distinct independent issue queues")
+        if not all(q.isidentifier() for q in self.queues):
+            raise ValueError("expected named issue queues")
+
+    @property
+    def resources(self) -> tuple[Resource, ...]:
+        return tuple(Resource(f"issue.{q}") for q in self.queues)
+
+
+class RowEvent(Enum):
+    """The reservation tag retires at a local event. Host visibility remains separate."""
+
+    WRITTEN = "local rows written"
+    DISPATCHED = "local rows dispatched"
+
+
+@dataclass(frozen=True)
 class Execution:
     protocol: Record
     issue_period: int | None = None
@@ -231,7 +261,7 @@ class Execution:
     @classmethod
     def fenced(
         cls, isa: rocc.InstructionCatalog, *, ingress: str, visibility: str, source: str,
-        ordered: StoreUpdates, dispatched: StoreUpdates | None = None,
+        ordered: StoreUpdates, dispatched: StoreUpdates | None = None, selectors: IssueSelectors | None = None,
     ) -> Execution:
         """Order state with the stores that read it. Dispatch-time changes bypass that ordering."""
         if not source.strip():
@@ -245,11 +275,27 @@ class Execution:
             description += f" Host updates to {', '.join(immediate)} take effect at dispatch, outside that order."
         protocol = fenced_queues(ingress=ingress, store_state=description, host_visibility=visibility)
         protocol["store_updates"] = {"source": source, "ordered": updates, "dispatched": immediate}
-        return cls(protocol)
+        if selectors is None:
+            return cls(protocol)
+        resources = selectors.resources
+        protocol["issue_selectors"] = {"source": selectors.source, "resources": [r.name for r in resources]}
+        return cls(protocol, resources=resources)
+
+    @classmethod
+    def reserved(
+        cls, *, rows: RowTransfer, ingress: str, load: RowEvent, store: RowEvent,
+        visibility: str, extensions: tuple[str, ...] = (),
+    ) -> Execution:
+        if not isinstance(load, RowEvent) or not isinstance(store, RowEvent):
+            raise TypeError("expected local row completion events")
+        protocol = reservation_station(
+            rows=rows, ingress=ingress, load_ready=load.value, store_ready=store.value, host_visibility=visibility,
+        )
+        return cls(protocol, extensions=extensions)
 
     @classmethod
     def tagged(
-        cls,
+        cls, isa: rv32.InstructionCatalog,
         *,
         ingress: str,
         wait: rv32.Instruction,
@@ -269,6 +315,8 @@ class Execution:
             or not 0 <= frame_guard_bytes < frame_bytes
         ):
             raise ValueError("invalid issue period or image capacity")
+        if isa[wait.name] is not wait or isa.controllers.get(wait.name, {}).get("kind") != "wait":
+            raise ValueError("expected a channel wait from the selected catalog")
         protocol = tagged_dma(
             ingress=ingress,
             wait=(wait,),

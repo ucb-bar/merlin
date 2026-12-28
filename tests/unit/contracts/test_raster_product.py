@@ -30,6 +30,11 @@ def test_pitched_raster_and_independent_group_widths():
         configure="Bind",
     )
     spans = sweep.spans(v.h, v.w, n(2), n(2), vertical=(n(1), n(1)), horizontal=(n(2), n(1)))
+    clipped = sweep.window(stride=n(2), dilation=n(2), vertical=(n(1), n(1)), horizontal=(n(2), n(1)))
+    assert tuple(map(str, clipped.shape)) == ("image_rows", "image_columns")
+    assert list(map(str, clipped.equations.values())) == list(map(str, spans.values()))
+    with pytest.raises(ValueError, match="repeated"):
+        sweep.spans(v.h, v.h, n(2), n(1), vertical=(n(0), n(0)), horizontal=(n(0), n(0)))
     values = {"image": 1024, "mask": 2048, "seed": 4096, "sink": 8192}
 
     def evaluate(expr):
