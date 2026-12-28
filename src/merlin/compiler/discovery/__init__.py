@@ -4,6 +4,7 @@ from merlin.compiler.frontend import ir
 
 from .contraction import dispatch_candidates
 from .convolution_window import direct_regions
+from .device_float import regions as device_float_regions
 from .dispatch_proof import dispatch_evidence
 from .elementwise import regions as elementwise_regions
 from .finite_dot import finite_dot_candidates
@@ -31,6 +32,12 @@ def discover(design, text, *, limit=256, regions_only=False):
     report["refusals"].extend(refused)
     if moves:
         report["moves"] = moves
+    floats, refused = device_float_regions(design, ops, exact={i for row in elementwise for i in row["ops"]})
+    served = {row["ops"][0] for row in floats}
+    report["refusals"] = [row | ({"code": refused[row["root"]]} if row["root"] in refused else {})
+                          for row in report["refusals"] if row["root"] not in served]
+    if floats:
+        report["device_floats"] = floats
     direct = list(direct_regions(design, ops, report["regions"]))
     if direct:
         report["direct_convolutions"] = direct

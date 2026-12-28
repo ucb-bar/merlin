@@ -49,8 +49,8 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
             continue
         if definition is not None and not definition.requires_command_proof:
             continue
-        if definition is not None and (definition.is_elementwise or definition.is_move):
-            key = "moves" if definition.is_move else "elementwise"
+        if definition is not None and definition.is_boundary:
+            key = ("moves" if definition.is_move else "elementwise" if definition.is_elementwise else "device_float")
             computed, axes = getattr(definition, key)(), None
             if definition.is_elementwise:
                 axes = SHARED

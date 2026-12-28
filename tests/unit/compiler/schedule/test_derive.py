@@ -47,7 +47,8 @@ def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
     # Without the retained operand, the name of the loop instruction is no evidence of a stationary mesh.
     design = load_design(DESIGNS / "mx_gemmini" / "spec")
     projection = design.software["mappings"]["projection"]
-    del projection["indexing"], projection["retained_inputs"]
+    del projection["indexing"], projection["retained_inputs"], design.software["elementwise_mappings"]
+    del design.application["acceptance"]["device_errors"]
     m = from_design(load_design(write_design(design, tmp_path / "spec")), None)
     assert m.array_edge is None
     assert {(u.quantity, u.where) for u in m.unknowns} == {("memory.banks", "accumulator"), ("unit.kind", "compute")}

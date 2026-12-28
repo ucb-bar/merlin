@@ -361,6 +361,38 @@ def evaluate_virtual_tile(design, mapping, left: bytes, right: bytes, *seed: byt
     return evaluate(left, right, *configuration, *seed, **_domain(signature))
 
 
+def evaluate_float_product(design, mapping, left: bytes, right: bytes, *, m, k, n) -> bytes:
+    """Row-major BF16 words of an FP8 product of any size, summed as the tiles of the mapping do it.
+
+    The reduction continues over k from tile to tile. Every row and column is on its own, so m and n need no tiles.
+    A mapping with block scales gets a scale of one for every block, and zeros fill up the last block. An anchored sum
+    rounds once per instruction, so it always gets the full depth of a tile.
+    """
+    signature = virtual_tile_signatures(design).get(mapping)
+    if signature is None or signature.packed_format or signature.result != "bf16":
+        raise ValueError(f"{design.name}/{mapping} has no executable FP8 product")
+    if signature.lane_precision:
+        block = 2 * len(signature.lane_precision)
+        one = bytes([design.numerics["policy"]["operand_scale"]["bias"]])
+
+        def panel(start):
+            size = min(block, k - start)
+            rows = b"".join(left[i * k + start:i * k + start + size].ljust(block, b"\0") + one for i in range(m))
+            return rows, right[start * n:(start + size) * n].ljust(block * n, b"\0") + one * n
+
+        return mx_block.mx_fp8_panels(map(panel, range(0, k, block)), m, n, signature.lane_precision)
+    if is_anchored(design, mapping):
+        depth, sums = signature.mnk[2], ()
+        for start in range(0, k, depth):
+            parts = [b"".join(data[row * k + start:min((row + 1) * k, row * k + start + depth)].ljust(depth, b"\0")
+                              for row in range(rows)) for data, rows in ((left, m), (right, n))]
+            sums = (anchored.anchored_tile(*parts, *sums, m=m, n=n, k=depth),)
+        return sums[0]
+    if k > signature.mnk[2] and not signature.seeded:
+        raise ValueError(f"{design.name}/{mapping} cannot continue a reduction over {k} elements")
+    return tile_product(left, right, m, n, k, signature.transposed, **_domain(signature))
+
+
 def sample_virtual_tile(design, mapping, rng):
     """Sample operands for a block-scaled tile, or return None to keep the caller's input policy.
 

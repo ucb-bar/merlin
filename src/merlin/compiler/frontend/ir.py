@@ -170,20 +170,31 @@ def is_zero_splat(value: Any) -> bool:
 
 def fp32_matmul(op: Any) -> bool:
     """Recognize a zero-initialized, rank-two FP32 matrix product from maps, scalar body and SSA edges."""
-    return op.name == "linalg.matmul" and _fp32_product(op, rank=2)
+    return op.name == "linalg.matmul" and _canonical_product(op, rank=2)
 
 
 def fp32_batched_matmul(op: Any) -> bool:
     """Recognize independent FP32 products over a common batch axis."""
     return (op.name == "linalg.generic"
             and _iterators(op) == ["parallel", "parallel", "parallel", "reduction"]
-            and _fp32_product(op, rank=3))
+            and _canonical_product(op, rank=3))
 
 
-def _fp32_product(op, *, rank):
+def float_product(op: Any) -> bool:
+    """Recognize a zero-initialized matrix product, or independent ones over a first axis, in BF16 or FP32."""
+    if op.name == "linalg.matmul":
+        rank = 2
+    elif op.name == "linalg.generic" and _iterators(op) == ["parallel"] * 3 + ["reduction"]:
+        rank = 3
+    else:
+        return False
+    return any(_canonical_product(op, rank=rank, element=element) for element in ("bf16", "f32"))
+
+
+def _canonical_product(op, *, rank, element="f32"):
     if (len(op.inputs) != 2 or len(op.outputs) != 1
             or len(op.results) != 1 or op.results[0].type != op.outputs[0].type
-            or any(element_type(v.type) != "f32" or len(v.type.get_shape()) != rank for v in op.operands)
+            or any(element_type(v.type) != element or len(v.type.get_shape()) != rank for v in op.operands)
             or not is_zero_splat(op.outputs[0])):
         return False
     maps = op.properties.get("indexing_maps")

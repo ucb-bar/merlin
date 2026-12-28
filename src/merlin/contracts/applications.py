@@ -274,6 +274,44 @@ def attention(*, queries: int, keys: int, head_dim: int, operand: tuple, score: 
     )
 
 
+ERROR_METRIC = "tile_rel_l2"
+
+
+def device_errors(maximum: dict[str, float], *, scope: str) -> dict:
+    """The largest error of a float computation that a device does in its own arithmetic, for each mapping.
+
+    The reference is what the program computes. The metric is the relative error of the worst tile of the result
+    (``verification.numerical.tile_error``). A mapping without a limit only takes what it computes to the last bit.
+    """
+    return dict(metric=ERROR_METRIC, maximum=dict(maximum), scope=scope)
+
+
+def accepted_device_error(design, mapping: str) -> float | None:
+    """The declared error limit of a float computation on this mapping, or None."""
+    return design.application["acceptance"].get("device_errors", {}).get("maximum", {}).get(mapping)
+
+
+def validate_device_errors(application, software, numerics):
+    """Check the declared error limits against the mappings of the design."""
+    declared = application["acceptance"].get("device_errors")
+    if declared is None:
+        return
+    if (not isinstance(declared, dict) or set(declared) != {"metric", "maximum", "scope"}
+            or declared["metric"] != ERROR_METRIC or not _named(declared["scope"])
+            or not isinstance(declared["maximum"], dict) or not declared["maximum"]
+            or any(type(limit) is not float or not 0 < limit < 1 for limit in declared["maximum"].values())):
+        raise ValueError("device errors need a metric, a limit between 0 and 1 for each mapping, and a scope")
+    for name in declared["maximum"]:
+        if name in software["mappings"]:
+            fmt = numerics["reductions"][software["mappings"][name]["reduction"]]["operand"]
+        elif name in software.get("elementwise_mappings", {}):
+            fmt = numerics["elementwise"][software["elementwise_mappings"][name]["semantics"]]["format"]
+        else:
+            raise ValueError(f"{name}: an error limit needs a declared mapping")
+        if numerics["formats"][fmt]["kind"] != "floating":
+            raise ValueError(f"{name}: an error limit needs a mapping of floating numbers")
+
+
 def workloads(target: str, *, matmuls: tuple[Matmul, ...], probes: tuple[dict, ...], acceptance: dict,
               unresolved: tuple[str, ...], dataset: Dataset | None = None,
               models: tuple[Model, ...] = ()) -> Application:

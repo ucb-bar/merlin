@@ -165,9 +165,11 @@ class PlacedProgram:
             row["elementwise"] = asdict(dispatch.elementwise())
         elif dispatch.is_move:
             row["moves"] = asdict(dispatch.moves())
+        elif dispatch.is_device_float:
+            row["device_float"] = asdict(dispatch.device_float())
         elif not dispatch.is_tile:
             row["projections"] = [asdict(product) for product in dispatch.projections()]
-        if not (dispatch.is_tile or dispatch.is_elementwise or dispatch.is_move):
+        if not (dispatch.is_tile or dispatch.is_boundary):
             _check_products(dispatch, row)
         return row
 

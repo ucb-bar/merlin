@@ -90,6 +90,7 @@ def _layout_opportunities(module, designs, *, trace_origins):
     from merlin.contracts.numerics.elementwise import SUM
     from merlin.compiler.discovery.contraction import dispatch_candidates
     from merlin.compiler.discovery.convolution_window import direct_regions
+    from merlin.compiler.discovery.device_float import regions as device_floats
     from merlin.compiler.discovery.elementwise import regions as lanes
 
     cleaned = module.clone()
@@ -98,7 +99,9 @@ def _layout_opportunities(module, designs, *, trace_origins):
     counts = Counter()
     for design in designs:
         dots = dispatch_candidates(design, ops, regions_only=True, limit=None)["regions"]
-        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops)):
+        exact = lanes(design, ops)
+        for region in chain(dots, direct_regions(design, ops, dots), exact,
+                            device_floats(design, ops, exact={i for row in exact for i in row["ops"]})[0]):
             params = region["parameters"]
             if "direct_convolution" in params:
                 kind = "direct_convolution"
@@ -110,6 +113,9 @@ def _layout_opportunities(module, designs, *, trace_origins):
                     # Saturating sums apply the same scalar law at each
                     # position, including after a common permutation.
                     geometry = geometry | {"shape": sorted(geometry["shape"])}
+            elif "device_float" in params:
+                kind = "device_float"
+                geometry = {key: value for key, value in params[kind].items() if key != "transposed"}
             else:
                 continue
             root = ops[region["ops"][0]]
@@ -468,6 +474,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                     dispatch_runner, tile_recipe, dialects, outlined, supports_region=None,
                     structured=False) -> list[Lowered]:
     from merlin.compiler.interface import verify as verify_interface
+    from merlin.compiler.interface.device_float import mappings as float_mappings
     from merlin.compiler.interface.materialize import outline, stamp
     from merlin.compiler.interface.tiles import SOURCE, materialize_tiles, reuse_options, select_reuse
     from merlin.compiler.normalize import normalize
@@ -494,7 +501,12 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         elementwise_designs = [design for design in designs if outlined and design.name in units]
         # A plan may ask that a fused or shared operation names every site that came into it.
         trace_origins = plan["placement"].get("trace_origins", False)
-        normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs)
+        float_designs = [design for design in elementwise_designs if any(
+            supports_region is None or supports_region(
+                {"ops": [], "mapping": name, "exit": result, "parameters": {"device_float": {}}})
+            for name, result in float_mappings(design).items())]
+        normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs,
+                               float_designs=float_designs)
         lap("normalize")
         if keep_stages:
             stages["normalized"] = normalized.text

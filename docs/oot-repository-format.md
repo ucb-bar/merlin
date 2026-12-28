@@ -126,7 +126,7 @@ For the Gemmini starter, each xDSL conversion implements `convert(text)`. Record
 
 The manifest's `accepts` lists the supported forms. An unqualified `dispatch` is a 2-D signed i8 product with i32 accumulation. Modifiers appear in order, `batched`, `shared`, `bias`, `relu`, then `scale` or `scales`. One scale applies to all columns. Grouped scales use the declared `scale_columns`. Direct convolution with ReLU or nonunit scaling uses the `scales` form and records the readout.
 
-`dispatch_tile` requires a declared tile mapping. Use `dispatch_elementwise` for declared elementwise mappings. The host fallback must preserve arithmetic, layouts and result type. Inspect the selected route and contract digest in `placement.json`. `dispatch_move` requires [marked moves](design-format.md#matrix-units). `merlin.prepared` inputs instead declare workload families. [Placement code](../src/merlin/compiler/placement/__init__.py)
+`dispatch_tile` requires a declared tile mapping. Use `dispatch_elementwise` for declared elementwise mappings. The host fallback must preserve arithmetic, layouts and result type. Inspect the selected route and contract digest in `placement.json`. `dispatch_move` requires [marked moves](design-format.md#matrix-units). `dispatch_device_float` is a float computation whose body is the arithmetic of the program, not of the device: an FP8 matrix product of any size, or an operation on BF16 lanes that fit in one tile of the vector unit. A mapping takes one only if `app.py` declares an error limit for it with `device_errors`. No command verifier covers it yet. `merlin.prepared` inputs instead declare workload families. [Placement code](../src/merlin/compiler/placement/__init__.py)
 
 </details>
 

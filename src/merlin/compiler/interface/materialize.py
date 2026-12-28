@@ -312,10 +312,10 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     position = {op: i for i, op in enumerate(ops)}
 
     def computation(region):
-        if not region["parameters"].keys() & {"elementwise", "moves"}:
+        if not region["parameters"].keys() & {"elementwise", "moves", "device_float"}:
             return _computation(ops, region)
         if module is None:
-            raise OutlineError("elementwise and move dispatches require the placed-function representation")
+            raise OutlineError("elementwise, move and device float dispatches require the placed-function representation")
         members = [ops[index] for index in region["ops"]]
         if "moves" in region["parameters"]:
             from merlin.compiler.discovery.moves import marked_outputs
@@ -367,6 +367,17 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                                        sha256=region["parameters"]["moves"]["sha256"])
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
+        elif "device_float" in region["parameters"]:
+            from merlin.compiler.discovery.device_float import computation as clone, is_product, lane_computation
+            from merlin.compiler.placement.outlined import insert_boundary
+
+            if is_product(region):
+                sources, body = clone(members, transposed=region["parameters"]["device_float"]["transposed"])
+            else:
+                sources, _, body = lane_computation(members[-1], position, shared_setup=trace_origins)
+            dispatch = insert_boundary(module, sources, body, unit, region["mapping"], "device_float", sites, names=names)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
         elif region["parameters"].keys() & PACKING:
             dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module,
                                                   names=names)
@@ -414,7 +425,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     if block is entry:
         eliminate_dead(function)
     attrs = {dispatch: dispatch.attributes for dispatch in dispatches}
-    definitions, boundaries = {}, (StringAttr("elementwise"), StringAttr("move"))
+    definitions, boundaries = {}, tuple(map(StringAttr, ("elementwise", "move", "device_float")))
     if module is not None:
         from merlin.compiler.placement.outlined import PLACEMENT, dispatches as outlined_dispatches
 

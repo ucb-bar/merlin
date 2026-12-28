@@ -18,6 +18,8 @@ def _describe(dispatch, design):
                   outputs=[str(value.type) for value in dispatch.call.results])
     if dispatch.is_elementwise:
         result["elementwise"] = asdict(dispatch.elementwise())
+    elif dispatch.is_device_float:
+        result["device_float"] = asdict(dispatch.device_float())
     elif dispatch.schedule == "direct_convolution":
         from merlin.tools.cca.mixed import window_contract
 

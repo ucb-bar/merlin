@@ -28,6 +28,10 @@ strict BF16 lane body, a saturating sum of two byte tensors or a byte maximum po
 a declared elementwise mapping.
 ``dispatch_move`` identifies static moves of one element type into tiles of a declared
 move mapping.
+
+``dispatch_device_float`` identifies a float computation on the outlined boundary that the device does in its own
+arithmetic, within the error limit of the design: a matrix product of narrow floats, independent ones over a first
+axis, or an operation on BF16 lanes (``merlin.compiler.interface.device_float``).
 """
 
 from __future__ import annotations
@@ -39,6 +43,9 @@ FEATURES = ("batched", "shared", "bias", "relu", "scale", "scales")
 PREFIX = "dispatch"
 DIALECT = "merlin_iface"
 DIRECT_CONVOLUTION = "direct_convolution"
+
+
+FEATURELESS = {"dispatch_tile", "dispatch_elementwise", "dispatch_move", "dispatch_device_float"}
 
 
 class FormError(ValueError):
@@ -53,6 +60,8 @@ def parse_form(name: str) -> frozenset[str]:
         return frozenset({"elementwise"})
     if name == "dispatch_move":
         return frozenset({"move"})
+    if name == "dispatch_device_float":
+        return frozenset({"device_float"})
     head, *features = name.split("_")
     if head != PREFIX or any(f not in FEATURES for f in features) or len(set(features)) != len(features):
         raise FormError(f"{name!r} is not a dispatch form: dispatch[_feature...] with features from {FEATURES}")
@@ -73,7 +82,7 @@ def accepts_form(accepts, form: str) -> bool:
     """Whether a compiler takes ``form``: listed, or listed with one factor per group instead of one."""
     if form in accepts:
         return True
-    if not is_form(form) or form in {"dispatch_tile", "dispatch_elementwise"}:
+    if not is_form(form) or form in FEATURELESS:
         return False
     features = parse_form(form)
     return "scale" in features and form_name((features - {"scale"}) | {"scales"}) in accepts
@@ -92,6 +101,8 @@ def region_form(region: dict[str, Any]) -> str:
         return "dispatch_elementwise"
     if "moves" in params:
         return "dispatch_move"
+    if "device_float" in params:
+        return "dispatch_device_float"
     features = params.keys() & {"relu"}
     if "scale" in params:
         features.add(_readout_feature(params["scale"], window=DIRECT_CONVOLUTION in params, relu="relu" in params))
@@ -167,7 +178,7 @@ def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
                 rows.append({"form": "dispatch_tile", "unit": attrs["unit"].data, "sites": [],
                              "mapping": attrs["mapping"].data, "body": "outlined"})
                 continue
-            if dispatch.is_elementwise or dispatch.is_move:
+            if dispatch.is_boundary:
                 rows.append({"form": f"dispatch_{attrs['kind'].data}", "unit": dispatch.unit,
                              "sites": list(dispatch.sites), "mapping": dispatch.mapping, "body": "outlined"})
                 continue
@@ -222,7 +233,7 @@ def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, sca
     Arguments are the left operand(s), the right operand and the bias, in that order;
     the results are the committed values. ``unit`` names the dispatch's unit.
     """
-    if form in {"dispatch_tile", "dispatch_elementwise", "dispatch_move"}:
+    if form in FEATURELESS:
         raise FormError("this dispatch form requires an outlined program and an explicit design mapping")
     features = parse_form(form)
     if "scales" in features:
@@ -283,7 +294,7 @@ def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
     from merlin.compiler.placement import outlined
     from merlin.contracts.numerics.readout import column_scale
 
-    if form in {"dispatch_elementwise", "dispatch_move", "dispatch_tile"}:
+    if form in FEATURELESS:
         raise FormError("generate this dispatch from its design mapping, not signed contraction geometry")
     features = parse_form(form)
     lead = (batch,) if "batched" in features else ()

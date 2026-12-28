@@ -30,7 +30,7 @@ def _describe(text, module, found, deployed_sites):
     # Partition indices address the contraction list only. Preserve alternatives
     # from the other searches without changing the meaning of those indices.
     candidates = [defaultdict(list) for _ in ops]
-    for section in ("regions", "direct_convolutions", "grouped_products", "elementwise", "moves"):
+    for section in ("regions", "direct_convolutions", "grouped_products", "elementwise", "moves", "device_floats"):
         for index, region in enumerate(found.get(section, ())):
             for i in region["ops"]:
                 candidates[i][section].append(index)
