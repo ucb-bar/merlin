@@ -42,11 +42,12 @@ def match(recipe, text):
 @pytest.mark.parametrize("variant, expected", [
     ("tensor", ((0x487c, 0, 0, 0), (0x4896, 0, 0, 0))),
     ("tile_static", ((0x4885, 0x3f0e, 0, 0), (0x489e, 0x3f28, 0, 0))),
+    ("tile_dynamic", ((0x488d, 0x3f16, 0x3f16, 0x35a0), (0x490d, 0x3f96, 0x3f96, 0x3620))),
 ])
 def test_scale_groups_survive_export_and_a_new_activation(variant, expected):
     """Reference words from atlas-torchao eea3faee, e4m3_vpack and ipt_linear_bits(model47).
 
-    Reference scales use the tensor peak. Panel scales use the no-clip
+    Reference scales use the tensor peak. Panel and block scales use the no-clip
     rule in algos/granularity.py, including the final single column and row.
     """
     torch = pytest.importorskip("torch")
@@ -82,7 +83,7 @@ def test_scaling_requires_a_compatible_mapping_and_declared_recipe():
     from merlin.oot.repository.torchao_adapter import quantization_profile
 
     digest = load_design(SPEC).sha256
-    for mapping, variant in (("mxu0_matmul", "tile_static"), ("mxu1_matmul", "across_k")):
+    for mapping, variant in (("mxu0_matmul", "tile_dynamic"), ("mxu1_matmul", "across_k")):
         with pytest.raises(ValueError, match="spec|does not declare"):
             quantization_profile(SPEC, mapping, design_sha256=digest, recipe=variant)
 

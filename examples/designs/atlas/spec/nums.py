@@ -82,6 +82,7 @@ class AtlasMath:
         panel = {"weight": "panel", "weight_rule": "never_clip"}
         policy["scale"]["recipes"] = {
             "tile_static": {**panel, "activation": "static", "activation_rule": "reference"},
+            "tile_dynamic": {**panel, "activation": "block", "activation_rule": "never_clip"},
         }
         return policy
 
