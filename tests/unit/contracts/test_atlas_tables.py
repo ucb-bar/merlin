@@ -20,6 +20,20 @@ from merlin.verification.reference import evaluate, storage_dtype
 SPEC = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
 
 
+@pytest.mark.parametrize("instruction, words", [
+    ("VADD_BF16", [(0x3f7f, 0x3f80, 0x3fff), (0xa9cb, 0x29cb, 0x0000), (0x8000, 0x8000, 0x8000)]),
+    ("VSUB_BF16", [(0x271a, 0x240a, 0x2717), (0x19da, 0x18d5, 0x19a4)]),
+    ("VMUL_BF16", [(0xc5a2, 0x8007, 0x048e), (0x8072, 0x3f3e, 0x8055), (0xf6f7, 0x4967, 0xff80),
+                    (0x0000, 0x7f80, 0x7fc0), (0x0000, 0x8000, 0x8000)]),
+])
+def test_arithmetic_matches_vector_engine_readbacks(instruction, words):
+    """atlas-torchao@eea3fae src/scripts/rtl/data/vpu_stored.json, banks 0/2 and 1/3 to 4/5."""
+    left, right, expected = np.array(words, np.uint16).T
+    program = {"inputs": ["x", "y"], "stages": [["out", instruction, "x", "y"]]}
+    result = RowPrograms(load_design(SPEC)).evaluate(program, left, y=right)
+    np.testing.assert_array_equal(result, expected)
+
+
 @pytest.mark.parametrize("name,instruction", [
     ("tanh", "VTANH"), ("sin", "VSIN"), ("cos", "VCOS"),
     ("exp", "VEXP"), ("reciprocal", "VRECIP_BF16"), ("square", "VSQUARE_BF16"), ("sqrt", "VSQRT"),
