@@ -180,3 +180,25 @@ def test_decomposed_attention_requires_a_softmax_dependency():
     chain, = attention_chains([score, normalize, mix], sites)
     assert chain["mkn"] == [2, 16, 64] and chain["value_width"] == 32
     assert not attention_chains([score, node("relu.default", ["score"], "prob"), mix], sites)
+
+
+def test_seeded_panel_uses_operand_and_result_capacity():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from merlin.contracts.dialects.virtual import VirtualTileSignature
+    from merlin.testgen.workload.study_geometry import seeded_probes
+
+    stores = {"input": 72, "output": 32}
+    mapping = {"operand_storage": "input", "result_storage": "output"}
+    design = SimpleNamespace(software={"mappings": {"projection": mapping}},
+                             tile_storage=lambda _: {"fits": True}, memory=lambda name: {"bytes": stores[name]})
+    signature = VirtualTileSignature((2, 4, 3), True, "f8E4M3FN", "bf16", seeded=True)
+    probes = seeded_probes(design, "projection", signature)
+    assert probes == {"shared_rhs": (4, 3, 4), "reduction_tail": (3, 7, 3),
+                      "operand_pressure": (2, 15, 4), "shared_lhs_pressure": (4, 21, 12)}
+    stores["input"] *= 2
+    assert seeded_probes(design, "projection", signature)["operand_pressure"] == (2, 27, 4)
+    for other in (replace(signature, seeded=False), replace(signature, transposed=False),
+                  replace(signature, element="i8"), replace(signature, result="f32")):
+        assert not seeded_probes(design, "projection", other)
