@@ -138,6 +138,18 @@ def measure(request):
     ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
     text = str(module)
     host = manifest.input in PLACED_INPUTS and not forms_of(text)
+    packs = ()
+    physical = None
+    if manifest.outlined_dispatches and not host and manifest.input in PLACED_INPUTS:
+        from merlin.runtime.packing import bindings, fold_weight_concats, pack_arguments
+
+        program = next(p for p in admitted.programs if p.name == request["program"])
+        packs = fold_weight_concats(module, program)
+        if packs:
+            arrays = pack_arguments(program, packs, arrays)
+            physical = {source: index for index, (source, pack) in enumerate(bindings(program, packs))
+                        if pack is None}
+            text = ir.print_generic(module)
     timeout = float(os.environ.get("MERLIN_DISPATCH_ENGINE_TIMEOUT", "300"))
     with tempfile.TemporaryDirectory(prefix="merlin-oot-") as temp:
         dest = Path(temp)
@@ -154,7 +166,7 @@ def measure(request):
             trace = {}
         else:
             result, trace = _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arrays,
-                                              captured.goldens, request, dest, timeout)
+                                              captured.goldens, request, dest, timeout, physical=physical)
         if not result.passed or not result.cycles:
             raise ValueError(result.detail)
     tools_digest = {}
@@ -188,12 +200,14 @@ def measure(request):
         "engine_build": choice.engine_build,
         "elf_sha256": result.sha256,
         "executor": "host" if host else "oot",
+        "weight_packs": [{"sources": list(p.sources), "axis": p.axis, "shape": list(p.shape)} for p in packs],
         "target_commands": result.profile.get("target_commands", {}),
         **({"command_trace": trace} if trace else {}),
     }
 
 
-def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arrays, goldens, request, dest, timeout):
+def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arrays, goldens, request, dest, timeout,
+                      *, physical=None):
     # The compiler receives the source and selected regions. The independent harness owns the outputs.
     selection = dest / "selection.json"
     selection.write_text(
@@ -262,6 +276,10 @@ def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arr
         if sha256_file(original) != request["prepared_sha256"]:
             raise ValueError("weight trace source differs from the pinned prepared IR")
         operand = shared_weight_argument(original.read_text())
+        if physical is not None:
+            if operand not in physical:
+                raise ValueError("shared RHS trace requires an independently addressable argument")
+            operand = physical[operand]
         params = run.signature(text)
         artifact, libraries = run._grading_artifact(dest / "trial/compile", record, len(params), tools, repo)
         trace = count_weight_commands(tools, artifact, dest, params, arrays, weight_arguments=(operand,),

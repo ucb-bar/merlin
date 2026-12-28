@@ -848,7 +848,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 from merlin.oot.grading import command_checks, rtlchecks
 
                 made = dest / "compile"  # the proof reads the arguments as the source names them
-                if (made / "input.interface.mlir").is_file() and json.loads((made / "input.lowering.json").read_text())["normalized"]["weight_layouts"]:
+                lowering = json.loads((made / "input.lowering.json").read_text()) if (made / "input.interface.mlir").is_file() else {}
+                if lowering and (lowering["normalized"]["weight_layouts"] or lowering.get("native_binding")):
                     elf = "the compiler asks for its arguments in another layout, which the proof does not follow"
                 else:
                     elf = rtlchecks.linked(candidate, target, program, index, 0, dest, tools=selected_tools, env=env)
@@ -872,6 +873,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     params = run.signature(interface.read_text())
                     record = json.loads((compiled / "compile.json").read_text())
                     lowering = json.loads((compiled / "input.lowering.json").read_text())
+                    if lowering.get("native_binding"):
+                        raise ValueError("weight reuse requires a trace over the original argument ports")
                     layouts = [WeightLayout.from_record(row) for row in lowering["normalized"]["weight_layouts"]]
                     arguments, _ = load_io()
                     bound = bind_layouts(layouts, arguments)

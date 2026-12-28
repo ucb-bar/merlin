@@ -762,7 +762,7 @@ def _build(repo, command, plan, program: Program, index: int, seed: int, dest: P
         return outcome, job
 
 
-def compiled_inputs(compiled, inputs):
+def compiled_inputs(compiled, inputs, captured=None):
     """Apply the compiler's public argument layout contract to original inputs."""
     interface = compiled / "input.interface.mlir"
     if interface.is_file():
@@ -771,6 +771,18 @@ def compiled_inputs(compiled, inputs):
                                 tuple(row["stored_shape"]), tuple(row["bound_shape"]))
                    for row in lowering["normalized"]["weight_layouts"]]
         inputs = bind_layouts(layouts, inputs)
+        if binding := lowering.get("native_binding"):
+            from merlin.common.digest import canonical_sha256
+            from merlin.runtime.packing import WeightPack, pack_arguments
+
+            record = binding["weight_packs"]
+            adapter = binding["adapter"]
+            if (captured is None or adapter["weight_packs_sha256"] != canonical_sha256(record)
+                    or adapter["native_sha256"] != sha256_file(interface)
+                    or adapter["placed_sha256"] != sha256_file(compiled / "input.placed.mlir")):
+                raise ValueError("native weight packing does not match the placed program")
+            packs = [WeightPack(tuple(p["sources"]), p["axis"], tuple(p["shape"])) for p in record]
+            inputs = pack_arguments(captured, packs, inputs)
     return inputs
 
 
@@ -831,7 +843,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         inputs = program_inputs(program, original_params, target, env, seed, index)
     if goldens is None and expected is None:
         expected = reference.evaluate(reference.parse(program.text), inputs)
-    inputs = compiled_inputs(dest / "compile", inputs)
+    inputs = compiled_inputs(dest / "compile", inputs, getattr(program.captured, "program", None))
     if goldens is None:
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
         sources = [dest / "harness.c"]

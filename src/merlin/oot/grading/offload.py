@@ -331,7 +331,7 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
     for offset, inputs, expected, masks in witnesses(program, target, env, seed, index):
         directory = dest / f"witness-{offset}"
         directory.mkdir()
-        inputs = run.compiled_inputs(dest / "compile", inputs)
+        inputs = run.compiled_inputs(dest / "compile", inputs, getattr(program.captured, "program", None))
         row = {
             "offset": offset,
             "observable": [int(m.sum()) for m in masks],
