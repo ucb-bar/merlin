@@ -441,9 +441,47 @@ def test_group_connects_parallel_multi_result_producers_at_their_common_consumer
     assert ports["host_outputs"][0]["return_ports"] == [1]
     assert [row["value"] for row in ports["private_values"]] == [2, 4, 5]
     assert ports["completion"] == "host_outputs_visible_at_call_return"
+    _check_group_lifetimes(schedule, group)
     candidates = program.group_candidates(schedule, limit=1)
     assert candidates["groups"] == [group]
     assert candidates["limit_reached"]  # The second producer can also group with the consumer alone.
     assert [row.indices for row in program.group_candidates(schedule, max_members=2)["groups"]] == [(1, 2)]
     with pytest.raises(ValueError, match="connected SSA"):
         program.group(build(False), [0, 1, 2])
+
+
+def _check_group_lifetimes(schedule, group):
+    from dataclasses import replace
+
+    from merlin.compiler.schedule.residency import StorageEffect, verify_group_storage
+    from merlin.compiler.semantic.allocation_types import StorageBank
+
+    store = StorageBank("local", "local", 260, "byte")
+    sizes = {2: 128, 4: 128, 5: 4}
+    events = [
+        StorageEffect(0, "write", 0, 128, 0, 2, 1, 0),
+        StorageEffect(1, "write", 128, 128, 1, 4, 2, 0),
+        StorageEffect(2, "write", 256, 4, 1, 5, 3, 1),
+        StorageEffect(3, "read", 0, 128, 2, 2, 9, 0),
+        StorageEffect(4, "read", 128, 128, 2, 4, 7, 2),
+        StorageEffect(5, "read", 256, 4, 2, 5, 6, 3),
+        StorageEffect(6, "write", 256, 4),
+    ]
+
+    def check(stream):
+        return verify_group_storage(schedule, group, store, tuple(stream), extents=sizes)
+
+    assert [row["release"] for row in check(events)["lifetimes"]] == [9, 7, 6]
+    for index, change, reason in (
+        (0, {"completed_before": 4}, "not ready"),
+        (2, {"port": 0}, "result port"),
+        (3, {"completed_before": None}, "reader's completion"),
+        (4, {"port": 1}, "consumer operand"),
+        (5, {"extent": 3}, "physical interval"),
+        (6, {"start": 127}, "outstanding access"),
+        (6, {"start": 257}, "physical window"),
+    ):
+        stream = events.copy()
+        stream[index] = replace(stream[index], **change)
+        with pytest.raises(ValueError, match=reason):
+            check(stream)

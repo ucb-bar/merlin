@@ -22,13 +22,33 @@ matmul_2    2 alternatives ─┘   4 comparisons queued, 0 measured
 
 A **component** contains compatible ways to cover the same sites. `complete_for_candidates` indicates whether local enumeration finished. Each **alternative** lists operations, sites, typed boundaries, parameters and design identity. A **representative** stands for occurrences with matching arithmetic, indexing, adjacent host work, aliasing, storage, design and exit.
 
-`selected_edges` links result ports to operand indices. For example, `op:12:1` identifies the second result of operation 12. A use establishes dataflow. Retaining that result on a device requires a storage and completion proof.
+Read the catalog counts at three levels. A site is a placement decision. A region can absorb several operations at one site, such as a dot with bias and rounding. A multi-site region groups several decisions and may contain independent products. A producer-consumer chain also needs a dataflow edge and a proof that the consuming dispatch can read the result.
+
+```text
+packed window × filter → INT32 sum → bias → scale and narrow
+                              │        │              │
+possible device exits       raw     biased         scaled
+```
+
+A packed convolution with positions on rows and filters on columns can expose the same verified exits on a direct window. Each exit leaves later operations on the original graph. The compiler still checks the readout, output layout and backend form. A transposed output needs its own layout proof.
+
+`source_connections` records potential edges before backend filtering. For each input, inspect the producer exits, layout changes, other uses and the admission of each route. Several inputs can describe the same pair of sites. For instance, a residual add may consume both the main path and a skip connection. Compare with `backend_capability` refusals and `backend_blocked_sites` in whole-phase placement evidence to find missing lowerings.
+
+`selected_edges` links result ports to operand indices in the chosen plan. For example, `op:12:1` identifies the second result of operation 12. A use establishes dataflow. Retaining that result on a device requires a storage and completion proof.
+
+Check `host_reductions` even when every site has a device alternative. It lists top-level Linalg reductions outside the selected regions, including reductions that never became placement sites. Each entry gives the input types, axes, scalar operations and reason.
+
+For a dequantize → spatial mean → quantize chain, the optional `mean.to_dot` pass can form a signed dot with a column of ones. With input zero point −128, the centered sum is `sum(x) + 128 × window`. The pass checks whether FP32 accumulation and the proposed readout round to the same signed byte for every possible sum. It keeps the original code on an ambiguous rounding boundary. Placement still checks the dot, bias and scaling contracts. Compare whole-program time because a one-column result may leave most of the array idle.
 
 | `placement.automatic` option | Effect |
 |---|---|
 | `priority: "round_robin"` | Give each representative class one trial before trying later choices. |
-| `priority: "device_first"` | Prefer the greatest gain in device operations, then fewer dispatches. Inspect both deltas in `trial_queue`. |
+| `priority: "device_first"` | Prefer the greatest gain in device operations. At equal coverage, try distinct fusion strategies before repeated variants, favoring fewer dispatches within each group. |
 | `unmatched: "default"` | During a study, apply the general policy to programs without a matching pinned selection. |
+
+The bounded search keeps the baseline, samples each available strategy, then halves group widths to compare splits. A single large batch can require packing repeated inputs. Several smaller dispatches can retain them. Check `fusion_modes`, the two device deltas and `concat_bytes` in `trial_queue`. The last field counts logical input bytes before bufferization. Use `max_concat_bytes` in the fusion policy to limit packing per group. Verify emitted copies and measure the whole program.
+
+For contiguous candidates whose conflicts are fully described by their shared sites, Merlin counts exact covers without listing them. Give the empty suffix one cover. At site `i`, sum the counts of the suffixes immediately after each alternative starting at `i`. The count includes host choices. A capped component with other conflicts reports an unknown total. Even complete enumeration covers only the rules and backend forms admitted for this graph.
 
 Replay pins the bundle, transformed IR, design, baseline and options. Editing the selection requests a new trial. A recipe-bound tile may have both a device and verified host route with identical rounding and encodings. The catalog keeps the alternate route even when the queue fills. Use `placement.bound_tiles` for a reusable preference.
 
@@ -62,7 +82,7 @@ merlin oot dispatch REPO NAME --design SPEC --rv64-runner --engine ENGINE \
 | Row or column stack | Shared weights allow concatenated input rows. A shared input allows concatenated weight columns. Split outputs at the original boundaries. |
 | Batch | Equal shapes permit independent weights. A batched row stack uses one weight per equal-size group. Time packing and unpacking too. |
 
-For row stacking and batching, search contiguous compatible runs of at least two products. An early reader or intervening effect can shorten the run. Static views and pure pointwise expressions can expose equal coordinates. Explicit broadcasts of equal calibrated scales can preserve that equality through quantization. Independent scale reads stay separate.
+For raw products, search compatible subranges of at least two products. A group normally executes at the last product. If a consumer needs a result earlier, Merlin can place the group at the first product when every input is ready and all intervening operations are free of effects. Each result keeps its own consumers. An unresolved effect or a late input rules out this motion. Batched stacks can use a subrange with uniform group sizes even if the outer run is uneven.
 
 [Discovery](../src/merlin/compiler/discovery/) · [Guarded rewrites](../lib/transformations/global-opt/) · [Placement](../src/merlin/compiler/placement/)
 

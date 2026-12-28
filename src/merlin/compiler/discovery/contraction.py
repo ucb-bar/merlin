@@ -445,8 +445,8 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
             return _report(design, regions, plans, False, limit, refusals)
         selected = [r for r in assignment if r is not None]
         plans.append(selected)
-        # Replace two raw dispatches by a shared-operand dispatch. Recurse to
-        # cover multiple disjoint pairs; keep the ordinary partition as well.
+        # Replace a raw run by a shared-operand dispatch. Recurse to
+        # cover multiple disjoint groups; keep the ordinary partition as well.
         alternatives = [selected]
         for pair_index, pair in enumerate(pairs, start=base_count):
             additions = []
@@ -460,7 +460,7 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                     and regions[i]["exit"] == pair["exit"]
                     and regions[i]["ops"][0] in pair["ops"]
                 ]
-                if len(members) != 2:
+                if len(members) != len(pair["ops"]):
                     continue
                 if len(plans) >= limit:
                     return _report(design, regions, plans, False, limit, refusals)
@@ -481,7 +481,7 @@ def _report(design, regions, plans, complete, limit, refusals):
             "broadcast_i32_preload",
             "positive_scale_relu",
             "single_use_uniform_scaled_exit",
-            "two_products_shared_tile",
+            "shared_operand_tiles",
         ],
         "regions": regions,
         "partitions": plans,

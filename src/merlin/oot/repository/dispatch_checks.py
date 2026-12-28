@@ -258,6 +258,7 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
     This establishes logical routing and symbol identity. Target command effects,
     numerical equivalence and completion require a separate execution proof.
     """
+    from merlin.compiler.schedule.program import group_ports
     from merlin.oot.placement import PlacedProgram
 
     expected = PlacedProgram(source, design, dialects=dialects)
@@ -282,7 +283,7 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
         grouped[indices[0]] = (indices, symbol)
     if any(type(index) is not int for index in symbols) or symbols.keys() & grouped.keys():
         raise ValueError("invalid or overlapping singleton binding indices")
-    proof = []
+    proof, obligations = [], {}
     for index in sorted(symbols.keys() | grouped.keys()):
         if index in symbols:
             symbol = symbols[index]
@@ -293,6 +294,8 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
             continue
         indices, symbol = grouped[index]
         group = expected.bind_group(indices, symbol)
+        ports = group_ports(expected.schedule, group)
+        obligations[symbol] = {"private_values": ports["required_lifetimes"], "completion": ports["completion"]}
         if not _has_command(definitions[symbol], definitions, set()):
             raise ValueError(f"{symbol}: grouped device routine contains no device command")
         row = asdict(group)
@@ -312,6 +315,7 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
     return {"schema": "merlin.oot.grouped_program_lowering.v1", "scope": "host_routing_and_device_abi",
             "program_schedule_sha256": expected.schedule.sha256, "host_graph_sha256": sha256_text(host_graph),
             "device_ir_sha256": sha256_text(device_ir), "groups": proof,
+            "storage_obligations": obligations,
             "bindings": [{"index": index, "symbol": symbols[index]} for index in sorted(symbols)]}
 
 

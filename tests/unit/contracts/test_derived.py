@@ -187,7 +187,11 @@ def test_shared_rhs_partitions(design):
     )
     limited = discover(design, three, limit=1)
     assert not limited["complete_for_rules"]
-    assert len([row for row in limited["regions"] if row["parameters"].get("retain") == "rhs"]) == 2
+    retained = [row for row in limited["regions"] if row["parameters"].get("retain") == "rhs"]
+    assert sorted(len(row["ops"]) for row in retained) == [2, 2, 3]
+    full = discover(design, three)
+    assert any(len(partition) == 1 and len(full["regions"][partition[0]]["ops"]) == 3
+               for partition in full["partitions"])
     assert [group["parameters"] for group in report["grouped_products"]] == [{"row_stack": "rhs"}, {"batch_products": 2}]
     space = placement_space(source, report)
     assert space["illustrative_partition"] == [2]

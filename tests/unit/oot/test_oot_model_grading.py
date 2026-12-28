@@ -199,6 +199,11 @@ def test_phase_requires_eligible_placement_and_compute_from_the_same_elf():
     )["passed"]
     skipped = phase._placement_evidence({"sites": [site | {"placed": "host"}]}, timing, "elf")
     assert not skipped["passed"] and skipped["eligible_on_host"] == ["matmul_0"]
+    host = {"site": "add", "placed": "host", "alternatives": [{"unit": "host"}]}
+    rejected = {"refusals": [{"code": "backend_capability", "sites": ["matmul_0", "add"]}]}
+    partial = phase._placement_evidence({"sites": [site, host]}, timing, "elf", search=rejected)
+    assert partial["backend_blocked_sites"] == ["add"] and partial["placement_site_count"] == 2
+    assert evidence["backend_blocked_sites"] is None
 
 
 def test_runtime_offload_requires_observed_compute_in_the_bound_invocation(tmp_path):

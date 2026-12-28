@@ -106,10 +106,9 @@ def regions(design, ops, *, limit=None):
     return matches
 
 
-def preserved(function, designs, supports_region):
-    """Keep exact candidate boundaries visible to the subsequent placement search."""
+def preserved(function, designs):
+    """Preserve design matches even when the current backend cannot emit them yet."""
     if not designs:
         return set()
     ops = tuple(function.body.block.ops)
-    return {id(ops[i]) for design in designs for region in regions(design, ops)
-            if supports_region is None or supports_region(region) for i in region["ops"]}
+    return {id(ops[i]) for design in designs for region in regions(design, ops) for i in region["ops"]}

@@ -541,6 +541,7 @@ on that input. Apply a fresh search when a graph rewrite changes the legal regio
 Keep the production decision in `global-opt/plan.json`. Set
 `placement.automatic.fusion.prefer` to an ordered list of supported modes and
 use `min_products`, `max_products` and `min_reused_weight_bytes` to constrain grouping.
+`max_concat_bytes` caps logical input packing per group before bufferization.
 Merlin applies those rules to newly discovered regions on each input. Publish
 input-bound replay receipts as experiment evidence. Use `merlin oot dispatch
 --policy PLAN --rv64-runner` to qualify the reusable plan before release.

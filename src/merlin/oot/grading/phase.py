@@ -603,10 +603,14 @@ def require_device_work(outcome) -> None:
         outcome.detail = "the measured invocation did not establish accelerator compute"
 
 
-def _placement_evidence(placement: dict, timing: dict, elf_sha256: str) -> dict:
+def _placement_evidence(placement: dict, timing: dict, elf_sha256: str, *, search=None) -> dict:
     """Relate the shared lowering's legal site menu to commands from a digest-bound execution."""
     sites = placement["sites"]
     eligible = [row["site"] for row in sites if any(a["unit"] != "host" for a in row["alternatives"])]
+    # An unsupported alternative doesn't imply that the whole site is blocked.
+    refused = {site for row in (search or {}).get("refusals", ()) if row["code"] == "backend_capability"
+               for site in row["sites"]}
+    blocked = [row["site"] for row in sites if row["site"] in refused and row["site"] not in eligible]
     device_sites = [row for row in sites if row["placed"] != "host"]
     selected = [row["site"] for row in device_sites]
     omitted = sorted(set(eligible) - set(selected))
@@ -629,6 +633,8 @@ def _placement_evidence(placement: dict, timing: dict, elf_sha256: str) -> dict:
     return {
         "schema": "merlin.phase_placement_evidence.v1", "elf_sha256": elf_sha256,
         "eligible_sites": eligible, "selected_sites": selected, "eligible_on_host": omitted,
+        "backend_blocked_sites": blocked if search is not None else None,
+        "placement_site_count": len(sites),
         "observed_compute_by_class": counts if bound else {}, "observed_device_computes": computes,
         "expected_contraction_macs": expected_macs, "observed_device_macs": observed_macs,
         "counter_window": {key: binding[key] for key in pcs} if bound else None,
@@ -653,7 +659,8 @@ def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False, runti
 
             plan = read(directory / "compile/input.placement.json")
             timing = read(Path(outcome.profile["report"])) if outcome.profile.get("report") else {}
-            evidence = _placement_evidence(plan, timing, outcome.sha256) if plan else {
+            search = read(directory / "compile/input.dispatch-search.json")
+            evidence = _placement_evidence(plan, timing, outcome.sha256, search=search or None) if plan else {
                 "passed": False, "detail": "no placement receipt from the shared frontend",
             }
             (directory / "placement-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")

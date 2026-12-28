@@ -90,10 +90,13 @@ def direct_regions(design, ops, regions):
     for region in regions:
         if "direct_convolution" in region["parameters"]:
             continue  # a captured convolution is already whole
-        raw = len(region["ops"]) == 1 and not region["parameters"]
-        # A biased, scaled exit of a packed dot already has positions by filters, as a window stores them.
-        scaled = {"scale", "bias_argument"} <= region["parameters"].keys() <= {"scale", "bias_argument", "preload", "relu"}
-        if not raw and not scaled:
+        # Reuse each proven cut of a packed dot, including the INT32 exit
+        # after bias and a scaled exit without bias. These cuts operate on
+        # filter columns, so they cannot move across a transposed output.
+        keys = region["parameters"].keys()
+        raw = len(region["ops"]) == 1 and not keys
+        if not raw and not (keys & {"scale", "bias_argument"} and
+                            keys <= {"bias_argument", "preload", "scale", "relu"}):
             continue
         root = ops[region["ops"][0]]
         if (conv := match(*root.inputs, root.results[0])) and (raw or not conv.transpose_output):
@@ -105,7 +108,7 @@ def direct_regions(design, ops, regions):
             geometry = {**asdict(conv.window), "filters": conv.filters}
             parameters = {"direct_convolution": geometry}
             yield {**region, "parameters": {**region["parameters"], **parameters}}
-            if scaled:
+            if not raw:
                 continue
             bindings = design.software["readout_bindings"][mapping]
             preload = next((entry["bias_preload"] for entry in bindings.values() if "bias_preload" in entry), None)

@@ -146,9 +146,46 @@ def test_region_choice_is_replayable_outside_the_bounded_cover_queue(tmp_path):
     catalog, record = publish(BUNDLE, design, repo, catalog="limited", limit=1)
     listed, search = choices(catalog, record, "forward")
     assert not search["trial_queue"]
+    summary = record["programs"]["forward"]
+    assert summary["components"] == summary["listed_component_covers"] == len(search["components"])
+    assert summary["capped_components"] > 0
     region = next(row for row in listed if row["kind"] == "region")
     receipt = replay(repo, "limited", design, "forward", region["choice"], tmp_path / "replay")
     assert receipt["check"]["ok"] and receipt["choice"]["region"] == region["region"]
+
+
+def test_study_fusion_reuses_only_current_catalogs(tmp_path, monkeypatch):
+    from merlin.contracts import load_design
+    from merlin.oot.repository import dispatch_catalog
+    from merlin.oot.repository.scaffold import create
+    from merlin.testgen.workload import study_fusion
+    from merlin.testgen.workload.study_readiness import _application
+
+    design = load_design(DESIGN)
+    repo = tmp_path / "oot"
+    create(repo, target=design.name, flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface")
+    digest = sha256_file(BUNDLE / "bundle.json")
+    capture = {"bundle": str(BUNDLE), "bundle_sha256": digest, "live_sections": [], "format": "as_authored",
+               "phases": [{"phase": 0, "program": "forward", "aten_overloads": []}]}
+
+    def publish(name):
+        report = study_fusion.emit_fusion(design, {"captures": [capture]}, repo, tmp_path / name)
+        (key, record), = report["catalogs"].items()
+        assert record["status"] == "published"
+        program = record["programs"]["forward"]
+        assert program["listed_component_covers"] > program["components"]
+        application = _application(design, repo, capture, {digest: key})
+        assert application["multi_op_regions"] == program["multi_op_regions"]
+        assert application["sites_with_device_alternatives"] == program["sites_with_device_alternatives"]
+        return key
+
+    first = publish("first")
+    assert publish("unchanged") == first
+    for module in (dispatch_catalog, study_fusion):
+        monkeypatch.setattr(module, "discovery_digest", lambda: "1" * 64)
+    with pytest.raises(ValueError, match="refresh-dispatch"):
+        dispatch_catalog.read_catalog(repo, first, design)
+    assert publish("changed") != first
 
 
 def test_policy_qualification_exports_only_the_reusable_plan(tmp_path):
@@ -235,3 +272,73 @@ def test_replay_composes_disjoint_covers(tmp_path):
         replay(repo, "compose", design, "forward", [first, first], out)
     assert not out.exists()
     assert sha256_file(catalog / "forward/interface.mlir") == record["programs"]["forward"]["sha256"]["interface"]
+
+
+def test_agent_sees_distinct_routes_blocked_forms_and_remaining_pages(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from merlin.agent.nodes.tools.development import _choices
+    from merlin.compiler.placement import place
+    from merlin.contracts import load_design
+    from merlin.oot.grading.probe import _dot
+
+    a, b, c = "tensor<3x5xi8>", "tensor<5x7xi8>", "tensor<3x7xi32>"
+    count = 9
+    inputs = ", ".join(f"%a{i}: {a}" for i in range(count))
+    results = ", ".join(f"%result{i}" for i in range(count))
+    types = ", ".join([c] * count)
+    text = f"module {{ func.func @forward({inputs}, %rhs: {b}) -> ({types}) {{\n"
+    text += "".join(_dot(a, b, c, f"%a{i}", "%rhs", str(i)) for i in range(count))
+    text += f"func.return {results} : {types}\n}} }}"
+    search = place(text, [load_design(DESIGN)], {"automatic": {"priority": "device_first"}}).search
+    site = search["components"][0]["sites"][0]
+    search["refusals"].append({"code": "backend_capability", "sites": [site], "unit": "unit",
+                               "mapping": "lane", "ops": [1], "parameters": {"elementwise": {}}})
+    path = tmp_path / "search.json"
+    path.write_text(json.dumps(search))
+    entry = {"program_key": search["program_key"], "source_sites": count,
+             "search": path.name, "sha256": {"search": sha256_file(path)}}
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"programs": {"forward": entry}}))
+
+    def page(index):
+        assert _choices(SimpleNamespace(program="forward", site=site, catalog=catalog, page=index)) == 0
+        return json.loads(capsys.readouterr().out)["forward"]
+
+    first = page(0)
+    assert first["requires_backend_support"][0]["form"] == "dispatch_elementwise"
+    assert first["component_covers"]["total"] > first["component_covers"]["listed"]
+    assert first["has_next_page"]
+    assert {key for r in first["alternatives"] for key in r["parameters"]} == {
+        "batch_products", "retain", "row_stack"
+    }
+    assert all("concat_bytes" in row for row in first["covers"])
+    assert {r["id"] for r in first["alternatives"]}.isdisjoint(r["id"] for r in page(1)["alternatives"])
+
+
+def test_program_tool_lists_all_tile_residency_edges(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from merlin.agent.nodes.tools.development import _choices
+
+    edges = [{"id": str(i), "producer": i, "consumer": i + 1, "kind": "retain_weight",
+              "unit": "unit", "mapping": "dot"} for i in range(25)]
+    search = {"program_key": "capture", "components": [], "alternatives": [], "baseline": [],
+              "trial_queue": [], "refusals": [], "tile_reuse_candidates": edges}
+    path = tmp_path / "search.json"
+    path.write_text(json.dumps(search))
+    entry = {"program_key": "capture", "source_sites": len(edges) + 1,
+             "search": path.name, "sha256": {"search": sha256_file(path)}}
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"programs": {"forward": entry}}))
+
+    seen = []
+    for page in range(len(edges)):
+        assert _choices(SimpleNamespace(program="forward", site=None, catalog=catalog, page=page)) == 0
+        report = json.loads(capsys.readouterr().out)["forward"]
+        assert report["tile_residency_count"] == len(edges)
+        seen.extend(row["edge"] for row in report["tile_residency"])
+        if not report["has_next_page"]:
+            break
+    assert not report["has_next_page"]
+    assert seen == edges

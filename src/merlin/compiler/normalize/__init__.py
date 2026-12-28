@@ -70,7 +70,7 @@ def _labels(function: Any, key: str) -> dict[int, str]:
     return {index: row.data[key].data for index, row in enumerate(function.arg_attrs or ()) if key in row.data}
 
 
-def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), supports_region=None) -> Normalized:
+def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=()) -> Normalized:
     """Normalize a prepared program; ``prepared`` and its module are not modified."""
     module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
@@ -95,7 +95,7 @@ def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), sup
             from merlin.compiler.discovery.elementwise import preserved
 
             count = fuse_pointwise(function, trace_origins=trace_origins,
-                                   preserve=preserved(function, elementwise_designs, supports_region))
+                                   preserve=preserved(function, elementwise_designs))
         else:
             count = eliminate_dead(function)
         rewrites[name] = rewrites.get(name, 0) + count

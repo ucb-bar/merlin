@@ -207,7 +207,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                 menus[i][attrs["unit"]] = [region]
             elif attrs["unit"] in plan["units"]:
                 refusals.append({"code": "backend_capability", "unit": attrs["unit"], "ops": [i],
-                                 "sites": [site_name[i]], "mapping": attrs["mapping"], "parameters": {}})
+                                 "sites": [site_name[i]], "kind": "bound_tile",
+                                 "mapping": attrs["mapping"], "parameters": {}})
     pairs: list[tuple[str, dict[str, Any]]] = []
     stacks = []
     reasons: dict[int, dict[str, list[str]]] = {}  # site -> unit -> distinct refusal codes
@@ -337,7 +338,12 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         return result
 
     from .automatic import select
-    return select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
+    from merlin.compiler.discovery.connections import connections, uncovered_reductions
+
+    placed = select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
+    placed.search["source_connections"] = connections(ops, sites, discovered, supports_region)
+    placed.search["host_reductions"] = uncovered_reductions(ops, placed.search)
+    return placed
 
 
 __all__ = ["HOST", "Placement", "PlacementError", "Site", "place"]

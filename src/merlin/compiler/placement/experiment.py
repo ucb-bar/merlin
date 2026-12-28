@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from merlin.common.digest import canonical_sha256, is_sha256, sha256_file, sha256_text
+from .policy import FEATURES
 
 
 def _trial_queue(representatives, groups, alternatives, priority):
@@ -29,15 +30,38 @@ def _trial_queue(representatives, groups, alternatives, priority):
             row = {"class": key[0], "baseline": key[1], "option": option, "rank_in_component": rank}
             if alternatives is not None:
                 ops, dispatches = device_work(options[option])
+                modes = {
+                    mode for key_id in options[option] for mode in FEATURES
+                    if mode in alternatives[key_id].get("signature", {}).get("parameters", {})
+                }
+                # Compare complete policies before cheaper partial substitutions.
+                whole_policy = any(all(
+                    mode in alternatives[i].get("signature", {}).get("parameters", {}) for i in options[option]
+                ) for mode in modes)
                 row.update(
+                    partial_fusion=bool(modes) and not whole_policy,
                     device_op_delta=ops - incumbent_ops,
                     device_dispatch_delta=dispatches - incumbent_dispatches,
+                    fusion_modes=sorted(modes),
+                    concat_bytes=sum(
+                        sum(alternatives[i].get("signature", {}).get("concat_bytes", {}).values())
+                        for i in options[option]
+                    ),
                 )
             queue.append(row)
     if priority == "device_first":
         queue.sort(key=lambda row: (
-            -row["device_op_delta"], row["device_dispatch_delta"], row["rank_in_component"],
+            -row["device_op_delta"], row["partial_fusion"], row["concat_bytes"],
+            row["device_dispatch_delta"], row["rank_in_component"],
         ))
+        # A large batch can have hundreds of near-identical subranges. Sample
+        # each strategy before spending the budget on another such subrange.
+        seen = set()
+        for row in queue:
+            key = (row["class"], row["baseline"], row["device_op_delta"], tuple(row["fusion_modes"]))
+            row["repeated_fusion"] = bool(row["fusion_modes"]) and key in seen
+            seen.add(key)
+        queue.sort(key=lambda row: (-row["device_op_delta"], row["repeated_fusion"]))
     else:
         queue.sort(key=lambda row: row["rank_in_component"])
     return queue

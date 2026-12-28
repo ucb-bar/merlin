@@ -1,6 +1,6 @@
 """Make each placed region a ``merlin_iface.dispatch`` and record what crosses the boundary.
 
-A region's operations are replaced, at the position of its last operation, by one dispatch
+A region's operations are replaced at a verified insertion point by one dispatch
 whose operands are the values the region reads (activations, stored weights, a bias) and
 whose results are the values the rest of the program reads. Its body states the region's
 computation in standard MLIR for opt-in window and scaled projection dispatches, or
@@ -325,24 +325,35 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
 
     plans = []
     for unit, region, sites in placed:
-        _, outputs, members = computation(region)
+        products, outputs, members = computation(region)
         inside = set(members)
-        last = max(position[m] for m in members)
+        anchor = max(members, key=position.__getitem__)
+        if region.get("derivation", {}).get("insert_before_first"):
+            from xdsl.traits import is_side_effect_free
+
+            first = min(members, key=position.__getitem__)
+            if (not region["parameters"].keys() & (PACKING | {"retain"}) or "products" in region
+                    or any(not is_side_effect_free(op) for op in ops[position[first]:position[anchor]]
+                           if op not in inside)
+                    or any(v.owner is not block and position.get(v.owner, len(ops)) >= position[first]
+                           for product in products for v in product[:2])):
+                raise OutlineError(f"{sites}: unsafe early dispatch insertion")
+            anchor = first
         for member in members:
             for result in member.results:
                 readers = [use.operation for use in result.uses]
                 outside = [r for r in readers if _top(r, block) not in inside]
                 if outside and all(result is not o for o in outputs):
                     raise OutlineError(f"{sites}: {member.name} is read outside its region")
-                if any(position[_top(r, block)] < last for r in outside):
-                    raise OutlineError(f"{sites}: a result is read before the region's last operation")
-        plans.append((unit, region, sites))
+                if any(position[_top(r, block)] < position[anchor] for r in outside):
+                    raise OutlineError(f"{sites}: a result is read before the dispatch insertion point")
+        plans.append((unit, region, sites, anchor))
     names = None if module is None else function_names(module)
     dispatches = []
-    for unit, region, sites in plans:
+    for unit, region, sites, anchor in plans:
         # Earlier dispatches may have replaced inputs of this region.
         products, outputs, members = computation(region)
-        point = InsertPoint.before(max(members, key=position.__getitem__))
+        point = InsertPoint.before(anchor)
         if "elementwise" in region["parameters"]:
             dispatch = _elementwise_dispatch(module, unit, region, sites, members, position, names, trace_origins)
             Rewriter.insert_op(dispatch, point)

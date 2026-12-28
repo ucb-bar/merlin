@@ -77,6 +77,49 @@ def _keep_contractions(before, module):
     return after
 
 
+def _layout_opportunities(module, designs, *, trace_origins):
+    """Count verified window exits and lane operations on the IR placement would see.
+
+    A permutation rewrite can leave a dot recognizable but hide its image
+    window. Compare cleaned clones so dead originals cannot mask a loss.
+    """
+    from collections import Counter
+    from itertools import chain
+
+    from merlin.common.digest import canonical_sha256
+    from merlin.contracts.numerics.elementwise import SUM
+    from merlin.compiler.discovery.contraction import dispatch_candidates
+    from merlin.compiler.discovery.convolution_window import direct_regions
+    from merlin.compiler.discovery.elementwise import regions as lanes
+
+    cleaned = module.clone()
+    _cleanup(cleaned, trace_origins=trace_origins)
+    ops = list(ir.entry_function(cleaned).body.block.ops)
+    counts = Counter()
+    for design in designs:
+        dots = dispatch_candidates(design, ops, regions_only=True, limit=None)["regions"]
+        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops)):
+            params = region["parameters"]
+            if "direct_convolution" in params:
+                kind = "direct_convolution"
+                geometry = params[kind]
+            elif "elementwise" in params:
+                geometry = params["elementwise"]
+                kind = geometry["operation"]
+                if kind == SUM:
+                    # Saturating sums apply the same scalar law at each
+                    # position, including after a common permutation.
+                    geometry = geometry | {"shape": sorted(geometry["shape"])}
+            else:
+                continue
+            root = ops[region["ops"][0]]
+            origin = root.attributes.get("prov.region_id")
+            key = (kind, design.name, region["mapping"], region["exit"], origin.data if origin else None,
+                   tuple(sorted(params)), canonical_sha256(geometry))
+            counts[key] += 1
+    return counts
+
+
 @dataclass(frozen=True)
 class Transform:
     """An exact library pass and the options accepted by a lowering plan."""
@@ -143,8 +186,17 @@ def _cleanup(module, *, trace_origins=False) -> dict[str, Any]:
 #: Exact rewrites older plans selected and every program now receives in the cleanup phase.
 AUTOMATIC = ("scalar.cse", "scalar.licm")
 
+def _quantized_mean(module):
+    from merlin.compiler.global_opt.quantized_mean import rewrite_module
+
+    return rewrite_module(module)
+
+
 #: The selectable passes. Each is exact; whether it pays depends on the target.
 TRANSFORMS: dict[str, Transform] = {
+    "mean.to_dot": Transform(_quantized_mean, {},
+                             "form a signed dot when every spatial mean rounds to the same byte", {},
+                             ("merlin.compiler.global_opt.quantized_mean", "merlin.compiler.interface.structured")),
     "layout.propagate": Transform(_propagate, {"pointwise_only": False, "reduction_channel_block": 0,
                                               "maximum_added_operations": 8192},
                                   "carry demanded permutations through pointwise ops, slices and reductions",
@@ -442,8 +494,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         elementwise_designs = [design for design in designs if outlined and design.name in units]
         # A plan may ask that a fused or shared operation names every site that came into it.
         trace_origins = plan["placement"].get("trace_origins", False)
-        normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs,
-                               supports_region=supports_region)
+        normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs)
         lap("normalize")
         if keep_stages:
             stages["normalized"] = normalized.text
@@ -454,6 +505,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         reference = None
         input_sha256 = normalized.sha256
         live = live_contractions(ir.entry_function(module)) if plan["transforms"] else None
+        opportunities = (_layout_opportunities(module, elementwise_designs, trace_origins=trace_origins)
+                         if plan["transforms"] and elementwise_designs else None)
         for index, row in enumerate(plan["transforms"], 1):
             name = row["pass"]
             transform = TRANSFORMS[name]
@@ -466,6 +519,16 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             try:
                 result = transform.apply(candidate, **options)
                 after = _keep_contractions(live, candidate)
+                if opportunities is not None:
+                    updated = _layout_opportunities(candidate, elementwise_designs, trace_origins=trace_origins)
+                    lost = opportunities - updated
+                    if lost:
+                        losses = {}
+                        for key, count in lost.items():
+                            losses[key[0]] = losses.get(key[0], 0) + count
+                        record["lost_routes"] = losses
+                        raise ContractionHidden(f"hides verified placement alternatives {losses}")
+                    opportunities = updated
             except (LayoutBudgetExceeded, ContractionHidden) as error:
                 record.update(status="declined", reason=str(error), rewrites=0, net_operations=0)
             else:

@@ -256,10 +256,22 @@ def group_ports(schedule: ProgramSchedule, selection: DispatchGroup) -> dict:
     def describe(indices, storage):
         return [{**values[index], "storage": storage} for index in indices]
 
+    def lifetime(index):
+        value = values[index]
+        producer, port = value["producer"]
+        consumers = sorted(value["consumers"])
+        return {
+            "value": index, "type": value["type"],
+            "producer": [graph["steps"][producer]["operation"], port],
+            "readers": [[graph["steps"][step]["operation"], operand] for step, operand in consumers],
+            "completion": "all_reads_complete_before_reuse",
+        }
+
     return {
         "borrowed_inputs": describe(selection.inputs, "host"),
         "host_outputs": describe(selection.outputs, "host"),
         "private_values": describe(selection.omitted, "device"),
+        "required_lifetimes": [lifetime(index) for index in selection.omitted],
         "completion": "host_outputs_visible_at_call_return",
     }
 

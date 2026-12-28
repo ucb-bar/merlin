@@ -136,3 +136,49 @@ def test_a_captured_convolution_keeps_its_bias_and_exit_on_the_device(exit_, lay
 def rectified(body, value, shape):
     return body.elementwise([(value, shape, "i32")], shape, "i32", lambda a: [
         "%z = arith.constant 0 : i32", f"%m = arith.maxsi {a[0]}, %z : i32", "linalg.yield %m : i32"])
+
+
+@pytest.mark.parametrize("biased", [False, True])
+def test_packed_dot_preserves_every_proved_cut_as_a_direct_window(biased):
+    from merlin.compiler.interface.materialize import outline
+    from merlin.compiler.placement import place
+    from merlin.oot.repository.forms import forms_of
+
+    body = Writer()
+    image, weights = (1, 3, 2, 4), (1, 1, 3, 5)
+    args = [Arg("image", image, "i8"), Arg("weights", weights, "i8")]
+    nhwc, shape = body.transpose("%image", image, "i8", [0, 2, 3, 1])
+    lhs = body.reshape(nhwc, shape, "i8", [8, 3])
+    rhs = body.reshape("%weights", weights, "i8", [3, 5])
+    sums = body.matmul(lhs, rhs, 8, 3, 5)
+    if biased:
+        args.append(Arg("bias", (5,), "i32"))
+        sums = body.add_bias(sums, [8, 5], "%bias")
+    source = program(args, body, [(body.scale(sums, [8, 5], [0.125]), [8, 5], "i8")])
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    search = place(source, [design], {"automatic": {}}).search
+    rng = np.random.default_rng(53)
+    inputs = [rng.integers(-12, 13, image, np.int8), rng.integers(-12, 13, weights, np.int8)]
+    if biased:
+        inputs.append(np.array([1, -5, 11, 10000, -10000], np.int32))
+    image_rows = inputs[0].transpose(0, 2, 3, 1).reshape(8, 3).astype(np.int32)
+    expected = image_rows @ inputs[1].reshape(3, 5) + (inputs[2] if biased else 0)
+    expected = np.clip(np.rint(expected * 0.125), -128, 127).astype(np.int8)
+    forms = set()
+    for row in search["alternatives"]:
+        if "direct_convolution" not in row["signature"].get("parameters", {}):
+            continue
+        selection = {search["program_key"]: [row["id"]]}
+        chosen = place(source, [design], {"automatic": {"selections": selection}})
+        module = ir.parse(source)
+        outline(ir.entry_function(module), chosen.regions, {}, module=module)
+        outlined.stamp(module, chosen.units)
+        module.verify()
+        call, = outlined.dispatches(module)
+        assert call.schedule == "direct_convolution"
+        call.window()
+        forms.add(forms_of(ir.print_generic(module))[0]["form"])
+        actual, = reference.evaluate(module, inputs)
+        np.testing.assert_array_equal(actual, expected)
+    assert forms == ({"dispatch", "dispatch_bias", "dispatch_bias_scales"} if biased
+                     else {"dispatch", "dispatch_scales"})

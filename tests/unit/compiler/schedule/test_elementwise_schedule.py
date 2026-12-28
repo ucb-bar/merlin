@@ -867,6 +867,20 @@ def test_automatic_elementwise_placement_has_host_fallback(spec):
     capability.accepts = ("dispatch",)
     host = lower_prepared(source, [spec], plan, outlined=True, supports_region=supports)
     assert not host.program_schedule.dispatch_symbols
+    assert [row["site"] for row in host.placement["sites"]] == [row["site"] for row in placement]
+    blocked = [row for row in host.dispatch_search["refusals"] if row["code"] == "backend_capability"]
+    assert {site for row in blocked for site in row["sites"]} == {row["site"] for row in placement}
+    for program, admitted in ((selected, True), (host, False)):
+        edge, = program.dispatch_search["source_connections"]
+        assert edge["layout"] == [] and edge["consumer_input"] == 0
+        for side, site in zip(("producers", "consumers"), placement, strict=True):
+            route, = edge[side]
+            assert route["site"] == site["site"] and route["admitted"] is admitted
+    from merlin.compiler.discovery.space import analyze_dispatch
+
+    report = analyze_dispatch(spec, ir.print_generic(source.module))
+    lanes = [op for op in report["operations"] if "elementwise" in op["candidate_sections"]]
+    assert lanes and all(op["placement"] == "host_by_choice" for op in lanes)
     oversized = lower_prepared(_unplaced_chain(spec, 64), [replace(spec, software=spec.software | {
         "elementwise_mappings": {"vpu_scalar": spec.software["elementwise_mappings"]["vpu_scalar"] | {"max_rows": 63}},
     })], plan, outlined=True)
@@ -970,6 +984,37 @@ def test_elementwise_mapping_rejects_unknown_isa_meanings(spec, field, value):
         replace(spec, software=spec.software | {"elementwise_mappings": {"vpu_scalar": edited}})
 
 
+def test_empty_device_module_requires_real_host_only_source_and_automatic_bindings(spec, tmp_path):
+    import json
+
+    from merlin.contracts.io import write_design
+    from merlin.oot.repository import composition, driver, scaffold
+    from merlin.oot.repository.hooks import load, staged_pass_names
+
+    design = write_design(spec, tmp_path / "spec")
+    repo = tmp_path / "compiler"
+    scaffold.create(repo, design=design, target=spec.name, flavor="xdsl", levels=None, input="merlin.placed",
+                    host_compilation="merlin", accepts=("dispatch_elementwise",))
+    plan = composition.resolve(repo)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "empty.mlir").write_text("module {}")
+    record = {"schema": driver.COMPILE_SCHEMA, "abi": "merlin.c", "device_symbols": {},
+              "stages": [{"level": level, "ir": "empty.mlir"} for level in plan.levels],
+              "passes": staged_pass_names(load(repo, plan.manifest))}
+    identity = ir.parse("module { func.func @forward(%x: tensor<4xi8>) -> tensor<4xi8> { return %x : tensor<4xi8> } }")
+    outlined.stamp(identity, {spec.name: spec.sha256})
+    host = ir.print_generic(identity)
+
+    def check(source, value):
+        (out / "compile.json").write_text(json.dumps(value))
+        return driver.check_compile_record(plan, out, host_only=True, interface_text=source, design=design)
+
+    assert check(host, record) == ""
+    assert "no llvm" in check(host, record | {"device_symbols": {"0": "fake"}})
+    assert "one distinct defined device symbol" in check(ir.print_generic(placed_chain(spec)), record)
+
+
 def test_compile_record_independently_checks_group_coverage(spec, tmp_path):
     from dataclasses import asdict
     import json
@@ -1017,6 +1062,8 @@ def test_compile_record_independently_checks_group_coverage(spec, tmp_path):
     expected = json.loads(json.dumps(asdict(selected) | {"symbol": "scalar_region"}))
     assert expected.pop("path") == []
     assert proof["groups"] == [expected]
+    private, = proof["storage_obligations"]["scalar_region"]["private_values"]
+    assert private["value"] in expected["omitted"] and private["readers"]
     assert "overlapping" in check(record | {"dispatch_groups": record["dispatch_groups"] * 2})
     assert "requires consecutive" in check(record | {"dispatch_groups": [{"indices": [0, 0], "symbol": "scalar_region"}]})
     assert "invalid group members" in check(record | {"dispatch_groups": [{"indices": [False, 1], "symbol": "scalar_region"}]})
@@ -1153,7 +1200,8 @@ def test_a_pool_is_bound_in_the_layout_the_unit_reads(size, stride, error):
     assert [value.type.get_shape() for value in call.operands] == [(2, 9, 8, 5), (2, 4, 5, 5)]
 
 
-def test_a_pool_captured_on_widened_integers_becomes_a_dispatch():
+@pytest.mark.parametrize("transpose", [False, True])
+def test_a_pool_captured_on_widened_integers_becomes_a_dispatch(transpose):
     design = load_design(GEMMINI)
     same = "affine_map<(n, c, y, x) -> (n, c, y, x)>"
     cast = """linalg.generic {{indexing_maps = [{0}, {0}], iterator_types = ["parallel", "parallel", "parallel", "parallel"]}}
@@ -1180,8 +1228,20 @@ def test_a_pool_captured_on_widened_integers_becomes_a_dispatch():
       %r = {cast(same, "%m", "1x2x3x3", "i32", "%e1", "i8", "trunci")}
       return %r : tensor<1x2x3x3xi8>
     }} }}"""
-    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
+    if transpose:
+        source = source.replace("-> tensor<1x2x3x3xi8> {", "-> tensor<1x3x3x2xi8> {", 1).replace(
+            "return %r : tensor<1x2x3x3xi8>", """
+            %dest = tensor.empty() : tensor<1x3x3x2xi8>
+            %out = linalg.transpose ins(%r : tensor<1x2x3x3xi8>) outs(%dest : tensor<1x3x3x2xi8>)
+                permutation = [0, 2, 3, 1]
+            return %out : tensor<1x3x3x2xi8>""")
+    plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"}] if transpose else []}
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design], plan,
                              supports_region=lambda region: True, outlined=True)
+    if transpose:
+        decision, = lowered.record["transforms"]
+        assert decision["status"] == "declined" and decision["lost_routes"] == {"max_pool": 1}
+        assert decision["input_sha256"] == decision["output_sha256"]
     placed = PlacedProgram(lowered.text, design)
     assert [row["elementwise"]["operation"] for row in placed.contracts()] == ["max_pool"]
     x = np.random.default_rng(0).integers(-128, 128, (1, 2, 6, 6), dtype=np.int8)
