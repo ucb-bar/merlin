@@ -6,6 +6,7 @@
 /uv.lock
 /.env
 /.claude/
+/.vscode/
 __pycache__/
 *.py[cod]
 .pytest_cache/
