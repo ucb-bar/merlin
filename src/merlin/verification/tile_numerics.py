@@ -1,5 +1,7 @@
 """Concrete raw-word execution of instruction equations for observable command probes."""
 
+from functools import lru_cache
+
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator
 from merlin.contracts.numerics.elementwise import reference_table
 
@@ -88,6 +90,14 @@ def _encoded(y, block, table, read):
     return values.astype("u1")
 
 
+@lru_cache(maxsize=32)
+def _table(digest, sign_insensitive):
+    """The words of a checked table. The digest names the content, so one read is enough."""
+    import numpy as np
+
+    return np.frombuffer(reference_table({"sha256": digest, "sign_insensitive": sign_insensitive}), dtype="<u2")
+
+
 def evaluate(numerics, spec, args, shape):
     """Apply only a directly bound rule. A program containing the instruction is insufficient."""
     import numpy as np
@@ -102,7 +112,7 @@ def evaluate(numerics, spec, args, shape):
             fn = ScalarEvaluator(numerics["functions"][rule["function"]])
             y = np.vectorize(fn, otypes=[np.uint16])(x, *rest)
         elif rule["rounding"] == "table":
-            y = np.frombuffer(reference_table(rule), dtype="<u2")[x]
+            y = _table(rule["sha256"], rule.get("sign_insensitive", False))[x]
         elif op in ("add", "subtract", "multiply"):
             if rule["rounding"] not in ("truncate", "nearest_even"):
                 raise Abstained("unrecognized arithmetic rounding")

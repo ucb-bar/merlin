@@ -68,6 +68,9 @@ class ScalarArithmetic:
         if len(set(self.operations)) != len(self.operations):
             raise ValueError("duplicate scalar operation")
 
+    def record(self, format_name: str) -> Record:
+        return {"format": format_name, "rounding": self.rounding, "operations": list(self.operations)}
+
 
 def sequential_reduction(*, cadence: str) -> Record:
     """Expose the rounding boundary separately from traversal order."""
@@ -151,11 +154,11 @@ def unary_reference(operation: str, sha256: str, *, format: str = "result") -> R
     return dict(lane(operation, format=format, rounding="table"), sha256=sha256)
 
 
-def bf16_tables(*, sign_insensitive: tuple[str, ...] = (), **digests: str) -> Record:
+def bf16_tables(*, sign_insensitive: tuple[str, ...] = (), format: str = "result", **digests: str) -> Record:
     """Pin exhaustive little-endian BF16 output words in input-bit order."""
     if not set(sign_insensitive) <= digests.keys():
         raise ValueError("unknown sign-insensitive BF16 table")
-    tables = {name: unary_reference(name, digest) for name, digest in digests.items()}
+    tables = {name: unary_reference(name, digest, format=format) for name, digest in digests.items()}
     for name in sign_insensitive:
         tables[name]["sign_insensitive"] = True
     return tables

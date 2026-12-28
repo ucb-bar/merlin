@@ -37,14 +37,9 @@ GEMMINI = MX.parent.parent / "gemmini/spec"
 @pytest.fixture
 def spec():
     base = load_design(MX)
-    semantics = {"scalar_bf16": {"format": "bf16", "rounding": "nearest_even", "operations": ["add", "multiply"]}}
-    implementation = {"vpu_scalar": {
-        "semantics": "scalar_bf16", "columns": 8, "max_rows": 64,
-        "instruction": {"id": "VPU_EXEC", "payload": "vpu_exec", "register": "rs2", "selector": "op",
-                        "immediate": "immediate", "rows": ["rs1", "rows"], "opcodes": {"add": 3, "multiply": 4}},
-    }}
-    return replace(base, numerics=base.numerics | {"elementwise": semantics},
-                   software=base.software | {"elementwise_mappings": implementation})
+    row = base.software["elementwise_mappings"]["vpu_scalar"] | {"max_rows": 64}
+    return replace(base, software=base.software | {"elementwise_mappings": {"vpu_scalar": row}},
+                   application=base.application | {"acceptance": {}})
 
 
 def placed_chain(spec):
@@ -67,7 +62,7 @@ def test_direct_scalar_instruction_binds_one_operation_and_a_full_tile(spec):
     semantics = spec.numerics["elementwise"]["scalar_bf16"]
 
     def direct(operations, instruction):
-        return replace(spec, numerics=spec.numerics | {"elementwise": {
+        return replace(spec, numerics=spec.numerics | {"elementwise": spec.numerics["elementwise"] | {
             "scalar_bf16": semantics | {"operations": operations}}},
             software=spec.software | {"elementwise_mappings": {
                 "vpu_scalar": row | {"instruction": {"id": instruction}}}})
@@ -90,7 +85,7 @@ def test_direct_scalar_instruction_binds_one_operation_and_a_full_tile(spec):
 def binary_spec(spec):
     semantics = {"format": "bf16", "rounding": "truncate", "nan": 0x7fc0, "operations": ["add"]}
     mapping = {"semantics": "sum", "columns": 8, "max_rows": 2, "instruction": {"id": "VPU_EXEC"}}
-    return replace(spec, numerics=spec.numerics | {"elementwise": {"sum": semantics}},
+    return replace(spec, numerics=spec.numerics | {"elementwise": spec.numerics["elementwise"] | {"sum": semantics}},
                    software=spec.software | {"elementwise_mappings": {"sum": mapping}})
 
 
@@ -147,7 +142,7 @@ def test_truncating_add_checks_the_rounding_and_row(binary_spec):
 def test_the_design_chooses_the_rounding_and_the_nan_word(binary_spec):
     def design(**fields):
         row = {"format": "bf16", "operations": ["add"], **fields}
-        return replace(binary_spec, numerics=binary_spec.numerics | {"elementwise": {"sum": row}})
+        return replace(binary_spec, numerics=binary_spec.numerics | {"elementwise": binary_spec.numerics["elementwise"] | {"sum": row}})
 
     # 1 + 3/512 lies above the midpoint of two BF16 words.
     lanes = [np.full((2, 8), 0x3f80, np.uint16), np.array([0x3bc0, 0xffc1] * 4, np.uint16)]
@@ -178,7 +173,9 @@ def test_the_design_chooses_the_rounding_and_the_nan_word(binary_spec):
     ("pack_scaled", {"function": "narrow"}), ("reciprocal", None),
 ])
 def test_only_a_lane_that_the_design_declares_is_placed(name, change):
+    """The design declares no error limits here, so only equal words count."""
     design = load_design(ATLAS)
+    design = replace(design, application=design.application | {"acceptance": {}})
     rows = design.numerics["elementwise"]
     # The other design differs in one constant, rounding, or range, or has the words of another function.
     row = rows[name] | (change or {key: rows["exp"][key] for key in ("sha256",)})
@@ -895,8 +892,20 @@ def test_automatic_elementwise_placement_has_host_fallback(spec):
         np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
 
 
+def test_a_product_of_bf16_numbers_rounds_once_through_f32():
+    """Every number times every significand, scaled so that all products near the smallest BF16 numbers occur."""
+    x = (np.arange(1, 0x1000, dtype=np.uint32) << 16).view(np.float32)
+    for significand in range(128, 256):
+        factor = significand * 2.0**-20
+        words = (x * np.float32(factor)).view(np.uint32)
+        found = (words >> 16) + ((words & 0xffff) + (words >> 16 & 1) > 0x8000)
+        exact = x.astype(np.float64) * factor
+        unit = np.exp2(np.maximum(np.frexp(exact)[1] - 1, -126) - 7)
+        np.testing.assert_array_equal((found.astype(np.uint32) << 16).view(np.float32), np.rint(exact / unit) * unit)
+
+
 @pytest.mark.parametrize(("operation", "immediate", "error"), [("multiply", 1.1015625, None),
-    ("multiply", 0.75, "double round"), ("multiply", 1.10001, "exactly representable"),
+    ("multiply", 0.75, None), ("multiply", 1.10001, "exactly representable"),
     ("add", 1.1015625, "double round")])
 def test_widened_scalar_recovers_only_proven_bf16_rounding(spec, operation, immediate, error):
     module = ir.parse(witness(spec, "vpu_scalar", operation, 17))
@@ -941,7 +950,7 @@ def test_widened_scalar_recovers_only_proven_bf16_rounding(spec, operation, imme
     Rewriter.erase_op(old_constant)
     if error is None:
         outlined.verify(module, [spec])
-        assert region.elementwise().immediate_bits == 0x3f8d
+        assert region.elementwise().immediate_bits == int(np.float32(immediate).view(np.uint32)) >> 16
     else:
         with pytest.raises(ValueError, match=error):
             outlined.verify(module, [spec])

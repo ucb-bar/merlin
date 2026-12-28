@@ -8,7 +8,6 @@ import pytest
 from tests.assertions import raises
 
 from merlin.contracts import load_design
-from merlin.contracts.authored import _load_bundled
 from merlin.contracts.traits import TRAITS, derive
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
@@ -20,7 +19,7 @@ DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
     ("atlas", {"systolic", "reduction_tree", "vector", "weight_stationary", "scratchpad", "register_file", "banked",
                "explicit_dma", "mmio_csr", "in_order", "software_hazards", "fp8", "bf16"}, set()),
     ("mx_gemmini", {"systolic", "weight_stationary", "scratchpad", "accumulator", "banked", "explicit_dma", "rocc",
-                    "queued_dependency", "hardware_hazards", "fp8", "bf16", "block_scaled"}, set()),
+                    "queued_dependency", "hardware_hazards", "fp8", "bf16", "block_scaled", "vector"}, set()),
 ])
 def test_traits_follow_the_declarations(name, expected, unknown):
     traits = derive(load_design(DESIGNS / name / "spec"))
@@ -38,16 +37,6 @@ def test_atlas_units_come_from_their_own_declarations():
     # Its two accumulator slots per unit are named by an instruction field, not by a row address.
     assert traits.evidence["register_file"].startswith("software.mappings.mxu")
     assert "accumulator" not in traits.present
-
-
-def test_the_mx_gemmini_vector_unit_needs_its_profile_binding():
-    from tests.unit.contracts.test_mx_gemmini_spec import PROFILE, SPEC
-
-    base = derive(load_design(SPEC))
-    bound = derive(_load_bundled(SPEC, profile=deepcopy(PROFILE)))
-    assert "vector" not in base.present
-    assert bound.present == base.present | {"vector"}
-    assert bound.evidence["vector"] == "software.elementwise_mappings.vpu_scalar.columns"
 
 
 def test_systolic_follows_the_stationary_operand_not_the_instruction_name():

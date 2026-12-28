@@ -6,15 +6,17 @@ from merlin.contracts.isa.blocks import BlockWriter
 from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.issue_rules import Acquire, ClearFlag, LoadPlane
 from merlin.contracts.isa.operands import (
-    HostOptions, Operand, Result, Setting, Tile, TileOptions, Value, assume, last, rescale,
+    OPS, HostOptions, Operand, Registers, Result, Setting, Tile, TileOptions, Value, assume, last, matches, record, rescale,
 )
 from merlin.contracts.isa.rocc import Command, InstructionCatalog
 
 from .config import CONFIG, MxGemminiConfig, SCALE_BLOCK, SCALE_WORD_BYTES
-from .isa_encoding import VPU_OPS, MxGemminiEncoding
-from .nums import BF16, E8M0_SCALE, FP4_QUAD, FP6_LUT, FP8_SINGLE, SCALAR_VPU_ARITHMETIC
+from .isa_encoding import MX_FP8, VPU_OPS, MxGemminiEncoding
+from .nums import BF16, DIRECT, E8M0_SCALE, FP4_QUAD, FP6_LUT, FP8_SINGLE, SCALAR_VPU_ARITHMETIC
 
 ONE = 0x3F800000  # binary32
+VECTOR_OPS = {"add": "add", "sub": "sub", "mul": "mul", "max": "maximum", "exp": "exp", "rcp": "reciprocal", "rsqrt": "rsqrt",
+              "rmax": "row_max", "rsum": "row_sum"}
 
 
 class Host(Operand):
@@ -36,6 +38,19 @@ class Local(Operand):
 
     def write(self, value: Operand | Tile | Result) -> None:
         self.tile(block_stride=self.setting.block_stride)[:] = value
+
+
+class Sums(Operand):
+    """BF16 sums of FP8 products in the accumulator.
+
+    One accumulator row holds two rows of two tiles that lie side by side (ExecuteController.scala, ``shared8``). The upper
+    half of the address within a tile selects the second group of rows, and the bit below that the right-hand tile. The
+    tile here is the accumulator rows that a product writes to. Which half of their columns it writes is left open.
+    """
+
+    def tile(self, group: int, **layout: Unpack[TileOptions]) -> Tile:
+        assume(self.is_accumulator)
+        return Tile("accumulator", self.row // group * group, (self.rows + 1) // 2, accumulate=self.accumulate, **layout)
 
 
 class MxGemminiISA(InstructionCatalog):
@@ -63,8 +78,10 @@ class MxGemminiISA(InstructionCatalog):
                    (op.LOOP_WS_CONFIG_KMIX_A, ("alt", "direct_fp6")), op.LOOP_WS_CONFIG_KMASK),
         )
         self.convolution = self.sequencer(launch=op.LOOP_CONV_WS, slots=2)
+        self.mesh = Registers(1, cfg.dim, cfg.dim, "operand")
 
         self.config_and_tiles(op, cfg.dim)
+        self.products(op, cfg)
         self.command(op.FLUSH, "Flush translation state.")
         self.matrix_loop(op)
         self.convolution_loop(op)
@@ -138,15 +155,46 @@ class MxGemminiISA(InstructionCatalog):
             host[:] = source
 
         move_in(op.MVIN3, last.load[2])
+
+    def products(self, op: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
+        command, mesh = self.command, Tile("mesh")
+        weights, sums = Local("preload", last.preload), Sums("destination", last.preload)
         scratchpad_operands = ("Operands are scratchpad rows or the no-op address: this configuration cannot read "
                                "mesh operands from the accumulator.")
-        command(op.COMPUTE_PRELOADED, "Compute with newly preloaded operands.",
-                requirement=scratchpad_operands)
-        command(op.COMPUTE_ACCUMULATE, "Compute with the resident operands.",
-                requirement=scratchpad_operands)
-        command(op.PRELOAD, "Preload mesh operands and select output.",
-                requirement="The preloaded operand is a scratchpad row or the no-op address. The destination is an "
-                            "accumulator row or the no-op address: the mesh never writes the scratchpad.")
+
+        def absent(operand: Operand) -> Value:
+            "The address that names no tile. The RTL compares every one of these bits."
+            return matches(operand, row=(1 << cfg.row_bits) - 1, garbage=1, read_full=1, accumulate=1, is_accumulator=1)
+
+        def multiply(a: Local, b: Local) -> None:
+            """Each FP8 number counts times the scale of its block, which the scale memory finds by the position of the tile.
+            A plain product would leave these scales out, so the operation has a name of its own."""
+            mode, tile = last.execute, last.preload
+            assume(mode.a_format == MX_FP8 and mode.b_format == MX_FP8 and not mode.lut)
+            assume(not mode.alt_format and not mode.weight_alt_xor and not mode.transpose_a and not mode.transpose_b)
+            assume(absent(b) and not absent(sums))
+            sums.tile(cfg.dim // 2, stride=mode.c_stride)[:] = Result(
+                None, a.tile(stride=mode.a_stride, format="operand"), mesh,
+                tile.destination_tile_i, tile.destination_tile_j, tile.preload_tile_k, identity="block_scaled_matmul",
+            )
+
+        @command.behavior(op.COMPUTE_PRELOADED, requirement=scratchpad_operands)
+        def compute_preloaded(a: Local, b: Local) -> None:
+            "Load the weights PRELOAD named into the mesh, then multiply by them."
+            mesh[:] = weights.tile(format="operand")
+            multiply(a, b)
+
+        @command.behavior(op.COMPUTE_ACCUMULATE, requirement=scratchpad_operands)
+        def compute_accumulate(a: Local, b: Local) -> None:
+            "Multiply by the weights that are already in the mesh."
+            assume(absent(weights))
+            multiply(a, b)
+
+        @command.behavior(op.PRELOAD, then=(op.COMPUTE_PRELOADED, op.COMPUTE_ACCUMULATE),
+                          requirement="The preloaded operand is a scratchpad row or the no-op address. The destination is an "
+                                      "accumulator row or the no-op address: the mesh never writes the scratchpad.")
+        def preload() -> None:
+            "Name the weights to load and the accumulator rows that receive the next product."
 
     def matrix_loop(self, op: MxGemminiEncoding) -> None:
         command = self.matrix
@@ -249,7 +297,8 @@ class MxGemminiISA(InstructionCatalog):
         command = self.command
 
         @command.behavior(codes.VPU_EXEC)
-        def vpu_exec(src1: Value, dst: Value, rows: Value, op: Value, broadcast: Value, immediate: Value) -> None:
+        def vpu_exec(src1: Value, src2: Value, dst: Value, rows: Value, op: Value, broadcast: Value, row_length: Value,
+                     immediate: Value) -> None:
             """Operate on BF16 scratchpad rows. Immediate is a BF16 scalar for operations 3 and 4.
             For operation 13 its low 14 bits name the row for sums. Row length zero means 1,024.
             """
@@ -259,13 +308,20 @@ class MxGemminiISA(InstructionCatalog):
                 return Tile("scratchpad", row, rows=rows, format="bf16")
 
             rounding = SCALAR_VPU_ARITHMETIC.rounding
-            if op == VPU_OPS.index("adds"):
-                vector(dst)[:] = Result("adds", vector(src1), immediate,
-                                           numerical=dict(operations=["add"], rounding=rounding))
-            else:
-                assume(op == VPU_OPS.index("muls"))
-                vector(dst)[:] = Result("muls", vector(src1), immediate,
-                                           numerical=dict(operations=["multiply"], rounding=rounding))
+            for name, operation in (("adds", "add"), ("muls", "multiply")):
+                if op == VPU_OPS.index(name):
+                    vector(dst)[:] = Result(name, vector(src1), immediate,
+                                            numerical=dict(operations=[operation], rounding=rounding))
+                    return
+            for code, name in VECTOR_OPS.items():
+                if op == VPU_OPS.index(code):
+                    if code in ("rmax", "rsum"):
+                        assume(row_length == 1)
+                    sources = (src1, src2) if code in ("add", "sub", "mul", "max") else (src1,)
+                    vector(dst)[:] = Result(name if name in OPS else None, *map(vector, sources),
+                                            identity=None if name in OPS else name, numerical=DIRECT[name])
+                    return
+            assume(False)
 
         writer = BlockWriter(
             memory="scratchpad", storage=cfg.scratchpad, source=BF16, source_format="bf16",
@@ -301,8 +357,10 @@ class MxGemminiISA(InstructionCatalog):
 
 cfg = CONFIG
 mx_gemmini = MxGemminiISA(cfg)
+STATE = record({"mesh": mx_gemmini.mesh})
 CATALOG = mx_gemmini
 ISA = mx_gemmini.build()
 UNRESOLVED = (
+    "The store that rounds BF16 sums and moves them out of the accumulator has no effect here. It unpacks two rows of two tiles from each accumulator row.",
     "Loop slots describe configuration lifetimes. Internal command effects and optional-feature legality are not bound to public executable equations.",
 )

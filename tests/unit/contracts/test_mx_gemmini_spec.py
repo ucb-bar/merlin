@@ -24,11 +24,11 @@ PROFILE = {
 }
 
 
-def test_rocket_vpu_profile_binds_the_scalar_vpu_mapping():
+def test_rocket_vpu_profile_checks_the_scalar_vpu_mapping_of_the_design():
     base = load_design(SPEC)
     selected = _load_bundled(SPEC, profile=deepcopy(PROFILE))
     selected.validate()
-    assert "elementwise_mappings" not in base.software
+    assert selected.software["elementwise_mappings"] == base.software["elementwise_mappings"]
     assert selected.software["mappings"] == base.software["mappings"]
     assert selected.isa["instructions"] == base.isa["instructions"]
     mapping = selected.software["elementwise_mappings"]["vpu_scalar"]

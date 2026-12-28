@@ -312,10 +312,17 @@ class Generator:
     def cases(self, each=8):
         """For every case of every command, `each` random programs, then others for the fields that these leave at zero:
         each field alone, and all fields of a register together. An operand that the spec forgets shows only when it
-        has both rows and columns, and names rows that hold data."""
+        has both rows and columns, and names rows that hold data. An operation that the spec only names gets no case
+        when no described command moves its result out."""
         for key, form in self.isa.forms.items():
             for case in () if is_setting(form) else form["cases"]:
-                yield from (self.case(key, case) for _ in range(each))
+                try:
+                    made = [self.case(key, case) for _ in range(each)]
+                except Abstained:
+                    if case["op"]:
+                        raise
+                    continue
+                yield from made
                 free = list(self.draft.unset())
                 together = [(owner, {name: self.random.randint(1, min(8, most)) for name, most in fields.items() if most > 1})
                             for owner, fields in free]

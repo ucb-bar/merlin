@@ -105,9 +105,13 @@ class VectorUnit:
         equations: Iterable[Callable[..., None]],
         internal: tuple[str, ...] = (),
         auxiliary: tuple[str, ...] = (),
+        scalar: dict[str, Record] | None = None,
         **composites: rv32.Instruction,
     ) -> VectorUnit:
-        """Export all direct mathematical rules except explicitly internal operations."""
+        """Export all direct mathematical rules except explicitly internal operations.
+
+        ``scalar`` has the mappings that take a literal in the instruction (``ScalarPort.mapping``).
+        """
         if set(internal) - ops.rules.keys() or set(ops.rules) - math.keys():
             raise ValueError("unknown vector rule or missing arithmetic")
         for name, instruction in composites.items():
@@ -119,7 +123,9 @@ class VectorUnit:
         )
         if set(auxiliary) - mappings.keys():
             raise ValueError("unknown auxiliary mapping")
-        return cls(mappings, ops.references(equations), auxiliary)
+        if shared := mappings.keys() & (scalar or {}).keys():
+            raise ValueError(f"duplicate lane mappings {sorted(shared)}")
+        return cls(mappings | (scalar or {}), ops.references(equations), auxiliary)
 
     def engine(self, name: str) -> Engine:
         return Engine(
@@ -387,17 +393,12 @@ class DirectPort:
         )
 
 
-class Capability(Protocol):
-    def bind(self, record: Record) -> None: ...
-
-
 @dataclass(frozen=True)
 class Option:
-    """Extra capabilities available only under a validated hardware profile."""
+    """A validated hardware profile that provides what the design declares."""
 
     key: str
     selection: Selection
-    capabilities: tuple[Capability, ...]
 
 
 class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
@@ -473,8 +474,6 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
         option = self.profile(profile)
         if not option.key or option.key in record["config"]["parameters"]:
             raise ValueError("expected a new profile key")
-        for capability in option.capabilities:
-            capability.bind(record)
         option.selection.bind(record, option.key)
 
     def target(self) -> SoftwareTarget:
