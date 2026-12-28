@@ -55,7 +55,7 @@ def _equation(op, tensor):
 
 
 def candidates(design, ops, limit):
-    values, sites, equations, gaps, preserve = {}, {}, [], [], set()
+    values, sites, equations, gaps = {}, {}, [], []
 
     def tensor(value):
         if value not in values:
@@ -77,10 +77,12 @@ def candidates(design, ops, limit):
         site = eq.output.tensor.name
         sites[site] = i
         equations.append(eq)
-        if len(list(op.results[0].uses)) > 1:
-            preserve.add(site)
+    modeled = {ops[index] for index in sites.values()}
+    preserve = {site for site, index in sites.items()
+                if any(use.operation not in modeled for use in ops[index].results[0].uses)}
     report = discover_indexed(design, tuple(equations), preserve, budget)
     report.update(op_indices=sites, refusals=gaps)
     if limit is not None and len(report["matches"]) > limit:
+        report.pop("extraction", None)
         report.update(complete=False, limit="matches", matches=report["matches"][:limit], fusion_candidates=[])
     return report

@@ -201,7 +201,7 @@ def test_cca_requires_explicit_choices_for_the_same_machine():
     torch = pytest.importorskip("torch")
     from merlin.contracts.isa.semantics import describe
     from merlin.testgen.support.matching import analyze
-    from merlin.tools.cca.equations import declarations, project
+    from merlin.tools.cca.equations import declarations, plan_declarations, project
 
     design = machine("filter", "vector")
     module, args = examples()[0]
@@ -209,6 +209,11 @@ def test_cca_requires_explicit_choices_for_the_same_machine():
     choices = [(m["site"], m["mapping"], m["term"]) for m in report["matches"]]
     spec = {"semantics": {"instructions": describe(design)}}
     declared = declarations(design, report, choices)
+    plan, = report["extraction"]["frontier"]
+    assert plan_declarations(design, report, plan["id"]) == declared
+    plan["groups"][0]["allocation"]["placements"][0]["offset"] += 1
+    with pytest.raises(ValueError, match="cover changed"):
+        plan_declarations(design, report, plan["id"])
     events = [{"seq": 0, "name": "FILTER"}]
     result = project(spec, events, complete=True, declared=declared)
     assert [r["status"] for r in result["declarations"]] == ["candidate_observed", "absent"]

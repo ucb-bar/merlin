@@ -177,9 +177,10 @@ def analyze(exported, design, *, budget: Budget = _DEFAULT_BUDGET, include_graph
     if len(graph.nodes) > budget.nodes:
         return cutoff
     equations, sites, gaps = _lower(graph)
-    # Count uses before normalization. Unsupported consumers still keep a value live.
-    shared = {n.name for n in exported.graph.nodes if len(n.users) > 1}
-    preserve = {key for key, node in sites.items() if node.id in graph.outputs or node.id in shared}
+    # An internal fork can retire after the last branch. Opaque consumers still need their inputs.
+    modeled = {node.id for node in sites.values()}
+    external = {n.name for n in exported.graph.nodes if any(u.name not in modeled for u in n.users)}
+    preserve = {key for key, node in sites.items() if node.id in graph.outputs or node.id in external}
     report = discover_indexed(design, equations, preserve, budget, include_graph=include_graph)
     excluded = set(forbidden(design))
     for match in report["matches"]:
@@ -195,19 +196,17 @@ def analyze(exported, design, *, budget: Budget = _DEFAULT_BUDGET, include_graph
 
 def _lane_sources(result, nodes):
     """Enumerate same-shape unary subgraphs up to the depth of the measured grammar."""
-    from math import copysign
-
     def render(node, leaf, depth):
         if node.id == leaf:
             return "x"
         if (not depth or not node.inputs or node.op not in
-                {"unary", "relu", "maximum", "mul", "where", "zeros_like"}):
+                {"unary", "relu", "maximum", "add", "mul", "where", "zeros_like"}):
             return None
         args = [render(nodes[key], leaf, depth - 1) for key in node.inputs]
         if None in args:
             return None
-        if node.op == "where" and node.attrs.get("scalar") == 0 and copysign(1, node.attrs["scalar"]) == 1:
-            args.insert(1, "0.0")
+        if node.op == "where" and set(node.attrs) == {"scalar"}:
+            args.insert(1, repr(float(node.attrs["scalar"])))
         elif node.attrs:
             return None
         return f"{node.source}({', '.join(args)})"

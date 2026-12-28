@@ -121,6 +121,11 @@ def register(subparsers):
     match.add_argument("--checks", type=int, default=16384)
     match.add_argument("--milliseconds", type=int, default=1000)
     match.set_defaults(func=_checked(_match))
+    replay = subparsers.add_parser("qualify-dispatch", help="recheck paired compiler artifacts and counter receipts")
+    replay.add_argument("spec", type=Path)
+    replay.add_argument("measurement", type=Path)
+    replay.add_argument("--out", type=Path, required=True)
+    replay.set_defaults(func=_checked(_qualify_dispatch))
 
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
@@ -360,6 +365,20 @@ def _eqsat(args):
     print(args.out / "README.md")
 
 
+def _qualify_dispatch(args):
+    import json
+
+    from merlin.oot.grading.dispatch_replay import replay
+
+    report = replay(args.measurement, load_design(args.spec))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("x") as stream:
+        json.dump(report, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    print(report["counts"])
+    return int("refused" in report["counts"])
+
+
 def _match(args):
     import torch
 
@@ -383,6 +402,11 @@ def _match(args):
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write_pretty_json(args.out, report)
     print(f"{len(report['matches'])} indexed matches, {len(report['fusion_candidates'])} possible handoffs")
+    if result := report.get("extraction"):
+        print(f"{result['covers']} serial covers, {len(result['frontier'])} Pareto alternatives")
+        if not result["complete"]:
+            print(f"extraction stopped at {result['limit']}")
+            return 1
     return int(not report["complete"])
 
 
@@ -398,6 +422,9 @@ def _support(args):
     satisfied = sum(o["status"] == "satisfied" for o in obligations)
     count = f"{satisfied}/{len(obligations)}" if obligations else "no applicable"
     print(f"{args.out / 'support.json'}: {count} signed product obligations")
+    floating = [m["virtual_tile"] for m in report["mappings"] if "virtual_tile" in m]
+    if floating:
+        print(f"{floating.count('sampled')}/{len(floating)} sampled virtual tiles matched independent CPU arithmetic")
     windows = [row for row in report["cases"] if "window" in row]
     if windows:
         exact = sum(bool(row.get("eager_exact")) for row in windows)
@@ -408,6 +435,8 @@ def _support(args):
     if indexed:
         print(f"{checked}/{len(indexed)} indexed CPU and MLIR checks, device execution unverified")
     products_ok = satisfied == len(obligations) and all(m["status"] == "probed" for m in report["mappings"])
+    if not products_ok and floating:
+        print("Operator-level coverage remains incomplete. See mixed.json for tile evidence.")
     return 0 if (obligations or indexed) and products_ok and checked == len(indexed) else 1
 
 
@@ -557,8 +586,8 @@ def _inspect(args):
         if row["rounding"] == "table":
             if args.check_tables:
                 reference_table(row)
-            tables[name] = dict(sha256=row["sha256"], checked=args.check_tables, entries=1 << 16,
-                                sign_insensitive=row.get("sign_insensitive", False))
+            tables[name] = {"sha256": row["sha256"], "checked": args.check_tables, "entries": 1 << 16,
+                            "sign_insensitive": row.get("sign_insensitive", False)}
     missing = {row["id"]: gaps for row in design.application["workloads"]
                if ("revision" in row or "capture" in row) and (gaps := model_quality_gaps(row))}
     print(json.dumps({"target": design.name, "design_sha256": design.sha256,

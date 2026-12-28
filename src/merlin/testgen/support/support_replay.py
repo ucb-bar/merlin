@@ -57,7 +57,7 @@ def test_obligation(obligation, design):
 
         math = analyze(torch.export.load(path / "program.pt2"), design)
         saved = json.loads((path / "math.json").read_text())
-        for key in ("design_sha256", "source_equations", "matches", "equalities", "fusion_candidates"):
+        for key in ("design_sha256", "source_equations", "matches", "equalities", "fusion_candidates", "extraction"):
             assert json.loads(json.dumps(math[key])) == saved[key]
         for evidence in (current["indexed_candidates"], math):
             assert evidence["complete"]
@@ -75,3 +75,20 @@ def test_obligation(obligation, design):
     groups = [{"exit": g["exit"], "parameters": g["parameters"], "sites": g["original_sites"]}
               for g in current.get("grouped_products", ()) if g["mapping"] == case["mapping"]]
     assert satisfies(dict(case, regions=regions, groups=groups), obligation), obligation
+
+if "mixed_equivalence" in REPORT:
+    def test_mixed_products(design):
+        from merlin.testgen.support.mixed import qualify_mixed
+
+        saved = json.loads((ROOT / REPORT["mixed_equivalence"]).read_text())
+        current = qualify_mixed(design, seed=saved["seed"])
+        assert json.loads(json.dumps(current)) == saved
+        assert current["rows"] and all(row["status"] == "sampled" for row in current["rows"])
+
+
+if "lane_equivalence" in REPORT:
+    def test_lane_evidence(design):
+        from merlin.testgen.support.lanes import qualify_lanes
+
+        saved = json.loads((ROOT / REPORT["lane_equivalence"]).read_text())
+        assert json.loads(json.dumps(qualify_lanes(design))) == saved

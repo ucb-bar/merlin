@@ -126,3 +126,19 @@ def declarations(design, report, selected):
             raise ValueError("expected one eligible indexed match per selected site")
         rows[site] = dict(match)
     return list(rows.values())
+
+
+def plan_declarations(design, report, plan_id):
+    """Resolve the compiler's explicit choice of a serial cover from a trusted search."""
+    extraction = report.get("extraction", {})
+    if not extraction.get("complete"):
+        raise ValueError("expected completed extraction")
+    plans = [p for p in extraction["frontier"] if p["id"] == plan_id]
+    if len(plans) != 1:
+        raise ValueError("expected one indexed cover")
+    groups = plans[0]["groups"]
+    if canonical_sha256([design.sha256, report["source_equations"], groups]) != plan_id:
+        raise ValueError("indexed cover changed")
+    selected = [choice for group in groups
+                for choice in zip(group["sites"], group["mappings"], group["terms"], strict=True)]
+    return declarations(design, report, selected)

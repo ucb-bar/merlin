@@ -18,6 +18,19 @@ CORE = (
 )
 
 PORTABLE = (
+    "contracts/test_design_language.py",
+    "contracts/test_host_interface.py",
+    "contracts/test_indexed.py",
+    "contracts/test_indexed_execution.py",
+    "contracts/test_mixed_equivalence.py",
+    "contracts/test_numerical_identity.py",
+    "test_spec_portability.py",
+    "compiler/test_indexed_eqsat.py",
+    "compiler/test_indexed_chains.py",
+    "compiler/test_indexed_graph.py",
+    "compiler/test_indexed_extraction.py",
+    "oot/test_dispatch_replay.py",
+    "tools/cca/test_equations.py",
     "contracts/test_dma_effects.py",
     "contracts/test_immediate_rows.py",
     "oot/test_scratch_mounts.py",

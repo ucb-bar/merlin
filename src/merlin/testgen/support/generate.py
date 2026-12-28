@@ -640,6 +640,10 @@ def _index(report):
         for row in indexed:
             link = f" [Evidence]({row['directory']}/math.json)" if "directory" in row else ""
             lines.append(f"- {row['mapping']} · {row['overload']} · {row['status']}{link}")
+    if "mixed_equivalence" in report:
+        lines += ["", "## Mixed precision", "",
+                  ("[Sampled product comparisons](mixed.json) include independent CPU arithmetic and "
+                  "a rounding control. The samples do not qualify device execution.")]
     if "lane_equivalence" in report:
         lines += ["", "## BF16 arithmetic", "",
                   ("[Lane evidence](lanes.json) includes exhaustive unary comparisons and sampled pair and row probes. "
@@ -697,7 +701,16 @@ def generate_support(design, out, bundles=(), *, repository=None):
             "cases": rows,
         }
         from .lanes import qualify_lanes
+        from .mixed import qualify_mixed
 
+        mixed = qualify_mixed(design)
+        if mixed["rows"]:
+            _write(root / "mixed.json", mixed)
+            report["mixed_equivalence"] = "mixed.json"
+            outcomes = {row["mapping"]: row["status"] for row in mixed["rows"]}
+            for mapping in mappings:
+                if mapping["mapping"] in outcomes:
+                    mapping["virtual_tile"] = outcomes[mapping["mapping"]]
         lanes = qualify_lanes(design)
         if lanes["rows"]:
             _write(root / "lanes.json", lanes)

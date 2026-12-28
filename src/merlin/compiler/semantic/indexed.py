@@ -9,6 +9,8 @@ from merlin.contracts.indexed import Axis, Equation, Tensor, sum_over
 from merlin.contracts.isa.policy import forbidden
 from merlin.contracts.kernels import kernels
 
+from .extraction import extract
+from .indexed_storage import allocation
 from .saturation import saturate
 
 
@@ -62,19 +64,73 @@ def _residency(design, stages, bindings, outputs):
     return {"lifetimes": lifetimes, "resident_result_bounds": peaks}
 
 
-def _dispatches(report, preserve, design, bindings, budget, deadline):
-    """Join exact matched terms, ports and engine routes, retaining all shorter paths."""
+def _candidate(design, stages, engines, bindings, preserve, users, ancestors, bits):
+    """Validate the entire induced graph. A pair of locally valid routes may be incompatible."""
+    flow = design.software["dataflow"]
+    names = [m["site"] for m in stages]
+    members = set(names)
+    selected = {s["site"]: (engine, bindings[s["mapping"]]) for s, engine in zip(stages, engines, strict=True)}
+    external, links, edges = {}, [], []
+    for stage in stages:
+        site = stage["site"]
+        engine, kernel = selected[site]
+        for port, value in enumerate(stage["inputs"]):
+            if value not in selected:
+                external[value] = None
+                continue
+            unit, producer = selected[value]
+            if [unit, engine] not in flow["edges"] or producer.output != kernel.inputs[port]:
+                return None
+            edges.append([unit, engine])
+            links.append({"producer": value, "consumer": site, "port": port, "storage": producer.output})
+
+    # A side input produced through a skipped member cannot be available at entry.
+    mask = sum(bits[name] for name in names)
+    if any(ancestors.get(name, 0) & mask for name in external):
+        return None
+    producers = {link["producer"] for link in links}
+    outputs = [name for name in names if name not in producers or name in preserve or users[name] - members]
+    active = set(engines)
+    prerequisites = [edge for edge in flow.get("prerequisites", ()) if edge[1] in active]
+    pending = [[a, b] for a, b in prerequisites if a not in active or engines.index(a) >= engines.index(b)]
+    result = {
+        "sites": names, "terms": [s["term"] for s in stages], "mappings": [s["mapping"] for s in stages],
+        "engines": engines, "edges": edges, "ports": [link["port"] for link in links], "handoffs": links,
+        "inputs": list(external), "outputs": outputs, "preserve_intermediate": bool(producers.intersection(outputs)),
+        "exclusive": [g for g in flow.get("exclusive", ()) if len(active.intersection(g)) > 1],
+        "prerequisites": prerequisites, "requires_prior_completion": pending,
+        **_residency(design, stages, bindings, outputs),
+        "allocation": allocation(design, stages, bindings, outputs),
+        "requires": ["lifetime", "issue_order", "compiler_admission"],
+    }
+    if len(stages) == 2:
+        result.update(links[0])
+    return result
+
+
+def _dispatches(report, equations, preserve, design, bindings, budget, deadline):
+    """Breadth-first growth of connected term/engine sets, with no permutations of a fixed set."""
     flow = design.software.get("dataflow")
-    if not flow:
+    if not flow or not report["matches"]:
         return [], None
     matches = report["matches"]
-    sites, outgoing = defaultdict(list), defaultdict(list)
+    sites, neighbors, users = defaultdict(list), defaultdict(list), defaultdict(set)
+    # Bitsets are indexed by the original equation order, not e-graph term IDs.
+    # Reference only saturated source graphs, whose size is bounded by budget.nodes.
+    bits, ancestors = {}, {}
+    for eq in equations:
+        site = eq.output.tensor.name
+        bits[site] = 1 << len(bits)
+        ancestors[site] = 0
+        for value in eq.inputs:
+            users[value.name].add(site)
+            ancestors[site] |= ancestors.get(value.name, 0) | bits.get(value.name, 0)
     for i, match in enumerate(matches):
         sites[match["site"]].append(i)
-    paths, frontier = [], deque()
+    paths, frontier, seen = [], deque(), set()
     report["dispatch_checks"] = 0
 
-    def limit(cost=1):
+    def limit(cost):
         if monotonic() >= deadline:
             return "milliseconds"
         if report["checks"] + report["dispatch_checks"] + cost > budget.checks:
@@ -82,66 +138,50 @@ def _dispatches(report, preserve, design, bindings, budget, deadline):
         report["dispatch_checks"] += cost
         return None
 
-    def candidate(indices, ports, edges):
-        stages = [matches[i] for i in indices]
-        names = [s["site"] for s in stages]
-        outputs = [name for name in names[:-1] if name in preserve] + names[-1:]
-        return {"producer": names[0], "consumer": names[-1], "sites": names,
-                "terms": [s["term"] for s in stages], "ports": list(ports),
-                "mappings": [s["mapping"] for s in stages], "edges": edges,
-                "outputs": outputs, "preserve_intermediate": len(outputs) > 1,
-                **_residency(design, stages, bindings, outputs),
-                "requires": ["lifetime", "issue_order", "compiler_admission"]}
+    def visit(state):
+        if state in seen:
+            return
+        seen.add(state)
+        # An incomplete diamond may be non-convex until both arms are selected.
+        frontier.append(state)
+        stages = [matches[i] for i, _ in state]
+        engines = [e for _, e in state]
+        if row := _candidate(design, stages, engines, bindings, preserve, users, ancestors, bits):
+            paths.append(row)
 
     for j, consumer in enumerate(matches):
         target = bindings[consumer["mapping"]]
         for port, value in enumerate(consumer["inputs"]):
             for i in sites[value]:
-                if reason := limit():
-                    return paths, reason
                 source = bindings[matches[i]["mapping"]]
+                if reason := limit(1):
+                    return paths, reason
                 if source.output != target.inputs[port]:
                     continue
-                edges = handoffs(flow, {source.name}, {target.name})
-                if not edges:
-                    continue
-                pair = candidate((i, j), (port,), edges)
-                pair.update(port=port, storage=source.output)
-                paths.append(pair)
-                outgoing[i].append((j, port, edges))
-                frontier.append(((i, j), (port,), edges))
-
-    # Each expansion selects one compatible route through the shared middle
-    # term. A pair of unrelated incoming and outgoing engine choices cannot join.
-    while frontier:
-        indices, ports, edges = frontier.popleft()
-        for j, port, suffix in outgoing[indices[-1]]:
-            for left in edges if len(indices) == 2 else edges[-1:]:
-                for right in suffix:
-                    if reason := limit(len(indices)):
+                for k, (a, b) in enumerate(handoffs(flow, {source.name}, {target.name})):
+                    if k and (reason := limit(1)):
                         return paths, reason
-                    if left[1] != right[0]:
-                        continue
-                    route = ([left] if len(indices) == 2 else edges) + [right]
-                    extended = (*indices, j)
-                    stages = [matches[i] for i in extended]
-                    engines = [route[0][0], *(edge[1] for edge in route)]
-                    # A shortcut input from an earlier stage also needs a legal direct edge.
-                    previous = {step["site"]: (engine, bindings[step["mapping"]].output)
-                                for step, engine in zip(stages[:-1], engines[:-1], strict=True)}
-                    target = bindings[matches[j]["mapping"]]
-                    if any(previous[value][1] != target.inputs[p]
-                           or [previous[value][0], engines[-1]] not in flow["edges"]
-                           for p, value in enumerate(matches[j]["inputs"]) if value in previous):
-                        continue
-                    path = candidate(extended, (*ports, port), route)
-                    active = set(engines)
-                    path.update(engines=engines,
-                                exclusive=[g for g in flow.get("exclusive", ()) if len(active.intersection(g)) > 1],
-                                prerequisites=[edge for edge in flow.get("prerequisites", ()) if edge[1] in active])
-                    paths.append(path)
-                    frontier.append((extended, (*ports, port), route))
-    return paths, None
+                    left, right = (i, a), (j, b)
+                    neighbors[left].append(right)
+                    neighbors[right].append(left)
+                    visit((left, right))
+
+    while frontier:
+        state = frontier.popleft()
+        occupied = {matches[i]["site"] for i, _ in state}
+        for member in state:
+            for neighbor in neighbors[member]:
+                # Charge failed and duplicate extensions too, including dense alternatives
+                # for a site already in the region.
+                taken = matches[neighbor[0]]["site"] in occupied
+                if reason := limit(1 if taken else len(state)):
+                    return paths, reason
+                if taken:
+                    continue
+                # Rewrite terms are appended after source nodes, so term index is not SSA order.
+                extended = tuple(sorted((*state, neighbor), key=lambda x: bits[matches[x[0]]["site"]]))
+                visit(extended)
+    return paths, "milliseconds" if monotonic() >= deadline else None
 
 
 def discover_indexed(design, equations, preserve, budget, *, include_graph=False):
@@ -150,15 +190,11 @@ def discover_indexed(design, equations, preserve, budget, *, include_graph=False
     bindings = {k.name: k for k in kernels(design) if k.instruction.partition(".")[0] not in excluded}
     deadline = monotonic() + budget.milliseconds / 1000
     report = saturate(equations, tuple(bindings.values()), budget, include_graph=include_graph)
-    consumers = defaultdict(set)
-    for eq in equations:
-        for tensor in eq.inputs:
-            consumers[tensor.name].add(eq.output.tensor.name)
-    # Frontends may additionally retain outputs and values used by opaque operations.
-    retained = set(preserve) | {site for site, users in consumers.items() if len(users) > 1}
-    paths, limit = _dispatches(report, retained, design, bindings, budget, deadline)
+    preserve = set(preserve)
+    paths, limit = _dispatches(report, equations, preserve, design, bindings, budget, deadline)
     if limit and report["complete"]:
         report.update(complete=False, limit=limit)
     report.update(design_sha256=design.sha256, source_equations=[e.record() for e in equations],
                   fusion_candidates=paths, device_execution="unverified")
+    report["extraction"] = extract(report, design, equations, preserve, bindings, budget, deadline)
     return report

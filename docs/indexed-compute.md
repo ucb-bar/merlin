@@ -66,6 +66,20 @@ consistent tensor uses. A validated design checks the form, storage, signed port
 formats and individual memory bounds. Simultaneous capacity, physical layout,
 resource conflicts and completion require scheduling evidence.
 
+## Check the specification
+
+Run the following from a checkout with the `spec`, `test` and `float-reference`
+extras installed. The first command checks the six authored files, types,
+controller equations and DMA effects for each bundled design. The portable
+suite includes independent designs, numerical controls and allocation tests.
+
+```sh
+for spec in examples/designs/*/spec; do
+    merlin design lint "$spec" --python --effects || exit 1
+done
+python -m tests.ci portable
+```
+
 ## Reproduce
 
 Use the repository test environment with PyTorch, model2MLIR and xDSL available.
@@ -93,6 +107,13 @@ convolution and its rectified output.
 | Filter | None | Window | None |
 | Vector | None | Rectification | Rectification |
 | Filter with vector | None | Window and rectification, one handoff | Rectification |
+
+Matching a supplied program and generating a program from a declaration
+have different coverage. For example, a row-wise `max_over` can match an
+exported `torch.amax` even when the inverse generator returns `probe_refused`.
+A standalone instruction can match without a declared engine path. In that
+case extraction reports `missing_dataflow`. Do not add a fictitious hardware
+handoff to obtain a cover.
 
 A block match can be partial. The vector alone can consume a value supplied by
 another engine or the host. The connected machine must still return the raw
@@ -126,13 +147,17 @@ both individual matches and removes the handoff.
   The signed panel equation is derived from the reduction proof and the
   mapping's logical axes. Compare `panel.source_matches` with the obligations
   for tails, seed handling, accumulation across panels and transpose.
-* `fusion_candidates` extends compatible pairs along declared engine edges.
-  Every extension keeps the same intermediate term, port storage and engine.
-  The result lists escaping outputs and logical lifetimes. Resident storage
-  assumes distinct densely packed results with inputs retiring before outputs.
-  A peak above capacity rules out that residency assumption. A peak below it
-  still leaves aliasing, banking, external inputs and in-flight work to check.
-  See the [four-stage example](../tests/unit/compiler/test_indexed_chains.py).
+* `fusion_candidates` follows declared engine edges through chains, forks and
+  joins. Each `handoffs` entry identifies the producer, consumer, input port
+  and storage. A region may have multiple outputs. A value used by an opaque
+  operation or returned by the caller must remain visible. Every internal
+  edge must agree with the same choice of term, engine and port storage.
+* `resident_result_bounds` counts only live results. The stronger `allocation`
+  includes immutable inputs, rounds to address units and records concrete
+  offsets. A separate interference checker validates the assignment. This
+  model assumes serial execution, dense storage and no in-place writes.
+  `no_first_fit` leaves other layouts and orders open. `unknown_geometry`
+  prevents a storage claim.
 * The equation digest includes the domain, maps, repeated inputs, operand types,
   output type and policies. Axis and tensor names can change. Use
   `merlin.tools.cca.equations.declarations(design, report, selected)` with explicit
@@ -141,6 +166,79 @@ both individual matches and removes the handoff.
   second issue in a synthetic event stream. A matching form establishes only
   that a candidate occurred. It cannot assign that issue to a particular source
   site or attest to the operands, correctness or speed of a binary.
+
+## Compare alternatives before lowering
+
+`extraction` works backwards from the observable indexed results. It picks
+compatible groups and single instructions until all required operands are
+supplied. A direct contraction can bypass an unobserved multiply and view.
+Returning the intermediate makes it a separate obligation. A cover must admit
+a serial dependency order, satisfy declared completion prerequisites in that
+order and have a checked assignment for every group.
+
+The [fork and join test](../tests/unit/compiler/test_indexed_extraction.py)
+uses four-byte vectors. Its declared edges form a diamond.
+
+```text
+           b = a
+         /       \
+x → a = ReLU(x)    d = b + c
+         \       /
+           c = a - y
+```
+
+| Dispatches | Boundary bytes | Local bytes reserved |
+| ---: | ---: | ---: |
+| 1 | 12 | 20 |
+| 2 | 28 | 16 |
+| 3 | 36 | 12 |
+
+A boundary transfer counts each input or output once per storage in a group.
+Reservation is the largest occupied end offset per storage across groups, in
+bytes. A plan dominates another if it costs no more on every axis and strictly
+less on some axis. `frontier` keeps all nondominated plans, including distinct
+terms that tie. The table shows distinct costs. With only 16 bytes the first
+row drops out. Actual traffic can depend on tiling, layout, reuse and spilling.
+A low cost here does not establish a speedup.
+
+The compiler can explicitly select a cover and pass it to CCA.
+
+```python
+from merlin.tools.cca.equations import plan_declarations
+
+# selected_id comes from the compiler's choice among extraction.frontier.
+rows = plan_declarations(design, report, selected_id)
+```
+
+The ID binds the design, source equations and ordered groups including their
+allocations. `plan_declarations` checks it against the trusted search and
+rechecks the instruction and equation identities. Use the rows in
+`compiler.math_matches`. A plan covers only the indexed equations in the
+report. Check source refusals before making a claim about the whole program.
+
+## Replay compiler evidence
+
+Run the following on an evaluator-owned paired measurement directory, using
+the matching MLIR toolchain. The report path must be new.
+
+```sh
+merlin design qualify-dispatch "$spec" "$measurement" --out "$out/replay.json"
+```
+
+For each arm Merlin checks the prepared program, design and interface hashes,
+recomputes host schedule and specialized dispatch proofs from the saved IR,
+and checks for each bound symbol in an executable section of the measured
+ELF. It checks successful evaluator receipts against the pinned engine,
+counter scope, cycle count, ELF, input capture and harness. It reports
+`paired`, `identical_binary` or `refused` with reasons. A missing arm or
+disagreement returns a nonzero status.
+
+This reader supports the outlined LLVM/ELF route with counter-window receipts.
+It runs no candidate code. It relies on the evaluator archive for numerical
+execution and build provenance. The symbol check cannot reproduce a link or
+attribute a dynamic instruction to an equation. A historical speedup compares
+the two archived compilers. Attributing it to an extracted plan requires a
+separate experiment that records the chosen ID and changes only that choice.
 
 ## Scope and refusal
 
@@ -166,7 +264,9 @@ edges have no external proof certificate.
 `integer_lowering_complete`, coverage per site and `device_execution` separately.
 The default bounds are 2,048 nodes, 12 iterations, 16,384 checks and 1,000 ms
 for saturation. Handoffs use the remaining time and check allowance, with
-work recorded in `dispatch_checks`. Neither loading
+work recorded in `dispatch_checks`. Extraction uses the remaining allowance and
+reports its own `checks`, `complete` and `limit`. The CLI reports a cutoff
+in either search. Neither loading
 a program nor executing numerical probes is timed by the saturation clock.
 A cutoff reports `limit` and the CLI returns a nonzero status.
 
@@ -176,11 +276,26 @@ direct window and rectification expressions plus connected pairs. An unsupported
 probe reports the gap. Additional operations require independently checked
 source semantics.
 
-For BF16 lane tables, `lanes.json` screens at most 128 ATen expressions against
-all 65,536 input words. Inspect each match's guard, raw digest, counterexample,
+For BF16 lanes, Merlin derives functional pointwise calls from the installed
+ATen inventory. It screens up to 8,192 compositions of at most two call levels
+on 154 representative words. These scores prioritize validation. Only the
+full comparison on all 65,536 words can establish unary equality. The default
+limit of 128 full comparisons includes direct calls. `lanes.json` records both
+limits and any truncation. Inspect each match's guard, raw digest, counterexample,
 PyTorch version and CPU capability. Whole-domain agreement on that invocation
 does not transfer automatically to a different runtime, dtype, reduction or
 device. Binary and row probes record deterministic edge cases, seeded samples,
 counterexamples and counts on finite inputs. A single mismatch refutes an
 unconditional match. Sample agreement never authorizes an equality rewrite.
 The lane screen is separate from integer saturation.
+
+For mixed products, `mixed.json` compares a logical CPU calculation with
+an independently evaluated virtual tile on the encoded operand bytes. The
+generator samples normal operands with magnitudes in [1,4), optional power
+of two scales with exponents from −2 to 2 and K up to 64. It records the
+policy and ABI digest, seed, input and output hashes, mismatch count and
+first counterexample. A `sampled` result also requires a changed rounding
+rule to disagree. Run the generated pytest suite with `MERLIN_DESIGN_SPEC`
+to replay both numerical reports. A passing tile check leaves the quantizer,
+window indexing and end-to-end compiler obligations open. The support
+command retains its nonzero status for missing operator-level generators.

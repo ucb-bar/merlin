@@ -10,6 +10,7 @@ from merlin.contracts.numerics.arithmetic import ScalarEvaluator, floating
 from merlin.contracts.numerics.elementwise import reference_table
 
 from .lane_probes import bounded_rows
+from .lane_search import synthesize
 
 _WORDS = 1 << 16
 _BF16 = floating("bf16.raw", 16)
@@ -30,38 +31,6 @@ def _reference(numerics: dict, row: dict) -> np.ndarray:
     return np.fromiter(map(evaluate, range(_WORDS)), dtype="<u2", count=_WORDS)
 
 
-def _sources(inventory: dict) -> dict:
-    """Functional, deterministic unary pointwise calls plus a small expression grammar."""
-    import torch
-
-    calls = {}
-    for key in sorted(inventory):
-        _, name, overload = key.split(".")
-        op = getattr(getattr(torch.ops.aten, name), overload)
-        schema = op._schema
-        args = schema.arguments
-        if (torch.Tag.pointwise in op.tags and torch.Tag.nondeterministic_seeded not in op.tags
-                and not schema.is_mutable and args and not args[0].kwarg_only and str(args[0].type) == "Tensor"
-                and all(a.has_default_value() for a in args[1:])
-                and len(schema.returns) == 1 and str(schema.returns[0].type) == "Tensor"
-                and not any(a.alias_info for a in [*args, *schema.returns])):
-            calls[f"{key}(x)"] = op
-
-    aten = torch.ops.aten
-    if "aten.mul.Tensor" in inventory:
-        calls["aten.mul.Tensor(x, x)"] = lambda x: aten.mul.Tensor(x, x)
-        calls["aten.mul.Tensor(aten.mul.Tensor(x, x), x)"] = lambda x: aten.mul.Tensor(aten.mul.Tensor(x, x), x)
-    if {"aten.signbit.default", "aten.where.ScalarSelf"} <= inventory.keys():
-        calls["aten.where.ScalarSelf(aten.signbit.default(x), 0.0, x)"] = (
-            lambda x: aten.where.ScalarSelf(aten.signbit.default(x), 0.0, x))
-    if {"aten.maximum.default", "aten.zeros_like.default"} <= inventory.keys():
-        calls["aten.maximum.default(x, aten.zeros_like.default(x))"] = (
-            lambda x: aten.maximum.default(x, aten.zeros_like.default(x)))
-    if {"aten.sqrt.default", "aten.abs.default"} <= inventory.keys():
-        calls["aten.sqrt.default(aten.abs.default(x))"] = lambda x: aten.sqrt.default(aten.abs.default(x))
-    return calls
-
-
 def _compare(expected: np.ndarray, actual: np.ndarray, guards: dict) -> dict:
     different = actual != expected
     count = int(np.count_nonzero(different))
@@ -74,13 +43,19 @@ def _compare(expected: np.ndarray, actual: np.ndarray, guards: dict) -> dict:
     }}
 
 
-def qualify_lanes(design, *, max_candidates: int = 128) -> dict:
-    """Certify raw output words for this CPU invocation, independently of compiler admission."""
+def qualify_lanes(design, *, max_candidates: int = 128, max_compositions: int = 8192) -> dict:
+    """Validate at most max_candidates unary expressions on all 65,536 words.
+
+    max_compositions limits the small-sample ranking stage. Pair and row probes
+    stay separate. Every result requires independent compiler admission.
+    """
     import torch
     from m2m.coverage import registry
 
     if type(max_candidates) is not int or max_candidates < 1:
         raise ValueError("max_candidates must be a positive integer")
+    if type(max_compositions) is not int or max_compositions < 0:
+        raise ValueError("max_compositions must be a nonnegative integer")
     report = {
         "schema": "merlin.testgen.lane_equivalence.v1", "design_sha256": design.sha256,
         "cpu_capability": torch.backends.cpu.get_cpu_capability(),
@@ -111,10 +86,12 @@ def qualify_lanes(design, *, max_candidates: int = 128) -> dict:
               "finite_sign_clear": words < 0x7f80}
     report["guard_words"] = {"all": _WORDS, **{name: int(mask.sum()) for name, mask in guards.items()}}
     x = torch.from_numpy(words).view(torch.bfloat16)
-    sources = _sources(registry())
-    report["truncated"] = len(sources) > max_candidates
     with torch.no_grad(), torch.autocast("cpu", enabled=False):
-        for source, call in list(sources.items())[:max_candidates]:
+        terms, search = synthesize(registry(), x, references, max_candidates, max_compositions)
+        report["search"] = search
+        report["truncated"] = search["truncated"]
+        for call in terms:
+            source = call.source
             try:
                 output = call(x)
             except (RuntimeError, TypeError, ValueError) as error:
