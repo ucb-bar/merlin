@@ -67,6 +67,49 @@ def seeded_probes(design, mapping, signature):
     }
 
 
+def connected_lanes(design, mapping):
+    """Full-tile consumers of a matrix readout on an admitted hardware path."""
+    from merlin.contracts.dataflow import handoffs
+    from merlin.contracts.isa.policy import forbidden, instruction_uses
+
+    flow = design.software.get("dataflow")
+    product = design.software["mappings"][mapping]
+    readout = product.get("result", {}).get("readout", {}).get("dtype")
+    if not flow or not readout:
+        return
+    banned = forbidden(design)
+    if banned.keys() & instruction_uses(design, mapping).keys():
+        return
+    rows, columns, _ = product["tile"]
+    for name, lane in sorted(design.software.get("elementwise_mappings", {}).items()):
+        if (not handoffs(flow, {mapping}, {name}) or lane.get("columns") != columns
+                or lane.get("max_rows") != rows or banned.keys() & instruction_uses(design, name).keys()):
+            continue
+        rule = design.numerics["elementwise"][lane["semantics"]]
+        if design.numerics["formats"][rule["format"]].get("name") == readout:
+            yield name, lane, rule
+
+
+def rectifier(design, mapping, signature):
+    """Find a connected BF16 lane equivalent to clamping signed words at zero."""
+    import numpy as np
+
+    from merlin.contracts.numerics.elementwise import unary_words
+
+    if signature.result != "bf16":
+        return None
+    for name, _, rule in connected_lanes(design, mapping):
+        if rule["rounding"] != "function":
+            continue
+        try:
+            words = unary_words(design.numerics, rule)
+        except ValueError:
+            continue
+        if words == np.arange(1 << 16, dtype="<u2").view("<i2").clip(min=0).tobytes():
+            return name
+    return None
+
+
 def readout_name(mapping, shape):
     return f"int8_{mapping}_{'x'.join(map(str, shape))}"
 

@@ -6,29 +6,12 @@ from hashlib import sha256
 
 import numpy as np
 
-from merlin.contracts.numerics.arithmetic import ScalarEvaluator, floating
-from merlin.contracts.numerics.elementwise import reference_table
+from merlin.contracts.numerics.elementwise import unary_words
 
 from .lane_probes import bounded_rows
 from .lane_search import synthesize
 
 _WORDS = 1 << 16
-_BF16 = floating("bf16.raw", 16)
-
-
-def _reference(numerics: dict, row: dict) -> np.ndarray:
-    formats = numerics["formats"]
-    if formats[row["format"]] != _BF16:
-        raise ValueError("requires a BF16 input")
-    if row["rounding"] == "table":
-        return np.frombuffer(reference_table(row), dtype="<u2")
-    function = numerics["functions"][row["function"]]
-    if ("reduction" in row or formats[row["output"]] != _BF16
-            or len(function["arguments"]) != 1 or list(function["arguments"][0][1:]) != [16, False]
-            or list(function["result"]) != [16, False]):
-        raise ValueError("requires one BF16 input and one BF16 result without a reduction")
-    evaluate = ScalarEvaluator(function)
-    return np.fromiter(map(evaluate, range(_WORDS)), dtype="<u2", count=_WORDS)
 
 
 def _compare(expected: np.ndarray, actual: np.ndarray, guards: dict) -> dict:
@@ -70,7 +53,7 @@ def qualify_lanes(design, *, max_candidates: int = 128, max_compositions: int = 
         row = {"lane": name, "status": "refused", "matches": [], "refusals": []}
         report["rows"].append(row)
         try:
-            expected = _reference(design.numerics, rule)
+            expected = np.frombuffer(unary_words(design.numerics, rule), dtype="<u2")
         except ValueError as error:
             row["reason"] = str(error)
             continue

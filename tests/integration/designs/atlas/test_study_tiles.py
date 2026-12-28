@@ -9,7 +9,7 @@ from merlin.common import cache
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.testgen.workload import study_tiles
-from merlin.testgen.workload.study_geometry import seeded_probes
+from merlin.testgen.workload.study_geometry import rectifier, seeded_probes
 from merlin.testgen.workload.study_panel import _seeded_cases, emit_kernels
 from merlin.testgen.workload.study_precision import dense_holdout
 from merlin.testgen.workload.study_timing import emit_performance
@@ -27,7 +27,8 @@ def _report(design, *, application=False):
         phases = {("sample", "decode"): {"invocations": 3, "program": "forward"}}
         precision = [{"mapping": mapping, "mkn": (1, 4 * k, n),
                       "origins": [{"application": "sample", "phase": "decode", "sites": ["project"]}]}]
-        for row in _seeded_cases(mapping, signature, probes, precision if application else [], phases, {}):
+        for row in _seeded_cases(mapping, signature, probes, precision if application else [], phases, {},
+                                 consumer=rectifier(design, mapping, signature)):
             key = f"{mapping}:{'x'.join(map(str, row['shape_mkn']))}"
             candidates[key] = dict(row, covers=sorted(row["covers"]), anchors=[])
     return {"design_sha256": design.sha256, "functional_mapping_contracts": contracts,
@@ -38,10 +39,45 @@ def test_unseen_grids_exclude_the_development_panel():
     design = load_design(SPEC)
     report = _report(design)
     seen = {row["grid_mkn"] for row in report["performance_candidates"].values()}
-    assert len(report["performance_candidates"]) == 8
+    assert len(report["performance_candidates"]) == 10
     hidden = dense_holdout(design, report)["performance_candidates"]
     assert len(hidden) == 4
     assert all(row["grid_mkn"] not in seen for row in hidden.values())
+
+
+def test_matrix_consumer_needs_a_route_and_exact_word_semantics(tmp_path, monkeypatch):
+    pytest.importorskip("m2m.api")
+    pytest.importorskip("torchao.float8.float8_utils")
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement.outlined import dispatches
+    from merlin.contracts import scalar
+
+    monkeypatch.setenv("MERLIN_CACHE", str(tmp_path / "cache"))
+    design = load_design(SPEC)
+    for view in (design.software, design.numerics, design.isa, design.application, design.configuration):
+        view["target"] = "quartz"
+    lanes = design.software["elementwise_mappings"]
+    lanes["rectify"] = lanes.pop("relu")
+    flow = design.software["dataflow"]
+    flow["engines"]["vpu"].remove("relu")
+    flow["engines"]["vpu"].append("rectify")
+    report = _report(design)
+    selected = [key for key, row in report["performance_candidates"].items() if row.get("consumer") == "rectify"]
+    assert len(selected) == 2
+    report["performance_cover"]["selected_cases"] = selected
+    receipt = emit_kernels(design, report, tmp_path / "mixed")
+    for row in receipt["programs"]:
+        module = ir.parse((tmp_path / "mixed/lowered" / row["name"] / "interface.mlir").read_text())
+        product, lane = dispatches(module)
+        assert product.is_tile and lane.mapping == "rectify" and lane.call.arguments[0] is product.call.results[0]
+        assert row["final_check"] and not row["interface"]["host_ops"]
+
+    first, second = virtual_tile_signatures(design).items()
+    flow["edges"] = [pair for pair in flow["edges"] if first[0] not in flow["engines"][pair[0]]]
+    assert rectifier(design, *first) is None and rectifier(design, *second) == "rectify"
+    # This alternative differs only on negative zero.
+    design.numerics["functions"]["relu"] = scalar("relu", [("x", 16, False)], [16, False], "0 if x > 32768 else x")
+    assert rectifier(design, *second) is None
 
 
 def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeypatch):

@@ -124,6 +124,35 @@ def test_truncating_add_preserves_both_inputs_and_rounds_in_f32(binary_spec, bro
     np.testing.assert_array_equal(actual.view(np.uint16), [expected, second])
 
 
+@pytest.mark.parametrize("operation", ["add", "multiply"])
+@pytest.mark.parametrize("reuse", [False, True])
+def test_plain_bf16_arithmetic_keeps_operand_identity_and_rounding(binary_spec, operation, reuse):
+    tile = builtin.TensorType(builtin.bf16, (2, 8))
+    entry = func.FuncOp("forward", ([tile] * (1 if reuse else 2), [tile]))
+    body = Block(arg_types=[builtin.bf16] * 3)
+    alu = (arith.AddfOp if operation == "add" else arith.MulfOp)(*body.args[:2])
+    body.add_ops([alu, YieldOp(alu.result)])
+    empty = tensor.EmptyOp([], tile)
+    compute = GenericOp([entry.args[0], entry.args[-1]], [empty.tensor], Region(body),
+                        [builtin.AffineMapAttr(AffineMap.identity(2))] * 3, [IteratorTypeAttr.parallel()] * 2, [tile])
+    entry.body.block.add_ops([empty, compute, func.ReturnOp(*compute.results)])
+    plain = builtin.ModuleOp([entry])
+    source = FrontendProgram.from_prepared_ir("pointwise", ir.print_generic(plain))
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
+    for rounding in ("truncate", "nearest_even"):
+        row = binary_spec.numerics["elementwise"]["sum"] | {"operations": [operation], "rounding": rounding}
+        design = replace(binary_spec, numerics=binary_spec.numerics | {"elementwise": {"sum": row}})
+        module = ir.parse(lower_prepared(source, [design], plan, outlined=True).text)
+        if rounding == "truncate":
+            assert not outlined.dispatches(module)
+            continue
+        dispatch, = outlined.dispatches(module)
+        assert dispatch.elementwise().operation == operation and len(dispatch.call.arguments) == len(entry.args)
+        inputs = [np.linspace(i - 1, i + 1, 16).reshape(2, 8).astype(storage_dtype("bf16"))
+                  for i in range(len(entry.args))]
+        np.testing.assert_array_equal(evaluate(module, inputs), evaluate(plain, inputs))
+
+
 def test_truncating_add_checks_the_rounding_and_row(binary_spec):
     from merlin.compiler.interface.elementwise import emit_binary
 

@@ -69,8 +69,8 @@ def _expressions(block, shape):
     def tensor_value(value, depth):
         _require(depth <= 3 and isinstance(value.type, TensorType) and value.type.get_shape() == shape
                  and isinstance(value.type.encoding, NoneAttr), "expected same-shape dense elementwise tensors")
-        if value is block.args[0]:
-            return ("input",)
+        if value in block.args:
+            return ("input", value.index)
         owner = value.owner
         _require(isinstance(owner, Operation) and owner.parent_block() is block and len(owner.results) == 1,
                  "elementwise operands must come from this tensor body")
@@ -145,8 +145,8 @@ def _expressions(block, shape):
 
 
 def scalar(block):
-    """Recognize strict BF16 scalar add/multiply, including an exact widened multiply."""
-    _require(len(block.args) == 1, "elementwise dispatch takes exactly one input tensor")
+    """Recognize BF16 add/multiply with a tensor or an exactly representable scalar."""
+    _require(len(block.args) in (1, 2), "elementwise dispatch takes one or two input tensors")
     typ = block.args[0].type
     _require(isinstance(typ, TensorType) and typ.element_type == bf16 and isinstance(typ.encoding, NoneAttr)
              and len(typ.get_shape()) == 2 and min(typ.get_shape()) > 0,
@@ -164,8 +164,11 @@ def scalar(block):
     operation, result_type, lhs, rhs = expression
     if lhs[0] == "constant":
         lhs, rhs = rhs, lhs
-    expected_lhs = ("extend", ("input",)) if widened else ("input",)
-    _require(lhs == expected_lhs and rhs[:2] == ("constant", result_type)
+    if not widened and (lhs, rhs) == (("input", 0), ("input", len(block.args) - 1)):
+        _require(all(arg.type == typ for arg in block.args), "binary lanes require matching BF16 tensors")
+        return Binary(operation, shape, "nearest_even")
+    expected_lhs = ("extend", ("input", 0)) if widened else ("input", 0)
+    _require(len(block.args) == 1 and lhs == expected_lhs and rhs[:2] == ("constant", result_type)
              and result_type == (f32 if widened else bf16), "elementwise scalar or precision does not match the result")
     bits = int.from_bytes(struct.pack(">f", rhs[2]), "big")
     _require(bits & 0x7f800000 != 0x7f800000 and bits & 0xffff == 0,
@@ -345,8 +348,10 @@ def _binary(block, operation):
 
 
 def complete(design, name, result):
-    """A plain scalar operation leaves its NaN word open, so a placed one takes the word of its mapping."""
+    """Plain BF16 arithmetic leaves its NaN word open, so placement binds it to its mapping."""
     nan = design.numerics["elementwise"][design.software["elementwise_mappings"][name]["semantics"]].get("nan")
+    if isinstance(result, Binary) and result.nan is None and result.operation in PREDICATES:
+        return Binary(result.operation, result.shape, result.rounding, nan)
     if nan is None or not isinstance(result, Scalar):
         return result
     return Binary(result.operation, result.shape, result.rounding, nan, result.immediate_bits, 1)
@@ -379,7 +384,8 @@ def mapping(design, name, result):
              and getattr(result, "reduction", None) == arithmetic.get("reduction"),
              "elementwise body exceeds the mapping's shape or numerical limits")
     if isinstance(result, Binary):
-        _require(set(declared["instruction"]) == {"id"}, "binary lanes require a direct mapping")
+        _require(set(declared["instruction"]) == {"id"} and (result.operation in EXACT or result.nan is not None),
+                 "binary lanes require a direct mapping with explicit arithmetic")
     if set(declared["instruction"]) == {"id"}:
         _require(rows == declared["max_rows"], "direct mapping requires the complete declared tile")
     return declared
@@ -412,9 +418,7 @@ def recognize(block, operations=None):
         # Without a selected mapping the body suggests a name. Match still checks the full graph.
         if isinstance(body, GenericOp) and body.doc is not None and table_operation(body.doc.data):
             operations = (body.doc.data,)
-    if len(block.args) == 2 and "add" in operations and block.args[1].type.element_type == bf16:
-        return _binary(block, "add")
-    if SUM in operations and len(block.args) == 2:
+    if SUM in operations and len(block.args) == 2 and block.args[1].type.element_type == i8:
         return saturating_sum(block)
     if MAX_POOL in operations and (pool := maximum_pool(block)) is not None:
         return pool
@@ -426,6 +430,8 @@ def recognize(block, operations=None):
                 return result
         except InterfaceError as error:
             rejection = error
+    if len(block.args) == 2 and "add" in operations and block.args[1].type.element_type == bf16:
+        return _binary(block, "add")
     if set(operations) - PREDICATES.keys():
         from merlin.compiler.interface.unary import match
 

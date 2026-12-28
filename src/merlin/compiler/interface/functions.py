@@ -165,6 +165,58 @@ def function_sha256(design, row):
     return _function(design, row)[1]
 
 
+def match_words(design, block):
+    """Find every declared function equal to this integer expression on all BF16 inputs."""
+    import numpy as np
+
+    from merlin.compiler.interface.elementwise import _metadata, lane_graph
+    from merlin.contracts.numerics.elementwise import unary_words
+    from merlin.verification.reference import ReferenceError, evaluate_lanes, storage_dtype
+
+    if (len(block.args) != 1 or not isinstance(typ := block.args[0].type, TensorType)
+            or typ.element_type != builtin.bf16 or len(typ.get_shape()) != 2 or min(typ.get_shape()) <= 0
+            or not isinstance(block.last_op, func.ReturnOp) or block.last_op.operand_types != block.arg_types
+            or not any(isinstance(op, arith.BitcastOp) for op in block.walk())):
+        raise InterfaceError("expected a unary BF16 bit computation")
+    graph = lane_graph(block)
+    for op in graph.ops:
+        if isinstance(op, GenericOp):
+            _metadata(op, {"indexing_maps", "iterator_types", "operandSegmentSizes"})
+            if (len(op.outputs) != 1 or not isinstance(op.outputs[0].owner, tensor.EmptyOp)
+                    or any(isinstance(v.owner, tensor.EmptyOp) for v in op.inputs)
+                    or any(m.data != AffineMap.identity(2) for m in op.indexing_maps)
+                    or any(not isinstance(v.type, TensorType) or v.type.get_shape() != typ.get_shape()
+                           or not isinstance(v.type.encoding, builtin.NoneAttr) for v in op.operands)):
+                raise InterfaceError("expected unnamed, same-shape lane computations")
+            region_sha256(op.body)  # Only the pure integer subset of a lane function.
+            for inner in op.body.block.ops:
+                if any(key not in ("value", "predicate") and getattr(attr, "data", True)
+                       for key, attr in inner.properties.items()):
+                    raise InterfaceError("unsupported lane arithmetic flags")
+        elif isinstance(op, (tensor.EmptyOp, func.ReturnOp)):
+            _metadata(op)
+        else:
+            raise InterfaceError("expected a pointwise computation")
+    try:
+        inputs = np.arange(1 << 16, dtype=np.uint16).view(storage_dtype("bf16"))
+        actual, = evaluate_lanes(graph, [inputs])
+    except ReferenceError as error:
+        raise InterfaceError(str(error)) from None
+    words = actual.view(np.uint16).astype("<u2", copy=False).tobytes()
+    matches = {}
+    for name, lane in design.software["elementwise_mappings"].items():
+        row = design.numerics["elementwise"][lane["semantics"]]
+        if row["rounding"] != "function":
+            continue
+        try:
+            expected = unary_words(design.numerics, row)
+        except ValueError:
+            continue
+        if words == expected:
+            matches[name] = FunctionUnary(row["operations"][0], typ.get_shape(), function_sha256(design, row))
+    return matches
+
+
 def match_function(block, graph, operation):
     """Read a lane whose loops core knows. Its digest says which function it holds, and only a design can judge it."""
     from merlin.compiler.interface.elementwise import same_lanes
