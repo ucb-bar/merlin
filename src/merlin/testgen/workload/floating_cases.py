@@ -11,7 +11,7 @@ from merlin.contracts.numerics.formats import mapping_formats
 from merlin.testgen.workload.applications import export_application
 from merlin.testgen.workload.contraction_tiles import export_tile_case, shared_rhs_inputs
 from merlin.testgen.workload.fixtures import (
-    DotReluAdd, LLAMA3_ROTARY, decoder_application, expert_application,
+    DotReluAdd, decoder_application, expert_application,
     verify_decoder, verify_expert,
 )
 from merlin.testgen.workload.pytorch_corpus import case_from_arrays, package_cases
@@ -97,11 +97,7 @@ def _applications(design, destination, seed, workloads):
         if decoder := workload.get("decoder"):
             authored = decoder_application(workload, seed)
             scope.update(kind="seeded_decoder_layer", decoder=decoder, weights="seeded_dense",
-                         rotary=LLAMA3_ROTARY if decoder["llama3_rope"] else {"factor": 1})
-            if decoder["llama3_rope"]:
-                scope["rotary_reference"] = (
-                    "https://github.com/huggingface/transformers/blob/v5.3.0/src/transformers/modeling_rope_utils.py"
-                )
+                         rotary=decoder["rotary_scaling"] or {"factor": 1})
             oracle = partial(verify_decoder, workload)
         elif expert := workload.get("expert"):
             authored = expert_application(workload, seed)

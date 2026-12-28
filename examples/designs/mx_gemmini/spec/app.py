@@ -6,7 +6,7 @@ from functools import lru_cache
 from math import exp, fsum, isfinite
 
 from merlin.contracts.applications import Matmul as MatrixCase
-from merlin.contracts.applications import Capture, workloads
+from merlin.contracts.applications import Capture, RotaryScaling, workloads
 from merlin.contracts.numerics.blocks import PackedFormat
 from merlin.contracts.numerics.scaled import DecoderStudy
 from merlin.contracts.views import Application
@@ -53,7 +53,7 @@ class DecoderLayer:
     norm_epsilon: float
     rope_theta: int
     qkv_bias: bool = False
-    llama3_rope: bool = False
+    rotary_scaling: RotaryScaling | None = None
     past: int = 2048
     tokens: int = 64
     head_size: int = 128
@@ -79,7 +79,13 @@ class DecoderLayer:
 
 
 DECODERS = (
-    DecoderLayer("llama31_8b", 4096, 14336, 32, 8, 1e-5, 500000, llama3_rope=True),
+    # Frequency bands follow transformers v5.3.0, modeling_rope_utils.py.
+    DecoderLayer(
+        "llama31_8b", 4096, 14336, 32, 8, 1e-5, 500000,
+        rotary_scaling=RotaryScaling(
+            factor=8, original_context=8192, low_frequency_factor=1, high_frequency_factor=4,
+        ),
+    ),
     DecoderLayer("llama2_7b", 4096, 11008, 32, 32, 1e-5, 10000),
     DecoderLayer("llama2_13b", 5120, 13824, 40, 40, 1e-5, 10000),
     DecoderLayer("qwen25_7b", 3584, 18944, 28, 4, 1e-6, 1000000, qkv_bias=True),

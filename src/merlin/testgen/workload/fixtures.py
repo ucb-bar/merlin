@@ -6,17 +6,11 @@ import struct
 import torch
 
 
-LLAMA3_ROTARY = {
-    "factor": 8.0, "original_context": 8192, "low_frequency_factor": 1.0, "high_frequency_factor": 4.0,
-}
-
-
 def rotary_frequencies(decoder):
     inverse = decoder["rope_theta"] ** (-torch.arange(0, decoder["head_size"], 2) / decoder["head_size"])
-    if not decoder["llama3_rope"]:
+    config = decoder["rotary_scaling"]
+    if config is None:
         return inverse
-    # Llama 3.1 extends the wavelengths with a linear transition between the two cutoffs.
-    config = LLAMA3_ROTARY
     wavelength = 2 * math.pi / inverse
     smooth = (config["original_context"] / wavelength - config["low_frequency_factor"]) / (
         config["high_frequency_factor"] - config["low_frequency_factor"]
@@ -34,8 +28,7 @@ def verify_decoder(workload, result):
     for channel in range(0, width, 2):
         inv = 1 / (decoder["rope_theta"] ** (channel / width))
         band = "unchanged"
-        if decoder["llama3_rope"]:
-            cfg = LLAMA3_ROTARY
+        if (cfg := decoder["rotary_scaling"]) is not None:
             cycles = cfg["original_context"] * inv / (2 * math.pi)
             low, high = cfg["low_frequency_factor"], cfg["high_frequency_factor"]
             if cycles <= low:

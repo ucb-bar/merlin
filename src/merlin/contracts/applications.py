@@ -10,6 +10,25 @@ from .views import Application, Record
 
 
 @dataclass(frozen=True)
+class RotaryScaling:
+    """Stretch long wavelengths, interpolating between two cycles-per-context cutoffs."""
+
+    factor: float
+    original_context: int
+    low_frequency_factor: float
+    high_frequency_factor: float
+
+    def __post_init__(self):
+        if type(self.original_context) is not int or self.original_context <= 0:
+            raise ValueError("rotary scaling needs a positive original context length")
+        for value in (self.factor, self.low_frequency_factor, self.high_frequency_factor):
+            if type(value) not in (int, float) or not isfinite(value):
+                raise ValueError("rotary scaling parameters must be finite numbers")
+        if self.factor < 1 or not 0 < self.low_frequency_factor < self.high_frequency_factor:
+            raise ValueError("rotary scaling needs factor >= 1 and increasing positive cutoffs")
+
+
+@dataclass(frozen=True)
 class Tensor:
     name: str
     dtype: str
@@ -406,6 +425,16 @@ def validate_workloads(rows, matrix_names):
             or edge[0] not in phases or edge[1] not in phases for edge in edges
         ):
             raise ValueError(f"{name}: invalid phase dependency")
+        if "decoder" in row:
+            decoder = row["decoder"]
+            if not isinstance(decoder, dict) or "rotary_scaling" not in decoder:
+                raise ValueError(f"{name}: declare rotary_scaling or use None for unscaled frequencies")
+            scaling = decoder["rotary_scaling"]
+            if scaling is not None:
+                try:
+                    RotaryScaling(**scaling)
+                except TypeError as exc:
+                    raise ValueError(f"{name}: invalid rotary scaling fields") from exc
         if "dataset" in row:
             dataset = row["dataset"]
             if isinstance(dataset, dict) and set(dataset) == {"manifest_sha256"}:
