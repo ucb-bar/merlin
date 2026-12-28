@@ -310,23 +310,28 @@ def _stages(calls, unit):
     None when a stage reads a value in a way the pass does not follow.
     """
     registers, weights, sums, serial = {}, {}, {}, 0
-    stages, loads, fills = [], [], []
+    stages, loads, fills = [], {}, {}
     for call in calls:
         args = dict(call.args)
         if call.instr == "tile_load":
             registers[args["register"]] = args["register"] = serial
-            loads.append(replace(call, args=tuple(args.items())))
+            loads[serial] = replace(call, args=tuple(args.items()))
         elif call.instr == "weight_fill":
             args["register"] = registers.get(args["register"])
             weights[args["weight_slot"]] = args["weight_slot"] = serial
-            fills.append(replace(call, args=tuple(args.items())))
+            fills[serial] = replace(call, args=tuple(args.items()))
         elif call.instr == "product":
             args["register"], args["weight_slot"] = registers.get(args["register"]), weights.get(args["weight_slot"])
             if not args["accumulate"]:
                 sums[args["accumulator"]] = serial
             args["accumulator"] = sums.get(args["accumulator"])
-            stages.append(_Stage(tuple(loads), tuple(fills), replace(call, args=tuple(args.items())), ()))
-            loads, fills = [], []
+            # A prefetched operand belongs to its first consumer, even across other products.
+            fill = fills.pop(args["weight_slot"], None)
+            inputs = {args["register"]}
+            if fill:
+                inputs.add(dict(fill.args)["register"])
+            needed = tuple(loads.pop(i) for i in sorted(inputs & loads.keys()))
+            stages.append(_Stage(needed, (fill,) if fill else (), replace(call, args=tuple(args.items())), ()))
         elif call.instr in ("readout", "tile_store"):
             if not stages:
                 return None
