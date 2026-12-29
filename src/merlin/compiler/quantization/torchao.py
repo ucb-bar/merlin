@@ -140,25 +140,43 @@ class FloatingTileQuantization(torch.nn.Module):
         return AuthoredQuantizer([self.rule()])
 
 
-PRODUCTS = (torch.ops.aten.linear.default, torch.ops.aten.matmul.default, torch.ops.aten.mm.default)
+PRODUCTS = (torch.ops.aten.linear.default, torch.ops.aten.matmul.default,
+            torch.ops.aten.mm.default, torch.ops.aten.bmm.default)
+
+
+def _matrices(lhs, rhs, linear):
+    """A shared projection groups tokens as rows. Independent matrices keep their own scales."""
+    if rhs.ndim == 2:
+        right = rhs.T if linear else rhs
+        return (*lhs.shape[:-1], right.shape[-1]), [(lhs.flatten(0, -2), right)]
+    batch = torch.broadcast_shapes(lhs.shape[:-2], rhs.shape[:-2])
+
+    def panels(x):
+        return x.expand(*batch, *x.shape[-2:]).reshape(-1, *x.shape[-2:]).unbind()
+
+    return (*batch, lhs.shape[-2], rhs.shape[-1]), zip(panels(lhs), panels(rhs), strict=True)
 
 
 class _Projection(torch.nn.Module):
     """Keep the original module's FP32 interface, bias and surrounding operations."""
 
-    def __init__(self, product, linear):
+    def __init__(self, products, linear):
         super().__init__()
-        self.product = product
+        self.products = products
         self.linear = linear
 
     def forward(self, lhs, rhs, bias=None):
-        right = rhs.T if self.linear else rhs
-        result = self.product(lhs, right).float()
+        shape, pairs = _matrices(lhs, rhs, self.linear)
+        results = [op(x, w) for op, (x, w) in zip(self.products, pairs, strict=True)]
+        result = results[0] if len(results) == 1 else torch.cat(results)
+        if result.shape != shape:
+            result = result.reshape(shape)
+        result = result.float()
         return result if bias is None else result + bias
 
 
 def module_quantizer(design, mapping, model, inputs, *, variant="tensor"):
-    """Bind each rank-two product of an exported module to its own calibrated operands."""
+    """Bind a calibrated product to each matrix or linear projection of an exported module."""
     from m2m.quantize.authored import AuthoredQuantizer, AuthoredRule
 
     from merlin.compiler.quantization.anchored import CalibratedMatmul
@@ -182,7 +200,7 @@ def module_quantizer(design, mapping, model, inputs, *, variant="tensor"):
         if node.kwargs or len(node.args) not in (2, 3):
             return None
         operands = [arg.meta.get("val") if isinstance(arg, torch.fx.Node) else None for arg in node.args[:2]]
-        if all(isinstance(x, torch.Tensor) and x.ndim == 2 and x.dtype == torch.float32
+        if all(isinstance(x, torch.Tensor) and x.ndim >= 2 and x.dtype == torch.float32
                and x.device.type == "cpu" and min(x.shape) > 0 for x in operands):
             return node.name, node.target, *(x.shape for x in operands)
         return None
@@ -193,14 +211,15 @@ def module_quantizer(design, mapping, model, inputs, *, variant="tensor"):
                 args, _ = self.fetch_args_kwargs_from_env(node)
                 lhs, rhs = args[:2]
                 transposed = node.target == torch.ops.aten.linear.default
-                product = (CalibratedMatmul(design, mapping, lhs, rhs.T if transposed else rhs, variant=variant)
-                           if anchored else adapter.product)
-                sites[key] = _Projection(product, transposed)
+                _, pairs = _matrices(lhs, rhs, transposed)
+                products = [CalibratedMatmul(design, mapping, x, w, variant=variant) if anchored else adapter.product
+                            for x, w in pairs]
+                sites[key] = _Projection(torch.nn.ModuleList(products) if anchored else products, transposed)
             return super().run_node(node)
 
     def check(node):
         if site(node) not in sites:
-            return "expected a calibrated rank-two CPU FP32 product with the same operand shapes"
+            return "expected a calibrated CPU FP32 matrix product with the same operand shapes"
 
     with torch.no_grad():
         Calibration(model.module()).run(*inputs)
