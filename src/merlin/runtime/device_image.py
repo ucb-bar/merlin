@@ -30,6 +30,11 @@ class DeviceImage:
     code: bytes
     compile_sha256: str
 
+    @property
+    def mappings(self):
+        """The distinct, validated mapping names in this receipt."""
+        return (self.record["mapping"],) if "mapping" in self.record else tuple(self.record["mappings"])
+
 
 def publish_image(directory, source: bytes, context, target, *, code, abi, metadata):
     """Publish a device image and ABI bound to the input bytes consumed by the compiler."""
@@ -162,31 +167,37 @@ def image_binder(repository, *, design, async_queue=None, **options):
 
 
 def _verified_entry(payload, design):
+    from merlin.compiler.interface import DISPATCH
+    from merlin.compiler.interface.tiles import TILE
     from merlin.compiler.placement import outlined
 
     module = ir.parse(payload.decode("utf-8"))
     if outlined.UNITS in module.attributes:
         outlined.verify(module, [design])
+        mappings = {row.mapping for row in outlined.dispatches(module)}
     else:
         module.verify()
         verify(module, [design])
-    return ir.entry_function(module)
+        mappings = {op.attributes["mapping"].data for op in module.walk() if ir.op_name(op) in (TILE, DISPATCH)}
+    return ir.entry_function(module).clone_without_regions(), mappings
 
 
-def _check_source(image, payload, entry):
+def _check_source(image, payload, entry, mappings):
     if image.record["input_sha256"] != sha256_bytes(payload):
         raise ValueError("the compiled image was produced from a different MLIR interface")
     if image.abi.get("entry") != entry.sym_name.data:
         raise ValueError("the compiled ABI names a different entry function")
+    if mappings and set(image.mappings) != mappings:
+        raise ValueError(f"image mappings {list(image.mappings)} differ from placed mappings {sorted(mappings)}")
 
 
 def emit_image_call(interface, receipt, destination, *, design):
     """Write a typed call to the compiled interface using a relative receipt path."""
     text = Path(interface).read_bytes()
-    source = _verified_entry(text, design)
+    source, mappings = _verified_entry(text, design)
     receipt = Path(receipt).resolve()
     image = load_image(receipt, design)
-    _check_source(image, text, source)
+    _check_source(image, text, source, mappings)
     name = source.sym_name.data
     device = FuncOp(f"{name}_image", source.function_type, Region(), visibility="private")
     destination = Path(destination)
@@ -230,11 +241,11 @@ def link_runtime_calls(module, images, destination, *, design):
             raise ValueError(f"expected an unbound external declaration for @{symbol}")
         payload = Path(interface).read_bytes()
         if payload not in entries:
-            entries[payload] = _verified_entry(payload, design).clone_without_regions()
-        entry = entries[payload]
+            entries[payload] = _verified_entry(payload, design)
+        entry, mappings = entries[payload]
         receipt = Path(receipt).resolve()
         image = load_image(receipt, design)
-        _check_source(image, payload, entry)
+        _check_source(image, payload, entry, mappings)
         if declaration.function_type != entry.function_type:
             raise ValueError(f"image interface type differs from the declaration for @{symbol}")
         _bind_declaration(declaration, image, receipt, root)
