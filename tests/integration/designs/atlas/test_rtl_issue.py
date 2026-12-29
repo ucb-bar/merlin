@@ -9,6 +9,7 @@ import pytest
 
 from merlin.common.digest import sha256_file
 from merlin.contracts import load_design
+from merlin.contracts.numerics.elementwise import reference_table
 from merlin.testgen.qualification.dependencies import matrix_chains, setting_chains
 from merlin.testgen.qualification.native import delay, issue_cases
 
@@ -39,6 +40,10 @@ def run(tmp_path, code, inputs, result, error=None):
 def dma(direction, channel, local, host, size):
     return "DMA_" + direction + "_ANY", {"channel": channel, "local_address_register": local // 4,
                                         "host_address_register": 0x90000000 + host, "size_register": size}
+
+
+def load(reg, slot):
+    return "VLOAD", {"destination": reg, "rs1": slot * 256, "offset": 0}
 
 
 def store(reg, slot):
@@ -115,3 +120,20 @@ def test_loaded_scale_replaces_the_immediate(tmp_path, design):
             run(tmp_path, code, inputs, bytes([0x40 if offset < 0 else 0x38]) * 1024)
             offsets.append(offset)
         assert sorted(offsets) == [-1, 0, 1]
+
+
+def test_all_table_words(tmp_path, design):
+    """Read back all BF16 input words through the physical vector lane, including internal tables."""
+    words = struct.pack("<65536H", *range(65536))
+    for name, rule in design.numerics["elementwise"].items():
+        if rule["rounding"] != "table":
+            continue
+        op, = [mode["id"] for mode in design.isa["instructions"] for case in mode.get("cases", ())
+               if (case.get("numerical") or {}).get("rule") == name]
+        drain = delay(design.isa, design.software["timing"]["transfers"]["VSTORE"])
+        steps = [[dma("LOAD", 0, 0, start, 2048), load(0, 0), load(1, 1),
+                  (op, {"destination": 2, "source": 0}), delay(design.isa, 150),
+                  store(2, 2), store(3, 3), drain,
+                  dma("STORE", 1, 2048, len(words) + start, 2048)] for start in range(0, len(words), 2048)]
+        _, _, code = next(issue_cases(design, steps))
+        run(tmp_path, code, words, reference_table(rule))
