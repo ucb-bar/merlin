@@ -3,15 +3,19 @@
 import os
 import struct
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
 from merlin.common.digest import sha256_file
 from merlin.contracts import load_design
+from merlin.contracts.isa.command_binding import load_command_binding
 from merlin.contracts.numerics.elementwise import reference_table
 from merlin.testgen.qualification.dependencies import matrix_chains, setting_chains
 from merlin.testgen.qualification.native import delay, issue_cases
+from merlin.tools.cca.images import raw_image
+from merlin.tools.cca.word_image import check_image
 
 pytestmark = pytest.mark.skipif(not os.getenv("MERLIN_ATLAS_CORE"), reason="needs an assertion-enabled AtlasCore")
 
@@ -21,6 +25,12 @@ def design():
     runner = Path(os.environ["MERLIN_ATLAS_CORE"])
     assert sha256_file(runner) == os.environ["MERLIN_ATLAS_CORE_SHA256"]
     return load_design("examples/designs/atlas/spec")
+
+
+@pytest.fixture(scope="module")
+def binding():
+    if facts := os.getenv("MERLIN_ATLAS_FACTS"):
+        return load_command_binding(Path("examples/designs/atlas/spec"), Path(facts))
 
 
 def run(tmp_path, code, inputs, result, error=None):
@@ -67,8 +77,14 @@ def golden(op):
     return inputs + identity, output
 
 
+def check(binding, design, code, error=None):
+    if binding:
+        with pytest.raises(ValueError, match=error) if error else nullcontext():
+            check_image(raw_image("program.bin", code), binding, design)
+
+
 @pytest.mark.parametrize("high", [False, True])
-def test_matrix_to_vector(tmp_path, design, high):
+def test_matrix_to_vector(tmp_path, design, binding, high):
     checked = set()
     for mapping, lane, steps in matrix_chains(design, 0x90000000, high=high):
         op = design.software["elementwise_mappings"][lane]["instruction"]["id"]
@@ -87,6 +103,7 @@ def test_matrix_to_vector(tmp_path, design, high):
             errors[push, multiply] = "wslot currently being written"
         observed = set()
         for edge, offset, code in issue_cases(design, steps):
+            check(binding, design, code, "before ready" if offset < 0 else None)
             run(tmp_path, code, inputs, output, errors[edge] if offset < 0 else None)
             observed.add((edge, offset))
         assert observed == {(None, 0)} | {(e, o) for e in errors for o in (-1, 1)}
@@ -95,14 +112,15 @@ def test_matrix_to_vector(tmp_path, design, high):
                        for op in ("VRELU", "VADD_BF16", "VSUB_BF16", "VMUL_BF16")}
 
 
-def test_consumer_needs_the_dma_wait(tmp_path, design):
+def test_consumer_needs_the_dma_wait(tmp_path, design, binding):
     inputs, output = golden("VRELU")
     _, _, steps = next(row for row in matrix_chains(design, 0x90000000) if row[1] == "relu")
     (_, _, early), = issue_cases(design, steps, omit_wait="DMA_LOAD_ANY")
+    check(binding, design, early, "before DMA wait")
     run(tmp_path, early, inputs, output, "mismatches=2304")
 
 
-def test_loaded_scale_replaces_the_immediate(tmp_path, design):
+def test_loaded_scale_replaces_the_immediate(tmp_path, design, binding):
     inputs = bytes([127, 128, 129, 130]) + bytes(1020)
     pack = "VFP8PACK", {"destination": 2, "source": 0}
     cases = list(setting_chains(design, pack, previous=126, address=3))
@@ -116,6 +134,7 @@ def test_loaded_scale_replaces_the_immediate(tmp_path, design):
         offsets = []
         for edge, offset, code in issue_cases(design, steps):
             assert edge is None or edge == ("SELD", "VFP8PACK")
+            check(binding, design, code, "before ready" if offset < 0 else None)
             # One at the old scale 1/2 packs as two. At the loaded scale 1 it packs as one.
             run(tmp_path, code, inputs, bytes([0x40 if offset < 0 else 0x38]) * 1024)
             offsets.append(offset)

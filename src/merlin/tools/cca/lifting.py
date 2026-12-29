@@ -575,6 +575,8 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 break
             event, values, fields, relative = _record(state, target, program, pc, word, pattern, asm, inst is not None,
                                                       sites, events, max_events)
+            if event is not None and program.kind == "words":
+                event["step"] = steps - 1
             if event is not None and target.effects:
                 event["host_writes_since_previous"] = host_writes
                 host_writes = []

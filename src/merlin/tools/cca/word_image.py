@@ -13,6 +13,7 @@ from pathlib import Path
 
 from merlin.common.digest import canonical_sha256, sha256_bytes, sha256_file
 from merlin.contracts import isa, load_design
+from merlin.contracts.isa.setting_effects import schedule
 from merlin.tools.cca import riscv
 from merlin.tools.cca.images import load_image
 
@@ -250,8 +251,8 @@ def _dma_schedule(events, buffers, abi, controller):
                        "multiset_sha256": canonical_sha256(sorted(logical)), "order_sha256": canonical_sha256(logical)}
 
 
-def bind(lifted, target, directory, *, emitter, compile_input=None):
-    """Validate the timed physical schedule, then join dynamic commands by word PC."""
+def _check_issue(lifted, target, design):
+    """Check the minimum issue distances for the executed path, without credit for memory stalls."""
     program, status = lifted["program"], lifted["status"]
     if (program["kind"] != "words" or program["entry"] != 0 or program.get("buffers") or program["registers"]
             or status["reason"] != "ecall" or status["truncated"] or status["assumptions"]
@@ -261,9 +262,31 @@ def bind(lifted, target, directory, *, emitter, compile_input=None):
             or target.machine.pc_unit != "word" or target.machine.delay_slots != 1 or not target.machine.reset_zero):
         raise ValueError("expected a spec and RTL binding with reset and one delay slot")
     abi = target.spec["word_image"]
-    design = load_design(Path(target.spec["path"]))
     if design.sha256 != target.spec["sha256"]:
         raise ValueError("design changed after the lift")
+    timing = design.software.get("timing", {})
+    if timing.get("register_holds"):
+        events = lifted["events"]
+        commands = ((target.layouts[e["name"]].spec, e["fields"]) for e in events)
+        for _ in schedule(design.isa, commands, timing=timing, steps=(e["step"] for e in events)):
+            pass
+    return abi, design.isa["controllers"][abi["wait"]]
+
+
+def check_image(program, target, design):
+    """Check a bounded raw image before simulation, without a compiler-supplied timing proof."""
+    from .lifting import lift
+
+    lifted = lift(program, target, budget=100_000, max_events=100_000)
+    abi, controller = _check_issue(lifted, target, design)
+    _dma_schedule(lifted["events"], None, abi, controller)
+
+
+def bind(lifted, target, directory, *, emitter, compile_input=None):
+    """Validate the timed physical schedule, then join dynamic commands by word PC."""
+    design = load_design(Path(target.spec["path"]))
+    abi, controller = _check_issue(lifted, target, design)
+    program = lifted["program"]
     root = Path(directory).resolve(strict=True)
     binary = program["sha256"]
     if (root / "compile.json").exists():
@@ -283,7 +306,6 @@ def bind(lifted, target, directory, *, emitter, compile_input=None):
         raise ValueError("emitter changed or the published physical program differs from its re-emission")
     rows = _verify_map(word_map, physical, image.words, target, design)
     sites = {site["pc"]: int(site["word"], 16) for site in lifted["sites"]}
-    controller = design.isa["controllers"][abi["wait"]]
     transfers, dma = _dma_schedule(lifted["events"], buffers, abi, controller)
     tensors = {row["event"]: [row["tensor"]] for row in transfers}
     occurrences = []
