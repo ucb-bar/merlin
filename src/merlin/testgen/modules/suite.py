@@ -88,7 +88,7 @@ def _products(design, mapping, workload, folder, signature, recipe):
     from m2m.workload import load_workload
 
     from merlin.compiler.interface.tiles import reference_recipe
-    from merlin.compiler.quantization.torchao import PRODUCTS, module_quantizer
+    from merlin.compiler.quantization.torchao import is_product, module_quantizer
     from merlin.contracts.dialects.virtual import is_anchored
     from merlin.testgen.workload.pytorch_corpus import capture_cases
     from merlin.testgen.workload.study_quantization import _export_authored
@@ -98,7 +98,7 @@ def _products(design, mapping, workload, folder, signature, recipe):
     cases, comparisons = [], {}
     for program in load_workload(workload).build():
         model = torch.export.export(program.module, program.inputs)
-        if not any(node.target in PRODUCTS for node in model.graph.nodes):
+        if not any(map(is_product, model.graph.nodes)):
             if cases:
                 raise ValueError("a module sweep must use the same quantization contract throughout")
             return None, {}

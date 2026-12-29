@@ -106,14 +106,14 @@ def test_module_uses_the_bound_quantizer_and_cached_interface(tmp_path, monkeypa
     design = load_design(repo_root() / "examples/designs/atlas/spec")
     views = ("software", "numerics", "configuration", "isa", "application")
     design = replace(design, **{key: dict(getattr(design, key), target="laboratory") for key in views})
-    names = ["relu_feed_forward", "attention_scores", "scaled_dot_product_attention", "dot_relu_add"]
+    names = ["relu_feed_forward", "attention_scores", "scaled_dot_product_attention", "dot_relu_add", "pointwise_conv"]
     variant = "tile_dynamic" if mapping == "mxu1_matmul" else "tensor"
     with pytest.raises(ValueError, match="recipe"):
         run_modules(design, tmp_path / "invalid", names=names, mapping=mapping, recipe="unknown")
     for folder in (tmp_path / "first", tmp_path / "again"):
         report = run_modules(design, folder, names=names, mapping=mapping, recipe=variant)
         assert report["summary"]["checked_with_dispatch"] == len(names)
-        for name, count in zip(names, [4, 1, 4, 1], strict=True):
+        for name, count in zip(names, [4, 1, 4, 1, 2], strict=True):
             row = report["modules"][name]
             assert row["source"] == "torchao"
             assert {key: value for key, value in row["checked_placements"].items()
