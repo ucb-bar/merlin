@@ -104,7 +104,8 @@ def test_an_author_with_the_library_reads_the_offered_entries_and_not_the_planne
     assert all(readable(path, False) for path in withheld)  # a run that starts from the generated compiler reads it
 
 
-def test_an_author_reads_its_design_and_its_run_and_nothing_else_around_them(tmp_path, monkeypatch):
+@pytest.mark.parametrize("profile", ["dispatch", None])
+def test_an_author_reads_its_design_and_its_run_and_nothing_else_around_them(tmp_path, monkeypatch, profile):
     import tempfile
     from dataclasses import replace
 
@@ -123,13 +124,27 @@ def test_an_author_reads_its_design_and_its_run_and_nothing_else_around_them(tmp
     (root / ".env").write_text("MERLIN_AGENT_DENY=/vendor/kernels\n")
     monkeypatch.setenv("MERLIN_AGENT_DENY", "/launcher/list")
     monkeypatch.setattr(tempfile, "tempdir", str(task / "scratch"))
-    config = replace(_config(tmp_path, "author"), compiler_profile="dispatch", run_dir=run, inputs={"DESIGN": spec})
+    output = task / "build"
+    tools = output / "venv"
+    tools.mkdir(parents=True)
+    monkeypatch.setenv("MERLIN_OUT_ROOT", str(output))
+    monkeypatch.setattr(sys, "prefix", str(tools))
+    private = output / "baseline"
+    private.mkdir()
+    (private / "program.bin").touch()
+    config = _config(tmp_path, "author")
+    (run / "scratch").mkdir()
+    config = replace(config, compiler_profile=profile, oot=replace(config.oot, author_lowering=True),
+                     run_dir=run, workspace=run / "workspace", inputs={"DESIGN": spec},
+                     private_inputs=(private / "summary.json",))
     hidden = set(hidden_paths(config))
 
     def readable(path):
         return not hidden & {path, *path.parents}
 
-    assert all(readable(path) for path in (spec, run, task / "scratch"))
+    assert all(readable(path) for path in (spec, run, run / "scratch", task / "scratch", tools))
+    assert not readable(run / "rounds")
+    assert not readable(private / "program.bin")
     assert not any(readable(path) for path in (*others, project / "paper.pdf"))
     assert {Path("/vendor/kernels"), Path("/launcher/list")} <= hidden  # the checkout's list and the launcher's
 
