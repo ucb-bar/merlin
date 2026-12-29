@@ -1,4 +1,4 @@
-"""Which unit runs each contraction, and what stays on the host.
+"""Which unit runs each contraction and linear region, and what stays on the host.
 
 Legality is Merlin's: for every unit (a design description), shared discovery
 (``merlin.compiler.discovery.discover``) matches the regions that unit can run exactly.

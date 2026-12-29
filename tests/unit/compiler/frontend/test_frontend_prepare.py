@@ -243,7 +243,7 @@ def test_noncanonical_integer_contraction_is_refused(bundle_copy):
 
 
 @pytest.mark.parametrize("element,widen", [("i8", None), ("i32", None), ("i64", None), ("i8", "extui")])
-def test_other_integer_products_stay_on_the_host_beside_a_dispatched_one(authored_bundle, element, widen):
+def test_other_integer_products_stay_on_the_host_when_no_region_mapping_is_declared(authored_bundle, element, widen):
     import numpy as np
 
     from merlin.api import lower

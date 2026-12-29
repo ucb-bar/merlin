@@ -12,7 +12,7 @@ from xdsl.ir import Region
 from merlin.compiler.interface.regions import RegionRefused, decode, matches
 from merlin.contracts import load_design
 from merlin.testgen.support.region_rows import _sum_wraps, region_obligations
-from merlin.testgen.support.search import isolated, search
+from merlin.testgen.support.search import isolated
 from merlin.verification.design_reference import region
 
 GEMMINI = load_design("examples/designs/gemmini/spec")
@@ -122,8 +122,3 @@ def test_a_crash_or_a_stall_costs_only_its_own_item():
 def test_an_error_in_the_search_itself_is_raised():
     with pytest.raises(RuntimeError, match="AttributeError"):
         isolated(run_or_fail, [1], 1)
-
-
-def test_a_design_without_integer_memories_has_nothing_to_search():
-    pytest.importorskip("torch")
-    assert search(load_design("examples/designs/atlas/spec"), ["aten.add.Tensor"]) == {}

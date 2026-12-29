@@ -15,7 +15,6 @@ from collections import Counter
 from functools import partial
 from pathlib import Path
 
-import numpy as np
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves, tree_map
@@ -25,7 +24,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import ALLOWED_ELEMENTS
 
 from .programs import mlir_verifier, refused_by_mlir
-from .registry import CONSTANTS, Unfillable, _bind, _constant, candidate_calls, probe_shapes, resolve
+from .registry import Unfillable, _bind, _constant, candidate_calls, probe_shapes, resolve
 from .search import isolated
 
 TYPES = (torch.float32, torch.int64, torch.bool)

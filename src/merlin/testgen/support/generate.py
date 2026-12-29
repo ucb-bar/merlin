@@ -847,7 +847,6 @@ def _index(report):
         (
             "A match means that the imported call decodes to a declared region or matrix mapping. "
             "PyTorch on the CPU, the interpreted MLIR and the design reference return equal results for it. "
-            "The cases below keep a few overloads for each way of reaching a mapping. "
             "Cases that import to the same program with the same values share a directory. "
             "In `A -> B`, B reads the result of A, rescaled and saturated to narrow integers. "
             "Device execution is unverified."

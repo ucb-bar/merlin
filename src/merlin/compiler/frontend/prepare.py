@@ -15,7 +15,7 @@ Rules (E: refuse, W: report):
            explicit authored extensions, and the element types declared by bound tiles
     C07 E  the module verifies; printing is deterministic and round-trips
     C08 E  arguments and results match the bundle's bound tensors
-    C09 W  integer multiply-accumulates that are not canonical i8 x i8 -> i32 contractions; the host runs them
+    C09 W  integer multiply-accumulates that are not canonical i8 x i8 -> i32 contractions
     C10 E  integer contractions match the capture (int8: integerized count; fp32: none;
            as authored: the census count, which includes other i8 x i8 -> i32 products)
     C11 W  integer contraction operands come from a quantize or an i8 weight argument
@@ -175,7 +175,7 @@ def _structure_rules(module: ModuleOp, program: Program, checker: _Checker, *, r
                 bad_slices.append(op)
     checker.check("C18", "E", bad_slices, "static slice arrays shorter than the source rank")
     checker.check("C09", "W", [op for op in module.walk() if ir.integer_reduction(op) and not ir.integer_contraction(op)],
-                  "integer multiply-accumulates the host runs: not canonical i8 x i8 -> i32 contractions")
+                  "integer multiply-accumulates that are not canonical i8 x i8 -> i32 contractions")
     reductions = Counter()
     for op in module.walk():
         if (op.name == "linalg.generic" and "reduction" in str(op.iterator_types)

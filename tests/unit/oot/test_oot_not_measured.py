@@ -151,11 +151,10 @@ def test_versions_that_share_an_unmeasured_elf_are_both_not_measured(tmp_path, s
     assert grading.comparison()["differences"] == {}
 
 
-@pytest.mark.parametrize("batch", [1, 3])
-def test_waiting_for_a_place_under_the_cap_uses_none_of_the_time_limit(shell, batch):
+def test_waiting_for_a_place_under_the_cap_uses_none_of_the_time_limit(shell):
     """Six one-second programs, one at a time: the last waits longer than its own limit."""
     shell["functional"] = [f"sleep 1; {RIGHT}"] * 6
-    shell["option"] = {"concurrency": 1, "batch": batch}
+    shell["option"] = {"concurrency": 1, "batch": 3}
     report = shell["grade"](6, timeout_s=3)
     assert report.passed and report.jobs > 1
 

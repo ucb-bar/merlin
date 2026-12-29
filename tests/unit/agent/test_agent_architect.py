@@ -595,7 +595,7 @@ def operator_check(tmp_path, functional, monkeypatch):
                            bundle=bundle)
 
 
-def test_the_authors_operator_check_is_the_operator_gate(operator_check, capsys):
+def test_the_authors_operator_check_is_the_operator_gate(operator_check):
     from merlin.oot.cli import main
 
     code, reply = operator_check.check("all")

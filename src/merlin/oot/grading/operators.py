@@ -58,8 +58,8 @@ def check_operators(repo, derived, core, out, *, device=None, design=None, sims=
             raise ValueError(f"no verdict for {sorted(missing)}: {verdict['checks'][:1]}")
         return found
 
-    def on_cpu(name, place, bundle=core / "programs", corrupt=False):
-        single = _single(bundle, name, place / "bundle", corrupt=corrupt)
+    def on_cpu(name, place, corrupt=False):
+        single = _single(core / "programs", name, place / "bundle", corrupt=corrupt)
         return _host_problem(single, name, place / "run", options)
 
     names = {name for cases in covered.values() for name, _ in cases if name}

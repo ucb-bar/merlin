@@ -12,7 +12,7 @@ intake          admit and prepare the bundle (``merlin.compiler.frontend``)     
 normalize       exact cleanup every program receives (``merlin.compiler.normalize``)  Merlin
 transform       exact library passes from ``TRANSFORMS``                        the plan: which, order, options
 cleanup         unread values, duplicate work and loop-invariant host scalars   Merlin
-place           legal alternatives per contraction site, per unit               Merlin (legality), the plan (choice)
+place           legal alternatives per site, per unit                           Merlin (legality), the plan (choice)
 materialize     each placed region becomes a dispatch; residency intent         Merlin
 emit            the interface rules (``merlin.compiler.interface.verify``)             Merlin
 check           independent interpreter: bit-exact with the prepared program    Merlin

@@ -535,7 +535,7 @@ def test_the_costliest_programs_start_first_and_results_keep_their_order(monkeyp
     assert execution.expected_costs(programs) == [9.0, 1.0, 4.0]  # history for all: the seconds they took
 
 
-def test_forked_workers_run_at_once_and_only_their_results_come_back(tmp_path, monkeypatch):
+def test_forked_workers_run_at_once_and_only_their_results_come_back(monkeypatch):
     import multiprocessing
 
     monkeypatch.setattr(execution, "_can_fork", lambda: True)
