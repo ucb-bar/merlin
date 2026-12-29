@@ -1,10 +1,10 @@
 """Encode resolved command probes for a direct RV32 word stream with channel waits."""
 
 from merlin.contracts.isa.encoding import encode
+from merlin.contracts.isa.setting_effects import schedule
 
 
-def image(isa, steps):
-    """Build a serialized diagnostic image. Requires an interlocked device and zero domain offsets."""
+def _words(isa, steps):
     modes = {m["id"]: m for m in isa["instructions"]}
     rv = {r["scalar"]["operation"]: r for r in modes.values() if r.get("scalar", {}).get("isa") == "riscv"}
     if isa["xlen"] != 32 or not {"lui", "addi", "ecall"} <= rv.keys():
@@ -12,11 +12,6 @@ def image(isa, steps):
     regfile, = {r["register_file"] for r in rv["addi"]["register_operands"]}
     waits = {name: (wait, rule["channel"]) for wait, rule in isa.get("controllers", {}).items()
              if rule["kind"] == "wait" for name in rule["issues"]}
-    data = bytearray()
-
-    def emit(mode, values):
-        data.extend(encode(modes.values(), mode["id"], values).to_bytes(4, "little"))
-
     for step in steps:
         for name, fields in step:
             mode = modes[name]
@@ -34,15 +29,60 @@ def image(isa, steps):
                 if operand["access"] != "read" or not 0 <= value < 1 << 32:
                     raise ValueError("expected an unsigned scalar input")
                 index += 1
-                emit(rv["lui"], dict(rd=index, upper_immediate=((value + 2048) >> 12) & 0xfffff))
-                emit(rv["addi"], dict(rd=index, rs1=index, immediate=value & 4095))
+                yield rv["lui"]["id"], {"rd": index, "upper_immediate": ((value + 2048) >> 12) & 0xfffff}
+                yield rv["addi"]["id"], {"rd": index, "rs1": index, "immediate": value & 4095}
                 args[field] = index
-            emit(mode, args)
+            yield name, args
             if name in waits:
                 wait, channel = waits[name]
-                emit(modes[wait], {channel: fields[channel]})
-    emit(rv["ecall"], {})
-    return bytes(data)
+                yield wait, {channel: fields[channel]}
+    yield rv["ecall"]["id"], {}
+
+
+def _encode(isa, words):
+    return b"".join(encode(isa["instructions"], name, fields).to_bytes(4, "little") for name, fields in words)
+
+
+def image(isa, steps):
+    """Build a serialized diagnostic image. Requires an interlocked device or explicit spacing."""
+    return _encode(isa, _words(isa, steps))
+
+
+def delay(isa, cycles):
+    """Spend this many cycles, including issue of the gap instruction itself."""
+    if cycles < 1:
+        raise ValueError("the gap instruction itself takes one cycle")
+    gap, = [m for m in isa["instructions"] if m.get("issue_effect", {}).get("kind") == "issue_gap"]
+    return gap["id"], {gap["issue_effect"]["count"]: cycles - 1}
+
+
+def issue_cases(design, steps):
+    """Serialize at the earliest legal issue. Vary one constrained command at a time."""
+    isa, timing = design.isa, design.software["timing"]
+    if timing["issue_period"] != 1:
+        raise ValueError("cycle boundary probes require single-cycle issue")
+    words = list(_words(isa, steps))
+    starts = schedule(isa, words, interlocked=True, timing=timing)
+    gaps = {i: row["stalls"] for i, row in enumerate(starts) if row["stalls"]}
+
+    def build(index=None, offset=0):
+        result = []
+        for i, op in enumerate(words):
+            gap = gaps.get(i, 0) + (offset if i == index else 0)
+            if gap:
+                result.append(delay(isa, gap))
+            result.append(op)
+        return _encode(isa, result)
+
+    yield None, 0, build()
+    scalar = {m["id"] for m in isa["instructions"] if m.get("scalar", {}).get("isa") == "riscv"}
+    previous = None
+    for index, (name, _) in enumerate(words):
+        if index in gaps:
+            for offset in (-1, 1):
+                yield (previous, name), offset, build(index, offset)
+        if name not in scalar:
+            previous = name
 
 
 def export(isa, program, out):

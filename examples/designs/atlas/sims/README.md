@@ -60,3 +60,55 @@ The `atlas-arc` model is a fresh elaboration (`5a0e200a`). It was built from atl
 Both Penguin options pin `6184baa`. The compiler pilot's `2bfb6b41` is 10 commits ahead of it and changes no `rtl-math` file.
 
 Run `merlin oot sims --check` to see each option and its pin state.
+
+## AtlasCore register and numerical checks
+
+For the selected `atlas-npu` revision `0079c054`, build the standalone bench from
+the same AtlasCore FIRRTL used for extraction. The source digest below is for
+the reviewed elaboration. The test requires Verilator assertions. The example
+used firtool 1.75.0 and Verilator 5.022.
+
+```sh
+echo "bbb97b390962601169460912b4f7ad70dc8fca8442c5624230a36e3fd2b43473  $ATLAS_FIR" | sha256sum -c -
+bench="$PWD/examples/designs/atlas/sims/atlas_core.cc"
+build=$(mktemp -d)
+firtool "$ATLAS_FIR" --disable-annotation-unknown --split-verilog -o "$build"
+(cd "$build" && verilator --cc --exe --build --assert -Wno-fatal --top-module AtlasCore \
+    -j 3 -f filelist.f "$bench" -o "$build/atlas-core")
+export MERLIN_ATLAS_CORE="$build/atlas-core"
+export MERLIN_ATLAS_CORE_SHA256=$(sha256sum "$MERLIN_ATLAS_CORE" | cut -d' ' -f1)
+(ulimit -c 0 && python -m pytest -q tests/integration/designs/atlas/test_rtl_issue.py)
+```
+
+The bench checks the complete guarded frame, including the signed BF16
+matrix readout and the vector output. It times device execution from
+start through halt and DMA drain. Its TileLink responder accepts requests
+four cycles out of seven and replies in order after at least three to six
+cycles. This is one memory scenario. Instruction upload and the host CPU
+are outside that timer.
+
+### Software issue rules
+
+`ScalarCore.scala:13–27,223–248,282–317` requires software to avoid hazards.
+A distance counts **issue to issue**. A scalar instruction occupies one
+cycle, `DELAY n` adds n more, and a channel wait can take additional cycles
+depending on outstanding DMA. A DMA wait on one channel establishes no
+completion on another. Scalar halt alone promises no DMA drain.
+
+| Producer and consumer on the selected 32-row build | Minimum issue distance | RTL basis |
+|---|---:|---|
+| Weight push to product on the same slot | 1 on MXU0, 32 on MXU1 | SystolicArraySequencer streams rows. InnerProductTreesSequencer excludes an active fill. |
+| Product to BF16 pop of the same accumulator | 64 on MXU0, 4 on MXU1 | The sequencers check the first row of writeback. Later rows stream behind it. |
+| BF16 pop to a reader of either output register | 33 | Each sequencer writes a pair for 32 rows. AtlasCore.scala:238–261 joins the busy masks. |
+| ReLU, add, subtract or multiply to store of either output register | 66 | VectorFSM.scala:200–218,442–481 retains the pair through the final write of 64 beats. |
+| VLOAD to a reader or another VLOAD, VSTORE to another VSTORE | 35 | LSU.scala:193–203,322–325 includes the response stages. |
+
+The MXU pairs can wrap from bank 63 to 0. VPU pairs must be even-aligned.
+`SELI` and `SELD` write the 32 scale slots. The names at 0x860–0x87f in
+`ScalarISA.scala` have no corresponding scale decode in `CSRFile.scala`.
+
+The distances are necessary for these dependencies, and other resources
+can delay issue further. A measured elapsed time from Penguin or Verilator
+is specific to the implementation and memory model. In particular, Penguin
+6184baa9 accepted several one-cycle-early MREG reads that failed RTL
+assertions. Use the RTL controls when qualifying a schedule.

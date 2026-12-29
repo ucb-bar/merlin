@@ -8,12 +8,50 @@ import numpy as np
 import pytest
 
 from merlin.contracts import load_design
+from merlin.contracts.isa.encoding import decode
 from merlin.testgen.qualification import panel
+from merlin.testgen.qualification.dependencies import matrix_chains
+from merlin.testgen.qualification.native import issue_cases
 from merlin.verification import reference
 from merlin.verification.numerical import FloatPolicy
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = ROOT / "tests/fixtures/frontend/fp32"
+
+
+def test_register_probes_follow_renamed_stages_holds_and_capacity():
+    design = load_design(ROOT / "examples/designs/atlas/spec")
+    for view in (design.software, design.numerics, design.isa, design.application, design.configuration):
+        view["target"] = "quartz"
+    isa, sw = design.isa, design.software
+    modes = {row["id"]: row for row in isa["instructions"]}
+    modes["VRELU"]["id"] = "CLAMP"
+    sw["elementwise_mappings"]["relu"]["instruction"]["id"] = "CLAMP"
+    holds = sw["timing"]["register_holds"]
+    holds["CLAMP"] = holds.pop("VRELU")
+    holds["CLAMP"]["destination"] = 15
+    isa["state"]["mreg"]["count"] = 12
+    sw["dataflow"]["edges"] = [["tree", "vpu"]]
+    chains = list(matrix_chains(design, 0x10000, high=True))
+    assert {mapping for mapping, _, _ in chains} == {"mxu1_matmul"}
+    steps, = [steps for _, lane, steps in chains if lane == "relu"]
+    assert ("CLAMP", {"source": 10, "destination": 8}) in [op for step in steps for op in step]
+    # Count the scalar setup words in the actual image, independently of the scheduler.
+    distances = []
+    for edge, offset, image in issue_cases(design, steps):
+        if edge not in (None, ("CLAMP", "VSTORE")):
+            continue
+        words = [decode(isa["instructions"], int(word)) for word in np.frombuffer(image, "<u4")]
+        start = next(i for i, (name, _) in enumerate(words) if name == "CLAMP")
+        stop = next(i for i, (name, _) in enumerate(words) if name == "VSTORE")
+        cycles = stop - start + sum(f["cycles"] for n, f in words[start:stop] if n == "DELAY")
+        distances.append((offset, cycles))
+    assert sorted(distances) == [(-1, 14), (0, 15), (1, 16)]
+    isa["state"]["mreg"]["count"] = 5
+    with pytest.raises(ValueError, match="insufficient registers"):
+        next(matrix_chains(design, 0x10000))
+    sw["dataflow"]["edges"] = []
+    assert not list(matrix_chains(design, 0x10000))
 
 
 def test_cached_programs_are_rescored_and_compared_to_other_splits(tmp_path, monkeypatch):
