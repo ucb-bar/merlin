@@ -4,7 +4,7 @@ from merlin.contracts.isa.encoding import encode
 from merlin.contracts.isa.setting_effects import schedule
 
 
-def _words(isa, steps):
+def _words(isa, steps, omit_wait):
     modes = {m["id"]: m for m in isa["instructions"]}
     rv = {r["scalar"]["operation"]: r for r in modes.values() if r.get("scalar", {}).get("isa") == "riscv"}
     if isa["xlen"] != 32 or not {"lui", "addi", "ecall"} <= rv.keys():
@@ -12,6 +12,7 @@ def _words(isa, steps):
     regfile, = {r["register_file"] for r in rv["addi"]["register_operands"]}
     waits = {name: (wait, rule["channel"]) for wait, rule in isa.get("controllers", {}).items()
              if rule["kind"] == "wait" for name in rule["issues"]}
+    omitted = False
     for step in steps:
         for name, fields in step:
             mode = modes[name]
@@ -35,7 +36,15 @@ def _words(isa, steps):
             yield name, args
             if name in waits:
                 wait, channel = waits[name]
-                yield wait, {channel: fields[channel]}
+                if name == omit_wait:
+                    if omitted:
+                        raise ValueError("expected one wait to omit")
+                    omitted = True
+                    yield rv["addi"]["id"], {"rd": 0, "rs1": 0, "immediate": 0}
+                else:
+                    yield wait, {channel: fields[channel]}
+    if omit_wait is not None and not omitted:
+        raise ValueError("no matching wait to omit")
     yield rv["ecall"]["id"], {}
 
 
@@ -45,7 +54,7 @@ def _encode(isa, words):
 
 def image(isa, steps):
     """Build a serialized diagnostic image. Requires an interlocked device or explicit spacing."""
-    return _encode(isa, _words(isa, steps))
+    return _encode(isa, _words(isa, steps, None))
 
 
 def delay(isa, cycles):
@@ -56,12 +65,16 @@ def delay(isa, cycles):
     return gap["id"], {gap["issue_effect"]["count"]: cycles - 1}
 
 
-def issue_cases(design, steps):
-    """Serialize at the earliest legal issue. Vary one constrained command at a time."""
+def issue_cases(design, steps, *, omit_wait=None):
+    """Serialize at the earliest legal issue. Vary one constrained command at a time.
+
+    Count actual scalar setup and waits. Replace a requested wait with a one-word
+    no-op so the completion control changes no other issue position.
+    """
     isa, timing = design.isa, design.software["timing"]
     if timing["issue_period"] != 1:
         raise ValueError("cycle boundary probes require single-cycle issue")
-    words = list(_words(isa, steps))
+    words = list(_words(isa, steps, omit_wait))
     starts = schedule(isa, words, interlocked=True, timing=timing)
     gaps = {i: row["stalls"] for i, row in enumerate(starts) if row["stalls"]}
 
@@ -75,6 +88,8 @@ def issue_cases(design, steps):
         return _encode(isa, result)
 
     yield None, 0, build()
+    if omit_wait is not None:
+        return
     scalar = {m["id"] for m in isa["instructions"] if m.get("scalar", {}).get("isa") == "riscv"}
     previous = None
     for index, (name, _) in enumerate(words):

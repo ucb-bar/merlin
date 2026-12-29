@@ -47,6 +47,8 @@ def test_register_probes_follow_renamed_stages_holds_and_capacity():
         cycles = stop - start + sum(f["cycles"] for n, f in words[start:stop] if n == "DELAY")
         distances.append((offset, cycles))
     assert sorted(distances) == [(-1, 14), (0, 15), (1, 16)]
+    with pytest.raises(ValueError, match="no matching wait"):
+        next(issue_cases(design, steps, omit_wait="CLAMP"))
     isa["state"]["mreg"]["count"] = 5
     with pytest.raises(ValueError, match="insufficient registers"):
         next(matrix_chains(design, 0x10000))
