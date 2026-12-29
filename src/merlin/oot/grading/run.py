@@ -189,6 +189,9 @@ def inputs_for(params: list[Param], seed: int, index: int, *, bound: int = 2**20
         if p.element in FLOATS:
             arrays.append(rng.standard_normal(size=p.shape).astype(reference.storage_dtype(p.element)))
             continue
+        if p.element == "i1":
+            arrays.append(rng.integers(0, 2, size=p.shape).astype(bool))
+            continue
         info = np.iinfo(reference.storage_dtype(p.element))
         low, high = max(info.min, -bound), min(info.max, bound)
         arrays.append(rng.integers(low, high, size=p.shape, endpoint=True, dtype=info.dtype))
@@ -743,7 +746,18 @@ def _key(identity: dict, program: Program, index: int, seed: int) -> str:
     return cache.key(program.name, {**identity, "program": program.text, "index": index, "seed": seed})
 
 
-def _reused(key: str) -> Outcome | None:
+def _engine_identity(report: RunReport, engine: Engine, isa: str | None, timeout_s: float) -> dict | None:
+    """What, besides the ELF, decides an execution; None when it must run again (as for :func:`_identity`)."""
+    build = report.engine_build or {}
+    if not build.get("pinned") or "1" in (os.environ.get("MERLIN_FINAL"), os.environ.get(FRESH_ENV)):
+        return None
+    from merlin.oot.repository.versions import SNAPSHOT_IGNORE
+
+    return {"engine": engine.name, "build": build, "run": engine.option.run, "isa": isa, "timeout_s": timeout_s,
+            "code": cache.tree_digest(Path(__file__).parents[1] / "engines", ignore=SNAPSHOT_IGNORE)}
+
+
+def _reused(key: str, same: str = "compiler, program") -> Outcome | None:
     entry = cache.lookup("runs", key)
     if entry is None:
         return None
@@ -752,7 +766,7 @@ def _reused(key: str) -> Outcome | None:
     except (OSError, ValueError):
         return None
     saved = raw.get("seconds", 0.0)
-    note = f" (reused: same compiler, program and engine build; {saved:.1f}s saved)"
+    note = f" (reused: same {same} and engine build; {saved:.1f}s saved)"
     return Outcome(**{**raw, "reused": True, "pruned": True, "seconds": 0.0, "detail": raw.get("detail", "") + note})
 
 

@@ -18,7 +18,7 @@ from merlin.agent import Architect, ConfigError, Experiment, RunError, StopReaso
 from merlin.agent.architect import bindings, hidden_paths, resolve_grant, tool_input_problems
 from merlin.agent.codex import TurnStatus, Usage
 from merlin.agent.codex.tools import SKILLS_DIR
-from merlin.agent.config import Objective
+from merlin.agent.config import Objective, Seed
 from merlin.agent.nodes.steps.grade import Grade
 from merlin.agent.nodes.tools import TOOLS
 from merlin.agent.nodes.tools.broker import Broker, _run as run_tool
@@ -26,6 +26,7 @@ from merlin.agent.prices import Price
 from merlin.agent.state import RoundRecord, RunState
 from merlin.agent.subagents import REPORT_SCHEMA, REVIEW_SCHEMA
 from merlin.common.digest import sha256_file
+from merlin.oot.repository import versions
 from merlin.oot.repository.prepared_kernels import fingerprint
 
 
@@ -518,6 +519,18 @@ def test_the_author_is_not_given_the_run_directory(tmp_path, functional, runner)
     assert run / "rounds" in author.deny_read and author.temp == config.run_dir / "scratch"
 
 
+def test_a_seeded_run_gets_its_own_operator_tests_and_not_those_of_the_seed(tmp_path, functional):
+    config, _ = functional
+    old = tmp_path / "old"
+    (old / "tests/capsules/operators/tests/case-009").mkdir(parents=True)
+    (old / "tests/capsules/operators/tests/case-009/program.mlir").write_text("old")
+    versions.init(tmp_path / "seed/oot.git")
+    versions.commit(tmp_path / "seed/oot.git", old, "old")
+    config = dataclasses.replace(config, seed=Seed(tmp_path / "seed"))
+    Architect(config, runners={"author": ScriptedRunner(config.workspace, [])})._init_workspace(RunState("functional"))
+    assert [case.name for case in (config.workspace / "tests/capsules/operators/tests").iterdir()] == ["case-000"]
+
+
 @pytest.mark.parametrize("mistake", ["unset", "empty", "a seeded public suite", "no seed", "absent"])
 def test_a_run_without_a_seeded_draw_is_refused(tmp_path, functional, monkeypatch, mistake):
     config, support = functional
@@ -554,7 +567,7 @@ def operator_check(tmp_path, functional, monkeypatch):
     bundle = support / "programs"
     for directory, names in ((bundle, "abc"), (tmp_path / "draw/programs", "xyz")):
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "bundle.json").write_text(json.dumps({"programs": [{"name": name} for name in names]}))
+        (directory / "bundle.json").write_text(json.dumps({"programs": [{"name": name, "slow": name == "b"} for name in names]}))
     arch = Architect(config, runners={"author": ScriptedRunner(config.workspace, [])})
     arch.run_dir.mkdir()
     server, = arch._sessions(RunState("functional"))["author"].toolset.mcp
@@ -567,7 +580,9 @@ def operator_check(tmp_path, functional, monkeypatch):
         names = [name for name in names if program is None or name in program]
         graded.append((repo, bundle, names, options))
         checks = [{"name": name, "passed": name not in wrong, "detail": wrong.get(name, "")} for name in names]
-        return {"passed": all(c["passed"] for c in checks), "summary": "", "checks": checks}
+        cycles = {name: 100 * i for i, name in enumerate(names)}
+        return {"passed": all(c["passed"] for c in checks), "summary": "", "checks": checks,
+                "metrics": {"cycles_by_program": cycles}}
 
     monkeypatch.setattr("merlin.oot.grading.phase.qualify_phase", qualify_phase)
 
@@ -585,6 +600,7 @@ def test_the_authors_operator_check_is_the_operator_gate(operator_check, capsys)
 
     code, reply = operator_check.check("all")
     assert code == 1 and reply["failing"] == operator_check.wrong
+    assert list(reply["most_cycles"].items()) == [("c", 200), ("a", 0)]
     (tier,) = [t for t in operator_check.arch.config.tiers if t.name == "operators"]
     assert main([*tier.argv[3:], str(operator_check.arch.config.workspace)]) == 0
     assert operator_check.graded[0] == operator_check.graded[1]

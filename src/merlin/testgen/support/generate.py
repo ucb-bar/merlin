@@ -33,8 +33,8 @@ from merlin.verification.design_reference import matmul
 from merlin.verification.design_reference import region as region_reference
 from merlin.testgen.support.programs import share_programs, write_programs
 from merlin.testgen.support.search import (
-    LIMIT_ELEMENTS, classify_region, eager, exact as _exact, fresh_draws, isolated, limit_witnesses, probe_types,
-    program, search,
+    LIMIT_ELEMENTS, classify_region, eager, exact as _exact, fresh_draws, isolated, large_witnesses, limit_witnesses, probe_types,
+    program, rounded, search,
 )
 
 STAGES = [
@@ -326,7 +326,15 @@ def _witness(root, design, item, rounding=None, backend=None):
         "quantized": compute.is_floating_point, "batched": any(a.ndim > 2 for a in arrays),
         "input_shapes": [list(a.shape) for a in arrays], "device_execution": "unverified",
         "hidden": record.get("hidden", []), "proves": record.get("proves", []),
+        # Each result has every bit of a float, which takes too long on a cycle-accurate simulator.
+        "slow": bool(record["past"]) and record["form"] in ("returned", "boundary"),
     }
+    if "host_only" in record:
+        row["host_only"] = record["host_only"]
+    low, high = signed_bounds(narrow)
+    numbers = [value for value in (*call.args, *dict(call.kwargs).values()) if isinstance(value, (int, float))]
+    if "terms" not in record and compute.is_floating_point and not all(low <= number <= high for number in numbers):
+        row["host_only"] = "scale_past_the_input_type"  # Two addends then need scales that no integer weights relate.
     expected, args = None, tuple(torch.from_numpy(a.copy()) for a in arrays)
     if row["widened"] and row["form"] == "raw" and row["source"] == "operator_family" and (window := window_of(call)):
         row["window"] = window.derive(design, row["mapping"])
@@ -385,6 +393,9 @@ def _unfit(design, module, tensors):
     return None if _left_to_host(design, module) else "has_a_mapping"
 
 
+REFUSED = "region_refused:", "result_type:"
+
+
 def _refused(root, design, item):
     """Capture case ``index`` from the first fitting call that was refused for ``reason``, and say why others did not fit."""
     import torch
@@ -394,8 +405,8 @@ def _refused(root, design, item):
     for call, compute, form in calls:
         model, arrays = program(call, getattr(torch, f"int{probe_types(design)[0]}"), compute, form)
         row = capture_operator(root, design, {
-            "overload": call.overload, "call": str(call), "form": form, "source": "refused", "host_only": reason,
-            "device_execution": "unverified",
+            "overload": call.overload, "call": str(call), "form": form, "device_execution": "unverified",
+            **({"source": "refused", "host_only": reason} if reason.startswith(REFUSED) else {"source": "wide_sum"}),
         }, model, tuple(torch.from_numpy(a.copy()) for a in arrays), arrays, index)
         if "directory" in row:
             break
@@ -406,7 +417,8 @@ def _refused(root, design, item):
 def _refused_calls(root, design, outcomes, jobs, start):
     """A case for each reason that leaves a call on the CPU, and ``{reason: {overload: why its call was not kept}}``.
 
-    The limit on host work holds for a core operation that has a mapping, so none of its calls is taken.
+    The limit on host work holds for a core operation that has a mapping, so none of its calls is taken but one. A sum of
+    wide inputs can leave the accumulator's type. That call has no mapping, but the limit holds, as sums of its bytes fit.
     """
     import torch
 
@@ -415,8 +427,10 @@ def _refused_calls(root, design, outcomes, jobs, start):
     calls = {}
     for overload, outcome in outcomes.items():
         limited = outcome["witnesses"] and torch.Tag.core in resolve(overload).tags
-        for reason, call in outcome["refused"].items() if not limited else ():
-            if reason.startswith(("region_refused:", "result_type:")):
+        for reason, call in outcome["refused"].items():
+            if limited and reason == "region_refused:no_readout" and any(slot.wide for slot in call[0].slots()):
+                calls[f"wide_sum:{overload}"] = [call]
+            elif not limited and reason.startswith(REFUSED):
                 calls.setdefault(reason, []).append(call)
     items = [(index, *item) for index, item in enumerate(sorted(calls.items()), start)]
     found = isolated(partial(_refused, root, design), items, jobs or cpu_pool.capacity(), timeout=300)
@@ -425,7 +439,7 @@ def _refused_calls(root, design, outcomes, jobs, start):
 
 
 def _telling(design, outcomes):
-    """One witness for each thing that a call proves, and the calls near a hardware limit whose worker was lost.
+    """One witness for each thing that a call proves, and the calls near a limit whose worker was lost.
 
     Calls that prove two new things go first. Then a call that crosses no limit goes if the others prove all that it does.
     """
@@ -443,8 +457,11 @@ def _telling(design, outcomes):
         for witness in found:
             keep(witness, new)
     probed = len(kept)
-    limited, lost = limit_witnesses(design, found)
-    for witness in limited:
+    # A bool or a sum of one product would stand in for the others.
+    numbers = [witness for witness in found if str(witness[1]) != "torch.bool" and "product" not in witness[2]]
+    limited, lost = limit_witnesses(design, numbers)
+    large, lost_large = large_witnesses(design, numbers)
+    for witness in limited + large:
         keep(witness)
     proves = [_proves(call, record) for call, _, record in kept]
     left = Counter(proof for proofs in proves for proof in proofs)
@@ -455,7 +472,7 @@ def _telling(design, outcomes):
     for witness, proofs in zip(kept, proves, strict=True):
         if witness:
             witness[2]["proves"] = sorted(map(str, proofs))
-    return [witness for witness in kept if witness], lost
+    return [witness for witness in kept if witness], lost + lost_large
 
 
 def _capture(root, design, kept, jobs, *, capture=_witness, start=0):
@@ -518,27 +535,34 @@ def _chain(root, design, item):
 def _proves(call, record):
     """The operator, the kind of computation that the mapping executes, and what a compiler reads it from.
 
-    A call with an extreme scalar shows only that it saturates or vanishes, so it takes the place of no other call.
+    A sum of one product takes the place of no other call, and neither does a call with an extreme scalar. Its integers only saturate or vanish, and so does a
+    boundary's float, but a returned float is exact in every bit.
     """
     overload = call.overload
-    if "extreme" in record:
-        return {("extreme", overload, *record["extreme"])} if record["form"] == "raw" else set()
     mapped = record["mapping"], record["exit"], record.get("direct", False)
+    returned = record["written_as"] if record["form"] in ("returned", "boundary") else None
+    if "extreme" in record:
+        return {"raw": {("extreme", overload, *mapped, *record["extreme"])},
+                "returned": {("extreme", *mapped, returned, *record["extreme"])}}.get(record["form"], set())
+    if "product" in record:
+        return {("product", overload, record["written_as"])}
     scales = record.get("scales", ())
-    rounds = any(abs(math.frexp(scale)[0]) != 0.5 for scale in scales)
+    rounds = rounded(record)
     return {("computes", *mapped, record["inputs"], tuple(record.get("ranks", ())),
              tuple(min(n, 2) for n in record.get("terms", ())),
              tuple(max(-2, min(w, 2)) for w in record.get("weights", ())),
              tuple((scale < 0, abs(scale) > 1) for scale in scales), record.get("relu", False)),
             ("written", *mapped, record["written_as"], rounds), ("overload", overload),
-            *(("past", *mapped, record.get("tiled"), limit) for limit in record["past"]), *([("empty", overload)] if "empty" in record else ()),
+            *(("past", *mapped, record.get("tiled"), returned, limit) for limit in record["past"]), *([("empty", overload)] if "empty" in record else ()),
             *(("told", overload, name, mapped[-1]) for name in record.get("told", ())),
             *([("wide", overload, record["written_as"])] if record["form"] == "wide" else ()),
             *([("option", overload, record["option"])] if "option" in record else ()),
-            *([("scalar", overload, *record["scalar"])] if "scalar" in record else ()),
+            *([("scalar", overload, *record["scalar"], returned)] if "scalar" in record else ()),
             *([("rank", overload, call.rank(), record["form"] == "wide")] if max(record.get("terms", (2,))) > 1 else ()),
+            *([("single", overload, record["single"])] if "terms" not in record else ()),
             *([("small", overload, record["form"] == "wide")] if record["small"] else ()),
-            *([("long", overload, record["form"] == "wide")] if record["long"] else ())}
+            *([("large", *mapped, record["form"], record["large"])] if "large" in record else ()),
+            *([("long", overload, record["form"])] if record["long"] else ())}
 
 
 def _obligations(design, mapping, raw, bindings):
@@ -878,9 +902,9 @@ def _index(report):
             if mapping.get(key):
                 lines += ["", f"{title}: {', '.join(mapping[key])}"]
     if marked := {row["directory"]: row["host_only"] for row in report["cases"] if "host_only" in row}:
-        lines += ["", "## Programs for the CPU", "", "No part of these programs has a mapping. The limits on host work do not "
-                  "apply to them, and every other rule does. The limits hold for all other programs.", "",
-                  "| Program | Why it has no mapping |", "| --- | --- |",
+        lines += ["", "## Programs for the CPU", "", "The hardware cannot compute these programs alone. The limits on host work do "
+                  "not apply to them, and every other rule does. The limits hold for all other programs.", "",
+                  "| Program | Why |", "| --- | --- |",
                   *(f"| [{directory}]({directory}/) | {reason} |" for directory, reason in marked.items())]
     if report.get("undeclared"):
         lines += ["", f"No case crosses a limit that the design does not declare: {', '.join(report['undeclared'])}"]

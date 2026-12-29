@@ -234,6 +234,34 @@ def test_unchanged_versions_reuse_their_outcomes(tmp_path, fake, monkeypatch):
     assert not any(o.reused for r in third.reports for o in r.results)
 
 
+def test_only_a_passing_execution_of_the_same_elf_is_reused(tmp_path, fake, monkeypatch):
+    from merlin.common import cache
+
+    monkeypatch.setenv(cache.ROOT_ENV, str(tmp_path / "cache"))
+    monkeypatch.delenv(execution.FRESH_ENV)
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    monkeypatch.setattr(execution, "_identity", lambda *a, **k: None)  # as for placed inputs
+
+    def ran(name, **options):
+        fake["compiled"].clear(), fake["executed"].clear()
+        options = dict(fidelity="functional", count=2, seed=5, out=tmp_path / "o", sims=tmp_path / "sims") | options
+        report = versions.grade([str(tmp_path / name)], **options).reports[0]
+        assert len(fake["compiled"]) == options["count"]  # every program is compiled again
+        return len(fake["executed"]), report
+
+    executed, first = ran("fast")
+    assert executed == 2
+    executed, again = ran("fast_copy")  # another tree that builds the same ELFs
+    assert executed == 0 and again.passed and all("same ELF" in o.detail for o in again.results)
+    assert [o.cycles for o in again.results] == [o.cycles for o in first.results]
+    assert ran("slow")[0] == 2  # another ELF
+    assert ran("fast", seed=6, count=3)[0] == 3  # new programs, as in a tier with a seed
+    assert ran("fast", timeout_s=7)[0] == ran("fast", keep=True)[0] == 2
+    assert ran("broken")[0] == ran("broken")[0] == 2
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    assert ran("fast")[0] == 2
+
+
 def test_grading_reruns_after_external_startup_header_changes(tmp_path, fake, monkeypatch):
     from merlin.runtime.toolchain import NativeToolchain
 

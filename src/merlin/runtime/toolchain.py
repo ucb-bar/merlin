@@ -118,7 +118,7 @@ class Tools:
         return self.native.cflags if self.native is not None else CFLAGS
 
     def compile_env(self) -> dict[str, str]:
-        """Put the selected tools first on ``PATH`` and expose Merlin's LLVM unless overridden."""
+        """Put Merlin's LLVM, unless overridden, and the selected tools first on ``PATH``."""
         env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
         if self.native is None:
             env["RISCV"] = str(self.bin.parent)
@@ -130,6 +130,8 @@ class Tools:
             llvm_bin = str(Path(mlir) / "bin")
         if llvm_bin:
             env["LLVM_BIN"] = llvm_bin
+            if self.native is None:  # Chipyard's tools include an older LLVM
+                env["PATH"] = f"{llvm_bin}{os.pathsep}{env['PATH']}"
         return env
 
     def child_env(self) -> dict[str, str]:

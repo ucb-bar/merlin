@@ -10,6 +10,7 @@ from merlin.oot.engines import NotMeasured
 from merlin.oot.grading import command_checks, command_rules, phase, rtlchecks
 from merlin.oot.grading.dispatch_trace import product_flow
 from tests.assertions import raises
+from tests.unit.verification.test_renamed_design import renamed
 
 DESIGN = command_rules.declared("gemmini", designs.root() / "gemmini")
 RECORDED = Path(__file__).parent / "data/rtlchecks"
@@ -49,7 +50,7 @@ def test_a_command_that_the_spec_does_not_describe_is_a_problem():
 
 
 CONFIG, MVIN, MVOUT, COMPUTE, PRELOAD = 0, 2, 3, 4, 6
-OVERWRITE = 1 << 31
+OVERWRITE, ADD = 1 << 31, 3 << 30
 
 
 def move(funct, local, *, rows=16, cols=16, rs1=0x80400000):
@@ -61,11 +62,64 @@ def reads(pitch, *, narrow=0):
     return move(CONFIG, 0) | {"rs1": 0x3F800000 << 32 | 16 << 16 | narrow << 2 | 1, "rs2": pitch}
 
 
-def loaded(*events):
+def loaded(*events, design=DESIGN):
     """The recorded program with ``events`` before its last fence. Loads read rows of 64 bytes."""
     recorded = issued()
     last = max(i for i, event in enumerate(recorded) if event["op"] == "fence")
-    return problem([*recorded[:last], {"op": "fence", "pc": 0}, reads(64), *events, *recorded[last:]])
+    return problem([*recorded[:last], {"op": "fence", "pc": 0}, reads(64), *events, *recorded[last:]], design)
+
+
+def test_two_loads_into_the_same_rows_need_a_fence_unless_both_accumulate():
+    other = 0x80410000
+    first, fence = move(MVIN, OVERWRITE | 32), {"op": "fence", "pc": 0}
+    unordered = "earlier load into it may still be running"
+    assert unordered in loaded(first, move(MVIN, ADD | 32, rs1=other))
+    assert unordered in loaded(move(MVIN, ADD | 32), move(MVIN, OVERWRITE | 32, rs1=other))
+    assert unordered in loaded(first, move(MVIN, ADD | 40, rs1=other))
+    assert unordered in loaded(move(MVIN, 32), move(MVIN, 32, rs1=other))
+    assert loaded(first, fence, move(MVIN, ADD | 32)) is None
+    assert loaded(move(MVIN, ADD | 32), move(MVIN, ADD | 32)) is None
+    assert loaded(first, move(MVIN, ADD | 48)) is None
+    assert loaded(first, move(MVIN, 32)) is None
+
+
+def test_a_store_of_the_rows_orders_the_loads_around_it():
+    first, fence = move(MVIN, OVERWRITE | 32), {"op": "fence", "pc": 0}
+    again = move(MVIN, OVERWRITE | 32, rs1=0x80410000)
+    assert loaded(first, move(MVOUT, OVERWRITE | 32, rs1=0x80500000), again, fence) is None
+    part = move(MVOUT, OVERWRITE | 32, rows=4, rs1=0x80500000)
+    assert "earlier load into it may still be running" in loaded(first, part, again, fence)
+
+
+def product(local):
+    return [move(PRELOAD, local, rs1=16 << 48 | 16 << 32), move(COMPUTE, 0xFFFFFFFF, rs1=16 << 48 | 16 << 32)]
+
+
+@pytest.mark.parametrize("design", [DESIGN, renamed(DESIGN)[0]], ids=["gemmini", "renamed"])
+def test_a_load_and_a_product_do_not_add_into_two_banks_at_once(design):
+    def loaded(*events):
+        return globals()["loaded"](*events, design=design)
+
+    mixed, fence = "the banks share one adder", {"op": "fence", "pc": 0}
+    bank = 512
+    load, other = move(MVIN, ADD), product(ADD | bank)
+    assert mixed in loaded(load, *other) and mixed in loaded(*other, load)
+    assert mixed in loaded(move(MVIN, ADD | bank - 8), *product(ADD | bank - 32))
+    assert loaded(load, fence, *other) is None and loaded(*other, fence, load) is None
+    assert loaded(load, *product(ADD | 32)) is None and loaded(*product(ADD | 32), load) is None
+    assert loaded(move(MVIN, OVERWRITE), *other) is None and loaded(load, *product(OVERWRITE | bank)) is None
+    assert loaded(load, *product(OVERWRITE), *other) is None
+    assert loaded(*other, move(MVIN, OVERWRITE | bank), load) is None
+    narrow = reads(64, narrow=1)
+    assert mixed in loaded(narrow, move(MVIN, ADD | bank - 32, cols=64), *product(ADD | bank - 112))
+    assert loaded(narrow, move(MVIN, ADD | bank - 32, cols=32), *product(ADD | bank - 112)) is None
+
+
+@pytest.mark.parametrize("activation,scale,safe", [(1, 0xBF800000, False), (1, 0x3F800000, True), (0, 0xBF800000, True)])
+def test_a_store_does_not_rectify_with_a_negative_scale(activation, scale, safe):
+    config = move(CONFIG, 0) | {"rs1": activation << 2 | 2, "rs2": scale << 32 | 16}
+    said = loaded(config, move(MVOUT, OVERWRITE, rs1=0x80500000))
+    assert said is None if safe else "rectifies before it scales" in said
 
 
 def test_only_the_bytes_that_a_command_uses_need_a_fence():

@@ -263,7 +263,7 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
 def check_structure(directory: Path | str, sources: Mapping[str, bytes] | None = None) -> str:
     """Lint the exact bytes used by the trusted importer or read them for standalone lint."""
     root = Path(directory)
-    unexpected = {p.name for p in root.iterdir()} - ENTRY_POINTS.keys() - {"__pycache__"}
+    unexpected = {p.name for p in root.iterdir()} - ENTRY_POINTS.keys() - {"__pycache__", ".claude"}
     if unexpected:
         raise ValueError(f"{root}: unexpected spec entries {sorted(unexpected)}")
     files = []

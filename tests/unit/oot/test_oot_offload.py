@@ -38,6 +38,10 @@ def test_outputs_right_without_the_accelerator_fail():
     assert (result.commands, result.right, result.total) == (12, 3, 4)
 
 
+def test_a_program_without_an_output_that_needs_a_product_fails():
+    assert not _judge("merlin-oot-offload commands=12 right=0 total=0\n").passed
+
+
 def test_outputs_that_need_the_accelerator_pass():
     result = _judge("merlin-oot-offload commands=12 right=1 total=4\n")
     assert result.passed and result.right == 1

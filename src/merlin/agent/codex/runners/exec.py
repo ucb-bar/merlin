@@ -195,7 +195,9 @@ class CodexExecRunner:
         return outcome
 
     def confined(self, argv: Sequence[str]) -> str:
-        return codex_confined(self.settings, self.workspace, argv).stdout
+        proc = codex_confined(self.settings, self.workspace, argv)
+        proc.check_returncode()
+        return proc.stdout
 
     def close(self) -> None:
         pass

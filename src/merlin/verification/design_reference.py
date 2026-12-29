@@ -58,8 +58,7 @@ def region(design, regions, inputs):
         if item.exit == "copy":
             for row, operand, column, _ in terms:
                 values[row] = columns[operand][column]
-            source = inputs[linear.operand[0]] if linear.operand.size else linear.constant
-            results.append(np.array(values, dtype=source.dtype).reshape(shape))
+            results.append(np.array(values, dtype=storage_dtype(str(item.result.element_type))).reshape(shape))
             continue
         for row, operand, column, weight in terms:
             values[row] += weight * read(operand, column)

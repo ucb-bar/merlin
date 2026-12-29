@@ -7,10 +7,13 @@ call. A program with a missing fence is therefore exact there and wrong on the h
 import subprocess
 from pathlib import Path
 
+from merlin.contracts.isa.operands import commands as forms
+from merlin.contracts.isa.operands import tiles
 from merlin.infra import spike_commands
 from merlin.oot.grading import command_checks, rtlchecks
-from merlin.oot.grading.command_checks import Check
+from merlin.oot.grading.command_checks import Check, where
 from merlin.oot.grading.host_work import replay
+from merlin.verification.command_stream import Machine
 
 LINE = 64
 
@@ -81,6 +84,62 @@ def host_order(design, events: list[dict], commands) -> Check:
                           "memory that a command accesses, and before a command loads what another one stored")
 
 
+def _local_rows(touch, *places) -> set[tuple[str, int]]:
+    return {(place.name, place.cell(r, c)[0]) for place in places if place.store for rows, columns in [touch.extent(place)]
+            for r in range(rows) for c in range(0, columns, 1 if place.transposed else place.width)}
+
+
+def accumulator_adder(design, events: list[dict], commands) -> Check:
+    """All banks of a memory share one adder, which mixes the operands of a load and a product that add at once.
+
+    One bank takes its writes in turn. Loads add one after another, and so do products. Across the two kinds, a load
+    waits for a product whose rows it uses, and a product for such a load.
+    """
+    loads = {(key.partition(".")[0], name) for key, name, _, form in forms(design.isa)
+             if any(tile["memory"] == "host" for tile in tiles(form, "reads"))}
+    by_event = {c.event: c for c in commands}
+    adding, hazards = {True: [], False: []}, []
+    for e, event in enumerate(events):
+        if event["op"] == "fence":
+            adding = {True: [], False: []}
+        if (command := by_event.get(e)) is None or not (into := command.touch.write) or not into.store:
+            continue
+        touch = command.touch
+        load = (command.name, command.form) in loads
+        rows = _local_rows(touch, *touch.reads, *touch.writes)
+        adding[not load] = [other for other in adding[not load] if other[1].isdisjoint(rows)]
+        if not into.accumulate:
+            continue
+        added = _local_rows(touch, into)
+        depth = into.store["rows"] // design.software["memories"][into.name]["banks"]
+        banks = {(name, row // depth) for name, row in added}
+        if earlier := next((other for other, _, used in adding[not load] if len(banks | used) > 1), None):
+            hazards.append((earlier, command))
+        adding[load].append((command, added, banks))
+    if not hazards:
+        return Check("accumulator_adder", "error", "pass", "no load adds into one bank while a product adds into another")
+    earlier, later = hazards[0]
+    return Check("accumulator_adder", "error", "fail", f"{len(hazards)} command(s) may add into one accumulator bank while "
+                 f"a load or a product still adds into another (first {later} after {earlier})",
+                 got=where([later for _, later in hazards]),
+                 fix_hint="the banks share one adder: put a fence between a load and a product that both accumulate into "
+                          "different banks")
+
+
+def store_activation(design, commands) -> Check:
+    """The hardware rectifies a value before it scales it, and the functional simulator after."""
+    machine, wrong = Machine(design), []
+    for command in commands:
+        for op, sources, _ in machine.effects(f"{command.name}.{command.form}", command.fields):
+            if op in ("rescale", "pool") and sources[2] and sources[1] >> 31:  # the bits of an f32
+                wrong.append(command)
+    if not wrong:
+        return Check("store_activation", "error", "pass", "no store rectifies a value that it scales by a negative number")
+    return Check("store_activation", "error", "fail", f"{len(wrong)} store(s) rectify and have a negative scale "
+                 f"(first {wrong[0]})", got=where(wrong),
+                 fix_hint="the hardware rectifies before it scales: negate the sum and use a positive scale")
+
+
 def problem(events: list[dict], design) -> str | None:
     """What is wrong with the commands in ``events``, and what to change. A rule that the spec cannot decide is a problem."""
     trace = rtlchecks.Trace("forward", events=events, returned=True)
@@ -92,8 +151,9 @@ def problem(events: list[dict], design) -> str | None:
                          + (f" (fix: {check.fix_hint})" if check.fix_hint else "") for check in checks if check.status != "pass")
 
     return said(rule(design, trace, commands) for rule in (
-        command_checks.decode_clean, command_checks.set_before_use, command_checks.local_address_bounds)) or said(
-            [host_order(design, events, commands)]) or None
+        command_checks.decode_clean, command_checks.set_before_use, command_checks.local_address_bounds)) or said([
+            command_checks.transfer_limits(design, trace), host_order(design, events, commands),
+            accumulator_adder(design, events, commands), store_activation(design, commands)]) or None
 
 
 def measure(engine, tools, elf: Path, design, *, timeout: float, isa=None) -> str | None:

@@ -95,9 +95,13 @@ def count(lines, entry, constants, data) -> HostWork:
                 data_bytes += SIZES[access[2]]
             if access[1].endswith("s"):
                 if on_stack:
-                    spilled[address] = operands[0] in tainted
+                    spilled.update(dict.fromkeys(range(address, address + SIZES[access[2]]), operands[0] in tainted))
                 continue
-            carries = spilled.get(address, address < top) if on_stack else not constant
+            if on_stack:
+                held = [spilled[byte] for byte in range(address, address + SIZES[access[2]]) if byte in spilled]
+                carries = any(held) if held else address < top
+            else:
+                carries = not constant
         elif not operands or not any(effect[0] in "xf" for effect in record.effects):
             continue
         else:
@@ -156,12 +160,13 @@ def measure(engine, tools, elf: Path, *, timeout: float, isa=None) -> HostWork:
 def replay(engine, tools, elf: Path, reader: str, request, *, timeout: float, isa=None):
     """Rerun ``elf`` on functional Spike with its commit log, and return what the module ``reader`` prints about it.
 
-    A process of its own reads the log: threads of one Python process would read one program at a time.
+    A process of its own reads the log: threads of one Python process would read one program at a time. Spike buffers
+    the log only when ``--log`` names it, and is then ten times as fast.
     """
     command = engine.command(tools, elf, isa=isa)
     with engine.hold(label=reader.rsplit(".", 1)[-1]), subprocess.Popen(
-        [command[0], "-l", "--log-commits", *command[1:]], cwd=elf.parent, stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        [command[0], "-l", "--log-commits", "--log=/dev/stderr", *command[1:]], cwd=elf.parent,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     ) as process, watchdog(process, timeout, engine.name):
         read = subprocess.run([sys.executable, "-m", reader, json.dumps(request)],
                               stdin=process.stderr, capture_output=True, text=True)

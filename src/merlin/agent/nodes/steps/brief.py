@@ -784,7 +784,7 @@ class Brief:
                        group_failures=ctx.config.grading.group_failures)]
         parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
         parts.append(ctx.config.stage_brief)
-        if ctx.config.objective is None and ctx.config.authoring_deadline is not None:
+        if ctx.config.objective is None and (ctx.config.authoring_deadline or ctx.config.budget.max_wall_s) is not None:
             parts += _budget_lines(ctx.state, ctx.config, ctx.index)
         if ctx.config.budget.stagnation_rounds:
             settled = ctx.state.rounds[:ctx.state.decided]

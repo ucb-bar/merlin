@@ -6,14 +6,16 @@ import pytest
 
 from tests.assertions import raises
 
+from merlin.agent.codex import TurnStatus
+from merlin.agent.codex.events import Usage
 from merlin.agent.config import Budget
 from merlin.agent.loops import LOOPS, Loop
 from merlin.agent.nodes.steps import brief
 from merlin.agent.nodes.steps.brief import build, take_notice, unused_tools
-from merlin.agent.nodes.steps.decide import Decide
+from merlin.agent.nodes.steps.decide import Decide, StopReason
 from merlin.agent.nodes.steps.grade import Check, Grade, Verdict
 from merlin.agent.nodes.steps.record import Record
-from merlin.agent.nodes.steps.turn import Turn
+from merlin.agent.nodes.steps.turn import Turn, run_turn
 from merlin.agent.state import RoundRecord, RunState
 
 
@@ -49,6 +51,21 @@ def test_each_round_without_an_objective_says_how_much_time_is_left(tmp_path, mo
                           run_dir=tmp_path, round_dir=tmp_path / "round")
     brief.Brief().run(ctx)
     assert "About 12 seconds remain" in ctx.brief
+
+
+def test_a_turn_ends_when_the_agent_active_time_runs_out(tmp_path):
+    given = []
+
+    def session_turn(prompt, directory, timeout):
+        given.append(timeout)
+        return SimpleNamespace(duration_s=timeout, usage=Usage(), usage_complete=True, status=TurnStatus.COMPLETED, thread_id=None)
+
+    session = SimpleNamespace(subagent=SimpleNamespace(role="author"), thread_id=None, turn=session_turn, keep=lambda outcome: None)
+    ctx = SimpleNamespace(config=SimpleNamespace(authoring_deadline=None, budget=Budget(max_wall_s=100, round_timeout_s=60)),
+                          state=RunState("x"), index=0, round_dir=tmp_path)
+    while run_turn(ctx, session, "go") is not StopReason.WALL_BUDGET:
+        pass
+    assert given == [60, 40]
 
 
 def test_every_defined_loop_is_valid():

@@ -19,8 +19,8 @@ pass or fail per program) is the one ``merlin oot run`` gives for it. What the v
   one run; nothing is sized N times to the whole machine;
 - simulations: programs whose ELFs are byte-identical (same sha256: same compiled code, same
   harness) are simulated once, and every version with that ELF takes the outcome. The runs
-  cache (:mod:`merlin.common.cache`, ``runs``) keys outcomes by the compiler's tree, not the
-  ELF, so it cannot do this; within one grading the ELF digest does;
+  cache (:mod:`merlin.common.cache`, ``runs``) keeps a pass that has no key by tree, so a later
+  grading takes it too;
 - the runs cache itself: a version whose tree, programs and engine build are unchanged since
   an earlier grading reuses its outcomes, and every simulated outcome is recorded for each
   version that produced it.
@@ -53,7 +53,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from merlin.common import cpu_pool
+from merlin.common import cache, cpu_pool
 from merlin.common.text import portable_name
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import _jail, _run, draw, eval_seed, kinds_for
@@ -612,6 +612,7 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
 
     if runner.batch == 1:
         simulations = _Simulations()
+        identity = execution._engine_identity(lanes[0].report, runner, isa, timeout_s) if share_execution and not keep else None
 
         def one(item: tuple[int, int]) -> tuple[Outcome, bool, str | None]:
             """The outcome, whether the engine ran for it, and else the version whose run it took."""
@@ -622,6 +623,11 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
             if not mine:
                 label, first = claimed.result()
                 return settle(item, _take(outcome, first)), False, label
+            keyed = identity and lanes[item[0]].keys[item[1]] is None
+            key = cache.key("elf", {**identity, "elf": outcome.sha256}) if keyed else None
+            if saved := key and execution._reused(key, "ELF"):
+                claimed.set_result((lanes[item[0]].version.label, saved))
+                return settle(item, _take(outcome, saved)), False, None
             try:
                 if lanes[item[0]].progress:
                     lanes[item[0]].progress(item[1], "queued")
@@ -636,6 +642,8 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
                 raise
             # A copy: a lane's finish may change its own outcome (a forbidden instruction), never the engine's.
             claimed.set_result((lanes[item[0]].version.label, replace(outcome, profile=dict(outcome.profile))))
+            if outcome.passed and not outcome.profile:  # a profile names report files of this run
+                execution._remember(key, outcome)
             return settle(item, outcome), True, None
 
         # Several versions share runs, and a session follows its progress, so those stay in this process.

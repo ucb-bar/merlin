@@ -39,16 +39,18 @@ def _below_one():
     return next(n for n in itertools.count(2) if torch.tensor(1 / n, dtype=torch.float32) * n < 1)
 
 
-CLASSES = (-_below_one(), 0.1, 0)  # Negative and whole, a fraction, and zero. A quotient by the first two has to round.
+# Negative and whole, a fraction, zero, and a whole number that makes the result a float. A quotient by any but zero rounds.
+CLASSES = (-_below_one(), 0.1, 0, float(_below_one()))
 
 
 def extremes(bits):
-    """A tiny and a huge scalar by which a ``bits``-bit integer can be divided and multiplied in binary32.
+    """A tiny and a huge scalar by which a ``bits``-bit integer can be divided and multiplied in binary32, and a whole one.
 
     The result is finite and fits in no integer type, or rounds to zero. Neither is a power of two, whose inverse is exact.
+    The whole number fits in ``bits`` bits, and none of its bytes is zero.
     """
     far = 1.5 * 2.0 ** (127 - bits)
-    return -1 / far, far
+    return -1 / far, far, (1 << bits - 1) // 3
 
 
 @dataclass(frozen=True)
@@ -282,17 +284,16 @@ def widened(call, result_types=()):
 
 
 def rescaled(call, scalars=CLASSES):
-    """``(argument, scalar, call)`` for each number argument, which the call has replaced by each scalar."""
+    """``(argument, scalar, call)`` for each number argument, given or by default, which each scalar replaces."""
     arguments = resolve(call.overload)._schema.arguments
-    numbers = [str(a.real_type) in ("number", "Optional[number]") for a in arguments]
     given = dict(zip((a.name for a in arguments), call.args, strict=False)) | dict(call.kwargs)
-    for argument, number in zip(arguments, numbers, strict=True):
-        if number and argument.name in given:
+    values = [given.get(a.name, a.default_value) for a in arguments]
+    for i, argument in enumerate(arguments):
+        number = str(argument.real_type) in ("number", "Optional[number]")
+        if number and (argument.name in given or values[i] is not None):
             for scalar in scalars:
-                values = given | {argument.name: scalar}
-                yield argument.name, scalar, Call(
-                    call.overload, tuple(values[a.name] for a in arguments[:len(call.args)]),
-                    tuple((name, values[name]) for name, _ in call.kwargs), "scalar")
+                changed_values = [*values[:i], scalar, *values[i + 1:]]
+                yield argument.name, scalar, replace(_call(call.overload, arguments, changed_values), source="scalar")
 
 
 def optioned(call, dtype):
@@ -322,16 +323,18 @@ def told_apart(call, accepts, rng=None, only=None):
     ``accepts`` allows. An integer that has to divide an axis, like a number of groups, also makes that axis longer. One
     that moves a smaller tensor inside a larger one, like a start, also makes an axis shorter. Integers that have to add
     up to an axis, like the sizes of a split, also change its length.
+    An integer that an earlier call of this function set to one, as a power, gets a larger value.
     With ``rng`` the values are random, and so are lists of any length. ``only`` changes that argument alone, or only the
     ``shape`` of the tensors.
     """
     arguments = resolve(call.overload)._schema.arguments
     given = dict(zip((a.name for a in arguments), call.args, strict=False)) | dict(call.kwargs)
     values = [given.get(a.name, a.default_value) for a in arguments]
-    rank, lists = max(call.rank(), 1), 0
+    rank, lists, again = max(call.rank(), 1), 0, call.source == "told"
     for i, argument in enumerate(arguments):
         if only in (None, argument.name):
-            for choice in _telling_values(argument, values[i], rank, rng, i, lists):
+            value = None if again and values[i] == 1 and not argument.has_default_value() else values[i]
+            for choice in _telling_values(argument, value, rank, rng, i, lists):
                 trial = _call(call.overload, arguments, [*values[:i], choice, *values[i+1:]])
                 trials = [trial, *(_fitted(trial, choice) if type(choice) is int and choice > 0 else ()),
                           *([_refilled(trial, sum(values[i]), sum(choice))] if type(choice) is tuple and values[i] else ())]
@@ -725,6 +728,16 @@ class Program(torch.nn.Module):
         results = self.results(*inputs)
         if self.compute.is_floating_point:
             results = [_saturated(r, self.narrow, self.rounding) if r.dtype.is_floating_point else r for r in results]
+        return results[0] if len(results) == 1 else tuple(results)
+
+
+class Clamped(Program):
+    """The same call, whose wider integer results are clamped and cast to narrow integers without a float."""
+
+    def forward(self, *inputs):
+        limits = torch.iinfo(self.narrow)
+        results = [r if r.is_floating_point() or r.dtype in (torch.bool, self.narrow)
+                   else r.clamp(limits.min, limits.max).to(self.narrow) for r in self.results(*inputs)]
         return results[0] if len(results) == 1 else tuple(results)
 
 

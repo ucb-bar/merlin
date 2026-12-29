@@ -61,18 +61,19 @@ class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
         )
 
     def regions(self, unit: MatrixCapability) -> dict[str, LinearRegion]:
+        """A weight that no operand holds is the sum of several commands, so a wide row takes any accumulator value."""
         step = self.isa.step
         load, store = step("MVIN", destination_is_accumulator=0), step("MVOUT", source_is_accumulator=0)
         add = step("MVIN", destination_accumulate="accumulate_destination", destination_is_accumulator=1)
         read = step("MVOUT", source_is_accumulator=1)
-        narrow = signed_bounds(OPERAND_BITS)
+        narrow, wide = signed_bounds(OPERAND_BITS), signed_bounds(ACCUMULATOR_BITS)
         either = ("operand", "accumulator")
         return {
             "transfer": LinearRegion((("load", load), ("store", store))),
             "accumulate": LinearRegion((("load", add), ("readout", read)), either, "accumulator"),
             "weighted": LinearRegion(unit.steps, ("operand",), "accumulator", narrow),
             "weighted_wide": LinearRegion((("load", load), *unit.steps[:-1], ("reload", add), ("readout", read)),
-                                          either, "accumulator", narrow, products=unit.name),
+                                          either, "accumulator", wide, products=unit.name),
         }
 
     def execution(self) -> Execution:

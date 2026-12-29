@@ -47,11 +47,11 @@ def assert_same_values(result, source, inputs):
 def random_inputs(source):
     rng = np.random.default_rng(3)
     types = ir.entry_function(ir.parse(source)).function_type.inputs
-    return [rng.integers(-128, 128, kind.get_shape()).astype({"i8": np.int8, "i32": np.int32, "f32": np.float32}[
+    return [rng.integers(-128, 128, kind.get_shape()).astype({"i8": np.int8, "i32": np.int32, "f32": np.float32, "i1": bool}[
         str(kind.element_type)]) for kind in types]
 
 
-def imported(function, *shapes):
+def imported(function, *shapes, dtype="int8"):
     torch = pytest.importorskip("torch")
     convert = pytest.importorskip("m2m.api").convert
 
@@ -59,7 +59,7 @@ def imported(function, *shapes):
         def forward(self, *arguments):
             return function(torch, *arguments)
 
-    return convert(Program(), tuple(torch.ones(shape, dtype=torch.int8) for shape in shapes)).mlir_text
+    return convert(Program(), tuple(torch.ones(shape, dtype=getattr(torch, dtype)) for shape in shapes)).mlir_text
 
 
 @pytest.mark.parametrize("function,shapes,row,exit", [
@@ -72,8 +72,11 @@ def imported(function, *shapes):
      "accumulate", "scaled"),
     (lambda t, x: x.view(3, 10), [(6, 5)], "transfer", "copy"),
     (lambda t, x, y: x @ y, [(6, 5), (5, 4)], "weighted_wide", "wrapped"),
+    (lambda t, x: x.int() * 300, [(6, 5)], "weighted_wide", "raw"),
+    (lambda t, x: x.int() * -(1 << 31), [(6, 5)], "weighted_wide", "raw"),
+    (lambda t, x: x.expand(200, 4, 6).sum(0, dtype=t.int32), [(4, 6)], "weighted_wide", "raw"),
     (lambda t, x: t.full((2, 3), 7, dtype=t.int8), [(1,)], "transfer", "copy"),
-], ids=["sum", "cumsum", "slice", "permute", "cat", "scaled_add", "view", "product", "full"])
+], ids=["sum", "cumsum", "slice", "permute", "cat", "scaled_add", "view", "product", "large_factor", "least_factor", "many_copies", "full"])
 def test_an_imported_linear_program_becomes_one_verified_dispatch(function, shapes, row, exit):
     source = imported(function, *shapes)
     result = place(source)
@@ -83,6 +86,34 @@ def test_an_imported_linear_program_becomes_one_verified_dispatch(function, shap
     assert (site["kind"], site["alternatives"][1]["exit"]) == ("region", exit)
     assert verify(ir.parse(result.text), [GEMMINI]) == {"dispatches": {"gemmini": 1}, "contractions": {"gemmini": 0},
                                                        "host_ops": 0}
+    assert_same_values(result, source, random_inputs(source))
+
+
+@pytest.mark.parametrize("function,row", [
+    (lambda t, x: x.sum(0), "accumulate"),
+    (lambda t, x: x.cumsum(0), "accumulate"),
+    (lambda t, x: x * 3, "weighted"),
+], ids=["sum", "cumsum", "scaled"])
+def test_a_sum_of_bools_becomes_one_verified_dispatch(function, row):
+    source = imported(function, (6, 5), dtype="bool")
+    result = place(source)
+    assert verify(ir.parse(result.text), [GEMMINI]) == {
+        "dispatches": {"gemmini": 1}, "contractions": {"gemmini": 0}, "host_ops": 0}
+    dispatch, = regions(result)
+    assert dispatch.mapping == row
+    assert_same_values(result, source, random_inputs(source))
+
+
+@pytest.mark.parametrize("function,shapes", [
+    (lambda t, x, y: x.t().int() @ y.int(), [(5, 6), (5, 4)]),
+    (lambda t, x, y: x.int() @ y.t().int(), [(6, 5), (4, 5)]),
+    (lambda t, x, y: x[1:5, ::2].int() @ y.int(), [(6, 5), (3, 4)]),
+    (lambda t, x, y, z: t.cat([x, y], 1).int() @ z.int(), [(3, 4), (3, 2), (6, 5)]),
+], ids=["left", "right", "slice", "cat"])
+def test_a_copy_that_feeds_a_product_leaves_the_host(function, shapes):
+    source = imported(function, *shapes)
+    result = place(source)
+    assert verify(ir.parse(result.text), [GEMMINI])["host_ops"] == 0
     assert_same_values(result, source, random_inputs(source))
 
 

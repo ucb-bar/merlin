@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from m2m.ir.text import parse_module
 from tests.assertions import raises
 from oot_fixtures import make_compiler
 from test_oot_qualify import BUNDLE
@@ -524,6 +525,35 @@ def test_a_work_limit_runs_every_smaller_phase_and_names_the_others(tmp_path, fa
     with raises(ValueError, contains="no phase takes at most 1 "):
         phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / "none", sims=fake["sims"], tools=_tools(),
                             max_work=1)
+
+
+def test_the_work_of_a_phase_counts_the_loops_between_its_input_and_its_result():
+    module = parse_module("""
+      func.func @forward(%x: tensor<4xi8>) -> tensor<4xi8> {
+        %e = tensor.empty() : tensor<4x100xi8>
+        %w = linalg.broadcast ins(%x : tensor<4xi8>) outs(%e : tensor<4x100xi8>) dimensions = [1]
+        %o = tensor.empty() : tensor<4xi8>
+        %r = linalg.generic {indexing_maps = [affine_map<(i, j) -> (i, j)>, affine_map<(i, j) -> (i)>],
+                             iterator_types = ["parallel", "reduction"]}
+             ins(%w : tensor<4x100xi8>) outs(%o : tensor<4xi8>) {
+          ^bb0(%a: i8, %b: i8):
+            %m = arith.maxsi %a, %b : i8
+            linalg.yield %m : i8
+        } -> tensor<4xi8>
+        func.return %r : tensor<4xi8>
+      }""")
+    assert phase._cost(SimpleNamespace(name="forward", module=module)) == 400 + 400 + 4 + 4 + 1
+
+
+def test_a_work_limit_leaves_out_a_phase_that_the_bundle_marks_slow(tmp_path, fake, phases, monkeypatch):
+    prepared = phase.prepare(None)
+    prepared[1].program = replace(prepared[1].program, record=prepared[1].program.record | {"slow": True})
+    monkeypatch.setattr(phase, "prepare", lambda admitted: prepared)
+    monkeypatch.setattr(phase, "_cost", lambda _: 1)
+    for limit, left_out in ((None, None), (20, [phases[1]])):
+        report = phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / str(limit), sims=fake["sims"],
+                                     tools=_tools(), max_work=limit)
+        assert report["metrics"].get("larger_phases") == left_out and len(report["checks"]) == (2 if limit else 3)
 
 
 def test_a_whole_phase_baseline_measures_and_never_fails(tmp_path, fake, phases):

@@ -99,15 +99,18 @@ def _sums(design, name, row, shapes):
                           scale=0.5 if scaled else None)
         if "relu_after_narrow" in binding:
             yield one("relu", exit, "tail", scale=0.5, relu=True)
+            if low < 0:
+                yield one("relu.negated", exit, "tail", weight=-1, scale=0.5, relu=True)
     if raw is None:
         return
 
-    for form, weight, legal in (("weight.least", low, True), ("weight.greatest", high, True),
-                                ("weight.below", low - 1, False), ("weight.above", high + 1, False)):
+    past = [("weight.below", low - 1, False), ("weight.above", high + 1, False)] if (low, high) != (least, greatest) else []
+    for form, weight, legal in (("weight.least", low, True), ("weight.greatest", high, True), *past):
         for bits in widths:
             yield one(f"{form}.i{bits}", raw, "tail", bits=bits, weight=weight, legal=legal, constant=NOT_A_COPY)
     if max(widths) > widths[0] and high == max(max(r["weights"]) for r in design.software["region_mappings"].values()):
-        yield one(f"weight.far.i{max(widths)}", raw, "tail", bits=max(widths), weight=round(greatest * IRREGULAR), legal=False)
+        far = round(greatest * IRREGULAR)
+        yield one(f"weight.far.i{max(widths)}", raw, "tail", bits=max(widths), weight=far, legal=low <= far <= high)
     if foreign := next((bits for bits in (8, 16, 32) if bits not in widths and f"i{bits}" in ALLOWED_ELEMENTS
                         and signed_bounds(bits)[1] <= greatest), None):
         yield one(f"input.i{foreign}", raw, "tail", bits=foreign, legal=False)
@@ -117,8 +120,9 @@ def _sums(design, name, row, shapes):
             design, (1,), (count,), [Access(0, ((0, 1),), (0,), weight)], [_tensor(widths[0], count)],
             constant=constant, exit=raw))
 
-    weight = max(low, high, key=abs)
-    ends = [weight * value for value in signed_bounds(widths[0])]
+    narrow = signed_bounds(widths[0])
+    weight = max(max(low, narrow[0]), min(high, narrow[1]), key=abs)
+    ends = [weight * value for value in narrow]
     fitting = min(greatest // max(ends), least // min(ends))
     bound = min(fitting, row["terms"] or fitting)
     yield total("terms.greatest", min(bound, PROBE_TERMS), True)

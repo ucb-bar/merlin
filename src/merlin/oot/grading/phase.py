@@ -17,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+from xdsl.dialects.linalg.abstract_ops import LinalgStructuredOperation
 
 from merlin.api import load_bundle, prepare
 from merlin.common import cache
@@ -309,8 +310,8 @@ def qualify_phase(repo: Path, bundle: Path, *, program=None, engine=None, fideli
     fails never fails the candidate. Phases go to ``<out>/phase-<i>``, or ``<out>/candidate/phase-<i>``
     and ``<out>/baseline/phase-<i>`` with a baseline; ``out`` must be empty or new. ``compile_only``
     compiles and links every phase (forbidden instructions included) and executes none (:class:`CompileOnly`).
-    ``max_work`` leaves out the phases that take more multiply-accumulates and tensor elements, and the verdict
-    names them. ``program`` names one phase, or is a set of names.
+    ``max_work`` leaves out the phases that take more loop steps and tensor elements or that ``bundle`` marks
+    ``slow``, and the verdict names them. ``program`` names one phase, or is a set of names.
     ``limit_host_work`` applies the limits of :mod:`merlin.oot.grading.host_work` to each program that ``bundle`` does not
     mark ``host_only``, and the verdict counts the others by reason.
     ``limit_code_growth`` adds the checks of :func:`merlin.oot.grading.code_growth.check`. With ``sandbox``,
@@ -441,13 +442,18 @@ def _forward(phase) -> str:
     return ir.print_generic(module)
 
 
-def _cost(phase) -> float:
-    """A phase's expected work, to start the largest first: its contractions' MACs plus its tensors' elements."""
-    from merlin.oot.grading.qualify import sites
+def _elements(values) -> list[int]:
+    return [math.prod(v.get_shape()) for v in values if hasattr(v, "get_shape")]
 
+
+def _cost(phase) -> float:
+    """A phase's expected work, to start the largest first: the steps of its loops plus its arguments' and results'
+    elements."""
     kind = ir.entry_function(phase.module).function_type
-    elements = sum(math.prod(t.get_shape()) for t in [*kind.inputs.data, *kind.outputs.data] if hasattr(t, "get_shape"))
-    return float(sum(s.macs for s in sites(phase.module, phase.name)) + elements + 1)
+    steps = sum(math.prod(op.get_static_loop_ranges()) if isinstance(op, LinalgStructuredOperation)
+                else max(_elements(op.operand_types))
+                for op in phase.module.walk() if op.name.startswith("linalg.") and op.regions)
+    return float(steps + sum(_elements([*kind.inputs.data, *kind.outputs.data])) + 1)
 
 
 class CompileOnly:
@@ -502,10 +508,10 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     phases = [p for p in prepare(chosen) if wanted is None or p.name in wanted]
     if not phases:
         raise ValueError(f"no captured phase matching {program!r}")
-    large = [p.name for p in phases if max_work and _cost(p) > max_work]
+    large = [p.name for p in phases if max_work and (_cost(p) > max_work or p.program.record.get("slow"))]
     phases = [p for p in phases if p.name not in large]
     if not phases:
-        raise ValueError(f"no phase takes at most {max_work} multiply-accumulates and elements")
+        raise ValueError(f"no phase takes at most {max_work} loop steps and elements")
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
     cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase,
                      warmup=paired or warm, complete=not compile_only and runner.driver == "annotated-spike",
@@ -551,7 +557,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         if limit_host_work:
             reasons = Counter(phase.program.record["host_only"] for phase in phases if "host_only" in phase.program.record)
             result["metrics"]["host_only"] = {"programs": reasons.total(), "reasons": dict(sorted(reasons.items()))}
-            result["summary"] += f"; no limit on host work for {reasons.total()} programs without a mapping"
+            result["summary"] += f"; no limit on host work for {reasons.total()} programs left to the CPU"
         if placement_evidence or paired:
             metrics = result["metrics"]
             if "speedup_by_program" in metrics:

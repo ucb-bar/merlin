@@ -54,8 +54,9 @@ def test_every_declared_bound_has_a_legal_and_an_illegal_program():
     assert not weighted["input.i32", "raw", "tail"]
     wide = forms(GEMMINI, "weighted_wide")
     assert {exit for _, exit, _ in wide} == {"raw", "wrapped", "rectified"}
-    assert wide["weight.least.i32", "raw", "tail"] and not wide["weight.below.i32", "raw", "tail"]
-    assert not wide["weight.far.i32", "raw", "tail"] and not any("far" in form for form, *_ in weighted)
+    assert wide["weight.least.i32", "raw", "tail"] and wide["weight.greatest.i8", "raw", "tail"]
+    assert not any(side in form for form, *_ in wide for side in ("weight.below", "weight.above"))
+    assert wide["weight.far.i32", "raw", "tail"] and not any("far" in form for form, *_ in weighted)
     transfer = forms(GEMMINI, "transfer")
     assert transfer["constant", "copy", "tile"] and not transfer["terms.above", "copy", "tail"]
 
@@ -76,12 +77,15 @@ def test_only_a_program_that_no_mapping_admits_is_left_to_the_host():
     pytest.importorskip("torch")
     from merlin.testgen.support.generate import _left_to_host
 
+    design = deepcopy(GEMMINI)
+    design.software["region_mappings"]["weighted_wide"]["weights"] = [-128, 127]
+
     def module(block):
         signature = list(block.arg_types), [value.type for value in block.last_op.operands]
         return ModuleOp([FuncOp("forward", signature, Region(block))])
 
-    left = {(name, o.form) for name in GEMMINI.software["region_mappings"] for o in region_obligations(GEMMINI, name)
-            if _left_to_host(GEMMINI, module(o.block))}
+    left = {(name, o.form) for name in design.software["region_mappings"] for o in region_obligations(design, name)
+            if _left_to_host(design, module(o.block))}
     assert left == {("weighted", "weight.below.i8"), ("weighted", "weight.above.i8"), ("weighted_wide", "weight.far.i32"),
                     *(("weighted_wide", f"weight.{side}.i{bits}") for side in ("below", "above") for bits in (8, 32))}
 

@@ -122,14 +122,6 @@ def _admitted(design, names, root, position, taken):
         excluded.add(narrowed or (refused if refused in members[:-1] else members[0]))
 
 
-def _is_copy(design, op):
-    operands, block, _ = computation([op])
-    try:
-        return all(result.exit == "copy" for result in _decode(design, operands, block))
-    except InterfaceError:
-        return False
-
-
 def _is_free(region, operands, returned):
     linear = region.linear
     in_place = region.exit == "copy" and (not linear.row.size or linear.row.size == linear.rows
@@ -169,8 +161,7 @@ def active_rows(design, supports_region):
 def linear_regions(designs, ops, reports, supports_region):
     """Disjoint regions per design name. An earlier design's regions are not offered to a later one.
 
-    ``reports`` are the other discovery results for ``ops``. Their operations are never taken,
-    nor are the copies that only feed them.
+    ``reports`` are the other discovery results for ``ops``. Their operations are never taken.
     """
     active = [(design, names) for design in designs if (names := active_rows(design, supports_region))]
     found = {}
@@ -184,9 +175,6 @@ def linear_regions(designs, ops, reports, supports_region):
                 continue
             returned = ops[-1] in users
             if _constant(root.results[0]) and not returned:
-                continue
-            if users <= claimed and _is_copy(design, root):
-                claimed.add(root)
                 continue
             if (admitted := _admitted(design, names, root, position, claimed)) is None:
                 continue

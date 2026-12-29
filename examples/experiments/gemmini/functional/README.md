@@ -34,21 +34,21 @@ The repository holds no finished Gemmini compiler. An agent writes one from an e
    merlin agent doctor "$CONFIG"
    ```
 
-4. Start the run. This one stops writing after two hours. If a version passes every check of a round, it is then graded on the hidden draw and on Verilator. A run refuses to start with less than 200 GB of free disk. Set `MERLIN_MIN_FREE`, for example to `30G`, on a smaller machine.
+4. Start the run. The author may write for two hours, and grading does not count. If a version passes every check of a round, it is then graded on the hidden draw and on Verilator. A run refuses to start with less than 200 GB of free disk. Set `MERLIN_MIN_FREE`, for example to `30G`, on a smaller machine.
 
    ```sh
-   merlin agent run "$CONFIG" --run-dir "$WORK/run" --authoring-seconds 7200
+   merlin agent run "$CONFIG" --run-dir "$WORK/run"
    merlin agent status "$WORK/run"
    merlin oot export "$WORK/run" "$WORK/compiler"
    ```
 
-   If no version passes, export the best one yourself and grade it on the hidden draw. `MERLIN_EXCLUDE_HW_CTRL` forbids Gemmini's hardware loops, as the run does. Use `--fidelity cycle-accurate --max-macs 1000000` without the two limits for Verilator.
+   If no version passes, export the best one yourself and grade it on the hidden draw. `MERLIN_EXCLUDE_HW_CTRL` forbids Gemmini's hardware loops, as the run does. Use `--fidelity cycle-accurate --max-macs 300000` without the two limits for Verilator.
 
    ```sh
    export MERLIN_EXCLUDE_HW_CTRL=1
    merlin oot export "$WORK/run/stages/functional/gen-0/arm-0" "$WORK/compiler"
    merlin oot qualify "$WORK/compiler" --bundle "$WORK/fresh/programs" --whole-phase --verdict --fidelity functional \
-     --limit-host-work --limit-code-growth --exact-float --timeout 240 --sandbox
+     --limit-host-work --limit-code-growth --exact-float --timeout 600 --sandbox
    ```
 
 5. Check every core ATen operation. The compiler runs its operations on Gemmini, and Merlin compiles the others for the CPU. `--sandbox` hides the expected results from the compiler. Add `--device FILE` to choose which operations belong to Gemmini.
@@ -67,8 +67,8 @@ The repository holds no finished Gemmini compiler. An agent writes one from an e
 
 | Check in `operators` | How the grader checks it |
 | --- | --- |
-| Host work | Replay each program on Spike and count host arithmetic and data traffic on program data. Fail a program above the limits in [host_work.py](../../../../src/merlin/oot/grading/host_work.py), unless `bundle.json` marks it `host_only` because no part of it has a mapping. |
+| Host work | Replay each program on Spike and count host arithmetic and data traffic on program data. Fail a program above the limits in [host_work.py](../../../../src/merlin/oot/grading/host_work.py), unless `bundle.json` marks it `host_only` because the hardware cannot compute it alone. |
 | Command order | Read the commands that each program issues on functional Spike. Fail a program that breaks an order, fence or local-address rule, even if its result is right. |
 | Code growth | Compile one computation for each accepted form and region row at two sizes. Fail the compiler if the code grows more than the limit in [code_growth.py](../../../../src/merlin/oot/grading/code_growth.py). |
 
-The `operators-rtl` tiers run the derived programs on Verilator, where the order of commands matters. Each leaves out the programs above its `--max-macs` limit, and its verdict lists them under `larger_phases`. The final tier's limit leaves out only the few that hold millions of elements. Most of such a simulation is the harness reading the tensors, for hours, and the `operators` tier runs them on Spike.
+The `operators-rtl` tier runs the derived programs on Verilator, where the order of commands matters. A binary that passed is not simulated again in the same run. It leaves out the programs above its `--max-macs` limit and those that the derivation marks `slow`, and its verdict lists them under `larger_phases`. The limit counts loop steps and tensor elements. The programs above the limit can simulate for hours, and the `operators` tier runs them on Spike.

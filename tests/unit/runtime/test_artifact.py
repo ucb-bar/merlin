@@ -98,3 +98,4 @@ def test_compiler_subprocess_receives_configured_llvm(tmp_path, monkeypatch):
     assert tools.compile_env()["LLVM_BIN"] == str(llvm / "bin")
     settings["LLVM_BIN"] = str(tmp_path / "custom-bin")
     assert tools.compile_env()["LLVM_BIN"] == settings["LLVM_BIN"]
+    assert tools.compile_env()["PATH"].startswith(settings["LLVM_BIN"] + ":")

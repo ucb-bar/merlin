@@ -67,6 +67,15 @@ def test_data_stays_data_through_a_compressed_operation_and_the_stack():
     ) == HostWork(1, 0, 4)
 
 
+@pytest.mark.parametrize("source,counted", [(TABLE, 0), (INPUT, 1)])
+def test_each_half_of_a_stack_slot_holds_what_was_stored_there(source, counted):
+    slot = STACK - 8
+    steps = [("c.addi  sp, -16", f"x2 {STACK - 16:#018x}"), load("a5", TABLE, "ld"), store("a5", slot, "sd")]
+    if source == INPUT:
+        steps += load("a5", INPUT), store("a5", slot + 4)
+    assert work(*steps, load("a5", slot + 4), ("c.addw  a5, a4", "x15 0x0")).arithmetic == counted
+
+
 def test_a_pointer_that_the_caller_passes_on_its_stack_is_not_data():
     ranges = [(INPUT + 16 * i, INPUT + 16 * i + 16) for i in range(10)]  # two more arguments than registers
 
@@ -194,4 +203,4 @@ def test_the_task_states_the_limits_that_the_design_sets():
     assert (f"at most {stated.arithmetic_per_element} arithmetic operation, of which at most "
             f"{stated.float_per_element} floating-point") in task
     assert f"at most {stated.data_bytes_per_output_byte} bytes of data per output byte" in task
-    assert "no part of a program has a mapping" in task
+    assert "a program that the hardware cannot compute alone" in task

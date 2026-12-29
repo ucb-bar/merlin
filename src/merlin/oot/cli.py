@@ -1468,7 +1468,7 @@ def register(commands) -> None:
     _simulator_options(qu, execution.DEFAULT_FIDELITY)
     qu.add_argument("--max-macs", type=int,
                     help=f"skip sites with more multiply-accumulates (default {SITE_MAX_MACS}; 0: no bound; "
-                    "--blocks: no limit; --whole-phase: no limit, and tensor elements count too)")  # fmt: skip
+                    "--blocks: no limit; --whole-phase: no limit, and it bounds loop steps plus tensor elements)")  # fmt: skip
     qu.add_argument("--timeout", type=float, default=600.0, help="seconds per compile and per engine run")
     qu.add_argument("--jobs", type=int, help=JOBS_HELP + "; --whole-phase: by default no more phases in flight than "
                     "the engine's run.concurrency")  # fmt: skip

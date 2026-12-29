@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -34,8 +35,9 @@ def test_the_doctor_asks_the_sandbox_of_a_claude_author(tmp_path):
     assert leaked.status == "fail" and leaked.detail.startswith("readable")
 
 
-def test_a_try_that_does_not_run_refuses_nothing(tmp_path):
+def test_a_try_that_does_not_run_gives_no_answer(tmp_path):
     for runner in ("exec", "claude"):
         for command in ("false", str(tmp_path / "missing")):
             author = create_runner(CodexSettings(runner=runner, command=(command,)), tmp_path, "")
-            assert refused(author, [str(tmp_path / "missing")]) == set()
+            with pytest.raises((OSError, subprocess.SubprocessError)):
+                refused(author, [str(tmp_path / "missing")])

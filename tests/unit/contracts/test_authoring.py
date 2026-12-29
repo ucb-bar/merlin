@@ -34,6 +34,13 @@ def test_shared_authoring_contract(path):
     check_structure(path)
 
 
+def test_a_spec_that_claude_code_was_given_to_read_still_loads(tmp_path):
+    for name in ENTRY_POINTS:
+        copyfile(SPEC / name, tmp_path / name)
+    (tmp_path / ".claude/.cc-writes").mkdir(parents=True)
+    check_structure(tmp_path)
+
+
 @pytest.mark.parametrize("entry", ["tables", "controller.py"])
 def test_spec_rejects_extra_evaluator_files(tmp_path, entry):
     for name in ENTRY_POINTS:

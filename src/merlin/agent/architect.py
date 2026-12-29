@@ -616,6 +616,7 @@ class Architect:
             commit = versions.extract(self.history, ref, cfg.workspace)
             state.seed = {"source": str(cfg.seed.source), "ref": ref, "commit": commit}
             log.info("seeded from %s at %s (%s)", cfg.seed.source, ref, commit[:12])
+            self._copy_operator_suite()
             return
         if cfg.oot and cfg.oot.author_lowering and cfg.workspace.exists() and any(cfg.workspace.iterdir()):
             raise RunError("agent-authored lowering requires an empty starter workspace")
@@ -654,12 +655,17 @@ class Architect:
             from merlin.testgen.workload.public_tests import install
 
             install(cfg.public_tests, cfg.workspace / "public-tests")
-        if cfg.operator_programs is not None:
-            cache.copy_tree(cfg.operator_programs.parent, cfg.workspace / "tests/capsules/operators",
-                            ignore=shutil.ignore_patterns(cfg.operator_programs.name))
+        self._copy_operator_suite()
         if self.versioned and cfg.workspace.is_dir():
             versions.init(self.history)
             versions.commit(self.history, cfg.workspace, f"start: {origin}")
+
+    def _copy_operator_suite(self) -> None:
+        """Give the author the suite of this run, in place of one that a seed brought along."""
+        if (programs := self.config.operator_programs) is not None:
+            suite = self.config.workspace / "tests/capsules/operators"
+            shutil.rmtree(suite, ignore_errors=True)
+            cache.copy_tree(programs.parent, suite, ignore=shutil.ignore_patterns(programs.name))
 
     def _extract_baseline(self, state: RunState) -> None:
         """Extract the seed version once into ``<run_dir>/baseline``, the repository graders compare against.

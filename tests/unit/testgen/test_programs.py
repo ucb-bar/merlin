@@ -60,10 +60,10 @@ def test_only_the_program_of_a_marked_case_carries_the_mark_into_the_bundle(case
     folder.mkdir()
     for file in (root / "valid").iterdir():
         (folder / file.name).write_bytes(file.read_bytes())
-    write_programs(root, [rows[0], {**rows[0], "directory": "marked", "host_only": "region_refused:not_linear"}])
+    write_programs(root, [rows[0], {**rows[0], "directory": "marked", "host_only": "region_refused:not_linear", "slow": True}])
     programs = json.loads((root / "programs/bundle.json").read_text())["programs"]
-    assert {program["name"]: program.get("host_only") for program in programs} == {
-        "valid": None, "marked": "region_refused:not_linear"}
+    assert {program["name"]: (program.get("host_only"), program.get("slow")) for program in programs} == {
+        "valid": (None, None), "marked": ("region_refused:not_linear", True)}
 
 
 def reported(cases, obligations=(), seed=None):

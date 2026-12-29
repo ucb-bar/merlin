@@ -8,7 +8,7 @@ import pytest
 from xdsl.dialects.builtin import IntegerType, TensorType, f32
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import InterfaceError, _check_tensor_body
+from merlin.compiler.interface import InterfaceError, _check_tensor_body, regions
 from merlin.compiler.interface.regions import Access, RegionRefused, check, decode, draw, emit, matches
 from merlin.contracts import load_design
 from merlin.contracts.numerics import readout
@@ -230,9 +230,23 @@ REFUSED = {
         "tail_domain", "i8", "%k = arith.constant -1.0 : f32\n%f = arith.sitofp %a : i32 to f32\n"
         "%g = arith.mulf %f, %k : f32\n%t = arith.cmpf olt, %f, %g : f32\n%q = arith.select %t, %g, %f : f32\n"
         + NARROW, "i32"),
+    "true_as_minus_one": ("tail_mismatch", "i8", "%r = arith.extsi %a : i1 to i8", "i1"),
+    "sum_of_bools": ("may_wrap", "i1", "%r = arith.addi %a, %b : i1", "i1", "i1"),
     "float_result": ("no_readout", "f32", "%r = arith.sitofp %a : i8 to f32", "i8"),
     "poison": ("undefined_value", "i8", "%k = arith.constant 9.0 : f32\n%f = arith.sitofp %a : i8 to f32\n"
                "%q = arith.mulf %f, %k : f32\n%r = arith.fptosi %q : f32 to i8", "i8"),
+    # Spike rectifies after the scale, so a rectified sum has no portable negative scale.
+    "negative_multiple_of_a_rectified_sum": (
+        "tail_mismatch", "i8", "%k = arith.constant -0.1 : f32\n%z = arith.constant 0 : i8\n%p = arith.maxsi %a, %z : i8\n"
+        "%f = arith.sitofp %p : i8 to f32\n%q = arith.mulf %f, %k : f32\n" + NARROW, "i8"),
+    "falling_multiple_of_an_i32_plus_an_offset": (
+        "tail_mismatch", "i8", "%k = arith.constant -0.1 : f32\n%z = arith.constant 127.0 : f32\n"
+        "%f = arith.sitofp %a : i32 to f32\n%s = arith.mulf %f, %k : f32\n%q = arith.addf %s, %z : f32\n" + NARROW,
+        "i32"),
+    "rectified_negative_multiple_of_the_least_i32": (
+        "tail_mismatch", "i8", "%k = arith.constant -0.1 : f32\n%z = arith.constant 0.0 : f32\n"
+        "%f = arith.sitofp %a : i32 to f32\n%s = arith.mulf %f, %k : f32\n%q = arith.maximumf %s, %z : f32\n" + NARROW,
+        "i32"),
     "division_whose_reciprocal_rounds": (
         "tail_mismatch", "i8", "%k = arith.constant 14.0 : f32\n%f = arith.sitofp %a : i8 to f32\n"
         "%q = arith.divf %f, %k : f32\n" + NARROW, "i8"),
@@ -245,6 +259,93 @@ def test_a_body_that_is_not_shown_exact_is_refused(name):
     with pytest.raises(RegionRefused) as refusal:
         decode(GEMMINI, elementwise(result, scalars, *inputs))
     assert refusal.value.code == code
+
+
+@pytest.mark.parametrize("scale,weight,readout", [(1.0, -1, 1.0), (0.1, 1, -0.1)])
+def test_a_negated_float_is_its_product_with_minus_one(scale, weight, readout):
+    block = elementwise("i8", f"%k = arith.constant {scale} : f32\n%f = arith.sitofp %a : i8 to f32\n"
+                        "%s = arith.mulf %f, %k : f32\n%q = arith.negf %s : f32\n" + NARROW, "i8")
+    region, = decode(GEMMINI, block)
+    assert set(region.linear.weight.tolist()) == {weight} and set(region.scale.tolist()) == {float(np.float32(readout))}
+    inputs = [np.array([[-128, -5, 0], [5, 64, 127]], np.int8)]
+    assert value(region, inputs) == evaluated(block, inputs)[0].ravel().tolist()
+
+
+def test_a_guard_against_nan_does_not_hide_the_readout_of_a_wide_sum():
+    guarded = NARROW.replace("%r = arith.fptosi %c", "%o = arith.cmpf ord, %c, %c : f32\n  %u0 = arith.constant 0.0 : f32\n"
+                             "  %g = arith.select %o, %c, %u0 : f32\n  %r = arith.fptosi %g")
+    text = "%k = arith.constant 0.1 : f32\n%f = arith.sitofp %a : i32 to f32\n%q = arith.mulf %f, %k : f32\n"
+    region, = decode(GEMMINI, elementwise("i8", text + guarded, "i32"))
+    assert region.exit == "scaled" and set(region.scale.tolist()) == {float(np.float32(0.1))}
+
+
+@pytest.mark.parametrize("factor", ["-0.1", "-1.0", "-3.0"])
+def test_a_rectified_negative_multiple_rectifies_the_negated_sum(factor):
+    """Hardware rectifies before it scales, so a negative scale would keep the wrong half of the sums."""
+    block = elementwise("i8", f"%k = arith.constant {factor} : f32\n%z = arith.constant 0.0 : f32\n"
+                        "%f = arith.sitofp %a : i8 to f32\n%s = arith.mulf %f, %k : f32\n"
+                        "%q = arith.maximumf %s, %z : f32\n" + NARROW, "i8")
+    region, = decode(GEMMINI, block)
+    assert region.relu and (region.scale > 0).all() and (region.linear.weight < 0).all()
+    inputs = [np.array([[-128, -5, 0], [5, 64, 127]], np.int8)]
+    assert value(region, inputs) == evaluated(block, inputs)[0].ravel().tolist()
+
+
+def sum_in_loops(last, step="%c"):
+    """Sums of columns 1 to ``last - 1`` of each row, two at a time."""
+    return body(f"""func.func @forward(%x: tensor<3x9xi8>) -> tensor<3xi32> {{
+      %e = tensor.empty() : tensor<3xi32>
+      %y = linalg.generic {{indexing_maps = [affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}}
+          outs(%e : tensor<3xi32>) {{
+        ^bb0(%u: i32):
+          %i = linalg.index 0 : index
+          %zero = arith.constant 0 : i32
+          %a = arith.constant 0 : index
+          %b = arith.constant 1 : index
+          %c = arith.constant 2 : index
+          %last = arith.constant 9 : index
+          %total = scf.for %j = %b to {last} step {step} iter_args(%s = %zero) -> (i32) {{
+            %pair = scf.for %k = %a to %c step %b iter_args(%t = %s) -> (i32) {{
+              %at = arith.addi %j, %k : index
+              %v = tensor.extract %x[%i, %at] : tensor<3x9xi8>
+              %w = arith.extsi %v : i8 to i32
+              %n = arith.addi %t, %w : i32
+              scf.yield %n : i32
+            }}
+            scf.yield %pair : i32
+          }}
+          linalg.yield %total : i32
+      }} -> tensor<3xi32>
+      func.return %y : tensor<3xi32>
+    }}""")
+
+
+def test_a_scalar_loop_with_known_bounds_is_run_step_by_step():
+    block = sum_in_loops("%last")
+    region, = decode(GEMMINI, block)
+    assert terms(region) == [(row, 0, 9 * row + column, 1) for row in range(3) for column in range(1, 9)]
+    inputs = draws(block.arg_types)
+    assert value(region, inputs) == evaluated(block, inputs)[0].ravel().tolist()
+
+
+@pytest.mark.parametrize("last,step,code", [("%i", "%c", "data_dependent_index"), ("%last", "%a", "unsupported_operation"),
+                                            ("%last", "%c", "oversize")])
+def test_a_scalar_loop_is_refused_without_known_forward_and_few_steps(last, step, code, monkeypatch):
+    if code == "oversize":
+        monkeypatch.setattr(regions, "MAX_LOOP_STEPS", 11)  # 4 outer steps of 2 inner ones make 12.
+    with pytest.raises(RegionRefused) as refusal:
+        decode(GEMMINI, sum_in_loops(last, step))
+    assert refusal.value.code == code
+
+
+@pytest.mark.parametrize("result,admitted", [("i8", ("transfer", "copy")), ("i32", ("accumulate", "raw")),
+                                             ("i64", ("accumulate", "raw"))])
+def test_a_bool_widens_as_a_byte_that_holds_zero_or_one(result, admitted):
+    block = elementwise(result, f"%r = arith.extui %a : i1 to {result}", "i1")
+    regions, inputs = decode(GEMMINI, block), [np.array([[0, 1, 1], [1, 0, 0]], bool)]
+    assert (matches(GEMMINI, regions, block.arg_types)[0], regions[0].exit) == admitted
+    actual, expected = design_reference.region(GEMMINI, regions, inputs)[0], evaluated(block, inputs)[0]
+    assert actual.dtype == expected.dtype and actual.tolist() == expected.tolist() == inputs[0].astype(int).tolist()
 
 
 WRAPPING = {

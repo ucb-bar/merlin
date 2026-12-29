@@ -214,10 +214,11 @@ def test_continuation_pins_the_functional_commit_and_runs_only_performance(tmp_p
 
 
 def test_stage_brief_reports_authoring_wall_clock_separately_from_agent_cap():
-    budget = Budget(max_wall_s=14_400)
+    budget = Budget(max_wall_s=14_400, round_timeout_s=2_700)
     lines = stages._budget_lines(budget, remaining_authoring=600)
     assert "About 600 seconds remained on the stage authoring wall clock" in lines
     assert "The agent-active time cap is 14,400 seconds." in lines
+    assert "A turn is cut after 2,700 seconds." in lines
 
 
 def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monkeypatch):

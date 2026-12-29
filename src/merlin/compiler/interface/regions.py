@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 import math
 
 import numpy as np
-from xdsl.dialects import arith, func, tensor
+from xdsl.dialects import arith, func, scf, tensor
 from xdsl.dialects.builtin import (
     AffineMapAttr, DenseIntOrFPElementsAttr, FixedBitwidthType, Float32Type, Float64Type, FloatAttr, IndexType,
     IntegerAttr, IntegerType, TensorType, f32, i1, i8, i32, i64,
@@ -40,6 +40,7 @@ MAX_ELEMENTS = 1 << 22
 MAX_ENUMERATED_SUMS = 1 << 20
 MAX_DISTINCT_TAILS = 1 << 11
 MAX_DRAWN_ITERATIONS = 1 << 14
+MAX_LOOP_STEPS = 1 << 14
 
 _MANTISSA = {Float32Type: 24, Float64Type: 53}
 _CONVERSIONS = {
@@ -49,8 +50,9 @@ _PRODUCTS = {"arith.muli", "arith.mulf", "arith.divf"}
 _SUMS = {"arith.addi": 1, "arith.addf": 1, "arith.subi": -1, "arith.subf": -1}
 _MONOTONE_IN_VARIABLE = {
     "arith.sitofp", "arith.fptosi", "arith.extf", "arith.truncf", "arith.mulf", "arith.maximumf", "arith.minimumf",
-    "arith.maxsi", "arith.minsi", "math.roundeven",
+    "arith.maxsi", "arith.minsi", "arith.negf", "arith.addf", "arith.subf", "math.roundeven",
 }
+ORDERED = 7  # the ``ord`` predicate of ``arith.cmpf``
 _SEES_SIGN_OF_ZERO = {"arith.bitcast", "math.copysign"}
 _ORDERED = {"arith.cmpi": range(2, 6), "arith.cmpf": (*range(2, 6), *range(9, 13))}
 
@@ -169,6 +171,11 @@ def _size(typ):
 
 def _element(typ):
     return typ.element_type if isinstance(typ, TensorType) else typ
+
+
+def _stored(element):
+    """A stored bool is a byte that holds 0 or 1."""
+    return i8 if element == i1 else element
 
 
 def _storage(element):
@@ -398,6 +405,14 @@ def _is_clamp(step):
             and {id(arg) for arg in condition.args} == {id(arg) for arg in chosen})
 
 
+def _is_nan_guard(step, values):
+    """``select(x is a number, x, c)`` where ``x`` is finite, and therefore is ``x``."""
+    condition, chosen, _ = step.args
+    return (isinstance(condition, _Step) and condition.op.name == "arith.cmpf"
+            and condition.op.predicate.value.data == ORDERED and all(arg is chosen for arg in condition.args)
+            and bool(np.isfinite(values[id(chosen)]).all()))
+
+
 def _breaks_at_zero(step):
     """Whether a step is the larger or the smaller of the sum itself and zero."""
     sides = step.args[-2:]
@@ -414,7 +429,7 @@ def _is_monotone(value, ends, side=0):
         name = node.op.name
         varying = [arg for arg in node.args if not isinstance(arg, np.ndarray)]
         if name == "arith.select":
-            monotone = _is_clamp(node)
+            monotone = _is_clamp(node) or _is_nan_guard(node, values)
         elif name == "arith.trunci":
             monotone = np.array_equal(values[id(node)], values[id(node.args[0])])
         else:
@@ -435,7 +450,7 @@ def _run_ends(result, low, high):
     below, above = np.full(level.size, low), np.full(level.size, high)
     while (above - below > 1).any():
         middle = (below + above) // 2
-        reached = sign * result(middle) >= level
+        reached = sign * result(middle).astype(np.int64) >= level
         below, above = np.where(reached, below, middle), np.where(reached, middle, above)
     return np.unique(np.concatenate(([low, high], below, above)))
 
@@ -448,18 +463,26 @@ def _gain(tail):
     if tail.op is None:
         return gain
     factor = next((float(arg.item()) for arg in tail.args if isinstance(arg, np.ndarray)), 1.0) or 1.0
-    return {"arith.mulf": gain * factor, "arith.divf": gain / factor}.get(tail.op.name, gain)
+    return {"arith.mulf": gain * factor, "arith.divf": gain / factor, "arith.negf": -gain}.get(tail.op.name, gain)
 
 
 def _narrow(sums, scale, bits, relu):
-    """The declared scaled readout: binary32 product, round to nearest even, saturate."""
-    low, high = signed_bounds(bits)
-    return np.clip(np.rint(np.asarray(sums, np.float32) * scale), 0 if relu else low, high).astype(np.int64)
+    """The declared scaled readout: rectify, binary32 product, round to nearest even, saturate."""
+    sums = np.maximum(sums, 0) if relu else sums
+    return np.clip(np.rint(np.asarray(sums, np.float32) * scale), *signed_bounds(bits)).astype(np.int64)
 
 
-def _scale(case, bits, relu):
-    """``(scale, divisor)`` whose readout of ``sum / divisor`` is the tail on every sum, or None."""
-    for divisor, sums in ((case.unit, case.sums), (1, case.unit * case.sums)):
+def _scale(case, input_bits, bits, relu):
+    """``(scale, divisor)`` whose readout of ``sum / divisor`` is the tail on every sum, or None.
+
+    Hardware rectifies the sum before it scales. A rectified negative multiple is therefore the negated sum, rectified,
+    times a positive scale.
+    """
+    sign = -1 if relu and case.gain < 0 else 1
+    for unit, sums in ((case.unit, case.sums), (1, case.unit * case.sums)):
+        divisor, sums = sign * unit, sign * sums
+        if sums.max() > signed_bounds(input_bits)[1]:
+            continue
         near = np.float32(case.gain * divisor)
         for scale in (near, np.nextafter(near, np.float32(0)), np.nextafter(near, np.float32(np.inf))):
             if abs(float(scale)) < 2.0**96 and np.array_equal(_narrow(sums, scale, bits, relu), case.values):
@@ -488,10 +511,10 @@ class _Decoder:
         self.wrapping = self.sums | {IntegerType(_bits(design, readout["output"])) for readout in residues
                                      if readout["steps"] == WRAPPED}
         self.inputs = [_element(arg.type) for arg in block.args]
-        bounds = [signed_bounds(e.width.data) if isinstance(e, IntegerType) and e != i1 else (np.nan, np.nan)
+        bounds = [(0, 1) if e == i1 else signed_bounds(e.width.data) if isinstance(e, IntegerType) else (np.nan, np.nan)
                   for e in self.inputs]
         self.low, self.high = np.array(bounds, np.float64).reshape(-1, 2).T
-        self.env = {}
+        self.env, self.loop_steps = {}, 0
         for operand, arg in enumerate(block.args):
             rows = np.arange(_size(arg.type))
             terms = np.stack((rows, np.full_like(rows, operand), rows, np.ones_like(rows)))
@@ -542,8 +565,14 @@ class _Decoder:
     def summed(self, op, args):
         """The result when it is a sum again, or None."""
         name, element = op.name, _element(op.results[0].type)
+        if name in ("arith.extui", "arith.uitofp"):
+            value, = args  # Unsigned and signed reads agree on a value that is never negative.
+            whole = not value.shift and not value.wraps and (self.interval(value)[0] >= 0).all()
+            return value if whole and self.fits(value, element) else None
         if name in _CONVERSIONS:
             value, = args
+            if _element(op.operands[0].type) == i1:
+                return None
             if name == "arith.trunci" and not value.shift and not self.fits(value, element) and element in self.wrapping:
                 return replace(value, wraps=element)
             whole = not value.shift or name in ("arith.extf", "arith.truncf")
@@ -573,6 +602,8 @@ class _Decoder:
                 return None
             product = replace(_times(value, factor.constant), shift=value.shift + factor.shift)
             return self.settle(product, element, op)
+        if name == "arith.negf":
+            return self.settle(_times(args[0], -1), element, op)
         if name not in _SUMS or (args := _aligned(args)) is None:
             return None
         left, right = args
@@ -675,19 +706,7 @@ class _Decoder:
             if arg.uses and arg not in accumulators:
                 where = at(value, indexing)
                 local[arg] = self.env[value] if where is None else _take(self.env[value], where)
-        for inner in body.ops:
-            if inner is body.last_op or inner in combiners:
-                continue
-            args = [local[v] if v in local else self.widened(v, points, inner) for v in inner.operands
-                    if not isinstance(v.type, TensorType)]
-            if isinstance(inner, IndexOp):
-                local[inner.results[0]] = _known(index[inner.dim.value.data])
-            elif isinstance(inner, tensor.ExtractOp):
-                local[inner.results[0]] = self.extract(inner, self.env[inner.tensor], args)
-            elif isinstance(inner, arith.ConstantOp):
-                local[inner.results[0]] = self.constant(inner, points)
-            else:
-                local[inner.results[0]] = self.scalar(inner, args)
+        self.pointwise(body, local, index, points, combiners)
         results = []
         for i, (init, arg, indexing) in enumerate(outputs):
             source = body.last_op.operands[i] if parallel else next(v for v in combiners[i].operands if v is not arg)
@@ -701,6 +720,43 @@ class _Decoder:
                 value = _take(value, np.argsort(to))
             results.append(value)
         return results
+
+    def pointwise(self, body, local, index, points, skipped=()):
+        """Run a loop body at every point. A loop inside it runs step by step."""
+        for op in body.ops:
+            if op is body.last_op or op in skipped:
+                continue
+            args = [local[v] if v in local else self.widened(v, points, op) for v in op.operands
+                    if not isinstance(v.type, TensorType)]
+            if isinstance(op, IndexOp):
+                results = [_known(index[op.dim.value.data])]
+            elif isinstance(op, tensor.ExtractOp):
+                results = [self.extract(op, self.env[op.tensor], args)]
+            elif isinstance(op, arith.ConstantOp):
+                results = [self.constant(op, points)]
+            elif isinstance(op, scf.ForOp):
+                results, inner = args[3:], op.body.block
+                for step in self.steps(op, args[:3], points):
+                    local.update(zip(inner.args, [_known(np.full(points, step)), *results], strict=True))
+                    self.pointwise(inner, local, index, points)
+                    results = [local[v] if v in local else self.widened(v, points, op) for v in inner.last_op.operands]
+            else:
+                results = [self.scalar(op, args)]
+            local.update(zip(op.results, results, strict=True))
+
+    def steps(self, op, bounds, points):
+        numbers = [np.unique(bound.constant) for bound in bounds if bound.known]
+        if [n.size for n in numbers] != [1, 1, 1]:
+            raise RegionRefused("data_dependent_index", op)
+        start, stop, step = (n.item() for n in numbers)
+        if step <= 0 or any(isinstance(value.type, TensorType) for value in op.operands):
+            raise RegionRefused("unsupported_operation", op)
+        steps = range(start, stop, step)
+        self.loop_steps += len(steps)
+        if self.loop_steps > MAX_LOOP_STEPS:
+            raise RegionRefused("oversize", op, self.loop_steps)
+        _bounded(self.loop_steps * points, op)
+        return steps
 
     @staticmethod
     def combiner(op, value, accumulator):
@@ -865,7 +921,7 @@ class _Decoder:
             elif not value.wraps or value.wraps in self.sums:
                 cases = cases or self.cases(value)
                 for relu in (False, True)[:1 + ("relu_after_narrow" in binding)]:
-                    found = [_scale(case, bits, relu) for case in cases]
+                    found = [_scale(case, _bits(self.design, readout["input"]), bits, relu) for case in cases]
                     if None in found:
                         continue
                     scale, divisor = np.empty(constant.size, np.float32), np.empty(constant.size, np.int64)
@@ -889,7 +945,7 @@ class _Decoder:
         return (value.tail is None and not value.wraps and not value.shift
                 and isinstance(element, FixedBitwidthType) and element.bitwidth % 8 == 0
                 and (isinstance(element, IntegerType) or value.constant.dtype == _storage(element))
-                and all(i < len(self.inputs) and self.inputs[i] == element for i in np.unique(operand))
+                and all(i < len(self.inputs) and _stored(self.inputs[i]) == element for i in np.unique(operand))
                 and bool((weight == 1).all()) and bool((row[1:] > row[:-1]).all()) and not value.constant[row].any())
 
 
@@ -926,7 +982,7 @@ def check(design, name, regions, input_types):
         if "products" not in row and (linear.operand >= len(input_types)).any():
             raise RegionRefused("product_of_inputs", detail=name)
         formats = {IntegerType(_bits(design, fmt)) for fmt in row["inputs"]}
-        if any(_element(input_types[operand]) not in formats for operand in linear.inputs(len(input_types))):
+        if any(_stored(_element(input_types[operand])) not in formats for operand in linear.inputs(len(input_types))):
             raise RegionRefused("input_format", detail=name)
         low, high = row["weights"]
         if not _within(linear.weight, (low, high)):
@@ -978,7 +1034,7 @@ def emit(design, result_shape, taps, accesses, input_types, *, constant=0, exit=
             total = value if inside is None else b.emit(arith.SelectOp, inside, value, total)
             continue
         if value.type != element:
-            value = b.emit(arith.ExtSIOp, value, element)
+            value = b.emit(arith.ExtUIOp if value.type == i1 else arith.ExtSIOp, value, element)
         if access.weight != 1:
             value = b.emit(arith.MuliOp, value, b.constant(access.weight, element))
         if inside is not None:
@@ -1073,9 +1129,13 @@ def draw(design, name, exit, rng, max_dim):
         filled = copied and rng.random() < 1 / 8
         accesses, types = [], []
         for operand in range(0 if filled else rng.randint(1, 3)):
-            access, extents = _drawn_access(rng, operand, shape, taps, rng.randint(*row["weights"]) or 1)
+            beyond = max(0, row["weights"][1].bit_length() - 7)  # Half of the weights fit in eight bits.
+            weight = rng.randint(*row["weights"]) >> rng.choice((rng.randint(0, beyond), beyond))
+            access, extents = _drawn_access(rng, operand, shape, taps, weight or 1)
             accesses.append(access)
             element = shared if copied else IntegerType(_bits(design, rng.choice(row["inputs"])))
+            if not copied and element == i8 and rng.random() < 1 / 8:
+                element = i1
             types.append(TensorType(element, extents))
         options = {"constant": rng.choice((0, rng.randint(-128, 127))), "exit": exit}
         steps = None if copied else design.numerics["readouts"][exit]["steps"]

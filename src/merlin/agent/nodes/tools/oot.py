@@ -42,10 +42,11 @@ from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.common import cpu_pool
 from merlin.oot.grading.diagnostics import failure_graphs
 
-MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
+MAX_COUNT, MAX_DIM, TIMEOUT_S = 8, 32, 120.0
 # oot_compare draws larger programs: on small ones a gain drowns in what the code's address costs.
-COMPARE_DIM = 96
+COMPARE_COUNT, COMPARE_DIM = 4, 96
 DETAIL_CHARS = 15_000  # of failure details in one reply, below the broker's cap on output
+LONGEST = 40  # programs whose cycles one reply names
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
 SEED_SPACE = 2**30
@@ -179,7 +180,7 @@ TOOLS = (
                           "global transform of the plan", required=True),
                     Param("fidelity", "str", "cycle-approx or cycle-accurate (default cycle-approx)"),
                     Param("engine", "str", "one declared engine instead of a level"),
-                    Param("count", "int", f"number of programs, at most {MAX_COUNT} (default {MAX_COUNT})"),
+                    Param("count", "int", f"number of programs, at most {COMPARE_COUNT} (default {COMPARE_COUNT})"),
                     Param("seed", "int", f"which programs (default {PUBLIC_SEED}); the same seed draws the same ones"),
                     Param("families", "str", "program families, comma-separated (default: the manifest's)"),
                     Param("max_dim", "int", f"largest m, k or n, at most {COMPARE_DIM} (default {COMPARE_DIM})"),
@@ -207,7 +208,7 @@ def register(commands) -> None:
     compare.add_argument("--schedule-design", type=Path)
     for name in ("fidelity", "engine", "families", "isa"):
         compare.add_argument(f"--{name}")
-    for name, default in (("count", MAX_COUNT), ("seed", PUBLIC_SEED), ("max-dim", COMPARE_DIM)):
+    for name, default in (("count", COMPARE_COUNT), ("seed", PUBLIC_SEED), ("max-dim", COMPARE_DIM)):
         compare.add_argument(f"--{name}", type=int, default=default)
     compare.set_defaults(func=_compare)
     commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
@@ -286,7 +287,8 @@ def _operators(args) -> int:
     parser = argparse.ArgumentParser()
     cli.register(parser.add_subparsers(required=True))
     gate = parser.parse_args(json.loads(args.gate.read_text()))
-    known = [p["name"] for p in json.loads((gate.bundle / "bundle.json").read_text())["programs"]]
+    programs = json.loads((gate.bundle / "bundle.json").read_text())["programs"]
+    known = [p["name"] for p in programs]
     record = args.gate.with_name("operator-failures.json")
 
     def failures() -> set[str]:
@@ -320,8 +322,12 @@ def _operators(args) -> int:
             details[check["name"]] = check["detail"]
         else:
             others.append(check["name"])
+    slow = {p["name"] for p in programs if p.get("slow")}  # No hardware check runs these.
+    cycles = verdict.get("metrics", {}).get("cycles_by_program", {})
+    longest = dict(sorted(((n, c) for n, c in cycles.items() if n not in slow), key=lambda item: -item[1])[:LONGEST])
     print(json.dumps({"passed": verdict["passed"], "summary": verdict["summary"], "failing": details,
-                      "failing_without_detail": ",".join(others), "failed_when_last_run": len(left)}, indent=1))  # fmt: skip
+                      "failing_without_detail": ",".join(others), "failed_when_last_run": len(left),
+                      "most_cycles": longest}, indent=1))  # fmt: skip
     return 0 if verdict["passed"] else 1
 
 
@@ -394,8 +400,8 @@ def _compare(args) -> int:
     from merlin.oot.repository.hooks import without_pass
     from merlin.oot.repository.manifest import SHARED_COMMANDS, load
 
-    if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= COMPARE_DIM:
-        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{COMPARE_DIM}")
+    if not 1 <= args.count <= COMPARE_COUNT or not 1 <= args.max_dim <= COMPARE_DIM:
+        print(f"error: count must be 1..{COMPARE_COUNT} and max_dim 1..{COMPARE_DIM}")
         return 2
     repo = _repo(args)
     if not _timing_request(args, repo):
