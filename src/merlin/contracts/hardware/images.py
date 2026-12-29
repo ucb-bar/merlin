@@ -25,6 +25,38 @@ class ImageLayout:
 
 
 @dataclass(frozen=True, kw_only=True)
+class TileFrame:
+    """Square tile ports in a host address window, with one contiguous slot per argument."""
+
+    base: int
+    size: int
+    guard: int
+    window: int
+    register_bytes: int
+    result_registers: int
+    mapping_fields: Record
+
+    def bind(self, image: WordImage, capacity: int, tile: int) -> Record:
+        slot = self.register_bytes * self.result_registers
+        if (min(self.register_bytes, self.result_registers) <= 0 or self.base < 0 or self.base % slot
+                or self.guard < 0 or self.size - self.guard < slot or self.window < slot
+                or any(tile**2 * layout.element_bytes > slot for layout in image.layouts.values())):
+            raise ValueError("a tile frame requires aligned slots large enough for each port")
+        return {
+            "format": "raw-le32", "schema": f"{image.namespace}.oot.tile-abi.v1",
+            "geometry": {
+                "tile_m": tile, "tile_n": tile, "tile_k": tile, "register_bytes": self.register_bytes,
+                "result_registers": self.result_registers, "input_slots": self.window // slot,
+                "output_slots": self.window // slot, "imem_bytes": capacity, "input_base": self.base,
+            },
+            "frame_bytes": self.size, "frame_guard_bytes": self.guard, "slot_bytes": slot,
+            "ports": {key: {"dtype": layout.format, "layout": layout.order, "bytes": layout.element_bytes * tile**2}
+                      for key, layout in image.layouts.items()},
+            "mapping_fields": self.mapping_fields,
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
 class WordImage:
     namespace: str
     revision: str
@@ -33,6 +65,7 @@ class WordImage:
     layouts: dict[str, ImageLayout]
     product_policy: str
     pack_policy: str
+    frame: TileFrame | None = None
 
     def bind(self, dma: Channel, matrix: ProductCommands, *, delay: str, capacity: int, tile: int) -> Record:
         if not self.layouts or min(capacity, tile) <= 0 or capacity % 4:
@@ -55,6 +88,7 @@ class WordImage:
             "weight_reads": matrix.reads,
             "product_policy": self.product_policy,
             "pack_policy": self.pack_policy,
+            **({"abi": self.frame.bind(self, capacity, tile)} if self.frame else {}),
         }
 
 
