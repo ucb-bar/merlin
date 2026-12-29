@@ -141,13 +141,26 @@ class FloatingTileQuantization(torch.nn.Module):
 
 
 PRODUCTS = (torch.ops.aten.linear.default, torch.ops.aten.matmul.default,
-            torch.ops.aten.mm.default, torch.ops.aten.bmm.default)
+            torch.ops.aten.mm.default, torch.ops.aten.bmm.default, torch.ops.aten.conv2d.default)
 
 
-def _matrices(lhs, rhs, linear):
+def is_product(node):
+    """A default 1x1 convolution is a projection at each pixel. Other windows need their own lowering."""
+    if node.target != torch.ops.aten.conv2d.default:
+        return node.target in PRODUCTS
+    if node.kwargs or len(node.args) not in (2, 3):
+        return False
+    image, weight = (arg.meta.get("val") for arg in node.args[:2])
+    return (isinstance(image, torch.Tensor) and image.ndim == 4
+            and isinstance(weight, torch.Tensor) and weight.shape[2:] == (1, 1))
+
+
+def _matrices(lhs, rhs, operator):
     """A shared projection groups tokens as rows. Independent matrices keep their own scales."""
+    if operator == torch.ops.aten.conv2d.default:
+        lhs, rhs = lhs.permute(0, 2, 3, 1), rhs.flatten(1)
     if rhs.ndim == 2:
-        right = rhs.T if linear else rhs
+        right = rhs.T if operator in (torch.ops.aten.linear.default, torch.ops.aten.conv2d.default) else rhs
         return (*lhs.shape[:-1], right.shape[-1]), [(lhs.flatten(0, -2), right)]
     batch = torch.broadcast_shapes(lhs.shape[:-2], rhs.shape[:-2])
 
@@ -160,19 +173,21 @@ def _matrices(lhs, rhs, linear):
 class _Projection(torch.nn.Module):
     """Keep the original module's FP32 interface, bias and surrounding operations."""
 
-    def __init__(self, products, linear):
+    def __init__(self, products, operator):
         super().__init__()
         self.products = products
-        self.linear = linear
+        self.operator = operator
 
     def forward(self, lhs, rhs, bias=None):
-        shape, pairs = _matrices(lhs, rhs, self.linear)
+        shape, pairs = _matrices(lhs, rhs, self.operator)
         results = [op(x, w) for op, (x, w) in zip(self.products, pairs, strict=True)]
         result = results[0] if len(results) == 1 else torch.cat(results)
         if result.shape != shape:
             result = result.reshape(shape)
         result = result.float()
-        return result if bias is None else result + bias
+        if bias is not None:
+            result = result + bias
+        return result.permute(0, 3, 1, 2).contiguous() if self.operator == torch.ops.aten.conv2d.default else result
 
 
 def module_quantizer(design, mapping, model, inputs, *, variant="tensor"):
@@ -197,7 +212,7 @@ def module_quantizer(design, mapping, model, inputs, *, variant="tensor"):
                                        "output_shape": signature.mnk[:2]})
 
     def site(node):
-        if node.kwargs or len(node.args) not in (2, 3):
+        if not is_product(node) or node.kwargs or len(node.args) not in (2, 3):
             return None
         operands = [arg.meta.get("val") if isinstance(arg, torch.fx.Node) else None for arg in node.args[:2]]
         if all(isinstance(x, torch.Tensor) and x.ndim >= 2 and x.dtype == torch.float32
@@ -207,14 +222,13 @@ def module_quantizer(design, mapping, model, inputs, *, variant="tensor"):
 
     class Calibration(torch.fx.Interpreter):
         def run_node(self, node):
-            if node.op == "call_function" and node.target in PRODUCTS and (key := site(node)):
+            if node.op == "call_function" and (key := site(node)):
                 args, _ = self.fetch_args_kwargs_from_env(node)
                 lhs, rhs = args[:2]
-                transposed = node.target == torch.ops.aten.linear.default
-                _, pairs = _matrices(lhs, rhs, transposed)
+                _, pairs = _matrices(lhs, rhs, node.target)
                 products = [CalibratedMatmul(design, mapping, x, w, variant=variant) if anchored else adapter.product
                             for x, w in pairs]
-                sites[key] = _Projection(torch.nn.ModuleList(products) if anchored else products, transposed)
+                sites[key] = _Projection(torch.nn.ModuleList(products) if anchored else products, node.target)
             return super().run_node(node)
 
     def check(node):

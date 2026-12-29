@@ -73,6 +73,30 @@ def test_batched_products_preserve_heads_and_live_operands(mapping, recipe):
         rewrite(torch.export.export(model, (x[:1], y[:1])), quantizer)
 
 
+def test_projection_preserves_pixel_order_and_refuses_other_convolutions():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    from merlin.compiler.quantization.torchao import is_product, module_quantizer
+
+    model = torch.nn.Conv2d(3, 4, 1)
+    with torch.no_grad():
+        model.weight.copy_(torch.eye(4, 3).reshape(4, 3, 1, 1))
+        model.bias.copy_(torch.arange(4))
+    x = torch.arange(2 * 3 * 3 * 7).reshape(2, 3, 3, 7).float() % 13
+    source = torch.export.export(model, (x,))
+    quantizer = module_quantizer(load_design(ATLAS), "mxu1_matmul", source, (x,), variant="tile_dynamic")
+    graph, _ = rewrite(source, quantizer)
+    deployed = torch.export.export(graph, (x,)).module()
+    for image in (x, -x * 2):
+        assert torch.equal(deployed(image), model(image))
+    for layer in (torch.nn.Conv2d(3, 4, 3), torch.nn.Conv2d(3, 4, 1, stride=2), torch.nn.Conv2d(3, 3, 1, groups=3)):
+        other = torch.export.export(layer, (x,))
+        assert not any(map(is_product, other.graph.nodes))
+        with pytest.raises(ValueError, match="no candidate matched"):
+            rewrite(other, quantizer)
+
+
 def test_atlas_torchao_rule_checks_hardware_domain():
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
