@@ -25,7 +25,7 @@ from merlin.oot.grading import forbidden
 from merlin.oot.repository import driver, hooks
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import PLACED_INPUTS, load
-from merlin.runtime.toolchain import Tools, host_link_inputs
+from merlin.runtime.toolchain import DEVICE_LIBRARIES, Tools, host_link_inputs
 
 from .abi import signature
 from .packing import fold_weight_concats
@@ -342,7 +342,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         else:
             link_inputs = host_profile.device_link_inputs
             if link_inputs is None:
-                link_inputs = ("-lgcc",) if tools.native is None else ()
+                link_inputs = DEVICE_LIBRARIES if tools.native is None else ()
         session = link_compiled_session(admitted, phases, out, tools=tools, repeats=repeats, inputs=inputs,
                                         input_sequences=input_sequences, storage_type=storage_type,
                                         argument_layout=argument_layout, link_inputs=link_inputs,

@@ -35,6 +35,9 @@ CFLAGS = (
     "-Wl,--no-warn-rwx-segments",
 )  # fmt: skip
 
+# libm needs __errno, and libc would bring a heap with it.
+DEVICE_LIBRARIES = (Path(__file__).with_name("errno.c"), "-lm", "-lgcc")
+
 
 def host_link_inputs(profile, *, include_device=False):
     """Link platform-provided host services and any additional device dependencies."""
@@ -185,7 +188,7 @@ class Tools:
             scripts[:0] = ["-T", str(Path(__file__).with_name("rv64_session.ld"))]
         support = [Path(__file__).with_name("memref_copy.c")] if host else []
         if link_inputs is None:
-            link_inputs = ("-lgcc",) if self.native is None else ()
+            link_inputs = DEVICE_LIBRARIES if self.native is None else ()
         runtime = self.runtime()
         inputs = [*support, *runtime, *link_inputs]
         if self.native is None:

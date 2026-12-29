@@ -32,7 +32,7 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-"merlin.runtime" = ["bf16.c", "memref_copy.c", "rv64_libc.c", "rv64_session.ld"]
+"merlin.runtime" = ["bf16.c", "errno.c", "memref_copy.c", "rv64_libc.c", "rv64_session.ld"]
 "merlin.compiler.discovery" = ["proofs/*.lean", "proofs/*.smt2"]
 "merlin.agent.prompts" = ["**/*.md"]
 "merlin.agent.experiments" = ["defaults/*.yaml"]

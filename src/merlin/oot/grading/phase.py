@@ -232,7 +232,7 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
 
     Agreement is exact bits, or: the same non-finite values at the same places, and over the
     finite pairs a cosine of at least ``policy.min_cosine`` and a relative L2 error of at most
-    ``policy.max_rel_l2``. The harness has no libm, so both are compared squared, in double.
+    ``policy.max_rel_l2``. Both are compared squared, in double.
     The stored outputs come from the framework's own kernels: a compiler that follows the IR
     exactly can still differ from them in the last bits (summation order, ``exp``), which
     ``merlin.verification`` accepts under the same policy.
