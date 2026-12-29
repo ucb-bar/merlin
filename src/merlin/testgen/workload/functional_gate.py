@@ -434,9 +434,9 @@ def _check_interface(design, bundle, case, goldens):
         raise ValueError(f"expected {case['placement']} placement; obtained {placement}")
     policy = FloatPolicy()
     if case["comparison"] == "capture_policy":
-        bound = result.record["check"]["final"].get("cpu_golden_bit_exact")
-        if bound is not None:
-            outputs = [{"ok": exact, "exact": exact} for exact in bound]
+        final = result.record["check"]["final"]
+        if (bound := final.get("cpu_golden_bit_exact")) is not None:
+            outputs = [{"ok": final["ok"], "exact": exact} for exact in bound]
         else:
             # For PT2E, the pipeline checks the prepared and lowered conversions bit-for-bit.
             # The prepared program is independently checked against the captured

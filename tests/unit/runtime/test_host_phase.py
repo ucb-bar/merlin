@@ -482,7 +482,7 @@ def test_bf16_moves_keep_their_words():
   llvm.mlir.global private constant @__constant_4xbf16(dense<1.0> : tensor<4xbf16>) : !llvm.array<4 x bf16>
   %7 = llvm.mlir.addressof @__constant_4xbf16 : !llvm.ptr
   %0 = llvm.mlir.constant(0x7FC0 : bf16) : bf16
-  %1 = llvm.mlir.constant(-3.140630e+00 : bf16) : bf16
+  %1 = llvm.mlir.constant(-3.140630e+00 : bf16) {prov.module = "0"} : bf16
   %2 = llvm.load %p : !llvm.ptr -> bf16
   %5 = llvm.select %c, %0, %2 : i1, bf16
   %6 = llvm.bitcast %w : i16 to bf16
@@ -494,7 +494,7 @@ def test_bf16_moves_keep_their_words():
   llvm.mlir.global private constant @__constant_4xbf16(dense<1.0> : tensor<4xbf16>) : !llvm.array<4 x bf16>
   %7 = llvm.mlir.addressof @__constant_4xbf16 : !llvm.ptr
   %0 = llvm.mlir.constant(32704 : i16) : i16
-  %1 = llvm.mlir.constant(-16311 : i16) : i16
+  %1 = llvm.mlir.constant(-16311 : i16) {prov.module = "0"} : i16
   %2 = llvm.load %p : !llvm.ptr -> i16
   %5 = llvm.select %c, %0, %2 : i1, i16
   %6 = llvm.bitcast %w : i16 to i16

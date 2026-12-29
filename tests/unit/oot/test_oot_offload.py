@@ -19,6 +19,7 @@ from merlin.oot.grading.families import FAMILIES
 from merlin.oot.grading.probe import Program, draw
 from merlin.oot.grading.run import Param, signature
 from merlin.oot.repository.forms import legal_regions
+from merlin.verification.reference import storage_dtype
 
 EXPERIMENT = Path(__file__).resolve().parents[3] / "tests/fixtures/agent/gemmini/compiler"
 
@@ -110,6 +111,12 @@ def test_the_harness_counts_skipped_commands_and_right_outputs():
                              [np.ones((2, 2), bool)])
     assert "++merlin_commands" in source and "out_expected" in source and "0x5a5a5a5a" in source
     assert f"tohost_exit({offload.SPIN_EXIT})" in source
+
+
+@pytest.mark.parametrize(("element", "within"), [("i32", False), ("f32", True), ("bf16", True)])
+def test_a_float_output_near_its_golden_is_right_without_the_accelerator(element, within):
+    source = offload.harness("p", [Param("out", element, (4,), output=True)], [], [np.ones(4, storage_dtype(element))])
+    assert ("<= " in source.split("hits += ")[1].split("live++")[0]) is within
 
 
 def test_the_cli_registers_offload(capsys):

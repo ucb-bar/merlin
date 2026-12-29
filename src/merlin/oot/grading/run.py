@@ -112,12 +112,11 @@ from merlin.runtime.artifact import link_input
 from merlin.runtime.host_phase import HostProfile
 from merlin.runtime.toolchain import Tools
 from merlin.verification import reference
-from merlin.verification.numerical import load_program
+from merlin.verification.numerical import is_float, load_program
 
 LoadIO = Callable[[], tuple[list[np.ndarray], list[np.ndarray]]]
 
 ABI = ABIS[0]
-FLOATS = ("f32", "f64")
 
 
 def _interface_inputs(capture, program, interface, text, inputs):
@@ -186,13 +185,13 @@ def inputs_for(params: list[Param], seed: int, index: int, *, bound: int = 2**20
     for p in params:
         if p.output:
             continue
-        if p.element in FLOATS:
-            arrays.append(rng.standard_normal(size=p.shape).astype(reference.storage_dtype(p.element)))
+        if is_float(kind := reference.storage_dtype(p.element)):
+            arrays.append(rng.standard_normal(size=p.shape).astype(kind))
             continue
         if p.element == "i1":
             arrays.append(rng.integers(0, 2, size=p.shape).astype(bool))
             continue
-        info = np.iinfo(reference.storage_dtype(p.element))
+        info = np.iinfo(kind)
         low, high = max(info.min, -bound), min(info.max, bound)
         arrays.append(rng.integers(low, high, size=p.shape, endpoint=True, dtype=info.dtype))
     return arrays
@@ -378,10 +377,10 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
     Integer outputs must match element for element; floating outputs as whole-phase grading compares
     them (:func:`merlin.oot.grading.phase.float_check`: exact, or within ``merlin.verification``'s float
     policy), since a compiler that follows the IR may still sum or fuse in another order. ``exact_float``
-    drops that allowance.
+    drops that allowance. A BF16 or FP8 output starts as the complement of its golden, which that check looks for, because the
+    sentinel of the other types can be an ordinary number there.
     """
-    from merlin.oot.grading.phase import float_check
-    from merlin.verification.numerical import FloatPolicy
+    from merlin.oot.grading.phase import float_check, float_limits
 
     arrays, checks, held, zoned = [], [], [], []
 
@@ -395,10 +394,13 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
         held.append((p.name, _stored(p, x)))
     for p, want in zip([p for p in params if p.output], expected, strict=True):
         arrays.append(_array(p.ctype, f"{p.name}_expected", want))
+        kind = np.dtype(reference.storage_dtype(p.element))
+        limits = None if exact_float else float_limits(kind)
         # A sentinel, not zeros, so a forward() that writes nothing cannot pass on an all-zero result.
-        guarded("result", p, want, f"[0 ... {p.size - 1}] = ({p.ctype}){UNWRITTEN:#x}")
-        if p.element in FLOATS and not exact_float:
-            check = float_check(p.name, np.asarray(want, reference.storage_dtype(p.element)), FloatPolicy())
+        guarded("result", p, want, _literals(p.ctype, ~np.asarray(want, kind).view(f"<u{kind.itemsize}")) if limits and kind.kind == "V"
+                else f"[0 ... {p.size - 1}] = ({p.ctype}){UNWRITTEN:#x}")
+        if limits:
+            check = float_check(p.name, np.asarray(want, kind), limits)
             checks.append(FLOAT_CHECK.format(check=check, name=p.name, marker=MARKER))
         else:
             checks.append(CHECK.format(size=p.size, name=p.name, marker=MARKER))

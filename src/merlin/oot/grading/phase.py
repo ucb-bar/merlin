@@ -30,7 +30,7 @@ from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail
 from merlin.oot.repository.composition import resolve
 from merlin.verification import reference
-from merlin.verification.numerical import FloatPolicy, load_program
+from merlin.verification.numerical import REWRITTEN, FloatPolicy, load_program
 
 #: The harness of ``merlin oot run`` with one step before the timed call: :data:`PREPARE` fills the
 #: outputs. The anchor is the line that starts the clock.
@@ -104,7 +104,8 @@ def _word_check(name, output, elements, element_bytes):
 def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), *, exact_float=False, warmup=False,
             word_poison=False, complete=False):
     """Embed the captured bytes in the ELF. Compare integer and boolean outputs byte for byte, and
-    ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does.
+    ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does. BF16 and FP8
+    outputs have the wider ``REWRITTEN``, because a device rounds them in other places.
 
     ``capture.bin`` holds the inputs and the expected outputs once; the ELF reads them with
     ``.incbin``. The outputs themselves are zero-initialized arrays (no bytes in the ELF) that
@@ -163,8 +164,8 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
                         f"{name}[i] = (unsigned char)~{name}_expected[i];\n"
                     )
                 prepare_lines.append(f"  merlin_guard({before}, {zone});\n  merlin_guard({after}, {zone});\n")
-                if value.dtype in FLOAT_CTYPES and not exact_float:
-                    checks.append(float_check(name, value, policy))
+                if not exact_float and (limits := float_limits(value.dtype, policy)):
+                    checks.append(float_check(name, value, limits))
                 elif word_poison:
                     checks.append(_word_check(name, output, value.size, value.itemsize))
                     has_word_check = True
@@ -227,25 +228,47 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
 FLOAT_CTYPES = {np.dtype(np.float32): "float", np.dtype(np.float64): "double"}
 
 
+def float_limits(dtype, policy=FloatPolicy()):
+    """The limits for outputs of ``dtype``, or None if they have to be equal. A device rounds short floats in other places."""
+    dtype = np.dtype(dtype)
+    return policy if dtype in FLOAT_CTYPES else REWRITTEN if dtype.name in ("bfloat16", "float8_e4m3fn", "float8_e5m2") else None
+
+
+def c_number(dtype):
+    """The C type that stores a float of ``dtype``, the declarations that reading one needs, and element ``i`` as a number."""
+    if dtype in FLOAT_CTYPES:
+        return FLOAT_CTYPES[dtype], "", "{}[i]"
+    if dtype.name == "bfloat16":
+        return "unsigned short", "    union { unsigned bits; float number; } wide;\n", "(wide.bits = (unsigned){}[i] << 16, wide.number)"
+    numbers = ", ".join("__builtin_nanf(\"\")" if x != x else "__builtin_inff()" if x == np.inf else "-__builtin_inff()"
+                        if x == -np.inf else repr(float(x)) for x in np.arange(256, dtype=np.uint8).view(dtype).astype(np.float64))
+    return "unsigned char", f"    static const float numbers[256] = {{{numbers}}};\n", "numbers[{}[i]]"
+
+
 def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
     """C that adds one mismatch when a float output fails ``policy`` (``numerical.compare``).
 
     Agreement is exact bits, or: the same non-finite values at the same places, and over the
     finite pairs a cosine of at least ``policy.min_cosine`` and a relative L2 error of at most
     ``policy.max_rel_l2``. Both are compared squared, in double.
+    An element that still holds the complement of its golden, which :func:`harness` writes first, was never computed.
     The stored outputs come from the framework's own kernels: a compiler that follows the IR
     exactly can still differ from them in the last bits (summation order, ``exp``), which
     ``merlin.verification`` accepts under the same policy.
     """
-    ctype, c2, r2 = FLOAT_CTYPES[value.dtype], policy.min_cosine**2, policy.max_rel_l2**2
+    (ctype, declared, read), c2, r2 = c_number(value.dtype), policy.min_cosine**2, policy.max_rel_l2**2
     return (
         f"  {{\n    const {ctype} *a = (const {ctype} *){name}, *e = (const {ctype} *){name}_expected;\n"
-        f"    double ae = 0, aa = 0, ee = 0, dd = 0; int exact = 1, nonfinite = 0;\n"
-        f"    unsigned long different = 0;\n"
+        f"{declared}    double ae = 0, aa = 0, ee = 0, dd = 0; int exact = 1, nonfinite = 0;\n"
+        f"    unsigned long different = 0, missing = 0;\n"
         f"    for (size_t i = 0; i < {value.size}; ++i) {{\n"
-        f"      for (size_t j = 0; j < sizeof({ctype}); ++j)\n"
-        f"        if (((const unsigned char *)(a + i))[j] != ((const unsigned char *)(e + i))[j]) {{ exact = 0; ++different; break; }}\n"
-        f"      double x = a[i], y = e[i];\n"
+        f"      int differs = 0, unwritten = 1;\n"
+        f"      for (size_t j = 0; j < sizeof({ctype}); ++j) {{\n"
+        f"        unsigned char change = ((const unsigned char *)(a + i))[j] ^ ((const unsigned char *)(e + i))[j];\n"
+        f"        differs |= change != 0; unwritten &= change == 0xff;\n      }}\n"
+        f"      if (differs) {{ exact = 0; ++different; }}\n"
+        f"      missing += unwritten;\n"
+        f"      double x = {read.format('a')}, y = {read.format('e')};\n"
         f"      int fx = x - x == 0, fy = y - y == 0;  /* finite: inf - inf and NaN are NaN */\n"
         f"      if (!fx || !fy) {{\n"
         f"        int same = (x != x && y != y) || x == y;\n"
@@ -254,9 +277,9 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
         f"      ae += x * y; aa += x * x; ee += y * y; dd += (x - y) * (x - y);\n    }}\n"
         f"    int cosine = aa * ee == 0 ? dd == 0 : ae >= 0 && ae * ae >= {c2!r} * aa * ee;\n"
         f"    int rel = dd <= {r2!r} * (ee == 0 ? 1.0 : ee);\n"
-        f"    if (!exact && (nonfinite || !cosine || !rel)) {{\n"
-        f'      printf("{execution.MARKER} first mismatch: float tensor {name}, %lu/{value.size} bitwise differences, '
-        f'nonfinite=%d cosine_ok=%d rel_l2_ok=%d\\n", different, nonfinite, cosine, rel);\n'
+        f"    if (!exact && (missing || nonfinite || !cosine || !rel)) {{\n"
+        f'      printf("{execution.MARKER} first mismatch: float tensor {name}, %lu/{value.size} bitwise differences, %lu never written, '
+        f'nonfinite=%d cosine_ok=%d rel_l2_ok=%d\\n", different, missing, nonfinite, cosine, rel);\n'
         f"      ++bad;\n    }}\n  }}\n"
     )
 
@@ -285,7 +308,7 @@ def tidy(dest: Path, passed: bool, *, keep: bool = False) -> bool:
 
 def _oracle(exact_float: bool) -> str:
     rule = "every type byte for byte" if exact_float else (
-        f"integers byte for byte, floats under merlin.verification's float policy {FloatPolicy()}")
+        f"integers byte for byte, floats under merlin.verification's float policy {FloatPolicy()}, BF16 and FP8 under {REWRITTEN}")
     return f"stored outputs per captured phase: {rule}"
 
 

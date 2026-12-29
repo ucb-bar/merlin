@@ -225,9 +225,13 @@ def kinds_for(families, manifest) -> tuple[str, ...]:
 
 
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
-         unit: str = "unit", manifest=None, design=None, profile=None) -> list[Program]:
+         unit: str = "unit", manifest=None, design=None, profile=None, plain=False) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
-    ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
+    ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit).
+
+    With ``plain``, an operation on each element is drawn as a model has it, at any rank and size. Otherwise its body spells out
+    the arithmetic of the device on one tile.
+    """
     tile_mappings = getattr(manifest, "tile_mappings", ())
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
     if not kinds:
@@ -265,6 +269,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             elementwise.extend((name, row, operation) for operation in semantics["operations"])
         if not elementwise:
             raise ValueError("elementwise probes require a declared target mapping")
+        random.Random(seed).shuffle(elementwise)
     regions = []
     if "dispatch_region" in kinds:
         if selected is None:
@@ -291,9 +296,9 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         kind = kinds[i % len(kinds)]
         if kind == "dispatch_elementwise":
             from merlin.compiler.interface import InterfaceError
-            from merlin.compiler.interface.elementwise import pool_witness, sum_witness, witness
+            from merlin.compiler.interface.elementwise import WRITTEN, pointwise_witness, pool_witness, sum_witness, witness
             from merlin.compiler.semantic.convolution import Window2D
-            from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
+            from merlin.contracts.numerics.elementwise import MAX_POOL, SUM, direct
 
             name, row, operation = elementwise[(i // len(kinds)) % len(elementwise)]
             if operation == SUM:
@@ -324,7 +329,20 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                     raise InterfaceError(f"{name}: no sampled pool window passed the store checks") from last_error
                 programs.append(Program(f"{kind}_{name}_{operation}_{i}", text, shape, kind, design=design, interface=True))
                 continue
-            rows = row["max_rows"] if set(row["instruction"]) == {"id"} else rng.randint(1, min(max_dim, row["max_rows"]))
+            if plain and operation in WRITTEN:
+                sizes = tuple(rng.randint(1, max_dim) for _ in range(rng.randint(1, 3)))
+                reads = [sizes]
+                if "y" in WRITTEN[operation]:
+                    number = rng.choice((-1, 1)) * rng.randint(128, 255) * 2.0 ** rng.randint(-12, -4)
+                    whole = direct(row["instruction"])
+                    reads.append(rng.choice((sizes, sizes[-1:], (*sizes[:-1], 1), number)) if whole else number)
+                    if whole and rng.random() < 0.25:
+                        reads.reverse()
+                text = pointwise_witness(selected, name, operation, sizes, reads)
+                programs.append(Program(f"{kind}_{name}_{operation}_{i}", text,
+                                        {f"d{axis}": size for axis, size in enumerate(sizes)}, kind, design=design, interface=True))
+                continue
+            rows = row["max_rows"] if "rows" not in row["instruction"] else rng.randint(1, min(max_dim, row["max_rows"]))
             shape = {"rows": rows, "columns": row["columns"]}
             programs.append(Program(f"{kind}_{name}_{operation}_{i}", witness(selected, name, operation, rows),
                                     shape, kind, design=design, interface=True))
@@ -358,7 +376,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind, sampling, design=design))
             continue
         if forms.is_form(kind):
-            shape, extra = forms.draw_shape(rng, kind, max_dim)
+            shape, extra = forms.draw_shape(rng, kind, max_dim, selected if outlined else None)
             dims = shape["m"], shape["k"], shape["n"]
             text = (forms.placed_program(kind, *dims, design=selected, **extra) if outlined
                     else forms.program(kind, *dims, unit=unit, **extra))
@@ -428,7 +446,7 @@ def probe(
     seed = eval_seed(seed)
     kinds = kinds_for(families, manifest)
     programs = draw(count, seed, kinds=kinds, unit=manifest.target,
-                    manifest=manifest, design=design)
+                    manifest=manifest, design=design, plain=True)
     report = ProbeReport(seed, programs=[p.describe() for p in programs],
                          not_drawn=[form for form in manifest.accepts if form not in {p.family for p in programs}])
     jail = _jail(deny) if sandbox else None

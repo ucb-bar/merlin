@@ -54,7 +54,7 @@ def read_conversions(text: str, *, dialects=()) -> set[int]:
 
 def check(bundle_dir: str | Path, prepared: Any, normalized: Normalized) -> dict[str, Any]:
     from merlin.verification import reference
-    from merlin.verification.numerical import conversion_index
+    from merlin.verification.numerical import conversion_index, same_outputs
 
     arguments = _arguments(Path(bundle_dir), prepared.name)
     dialects = getattr(prepared, "dialects", ())
@@ -70,15 +70,14 @@ def check(bundle_dir: str | Path, prepared: Any, normalized: Normalized) -> dict
 
     before, before_conv = run(prepared.prepared_text, arguments)
     after, after_conv = run(normalized.text, normalized.bind(arguments))
-    outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
-               for a, b in zip(before, after, strict=True)]
+    outputs = same_outputs(before, after)
     # The run above meets every conversion of the prepared program, so without one there is none to read.
     read = read_conversions(prepared.prepared_text, dialects=dialects) if before_conv else set()
     differing = sorted(k for k in read | (set(after_conv) & set(before_conv))
                        if k not in after_conv or not np.array_equal(before_conv[k], after_conv[k]))
     removed = sorted(set(before_conv) - set(after_conv) - read)
-    return {"ok": all(outputs) and not differing and set(after_conv) <= set(before_conv),
-            "outputs_bit_exact": outputs, "conversions": len(before_conv), "differing_conversions": differing[:20],
+    return {**outputs, "ok": outputs["ok"] and not differing and set(after_conv) <= set(before_conv),
+            "conversions": len(before_conv), "differing_conversions": differing[:20],
             "removed_unread_conversions": removed}
 
 

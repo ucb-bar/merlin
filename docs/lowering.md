@@ -10,7 +10,7 @@ merlin schedule program out/placed/forward/interface.mlir \
   --schedule out/placed/forward/program-schedule.mlir --out out/verified
 ```
 
-For this fixture the first command reports three dispatches and bit-exact results against the prepared input. The second rebuilds the schedule from the placed MLIR and checks that the saved graph describes it. The [out-of-tree compiler](oot-repository-format.md) still has to implement each call.
+For this fixture the first command reports three dispatches and that the outputs were checked against the prepared input. The second rebuilds the schedule from the placed MLIR and checks that the saved graph describes it. The [out-of-tree compiler](oot-repository-format.md) still has to implement each call.
 
 ## Phases, and who decides what
 
@@ -105,7 +105,7 @@ Calls complete with results in host storage by default. A backend that keeps a v
 
 ## Check
 
-The independent [interpreter](../src/merlin/verification/interface.py) runs the prepared and placed programs with the same inputs and bound weight layouts. It compares every output and the contributing INT8 conversions bit for bit. `--check final` checks the end result, `each` also checks transforms, and `none` delegates comparison to another grader.
+The independent [interpreter](../src/merlin/verification/interface.py) runs the prepared and placed programs with the same inputs and bound weight layouts. Integer outputs and the contributing INT8 conversions have to be equal bit for bit. Floating outputs may differ by `REWRITTEN` in [numerical.py](../src/merlin/verification/numerical.py), because a device can round in other places than the program. `--check final` checks the end result, `each` also checks transforms, and `none` delegates comparison to another grader.
 
 ## Mixed-format captures
 

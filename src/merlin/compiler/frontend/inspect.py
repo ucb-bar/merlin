@@ -251,7 +251,7 @@ def _report(bundle: Bundle, programs: dict[str, Any], session: list[dict[str, An
         out += ["### Numerical execution", ""]
         if "verify" in entry:
             v = entry["verify"]
-            out += [f"- independent check passed: {v['ok']}", f"- rewrite bit-exact: {v['rewrite']}",
+            out += [f"- independent check passed: {v['ok']}", f"- same outputs after the rewrite: {v['rewrite']}",
                     f"- capture goldens (ok, cosine, rel_l2): {v['capture']}"]
             if v["anchored"]:
                 out += [f"- anchored to captured quantize values: {v['anchored']}"]

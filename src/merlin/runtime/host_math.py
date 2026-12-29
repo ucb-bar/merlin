@@ -29,7 +29,8 @@ def move_bf16_as_integers(text: str) -> str:
         block = line.lstrip().startswith("^")
         if "xbf16" in line or not (block or operation and operation[1] in _MOVES):
             return text
-        line = re.sub(r"\((\S+) : bf16\) : bf16", lambda match: f"({_bf16_word(match[1])} : i16) : i16", line)
+        line = re.sub(r"\((\S+) : bf16\)( \{.*\})? : bf16",
+                      lambda match: f"({_bf16_word(match[1])} : i16){match[2] or ''} : i16", line)
         lines[index] = re.sub(r"\bbf16\b", "i16", line)
     return "".join(lines)
 

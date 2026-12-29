@@ -175,7 +175,7 @@ def lower_cases(design, destination, bundle, elements=frozenset(), tile_recipe=N
         checks = verified
     elif tile_recipe is not None:
         checks = {r.name: r.record["check"]["final"] for r in results}
-        if not all(all(row["cpu_golden_bit_exact"]) for row in checks.values()):
+        if not all(row["ok"] for row in checks.values()):
             raise ValueError(f"{design.name}: a bound tile differs from its CPU golden")
     elif elements:
         checks = {

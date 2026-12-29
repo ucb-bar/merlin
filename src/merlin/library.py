@@ -503,7 +503,7 @@ def register(subparsers):
     transforms.set_defaults(func=_transforms)
     normalize = subparsers.add_parser("normalize", help="apply the required exact rewrites to a bundle's programs")
     normalize.add_argument("bundle", type=Path, help="m2m.bundle directory")
-    normalize.add_argument("--check", action="store_true", help="compare each result bit for bit with its prepared program")
+    normalize.add_argument("--check", action="store_true", help="compare the outputs with those of the prepared program")
     normalize.add_argument("--out", type=Path, help="write <program>/normalized.mlir and normalized.json here")
     normalize.set_defaults(func=_normalize)
 
@@ -565,7 +565,7 @@ def _normalize(args) -> int:
     for result in normalize(args.bundle, check=args.check):
         record = result.record()
         print(f"{result.name}: {', '.join(f'{k} {v}' for k, v in result.rewrites.items())}; "
-              f"{len(result.layouts)} weight layouts{'; bit-exact' if args.check else ''}")
+              f"{len(result.layouts)} weight layouts{'; outputs checked' if args.check else ''}")
         if args.out:
             directory = args.out / result.name
             directory.mkdir(parents=True, exist_ok=True)
