@@ -160,12 +160,22 @@ def test_engine_output_is_read_strictly():
     assert execution.read_result(ok, 1)[0] is False  # a correct line does not excuse a failing exit
     passed, cycles, detail = execution.read_result("*** FAILED *** (tohost = 1337)\n", 57, "spike")
     assert not passed and cycles is None and "no result" in detail
+    passed, cycles, detail = execution.read_result("Gemmini extension configured\n", execution.STACK_OVERRUN_EXIT)
+    assert not passed and cycles is None and "overran its 128 KiB stack" in detail
 
 
 def _report(cycles, engine="spike", failed=()):
     results = [execution.Outcome(name, "matmul", {}, name not in failed, "", c, f"/runs/{name}.elf", "ab" * 32)
                for name, c in cycles.items()]  # fmt: skip
     return execution.RunReport(engine, 3, [{"name": n} for n in cycles], results, fidelity="functional")
+
+
+def test_a_verdict_names_what_is_wrong_apart_from_what_is_slow():
+    report = _report({"late": None, "wrong": 100}, engine="spike-timing", failed=("late", "wrong"))
+    report.results[0].profile["timeout_s"] = 600
+    report.results[0].detail = "execution interrupted"
+    report.results[1].detail = "3 output elements wrong; timed out after 600s"
+    assert execution.verdict(report, require_candidate_timing=True)["metrics"]["incorrect"] == ["wrong"]
 
 
 def test_complete_timing_requires_every_candidate_and_baseline_measurement():
@@ -176,10 +186,14 @@ def test_complete_timing_requires_every_candidate_and_baseline_measurement():
     assert not verdict["passed"]
     assert verdict["metrics"]["speedup"] is None
     assert verdict["checks"][-1]["name"] == "complete-timing"
+    assert verdict["metrics"]["incorrect"] == []
     assert "valid" in verdict["checks"][-1]["detail"]
     recovered = execution.verdict(candidate, baseline, require_candidate_timing=True)
     assert recovered["passed"]
     assert recovered["metrics"]["speedup"] == 2
+    candidate.results[1].cycles, candidate.results[1].detail = None, "correct; no cycle estimate: pending store"
+    untimed = execution.verdict(candidate, baseline, require_full_timing=True)["checks"][-1]["detail"]
+    assert untimed.endswith("valid; correct; no cycle estimate: pending store")
     assert recovered["metrics"]["candidate_timed_count"] == 2
     assert recovered["metrics"]["paired_timing_count"] == 1
     assert not execution.verdict(baseline, baseline, require_candidate_timing=True)["passed"]
@@ -232,6 +246,20 @@ def test_a_baseline_gates_on_both_and_reports_speedups():
     assert verdict["metrics"]["speedup"] == 2.0 and verdict["metrics"]["baseline_cycles"] == 400.0
     broken = execution.verdict(_report({"a": 100, "b": 400}), _report({"a": 400, "b": 400}, failed=("a",)))
     assert not broken["passed"] and "baseline failed" in broken["checks"][0]["detail"]
+
+
+def test_the_verdict_states_each_programs_share_of_the_hardware_peak():
+    from merlin.oot.grading.probe import matmul_program
+
+    gemmini = Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini" / "spec"
+    assert execution._peak_cycles(matmul_program(32, 48, 16), gemmini) == 32 * 48 * 16 / 256
+    report = _report({"a": 400, "b": 400, "c": 400}, failed=("b",))
+    report.fidelity = "cycle-approx"
+    for result in report.results[:2]:
+        result.peak_cycles = 100
+    metrics = execution.verdict(report)["metrics"]
+    assert metrics["peak_percent_by_program"] == {"a": 25.0}
+    assert metrics["peak_percent"] == pytest.approx((25 * execution.PEAK_FLOOR) ** 0.5, abs=1e-3)  # "b" failed
 
 
 def test_elfs_go_to_the_run_directory(tmp_path, monkeypatch):
@@ -411,7 +439,7 @@ def test_gemmini_experiment_starts_with_generated_isa_and_grades_connected_progr
     from merlin.contracts.machine_check import check
 
     root = Path(__file__).resolve().parents[3]
-    config = load_config(root / "examples/designs/gemmini/experiments/compiler/run.json", run_dir=tmp_path)
+    config = load_config(root / "tests/fixtures/agent/gemmini/compiler/run.yaml", run_dir=tmp_path)
     oot = config.oot
     assert oot is not None
     repo = tmp_path / "starter"
@@ -452,6 +480,27 @@ def test_manifest_driver_receives_candidates_for_the_actual_input(tmp_path, monk
     data = json.loads(receipt.read_text())
     assert data["input_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
     assert len(data["regions"]) >= 2 and data["device_execution"] == "unverified"
+
+
+def test_workers_parse_while_another_thread_has_an_implicit_builder_open():
+    # xDSL before 0.80 shares one insertion hook between threads: the workers' parses of linalg.fill's hidden
+    # body then fail with "Could not build linalg op".
+    from xdsl.builder import ImplicitBuilder
+    from xdsl.dialects.test import TestOp
+    from xdsl.ir import Block
+
+    from merlin.compiler.frontend import ir
+
+    fill = """func.func @forward(%value: i32, %out: tensor<4xi32>) -> tensor<4xi32> {
+      %filled = linalg.fill ins(%value : i32) outs(%out : tensor<4xi32>) -> tensor<4xi32>
+      func.return %filled : tensor<4xi32>
+    }"""
+    with ImplicitBuilder(block := Block()):
+        modules = execution.ordered(ir.parse, [fill, fill], 2)
+        mine = TestOp()
+    for module in modules:
+        module.verify()
+    assert list(block.ops) == [mine]  # nothing from the workers, and this thread's op once
 
 
 def test_the_costliest_programs_start_first_and_results_keep_their_order(monkeypatch):
@@ -605,3 +654,30 @@ def test_a_run_inside_a_held_slot_draws_on_it_instead_of_waiting(tmp_path, monke
     thread.join(30)
     assert not thread.is_alive(), "the run waited for a slot its own caller holds"
     assert reports[0].passed and reports[0].jobs == 1 and [r.cycles for r in reports[0].results] == [1, 1, 1]
+
+
+def test_rtl_confirms_the_same_binary_and_never_supplies_the_model_score(tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    elf = tmp_path / "program.elf"
+    elf.write_bytes(b"first")
+    result = execution.Outcome("test", "matmul", {}, True, cycles=21, elf=str(elf),
+                               sha256=hashlib.sha256(elf.read_bytes()).hexdigest())
+
+    def fail(tools, jobs, timeout_s):
+        job, = jobs
+        assert job.elf == elf and job.outcome is not result
+        job.outcome.detail = "wrong output"
+        job.outcome.cycles = 13
+
+    engine = SimpleNamespace(name="rtl", hold=lambda **kwargs: nullcontext(), execute=fail)
+    choice = SimpleNamespace(engine=engine, engine_build={"sha256": "runner"})
+    execution.confirm_runtime(result, choice, "target", None, 30)
+    assert not result.passed and "wrong output" in result.detail
+    assert result.cycles == 21 and result.profile["runtime_confirmation"]["cycles"] == 13
+    report = execution.RunReport("model", 0, [], [result], fidelity="cycle-approx")
+    assert not execution.verdict(report)["metrics"]["cycles_by_program"]
+    elf.write_bytes(b"second")
+    with pytest.raises(ValueError, match="ELF changed"):
+        execution.confirm_runtime(result, choice, "target", None, 30)

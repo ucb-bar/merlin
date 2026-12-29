@@ -1,5 +1,0 @@
-{
-  "extends": "run-functional.json",
-  "name": "gemmini-compiler-claude-functional",
-  "codex": {"runner": "claude", "model": "claude-opus-5-6", "effort": "high", "command": ["claude"], "cli_version": "2.1.357", "helpers": 3}
-}

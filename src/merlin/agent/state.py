@@ -17,7 +17,10 @@ from merlin.agent.codex.events import Usage
 from merlin.agent.codex.transcript import write_json
 from merlin.agent.nodes.steps.grade import Verdict
 
-STATE_FILE = "state.json"
+# A running grader masks this stable directory. Masking the file itself races
+# with the atomic replace used to publish each new worker checkpoint.
+CHECKPOINT = "checkpoint"
+STATE_FILE = f"{CHECKPOINT}/state.json"
 
 
 @dataclass
@@ -37,6 +40,8 @@ class RoundRecord:
     commit: str | None = None
     # Seconds spent grading this round (duration_s is the agent's turn).
     grade_s: float | None = None
+    # Wall clock at which this verdict became available to the loop.
+    graded_at: float | None = None
     # Tool calls the agent made this round, by tool name (shows whether a granted tool was used).
     tool_calls: dict[str, int] = field(default_factory=dict)
     # Codex helper threads the agent spawned; their tokens are in usage. False: usage is a lower bound.
@@ -50,6 +55,8 @@ class RoundRecord:
     same_as: int | None = None
     # Seconds the grade waited for a free grading lane (background grading).
     queued_s: float | None = None
+    # Background worker finish time, before the loop collects the result.
+    grader_finished_at: float | None = None
 
     @property
     def verdict_obj(self) -> Verdict:

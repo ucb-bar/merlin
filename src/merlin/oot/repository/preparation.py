@@ -8,10 +8,12 @@ from urllib.parse import quote
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.common.paths import model2mlir_dir, repo_root
 from merlin.contracts import load_design
-from merlin.oot.repository.aten_witnesses import publish_aten, publish_source, registry_bundle
+from merlin.oot.designs import root as design_root
+from merlin.oot.repository.aten_witnesses import publish_aten, publish_source, registry_paths
 from merlin.oot.repository.dispatch_catalog import choices
 from merlin.oot.repository.manifest import MANIFEST, load
-from merlin.oot.repository.prepared_kernels import KERNEL_FIXTURE_POLICY, publish_kernels
+from merlin.oot.repository.prepared_kernels import KERNEL_FIXTURE_POLICY, batch_index, publish_kernels
+from merlin.oot.repository.torchao_adapter import integer_operands
 
 
 def _read(path):
@@ -55,13 +57,13 @@ TEST_SCOPES = {
 }
 
 
-def _test_scope(root, target, bundle):
+def _test_scope(target, bundle):
     bundle = Path(bundle)
-    if root / bundle == registry_bundle(root, target)[1]:
+    if bundle in registry_paths(target):
         return "aten"
     if {"pytorch-sections", "linked-sections"} & set(bundle.parts):
         return "layer"
-    if {"applications", "resnet50-recipe-validation"} & set(bundle.parts):
+    if "applications" in bundle.parts or any(part.endswith("-recipe-validation") for part in bundle.parts):
         return "model"
     if bundle.parts[:2] == ("numerical", "application"):
         return "op"
@@ -73,7 +75,7 @@ def _functional_cases(root, repository, rows, target, evidence):
     directory.mkdir(parents=True, exist_ok=True)
     groups = {scope: [] for scope in TEST_SCOPES}
     for row in rows:
-        groups[_test_scope(root, target, row["bundle"])].append(row)
+        groups[_test_scope(target, row["bundle"])].append(row)
     measurements = {scope: [] for scope in groups}
     measurements["kernel"].extend(evidence.get("native_checks", ()))
     catalogs = {row["sha256"]: row["path"] for row in evidence.get("catalogs", ())}
@@ -84,7 +86,7 @@ def _functional_cases(root, repository, rows, target, evidence):
         if catalog:
             source = root / catalog
             bundle = (source.parent / _read(source)["bundle"]).resolve() / "bundle.json"
-            scope = _test_scope(root, target, relpath(root / bundle, root))
+            scope = _test_scope(target, relpath(root / bundle, root))
         if scope != "aten":
             measurements[scope].append(item)
 
@@ -200,7 +202,9 @@ def _frontend_page(repository, root, target, evidence, quantization):
     entries.append(("TorchAO walkthrough", checkout / "examples/tutorials/01a-nums-to-torchao.ipynb"))
     entries.append(("Design-to-TorchAO adapter", checkout / "src/merlin/compiler/quantization/torchao.py"))
     frontend = model2mlir_dir() or checkout.parent / "model2mlir"
-    source = frontend / "m2m/quantize" / ("pt2e.py" if target == "gemmini" else "authored.py")
+    spec = design_root() / target / "spec"
+    integer = spec.is_dir() and integer_operands(load_design(spec))
+    source = frontend / "m2m/quantize" / ("pt2e.py" if integer else "authored.py")
     if source.is_file():
         entries.append(("TorchAO quantizer class", source))
     if evidence["spec"]:
@@ -215,12 +219,13 @@ def _frontend_page(repository, root, target, evidence, quantization):
             entries.insert(0, ("Build the TorchAO quantizer", module))
     if quantization is not None:
         base = Path(quantization).resolve(strict=True)
-        folder = base / ("atlas-mxu0" if target == "atlas" else target)
-        entries.extend((str(path.relative_to(folder)), path) for path in sorted(folder.rglob("*"))
-                       if path.name in ("annotations.json", "recipe.json", "torchao.fx.py", "deployed.fx.py")
-                       and "physical" not in path.relative_to(folder).parts)
-        if not folder.is_dir():
-            raise FileNotFoundError(folder)
+        folders = [path for path in sorted(base.iterdir()) if path.is_dir() and path.name.partition("-")[0] == target]
+        if not folders:
+            raise FileNotFoundError(base / target)
+        for folder in folders:
+            entries.extend((str(path.relative_to(folder)), path) for path in sorted(folder.rglob("*"))
+                           if path.name in ("annotations.json", "recipe.json", "torchao.fx.py", "deployed.fx.py")
+                           and "physical" not in path.relative_to(folder).parts)
     _files_page(repository / "frontend", "TorchAO capture and recipe admission", entries)
 
 
@@ -277,14 +282,13 @@ def candidates(program=None, *, kind=None):
 
 
 def _cca_page(repository, target, cca):
-    from merlin.oot.designs import root as design_root
-
     design = design_root() / target
-    entries = [(name, design / name) for name in ("cca.json", "cca-sources.json") if (design / name).is_file()]
+    from merlin.contracts.isa.command_binding import binding_path
+
+    entries = [(p.name, p) for p in (binding_path(design), design / "provenance/build-sources.json") if p.is_file()]
     if cca is not None:
         base = Path(cca).resolve(strict=True)
-        folder = base / {"gemmini": "reuse", "atlas": "batch/atlas", "mx_gemmini": "batch/mx-gemmini"}[target]
-        artifact = folder / ("lifted.json" if target == "gemmini" else "index.json")
+        artifact = batch_index(base, target)
         if not artifact.is_file():
             raise FileNotFoundError(artifact)
         entries.append(("Saved CCA results", artifact))

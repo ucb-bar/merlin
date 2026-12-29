@@ -8,7 +8,7 @@ from merlin.compiler.discovery.contraction import dispatch_candidates
 from merlin.compiler.discovery.elementwise import regions as elementwise_regions
 from merlin.compiler.discovery.regions import linear_regions
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface.materialize import _computation, _kind, outline
+from merlin.compiler.interface.materialize import _computation, outline
 from merlin.compiler.normalize.canonical import eliminate_dead_block
 from merlin.compiler.placement.loop import eligible_loop, removable_loop_setup
 from merlin.compiler.placement.outlined import scalar_loop, supports_device_scope
@@ -63,7 +63,7 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                     if not supports_device_scope(members[0], entry.body.block, inputs=inputs, results=outputs,
                                                  tensor_loops=plan.get("tensor_loops", False)):
                         continue
-                root = row["ops"][0 if _kind(row) is None else -1]
+                root = row["ops"][-1 if "elementwise" in row["parameters"] or row.get("kind") == "region" else 0]
                 menus[root].append((design.name, row))
         selected, used = [], set()
         for index, choices in sorted(menus.items()):
@@ -78,7 +78,7 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                                "members": [list((*path, member)) for member in members]})
                 break
         if selected:
-            outline(entry, selected, kinds, module=module, block=block)
+            outline(entry, selected, kinds, module=module, block=block, trace_origins=plan.get("trace_origins", False))
             if in_loop:
                 eliminate_dead_block(block, lambda op: removable_loop_setup(op, ()))
             else:

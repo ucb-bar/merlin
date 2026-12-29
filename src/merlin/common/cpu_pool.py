@@ -19,7 +19,7 @@ last file descriptor: nothing leaks. A request that cannot be served at once que
 is recognised by its free lock and removed). A waiter takes free slots only when enough are free
 for every live waiter ahead of it as well, so lower priority numbers are served first host-wide:
 ``AGENT`` (work an agent waits on) before ``GRADE`` before ``PREPARE`` before ``CHECK``
-(self-checks); within a priority, first come first served. A request that names no priority gets
+(self-checks); within a priority, interleave candidates and then their tier processes. A request that names no priority gets
 :func:`priority`: ``$MERLIN_CPU_PRIORITY`` (a class name in any case, or a number), else ``GRADE``,
 lowered to the class ``$MERLIN_CPU_PRIORITY_FILE`` names when that file names a lower one. The file is
 read at every request, so whoever owns it can demote (or restore) a running process's future
@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import contextvars
 import fcntl
+import hashlib
 import itertools
 import json
 import os
@@ -59,6 +60,7 @@ from merlin.common.text import portable_name
 AGENT, GRADE, PREPARE, CHECK = 0, 1, 2, 3
 NAMES = {"agent": AGENT, "grade": GRADE, "prepare": PREPARE, "check": CHECK}
 CPUS_ENV, POOL_ENV, PRIORITY_ENV, HELD_ENV = "MERLIN_CPUS", "MERLIN_CPU_POOL", "MERLIN_CPU_PRIORITY", "MERLIN_CPU_HELD"
+CANDIDATE_ENV = "MERLIN_CPU_CANDIDATE"
 PRIORITY_FILE_ENV = "MERLIN_CPU_PRIORITY_FILE"
 BACKGROUND_RESERVE_ENV = "MERLIN_CPU_BACKGROUND_RESERVE"
 #: How often a waiter re-checks for slots other processes freed: at the front of the queue, and deeper in it.
@@ -202,7 +204,7 @@ class _Gate:
             finally:
                 os.close(fd)
             found.append((_key(path.name), int(parts[3]), path.name))
-        return sorted(found)
+        return _interleave(found)
 
     def enqueue(self, name: str) -> tuple[Path, int]:
         """The waiter file ``name``, locked before it is visible so no one mistakes it for a dead owner's."""
@@ -215,12 +217,20 @@ class _Gate:
     def acquire(self, cpus: int, level: int, note: str, timeout: float | None = None) -> list[int]:
         deadline = None if timeout is None else time.monotonic() + timeout
         mine = f"w-{level}-{time.time_ns():020d}-{cpus}-{os.getpid()}-{next(_seq):06d}{secrets.token_hex(3)}"
+        if candidate := os.environ.get(CANDIDATE_ENV):
+            mine += "." + hashlib.sha256(candidate.encode()).hexdigest()[:24]
         key, entry = _key(mine), None
         try:
             while True:
                 with _wake:
                     first = all(key <= other for other in _waiting.get(self.root, ()))
-                ahead = sum(n for k, n, name in self.queue() if name != mine and k < key) if first else self.size
+                queue = self.queue() if first else ()
+                if not first:
+                    ahead = self.size
+                elif entry is None:
+                    ahead = sum(n for k, n, _ in queue if k < key)
+                else:
+                    ahead = sum(n for _, n, _ in itertools.takewhile(lambda row: row[2] != mine, queue))
                 if first and ahead + cpus <= self.free():
                     fds = self.take(cpus, note)
                     if fds is not None:
@@ -258,6 +268,26 @@ class _Gate:
                                                                "label": raw.get("label") or ""})  # fmt: skip
             row["cpus"] = row.get("cpus", 0) + 1
         return list(rows.values())
+
+
+def _interleave(waiters: list[tuple[tuple, int, str]]) -> list[tuple[tuple, int, str]]:
+    """Share each priority class across candidates, then across each candidate's tiers."""
+    tiers, ranked = {}, []
+    for row in sorted(waiters):
+        (level, arrival, tie), _, _ = row
+        pid, _, ticket = tie.partition("-")
+        candidate = ticket.partition(".")[2] or pid
+        requester = (level, candidate, pid)
+        wave = tiers.get(requester, 0)
+        tiers[requester] = wave + 1
+        ranked.append(((level, wave, arrival, tie), candidate, row))
+    waves, result = {}, []
+    for (level, _, arrival, tie), candidate, row in sorted(ranked):
+        owner = (level, candidate)
+        wave = waves.get(owner, 0)
+        waves[owner] = wave + 1
+        result.append(((level, wave, arrival, tie), row))
+    return [row for _, row in sorted(result)]
 
 
 def _key(name: str) -> tuple[int, int, str]:
@@ -299,6 +329,7 @@ def slot(cpus: int = 1, *, priority: int | None = None, label: str = "",
     if gate is None:
         yield
         return
+    queued = time.monotonic()
     cpus, level = max(1, min(int(cpus), gate.size)), _priority() if priority is None else priority
     reserve = int(os.environ.get(BACKGROUND_RESERVE_ENV, 0)) if level != AGENT else 0
     # Broad grades take a shared cap first, leaving slots available to interactive checks.
@@ -309,11 +340,20 @@ def slot(cpus: int = 1, *, priority: int | None = None, label: str = "",
     try:
         fds = gate.acquire(cpus, level, _note(level, label), timeout)
         token = _HELD.set(cpus)
+        acquired = time.monotonic()
         try:
             yield
         finally:
             _HELD.reset(token)
             gate.release(fds)
+            if log := os.environ.get("MERLIN_PHASE_LOG"):
+                event = dict(phase="slot", wait_s=acquired - queued, cpus=cpus,
+                             held_s=time.monotonic() - acquired, priority=level)
+                try:
+                    with Path(log).open("a") as stream:
+                        stream.write(json.dumps(event) + "\n")
+                except OSError:
+                    pass
     finally:
         if background is not None:
             background.release(background_fds)

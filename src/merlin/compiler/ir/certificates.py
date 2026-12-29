@@ -31,12 +31,10 @@ def ir_digest(op: Operation | str) -> str:
 
 def parse_ir(text: str) -> builtin.ModuleOp:
     """Parse the common domain, retaining opaque OOT operations conservatively."""
-    from merlin.common.xdsl_parse import parse_module
-
     context = Context(allow_unregistered=True)
     for dialect in (builtin.Builtin, func.Func, arith.Arith, scf.Scf, memref.MemRef):
         context.load_dialect(dialect)
-    module = parse_module(context, text, parser=DenseFloatParser)
+    module = DenseFloatParser(context, text).parse_module()
     module.verify()
     return module
 

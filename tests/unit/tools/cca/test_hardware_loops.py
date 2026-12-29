@@ -28,9 +28,18 @@ DIM, MASK = 16, (1 << 64) - 1
 
 @pytest.fixture(scope="module")
 def gemmini():
-    doc = json.loads((GEMMINI / "cca.json").read_text())
+    from merlin.contracts.isa.controller import controller_binding
+
+    from merlin.contracts.isa.command_binding import binding_document
+
+    from tests.fixtures.cca.gemmini import extend
+
+    # This checks the archived equations against reference RTL iterators.
+    # Production command binding is tested separately below.
+    doc = extend(binding_document(GEMMINI / "spec"))
     design = load_design(GEMMINI / "spec")
     layouts = {RTL_NAMES.get(i["match"] >> 25, i["id"]): _spec_layout(i, "host_gpr") for i in design.isa["instructions"]}
+    doc = controller_binding(doc, design, layouts)
     names = set(layouts)
     banked = _bank_names(doc["config_banks"], layouts)
     common = {f"{n}.{f['name']}" for n, lay in layouts.items() for f in lay.fields} | set(constants(design)) | banked
@@ -640,3 +649,88 @@ def test_loop_conv_ws_unrolls_into_the_commands_its_units_issue(gemmini, c):
         (flips, preloads, stays)
     assert counts["LOAD_CMD"] == rtl_conv_input(c)[0]
     assert counts["CONFIG_CMD"] == 3 + c["transpose_input_3120"]
+
+
+@pytest.mark.parametrize(("name", "state"), [("LOAD_CMD", 0), ("LOAD2_CMD", 1), ("LOAD3_CMD", 2)])
+def test_primitive_zero_fill_and_stride_zero_bias_match_load_controller(gemmini, name, state):
+    _, _, reads, constants = gemmini
+    prefix = f"CONFIG_CMD.load.state{state}."
+    env = constants | {"host_address": 0x9000, "destination_rows": 16, "destination_columns": 5,
+                       "destination_is_accumulator": 1, prefix + "pixel_repeats": 1,
+                       prefix + "host_stride_bytes": 0, prefix + "shrink": 0}
+    bias = reads[name].evaluate(env, MASK)
+    assert bias["ranges"] == [[0x9000, 0x9014]] and bias["regions"][0]["rows"] == 1
+    assert reads[name].evaluate(env | {prefix + "shrink": 1}, MASK)["ranges"] == [[0x9000, 0x9005]]
+    assert reads[name].evaluate({"host_address": 0}, MASK)["ranges"] == []
+    assert "unbounded" in reads[name].evaluate(env | {prefix + "shrink": None}, MASK)
+
+
+def test_controller_uses_operand_references_and_rejects_missing_or_ambiguous_banks():
+    from types import SimpleNamespace
+
+    from merlin.contracts.isa.command_binding import Layout
+    from merlin.contracts.isa.controller import controller_binding
+
+    setup = dict(name="channel", bank="lane", cases=[dict(op="config", reads=[], writes=[])])
+    access = dict(memory="host", at=["this", "pointer"], stride=["last", "channel", 2, "step"],
+                  null_is_zero=True, transposed=False, format=None)
+    write = dict(memory="cache", at=["this", "buf_base"], rows=["this", "height"], columns=["this", "width"],
+                 block_stride=["last", "channel", 2, "distance"], transposed=False)
+    transfer = dict(name="transfer", cases=[dict(op="move", reads=[access], writes=[write])])
+    design = SimpleNamespace(isa={"instructions": [dict(id="setup", payloads=[setup]),
+                                                    dict(id="fetch", payloads=[transfer])]},
+                             software={"mappings": {}, "memories": {"cache": {"format": "word"}}})
+    layouts = {"CTRL": Layout(spec="setup"), "SEND": Layout(spec="fetch")}
+    doc = {"local_addresses": {"row": "_base"},
+           "transfer_limits": {"transfer": dict(requires="height <= 8", address_bits="32",
+                                                broadcast_zero_stride=False, copy_when="1", copy_fields=[])}}
+    result = controller_binding(doc, design, layouts)
+    assert result["roles"] == {"config": ["CTRL"], "load": ["SEND"]}
+    read = result["memory_reads"]["SEND"]
+    assert read["regions"][0]["row_stride"] == "CTRL.channel.lane2.step"
+    assert read["regions"][0]["address"] == "pointer"
+    assert read["element_bytes"] == [{"format": "word"}]
+    assert result["command_effects"]["SEND"]["block_stride"] == "CTRL.channel.lane2.distance"
+    assert result["command_effects"]["SEND"]["writes"] == ["buf"]
+    with pytest.raises(ValueError, match="ambiguous configuration"):
+        controller_binding(doc, design, layouts | {"MORE": Layout(spec="setup")})
+    with pytest.raises(ValueError, match="unique banked load"):
+        controller_binding(doc, design, {"SEND": layouts["SEND"]})
+
+
+def test_design_has_one_hardware_binding_and_no_cca_provider():
+    from merlin.contracts.isa.command_binding import binding_path
+
+    spec = GEMMINI / "spec"
+    assert binding_path(GEMMINI) == binding_path(spec) == spec / "isa.py"
+    assert not (GEMMINI / "providers").exists()
+    for path in (GEMMINI / "cca.json", GEMMINI / "circt.json", spec / "cca.json", spec / "cca"):
+        assert not path.exists() and not path.is_symlink()
+
+
+def test_portable_binding_roundtrip_and_untrusted_controller_refusal(tmp_path):
+    from merlin.common.digest import sha256_file
+    from merlin.contracts.cli import main
+    from merlin.contracts.isa.command_binding import CommandBindingError, binding_document
+
+    spec = GEMMINI / "spec"
+    out = tmp_path / "export"
+    assert main(["export", str(spec), "--out", str(out)]) == 0
+    assert binding_document(out) == binding_document(spec)
+    copy = tmp_path / "second"
+    assert main(["export", str(out), "--out", str(copy)]) == 0
+    assert binding_document(copy) == binding_document(out)
+    assert load_design(out).sha256 == load_design(spec).sha256
+    receipt = json.loads((out / "sources.json").read_text())
+    assert receipt["binding_sha256"] == sha256_file(out / "command-binding.json")
+    # Controller equations are portable data. The Python defining them remains untrusted.
+    from merlin.contracts.isa.effect_expression import Expr
+
+    loops = binding_document(copy)["hardware_loops"]
+    assert set(loops) == {"LOOP_WS", "LOOP_CONV_WS"}
+    matrix = loops["LOOP_WS"]
+    env = {"i": 2, "j": 3, "k": 5}
+    assert [Expr(matrix["unrolls_to"][cmd], set(env))(env) for cmd in matrix["product_order"]] == [30, 15, 15]
+    (out / "isa.py").write_text("raise AssertionError('external code executed')")
+    with pytest.raises(CommandBindingError, match="only bundled designs"):
+        binding_document(out / "isa.py")

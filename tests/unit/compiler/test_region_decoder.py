@@ -99,7 +99,7 @@ def test_an_emitted_body_decodes_to_its_definition(name):
     shape, taps, accesses, texts, options, mapping = CASES[name]
     types = tensors(*texts)
     block = emit(GEMMINI, shape, taps, accesses, types, **options)
-    _check_tensor_body(block)
+    _check_tensor_body(block, allow_scalar_loops=True)
     region, = decode(GEMMINI, block)
     assert terms(region) == table(shape, taps, accesses, types)
     assert region.linear.rows == prod(shape) and region.exit == options.get("exit", "copy")
@@ -137,9 +137,9 @@ REDUCE = """func.func @forward(%x: {0}<4x3xi8>) -> tensor<3xi8> {{
 
 
 def test_a_tensor_reduction_is_a_pure_body():
-    _check_tensor_body(body(REDUCE.format("tensor")))
+    _check_tensor_body(body(REDUCE.format("tensor")), allow_scalar_loops=True)
     with pytest.raises(InterfaceError, match="linalg.reduce is not a pure"):
-        _check_tensor_body(body(REDUCE.format("memref")))
+        _check_tensor_body(body(REDUCE.format("memref")), allow_scalar_loops=True)
 
 
 EXITS = [("transfer", "copy"), *((name, exit) for name in ("accumulate", "weighted") for exit in ("raw", "scaled")),
@@ -155,7 +155,7 @@ def test_draws_are_legal_bodies_of_the_requested_row(mapping, exit):
         assert again.is_structurally_equivalent(block)
         assert size in record.values() and all(type(v) is int and v > 0 for v in record.values())
         types = list(block.arg_types)
-        _check_tensor_body(block)
+        _check_tensor_body(block, allow_scalar_loops=True)
         region, = decode(GEMMINI, block)
         assert region.exit == exit and matches(GEMMINI, [region], types)[0] == mapping
         assert bool(region.linear.row.size) == ("inputs" in record)
@@ -451,7 +451,7 @@ def test_an_imported_call_decodes_to_what_pytorch_computes(name):
     types = tensors(*texts)
     inputs = draws(types)
     block, eager = captured(function, *inputs)
-    _check_tensor_body(block)
+    _check_tensor_body(block, allow_scalar_loops=True)
     region, = decode(GEMMINI, block)
     assert (matches(GEMMINI, [region], types)[0], region.exit) == admitted
     assert value(region, inputs) == eager.ravel().tolist()

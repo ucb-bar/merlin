@@ -13,7 +13,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, check_structure
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Const, check_structure
+from merlin.contracts.hardware import traits
+from merlin.contracts.isa.operands import commands, is_setting, references
 
 # ---- configuration -----------------------------------------------------------------------------
 
@@ -84,14 +86,48 @@ class ConfigurationAdapter:
         )
 
 
+def described_configuration(design) -> ConfigurationAdapter:
+    """The adapter that a design's own description of its commands gives.
+
+    A setting lasts until it is set again, and only the commands that name it as their ``last`` see
+    it: it writes the fields of its register words, per bank when it has banks. Any other described
+    command changes no setting. A command the design does not describe, and a setting whose words
+    are not constants, is unknown: it stays and every known field is forgotten.
+
+    ``last`` means program order, which holds where the hardware resolves hazards between its
+    commands. A design that leaves them to software is refused.
+    """
+    if "hardware_hazards" not in traits.derive(design).present:
+        raise ConfigurationUnavailable("the design leaves hazards to software, so program order does not say what a command sees")
+    forms = {f"{key.partition('.')[0]}.{name}": form for key, name, _, form in commands(design.isa)}
+    seen = {reference[1] for form in forms.values() for reference in references(form.get("cases", ())) if reference[0] == "last"}
+
+    def project(call: Call) -> ConfigurationEffects | None:
+        form = forms.get(call.instr)
+        if form is None or not form.get("cases"):
+            return None
+        if not is_setting(form) or form["then"] or form["name"] not in seen:
+            return ConfigurationEffects(ordered=True)
+        words = dict(call.args)
+        if any(type(words.get(register["register"])) is not Const for register in form["registers"]):
+            return None
+        fields = {field["name"]: words[register["register"]].value >> field["offset"] & (1 << field["width"]) - 1
+                  for register in form["registers"] for field in register["fields"]}
+        bank = f"[{fields[form['bank']]}]" if form["bank"] else ""
+        writes = tuple((f"{form['name']}{bank}.{name}", value) for name, value in sorted(fields.items()))
+        return ConfigurationEffects(writes=writes, ordered=True, pure_write=True)
+
+    return ConfigurationAdapter(project, f"isa:{design.sha256}", "the design's description of its commands")
+
+
 @dataclass(frozen=True)
 class ConfigurationResult:
-    kernel: Kernel
+    kernel: CommandSchedule
     report: dict
 
 
 def _effects(kernel, adapter, max_calls, max_fields):
-    if type(kernel) is not Kernel or check_structure(kernel):
+    if type(kernel) is not CommandSchedule or check_structure(kernel):
         raise ValueError("configuration cleanup requires structurally valid schedule IR")
     if type(adapter) is not ConfigurationAdapter or any(type(n) is not int or n <= 0 for n in (max_calls, max_fields)):
         raise ValueError("configuration cleanup requires a typed adapter and bounded work")

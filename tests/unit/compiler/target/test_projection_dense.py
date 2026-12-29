@@ -15,7 +15,7 @@ from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.systolic.shared_operands.projections import bind_dense_projection
 from merlin.compiler.target.systolic.shared_operands.projections import plan_shared_projection_views
 from merlin.compiler.target.systolic.shared_operands.shared_inputs import find_shared_input_groups
-from merlin.compiler.schedule.kernel_ir.ir import Call, evaluate, instances
+from merlin.compiler.schedule.commands.ir import Call, evaluate, instances
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 

@@ -62,6 +62,10 @@ def test_lookup_prefers_environment_then_design_then_root(checkout_root, tmp_pat
     (design / ".env").write_text("MERLIN_T_B=changed\n")  # re-read when the file changes
     os.utime(design / ".env", ns=(1, 1))
     assert designs.env("MERLIN_T_B", design) == "changed"
+    (design / "spec").mkdir()
+    assert designs.env("MERLIN_T_B", design / "spec") == "root"
+    (design / "spec" / "sw.py").touch()  # an agent run names the design by its spec folder
+    assert designs.lookup("MERLIN_T_B", design / "spec") == ("changed", "design .env")
 
 
 def test_an_option_finds_its_binary_through_its_designs_env(checkout_root, tmp_path):

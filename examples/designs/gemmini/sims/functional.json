@@ -32,7 +32,7 @@
         {
           "name": "spike-timing",
           "repo": "git@github.com:copparihollmann/riscv-isa-sim-gemmini.git",
-          "commit": "c31c26f8320f74bde0a3298a68b3126e2c3fb3f6",
+          "commit": "3180120cae239e89ad61e6a30402178e7e146ce5",
           "path": "examples/gemmini/libgemmini"
         }
       ],
@@ -50,11 +50,12 @@
           "env": "MERLIN_EXT_SPIKE_TIMING",
           "path": "libgemmini.so",
           "optional": true,
-          "sha256": "b2e4fb5a3ebe42e6f2bddd4fed2e7c880be052c4c86f94d72fb8bb6a98c8316e"
+          "sha256": "1c285672022b4995be5c87330e7ee2eec3e83eeb576bd9baf5069416d8680587"
         }
       },
       "run": {
         "extension": "gemmini",
+        "isa": "rv64imafdcb_zicsr_zifencei_zihpm_zfh_zba_zbb_zbs_zicntr",
         "memory": "-m0x80000000:0x400000000"
       },
       "remote": null

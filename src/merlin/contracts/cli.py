@@ -4,16 +4,49 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from contextlib import contextmanager
 from pathlib import Path
-import sys
 
 from .io import load_design
 
 
 def register(subparsers):
-    from merlin.testgen.workload import contraction_case, corpus, functional_gate, study_panel, study_quantization, study_readiness
+    from merlin.testgen.workload import (
+        contraction_case,
+        corpus,
+        functional_gate,
+        study_panel,
+        study_quantization,
+        study_readiness,
+    )
 
+    references = subparsers.add_parser("import-numerics", help="check and cache pinned unary data by digest")
+    references.add_argument("spec", type=Path)
+    references.add_argument("directory", type=Path)
+    references.add_argument("--bundle", type=Path, help="write portable compressed tables here instead of the cache")
+    references.set_defaults(func=_checked(_import_numerics))
+    lint = subparsers.add_parser("lint", help="check the structure of an authored design without executing it")
+    lint.add_argument("spec", type=Path)
+    lint.add_argument("--python", action="store_true", help="also run Ruff and mypy (requires merlin[spec])")
+    lint.add_argument("--effects", action="store_true", help="load a trusted bundled design and check controller and DMA equations")
+    lint.set_defaults(func=_checked(_lint))
+    editor = subparsers.add_parser("editor", help="export field completions and a design workspace")
+    editor.add_argument("spec", type=Path)
+    editor.add_argument("output", type=Path)
+    editor.set_defaults(func=_checked(_editor))
+    modules = subparsers.add_parser("module-tests", help="capture and qualify PyTorch module workloads")
+    modules.add_argument("spec", type=Path)
+    modules.add_argument("--out", required=True, type=Path)
+    modules.add_argument("--modules", action="append", default=[], type=Path, help="trusted Python module library")
+    modules.add_argument("--module", action="append", help="registered module to run (repeatable)")
+    modules.add_argument("--mapping", help="choose the product supplying the source formats and sizes")
+    modules.add_argument("--seed", type=int, default=0)
+    modules.add_argument("--sweep", action="store_true", help="include tile boundary sweeps")
+    modules.add_argument("--tolerance", type=float, default=0.0, help="relative floating tolerance, default exact")
+    modules.add_argument("--require-dispatch", action="store_true", help="fail any program without checked placement")
+    modules.add_argument("--compiler", type=Path, help="check a placed-input compiler manifest")
+    modules.set_defaults(func=_checked(_module_tests))
     corpus.configure(subparsers.add_parser("corpus", help="prepare a declared PyTorch test corpus"))
     panel = subparsers.add_parser("study-panel", help="derive application and hardware boundary test cases")
     study_panel.configure(panel)
@@ -79,11 +112,28 @@ def register(subparsers):
     eqsat.add_argument("--lean-project", type=Path, help="checkout of opencompl/lean-mlir for kernel replay")
     eqsat.add_argument("--lake", default="lake", help="Lake executable for the project's pinned Lean toolchain")
     eqsat.set_defaults(func=_checked(_eqsat))
+    match = subparsers.add_parser("match", help="match a trusted torch.export program to mathematical capabilities")
+    match.add_argument("spec", type=Path)
+    match.add_argument("program", type=Path, help="trusted torch.export .pt2 artifact")
+    match.add_argument("--out", type=Path, required=True)
+    match.add_argument("--egraph", type=Path, help="save the verified xDSL equivalence graph as MLIR")
+    match.add_argument("--nodes", type=int, default=2048)
+    match.add_argument("--iterations", type=int, default=12)
+    match.add_argument("--checks", type=int, default=16384)
+    match.add_argument("--milliseconds", type=int, default=1000)
+    match.set_defaults(func=_checked(_match))
+    replay = subparsers.add_parser("qualify-dispatch", help="recheck paired compiler artifacts and counter receipts")
+    replay.add_argument("spec", type=Path)
+    replay.add_argument("measurement", type=Path)
+    replay.add_argument("--out", type=Path, required=True)
+    replay.set_defaults(func=_checked(_qualify_dispatch))
+
     support = subparsers.add_parser("support", help="derive PyTorch test obligations and search binary ATen schemas")
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
     support.add_argument("--bundle", action="append", type=Path, default=[], help="also analyze this captured workload")
     support.add_argument("--seed", type=int, help="draw random calls of the matched overloads instead, for a final grade")
+    support.add_argument("--repository", type=Path, help="apply this compiler’s admission rules to family probes")
     support.set_defaults(func=_checked(_support))
     core = subparsers.add_parser("core", help="write a program for each core ATen overload, with PyTorch's result")
     core.add_argument("--out", required=True, type=Path)
@@ -100,7 +150,7 @@ def register(subparsers):
     study.add_argument("--m2m-python", required=True, type=Path)
     study.add_argument("--format", help="logical grid from quant-formats (default: full port width)")
     study.add_argument("--oot", type=Path, help="require the selected OOT to admit this numerical policy")
-    study.add_argument("--observer", default="histogram", help="activation observer for PT2E calibration")
+    study.add_argument("--observer", help="activation observer for PT2E calibration")
     study.add_argument("--calibration-count", type=int, help="override the workload calibration sample count")
     study.add_argument("--set", action="append", default=[])
     study.add_argument("--out", required=True, type=Path)
@@ -186,7 +236,12 @@ def register(subparsers):
                          help="`merlin circt` output directory or facts.json: add the schedule machine checked against it")
     inspect.add_argument("--commands", type=Path,
                          help="merlin cca target description binding RTL commands to instructions "
-                              "(default: a cca.json beside the spec that names it)")
+                              "(default: the command binding in the spec)")
+    inspect.add_argument("--architecture", action="store_true",
+                         help="show command roles, state consumers, sequencer resets and analysis limits")
+    inspect.add_argument("--control", action="store_true",
+                         help="include controller state, issue effects and compiler emission policy")
+    inspect.add_argument("--check-tables", action="store_true", help="verify every pinned unary table in the local cache")
     inspect.set_defaults(func=_checked(_inspect))
     generate = subparsers.add_parser("generate", help="construct one bounded-exact integer matrix test")
     generate.add_argument("spec", type=Path)
@@ -210,9 +265,21 @@ def _checked(callback):
     return call
 
 
+def _module_tests(args):
+    from merlin.testgen.modules.suite import run_modules
+
+    report = run_modules(_generation_design(args), args.out, names=args.module, mapping=args.mapping,
+                         seed=args.seed, sweep=args.sweep, files=args.modules, compiler=args.compiler,
+                         tolerance=args.tolerance)
+    rows = report["modules"]
+    print(json.dumps(rows, indent=2))
+    required = "checked_with_dispatch" if args.require_dispatch else "checked"
+    return int(any("refusal" in r or r["programs"] != r[required] for r in rows.values()))
+
+
 def _prove_prefix(args):
-    from merlin.compiler.discovery.dispatch_proof import prefix_certificate
     from merlin.common.digest import write_pretty_json
+    from merlin.compiler.discovery.dispatch_proof import prefix_certificate
     from merlin.testgen.capsules.proofs import ProofStore
 
     design = load_design(args.spec)
@@ -255,7 +322,11 @@ def _dispatch(args):
 
 def _quant_dataflow(args):
     from merlin.common.digest import sha256_bytes
-    from merlin.testgen.quantization.dataflow import compare_realization, compare_reference, infer_policy
+    from merlin.testgen.quantization.dataflow import (
+        compare_realization,
+        compare_reference,
+        infer_policy,
+    )
 
     if args.capture_record and not args.compare:
         raise ValueError("--capture-record requires the corresponding --compare recipe")
@@ -304,6 +375,51 @@ def _eqsat(args):
     print(args.out / "README.md")
 
 
+def _qualify_dispatch(args):
+    import json
+
+    from merlin.oot.grading.dispatch_replay import replay
+
+    report = replay(args.measurement, load_design(args.spec))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("x") as stream:
+        json.dump(report, stream, indent=2, allow_nan=False)
+        stream.write("\n")
+    print(report["counts"])
+    return int("refused" in report["counts"])
+
+
+def _match(args):
+    import torch
+
+    from merlin.common.digest import sha256_file, write_pretty_json
+    from merlin.compiler.semantic.saturation import Budget
+    from merlin.testgen.support.matching import analyze
+
+    budget = Budget(args.nodes, args.iterations, args.checks, args.milliseconds)
+    if args.out.exists() or args.out.is_symlink():
+        raise FileExistsError("select a new output file")
+    if args.egraph and (args.egraph.resolve() == args.out.resolve() or args.egraph.exists() or args.egraph.is_symlink()):
+        raise FileExistsError("select a separate new MLIR file")
+    report = analyze(torch.export.load(args.program), load_design(args.spec), budget=budget,
+                     include_graph=args.egraph is not None)
+    if args.egraph and (text := report.pop("egraph_mlir", None)):
+        args.egraph.parent.mkdir(parents=True, exist_ok=True)
+        with args.egraph.open("x") as stream:
+            stream.write(text)
+        report["egraph_sha256"] = sha256_file(args.egraph)
+    report["program_sha256"] = sha256_file(args.program)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    write_pretty_json(args.out, report)
+    print(f"{len(report['matches'])} indexed matches, {len(report['fusion_candidates'])} possible handoffs")
+    if result := report.get("extraction"):
+        print(f"{result['covers']} serial covers, {len(result['frontier'])} Pareto alternatives")
+        if not result["complete"]:
+            print(f"extraction stopped at {result['limit']}")
+            return 1
+    return int(not report["complete"])
+
+
 @contextmanager
 def _frontend(command):
     try:
@@ -317,7 +433,7 @@ def _frontend(command):
 def _support(args):
     from merlin.testgen.support import generate_support
     with _frontend("support"):
-        report = generate_support(load_design(args.spec), args.out, args.bundle, seed=args.seed)
+        report = generate_support(load_design(args.spec), args.out, args.bundle, seed=args.seed, repository=args.repository)
     refused = {case["directory"] for case in report["cases"] if case.get("frontend_refusal")}
     note = f"{len(refused)} programs refused by the frontend"
     if args.seed is not None:
@@ -328,9 +444,24 @@ def _support(args):
         return 0 if report["cases"] and checked == len(report["cases"]) else 1
     obligations = [o for m in report["mappings"] for o in m["obligations"]]
     satisfied = sum(o["status"] == "satisfied" for o in obligations)
-    print(f"{args.out / 'support.json'}: {satisfied}/{len(obligations)} obligations satisfied, {note}")
-    return 0 if obligations and satisfied == len(obligations) and all(
-        m["status"] == "probed" for m in report["mappings"]) else 1
+    count = f"{satisfied}/{len(obligations)}" if obligations else "no applicable"
+    print(f"{args.out / 'support.json'}: {count} obligations satisfied, {note}")
+    floating = [m["virtual_tile"] for m in report["mappings"] if "virtual_tile" in m]
+    if floating:
+        print(f"{floating.count('sampled')}/{len(floating)} sampled virtual tiles matched independent CPU arithmetic")
+    windows = [row for row in report["cases"] if "window" in row]
+    if windows:
+        exact = sum(bool(row.get("eager_exact")) for row in windows)
+        placed = sum(bool(row.get("window_dispatches")) for row in windows)
+        print(f"{len(windows)} window probes, {exact} exact eager checks, {placed} checked placements")
+    indexed = [r for r in report["cases"] if r.get("source") == "indexed"]
+    checked = sum(r["status"] == "checked" for r in indexed)
+    if indexed:
+        print(f"{checked}/{len(indexed)} indexed CPU and MLIR checks, device execution unverified")
+    products_ok = satisfied == len(obligations) and all(m["status"] == "probed" for m in report["mappings"])
+    if not products_ok and floating:
+        print("Operator-level coverage remains incomplete. See mixed.json for tile evidence.")
+    return 0 if (obligations or indexed) and products_ok and checked == len(indexed) else 1
 
 
 def _core(args):
@@ -401,11 +532,11 @@ def _recipe(args):
 
     design = load_design(args.spec)
     if args.oot is not None:
-        from merlin.oot.repository.quantization import QuantizationProvider
+        from merlin.oot.repository.quantization import tile_recipe
 
         if args.workload or args.calibration_count is not None or args.format is not None:
-            raise ValueError("an OOT recipe takes its numerical policy from the selected provider")
-        print(json.dumps(QuantizationProvider(args.oot, design).recipe(args.mapping), indent=2))
+            raise ValueError("an OOT recipe takes its numerical policy from the design")
+        print(json.dumps(tile_recipe(args.oot, design, args.mapping), indent=2))
         return
     profile = floating_recipe(design, args.mapping)
     if profile is not None:
@@ -419,13 +550,14 @@ def _recipe(args):
 
 def _quant_section(args):
     import numpy as np
-    from merlin.oot.repository.quantization import QuantizationProvider
 
-    provider = QuantizationProvider(args.oot, load_design(args.spec))
+    from merlin.oot.repository.quantization import capture_section
+
+    design = load_design(args.spec)
     with np.load(args.inputs, allow_pickle=False) as inputs:
         if not {"lhs", "rhs"} <= set(inputs.files):
             raise ValueError("section inputs must contain lhs and rhs")
-        provider.capture(args.mapping, inputs["lhs"], inputs["rhs"], args.out, full_reduction=args.full_reduction)
+        capture_section(args.oot, design, args.mapping, inputs["lhs"], inputs["rhs"], args.out, full_reduction=args.full_reduction)
     print(args.out / "recipe.json")
 
 
@@ -439,15 +571,71 @@ def _machine(args):
     generate_machine(_generation_design(args), args.out)
 
 
+def _import_numerics(args):
+    from .numerics.elementwise import import_numerics
+
+    count = import_numerics(load_design(args.spec), args.directory, bundle=args.bundle)
+    print(f"Verified {count} unary references")
+
+
+def _editor(args):
+    from .editor import write_workspace
+    print(write_workspace(args.spec, args.output))
+
+
+def _lint(args):
+    from .structure import check_structure
+
+    name = check_structure(args.spec)
+    if args.python:
+        from .lint import check_python
+        check_python(args.spec)
+        print(f"{name}: Ruff and mypy passed")
+    if args.effects:
+        from .authored import _call_bundled, bundled
+        if not bundled(args.spec):
+            raise ValueError("effect checks require a trusted bundled design")
+        _call_bundled(args.spec, "check_equations")
+        print(f"{name}: controller and DMA equations passed")
+    print(f"{name}: authored views conform to the design layout")
+
+
 def _inspect(args):
+    from .applications import model_quality_gaps
+    from .isa.policy import control_summary
+    from .numerics.elementwise import reference_table
+
     design = _generation_design(args)
+    details = {}
+    if args.architecture:
+        from .authored import _call_bundled, bundled
+
+        if not bundled(args.spec):
+            raise ValueError("architecture inspection requires an authored design package")
+        architecture, hashes = _call_bundled(args.spec, "architecture")
+        if hashes != design.source_hashes:
+            raise ValueError("specification changed during inspection")
+        details["architecture"] = architecture
+    tables = {}
+    for name, row in design.numerics.get("elementwise", {}).items():
+        if row["rounding"] == "table":
+            if args.check_tables:
+                reference_table(row)
+            tables[name] = {"sha256": row["sha256"], "checked": args.check_tables, "entries": 1 << 16,
+                            "sign_insensitive": row.get("sign_insensitive", False)}
+    missing = {row["id"]: gaps for row in design.application["workloads"]
+               if ("revision" in row or "capture" in row) and (gaps := model_quality_gaps(row))}
     print(json.dumps({"target": design.name, "design_sha256": design.sha256,
                       "instructions": len(design.isa["instructions"]),
+                      **details,
+                      **({"control": control_summary(design)} if args.control else {}),
                       "memories": {name: design.memory(name) for name in design.software["memories"]},
                       **({"storage_resources": design.software["storage_resources"]}
                          if "storage_resources" in design.software else {}),
                       "mappings": list(design.software["mappings"]),
+                      **({"dataflow": design.software["dataflow"]} if "dataflow" in design.software else {}),
                       "cases": [row["name"] for row in design.application["matmuls"]],
+                      "unary_tables": tables, "model_quality_gaps": missing,
                       "unresolved": {key: view["unresolved"] for key, view in design.record().items()
                                      if isinstance(view, dict) and "unresolved" in view},
                       **({"machine": _schedule_machine(design, args)} if args.facts else {})}, indent=2))
@@ -458,11 +646,17 @@ def _schedule_machine(design, args):
 
     commands = args.commands
     if commands is None:
-        beside = args.spec.parent / "cca.json"
+        from merlin.contracts.isa.command_binding import binding_document, binding_path
+
+        beside = binding_path(args.spec)
         if beside.is_file():
-            spec = json.loads(beside.read_text()).get("spec") or {}
-            if "path" in spec and (beside.parent / spec["path"]).resolve() == args.spec.resolve():
-                commands = beside
+            spec = binding_document(beside).get("spec") or {}
+            if "path" in spec:
+                root = beside.parent
+                if root.name != "spec" or spec["path"] != "spec":
+                    root = root / spec["path"]
+                if root.resolve() == args.spec.resolve():
+                    commands = beside
     return from_design(design, args.facts, commands).to_dict()
 
 
@@ -487,11 +681,20 @@ def _generation_design(args):
 def _export(args):
     from .authored import load_for_generation
     from .io import write_design
+    from .isa.command_binding import binding_document, binding_path
 
     design = load_for_generation(args.spec, profile=args.profile)
+    source = binding_path(args.spec)
+    binding = binding_document(source) if source.is_file() else None
     path = write_design(design, args.out)
     receipt = {"target": design.name, "design_sha256": design.sha256,
                "source_hashes": design.source_hashes}
+    if binding is not None:
+        from merlin.common.digest import sha256_file
+
+        artifact = path / "command-binding.json"
+        artifact.write_text(json.dumps(binding, indent=2) + "\n", encoding="utf-8")
+        receipt["binding_sha256"] = sha256_file(artifact)
     (path / "sources.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(path)
 

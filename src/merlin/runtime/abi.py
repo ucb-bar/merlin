@@ -11,6 +11,21 @@ from merlin.compiler.frontend import ir
 CTYPES = {"i1": "uint8_t", "i8": "int8_t", "i16": "int16_t", "i32": "int32_t", "i64": "int64_t", "bf16": "uint16_t",
           "f8E4M3FN": "uint8_t", "f32": "float", "f64": "double"}
 
+# ``merlin.c`` passes one pointer for each parameter. In the list form, a host region has the C signature
+# ``void entry(void *base, void *const *list)``, with its temporary storage as a third pointer when it needs any.
+# The list holds the same pointers in the same order. The driver passes a null base, and the region adds each pointer
+# to it, because a memref can only be made as a view of another one.
+POINTER_LIST_ABI = "merlin.c.list"
+
+
+def canonical_element(token: str) -> str | None:
+    """Map a declared scalar spelling to its supported MLIR element type."""
+    if not isinstance(token, str):
+        return None
+    if token.startswith("int"):
+        token = "i" + token.removeprefix("int")
+    return token if token in CTYPES else None
+
 
 @dataclass(frozen=True)
 class Param:
@@ -23,9 +38,10 @@ class Param:
 
     @property
     def ctype(self) -> str:
-        if self.element not in CTYPES:
+        element = canonical_element(self.element)
+        if element is None:
             raise ValueError(f"{self.name}: element type {self.element} has no merlin.c mapping")
-        return CTYPES[self.element]
+        return CTYPES[element]
 
     @property
     def sized_by_program(self) -> bool:

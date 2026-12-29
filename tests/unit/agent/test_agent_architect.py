@@ -116,6 +116,7 @@ def test_solves_after_feedback_and_continues_the_thread(tmp_path):
     summary = json.loads((arch.run_dir / "summary.json").read_text())
     assert summary["converged"] and summary["usage"]["input_tokens"] == 200
     assert summary["loop"] == "improve" and summary["grant"] == "EL1" and summary["threads"] == {"author": "T"}
+    assert summary["starts_from"] == "template"
     assert runners["author"].closed
 
 
@@ -143,7 +144,7 @@ def test_merlin_source_is_hidden_from_every_session(tmp_path):
 def test_a_tool_that_cannot_be_served_refuses_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr("merlin.agent.architect.unavailable", lambda t: "cca is broken" if t.name == "cca" else None)
     with raises(RunError, contains="cca is broken"):
-        make(tmp_path, [], experiment=Experiment(3))
+        make(tmp_path, [], experiment=Experiment(4))
 
 
 def test_review_loop_feeds_findings_into_the_next_brief(tmp_path):
@@ -314,8 +315,8 @@ def test_an_allow_list_hides_everything_else_on_the_machine(tmp_path, monkeypatc
 
 def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, monkeypatch):
     sibling = tmp_path / "other-run"
-    sibling.mkdir()
-    (sibling / "state.json").write_text("{}")
+    (sibling / "checkpoint").mkdir(parents=True)
+    (sibling / "checkpoint/state.json").write_text("{}")
     (tmp_path / "not-a-run").mkdir()
     reference = tmp_path / "reference-compiler"
     monkeypatch.setenv("MERLIN_AGENT_DENY", f"{reference}{os.pathsep}{tmp_path}")  # tmp_path holds the workspace
@@ -326,7 +327,7 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
     for path in (
         run / "rounds",
         run / "oot.git",
-        run / "state.json",
+        run / "checkpoint",
         run / "final",
         sibling.resolve(),
         future.resolve(),
@@ -337,7 +338,7 @@ def test_hidden_paths_cover_records_other_runs_and_the_machine_list(tmp_path, mo
     assert tmp_path.resolve() not in hidden  # would hide the workspace itself
     arch = Architect(config, runners={"author": ScriptedRunner(config.workspace, [])})
     grading = arch.grader.graders[0].env["MERLIN_LOOP_DENY"].split(os.pathsep)
-    assert str(run / "rounds") not in grading and str(run / "state.json") in grading  # the snapshot stays readable
+    assert str(run / "rounds") not in grading and str(run / "checkpoint") in grading  # the snapshot stays readable
 
 
 # ---- final tiers --------------------------------------------------------------------------
@@ -481,9 +482,8 @@ def functional(tmp_path, monkeypatch):
     (tmp_path / "draw/support.json").write_text('{"seed": 90210}')
     monkeypatch.setenv("MERLIN_OPERATOR_PROGRAMS", str(support / "programs"))
     monkeypatch.setenv("MERLIN_FRESH_OPERATOR_PROGRAMS", str(tmp_path / "draw/programs"))
-    monkeypatch.setenv("MERLIN_GEMMINI_FACTS", str(support))
-    experiment = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/experiments/compiler"
-    return load_config(experiment / "run-functional.json", run_dir=tmp_path / "run"), support
+    experiment = Path(__file__).resolve().parents[3] / "examples/experiments/gemmini/functional"
+    return load_config(experiment / "run.json", run_dir=tmp_path / "run"), support
 
 
 def test_a_suite_made_from_a_held_out_model_is_refused(tmp_path, functional):
@@ -504,6 +504,18 @@ def test_the_functional_experiment_starts_with_the_derived_operator_tests(tmp_pa
     assert (started / "tests/case-000/program.mlir").read_text() == "tests/case-000/program.mlir"
     assert not (started / "programs").exists()
     assert (tmp_path / "draw").resolve() in arch.deny
+
+
+@pytest.mark.parametrize("runner", ["exec", "claude"])
+def test_the_author_is_not_given_the_run_directory(tmp_path, functional, runner):
+    config, _ = functional
+    config = dataclasses.replace(config, codex=dataclasses.replace(config.codex, runner=runner, cli_version=None))
+    config.run_dir.mkdir()
+    author = Architect(config)._sessions(RunState("functional"))["author"].runner.settings
+    run = config.run_dir.resolve()
+    assert author.read == tuple(config.inputs.values())
+    assert not any(path.resolve() == run or path.resolve() in run.parents for path in author.read)
+    assert run / "rounds" in author.deny_read and author.temp == config.run_dir / "scratch"
 
 
 @pytest.mark.parametrize("mistake", ["unset", "empty", "a seeded public suite", "no seed", "absent"])
@@ -662,7 +674,7 @@ def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
     arch, runners = make(tmp_path / "a", steps, experiment=treated, tool_calls=[{"merlin.design_inspect": 2}])
     assert arch.run().grant.id == "EL2~unused-tools"
     prompt = runners["author"].requests[1].prompt
-    assert "Granted Merlin tools you did not call last round: `frontend`." in prompt
+    assert "Granted Merlin tools you did not call last round: `frontend`, `oot`." in prompt
     grant = json.loads((arch.run_dir / "grant.json").read_text())
     assert grant["feedback"] == ["unused-tools"] and grant["id"] == "EL2~unused-tools"
     control, runners = make(tmp_path / "b", steps, experiment=Experiment(2), tool_calls=[{"merlin.design_inspect": 2}])
@@ -676,3 +688,28 @@ def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps(raw))
     with raises(ConfigError, contains="unknown experiment.feedback"):
         load_config(tmp_path / "run.json")
+    raw["experiment"]["feedback"] = ["library"]  # this run's author cannot read the library
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    with raises(ConfigError, contains="feedback diagnosis and library need oot.design_input"):
+        load_config(tmp_path / "run.json")
+
+
+def test_cli_install_beside_checkout_keeps_other_task_inputs_hidden(tmp_path, monkeypatch):
+    from merlin.agent import architect
+
+    task = tmp_path / "tasks" / "development"
+    root = task / "checkout"
+    install = task / "tools" / "cli"
+    for path in (tmp_path / "repos", root, install, install.parent / "archives", task / "other"):
+        path.mkdir(parents=True)
+    binary = install / "codex"
+    binary.touch()
+    monkeypatch.setattr(architect, "repo_root", lambda: root)
+    monkeypatch.setattr(architect.shutil, "which", lambda name: str(binary))
+    config = dataclasses.replace(load_config(EXAMPLE, run_dir=root / "run"),
+                                 compiler_profile="dispatch", native_target="test")
+    hidden = architect.hidden_paths(config)
+    assert all(path not in binary.parents for path in hidden)
+    assert install.parent / "archives" in hidden
+    assert task / "other" in hidden
+    assert install in architect.hidden_paths(config, [install])

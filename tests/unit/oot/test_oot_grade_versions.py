@@ -233,6 +233,7 @@ def test_unchanged_versions_reuse_their_outcomes(tmp_path, fake, monkeypatch):
     assert len(fake["compiled"]) == third.simulations == 4
     assert not any(o.reused for r in third.reports for o in r.results)
 
+
 def test_grading_reruns_after_external_startup_header_changes(tmp_path, fake, monkeypatch):
     from merlin.runtime.toolchain import NativeToolchain
 
@@ -275,3 +276,28 @@ def test_the_cli_grades_several_versions(tmp_path, fake, capsys):
     argv = ["run", f"{tmp_path / 'slow'}@HEAD", str(tmp_path / "fast"), "--verdict", "--fidelity", "functional",
             "--sims", str(tmp_path / "sims"), "--out", str(tmp_path / "q")]  # fmt: skip
     assert cli.main(argv) == 2 and "no revision" in capsys.readouterr().err  # not a git repository
+
+
+def _pair(before, after):
+    """An A/B grading from ``{program: (passed, cycles, digest)}`` rows of the two versions."""
+    reports = [execution.RunReport("e", 0, [{"name": p} for p in rows], [
+        execution.Outcome(p, "matmul", {}, ok, cycles=cycles, sha256=digest) for p, (ok, cycles, digest) in rows.items()])
+        for rows in (before, after)]
+    return versions.Grading([versions.Version(n, n, Path()) for n in ("without", "with")], reports)
+
+
+@pytest.mark.parametrize("before, after, decision", [
+    ({"a": (True, 100, "1"), "b": (True, 50, "2")}, {"a": (True, 90, "3"), "b": (True, 50, "2")}, "keep"),
+    ({"a": (True, 100, "1"), "b": (True, 50, "2")}, {"a": (True, 90, "3"), "b": (True, 56, "4")}, "mixed"),
+    ({"a": (True, 100, "1")}, {"a": (True, 110, "3")}, "drop"),
+    ({"a": (True, 100, "1")}, {"a": (True, 100, "3")}, "too_close"),
+    ({"a": (True, 100, "1"), "b": (True, 50, "2")}, {"a": (True, 90, "3"), "b": (True, 54, "4")}, "keep"),
+    ({"a": (True, 100, "1")}, {"a": (False, 10, "3")}, "drop"),
+    ({"a": (True, 100, "1")}, {"a": (True, 100, "1")}, "no_change"),
+    ({"a": (False, 100, "1")}, {"a": (True, 90, "3")}, "inconclusive"),
+    ({"a": (True, 100, "1"), "b": (True, None, "2")}, {"a": (True, 90, "3"), "b": (True, 5, "4")}, "inconclusive"),
+    ({}, {}, "inconclusive"),
+])
+def test_a_pass_is_kept_only_when_nothing_breaks_or_slows_down(before, after, decision):
+    found = versions.decide(_pair(before, after), noise=5)
+    assert found["decision"] == decision and found["reason"]

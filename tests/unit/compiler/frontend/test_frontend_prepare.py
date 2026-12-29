@@ -17,7 +17,7 @@ def _errors(refusal):
 def test_channel_dequantize_indexes_scales_and_subtracts_before_rounding(axis):
     import numpy as np
 
-    from merlin.compiler.frontend.quant import admission_problems, lower_channel_dequantize
+    from merlin.compiler.frontend.quant import admission_problems, lower_dequantize
     from merlin.verification.reference import evaluate
 
     text = """builtin.module {
@@ -35,12 +35,33 @@ def test_channel_dequantize_indexes_scales_and_subtracts_before_rounding(axis):
         args = (args[0].T.copy(), *args[1:])
         expected = expected.T
     np.testing.assert_array_equal(evaluate(source, args)[0], expected, strict=True)
-    assert lower_channel_dequantize(source) == 1
+    assert lower_dequantize(source) == 1
     source.verify()
     np.testing.assert_array_equal(evaluate(source, args)[0], expected, strict=True)
     bad_axis = ir.parse(text.replace("axis = 0", "axis = 2"))
     bad = next(op for op in bad_axis.walk() if ir.op_name(op) == DEQUANTIZE_CHANNELS)
     assert "outside shape" in admission_problems(bad)[0]
+
+
+def test_tensor_dequantize_casts_before_subtracting():
+    import numpy as np
+
+    from merlin.compiler.frontend.quant import lower_dequantize
+    from merlin.verification.reference import evaluate
+
+    source = ir.parse("""builtin.module {
+      func.func @forward(%arg: tensor<3xi32>, %scale: tensor<f32>, %zp: tensor<i64>) -> tensor<3xf32> {
+        %out = "quant_ext.dequantize_per_tensor"(%arg, %scale, %zp) <{quant_min = -128 : i64, quant_max = 127 : i64}>
+          : (tensor<3xi32>, tensor<f32>, tensor<i64>) -> tensor<3xf32>
+        func.return %out : tensor<3xf32>
+      }
+    }""")
+    args = (np.array([2**24 + 1, 2**24 + 4, 0], np.int32), np.array(0.5, np.float32), np.array(2**24, np.int64))
+    expected = np.array([0.0, 2.0, -(2.0**23)], np.float32)
+    np.testing.assert_array_equal(evaluate(source, args)[0], expected, strict=True)
+    assert lower_dequantize(source) == 1
+    source.verify()
+    np.testing.assert_array_equal(evaluate(source, args)[0], expected, strict=True)
 
 
 def test_fp32_program_is_prepared_unchanged():
@@ -464,3 +485,40 @@ def test_lower_preserves_authored_dialect_and_storage(bundle_copy, from_path):
     assert '"memref.dealloc"' in lowered.text
     program = admitted.program("forward")
     assert seen == [*program.arguments, *program.results] * 2
+
+
+def test_format_policy_checks_recipe_sites_and_integer_census(bundle_copy):
+    import json
+
+    from merlin.compiler.frontend.bundle import BundleError
+    from merlin.infra.artifacts import file_sha256
+
+    root, _ = bundle_copy("int8")
+    path = root / "bundle.json"
+    manifest = json.loads(path.read_bytes())
+    formats = {"a": "byte", "b": "byte", "c": "sum"}
+    policy = {"schema": "format_policy", "choices": {"product": formats}, "default": "product",
+              "formats": {"byte": {"kind": "signed_integer", "bits": 8},
+                          "sum": {"kind": "signed_integer", "bits": 32}}}
+    recipe = root / "recipe.json"
+    recipe.write_text(json.dumps(policy))
+    manifest["format"] = "policy"
+    manifest["quantization"] = {"recipe": {"schema": "format_policy", "path": recipe.name,
+                                          "sha256": file_sha256(recipe)}}
+    program = manifest["programs"][0]
+    program["quantization"]["sites"] = [{"choice": "product", "formats": formats}]
+    path.write_text(json.dumps(manifest))
+    prepared, = prepare(open_bundle(root))
+    assert prepared.census["prepared"]["integer_contractions"] == 3
+
+    program["census"]["integer_contractions"] = 0
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(FrontendRefusal, match="C10"):
+        prepare(open_bundle(root))
+    formats["a"] = "sum"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(BundleError, match="site formats"):
+        open_bundle(root)
+    recipe.write_text("{}")
+    with pytest.raises(BundleError, match="recorded sha256"):
+        open_bundle(root)

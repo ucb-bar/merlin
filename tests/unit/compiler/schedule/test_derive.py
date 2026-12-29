@@ -7,7 +7,7 @@ from tests.assertions import raises
 
 from merlin.compiler.schedule import (BlockScheduleError, DecodeDisagreement, from_design, geometry_from_machine,
                                       load_facts)
-from merlin.compiler.schedule.kernel_ir.machine import GeometryDisagreement
+from merlin.compiler.schedule.machine import GeometryDisagreement
 from merlin.contracts import load_design, write_design
 from merlin.tools.circt.facts import Fact, FactSet
 
@@ -33,27 +33,22 @@ def test_design_without_an_accumulator_store_is_refused_by_the_block_schedule():
     m = machine("atlas")
     assert m.hazard_resolution == "explicit"
     assert not m.syncs
-    assert {u.where for u in m.unknowns if u.quantity == "sync.completion"} == {"DELAY", "DMA_WAIT_ANY"}
+    assert {u.where for u in m.unknowns if u.quantity == "sync.completion"} == {"DMA_WAIT_ANY"}
     with raises(BlockScheduleError, contains="no addressable accumulator"):
         geometry_from_machine(m)
 
 
 def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
-    # MX-Gemmini retains the weights of its weight-stationary mesh (ConfigsFP.scala Dataflow.WS, LoopMatmul.scala
+    # MX-Gemmini retains the weights of its weight-stationary mesh (ConfigsMx.scala Dataflow.WS, LoopMatmul.scala
     # preloads B and streams A); its accumulator partition stays undeclared
     m = machine("mx_gemmini")
     assert (m.array_edge, [(u.quantity, u.where) for u in m.unknowns]) == (16, [("memory.banks", "accumulator")])
     assert geometry_from_machine(m).block == 16
-    # A native weight-stationary loop is still evidence when the frontend exposes no retained operand.
+    # Without the retained operand, the name of the loop instruction is no evidence of a stationary mesh.
     design = load_design(DESIGNS / "mx_gemmini" / "spec")
     projection = design.software["mappings"]["projection"]
     del projection["indexing"], projection["retained_inputs"]
-    assert from_design(load_design(write_design(design, tmp_path / "spec")), None).array_edge == 16
-    for mapping in design.software["mappings"].values():
-        for stage in mapping["stages"]:
-            if stage["role"] == "compute":
-                stage["role"] = "matmul_command"
-    m = from_design(load_design(write_design(design, tmp_path / "renamed")), None)
+    m = from_design(load_design(write_design(design, tmp_path / "spec")), None)
     assert m.array_edge is None
     assert {(u.quantity, u.where) for u in m.unknowns} == {("memory.banks", "accumulator"), ("unit.kind", "compute")}
     with raises(BlockScheduleError, contains="no square array edge"):

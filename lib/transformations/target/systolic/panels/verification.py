@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from math import prod
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
     Loop,
@@ -19,6 +19,7 @@ from merlin.compiler.schedule.kernel_ir.ir import (
 )
 from merlin.compiler.schedule.blocks import Compute, InitializeAccumulator, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.contracts import DenseTiledIntegerReadout, TiledIntegerStore
+from merlin.compiler.target.systolic.dense.replay import replay
 from merlin.compiler.target.systolic.panels.construction import (
     DRAIN,
     DensePanelOverlapAdmission,
@@ -31,6 +32,10 @@ from merlin.compiler.target.systolic.panels.construction import (
     _serial_projection,
     _windows,
 )
+from merlin.verification.products import ProductError
+
+#: The most commands a panel schedule may issue and still be expanded and replayed.
+REPLAY_LIMIT = 4096
 
 # ---- dense_panel_verify ------------------------------------------------------------------------
 
@@ -58,7 +63,7 @@ def verify_dense_panel_pipeline(
         raise ValueError("panel overlap differs from original selected execution/numerical capability")
     admission.__post_init__()
     _windows(problem, block, storage, resources)
-    return _verify_dense_epochs(
+    report = _verify_dense_epochs(
         kernel,
         problem,
         resources,
@@ -70,6 +75,13 @@ def verify_dense_panel_pipeline(
         output_readout=output_readout,
         bias_source=bias_source,
     )
+    # The checks above are symbolic, for any size. A schedule short enough to expand must also pass the rule that
+    # is proved in Lean; ``None`` says it was too long, or uses something the proof does not describe.
+    try:
+        report["replayed"] = replay(kernel, problem, storage, adapter, drain=DRAIN, limit=REPLAY_LIMIT)
+    except ProductError as error:
+        raise ValueError(f"the expanded panel schedule is wrong: {error}") from None
+    return report
 
 
 def _verify_dense_epochs(
@@ -419,7 +431,7 @@ def _verify_dense_epochs(
                     "compute_radix_collapses": radix_changes,
                     "premise": "all actual per-epoch load writes pairwise disjoint and disjoint from every compute read",
                     "preserves": "all actual commands, complete counted domains, per-phase order and full epoch completion",
-                    "emission": "original actual Kernel unchanged",
+                    "emission": "original actual CommandSchedule unchanged",
                 }
             }
             if source_phase_fission

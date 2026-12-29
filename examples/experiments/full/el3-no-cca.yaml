@@ -1,0 +1,11 @@
+# Build a compiler without expert kernels.
+experiment: compiler
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
+cpu_budget: 15
+authoring_seconds: 14400
+repeats: 1
+output: {version: 3}

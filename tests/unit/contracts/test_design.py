@@ -20,11 +20,10 @@ ROOT = Path(__file__).resolve().parents[3]
 DESIGNS = ROOT / "examples" / "designs"
 
 
-@pytest.mark.parametrize("name,count", [("gemmini", 27), ("atlas", 99), ("mx_gemmini", 42)])
-def test_shared_views_and_all_instruction_layouts(name, count, tmp_path):
-    root = DESIGNS / name / "spec"
+@pytest.mark.parametrize("root", sorted(DESIGNS.glob("*/spec")), ids=lambda path: path.parent.name)
+def test_shared_views_and_all_instruction_layouts(root, tmp_path):
     design = load_design(root)
-    assert design.name == name and len(design.isa["instructions"]) == count
+    assert design.name == root.parent.name and design.isa["instructions"]
     assert set(design.source_hashes) == {path.name for path in root.glob("*.py")}
     assert design.source_hashes == {
         name: sha256((root / name).read_bytes()).hexdigest()
@@ -32,16 +31,31 @@ def test_shared_views_and_all_instruction_layouts(name, count, tmp_path):
     }
     assert load_design(write_design(design, tmp_path / "snapshot")).sha256 == design.sha256
     for mode in design.isa["instructions"]:
-        operands = {field["name"]: field.get("minimum", 0) for field in mode["operands"]}
-        word = encode(design.isa["instructions"], mode["id"], operands)
-        assert decode(design.isa["instructions"], word) == (mode["id"], operands)
-        for form in mode.get("payloads", ()):
-            values = {register["register"]: {field["name"]: field.get("minimum", 0)
-                                            for field in register["fields"]} for register in form["registers"]}
-            if selector := form.get("selector"):
-                values[selector["register"]][selector["field"]] = selector["value"]
-            packed = encode_payload(mode, form["name"], values)
-            assert decode_payload(mode, packed) == (form["name"], values)
+        for upper in (False, True):
+            _check_encoding(design.isa["instructions"], mode, upper)
+
+
+def _check_encoding(instructions, mode, upper):
+    """Exercise both aligned endpoints of each field, respecting variant tags."""
+    def boundary(field):
+        step = field.get("step", 1)
+        if upper:
+            limit = field.get("maximum", (1 << field["width"]) - 1)
+            return limit - limit % step
+        minimum = field.get("minimum", 0)
+        return minimum + (-minimum) % step
+
+    def values(fields):
+        return {field["name"]: boundary(field) for field in fields}
+
+    operands = values(mode["operands"])
+    assert decode(instructions, encode(instructions, mode["id"], operands)) == (mode["id"], operands)
+    for form in mode.get("payloads", ()):
+        inputs = {reg["register"]: values(reg["fields"]) for reg in form["registers"]}
+        if selector := form.get("selector"):
+            inputs[selector["register"]][selector["field"]] = selector["value"]
+        encoded = encode_payload(mode, form["name"], inputs)
+        assert decode_payload(mode, encoded) == (form["name"], inputs)
 
 
 def test_geometry_reaches_the_storage_check():
@@ -77,6 +91,14 @@ def test_numerical_wrap_is_not_mathematical_unbounded_addition():
     assert evaluate_scalar(functions["add"], -(1 << 31), -1) == (1 << 31) - 1
     with raises(ValueError, contains="fit"):
         evaluate_scalar(functions["mac"], 128, 0, 0)
+
+
+def test_a_scalar_shift_takes_a_constant_amount_from_0_to_63():
+    halved = scalar("halved", [("x", 32, True)], [32, True], "x >> 1")
+    assert [evaluate_scalar(halved, x) for x in (7, -7, -(1 << 31))] == [3, -4, -(1 << 30)]
+    for amount in ("x", "64", "-1", "1 + 1"):
+        with raises(ValueError, contains="constant amount from 0 to 63"):
+            scalar("halved", [("x", 32, True)], [32, True], f"x >> {amount}")
 
 
 def test_generator_refuses_changed_arithmetic_instead_of_emitting_wrong_goldens():
@@ -172,23 +194,27 @@ def test_no_site_packages_are_needed(tmp_path):
     package = source_root / "merlin"
     package.mkdir(parents=True)
     shutil.copyfile(ROOT / "src/merlin/__init__.py", package / "__init__.py")
+    (package / "common").mkdir()
+    for name in ("__init__.py", "digest.py"):
+        shutil.copyfile(ROOT / "src/merlin/common" / name, package / "common" / name)
     for name in ("contracts", "testgen"):
         shutil.copytree(ROOT / "src/merlin" / name, package / name, ignore=shutil.ignore_patterns("__pycache__"))
     (package / "verification").mkdir()
     for name in ("__init__.py", "design_reference.py"):
         shutil.copyfile(ROOT / "src/merlin/verification" / name, package / "verification" / name)
     descriptions = tmp_path / "examples/designs"
-    for name in ("atlas", "gemmini", "mx_gemmini"):
-        source = DESIGNS / name / "spec"
-        shutil.copytree(source, descriptions / name / "spec", ignore=shutil.ignore_patterns("__pycache__"))
+    for source in DESIGNS.glob("*/spec"):
+        name = source.parent.name
+        dest = descriptions / name
+        shutil.copytree(source, dest / "spec", ignore=shutil.ignore_patterns("__pycache__"))
     script = '''
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from merlin.contracts import load_design
 from merlin.testgen import generate_matmul
-for name in ("atlas", "gemmini", "mx_gemmini"):
-    assert load_design(Path(sys.argv[2]) / name / "spec").name == name
+for source in Path(sys.argv[2]).glob("*/spec"):
+    assert load_design(source).name == source.parent.name
 gemmini = load_design(Path(sys.argv[2]) / "gemmini" / "spec")
 test = generate_matmul(gemmini, "three_panels")
 assert test["checks"]["reference_matches_mathematical_product"]

@@ -42,8 +42,10 @@ class CodexSettings:
     sandbox: str = "workspace-write"
     network: bool = False
     deny_read: tuple[Path, ...] = ()
-    # The task's own inputs outside the workspace, which the agent may read and not change.
+    # What the run hands its author outside the workspace to read and not change, and the folder for its commands'
+    # temporary files.
     read: tuple[Path, ...] = ()
+    temp: Path | None = None
     thread: str = "continue"
     ignore_user_config: bool = False
     config_overrides: tuple[str, ...] = ()

@@ -39,6 +39,15 @@ def _state(*verdicts, final=None):
 # ---- levels --------------------------------------------------------------------------------
 
 
+def test_capped_feedback_includes_other_failing_tiers():
+    from merlin.agent.nodes.steps.brief import MAX_FAILURES
+
+    repeated = [Check(f"panel/op_{i}", False, "same problem") for i in range(MAX_FAILURES)]
+    other = Check("offload/detail", False, "another obligation")
+    text = build(_state(_verdict(checks=[*repeated, other])))
+    assert "another obligation" in text and "... and 1 more" in text
+
+
 def test_the_levels_are_ordered_and_checks_is_todays_brief():
     assert list(FEEDBACK_LEVELS) == ["verdict", "checks", "performance", "profile"]
     state = _state(_verdict(by_tier={"probe": PROBE}))
@@ -148,6 +157,13 @@ def test_advisory_tiers_appear_from_the_checks_level_under_a_heading_that_says_t
     assert "/hidden/path" not in text and "could not be computed. Treat" not in text
 
 
+def test_a_failed_measurement_tells_the_author_which_checks_failed():
+    verdict = _verdict() | {"passed": True, "measured": {"dense-speed": _advisory()}}
+    for text in (build(_state(verdict), "checks"), seed_brief({"source": "s", "commit": "c" * 40, "verdict": verdict})):
+        assert "## Measured tiers" in text and "  - `dense-speed/fence_overlap`: fence after every tile" in text
+    assert "dense-speed" not in build(_state(verdict), "verdict")
+
+
 def test_advisory_cycles_are_labelled_as_advisory():
     state = _state(_verdict(advisory={"rtl-checks": _advisory(metrics=RTL)}))
     text = build(state, "performance")
@@ -228,6 +244,78 @@ def test_every_level_keeps_the_report_and_the_error_note(level):
     record = RoundRecord(0, "completed", "T", v, {"clean": True}, {"summary": "tiled by 16"}, None, 1.0)
     text = build(RunState("x", rounds=[record]), level)
     assert "## Your last report\n\ntiled by 16" in text and "could not be computed" in text
+
+
+def test_each_program_shows_its_share_of_the_hardware_peak():
+    timed = {"cycles": 700, "engine": "spike-timing", "fidelity": "cycle-approx", "cycles_by_program": {"a": 1000, "b": 490},
+             "peak_percent_by_program": {"a": 25.0}, "speedup_by_program": {"a": 2.0}}
+    text = build(_state(_verdict(by_tier={"perf": timed})), "performance")
+    assert "`a` 1,000 (2x, 25% of peak); `b` 490" in text and "share of peak: " in text
+
+
+def test_the_library_treatment_names_what_the_time_goes_to_and_the_passes_that_fit(tmp_path):
+    from pathlib import Path
+
+    from functools import partial
+
+    from merlin.agent.config import Objective
+    from merlin.agent.nodes.steps.brief import diagnosis_brief
+
+    library_brief = partial(diagnosis_brief, passes=True)
+
+    designs = Path(__file__).resolve().parents[4] / "examples" / "designs"
+    timed = {"cycles": 700, "engine": "spike-timing", "fidelity": "cycle-approx",
+             "cycles_by_program": {"mm_small": 637, "mm_wide": 9000},
+             "profile_by_program": {
+                 "mm_small": {"busy_cycles": {"accelerator.controller.execute": 105, "memory.dram.read": 120}},
+                 "mm_wide": {"busy_cycles": {"accelerator.controller.execute": 900, "memory.dram.read": 7000}},
+                 "mm_wrong": {"busy_cycles": {"cpu.issue": 9}}}}  # fmt: skip
+    state = _state(_verdict(by_tier={"perf": timed}))
+    text = library_brief(state, designs / "gemmini" / "spec", tmp_path)
+    movement, waiting = text.index("### Movement: `mm_wide`"), text.index("### Waiting: `mm_small`")
+    assert movement < waiting and "mm_wrong" not in text  # the slowest first; only correct programs are timed
+    assert "`memory.dram.read` (movement) is busy 78% of the time" in text
+    assert "`memory.dram.read`, is busy 19% of the time" in text
+    assert "`contract.accumulate` (checked)" in text[movement:waiting] and "oot_compare" not in text
+    assert "oot_compare(without=" in library_brief(state, designs / "gemmini" / "spec", tmp_path, ablation=True)
+    diagnosis = diagnosis_brief(state, designs / "gemmini" / "spec", tmp_path)
+    assert "`memory.dram.read` (movement) is busy 78% of the time" in diagnosis and "accumulate" not in diagnosis
+    # A correctness tier's programs are not what the run optimizes.
+    checked = {**timed, "cycles_by_program": {"op": 90000}, "profile_by_program": {"op": {"busy_cycles": {"cpu.issue": 80000}}}}
+    both = _state(_verdict(by_tier={"panel": checked, "perf": timed}))
+    assert "`op`" in library_brief(both, designs / "gemmini" / "spec", tmp_path)
+    assert library_brief(both, designs / "gemmini" / "spec", tmp_path, objective=Objective("perf")) == text
+    # Before round 0, and after a round that was not timed, the seed's grade is the last timed one.
+    seeded = RunState("x", seed={"verdict": _verdict(by_tier={"perf": timed})}, rounds=_state(_verdict(error="x")).rounds)
+    assert library_brief(seeded, designs / "gemmini" / "spec", tmp_path) == text
+    # Another engine's units mean nothing here, and an untimed round suggests nothing.
+    other = {**timed, "engine": "gsim"}
+    assert library_brief(_state(_verdict(by_tier={"rtl": other})), designs / "gemmini" / "spec", tmp_path) is None
+
+
+def test_refused_timing_keeps_correctness_and_does_not_leak_simulator_text():
+    metrics = dict(PROBE, cycles=None, cycles_by_program={}, untimed=["conv"], lost_timing=["conv"],
+                   profile_by_program={"conv": {"timing_refusal": "write_epoch_shared_cache",
+                                                "unresolved": ["/private/simulator/input"]}})
+    text = build(_state(_verdict(by_tier={"probe": metrics})), "performance")
+    assert "1 correct program" in text and "no correct program" not in text
+    assert "paired speedup unavailable" in text and "store ranges" in text
+    assert "/private" not in text
+
+
+def test_unavailable_checks_do_not_hide_compiler_errors_or_count_as_regressions():
+    from merlin.agent.nodes.steps.brief import MAX_FAILURES
+
+    skipped = [Check(f"proof/{i}", False, "not run: no declared passes") for i in range(MAX_FAILURES)]
+    mount = Check("proof/mount", False, "compile: bwrap: Can't bind mount /private/run")
+    error = Check("proof/build", False, "undeclared identifier")
+    before = _verdict(checks=[Check(c.name, True) for c in [*skipped, mount]])
+    state = _state(before, _verdict(checks=[*skipped, mount, error]))
+    text = build(state)
+    assert text.index("undeclared identifier") < text.index("Sandbox launch failures") < text.index("Checks not run")
+    assert "no declared passes" in text and "/private" not in text
+    assert "Regressions" not in text and "Regressions" not in build(state, "verdict")
+    assert not state.rounds[-1].verdict_obj.passed
 
 
 # ---- programs nobody measured ---------------------------------------------------------------

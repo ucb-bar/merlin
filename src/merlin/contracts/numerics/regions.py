@@ -14,7 +14,8 @@ def validate_regions(design):
     formats = design.numerics["formats"]
     if not isinstance(regions, dict):
         raise ValueError("region_mappings must be a dictionary")
-    taken = design.software["mappings"].keys() | design.software.get("elementwise_mappings", {}).keys()
+    taken = {name for group in ("mappings", "elementwise_mappings", "move_mappings", "indexed")
+             for name in design.software.get(group, {})}
     for name, row in regions.items():
         if (not isinstance(name, str) or not name.isidentifier() or name in taken
                 or not isinstance(row, dict) or set(row) - {"products"} != FIELDS):

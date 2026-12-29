@@ -13,7 +13,7 @@ from test_dense_integer_readout import QUALIFICATION, SCALAR_IR
 
 from merlin.compiler.schedule.blocks import Store
 from merlin.compiler.target.common.pipeline.selected_contracts import read_scheduling_contracts
-from merlin.compiler.schedule.kernel_ir.ir import Ptr, as_expr
+from merlin.compiler.schedule.commands.ir import Ptr, as_expr
 
 
 def mixed_fixture(tmp_path, *, mutate=None):

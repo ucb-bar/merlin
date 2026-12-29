@@ -1,36 +1,209 @@
-"""Check executed RoCC tile commands against specialized interface dispatches."""
+"""Check the executed commands of a specialized dispatch against what its interface asks for.
+
+The commands run on whole rows instead of numbers: every row of on-chip memory remembers which input bytes it was loaded
+with, or which products it sums. What a command reads and writes comes from the design's spec, so nothing here names a
+target, a memory or a field. The numbers themselves are :mod:`merlin.verification.command_stream`'s question.
+"""
 
 import struct
 from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
 from math import prod
 
 import numpy as np
 
-from merlin.contracts.isa.access import LocalTiles, StridedBytes
-from merlin.contracts.isa.encoding import decode, decode_payload
+from merlin.contracts.isa.access import StridedBytes
 from merlin.contracts.isa.policy import forbidden
+from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 from merlin.contracts.numerics.readout import SCALED
+from merlin.oot.grading import command_checks
 from merlin.runtime.abi import Param
+from merlin.verification.command_stream import Abstained, Machine, Refuted
 
 
-def _field(fields, binding):
-    _, _, register, name, *_ = binding
-    return fields[register][name]
+@dataclass(frozen=True)
+class Row:
+    """Where the values in one row of on-chip memory come from. An empty one holds zeros."""
+
+    source: tuple | None = None  # the input bytes it was loaded with: (address, bytes)
+    left: frozenset = frozenset()  # the input bytes it depends on otherwise; of a product, those of its left operand
+    result: bool = False
+    loads: frozenset = frozenset()  # the loads of the retained operand it depends on
+    added: tuple = ()  # of a sum that loads built, the input bytes of each term
+
+
+class Rows(Machine):
+    """Runs commands on whole rows. ``stored`` is called with each host tile a command writes, and its rows:
+    of each host row, (first byte, bytes, memory row). ``constants`` admits loads that repeat one host row from
+    outside the inputs, as address zero; that it holds the right constant is for the outputs to show."""
+
+    def __init__(self, design, inputs, retained, stored, constants=False):
+        super().__init__(design)
+        self.buffers, self.retained, self.stored, self.constants = inputs, retained, stored, constants
+        self.held, self.used, self.counts = {}, set(), Counter()
+
+    def lines(self, place, rows, columns, waits=True):
+        """The memory rows a tile uses: (its row, its first column there, how many columns, the memory row).
+        A command that uses a row waits for the loads into it; another load may not."""
+        if place.transposed:
+            rows, columns = columns, rows
+        for r in range(rows):
+            for c in range(0, columns, place.width):
+                at = place.name, (place.cell(c, r) if place.transposed else place.cell(r, c))[0]
+                if waits:
+                    self.landing.pop(at, None)
+                yield r, c, min(columns - c, place.width), at
+
+    def move(self, op, sources, into):
+        (source,) = sources
+        if 0 in (source.rows, source.columns, into.rows, into.columns):
+            raise Refuted("moves no rows or columns")
+        rows, columns = into.rows or source.rows, into.columns or source.columns
+        have = min(rows, source.rows or rows), min(columns, source.columns or columns)
+        if not into.store:
+            size, pitch = self.host_row("store", into, source.format, rows, columns)
+            found = defaultdict(list)
+            for r, c, n, at in self.lines(source, *have):
+                found[r].append((c * size, n * size, self.held.get(at)))
+            if have != (rows, columns) or any(row is None or not row.result for line in found.values() for *_, row in line):
+                raise Refuted("stores rows without a computed result")
+            self.counts["stores"] += 1
+            self.stored(StridedBytes(into.at, rows, pitch, columns * size), found)
+        elif not source.store:
+            size, pitch = self.host_row("load", source, into.format, rows, columns)
+            self.counts["loads"] += 1
+            loads = frozenset()
+            if not source.null:
+                tile = StridedBytes(source.at, rows, pitch, columns * size)
+                ports = [i for i, (start, end) in enumerate(self.buffers) if tile.within(start, end)]
+                if not ports and (pitch or not self.constants):
+                    overlap = any(tile.bounds[0] < end and start < tile.bounds[1] for start, end in self.buffers)
+                    reason = ("load spans a buffer boundary" if overlap else
+                              "load has no input overlap. A materialized host copy cannot prove a direct input load")
+                    raise Refuted(f"reads outside the admitted input buffers ({reason})")
+                if self.retained in ports:
+                    self.counts["retained_loads"] += 1
+                    loads = frozenset([self.counts["loads"]])
+            for r, c, n, at in self.lines(into, rows, columns, waits="load" not in self.unordered):
+                address = source.at + r * pitch + c * size if source.null or ports else 0
+                row = Row() if source.null else Row((address, n * size), loads=loads)
+                if "load" in self.unordered:
+                    self.land(*at, 0, "added" if into.accumulate else row.source)
+                if into.accumulate and (old := self.held.get(at)):
+                    terms = [term for each in (old, row) for term in (each.added or (each.source,)) if term]
+                    row = replace(self.combine([old, row]), result=True, added=tuple(terms))
+                self.held[at] = row if not into.accumulate or old else None
+        else:
+            found = defaultdict(list)
+            for r, c, n, at in self.lines(source, *have):
+                found[r].append((c, n, self.held.get(at)))
+            if source.transposed != into.transposed:
+                found = dict.fromkeys(range(max(rows, columns)), [(0, max(rows, columns), self.combine(
+                    row for line in found.values() for *_, row in line))])
+            for r, c, n, at in self.lines(into, rows, columns):
+                same = [(at, m, row) for at, m, row in found.get(r, ()) if at < c + n and c < at + m]
+                self.held[at] = same[0][2] if [part[:2] for part in same] == [(c, n)] else self.combine(row for *_, row in same)
+
+    def pool(self, op, sources, into):
+        image, *_, windows = sources
+        size, pitch = self.host_row("store", into, image.format, 1, image.columns)
+        width, held = image.columns * size, [self.held.get(at) for *_, at in self.lines(image, image.rows, image.columns)]
+        self.counts["stores"] += 1
+        for r, window in windows.materialized():
+            self.stored(StridedBytes(into.at + r * pitch, 1, pitch, width), {0: [(0, width, [held[pixel] for pixel in window])]})
+
+    def matmul(self, op, sources, into):
+        lhs, rhs = sources
+        if 0 in (into.rows, into.columns):
+            raise Refuted("computes no rows or columns")
+        rows, depth = min(n for n in (lhs.rows, into.rows) if n is not None), lhs.columns
+        left, loads = defaultdict(set), set()
+        for place, shape in (lhs, (rows, depth)), (rhs, (depth, into.columns)):
+            for r, _, n, at in self.lines(place, *shape):
+                row = self.held.get(at) or Row()
+                loads |= row.loads
+                read = row.left
+                if row.source:
+                    address, nbytes = row.source
+                    read = {(address, min(nbytes, n * self.bits[place.format] // 8))}
+                self.used |= read
+                if place is lhs:
+                    left[None if lhs.transposed else r] |= read
+        self.counts["computes"] += 1
+        for r, _, _, at in self.lines(into, into.rows, into.columns):
+            old = self.held.get(at) if into.accumulate else Row()
+            if old is None or r >= rows and not into.accumulate:  # sums that start from nothing, or that no product reaches
+                self.held[at] = None
+            else:
+                start = {old.source} - {None}
+                self.held[at] = Row(None, old.left | left[r] | left[None] | start, True, old.loads | loads)
+
+    def rescale(self, op, sources, into):
+        self.move(op, sources[:1], into)
+
+    def combine(self, rows):
+        rows = [row or Row() for row in rows]
+        return Row(None, frozenset().union(*(row.left for row in rows), *({row.source} - {None} for row in rows)),
+                   any(row.result for row in rows), frozenset().union(*(row.loads for row in rows)))
+
+    def elementwise(self, op, sources, into):
+        shape = self.extent(sources, into)
+        found = self.combine(self.held.get(at) for place in sources if getattr(place, "store", None)
+                             for *_, at in self.lines(place, *shape))
+        for *_, at in self.lines(into, *shape):
+            self.held[at] = Row(None, found.left, True, found.loads)
+
+    undescribed = elementwise
 
 
 def _binding(design, mapping, readout):
-    for name, binding in design.software["readout_bindings"][mapping].items():
-        steps = design.numerics["readouts"][name]["steps"]
-        if steps == (SCALED if readout["scale"] is not None else []):
+    """How the spec says this readout is asked for; nothing when the design has only one way to read results."""
+    bindings = design.software.get("readout_bindings", {}).get(mapping, {})
+    if not bindings and readout["scale"] is None:
+        return {}
+    for name, binding in bindings.items():
+        if design.numerics["readouts"][name]["steps"] == (SCALED if readout["scale"] is not None else []):
             return binding
     raise ValueError("the requested readout has no ISA binding")
 
 
-def _window_coverage(geometry, shape):
-    """Mark source elements that contribute to at least one output window."""
+def _sum_contract(design, name):
+    """A sum or a pool as a product's readout: the memory that holds it narrows it without a gain."""
+    storage = design.software["elementwise_mappings"][name]["storage"]
+    mapping = next(name for name, row in design.software["mappings"].items() if row["result_storage"] == storage)
+    return {"mapping": mapping, "window": None, "retained_port": None, "readouts": [{"scale": 1.0, "relu": False}]}
+
+
+def _window(geometry):
     from merlin.compiler.semantic.convolution import Window2D
 
-    window = Window2D(**{key: tuple(value) for key, value in geometry.items()})
+    return Window2D(**{key: tuple(value) for key, value in geometry.items()})
+
+
+def _check_operands(work, inputs, begin, nbytes, rows):
+    """The memory ``rows`` that a store reads hold the operands of ``nbytes`` output bytes from ``begin`` on."""
+    if work["operation"] == SUM:  # its inputs are laid out like its output; zero stands for a constant
+        wanted = [[0] * bool(work["offset"]) + [start + begin for start, _ in inputs]]
+    else:
+        window, ((start, _),) = _window(work["window"]), inputs
+        batch, height, width, channels = window.input_shape
+        at, lane = divmod(begin, channels)
+        if lane + nbytes > channels:
+            raise Refuted("pools across the end of an output pixel")
+        image, row, column = np.unravel_index(at, (batch, *window.output_spatial))
+        pixels = [(int(row) * window.stride[0] + i - window.padding[0], int(column) * window.stride[1] + j - window.padding[1])
+                  for i in range(window.kernel[0]) for j in range(window.kernel[1])]
+        wanted = [[start + ((int(image) * height + y) * width + x) * channels + lane if 0 <= y < height and 0 <= x < width else 0]
+                  for y, x in pixels]
+    terms = [row.added or (row.source or (None, 0),) if row else () for row in rows]
+    if (sorted(map(sorted, wanted)) != sorted(sorted(address for address, _ in row if address is not None) for row in terms)
+            or any(size < nbytes for row in terms for _, size in row)):
+        raise Refuted("stores from a row that does not hold its operands")
+
+
+def _window_coverage(geometry, shape):
+    """Mark source elements that contribute to at least one output window."""
+    window = _window(geometry)
     if tuple(shape) != window.input_shape:
         raise ValueError("direct-window evidence requires the image call buffer in NHWC order")
     _, height, width, _ = shape
@@ -45,24 +218,28 @@ def _window_coverage(geometry, shape):
     return np.broadcast_to(y[None, :, None, None] & x[None, None, :, None], shape).ravel()
 
 
-def _row_source(port, address, pitch, offset, width, buffers, ranges):
-    """Recover the row of a dense, original ABI operand from an observed transfer."""
-    parameter = buffers[port]
-    row_bytes = parameter.nbytes // parameter.shape[0]
-    position = address - ranges[port][0] + offset * pitch
-    row, column = divmod(position, row_bytes)
-    if column + width > row_bytes:
-        raise ValueError("a raw projection transfer crosses its original tensor row")
-    return port, row
+def verify(design, row, contract, arguments, events):
+    """Check the traced commands of one call: ``(pc, word, rs1, rs2)`` each, with no word for a fence."""
+    events = [{"op": "fence", "pc": pc} if word is None else {"op": "rocc", "pc": pc, "insn": word, "rs1": rs1, "rs2": rs2}
+              for pc, word, rs1, rs2 in events]
+    try:
+        return check(design, row, contract, arguments, command_checks.stream(design, events))
+    except (Refuted, Abstained) as error:
+        raise ValueError(str(error)) from error
 
 
-def verify(design, protocol, row, contract, arguments, events):
-    """Check all transfers, readout modes, compute and completion within one call."""
-    if "elementwise" in contract:
-        raise ValueError("elementwise device execution requires a qualified storage and completion verifier")
+def check(design, row, contract, arguments, stream):
+    """Check all transfers, readout modes, products and completion within one call."""
+    if "moves" in contract:
+        raise ValueError("move device execution requires a qualified storage and completion verifier")
     if "region" in contract:
         raise ValueError("region device execution requires a qualified storage and completion verifier")
-    inputs, outputs = row["inputs"], row["outputs"]
+    work = contract.get("elementwise")
+    if work:
+        if work["operation"] not in (SUM, MAX_POOL):
+            raise ValueError("elementwise device execution requires a qualified storage and completion verifier")
+        contract = _sum_contract(design, contract["mapping"])
+    inputs, outputs, readouts = row["inputs"], row["outputs"], contract["readouts"]
     buffers = [Param("", port["element"], tuple(port["shape"])) for port in (*inputs, *outputs)]
     ranges = [(address, address + port.nbytes) for address, port in zip(arguments, buffers, strict=True)]
     if any(lo <= 0 or hi <= lo for lo, hi in ranges):
@@ -76,218 +253,82 @@ def verify(design, protocol, row, contract, arguments, events):
             if "owned_carry" in contract:
                 raise ValueError("recurrence requires disjoint input and output staging buffers")
             raise ValueError("specialized dispatch output overlaps another ABI buffer")
-    result_coverage = [np.zeros(port.nbytes, dtype=bool) for port in buffers[len(inputs):]]
-    geometry = contract["window"]
-    image_used = np.zeros(buffers[0].nbytes, dtype=bool) if geometry else None
-    readouts = contract["readouts"]
     if len(readouts) != len(outputs):
         raise ValueError("command checking requires one readout per output")
     bindings = [_binding(design, contract["mapping"], readout) for readout in readouts]
-    mapping = design.software["mappings"][contract["mapping"]]
-    operand, result = (design.memory(mapping[key]) for key in ("operand_storage", "result_storage"))
-    operand_bits, result_bits = (design.numerics["formats"][space["format"]]["bits"] for space in (operand, result))
-    if operand_bits % 8 or result_bits % 8:
-        raise ValueError("command evidence requires byte-aligned local elements")
-    modes = {row["id"]: row for row in design.isa["instructions"]}
-    disallowed = forbidden(design)
-    load_config = {}
-    store_config = None
-    counts = Counter()
-    retained = contract["retained_port"]
-    result_lhs = contract.get("result_lhs_ports")
-    lhs_ports = set(result_lhs or ())
-    input_rows, accumulator_rows = {}, {}
-    # Each load creates a new generation of the local weight rows. A generation
-    # is reused if it serves two distinct accumulator lifetimes.
-    weights = {}
-    image_rows = {}
-    uses = defaultdict(set)
-    stored_results = defaultdict(set)
-    active_weights = set()
-    accumulator = {}
-    preload = None
-    execute_config = None
-    accumulator_stride = None
-    pending = False
-    for pc, word, rs1, rs2 in events:
-        if word is None:
-            counts["fences"] += 1
-            pending = False
-            continue
-        name, word_fields = decode(modes.values(), word)
-        if name in disallowed or not (word_fields.get("xs1") and word_fields.get("xs2")):
-            raise ValueError(f"illegal instruction {name} at 0x{pc:x}")
-        payload, fields = decode_payload(modes[name], {"rs1": rs1, "rs2": rs2})
-        pending = True
-        if payload == "load":
-            key = (protocol.config_types[1], fields["rs1"]["state"])
-            load_config[key] = (fields["rs2"]["host_stride_bytes"], fields["rs1"]["shrink"])
-        elif payload == "store":
-            if fields["rs1"]["pool_stride"]:
-                raise ValueError("pooled store does not implement the declared readout")
-            store_config = (name, payload, fields)
-        elif payload == "move_in":
-            counts["loads"] += 1
-            required = protocol.uses.get(name, ())
-            if len(required) != 1:
-                raise ValueError(f"missing load context for {name}")
-            config, _, state = required[0].rpartition("#")
-            if not state.isdecimal() or (config, int(state)) not in load_config:
-                raise ValueError(f"{name} has no active load configuration")
-            pitch, shrink = load_config[config, int(state)]
-            move = fields["rs2"]
-            address = fields["rs1"]["host_address"]
-            to_accumulator = move["destination_is_accumulator"]
-            size = (result_bits if to_accumulator and not shrink else operand_bits) // 8
-            width, rows = move["destination_columns"] * size, move["destination_rows"]
-            local, ports = move["destination_row"], []
-            if min(width, rows) < 1 or move["destination_garbage"]:
-                raise ValueError(f"{name} has an empty or invalid move-in tile at 0x{pc:x}")
-            storage = result if to_accumulator else operand
-            try:
-                LocalTiles(local, rows, move["destination_columns"], storage["rows"], storage["row_elements"])
-            except ValueError as error:
-                raise ValueError(f"{name} move-in tile exceeds a local storage row or depth at 0x{pc:x}") from error
-            if address:
-                footprint = StridedBytes(address, rows, pitch, width)
-                ports = [i for i, (lo, hi) in enumerate(ranges[:len(inputs)]) if footprint.within(lo, hi)]
-                if not ports:
-                    raise ValueError(f"{name} reads outside the admitted input buffers at 0x{pc:x}")
-                if retained in ports:
-                    counts["retained_loads"] += 1
-            if to_accumulator:
-                for i in range(local, local + rows):
-                    accumulator.pop(i, None)
-                    accumulator_rows.pop(i, None)
-            else:
-                source = next((port for port in ports if port in lhs_ports), None)
-                for i in range(local, local + rows):
-                    weights[i] = counts["loads"] if retained in ports else None
-                    if lhs_ports:
-                        if source is None:
-                            input_rows.pop(i, None)
-                        else:
-                            input_rows[i] = _row_source(source, address, pitch, i - local, width, buffers, ranges)
-                    if image_used is not None:
-                        if 0 in ports:
-                            image_rows[i] = (address - ranges[0][0] + (i - local) * pitch, width)
-                        else:
-                            image_rows.pop(i, None)
-        elif payload == "preload":
-            preload = fields
-        elif payload in ("compute", "compute_accumulate"):
-            if preload is None or execute_config is None:
-                raise ValueError(f"{name} has no pending preload or execute configuration")
-            counts["computes"] += 1
-            destination = preload["rs2"]
-            if image_used is not None:
-                activation = fields["rs1"]
-                if activation["a_garbage"] or activation["a_is_accumulator"]:
-                    raise ValueError(f"{name} does not consume a scratchpad image tile at 0x{pc:x}")
-                start, height, stride = activation["a_row"], activation["a_rows"], execute_config["a_stride"]
-                if (execute_config["transpose_a"] or min(height, stride, activation["a_columns"]) < 1
-                        or activation["a_columns"] > operand["row_elements"]
-                        or start + (height - 1) * stride >= operand["rows"]):
-                    raise ValueError(f"{name} has an invalid or unsupported image row walk at 0x{pc:x}")
-                for local in range(start, start + height * stride, stride):
-                    if (source := image_rows.get(local)) is not None:
-                        offset, nbytes = source
-                        used = min(nbytes, activation["a_columns"] * operand_bits // 8)
-                        image_used[offset:offset + used] = True
-            if destination["destination_is_accumulator"]:
-                local, rows = destination["destination_row"], destination["destination_rows"]
-                if min(rows, destination["destination_columns"]) < 1 or local + rows > result["rows"]:
-                    raise ValueError(f"{name} compute tile is outside accumulator storage at 0x{pc:x}")
-                lifetime = (accumulator.get(local) if destination["destination_accumulate"] else None) or counts["computes"]
-                for i in range(local, local + rows):
-                    accumulator[i] = lifetime
-                if lhs_ports:
-                    activation = fields["rs1"]
-                    stride = execute_config["a_stride"]
-                    if (activation["a_garbage"] or activation["a_is_accumulator"] or execute_config["transpose_a"]
-                            or stride < 1 or rows > activation["a_rows"] or accumulator_stride != 1):
-                        raise ValueError(f"{name} cannot establish dense projection row provenance at 0x{pc:x}")
-                    for offset in range(rows):
-                        origin = input_rows.get(activation["a_row"] + offset * stride)
-                        accumulator_row = local + offset
-                        if (origin is None or destination["destination_accumulate"]
-                                and accumulator_rows.get(accumulator_row) != origin):
-                            raise ValueError(f"{name} changes or loses the source row of a raw result at 0x{pc:x}")
-                        accumulator_rows[accumulator_row] = origin
-                operand_tile = preload["rs1"]
-                if payload == "compute":
-                    active_weights = set()
-                if payload == "compute" and not operand_tile["preload_garbage"] and not operand_tile["preload_is_accumulator"]:
-                    base, height = operand_tile["preload_row"], operand_tile["preload_rows"]
-                    active_weights = {weights.get(i) for i in range(base, base + height)} - {None}
-                uses[lifetime].update(active_weights)
-            preload = None
-        elif payload == "mvout":
-            if store_config is None:
-                raise ValueError("a device store has no active store configuration")
-            move = fields["rs2"]
-            address = fields["rs1"]["host_address"]
-            pitch = store_config[2]["rs2"]["host_stride_bytes"]
-            candidates = [i for i, (lo, hi) in enumerate(ranges[len(inputs):]) if lo <= address < hi]
-            if len(candidates) != 1 or not move["source_is_accumulator"]:
-                raise ValueError(f"{name} does not store an accumulator to an admitted output at 0x{pc:x}")
-            output, = candidates
-            binding = bindings[output]
-            control = binding["control"]
-            if (name, payload) != tuple(control[:2]) or _field(fields, control) != control[-1]:
-                raise ValueError(f"{name} uses the wrong accumulator readout width at 0x{pc:x}")
-            if gain := binding.get("scale"):
-                expected = struct.unpack("<I", struct.pack("<f", readouts[output]["scale"]))[0]
-                activation = binding.get("relu_after_narrow")
-                if tuple(store_config[:2]) != tuple(gain[:2]) or _field(store_config[2], gain) != expected:
-                    raise ValueError(f"{name} uses the wrong readout gain at 0x{pc:x}")
-                if activation is not None and _field(store_config[2], activation) != (
-                    activation[-1] if readouts[output]["relu"] else 0
-                ):
-                    raise ValueError(f"{name} uses the wrong readout activation at 0x{pc:x}")
-            size = buffers[len(inputs) + output].nbytes // prod(outputs[output]["shape"])
-            width, rows = move["source_columns"] * size, move["source_rows"]
-            first = move["source_row"]
-            if move["source_garbage"] or any(i not in accumulator for i in range(first, first + rows)):
-                raise ValueError(f"{name} reads accumulator rows without a computed result at 0x{pc:x}")
-            for lifetime in {accumulator[i] for i in range(first, first + rows)}:
-                for load in uses[lifetime]:
-                    stored_results[load].add(output)
-            offset = address - ranges[len(inputs) + output][0]
-            covered = result_coverage[output]
-            if min(width, rows) < 1:
-                raise ValueError(f"{name} stores outside its output buffer at 0x{pc:x}")
-            footprint = StridedBytes(offset, rows, pitch, width)
-            if not footprint.within(0, len(covered)):
-                raise ValueError(f"{name} stores outside its output buffer at 0x{pc:x}")
-            for y, (start, end) in enumerate(footprint.intervals()):
+    covered = [np.zeros(port.nbytes, dtype=bool) for port in buffers[len(inputs):]]
+    result_lhs, reused = contract.get("result_lhs_ports"), defaultdict(set)
+
+    def stored(tile, rows):
+        output = next((i for i, (start, end) in enumerate(ranges[len(inputs):]) if start <= tile.address < end), None)
+        if output is None:
+            raise Refuted("does not store to an admitted output")
+        start, shape = ranges[len(inputs) + output][0], outputs[output]["shape"]
+        if not tile.within(*ranges[len(inputs) + output]):
+            raise Refuted("stores outside its output buffer")
+        element = len(covered[output]) // prod(shape)
+        _check_readout(machine, command, fields, bindings[output], readouts[output],
+                       (tile.address - start) // element % shape[-1], max(1, tile.width // element))
+        pitch = len(covered[output]) // shape[0]
+        for r, (begin, end) in enumerate(tile.intervals()):
+            covered[output][begin - start:end - start] = True
+            for at, nbytes, held in rows[r]:
+                if work:
+                    _check_operands(work, ranges[:len(inputs)], begin - start + at, nbytes, held if type(held) is list else [held])
+                    continue
+                for load in held.loads:
+                    reused[load].add(output)
                 if result_lhs is not None:
-                    _, source_row = _row_source(len(inputs) + output, address, pitch, y, width, buffers, ranges)
-                    if accumulator_rows.get(first + y) != (result_lhs[output], source_row):
-                        raise ValueError(f"{name} writes a raw projection from the wrong accumulator row at 0x{pc:x}")
-                covered[start:end] = True
-            counts["stores"] += 1
-        elif payload == "execute":
-            execute_config = fields["rs1"]
-            accumulator_stride = fields["rs2"]["c_stride"]
-        elif payload == "flush":
-            weights.clear()
-            image_rows.clear()
-            active_weights.clear()
-            accumulator.clear()
-            accumulator_rows.clear()
-            input_rows.clear()
-            preload = None
-        else:
-            raise ValueError(f"no specialized dispatch semantics for {name}/{payload}")
-    if not counts["computes"] or pending:
+                    port = result_lhs[output]
+                    width = buffers[port].nbytes // buffers[port].shape[0]
+                    line = ranges[port][0] + (begin - start) // pitch * width
+                    if (end - 1 - start) // pitch != (begin - start) // pitch or not held.left or any(
+                            not line <= address <= address + nbytes <= line + width for address, nbytes in held.left):
+                        raise Refuted("stores a raw projection from the wrong input row")
+
+    machine = Rows(design, ranges[:len(inputs)], contract["retained_port"], stored,
+                   bool(work and (work["operation"] == MAX_POOL or work["offset"])))
+    disallowed, pending = forbidden(design), False
+    for at, command, fields in stream:
+        if command is not None and command.partition(".")[0] in disallowed:
+            raise ValueError(f"illegal instruction {command} at event {at}")
+        machine.counts["fences"] += command is None
+        pending = command is not None
+        machine.issue(at, command, fields)
+    if not (work or machine.counts["computes"]) or pending:
         raise ValueError("specialized device call needs compute and a completion fence")
-    if any(not covered.all() for covered in result_coverage):
+    if any(not each.all() for each in covered):
         raise ValueError("device stores do not cover all live dispatch outputs")
-    if image_used is not None and not image_used[_window_coverage(geometry, inputs[0]["shape"])].all():
-        raise ValueError("direct convolution did not consume the contributing bytes of the original image")
-    if retained is not None:
-        counts["reused_weight_loads"] = sum(len(outputs) > 1 for outputs in stored_results.values())
-        if not counts["reused_weight_loads"]:
-            raise ValueError("no retained weight load served multiple accumulator results")
-    return dict(counts)
+    if contract["window"]:
+        (start, end), seen = ranges[0], np.zeros(buffers[0].nbytes, dtype=bool)
+        for address, nbytes in machine.used:
+            if start <= address < end:
+                seen[address - start:address - start + nbytes] = True
+        if not seen[_window_coverage(contract["window"], inputs[0]["shape"])].all():
+            raise ValueError("direct convolution did not consume the contributing bytes of the original image")
+    if contract["retained_port"] is not None:
+        machine.counts["reused_weight_loads"] = sum(len(served) > 1 for served in reused.values())
+        if not machine.counts["reused_weight_loads"]:
+            raise ValueError("no retained weight load served several results")
+    return dict(machine.counts)
+
+
+def _check_readout(machine, command, fields, binding, readout, first_column, columns):
+    """A store reads results in the way the interface asks for: width, gain and activation."""
+    if control := binding.get("control"):
+        name, form, _, field, value = control
+        if command != f"{name}.{form}" or fields[field] != value:
+            raise Refuted("uses the wrong result readout width")
+    if gain := binding.get("scale"):
+        scale = readout["scale"]
+        if isinstance(scale, dict):
+            # A store applies one coefficient, so all its columns must belong to one group.
+            group, last = first_column // scale["columns"], (first_column + columns - 1) // scale["columns"]
+            if group != last:
+                raise Refuted("stores columns with different gains")
+            scale = scale["values"][group]
+        if machine.setting(gain) != struct.unpack("<I", struct.pack("<f", scale))[0]:
+            raise Refuted("uses the wrong readout gain")
+        activation = binding.get("relu_after_narrow")
+        if activation is not None and machine.setting(activation) != (activation[-1] if readout["relu"] else 0):
+            raise Refuted("uses the wrong readout activation")

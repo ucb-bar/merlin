@@ -26,9 +26,9 @@ goes elsewhere than the execution's, and the comparison then covers the full com
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 from merlin.common.disk import open_text
 from merlin.infra.spike_log import commit, register_writes
@@ -214,6 +214,7 @@ def compare(trace: Trace, lifted: dict) -> dict:
     status = lifted["status"]
     words = {site["pc"]: int(site["word"], 16) for site in lifted.get("sites", ()) if "word" in site}
     matched, unknown, mismatch = 0, 0, None
+    missing_words = missing_operands = 0
     for x, e in zip(executed, events):
         wrong = [k for k, o in e["operands"].items()
                  if o["value"] is not None and x.operands.get(k) is not None and o["value"] != x.operands[k]]
@@ -224,6 +225,11 @@ def compare(trace: Trace, lifted: dict) -> dict:
                         "differs": ["pc"] * (x.pc != e["pc"]) + wrong}
             break
         unknown += sum(o["value"] is None for o in e["operands"].values())
+        missing_words += e["pc"] not in words
+        missing_operands += sum(
+            k not in e["operands"] or x.operands.get(k) is None
+            for k in e["operands"].keys() | x.operands.keys()
+        )
         matched += 1
     if mismatch is None and len(events) > len(executed) and trace_complete:
         mismatch = {"index": matched, "executed": None, "lifted": _event_json(events[matched]),
@@ -238,15 +244,18 @@ def compare(trace: Trace, lifted: dict) -> dict:
     elif status.get("truncated"):
         verdict, why = "truncated", f"only {len(events)} lifted commands kept; raise max_events"
     elif early and not _explicit(status["reason"]):
-        verdict, why = "silent stop", f"stopped after {len(events)} commands ({status['reason']}) " \
-                                      f"while the execution issued {'more than ' * (not trace_complete)}{len(executed)}"
+        verdict, why = "silent stop", (f"stopped after {len(events)} commands ({status['reason']}) " \
+                                      f"while the execution issued {'more than ' * (not trace_complete)}{len(executed)}")
     elif not trace_complete:
         verdict, why = "incomplete trace", "the trace ended before the entry returned or reached a terminal call"
     else:
-        verdict, why = "ok", "stopped explicitly" if early else "issued every command of the execution"
+        verdict = "ok"
+        why = "issued every command of the execution" if status["reason"].startswith(_ENDS) else "stopped explicitly"
     traced = [a for a in status.get("assumptions", ()) if a.get("from") == "trace"]
     full = verdict == "ok" and not early and trace_complete and status["reason"].startswith(_ENDS)
     return {"schema": SCHEMA, "executed": len(executed), "trace_complete": trace_complete, "lifted": len(events),
+            "exact_command_match": full and matched > 0 and unknown == missing_words == missing_operands == 0,
+            "missing_lifted_words": missing_words, "uncompared_operands": missing_operands,
             "cca_registers": lifted.get("program", {}).get("registers", {}),
             "matched": matched, "unknown_operands": unknown, "first_mismatch": mismatch, "cca_stopped_early": early,
             "stop": {"reason": status["reason"], "pc": f"0x{status['pc']:x}", "steps": status["steps"]},

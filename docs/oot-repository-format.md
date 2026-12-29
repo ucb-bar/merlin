@@ -1,10 +1,24 @@
 # Out-of-tree compiler repositories
 
-A Merlin OOT repository implements a compiler for a target. It accepts whole programs and lowers the operations and dependencies in the input IR. The [Gemmini study](../examples/designs/gemmini/experiments/) tests new shapes, offload, and complete captured phases.
+An out-of-tree (OOT) repository implements a target compiler. Its manifest names the input form, dialects, conversion passes and output ABI. The same compiler must handle new programs and shapes.
+
+## From experiment to publication
+
+```text
+spec + workload captures + RTL facts
+    │
+    ├──► new OOT ──► lowering and passes ──► graded revisions
+    │                                            │
+    └──► independent tests ──────────────────────┤
+                                                 ▼
+                                    freeze ──► evaluate ──► publish
+```
+
+EL1 starts with a native driver contract. EL2 through EL4 start from generated declarations. Later stages can continue from a promoted commit in that run's `oot.git`. Keep published compilers such as `gemmini-mlir` outside fresh preparation, authoring and grading.
 
 ## Create a starter
 
-From the Merlin root:
+Run from the Merlin root with a fresh destination.
 
 ```sh
 SPEC=examples/designs/gemmini/spec
@@ -15,112 +29,82 @@ merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
 merlin oot check "$OOT" --design "$SPEC" --input merlin.placed
 ```
 
-The generator writes ISA definitions and encoding tests, plus a virtual tile dialect where the spec defines one. Implement the conversions and code generation where the scaffold provides entry points. C++ repositories use TableGen, registered passes and CMake. xDSL conversions expose `convert(text)`, with optional object emission through `emit(text, out)`.
-
-The Gemmini study sets `oot.author_lowering` to generate these same empty conversion entry points. Its grader rejects external backend provider bindings and compiles with the candidate's own conversion chain. Other consumers can omit `--author-lowering` to generate the spec-derived bound-tile importer.
+Expect `ok` with warnings for unimplemented conversions. This checks the layout. With `--author-lowering`, the author implements each conversion. Omit it to request the spec-derived bound-tile importer where supported. A C++ repository uses TableGen, registered passes and CMake.
 
 ## Where to look
 
-| Path | Role |
+| Path | Decision |
 | --- | --- |
-| `merlin-oot.json` | Input form, accepted dispatches, dialect levels, conversion chain, build and compile commands |
-| `global-opt/pipeline.json` | Ordered shared passes and their options before `merlin.placed` |
-| `global-opt/fusion/policy.json` | Reusable fusion and placement policy applied to the resulting IR |
-| `global-opt/plan.json` | Combined form used by existing repositories. Select one complete form per repository. |
-| `global-opt/fusion/` | Published candidate indexes and placement guidance |
-| `global-opt/heuristics/knobs.json` | Knob types, domains, default values and supporting facts |
-| `global-opt/quantization/schemes.json` | Admitted numerical recipes |
-| `conversion/input_to_<first level>/` | Interface import into the target dialect |
+| `merlin-oot.json` | Accepted forms, dialect chain, driver and ABI |
+| `global-opt/quantization/schemes.json` | Numerical recipes the compiler admits |
+| `global-opt/pipeline.json` | Ordered passes before placement |
+| `global-opt/fusion/policy.json` | Which legal regions to select |
+| `global-opt/heuristics/knobs.json` | Parameter domains, defaults and supporting facts |
 | `dialect/<level>/` | Operation definitions, semantics and encodings |
-| `dialect/transforms/{pipeline.json,passes/}` | Target-specific passes and the levels after which they run |
-| `conversion/<from>_to_<to>/` | Lowering between levels and into final code |
-| `runtime/` | Optional host toolchain profile or device image adapter |
-| `tests/` | Dialect, conversion, and functional verification |
+| `conversion/<from>_to_<to>/` | Lowering between adjacent levels |
+| `dialect/transforms/pipeline.json` | Target passes and their input levels |
+| `runtime/` | Host toolchain or device-image adapter |
+| `tests/` | Generated dialect and compiler checks |
 
-Merlin applies the shared plan before invoking a `merlin.placed` study compiler. The design controls placement legality, and the plan picks among legal alternatives. The target pipeline names each pass and its input level in `after`. In the generated xDSL driver, an entry can name a Python `module` exposing `run(text)` or a `transform` file in `dialect/transforms/passes/`. A Transform file defines `@__transform_main` and the driver applies it with stock `mlir-opt` to the preceding stage's payload. Write target operations in generic form when a stage also contains them. Use upstream Transform for rewrites on registered dialects such as Linalg, Tensor and SCF. Use the target passes and Merlin's command checks for physical effects and completion. The driver records pass order and resolved knob values. See [lowering](lowering.md), [dispatch selection](dispatch-selection.md), and [scheduling](../examples/tutorials/05-scheduling-dialect.ipynb).
+The split global files replace the combined `global-opt/plan.json` in this example. Choose one complete representation. The [shared pipeline](lowering.md) applies global passes and [placement rules](dispatch-selection.md) before the OOT sees `merlin.placed`.
+
+### Add a target pass
+
+A target pass runs after the conversion that produces its `after` level. Passes on the same level run in list order. For example, add this entry to the target pipeline and put the sequence under `dialect/transforms/passes/`.
 
 ```json
 {"name": "tile-pointwise", "after": "tile", "transform": "tile_pointwise.mlir"}
 ```
 
-The checked compilation writes `pass-provenance.json` beside `compile.json`.
-`global` records unchanged library implementations selected by the shared pipeline,
-their options, before and after MLIR digests, and whether each pass applied or declined.
-`merlin oot compile` joins a sibling `lowering.json` when its interface digest
-matches the compiled input. `target_reported` lists declared passes that the
-driver reported in order, with the relative entry-point path and digest for xDSL.
-Transform sequences carry `implementation: mlir_transform`.
-Use `merlin schedule transform PAYLOAD --sequence PASS --out DIR` to try a
-sequence on an actual stage before adding it to the target pipeline. The
-trial publishes the rewritten payload and a receipt with input, sequence,
-tool and output digests. The scheduling broker exposes this as
-`schedule_transform`.
-Native sessions retain this link when they rename a phase entry for the host
-ABI. The receipt includes both the placed and native input digests.
+| xDSL entry | Implementation |
+| --- | --- |
+| `transform` | Upstream MLIR sequence `@__transform_main` over registered operations |
+| `module` | Python `run(text)` or `run_with_context(text, context)` for facts and knob values |
+| `library` | Catalog entry operating on program text |
 
-An xDSL entry can declare `derived_from` with `pass`, `module`, and `sha256`
-from a current library implementation's `modules_sha256`. Merlin checks the
-pin. `declared_derivative` records different entry-point bytes and the author's
-lineage claim. `byte_identical` compares the exact files. `repository` leaves
-the entry's lineage unspecified. These source identities and reported stages
-do not establish numerical equivalence or authorship.
+Try a sequence first with `merlin schedule transform PAYLOAD --sequence PASS --out DIR`. On the shared `commands` level, a module can instead return [checked steps](../src/merlin/compiler/schedule/commands/steps.py). For a refused command rewrite, inspect `left_out` in `compile.json` for the routine and reason.
 
-A shared-host placed compiler can return a grouped call in `compile.json`.
-Each entry in `dispatch_groups` names consecutive placed dispatch indices and
-one defined LLVM symbol. Indices follow lexical order across the entry and its
-structured regions. A group's members share one block. `program_bindings`
-maps remaining singleton indices to symbols, and `dispatch_lowerings` records
-the specialized singletons. Merlin
-reconstructs the host graph from the placed input and selected design, checks
-coverage and device ABI, and records private and exported SSA values in
-`program-schedule-lowering.json`. Grouped compilation assembles that verified
-LLVM stage. The receipt establishes routing and ABI. Target command effects
-and numerical correctness require execution evidence.
+<details>
+<summary>Audit an adapted library pass</summary>
+
+An edited module can declare `derived_from` with the catalog `entry`, `module`, `sha256` and `checker`. Merlin checks the source and checker pins. Open `pass-provenance.json` beside `compile.json`.
+
+* `global` records global options, before and after IR hashes and pass decisions. A sibling `lowering.json` must match the input digest.
+* `target_reported` records the ordered target stages and xDSL entry-point digests. `byte_identical` checks file equality. `declared_derivative` records the author's lineage claim.
+* For MLIR library entries, `pass_ir` names both payloads. Merlin runs its own checker, checks stage continuity and rejects refused rewrites. Read `lib_passes` for an acceptance report or the reason a checker did not run.
+
+A file digest identifies source bytes. Verify the resulting executable separately. [Hook validation](../src/merlin/oot/repository/hooks.py)
+
+</details>
 
 ### Prepared artifacts
 
-[Notebook 02](../examples/tutorials/02-experiment-prep.ipynb) generates design-backed repositories for Gemmini, Atlas and MX-Gemmini. After preparation, `merlin oot index-preparation` writes `PREPARED.md` and `experiment/repository-tree.txt`. Keep the run directory together so its relative links resolve.
+[Notebook 02](../examples/tutorials/02-experiment-prep.ipynb) prepares the repository. Open `PREPARED.md` or `experiment/repository-tree.txt` after `merlin oot index-preparation`. Keep the output directory together so relative links resolve.
 
-`merlin oot index-study-tests` links a functional gate, measured performance gate, Lean certificates and native application receipts from `tests/study/`. Operator and layer indexes link the editable PyTorch sources, CPU goldens, and cached interfaces. Native entries identify the compiler input, compiled object and simulator receipt by digest. [Generate the gates](../examples/designs/gemmini/experiments/compiler/grader/README.md)
-
-A reference replay repository can bind an existing target backend through `compiler-provider.json`. Merlin resolves that checkout through `MERLIN_<TARGET>_OOT_SOURCE` or the sibling backend checkout. Keep reference replay artifacts separate from agent inputs and grades.
-
-For Gemmini's raw tile path, validate the compiler output with the selected spec and matching RTL facts. The grader resolves `verification/translation.py` in the maintained backend checkout using `MERLIN_GEMMINI_OOT_SOURCE` or the sibling `gemmini-mlir` repository. The candidate compiler runs separately. Generated scaffolds need no verifier code.
-
-```sh
-merlin oot compile "$OOT" "$INTERFACE" --out "$BUILD"
-merlin oot validate-translation "$INTERFACE" --design "$SPEC" --facts "$FACTS" \
-  --commands "$CCA_CONFIG" --build "$BUILD" --out "$VALIDATED" \
-  --lean-project "$LEAN_MLIR" --lake "$LAKE"
-```
-
-`$VALIDATED/validation.json` links the Lean proof, input, tile, ISA, LLVM, and validated `forward.o`. Use this exact object for the native check. [Proof domain and assumptions](derivation-capsules.md#gemmini-raw-tiles)
-
-| Item | Location in the prepared repository |
+| Evidence | Location |
 | --- | --- |
-| Spec and extracted hardware facts | `spec/README.md`, `rtl/README.md` |
-| TorchAO adapter and recipe admission | `frontend/torchao_quantizer.py`, `global-opt/quantization/schemes.json` |
-| Legal regions, covers, residency choices and replay plans | `experiment/dispatch/<catalog>/` and `global-opt/fusion/candidates.{py,json}` |
-| ATen lineage and checked operator witnesses | `experiment/dispatch/aten-admission.json`, `tests/aten/`. Runnable PyTorch declarations are under `tests/aten/cases/`. |
-| Functional test suite | `tests/index.json` indexes `aten/`, `op/`, `kernel/`, `layer/` and `model/`. Exports, CPU goldens and checked interfaces are linked from the preparation run. |
-| Study inputs and configuration | `experiment/study/README.md` |
-| Lifted kernels | `kernels/`, populated from pinned lift fixtures when CCA evidence is supplied. The compiler run checks the inventory against its starting bytes. Put author measurements and IR excerpts under `experiment/`. |
+| Design and hardware facts | `spec/`, `rtl/` |
+| PyTorch quantizer | `frontend/torchao_quantizer.py` |
+| Legal candidates and replay choices | `global-opt/fusion/candidates.{py,json}`, `experiment/dispatch/` |
+| Operator lineage | `experiment/dispatch/aten-admission.json`, `tests/aten/cases/` |
+| Test sources and links to CPU goldens and cached IR | `tests/index.json`, `tests/{aten,op,kernel,layer,model}/` |
+| Grading inputs and evidence | `experiment/study/`, `tests/study/` |
+| Pinned lifted code, when supplied | `kernels/` |
 
-Within `op/`, `kernel/`, `layer/` and `model/`, `functional.json` indexes numerical witnesses and `perf.json` indexes recorded measurement evidence. Python numerical cases use the `functional_` prefix. `aten/` keeps a single source-operator index.
-
-Use lifted kernels to inspect machine code and compare schedules. Build the compiler's reusable lowering in the conversion and pass modules. [CCA walkthrough](../examples/tutorials/07-cca.ipynb)
-
-The ATen suite runs each Python declaration and its saved PyTorch export on the CPU. model2MLIR imports the export. Merlin lowers the imported program and keeps `interface.mlir` under the run's `out/` directory. The test index pins that chain and links to its checked cache. Rebuild the corpus after changing the source, inputs, spec, or compilation plan.
+Use `merlin oot index-study-tests` to link numerical, timing and proof evidence. Keep authored passes in the compiler and observations under `experiment/`. Runs that grant [CCA](cca.md) check the lifted inputs against their original bytes. A source, spec, input or plan change requires rechecking cached results.
 
 ## Compiler input and receipt
 
-`merlin.placed` uses private tensor functions and standard host calls. The definitions carry checked placement attributes. Declare accepted forms in `accepts`. A regular form begins with `dispatch` and lists any features in this order: `batched`, `shared`, `bias`, `relu`, `scale`. An unqualified `dispatch` denotes a two-dimensional signed int8 product with int32 accumulation. `dispatch_tile` uses a declared `tile_mappings` contract. `dispatch_region` is a linear tensor region: every output is a weighted sum of inputs plus a constant, and of matrix products of inputs when the row declares `products`. The manifest lists the design rows it takes in `region_mappings`, and Merlin places regions only for listed rows. The compile context names the row, exit, scale and relu, and the function body remains the definition. Repositories that take `merlin.prepared` declare accepted workload families instead.
+The generated [manifest](../src/merlin/oot/repository/manifest.py) selects the compiler command. Its argument list must include `{input}` and `{out}`. Optional fields are `{python}`, `{repo}` and `{context}`. A placed program carries private tensor functions and ordinary host calls. The context gives the chosen recipe, knobs and available dispatches.
 
-A recipe-bound tile keeps its declared arithmetic, operand layouts and result type on the host and on its pinned device. The shared plan can select `host` for one site or set `placement.bound_tiles` to `host` as a reusable policy. Merlin also considers the verified host body when the backend's `accepts` or `tile_mappings` cannot consume the device form. `placement.json` records the selected route and the same numerical contract digest. [Placement implementation](../src/merlin/compiler/placement/__init__.py)
+`dispatch_region` is a linear tensor region: every output is a weighted sum of inputs plus a constant, and of matrix products of inputs when the row declares `products`. The manifest lists the design rows it takes in `region_mappings`, and Merlin places regions only for listed rows. The compile context names the row, exit, scale and relu, and the function body remains the definition.
 
-The grader derives the required readout and residency evidence from the verified computation. Declare supported schedules with `dispatch_schedules`. [Placed MLIR](lowering.md#placed-mlir)
+```text
+merlin.placed ──► tile ──► isa ──┬──► LLVM routines + host calls
+                                  └──► device image + ABI
+```
 
-`compiler.compile` is an argv array with `{input}` and `{out}` placeholders. Optional placeholders are `{python}`, `{repo}`, and `{context}`. The context supplies admitted recipe data, knob values, and the available dispatch search. Every conversion advances one level in the declared chain. A compiler using the tile and ISA levels returns a receipt of this shape:
+For the Gemmini starter, each xDSL conversion implements `convert(text)`. Record relative stage files and pass names in order. Print custom operations in generic MLIR syntax so Merlin can inspect them without importing the candidate.
 
 ```json
 {
@@ -139,73 +123,80 @@ The grader derives the required readout and residency evidence from the verified
 }
 ```
 
-Names and order must match the manifest and pipeline. Stage files are relative to the output directory. For interface grading, a host-only input may carry host IR through the target levels. The final stage must still be fully lowered.
+<details>
+<summary>Dispatch forms and host fallback</summary>
 
-Print custom target operations in MLIR's generic form so Merlin can parse them without loading candidate code. Merlin walks the parsed operations to verify the declared dialect stages and inspect device instructions. For upstream custom syntax, Merlin can use the configured `mlir-opt` to print the generic form.
+The manifest's `accepts` lists the supported forms. An unqualified `dispatch` is a 2-D signed i8 product with i32 accumulation. Modifiers appear in order, `batched`, `shared`, `bias`, `relu`, then `scale` or `scales`. One scale applies to all columns. Grouped scales use the declared `scale_columns`. Direct convolution with ReLU or nonunit scaling uses the `scales` form and records the readout.
 
-The `merlin.c` entry `forward` takes one pointer per static, row-major argument, then one per caller-owned result. The host-facing compiler may return LLVM-dialect IR or name a relocatable object or assembly file in `artifact`. Complete device writes before returning. A device with its own instruction format can return an image and ABI through the [runtime adapter](runtime.md#calling-an-oot-device-image-from-mlir).
+`dispatch_tile` requires a declared tile mapping. Use `dispatch_elementwise` for declared elementwise mappings. The host fallback must preserve arithmetic, layouts and result type. Inspect the selected route and contract digest in `placement.json`. `dispatch_move` requires [marked moves](design-format.md#matrix-units). `merlin.prepared` inputs instead declare workload families. [Placement code](../src/merlin/compiler/placement/__init__.py)
 
-A standalone placed-input compiler can declare `"output": "device_image"` in its manifest. Its IR chain ends at the final target dialect. Its compile receipt names `program.bin`, the encoding format, a separate ABI file, and the digests of the input, design, ISA, image, and ABI. Atlas declares `raw-le32`. The bare-metal session runtime publishes an ELF as `program.bin` and declares the `merlin.c` phase ABI. The filename is shared and the format selects the loader.
+</details>
 
-For a generated xDSL starter, pass `merlin oot new ... --output device_image` with
-placed input, or set `oot.output` to `device_image` in an xDSL experiment. The
-last conversion implements `emit_image(machine, context)` and returns bytes,
-the ABI object, and metadata containing the encoding format and either one
-declared `mapping` or an ordered list of distinct `mappings`. For
-`raw-le32`, include the word count. The driver publishes the files
-and builds the receipt. The backend supplies the encoder and runtime adapter.
+<details>
+<summary>Host calls, grouped dispatches and command schedules</summary>
 
-Fresh authoring xDSL scaffolds for `merlin.placed` set `host_compilation` to `merlin`. The backend lowers device operations through every target stage. Its final conversion's `host_graph(source, device_llvm)` returns standard MLIR with a tensor-typed `forward` and synchronous calls to device routines. The compile receipt names that file in `host_graph` and can supply a device object in `artifact`. Otherwise Merlin assembles the final device LLVM dialect. Merlin compiles the common host entry, checks the bare-pointer ABI and links the two objects. [Host graph compiler](../src/merlin/runtime/host_calls.py) · [Host lowering pipeline](../src/merlin/infra/mlir.py)
+The `merlin.c` entry `forward` takes pointers to static row-major inputs followed by caller-owned results. Complete device writes before returning. A host-facing backend can supply LLVM dialect IR or an `artifact` naming an object or assembly file.
 
-Python clients can read placed MLIR through `PlacedProgram(source, design)`. `dispatch.window()` returns the checked geometry and layout. `dispatch.projections()` returns the ordered operand and result roles and exact readout arithmetic. The sandboxed compiler gets those same facts in `context["dispatches"]`, in entry-block order. The generated xDSL driver can pass the context to `convert_with_context` and `host_graph_with_context`. The backend emits device routines and supplies their symbols. The generated ABI helper links them to the tensor graph.
+With `host_compilation: merlin`, define each device function in LLVM dialect and return its exact symbol.
 
 ```python
-def host_graph_with_context(source, device_llvm, context):
-    module = parse_standard_mlir(source)
-    contracts = context["dispatches"]
-    symbols = device_symbols_for(module, device_llvm)
-    bindings = _host_abi.connect(
-        module, contracts, symbols, program_schedule=context["program_schedule"]
-    )
-    return print_standard_mlir(module), bindings, symbols
+def device_symbols(context):
+    return {
+        str(row["index"]): f"device_{row['index']}"
+        for row in context["dispatches"]
+    }
 ```
 
-`parse_standard_mlir`, `device_symbols_for`, and `print_standard_mlir` are backend entry points in this example. The helper creates the synchronous buffer ABI and applies the verified input and output layout adapters. The third return value requests full-program binding verification. Merlin rebuilds the host graph from placed MLIR and those symbols, compares the ordered SSA edges, and writes `program-schedule-lowering.json`. Backends with custom host ABI adapters can return the host graph and specialized bindings. The backend defines the device routines, pass pipeline, and scheduling policy. [Placed program API](../src/merlin/oot/placement.py) · [Host ABI helper](../src/merlin/runtime/device_calls.py) · [Executable check](../tests/unit/oot/test_dispatch_lowering.py)
+Merlin verifies complete coverage, distinct definitions and ABI bindings. It constructs scalar host code, control flow and layout adapters. Inspect `host.graph.mlir`, `program_bindings`, `dispatch_lowerings` and `program-schedule-lowering.json`.
 
-A compiler with checked per-dispatch local schedules can add `input_sha256` and
-`command_scf` to the compile receipt. Each row identifies a lexical placed
-dispatch, the digest of its private function and its emitted routine. The
-`ports` permutation maps each command-plan tensor argument to an original
-operand or result in bare-pointer ABI order. `plan` and `ir` contain relative
-`path` and `sha256` fields for the counted plan and the SCF module consumed
-by the emitter. Merlin verifies the binding, tensors and access, parses the
-saved SCF, and rematerializes it from the plan before writing
-`command-scf-lowering.json`. The report also hashes the produced device
-artifact. Inspect the local dependencies with
-`merlin schedule commands DIR/command-scf/0/commands.mlir --effects`.
-This receipt establishes the local control and plan relationship. Actual
-command execution and numerical correctness are checked through runtime grading.
+For custom ABIs use `host_graph_with_context(source, device_llvm, context)`. A `dispatch_groups` entry binds consecutive lexical indices in one block to a defined LLVM symbol. Members requiring layout adapters or a residency edge cannot be grouped. The receipt checks routing and observable SSA outputs.
 
-Recipe admission accepts whole contracts keyed by design and recipe digest, or the supported fields of `merlin.oot.quantization`. A recipe controls numerical behavior before placement. The [TorchAO notebook](../examples/tutorials/01a-nums-to-torchao.ipynb) shows how the authored rules reach the framework quantizer. [Manifest parser](../src/merlin/oot/repository/manifest.py) · [Hook validation](../src/merlin/oot/repository/hooks.py)
+For checked local schedules, add `input_sha256` and `command_scf`. Each entry binds the private function digest, emitted routine, ABI port permutation and hashed plan and IR paths. Merlin reconstructs SCF from `command-plan.txt`. Run `merlin schedule commands DIR/command-scf-lowering.json --receipt --effects` to inspect dependencies. A runtime trace must still confirm the executed commands.
+
+[Host ABI](../src/merlin/runtime/device_calls.py) · [Binding checks](../src/merlin/oot/repository/dispatch_checks.py) · [Placed program API](../src/merlin/oot/placement.py)
+
+</details>
+
+<details>
+<summary>Device image output</summary>
+
+For a standalone placed xDSL compiler, set `--output device_image` when creating the starter. The last target conversion implements `emit_image(machine, context)`. Return bytes, an ABI object and format metadata with one `mapping` or an ordered list of distinct `mappings`. Include the word count for `raw-le32`.
+
+The receipt pins input, design, ISA, image and ABI digests. Both a raw image and a bare-metal ELF can be named `program.bin`. The [runtime adapter](runtime.md#calling-an-oot-device-image-from-mlir) selects the loader by format.
+
+</details>
 
 ## Check and execute
 
-| Command | Evidence |
-| --- | --- |
-| `merlin oot check REPO --design SPEC` | Layout, spec bindings and compiler declarations |
-| `merlin oot lower REPO --bundle BUNDLE --design SPEC --out DIR` | Lowering with the repository plan, dispatch admission and independent numerical comparison |
-| `merlin oot compile REPO INPUT --out DIR` | Compile receipt and stage chain for supplied IR |
-| `merlin oot probe REPO --families matmul,matmul_chain --seed 7` | Compilation of unseen programs through the plan and target stages |
-| `merlin oot run REPO --fidelity functional --seed 7` | Execution of a linked harness against independent outputs |
-| `merlin oot offload REPO` | Evidence that product results depend on accelerator commands |
-| `merlin oot rtl-checks REPO --gate fence_before_return,output_store_coverage` | Trace checks against the design's command and storage rules |
-| `merlin oot qualify REPO --bundle BUNDLE --whole-phase` | Whole captured phases against their saved inputs and outputs. On functional Spike, also the order, fence and local-address rules of the design's `rtl-checks.json` for the commands that each phase issues |
-| `merlin oot qualify REPO --bundle BUNDLE --whole-phase --limit-code-growth` | Also the size of the code for each accepted form at two tensor sizes |
-| `merlin oot qualify REPO --bundle BUNDLE --sites all --max-macs 0` | Contraction sites on captured operands |
-| `merlin oot sims --target gemmini --check` | Available engines and build pin status |
+Run these checks after implementing the conversions. Use the same inputs, engine and seed when comparing versions.
 
-`probe` and `run` default to the manifest's accepted forms. An explicit `--families` can exercise prepared workload families through the candidate's shared plan. Use `--keep` to retain the upstream interface and its receipts beside the target stage IR. Use `--through tile` on `compile` to check the generated virtual tile import without physical code generation.
+| `merlin oot` command | Evidence |
+| --- | --- |
+| `lower REPO --bundle BUNDLE --design SPEC --out DIR` | Placement and numerical comparison |
+| `compile REPO INPUT --out DIR` | Stage IR and compiler receipt |
+| `probe REPO --seed 7` | Compilation of generated programs |
+| `run REPO --fidelity cycle-approx --seed 7` | Numerical replay and estimated cycles |
+| `offload REPO` | Output dependence on accelerator computation |
+| `rtl-checks REPO --gate fence_before_return,output_store_coverage` | Completion and stores in the command trace |
+| `rtl-checks REPO --gate program_result,pass_results` | Whole-program proof and comparisons with successive passes enabled |
+| `certify REPO` | Keep proved binaries, retrying with shorter pass prefixes |
+| `qualify REPO --bundle BUNDLE --whole-phase` | Captured phases against saved outputs. On functional Spike, also the [order, fence and address rules](../src/merlin/oot/grading/command_rules.py) of the design for the commands that each phase issues |
+| `qualify REPO --bundle BUNDLE --whole-phase --limit-code-growth` | Also the size of the code for each accepted form at two tensor sizes |
+
+Inspect `passes.json` for `same`, `unused`, `undecided` or `wrong`. A command trace does not measure RTL cycles. See [runtime](runtime.md), [compiler composition](oot-composition.md) and [experiments](../examples/experiments/README.md).
 
 A simulator that reaches the time limit gives no result. The verdict then marks that check `"passed": null`, counts it in `counts.not_measured` and names it in `not_measured`. It is not a failure, because the simulation may only be slow. It never passes either, because a program that loops forever looks the same. The result is not remembered, so run it again with a longer `--timeout`. A cycle limit, a trap or a crash fails, and so does a compiler that times out.
 
-A functional engine checks instruction semantics. A cycle-approximate engine estimates timing. Cycle-accurate RTL and FPGA runs use the selected platform's configuration. Compare versions with the same draws, inputs and engine. See [runtime](runtime.md), [OOT composition](oot-composition.md), and the [agent experiment guide](../src/merlin/agent/README.md).
+### Standalone historical replay
+
+For a published compiler, point `OOT` directly at that repository. Translation validation requires an independent evaluator checkout with `verification/translation.py`, selected through `MERLIN_<TARGET>_OOT_SOURCE`. Construction runs cannot import it.
+
+```sh
+merlin design export "$SPEC" --out "$SNAPSHOT"
+merlin oot compile "$OOT" "$INTERFACE" --out "$BUILD"
+merlin oot validate-translation "$INTERFACE" --design "$SPEC" --facts "$FACTS" \
+  --commands "$SNAPSHOT/command-binding.json" --build "$BUILD" --out "$VALIDATED" \
+  --lean-project "$LEAN_MLIR" --lake "$LAKE"
+```
+
+Use the same object named in `validation.json` for native replay. [Proof domain and assumptions](derivation-capsules.md#gemmini-raw-tiles)

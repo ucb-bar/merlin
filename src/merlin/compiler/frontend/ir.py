@@ -9,23 +9,25 @@ from __future__ import annotations
 
 import io
 from collections import Counter
+from math import prod
 from typing import Any
 
 from xdsl.context import Context
 from xdsl.dialects.arith import Arith, FloatingPointLikeBinaryOperation
-from xdsl.dialects.builtin import Builtin, ModuleOp, TensorType
+from xdsl.dialects.builtin import Builtin, ModuleOp, SymbolRefAttr, TensorType
 from xdsl.dialects.cf import Cf
-from xdsl.dialects.func import Func
+from xdsl.dialects.func import CallOp, Func, FuncOp
 from xdsl.dialects.linalg import Linalg
 from xdsl.dialects.math import Math
 from xdsl.dialects.scf import Scf
 from xdsl.dialects.tensor import Tensor
-from xdsl.ir import Dialect
+from xdsl.ir import Dialect, ErasedSSAValue
 from xdsl.irdl import irdl_op_definition, traits_def
 from xdsl.printer import Printer
-from xdsl.traits import Pure
+from xdsl.traits import Pure, SymbolTable
+from xdsl.utils.symbol_table import SymbolTableCollection
 
-from merlin.common.xdsl_parse import parse_module
+from merlin.common.xdsl_parse import DenseFloatParser
 
 
 @irdl_op_definition
@@ -45,7 +47,7 @@ def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
 
 
 def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
-    return parse_module(context(dialects=dialects), text)
+    return DenseFloatParser(context(dialects=dialects), text).parse_module()
 
 
 def generic_form(text: str, *, timeout: float = 120) -> str:
@@ -66,10 +68,8 @@ def parse_stage(text: str, *, timeout: float = 120) -> ModuleOp:
     from xdsl.dialects.llvm import LLVM
     from xdsl.utils.exceptions import ParseError
 
-    from merlin.compiler.ir.xdsl_io import DenseFloatParser
-
     def read(source):
-        return parse_module(context(dialects=(LLVM,)), source, parser=DenseFloatParser)
+        return DenseFloatParser(context(dialects=(LLVM,)), source).parse_module()
 
     try:
         return read(text)
@@ -81,6 +81,38 @@ def print_generic(module: ModuleOp) -> str:
     stream = io.StringIO()
     Printer(stream=stream, print_generic_format=True).print_op(module)
     return stream.getvalue()
+
+
+def verify(module: ModuleOp) -> None:
+    """``module.verify()`` with one symbol table for all calls, where xDSL scans the module for each callee.
+
+    Only a call that plainly agrees with its callee passes here. xDSL checks every other operation and call.
+    """
+    tables = SymbolTableCollection()
+    for op in module.walk():
+        if not (isinstance(op, CallOp) and _agrees_with_callee(op, tables)):
+            op.verify(verify_nested_ops=False)
+        for region, block in ((region, block) for region in op.regions for block in region.blocks):
+            if block.first_op is None or not all(region.is_ancestor(use.operation) for arg in block.args for use in arg.uses):
+                block.verify()
+            if block.parent is not region or any(child.parent is not block for child in block.ops):
+                raise ValueError("a block or an operation has another parent than the one that holds it")
+
+
+def _agrees_with_callee(call: CallOp, tables: SymbolTableCollection) -> bool:
+    name = call.properties.get("callee")
+    scope = call.parent_op()
+    while scope is not None and not scope.has_trait(SymbolTable):  # as xDSL, stops at an unregistered operation
+        scope = scope.parent_op()
+    if (len(call.properties) != 1 or not isinstance(name, SymbolRefAttr) or name.nested_references.data
+            or not isinstance(scope, ModuleOp)):
+        return False
+    callee = tables.lookup_symbol_in(scope, name)
+    return (isinstance(callee, FuncOp) and tuple(callee.function_type.inputs) == tuple(call.operand_types)
+            and tuple(callee.function_type.outputs) == tuple(call.result_types)
+            and call.next_op is not None and not call.successors and not call.regions
+            and not any(isinstance(value, ErasedSSAValue) for value in call.operands)
+            and all(call.parent_region().is_ancestor(use.operation) for value in call.results for use in value.uses))
 
 
 def same_typed_graph(actual, expected) -> bool:
@@ -130,6 +162,8 @@ _MATMUL_MAPS = (
     ["(d0, d1, d2) -> (d0, d2)", "(d0, d1, d2) -> (d2, d1)", "(d0, d1, d2) -> (d0, d1)"],
     ["(d0, d1, d2, d3) -> (d0, d1, d3)", "(d0, d1, d2, d3) -> (d0, d3, d2)", "(d0, d1, d2, d3) -> (d0, d1, d2)"],
 )
+# The weights and result of a convolution; its image map holds the geometry (discovery.convolution_window).
+_WINDOW_MAPS = ["(d0, d1, d2, d3, d4, d5, d6) -> (d1, d4, d5, d6)", "(d0, d1, d2, d3, d4, d5, d6) -> (d0, d1, d2, d3)"]
 
 
 def is_zero_splat(value: Any) -> bool:
@@ -180,19 +214,29 @@ def has_matmul_maps(op: Any) -> bool:
             and _iterators(op) == ["parallel"] * (len(_iterators(op)) - 1) + ["reduction"])
 
 
+def matrix_shape(op: Any) -> tuple[int, ...]:
+    """``([batch,] m, k, n)`` of an integer contraction. A whole convolution multiplies its positions by its filters."""
+    lhs, rhs = (value.type.get_shape() for value in op.inputs)
+    if len(op.iterator_types) != 7:
+        return *lhs, rhs[-1]
+    filters, *window = rhs
+    return prod(op.results[0].type.get_shape()) // filters, prod(window), filters
+
+
 def integer_contraction(op: Any) -> bool:
     return integer_contraction_derivation(op) is not None
 
 
 def integer_contraction_derivation(op: Any) -> dict | None:
-    """A signed ``i8 x i8 -> i32`` (batched) matmul: canonical maps, equivalent scalar MAC,
-    and a zero-splat accumulator."""
+    """A signed ``i8 x i8 -> i32`` (batched) matmul or convolution: canonical maps, equivalent
+    scalar MAC, and a zero-splat accumulator."""
     if (op.name != "linalg.generic" or len(op.inputs) != 2 or len(op.outputs) != 1
             or len(op.results) != 1 or op.results[0].type != op.outputs[0].type):
         return None
     if [element_type(v.type) for v in (*op.inputs, op.outputs[0])] != ["i8", "i8", "i32"]:
         return None
-    if not has_matmul_maps(op) or not is_zero_splat(op.outputs[0]):
+    window = _maps(op)[1:] == _WINDOW_MAPS and _iterators(op) == ["parallel"] * 4 + ["reduction"] * 3
+    if not (window or has_matmul_maps(op)) or not is_zero_splat(op.outputs[0]):
         return None
     equation = _signed_dot_body(op.body.block)
     if equation is None:
@@ -283,8 +327,8 @@ def census(module: ModuleOp) -> dict[str, Any]:
             families[op.attributes["prov.family"].data] += 1
         if integer_contraction(op):
             contractions["integer"] += 1
-            lhs, rhs = (v.type.get_shape() for v in op.inputs)
-            shapes["x".join(map(str, (*lhs[:-1], rhs[-1], lhs[-1])))] += 1  # [b x] m x n x k
+            *rows, k, n = matrix_shape(op)
+            shapes["x".join(map(str, (*rows, n, k)))] += 1  # [b x] m x n x k
         elif float_contraction(op):
             contractions["float"] += 1
         if op.parent_op() is function and op.name != "func.return":
@@ -312,4 +356,4 @@ def census(module: ModuleOp) -> dict[str, Any]:
 
 
 __all__ = ["census", "context", "element_type", "entry_function", "float_contraction", "integer_contraction",
-           "integer_contraction_derivation", "integer_reduction", "is_zero_splat", "op_name", "parse", "print_custom", "print_generic"]
+           "integer_contraction_derivation", "integer_reduction", "is_zero_splat", "matrix_shape", "op_name", "parse", "print_custom", "print_generic"]

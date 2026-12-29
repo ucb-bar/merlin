@@ -2,7 +2,7 @@
 
 Runs only when a `merlin circt extract` directory is given: MERLIN_GEMMINI_FACTS (GemminiRocketConfig),
 MERLIN_ATLAS_FACTS (atlas-npu AtlasCore) and MERLIN_GEMMINI_MX_FACTS (MxGemminiRocketConfig). Commands
-are joined through each design's cca.json.
+are joined through each design's ISA and RTL binding.
 """
 
 import importlib.util
@@ -25,7 +25,7 @@ def machine(design, env):
     facts = os.environ.get(env)
     if not facts:
         pytest.skip(f"set {env}")
-    return from_design(load_design(DESIGNS / design / "spec"), Path(facts), DESIGNS / design / "cca.json")
+    return from_design(load_design(DESIGNS / design / "spec"), Path(facts), DESIGNS / design / "spec")
 
 
 def test_gemmini_storage_mesh_and_commands_agree_with_its_rtl():
@@ -50,6 +50,7 @@ def test_atlas_vector_memory_arrays_and_commands_agree_with_its_rtl():
     assert m.provenance["array_edge.rtl"] == ("compute.E4M3Mul.AtlasCore.mxu0.core.peMesh,"
                                               "compute.E4M3Mul.AtlasCore.mxu1.core")
     assert all(m.decodes(i) for i in m.decoded) and len(m.decoded) == 99
+    assert {s.instr for s in m.syncs if s.orders == "completion"} == {"DMA_WAIT_ANY"}
     assert not m.unknowns
 
 
@@ -91,7 +92,7 @@ def test_experiment_prep_inventory_keeps_rtl_evidence_and_rejects_wrong_banks(ta
     design_dir = DESIGNS / target
     design = load_design(design_dir / "spec")
     rtl = FactSet.read(Path(facts_dir) / "facts.json")
-    binding = load_target(design_dir / "cca.json", rtl)
+    binding = load_target(design_dir / "spec", rtl)
     selected = from_design(design, rtl, binding)
     report = rtl_coverage(design, rtl, binding, selected, derive(design, rtl))
     assert report["spec_sha256"] == design.sha256

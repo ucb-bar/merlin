@@ -97,6 +97,8 @@ def write_workload_inventory(destination, designs, evidence):
                 scope_path = folder / "scope.json"
                 scope = json.loads(scope_path.read_text()) if scope_path.is_file() else None
                 bundle = load_bundle(folder / census["bundle"])
+                if declared_capture(design, bundle, phase_outputs=phase_outputs)["id"] != name:
+                    raise ValueError("workload inventory has a different phase declaration")
                 for program in bundle.programs:
                     original = Counter(site["overload"] for site in program.record.get("original_aten_sites") or ())
                     deployed = Counter(site["overload"] for site in program.record.get("deployed_aten_sites") or ())
@@ -121,7 +123,7 @@ def write_workload_inventory(destination, designs, evidence):
                     if not any(program.name == capture_phase for program in bundle.programs):
                         status = "capture_missing"
                     else:
-                        status = "capture_checked" if checked == len(signatures) else "capture_incomplete"
+                        status = "capture_checked" if signatures and checked == len(signatures) else "capture_incomplete"
                     row.update(live_signatures=len(signatures), checked_signatures=checked, status=status)
                 missing = [key for key in ("revision", "dataset", "quality")
                            if "unresolved" in json.dumps(item.get(key))]
@@ -142,7 +144,7 @@ def declared_capture(design, bundle, *, phase_outputs=None):
         raise ValueError(f"{design.name} has no unique declaration for {bundle.workload}")
     workload, = match
     names = [workload.get("capture_phases", {}).get(phase, phase) for phase in workload["phases"]]
-    if names == [program.name for program in bundle.programs]:
+    if phase_outputs is None and names == [program.name for program in bundle.programs]:
         return workload
     if phase_outputs is not None and len(bundle.programs) == 1:
         program, = bundle.programs

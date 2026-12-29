@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from math import prod
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
     Loop,
@@ -20,159 +20,11 @@ from merlin.compiler.schedule.kernel_ir.ir import (
 from merlin.compiler.schedule.blocks import Compute, InitializeAccumulator, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.contracts import DenseTiledIntegerReadout, TiledIntegerStore
 from merlin.compiler.target.systolic.panels.construction import DRAIN, _calls, _loops, _serial_projection
+from merlin.compiler.target.systolic.planning import (  # noqa: F401 - callers import the choices from here
+    DenseRetainedChoice, dense_m_panel_capacity, dense_retained_choices,
+)
 
 # ---- dense_retained ----------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class DenseRetainedChoice:
-    """Unverified canonical residency alternative, never an execution grant.
-
-    Counts include every full/tail family in the counted emitter after its
-    invariant hoists. They exclude unchanged bias/readout transfers and do not
-    predict physical DMA aggregation, target stalls, configuration or cycles.
-    The consumer must execute the selected role/order/block and independently
-    check final source products, addresses, effects and completion.
-    """
-
-    block: object
-    role: str
-    outer_order: tuple[str, str]
-    lhs_loads: int
-    rhs_loads: int
-    requested_operand_bytes: int
-
-
-def dense_m_panel_capacity(problem, resources, storage, *, n_tiles):
-    """Explain full-K M-panel bounds using the original private assignments.
-
-    Physical row widths include padding. The caller's emitter limits remain
-    limits; unused capacity in another role is never reassigned implicitly.
-    These are construction conditions, not a profitability prediction.
-    """
-    from merlin.compiler.target.systolic.planning import DenseBlock
-
-    mt, kt, nt = problem.tiles
-    if type(n_tiles) is not int or not 1 <= n_tiles <= nt:
-        raise ValueError("M-panel capacity needs an original positive N tile extent")
-    lhs_per_m, acc_per_m = kt * problem.tile_m, n_tiles * problem.tile_m
-    rhs_rows = kt * n_tiles * problem.tile_k
-    rhs_bytes = rhs_rows * storage.rhs.unit_bytes
-    limits = dict(
-        source_m_tiles=mt,
-        emitter_m_tiles=resources.max_m_blocks,
-        lhs_private_rows=storage.lhs.capacity // lhs_per_m,
-        accumulator_private_rows=(storage.accumulator.capacity // acc_per_m if storage.accumulator else 0),
-        combined_operand_bytes=max(0, resources.operand_bytes - rhs_bytes) // (lhs_per_m * storage.lhs.unit_bytes),
-        accumulator_bytes=(
-            resources.accumulator_bytes // (acc_per_m * storage.accumulator.unit_bytes) if storage.accumulator else 0
-        ),
-    )
-    one = DenseBlock(
-        1,
-        kt,
-        n_tiles,
-        lhs_per_m * storage.lhs.unit_bytes + rhs_bytes,
-        acc_per_m * storage.accumulator.unit_bytes if storage.accumulator else 0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    )
-    conditions = dict(
-        rhs_private_rows=rhs_rows <= storage.rhs.capacity,
-        multiple_m_tiles=mt > 1,
-        full_k_emitter_domain=kt <= resources.max_k_blocks,
-        n_emitter_domain=n_tiles <= resources.max_n_blocks,
-        original_private_assignment=storage.admits(problem, one, resources),
-        partial_output_tiles=(
-            resources.partial_output_tiles or problem.m % problem.tile_m == problem.n % problem.tile_n == 0
-        ),
-    )
-    maximum = min(limits.values()) if all(conditions.values()) else 0
-    return dict(
-        mechanism="full_k_rhs_reuse_across_m_panels",
-        n_tiles=n_tiles,
-        k_tiles=kt,
-        primitive_m=problem.tile_m,
-        maximum_m_tiles=maximum,
-        maximum_m_rows=maximum * problem.tile_m,
-        m_tile_limits=limits,
-        conditions=conditions,
-        retained_rhs_rows=rhs_rows,
-        retained_rhs_bytes=rhs_bytes,
-        lhs_rows_per_m_tile=lhs_per_m,
-        accumulator_rows_per_m_tile=acc_per_m,
-        limiting_conditions=[key for key, bound in limits.items() if bound == maximum]
-        + [key for key, value in conditions.items() if not value],
-        profitability="unknown",
-        array_weight_retention="requires_separate_selected_array_law",
-    )
-
-
-def dense_retained_choices(problem, resources, storage, *, roles=("lhs", "weight"), n_choices=None):
-    """Enumerate both reusable residency families within original assignments.
-
-    No memory is reassigned between roles. The existing bounded geometric
-    search and all original partial-tile/block restrictions are retained. For
-    LHS retention, the complete N groups share one invariant LHS stage; a
-    separate partial N family still reloads it. RHS retention is symmetric in
-    M. Thus even the traffic ranking accounts for remainder families without
-    expanding the dynamic domain or assuming reuse across unrelated scopes.
-    Explicit ``n_choices`` restricts enumeration to original supported widths;
-    constructing one selected width does not search every unrelated N panel.
-    """
-    from merlin.compiler.target.systolic.planning import dense_blocks
-
-    if (
-        type(roles) is not tuple
-        or not roles
-        or len(set(roles)) != len(roles)
-        or any(role not in ("lhs", "weight") for role in roles)
-    ):
-        raise ValueError("retained selection requires distinct explicit LHS/weight residency families")
-    mt, kt, nt = problem.tiles
-    blocks = dense_blocks(
-        problem, resources, k_limit=lambda m, n: storage.k_limit(problem, resources, m, n), n_choices=n_choices
-    )
-    choices = []
-    for block in blocks:
-        if block.k != kt or not storage.admits(problem, block, resources):
-            continue
-        for role in roles:
-            lhs_repeats = (
-                int(bool(nt // block.n)) + int(bool(nt % block.n)) if role == "lhs" else (nt + block.n - 1) // block.n
-            )
-            rhs_repeats = (
-                int(bool(mt // block.m)) + int(bool(mt % block.m))
-                if role == "weight"
-                else (mt + block.m - 1) // block.m
-            )
-            choices.append(
-                DenseRetainedChoice(
-                    block,
-                    role,
-                    ("m", "n") if role == "lhs" else ("n", "m"),
-                    mt * kt * lhs_repeats,
-                    kt * nt * rhs_repeats,
-                    problem.m * problem.k * problem.lhs_bytes * lhs_repeats
-                    + problem.k * problem.n * problem.rhs_bytes * rhs_repeats,
-                )
-            )
-    return tuple(
-        sorted(
-            choices,
-            key=lambda choice: (
-                choice.requested_operand_bytes,
-                choice.lhs_loads + choice.rhs_loads,
-                -choice.block.m * choice.block.n,
-                roles.index(choice.role),
-                choice.block.m,
-                choice.block.n,
-            ),
-        )
-    )
 
 
 @dataclass(frozen=True)
@@ -244,7 +96,7 @@ def dense_retained_operand_hoists(kernel, adapter, *, role):
     against the preceding result; final source/lifetime verification is still
     required. Tails outside the reused output loop keep their original loads.
     """
-    from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+    from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
 
     if role not in ("lhs", "weight"):
         raise ValueError("retained hoist requires an explicit original operand role")
@@ -286,7 +138,7 @@ def dense_retained_operand_hoists(kernel, adapter, *, role):
 
 def _dense_retained_compute_nests(kernel, adapter):
     """Read independent M/K/N axes from original projected command operands."""
-    from merlin.compiler.schedule.kernel_ir.ir import free_vars
+    from merlin.compiler.schedule.commands.ir import free_vars
 
     streams = []
 
@@ -351,12 +203,12 @@ def dense_retained_compute_order(kernel, adapter, *, order):
 
     Axes come from projected input/weight block coordinates, not loop names or
     descriptive attributes. Only perfect three-axis nests of adjacent physical
-    PRELOAD/COMPUTE pairs are handled; singleton surrounding scopes stay put.
+    preload/compute pairs are handled; singleton surrounding scopes stay put.
     Each chosen axis occurs once, so each output still visits K in increasing
     order. This is a proposal for the unchanged source and completion verifiers,
     never permission to reorder an operand staging or external observer.
     """
-    from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+    from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
 
     if (
         type(order) is not tuple
@@ -391,7 +243,7 @@ def dense_retained_compute_unroll(kernel, adapter, *, axis, factor, max_static_o
     completion afterward. This does not unroll loads, remove a drain, expand the
     full dynamic program, or infer a performance benefit from code size.
     """
-    from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+    from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
 
     if axis not in ("m", "k", "n") or type(factor) is not int or not 2 <= factor <= 64:
         raise ValueError("resident compute unroll requires a source axis and explicit factor 2..64")

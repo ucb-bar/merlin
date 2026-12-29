@@ -10,7 +10,7 @@ from merlin.agent.experiments import resolve
 from merlin.agent.nodes.tools import TOOLS, Transport
 from merlin.agent.subagents import AUTHOR, REVIEWER, ROLES
 
-EXPERIMENTS = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/experiments/compiler"
+EXPERIMENTS = Path(__file__).resolve().parents[3] / "examples/experiments/gemmini/functional"
 
 
 def test_every_role_and_every_merlin_tool_has_its_prompt_file():
@@ -35,8 +35,8 @@ def test_level_one_gets_no_tools_section():
 
 def test_granted_tools_bring_their_guides_and_nothing_else():
     text = AUTHOR.instructions("", resolve(3, add=["web_search"]).tools)
-    assert "## design" in text and "## cca" in text and "`cca_lift(" in text
-    assert "## circt" not in text  # EL3 does not grant it
+    assert "## design" in text and "## circt" in text and "## schedule" in text
+    assert "## cca" not in text and "`cca_lift(" not in text
     assert "Codex's built-in `web_search` capability is enabled" in text
     assert prompts.text("tools/_paths") in text
 
@@ -94,7 +94,7 @@ def test_doctor_proves_the_helper_setting_and_the_cli_pin(tmp_path):
     assert doctor._cli_version(CodexSettings(command=command)).status == "info"
 
 
-@pytest.mark.parametrize("config,status", [("run-claude-functional.json", "skip"), ("run-functional.json", "fail")])
+@pytest.mark.parametrize("config,status", [("run-claude.json", "skip"), ("run.json", "fail")])
 def test_doctor_asks_for_the_codex_cli_only_if_the_run_uses_it(monkeypatch, config, status):
     from merlin.agent import doctor
 

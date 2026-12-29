@@ -1,5 +1,6 @@
 """Architecture traits derived from the shared design descriptions."""
 
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from tests.assertions import raises
 
 from merlin.contracts import load_design
+from merlin.contracts.authored import _load_bundled
 from merlin.contracts.traits import TRAITS, derive
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
@@ -15,8 +17,8 @@ DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
 @pytest.mark.parametrize("name, expected, unknown", [
     ("gemmini", {"systolic", "weight_stationary", "scratchpad", "accumulator", "banked", "explicit_dma", "rocc",
                  "queued_dependency", "hardware_hazards", "int8_int32acc"}, set()),
-    ("atlas", {"systolic", "weight_stationary", "scratchpad", "banked", "explicit_dma", "mmio_csr", "in_order",
-               "software_hazards", "fp8", "bf16"}, set()),
+    ("atlas", {"systolic", "reduction_tree", "vector", "weight_stationary", "scratchpad", "register_file", "banked",
+               "explicit_dma", "mmio_csr", "in_order", "software_hazards", "fp8", "bf16"}, set()),
     ("mx_gemmini", {"systolic", "weight_stationary", "scratchpad", "accumulator", "banked", "explicit_dma", "rocc",
                     "queued_dependency", "hardware_hazards", "fp8", "bf16", "block_scaled"}, set()),
 ])
@@ -25,6 +27,53 @@ def test_traits_follow_the_declarations(name, expected, unknown):
     assert traits.present == expected
     assert set(traits.unknown) == unknown
     assert set(traits.evidence) == expected
+
+
+def test_atlas_units_come_from_their_own_declarations():
+    traits = derive(load_design(DESIGNS / "atlas" / "spec"))
+    # MXU0 rounds at every cell, MXU1 once per 32-element K step.
+    assert traits.evidence["systolic"] == "software.mappings.mxu0_matmul.stages"
+    assert traits.evidence["reduction_tree"] == "numerics.reductions.anchored_dot.policy.reduction_cadence"
+    assert traits.evidence["vector"].startswith("software.elementwise_mappings.")
+    # Its two accumulator slots per unit are named by an instruction field, not by a row address.
+    assert traits.evidence["register_file"].startswith("software.mappings.mxu")
+    assert "accumulator" not in traits.present
+
+
+def test_the_mx_gemmini_vector_unit_needs_its_profile_binding():
+    from tests.unit.contracts.test_mx_gemmini_spec import PROFILE, SPEC
+
+    base = derive(load_design(SPEC))
+    bound = derive(_load_bundled(SPEC, profile=deepcopy(PROFILE)))
+    assert "vector" not in base.present
+    assert bound.present == base.present | {"vector"}
+    assert bound.evidence["vector"] == "software.elementwise_mappings.vpu_scalar.columns"
+
+
+def test_systolic_follows_the_stationary_operand_not_the_instruction_name():
+    design = deepcopy(load_design(DESIGNS / "mx_gemmini" / "spec"))
+    del design.software["mappings"]["projection"]["retained_inputs"]
+    traits = derive(design)
+    assert not {"systolic", "weight_stationary"} & traits.present
+    assert "projection" in traits.unknown["compute"]
+
+
+def test_simt_needs_a_declared_warp_hierarchy():
+    from merlin.compiler.schedule import from_design
+
+    design = deepcopy(load_design(DESIGNS / "gemmini" / "spec"))
+    programming = design.software["programming"]
+    assert "simt" not in derive(design).present
+    programming["hierarchy"] = [{"name": "core", "extent": 4}, {"name": "warp", "extent": 8},
+                                {"name": "lane", "extent": 32}]
+    traits = derive(design)
+    assert "simt" in traits.present and traits.evidence["simt"] == "software.programming.hierarchy"
+    machine = from_design(design)
+    assert [(level.name, level.extent) for level in machine.hierarchy.levels] == [("core", 4), ("warp", 8), ("lane", 32)]
+    programming["hierarchy"] = [{"name": "core", "extent": 4}, {"name": "lane", "extent": 32}]
+    assert "simt" not in derive(design).present
+    programming["hierarchy"] = [{"name": "warp", "extent": 8}, {"name": "lane", "extent": 1}]
+    assert "simt" not in derive(design).present
 
 
 def test_requirements_outside_the_vocabulary_are_errors():

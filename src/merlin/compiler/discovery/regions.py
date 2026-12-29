@@ -5,7 +5,7 @@ from xdsl.dialects.builtin import TensorType
 from xdsl.dialects.func import ReturnOp
 from xdsl.ir import Block, BlockArgument, Operation
 
-from merlin.compiler.discovery.convolution_window import match
+from merlin.compiler.discovery.convolution_window import match, whole_window
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, _check_tensor_body
 from merlin.compiler.interface.regions import decode, matches
@@ -71,7 +71,7 @@ def computation(members):
 def _decode(design, operands, block):
     if not all(isinstance(value.type, TensorType) for value in operands):
         raise InterfaceError("a region reads whole tensors")
-    _check_tensor_body(block)
+    _check_tensor_body(block, allow_scalar_loops=True)
     return decode(design, block)
 
 
@@ -142,12 +142,13 @@ def _claimed(ops, reports):
     taken = {op for op in ops if ir.op_name(op) == SOURCE
              or contraction(op) and not any(_constant(value) for value in op.operands[:2])}
     for report in reports:
-        direct = report.get("direct_convolutions", ())
-        for row in (*report["regions"], *direct, *report.get("elementwise", ())):
+        rows = [row for key in ("regions", "direct_convolutions", "elementwise", "moves") for row in report.get(key, ())]
+        for row in rows:
             taken.update(ops[index] for index in row["ops"])
-        for row in direct:
+            if "direct_convolution" not in row["parameters"]:
+                continue
             product = ops[row["ops"][0]]
-            window = match(*product.inputs, product.results[0])
+            window = whole_window(product) or match(*product.inputs, product.results[0])
             pending = list(product.inputs)
             while pending:
                 value = pending.pop()

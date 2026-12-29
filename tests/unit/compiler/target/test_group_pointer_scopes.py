@@ -7,7 +7,7 @@ from tests.assertions import raises
 from test_compact_dense_group import fixture, schedule
 
 from merlin.compiler.target.systolic.shared_operands.shared_lhs_checks import _range
-from merlin.compiler.schedule.kernel_ir.ir import Loop, Var
+from merlin.compiler.schedule.commands.ir import Loop, Var
 
 
 def test_actual_group_retains_singleton_scopes_for_original_pointer_bindings():

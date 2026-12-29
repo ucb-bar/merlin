@@ -12,7 +12,7 @@ from merlin.compiler.target.systolic.dense.batched import partition_batched_dens
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import DenseLoopStorage, DenseMemoryView
 from merlin.compiler.target.systolic.panels.construction import DRAIN
-from merlin.compiler.schedule.kernel_ir.ir import Call, evaluate, instances
+from merlin.compiler.schedule.commands.ir import Call, evaluate, instances
 
 
 def classification(call):

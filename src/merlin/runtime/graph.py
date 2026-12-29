@@ -1,6 +1,6 @@
 """Assemble and execute the ordered SSA regions returned by a backend.
 
-Adapted from atlas-mlir ba211b7d, python/atlas_mlir_native/mixed.py (Apache-2.0).
+Adapted from upstream mixed.py (Apache-2.0). See NOTICE for source and revision.
 The backend binds individual regions. Merlin owns order, graph edges and live values.
 """
 

@@ -8,11 +8,11 @@ import pytest
 from tests.assertions import raises
 from test_compact_dense import ADAPTER, fixture, schedule
 
-from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Kernel, Ptr, TensorArg, call, evaluate, instances, loop, select
-from merlin.compiler.schedule.kernel_ir.ir import Expr, Var
-from merlin.compiler.schedule.kernel_ir.primitives import NotApplicable
+from merlin.compiler.schedule.commands.ir import CommandSchedule, Ptr, TensorArg, call, evaluate, instances, loop, select
+from merlin.compiler.schedule.commands.ir import Expr, Var
+from merlin.compiler.schedule.commands.primitives import NotApplicable
 
 SOURCE = "b" * 64
 
@@ -36,7 +36,7 @@ def trace(kernel):
 
 
 def base(extent=17):
-    return Kernel(
+    return CommandSchedule(
         "ordered",
         (TensorArg("x", (extent,), "i8", "read"),),
         (
@@ -67,7 +67,7 @@ def test_exact_ordered_tail_predicates_pointer_configuration_and_unit_survive(ac
 
 
 def test_split_then_unroll_composes_against_current_cursor_and_not_dynamic_domain(monkeypatch):
-    from merlin.compiler.schedule.kernel_ir import primitives
+    from merlin.compiler.schedule.commands import primitives
 
     original = base(10**12 + 3)
     monkeypatch.setattr(primitives, "_instance_keys", lambda *_: pytest.fail("dynamic enumeration forbidden"))
@@ -84,7 +84,7 @@ def test_split_then_unroll_composes_against_current_cursor_and_not_dynamic_domai
 
 
 def test_fission_and_fusion_are_actual_proposals_with_preserved_per_index_values():
-    original = Kernel(
+    original = CommandSchedule(
         "pointwise",
         (),
         (
@@ -159,7 +159,7 @@ def test_semantically_unsafe_fission_is_refused_by_unchanged_dense_dependence_ch
 
 
 def test_hoist_moves_actual_invariant_statement_and_folds_singleton_index():
-    original = Kernel(
+    original = CommandSchedule(
         "reuse",
         (),
         (loop("i", 4, loop("once", 1, call("load", value=select("once", 0, 7, 9))), call("consume", index=Var("i"))),),
@@ -241,7 +241,7 @@ def test_requested_unsupported_combination_never_substitutes_another_transform()
         propose_loop_transforms(base(), (LoopTransform("unroll", ("i",), factor=4),), max_static_operations=4)
     with raises(NotApplicable, contains="perfect"):
         propose_loop_transforms(base(), (LoopTransform("reorder", ("i",)),))
-    token = Kernel("async", (), (loop("i", 8, call("launch", produces="done"), call("wait", awaits="done")),))
+    token = CommandSchedule("async", (), (loop("i", 8, call("launch", produces="done"), call("wait", awaits="done")),))
     with raises(NotApplicable, alternatives=('completion', 'ill-formed')):
         propose_loop_transforms(token, (LoopTransform("unroll", ("i",), factor=2),))
 
@@ -273,9 +273,9 @@ def test_transformed_dense_tail_and_reduction_execute_original_arithmetic(monkey
 
 
 def test_named_stripes_compose_across_repeated_scope_names_and_keep_ordered_tail():
-    from merlin.compiler.schedule.kernel_ir.counted_loops import striped_fission_transforms
+    from merlin.compiler.schedule.commands.counted_loops import striped_fission_transforms
 
-    original = Kernel(
+    original = CommandSchedule(
         "scoped",
         (),
         tuple(

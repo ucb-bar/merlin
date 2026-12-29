@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import functools
 import os
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 
@@ -290,7 +292,7 @@ def _component(text: str, what: str) -> str:
 
 
 def experiment_dir(design: str, name: str) -> Path:
-    """``<out>/experiments/<design>/<name>``, mirroring ``examples/designs/<design>/experiments/<name>``."""
+    """``<out>/experiments/<design>/<name>``, using the selected design and study name."""
     return experiments_dir() / _component(design, "design") / _component(name, "experiment name")
 
 
@@ -362,7 +364,12 @@ def tracked_build_dir() -> Path:
 @functools.lru_cache(maxsize=1)
 def _dotenv() -> dict[str, str]:
     """Parse ``<repo>/.env`` (``KEY=VALUE`` lines, ``#`` comments) into a dict. Cached."""
-    return read_dotenv(repo_root() / ".env")
+    try:
+        return read_dotenv(repo_root() / ".env")
+    except PermissionError:
+        # Compiler sandboxes deliberately deny access to checkout secrets.
+        # Explicit environment values remain available to the sandbox.
+        return {}
 
 
 def read_dotenv(p: Path) -> dict[str, str]:
@@ -388,10 +395,25 @@ def env(key: str, default: str | None = None) -> str | None:
     return os.environ.get(key) or _dotenv().get(key) or default
 
 
+def readable_roots(environment: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+    """What a confined command may read besides the folders it is handed.
+
+    This checkout, the Python that runs it with its import path, and each path a machine setting names:
+    this checkout's ``.env`` and the environment's ``MERLIN_*`` and ``RISCV``. A setting that lists
+    several paths names none, so a search path grants nothing.
+    """
+    environment = os.environ if environment is None else environment
+    named = {**read_dotenv(repo_root() / ".env"),
+             **{key: value for key, value in environment.items() if key.startswith("MERLIN_") or key == "RISCV"}}
+    imports = (*sys.path, *environment.get("PYTHONPATH", "").split(os.pathsep))
+    paths = [repo_root(), sys.executable, sys.prefix, sys.base_prefix, *imports, *named.values()]
+    return tuple(dict.fromkeys(Path(path) for path in map(str, paths) if os.path.isabs(path) and os.path.exists(path)))
+
+
 def mlir_dir() -> Path | None:
     """MLIR's CMake package: ``MLIR_DIR``, else ``$MERLIN_MLIR_INSTALL/lib/cmake/mlir``.
 
-    ``tools/build-llvm.sh`` builds that install from the ``third_party/llvm-project`` submodule.
+    ``third_party/build-llvm.sh`` builds that install from the ``third_party/llvm-project`` submodule.
     """
     install = env("MERLIN_MLIR_INSTALL")
     for candidate in (env("MLIR_DIR"), install and str(Path(install) / "lib" / "cmake" / "mlir")):

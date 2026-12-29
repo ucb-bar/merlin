@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from tests.assertions import raises
+from hardware_fixture import dma_bounds
 from test_compact_dense import ADAPTER as FRESH_ADAPTER
 from test_compact_dense import encode as fresh_encode
 from test_compact_dense import project as fresh_project
@@ -14,8 +15,8 @@ from test_dense_retained_reduction import chosen, inputs
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.systolic.panels.array_retention import DenseArrayRetentionAdmission, propose_dense_array_retention, verify_dense_array_retention, verify_dense_array_tile_loads
 from merlin.compiler.target.systolic.panels.construction import DRAIN
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, Var, instances
-from merlin.compiler.schedule.kernel_ir.ir import concretize
+from merlin.compiler.schedule.commands.ir import Call, Const, CommandSchedule, Loop, Var, instances
+from merlin.compiler.schedule.commands.ir import concretize
 
 
 def encode(op):
@@ -210,7 +211,7 @@ def test_actual_scf_to_llvm_consumes_stay_without_emitting_the_fresh_projection(
     from xdsl.dialects import llvm
     from xdsl.dialects.builtin import ModuleOp, i64
 
-    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+    from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter
     from merlin.compiler.target.common.loops.scf_commands import emit_scf_commands, materialize_scf_commands, scf_command_tensors
     from merlin.compiler.lower.host.builder import PTR, FnBuilder
 
@@ -242,7 +243,7 @@ def test_large_counted_proposal_does_not_expand_the_dynamic_compute_domain():
     pair = (encode(Preload(k * 512 + n * 16, (k, n), (m * 32 + n) * 16,
                            Const(1), Const(16), Const(16), Const(16))),
             encode(Compute(m * 2048 + k * 16, (m, k), Const(16), Const(16), True)))
-    original = Kernel("counted", (), (Loop("k", 128, (Loop("n", 32, (Loop("m", 32, pair),)),)),))
+    original = CommandSchedule("counted", (), (Loop("k", 128, (Loop("n", 32, (Loop("m", 32, pair),)),)),))
     proposal = propose_dense_array_retention(original, ADAPTER, LAW)
     assert len(proposal.changes) == 1
     assert proposal.changes[0]["fresh_pairs"] == 128 * 32
@@ -281,7 +282,7 @@ def wide_setup():
     from merlin.compiler.target.systolic.panels.load_coalescing import TileLoadAddressLaw, TileLoadMapping, _linear, propose_tile_load_coalescing
 
     p, r, s, b, a, original = setup((8, 8, 8), (2, 2, 2))
-    laws = {role: TileLoadAddressLaw(2, 2, 8, 1, pitch, 2, "independent-wide-array-test")
+    laws = {role: TileLoadAddressLaw(2, 2, 8, 1, pitch, 2, "independent-wide-array-test", dma_bounds(8))
             for role, pitch in (("lhs", p.k), ("weight", p.n))}
 
     def mapping(call):

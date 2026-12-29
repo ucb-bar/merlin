@@ -27,6 +27,7 @@ Catalog facet `synchronization`; machine-readable entries are in `mechanisms/cat
 - **Applies when:** The complete effects of every command and the original ordering law are known. Traits: requires `queued_dependency`.
 - **Target supplies:** Queue completion semantics and per-command effects. Facts: `Machine.syncs[].orders`, `Machine.syncs[].scope`, `Machine.syncs[].depth`, `Design.software.programming.hazard_policy`.
 - **Evidence it worked:** Fence counts and retained dependency paths.
+- **Library entries:** `dense.panel_epochs`, `config.elide`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** A proposal is not authority: every removed barrier must map to an ordering fact.
 
 ### Group convolution computes into epochs drained only at boundaries (`convolution_compute_epochs`)
@@ -43,6 +44,7 @@ Catalog facet `synchronization`; machine-readable entries are in `mechanisms/cat
 - **Applies when:** A compute waits in hardware for the older load into its rows, a load waits for older computes reading its rows, and accumulator updates land in order, each from command-ordering facts. Traits: requires `scratchpad`, `accumulator`. Program prerequisite: dense contraction on a two-window panel pipeline.
 - **Target supplies:** An ordering fact (or unknown) per hazard; a real full fence for the remaining drains. Facts: `Design.software.programming.hazard_policy`, `Design.software.programming.issue_order`, `Machine.syncs[].orders`, `Machine.syncs[].scope`.
 - **Evidence it worked:** Fences per output tile, commands before and after, completion-order check with zero hazard pairs, exact outputs and cycles.
+- **Library entries:** `dense.panel_epochs`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** Removing the drain before readout reads partial sums.
 
 ### Retain a shared right operand across sibling products with checked epochs (`shared_rhs_epochs`)
@@ -51,6 +53,7 @@ Catalog facet `synchronization`; machine-readable entries are in `mechanisms/cat
 - **Applies when:** Siblings share the same immutable complete operand, external buffers are disjoint, every output stays live, and full-reduction panels fit. Traits: requires `scratchpad`, `accumulator`. Program prerequisite: sibling dense contractions sharing one immutable right operand.
 - **Target supplies:** Reuse, ordering and readout rules per member; a real final completion. Facts: `Machine.memories[].rows`, `Design.software.programming.hazard_policy`, `Machine.syncs[].orders`, `Design.software.readout_bindings`.
 - **Evidence it worked:** Member and output roster, transfer rectangles and bytes per operand, configuration and completion counts, ordering verdict, exact outputs and cycles across neighboring shapes.
+- **Library entries:** `dense.shared_rhs`, `dense.shared_rhs_panels`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** Analyze traffic for both operands, not only the retained one; unavailable premises must keep drains.
 
 ### Order a convolution's final producer and readouts by declared dependencies (`convolution_readout_epochs`)

@@ -7,47 +7,94 @@ import pytest
 from merlin.infra.spike_commands import read
 from merlin.oot import designs
 from merlin.oot.engines import NotMeasured
-from merlin.oot.grading import command_rules, phase, rtlchecks
+from merlin.oot.grading import command_checks, command_rules, phase, rtlchecks
+from merlin.oot.grading.dispatch_trace import product_flow
+from tests.assertions import raises
 
-RULES = command_rules.declared("gemmini", designs.root() / "gemmini")
-RECORDED = Path(__file__).parent / "data/rtlchecks/matmul_0_40x17x23.json"
+DESIGN = command_rules.declared("gemmini", designs.root() / "gemmini")
+RECORDED = Path(__file__).parent / "data/rtlchecks"
 ENTRY, RETURN, STACK = 0x80002000, 0x80003000, 0x80100000
 
 
-def issued():
-    return json.loads(RECORDED.read_text())["events"]
+def issued(name="matmul_0_40x17x23"):
+    return json.loads((RECORDED / f"{name}.json").read_text())["events"]
 
 
-def problem(events):
-    return command_rules.problem(events, RULES)
+def problem(events, design=DESIGN):
+    return command_rules.problem(events, design)
 
 
-def test_the_design_gives_the_bounds_that_the_rtl_has():
-    facts, protocol = RULES
-    assert (facts.scratchpad_rows, facts.accumulator_rows, facts.dim) == (16384, 1024, 16)
-    assert (facts.input_bytes, facts.accumulator_bytes) == (1, 4)
-    named = {protocol.classes.get(name, name) for name in facts.functs.values()}
-    assert {*protocol.transfers, *protocol.stores, *protocol.loads, protocol.config_class} <= named
-
-
-def test_a_design_without_a_command_protocol_has_no_rules(tmp_path):
+def test_a_design_without_custom_commands_has_no_rules():
     assert command_rules.declared("atlas", designs.root() / "atlas") is None
 
 
 def test_a_correct_program_passes_and_each_fault_is_named():
-    assert problem(issued()) is None
+    assert problem(issued()) is None and problem([e for e in issued() if e["op"] != "rocc"]) is None
     assert "no fence follows the last command" in problem([e for e in issued() if e["op"] != "fence"])
 
-    def without(cls):
-        commands = rtlchecks.decode(rtlchecks.Trace("", events=issued()), *RULES)
-        dropped = {command.event for command in commands if command.cls == cls}
+    def without(name, form):
+        dropped = {c.event for c in command_checks.decoded(DESIGN, issued()) if (c.name, c.form) == (name, form)}
         return problem([event for i, event in enumerate(issued()) if i not in dropped])
 
-    assert "CONFIG_EX" in without("CONFIG_EX") and "PRELOAD" in without("PRELOAD")
+    assert "CONFIG.execute has set" in without("CONFIG", "execute") and "PRELOAD.preload has set" in without("PRELOAD", "preload")
     events = issued()
     store = next(e for e in events if e.get("insn", 0) >> 25 == 3)
     store["rs2"] |= 1 << 12  # a row bit that the accumulator does not have
-    assert "row bits beyond its depth" in problem(events)
+    assert "accumulator access reaches row" in problem(events)
+
+
+def test_a_command_that_the_spec_does_not_describe_is_a_problem():
+    unknown = move(PRELOAD, 32, rs1=16 << 48 | 16 << 32 | 1 << 31), move(COMPUTE, 0xFFFFFFFF, rs1=16 << 48 | 16 << 32)
+    assert "cannot be decided" in loaded(*unknown)
+
+
+CONFIG, MVIN, MVOUT, COMPUTE, PRELOAD = 0, 2, 3, 4, 6
+OVERWRITE = 1 << 31
+
+
+def move(funct, local, *, rows=16, cols=16, rs1=0x80400000):
+    insn = 0x7B | 3 << 12 | funct << 25
+    return {"op": "rocc", "pc": 0, "insn": insn, "rs1": rs1, "rs2": rows << 48 | cols << 32 | local}
+
+
+def reads(pitch, *, narrow=0):
+    return move(CONFIG, 0) | {"rs1": 0x3F800000 << 32 | 16 << 16 | narrow << 2 | 1, "rs2": pitch}
+
+
+def loaded(*events):
+    """The recorded program with ``events`` before its last fence. Loads read rows of 64 bytes."""
+    recorded = issued()
+    last = max(i for i, event in enumerate(recorded) if event["op"] == "fence")
+    return problem([*recorded[:last], {"op": "fence", "pc": 0}, reads(64), *events, *recorded[last:]])
+
+
+def test_only_the_bytes_that_a_command_uses_need_a_fence():
+    recorded = issued("matmul_bias_0_2x5x5")
+    store = next(e for e in recorded if e.get("insn", 0) >> 25 == MVOUT)
+    load = next(e for e in recorded if e.get("insn", 0) >> 25 == MVIN)
+
+    def after(command, *events):
+        at = recorded.index(command) + 1
+        return problem([*recorded[:at], *events, *recorded[at:]])
+
+    row = (store["rs2"] >> 32 & 0xFFFF) * 4  # an int32 row
+    host, fence = {"op": "store", "pc": 0, "size": 4}, {"op": "fence", "pc": 0}
+    assert "may still be storing" in after(store, {**host, "addr": store["rs1"] + row - 4})
+    assert after(store, {**host, "addr": store["rs1"] - 4}) is None
+    assert after(store, {**host, "op": "load", "addr": load["rs1"]}) is None
+    assert "may still be loading" in after(store, {**host, "addr": load["rs1"]})
+    assert "may still be loading" in after(load, {**host, "addr": load["rs1"]})
+    assert after(store, fence, {**host, "addr": store["rs1"]}) is None
+    reload = {**load, "rs1": store["rs1"]}
+    assert "load host memory that an earlier command may still be storing" in after(store, reload)
+    assert after(store, fence, reload) is None
+
+
+@pytest.mark.parametrize("narrow", [0, 1])
+def test_a_load_into_the_accumulator_reads_wide_elements_unless_it_narrows_them(narrow):
+    last = {"op": "store", "pc": 0, "addr": 0x80400000 + 16 * 4 - 4, "size": 4}
+    said = loaded(reads(4096, narrow=narrow), move(MVIN, OVERWRITE | 32), last)
+    assert said is None if narrow else "may still be loading" in said
 
 
 def test_a_failure_shows_no_value_that_the_program_stored():
@@ -91,5 +138,21 @@ def test_grading_fails_an_exact_program_that_breaks_a_rule(found, passed, said, 
 
     monkeypatch.setattr(command_rules, "measure", measure)
     outcome = SimpleNamespace(passed=True, detail="exact", elf="forward.elf")
-    phase._check_commands(outcome, RULES, None, None, 1, None)
+    phase._check_commands(outcome, DESIGN, None, None, 1, None)
     assert outcome.passed is passed and said in outcome.detail
+
+
+def test_a_region_proves_its_device_work_by_loaded_rows():
+    output = {"name": "out", "element": "i32", "shape": [16, 16], "output": True, "address": 0x80500000}
+    pitch = move(CONFIG, 0) | {"rs1": 2, "rs2": 64}
+    full = OVERWRITE | 1 << 29
+    written = {"op": "device_store", "pc": 0, "addr": output["address"], "size": 1024}
+    events = [reads(64), pitch, move(MVIN, full), move(MVOUT, full, rs1=output["address"]), written, {"op": "fence", "pc": 0}]
+
+    def flow(*events, loads):
+        return product_flow(DESIGN, rtlchecks.Trace("p", [output], list(events), True), loads=loads)
+
+    assert flow(*events, loads=True)["direct_output_bytes"] == 1024
+    for events, loads in ((events, False), ([*events[:2], *events[3:]], True), (events[:3], True)):
+        with raises(ValueError, contains="no product row reached a readout"):
+            flow(*events, loads=loads)

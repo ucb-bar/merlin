@@ -70,7 +70,8 @@ KNOWN_METRICS = {
 
 if HAS_XDSL:
     from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr, IntegerAttr, StringAttr
-    from xdsl.ir import Dialect, EnumAttribute, ParametrizedAttribute, SpacedOpaqueSyntaxAttribute, TypeAttribute
+    from xdsl.dialects.utils import EnumAttribute
+    from xdsl.ir import Dialect, ParametrizedAttribute, SpacedOpaqueSyntaxAttribute, TypeAttribute
     from xdsl.irdl import (
         IRDLOperation,
         irdl_attr_definition,

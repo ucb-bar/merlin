@@ -1,0 +1,97 @@
+# M, K and N denote output rows, reduction size and output columns.
+parallel: 1
+balance_arms: true
+full_stages: true
+sample_seconds: 5
+defer_final: true
+eval_seed: 2026
+grading_drain_seconds: 1200
+qualify_seed_before_authoring: true
+
+# Both arms can edit the same compiler and use the shared compiler library.
+# The treatment adds the scheduling broker. Expert kernels and CCA are excluded.
+preparation:
+  files: {}
+  dense_cases:
+    spec: &spec "@spec"
+    seed_compiler_env: MERLIN_SCHEDULING_SEED
+    development:
+      panel_env: MERLIN_SCHEDULING_PANEL
+      bundle_env: MERLIN_SCHEDULING_BUNDLE
+      seed: 310
+    held_out:
+      panel_env: MERLIN_SCHEDULING_HELD_OUT_PANEL
+      bundle_env: MERLIN_SCHEDULING_HELD_OUT_BUNDLE
+      seed: 311
+run:
+  compiler_profile: optimized
+  loop: compiler
+  seed:
+    from: $MERLIN_SCHEDULING_SEED
+    ref: HEAD
+  task:
+    paths:
+      DESIGN: *spec
+    public_tests_env: MERLIN_PUBLIC_STUDY_TESTS
+    tool_inputs:
+      design: {spec: *spec}
+      schedule: {design: *spec}
+  oot:
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    levels: [commands, isa]
+    accepts: [dispatch]
+    host_compilation: merlin
+  codex:
+    runner: exec
+    model: gpt-6.1-sol
+    effort: high
+    thread: continue
+    cli_version: "0.178.0"
+    ignore_user_config: true
+    helpers: 0
+  budget:
+    max_rounds: 32
+    round_timeout_s: 420
+    plateau_rounds: 0
+    accept_author_stop: false
+  grader:
+    snapshot: true
+    background: false
+    private_inputs:
+      - $MERLIN_SCHEDULING_BUNDLE/..
+      - $MERLIN_SCHEDULING_HELD_OUT_BUNDLE/..
+      - $MERLIN_SCHEDULING_SEED
+    tiers:
+      - name: offload
+        timeout_s: 180
+        argv: ["{python}", -m, merlin.oot, offload, --families, matmul,
+               --count, "2", --max-dim, "33", --sandbox, --verdict]
+      - name: dense-anchor
+        measure: true
+        timeout_s: 540
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --case, "@anchor", --panel-env, MERLIN_SCHEDULING_PANEL,
+               --dense-env, MERLIN_SCHEDULING_BUNDLE,
+               --baseline-from-env, --reuse-baseline, --fidelity, cycle-approx,
+               --runtime-evidence, --precheck, --verify-command-schedule,
+               --require-reusable-plan, --jobs, "1", --timeout, "180", --verdict]
+      - name: dense-held-out
+        final: true
+        timeout_s: 1800
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --panel-env, MERLIN_SCHEDULING_HELD_OUT_PANEL,
+               --dense-env, MERLIN_SCHEDULING_HELD_OUT_BUNDLE,
+               --baseline-from-env, --reuse-baseline, --fidelity, cycle-approx,
+               --runtime-evidence, --precheck, --verify-command-schedule,
+               --require-reusable-plan, --min-case-speedup, "0.99",
+               --keep-artifacts, --jobs, "1", --timeout, "180", --verdict]
+  stages:
+    - name: performance
+      tiers: [offload, dense-anchor]
+      objective:
+        tier: dense-anchor
+        metric: cycle_reduction
+        target: 0.10
+      repair: false

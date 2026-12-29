@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
 
-from merlin.oot.repository.manifest import MANIFEST, Manifest, ManifestError, load
+from merlin.oot.repository.manifest import MANIFEST, SHARED_COMMANDS, Manifest, ManifestError, load
 
 REQUIRED = ("README.md", "dialect", "conversion", "global-opt", "tools", "tests")
 GLOBAL_OPT = ("fusion", "heuristics", "quantization")
@@ -146,8 +146,9 @@ def check(repo: Path, *, forbid: Iterable[str] = (), design: Path | None = None)
     """Layout, manifest, hooks and kernel-library signs. ``design`` (else ``$MERLIN_OOT_DESIGN``) is the
     design description the manifest's ``families`` are checked against."""
     report = Report()
-    if os.environ.get("MERLIN_AGENT_AUTHORS_LOWERING") == "1" and (repo / "compiler-provider.json").exists():
-        report.error("compiler-provider", "the experiment requires target lowering inside the candidate repository")
+    descriptor = repo / "compiler-provider.json"
+    if descriptor.exists() or descriptor.is_symlink():
+        report.error("compiler-provider", "target lowering belongs inside the compiler repository")
     try:
         if load(repo).kind == "kernels":
             return _check_kernels(repo, report)
@@ -264,6 +265,8 @@ def _dialects(repo: Path, m: Manifest, report: Report) -> None:
         if not path.is_relative_to(repo / "dialect") or not path.is_dir():
             report.error("dialect", f"dialect level {d.level}: {d.path} must be a directory under dialect/")
             continue
+        if d.name == SHARED_COMMANDS:
+            continue  # Merlin defines this level's operations
         if not any(declares_op(source) for source in _sources(path, m.flavor)
                    if source.suffix in {".td", ".py"}):
             kind = "a TableGen op definition (def X : ...Op<...>)" if m.flavor == "cpp" else "an @irdl_op_definition op"

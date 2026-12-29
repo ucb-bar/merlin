@@ -2,6 +2,10 @@
 
 The [MX-Gemmini ISA](spec/isa.py) lists each command by family, and [isa_encoding.py](spec/isa_encoding.py) declares the mixed-precision layouts. Merlin loads the [design package](../../../docs/design-format.md) in `spec/` directly. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
 
+[`MxGemminiSoftware.traffic()`](spec/sw.py) connects commands to memory
+ranges for trace analysis. Its [hardware assumptions](../../../docs/mx-controller-effects.md) cover
+scale state, mode changes and loop expansion. Emission permissions remain in the ISA.
+
 ### Select the Rocket scalar VPU profile
 
 ```sh
@@ -13,8 +17,8 @@ python -m mx_gemmini_support.prep_oot --design out/mx-vpu-design \
 ```
 
 The optional view binds strict BF16 immediate add and multiply. The rounding
-comes from [nums.py](spec/nums.py), and [sw.py](spec/sw.py) uses the selector
-order in [isa_encoding.py](spec/isa_encoding.py). The current Rocket backend
+comes from [nums.py](spec/nums.py), and [sw.py](spec/sw.py) derives the selector values and
+register ownership from the decoded cases in [isa.py](spec/isa.py). The current Rocket backend
 uses eight lanes per row and two disjoint DMA-aligned scratchpad spans, with a
 fence at completion. The loader checks the selected profile's VPU and storage
 geometry. The row limit comes from the encoded row count, source and result
@@ -38,7 +42,7 @@ python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/s
 
 The same software view declares the DIM=16 scale memory as a physical resource. `merlin design inspect examples/designs/mx_gemmini/spec --facts out/tools/circt/gemmini-mx` checks the exact `storage.ScalingFactorMem.subs` fact for eight banks of 128 × 16-byte rows, totaling 16 KiB. The native loop still owns scale-window allocation and arbitration. [Experiment preparation](../../tutorials/02-experiment-prep.ipynb)
 
-The [CIRCT declaration](circt.json) selects the RoCC decoder and packed LUT write inputs. With fresh elaborated FIRRTL, run:
+The [CIRCT declaration](spec/config.py) selects the RoCC decoder and packed LUT write inputs. With fresh elaborated FIRRTL, run:
 
 ```sh
 merlin circt extract --design examples/designs/mx_gemmini --fir path/to/MxGemminiRocketConfig.fir \
@@ -49,6 +53,24 @@ merlin circt extract --design examples/designs/mx_gemmini --fir path/to/MxGemmin
 
 `merlin oot new --design examples/designs/mx_gemmini/spec --levels auto --target mx_gemmini --flavor xdsl --input merlin.placed DIR` generates three virtual tiles alongside the machine dialect. Each covers one 32-element E8M0 scale block. The FP8 tile computes 16×16 BF16 using E4M3FN codes and scale bytes in the final activation column and weight row. The FP4 E2M1 and FP6 E3M2 LUT tiles compute 32×32 BF16. Each operand holds 512 data bytes followed by 32 scale bytes. FP6 adds 16 codebooks of 12 bytes per operand. Nibbles are paired along activation rows and weight columns.
 
-The two 16-lane reductions apply product truncation and per-lane rounding, scale each window's partial and accumulate the partials in BF16. The selected FP6 RTL saturates products beginning at magnitude 256 to magnitude 448. The reference requires finite operands and lane intermediates, combined scales in the normal exponent range, and normal-or-zero BF16 partials and outputs. The backend's `mx_gemmini_support.prep_oot` installs Rocket lowering. Direct FP6, additional scale codecs and an external multi-block accumulator seed have separate semantics. For Verilator checks of packed cases and FP8 weight reuse against independent host goldens, see [Notebook 02a](../../tutorials/02a-rtl-and-numerical-validation.ipynb) and [Notebook 02b](../../tutorials/02b-dispatch-and-native-validation.ipynb).
+The [numerical spec](spec/nums.py) distinguishes the virtual tile from a native projection.
+A 32-row virtual activation fits 16 codebooks, one per row pair. It consumes 192 table bytes.
+The native projection fits one activation table across the tensor and repeats it per 16 rows.
+A 32-row activation needs 24 table bytes in that format. Native weight tables fit separately
+per 16 columns. These layouts require separate encoding. Reinterpreting the index stream
+with a different table changes values. The compiler chooses tiling and buffer reuse.
+
+```sh
+merlin design quant-formats examples/designs/mx_gemmini/spec
+```
+
+The two 16-lane reductions apply product truncation and per-lane rounding, scale each window's partial and accumulate the partials in BF16. Products larger than 448 saturate to 448 in every format. The reference requires finite operands and lane intermediates, combined scales in the normal exponent range, and normal-or-zero BF16 partials and outputs. The backend's `mx_gemmini_support.prep_oot` installs Rocket lowering. Direct FP6, additional scale codecs and an external multi-block accumulator seed have separate semantics. For Verilator checks of packed cases and FP8 weight reuse against independent host goldens, see [Notebook 02a](../../tutorials/02a-rtl-and-numerical-validation.ipynb) and [Notebook 02b](../../tutorials/02b-dispatch-and-native-validation.ipynb).
 
 Source commits, file hashes and hardware/workload pins are retained in `provenance/sources.json`. The upstream notices are under `provenance/licenses/`.
+
+## Expert kernels
+
+The [source manifest](kernels/micro-mx.json) selects a Git revision, source files and build dependencies.
+Set `MERLIN_CCA_MX_SOURCE` to an existing checkout for [Tutorial 07](../../tutorials/07-cca.ipynb).
+Set `MERLIN_CCA_MX_ROCC_TESTS` to the pinned header repository in the manifest. The ladder generator imports its Python reference.
+See [source verification](../../../docs/cca.md#the-design-boundary) for the inventory command.

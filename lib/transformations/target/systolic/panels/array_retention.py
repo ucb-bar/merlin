@@ -16,17 +16,17 @@ from hashlib import sha256
 from math import prod
 from pathlib import Path
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
-    Kernel,
+    CommandSchedule,
     Loop,
     Var,
     check_integer_domain,
     check_structure,
     free_vars,
 )
-from merlin.compiler.schedule.kernel_ir.primitives import _bound_vars, _loop_at, _splice, _subst_call
+from merlin.compiler.schedule.commands.primitives import _bound_vars, _loop_at, _splice, _subst_call
 from merlin.compiler.schedule.blocks import Compute, Preload
 from merlin.compiler.target.common.library_sources import admission_point
 from merlin.compiler.target.systolic.panels.pipeline import DRAIN, dense_retained_compute_nests
@@ -71,7 +71,7 @@ def _check_admission(adapter, admission):
 
 
 def _rewrite(kernel, adapter):
-    if type(kernel) is not Kernel or check_structure(kernel):
+    if type(kernel) is not CommandSchedule or check_structure(kernel):
         raise ValueError("array retention needs well-formed original counted IR")
     check_integer_domain(kernel, adapter.index_bits)
 
@@ -157,8 +157,8 @@ def _rewrite(kernel, adapter):
 
 @dataclass(frozen=True)
 class DenseArrayRetentionProposal:
-    kernel: Kernel
-    checking_kernel: Kernel
+    kernel: CommandSchedule
+    checking_kernel: CommandSchedule
     admission: DenseArrayRetentionAdmission
     changes: tuple
     actual_sha256: str

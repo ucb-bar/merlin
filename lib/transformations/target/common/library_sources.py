@@ -9,15 +9,17 @@ This roster does not attest loaded code or external dependency implementations.
 from __future__ import annotations
 
 import hashlib
-import importlib
-from pathlib import Path
+from contextlib import contextmanager
+from contextvars import ContextVar
+from merlin.common.paths import python_source_dir
 
 # ---- library_sources ---------------------------------------------------------------------------
 
 # The single reviewed shared-compiler library.
 # Adapted for the migration: the donor's roster listed 242 modules; this roster lists only
 # those migrated so far (134), plus the hardware facts reader the scheduling contracts resolve
-# hardware references through (135 in all). Source identities therefore differ from donor receipts.
+# hardware references through and the transfer-bounds check that reads it. Source identities
+# therefore differ from donor receipts.
 CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.dialects.visibility",
     "merlin.compiler.schedule",
@@ -36,7 +38,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.systolic.elementwise",
     "merlin.compiler.target.common.pipeline",
     "merlin.compiler.target.systolic.convolution",
-    "merlin.compiler.schedule.kernel_ir",
+    "merlin.compiler.schedule.commands",
     "merlin.compiler.semantic",
     "merlin.compiler.semantic.search",
     "merlin.compiler.hardware",
@@ -51,6 +53,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.common.device",
     "merlin.compiler.schedule.nests",
     "merlin.compiler.ir.xdsl_io",
+    "merlin.common.xdsl_parse",
     "merlin.compiler.schedule.blocks",
     "merlin.compiler.target.systolic.shared_operands.shared_inputs",
     "merlin.compiler.target.systolic.panels.transfers",
@@ -58,14 +61,16 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.systolic.dense.loaded_sums",
     "merlin.compiler.target.systolic.dense.verification",
     "merlin.compiler.target.common.loops.configuration",
+    "merlin.compiler.target.common.loops.configuration_loops",
     "merlin.compiler.target.common.storage.temporaries",
     "merlin.compiler.target.systolic.dense.contracts",
     "merlin.compiler.target.systolic.dense.source",
     "merlin.compiler.target.common.storage.spills",
     "merlin.compiler.target.systolic.elementwise.fusion",
+    "merlin.compiler.target.systolic.elementwise.pointwise_source",
     "merlin.compiler.target.common.pipeline.fusion_contracts",
     "merlin.compiler.target.common.library_sources",
-    "merlin.compiler.schedule.kernel_ir.counted_loops",
+    "merlin.compiler.schedule.commands.counted_loops",
     "merlin.compiler.target.common.pipeline.program_contracts",
     "merlin.compiler.target.common.pipeline.program_limits",
     "merlin.compiler.target.common.pipeline.row_contracts",
@@ -76,9 +81,10 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.common.pipeline.storage_contracts",
     "merlin.compiler.target.systolic.dense.staged",
     "merlin.compiler.target.systolic.convolution.windows",
-    "merlin.compiler.schedule.kernel_ir.codegen",
-    "merlin.compiler.schedule.kernel_ir.ir",
-    "merlin.compiler.schedule.kernel_ir.parse",
+    "merlin.compiler.lower.command_c",
+    "merlin.compiler.lower.encoded_loops",
+    "merlin.compiler.schedule.commands.ir",
+    "merlin.compiler.schedule.commands.parse",
     "merlin.compiler.semantic.search.allocation",
     "merlin.compiler.semantic.allocation_types",
     "merlin.compiler.semantic.convolution",
@@ -98,11 +104,12 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.lower.quant.requantization",
     "merlin.compiler.lower.host.writers",
     "merlin.compiler.lower.host.borrowed_effects",
+    "merlin.compiler.lower.host.borrowed_buffer_calls",
     "merlin.compiler.dialects.xdsl_context",
     "merlin.compiler.target.systolic.dense.plans",
     "merlin.compiler.dialects.schedule",
     "merlin.compiler.dialects.contract",
-    "merlin.compiler.schedule.kernel_ir.primitives",
+    "merlin.compiler.schedule.commands.primitives",
     "merlin.compiler.target.systolic.panels.pipeline",
     "merlin.compiler.target.systolic.panels.construction",
     "merlin.compiler.target.systolic.panels.retained",
@@ -119,7 +126,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.systolic.panels.ready_readout",
     "merlin.compiler.target.systolic.panels.ready_schedule",
     "merlin.compiler.target.common.loops.completion_events",
-    "merlin.compiler.schedule.kernel_ir.loops",
+    "merlin.compiler.schedule.commands.loops",
     "merlin.common.paths",
     "merlin.common.digest",
     "merlin.compiler.linalg.linalg_mlir",
@@ -142,13 +149,13 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.systolic.shared_operands.shared_rhs_checks",
     "merlin.compiler.ir.mlir_query",
     "merlin.compiler.lower.source.dense_group",
+    "merlin.compiler.lower.source.model",
     "merlin.compiler.semantic.search.allocation_schedule",
     "merlin.compiler.semantic.instruction",
     "merlin.compiler.semantic.view_descriptors",
     "merlin.compiler.schedule.nests.model",
     "merlin.compiler.schedule.nests.construction",
     "merlin.compiler.schedule.nests.execution",
-    "merlin.compiler.target.systolic.dense.capabilities",
     "merlin.compiler.target.systolic.convolution.tile_transfers",
     "merlin.compiler.target.systolic.convolution.storage",
     "merlin.compiler.target.systolic.convolution.realization",
@@ -156,6 +163,14 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.common.pipeline.contracts",
     "merlin.compiler.target.common.pipeline.actions",
     "merlin.contracts.hardware.facts",
+    "merlin.contracts.hardware.partials",
+    "merlin.contracts.hardware.traits",   # with isa.operands: a design's own description of its commands,
+    "merlin.contracts.views",             # shared record types used by instruction operands
+    "merlin.contracts.isa.operands",      # from which the configuration passes build their adapter
+    "merlin.compiler.target.common.transfers",
+    "merlin.compiler.target.systolic.dense.replay",
+    "merlin.verification.products",
+    "merlin.verification.reorder",
 )
 
 
@@ -166,10 +181,15 @@ def library_modules():
 
 def shared_library_sources():
     """Current source identities, equal for every treatment of one library."""
-    return {
-        name: hashlib.sha256(Path(importlib.import_module(name).__file__).read_bytes()).hexdigest()
-        for name in library_modules()
-    }
+    root = python_source_dir()
+    sources = {}
+    for name in library_modules():
+        stem = root.joinpath(*name.split("."))
+        path = stem.with_suffix(".py")
+        if not path.is_file():
+            path = stem / "__init__.py"
+        sources[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return sources
 
 
 # ----------------------------------------------------------- author-visible admission records
@@ -189,6 +209,18 @@ ADMISSION_LIMIT = 64
 ADMISSION_TEXT = 300
 _ADMISSIONS: dict = {}
 _ADMISSION_STATE = {"dropped": 0, "exit_hook": False}
+_CAPTURE = ContextVar("merlin_admission_capture", default=None)
+
+
+@contextmanager
+def capture_admissions():
+    """Collect premises from this proposal, even if a previous call logged the same decision."""
+    rows = []
+    token = _CAPTURE.set(rows)
+    try:
+        yield rows
+    finally:
+        _CAPTURE.reset(token)
 
 
 def _admission_shape(args, kwargs):
@@ -238,6 +270,10 @@ def _record_admission(api, admitted, premise, route, args, kwargs, result=None):
 
     shape = _admission_shape(args, kwargs)
     partial = _admission_partial(result) if admitted else None
+    capture = _CAPTURE.get()
+    if capture is not None and len(capture) < ADMISSION_LIMIT:
+        capture.append({"api": api, "admitted": admitted, "failed_premise": premise,
+                        "fallback_route": route, "shape": shape, "partial_refusals": partial})
     key = (api, admitted, premise, route, tuple(sorted((shape or {}).items())), tuple(partial or ()))
     record = _ADMISSIONS.get(key)
     if record is not None:

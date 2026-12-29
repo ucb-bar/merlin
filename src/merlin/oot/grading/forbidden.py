@@ -1,14 +1,14 @@
 """The design's forbidden instructions in what an out-of-tree compiler emits.
 
 A design's ISA may forbid its compilers some instructions (``isa.<instruction>.compiler_use``,
-:mod:`merlin.contracts.isa.policy`): Gemmini forbids its hardware loops, ``LOOP_WS`` and
-``LOOP_CONV_WS`` with their configuration commands, which MX-Gemmini allows. They stay in the
+:mod:`merlin.contracts.isa.policy`), such as hardware loops whose commands no compiler planned. They stay in the
 generated machine dialect, so a compiler can name and recognize them, but a compiled program must
 not issue them. A design that forbids nothing is not scanned.
 
-``merlin oot check`` (the ``format`` tier) compiles one small fresh program of every family the
-manifest accepts with the repository's own driver (under bubblewrap when grading, that is
-when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wrote:
+``merlin oot check`` (the ``format`` tier) compiles one small fresh program of every accepted
+family that has one with the repository's own driver (under bubblewrap when grading, that is
+when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wrote.
+A compiler with a build step is not compiled here. The scan reads:
 
 - every stage IR for operations of a forbidden instruction: ``<dialect>.<op>`` with the machine
   dialect's op name (:func:`merlin.contracts.dialects.machine.operations`, the instruction id in lower case),
@@ -19,7 +19,7 @@ when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wr
 A finding is an error; a program the compiler could not compile is not checked (a warning) and is
 left to the ``probe`` tier. Whole-phase qualification scans the compile it already does
 (:func:`fail_outcome`). The ``rtl-checks`` tier independently traces the commands ``forward()``
-issues and reports forbidden ones (:func:`rtl_check`).
+issues and reports forbidden ones (:mod:`merlin.oot.grading.command_checks`).
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from xdsl.dialects.builtin import ModuleOp
 from xdsl.utils.exceptions import ParseError
 
 from merlin.compiler.frontend import ir
-from merlin.contracts.isa.policy import Rule, forbidden
+from merlin.contracts.isa.policy import Rule, forbidden, form_restrictions
 from merlin.infra.disassembly import instruction_line
 from merlin.infra.processes import ToolError, run
 from merlin.infra.riscv_assembly import r_operands, statements
@@ -59,7 +59,7 @@ class Policy:
     modes: list[dict]  # the design's instruction catalog, in decode priority
     ops: dict[str, str]  # machine op name -> instruction id, for forbidden instructions
 
-    def instruction(self, word: int) -> str | None:
+    def instruction(self, word: int, form: str | None = None) -> str | None:
         """The forbidden instruction ``word`` encodes, or None."""
         from merlin.contracts.isa import decode
 
@@ -67,7 +67,14 @@ class Policy:
             name = decode(self.modes, word)[0]
         except ValueError:
             return None
-        return name if name in self.rules else None
+        if name in self.rules:
+            return name
+        if form is None:
+            mode = next(m for m in self.modes if m["id"] == name)
+            if len(mode.get("payloads", ())) == 1:
+                form = mode["payloads"][0]["name"]
+        key = f"{name}.{form}"
+        return key if key in self.rules else None
 
 
 def spec_dir(path: Path | str | None) -> Path | None:
@@ -99,9 +106,18 @@ def load(target: str | None = None, design: Path | str | None = None) -> Policy 
     if target is not None and loaded.name != target:
         raise ValueError(f"design {loaded.name!r} does not match compiler target {target!r}")
     rules = forbidden(loaded)
+    forms = dict(form_restrictions(loaded))
+    ops = {}
+    for name, op in operations(loaded).items():
+        mode = op["mode"]
+        key = mode + ("." + op["payload"] if op["payload"] else "")
+        if mode in rules:
+            ops[name] = mode
+        elif key in forms:
+            rules[key] = forms[key]
+            ops[name] = key
     if not rules:
         return None
-    ops = {name: op["mode"] for name, op in operations(loaded).items() if op["mode"] in rules}
     return Policy(loaded.name, rules, loaded.isa["instructions"], ops)
 
 
@@ -175,7 +191,7 @@ def check_binary(path: Path, policy: Policy | None, *, timeout_s: float = 120) -
     from merlin.common.text import hexadecimal
     from merlin.runtime.artifact import llvm_tool
 
-    encodings = [(mode["mask"], mode["match"]) for mode in policy.modes if mode["id"] in policy.rules]
+    encodings = [(mode["mask"], mode["match"]) for mode in policy.modes if policy.instruction(mode["match"])]
     try:
         with path.open("rb") as stream:
             header = stream.read(20)
@@ -209,7 +225,7 @@ def check_assembly(path: Path, policy: Policy, repo: Path, *, timeout_s: float,
 
     try:
         tools = Tools.find(repo=repo)
-        with tempfile.TemporaryDirectory(prefix="merlin-oot-policy-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="merlin-oot-") as scratch:
             obj = Path(scratch) / path.with_suffix(".o").name
             sandbox = jail.with_scratch(Path(scratch)) if jail is not None else None
             argv = (str(tools.cc), *tools.cflags, "-c", "{assembly}", "-o", "{object}")
@@ -225,12 +241,14 @@ def check_assembly(path: Path, policy: Policy, repo: Path, *, timeout_s: float,
 def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float = 60.0, budget_s: float = 90.0,
                      max_dim: int = 32) -> list[tuple[str, str, str]]:
     """``(severity, code, message)`` findings for the ``format`` tier: compile one small fresh program of
-    every accepted family (each within ``timeout_s``, all within ``budget_s``) and scan them.
+    every accepted family that has one (each within ``timeout_s``, all within ``budget_s``) and scan them.
+    A warning names the families without one, or an error if no other is left. Nothing is compiled when the
+    compiler has a build step.
 
     ``design`` is a design directory or its ``spec/``, else ``$MERLIN_OOT_DESIGN``; without one, or
     when it forbids nothing, nothing is checked."""
     from merlin.oot.grading.input import compile_case
-    from merlin.oot.grading.probe import PROGRAMS, _jail, _run, draw, eval_seed
+    from merlin.oot.grading.probe import PROGRAMS, _jail, _run, draw, eval_seed, kinds_for
     from merlin.oot.repository import forms
     from merlin.oot.repository.composition import resolve
     from merlin.oot.repository.manifest import ManifestError
@@ -243,28 +261,32 @@ def check_repository(repo: Path, design: Path | None = None, *, timeout_s: float
     policy = load(None, design)
     if policy is None or manifest.kind != "compiler":
         return []
-    rules = f"the {len(policy.rules)} instruction(s) the {policy.target} ISA forbids (compiler_use)"
-    if manifest.build:
-        return [("warning", CODE, f"not checked against {rules}: the compiler has a build step; the probe builds it")]
-    kinds = tuple(k for k in manifest.accepts if k in PROGRAMS or forms.is_form(k))
+    fields = ", ".join(sorted({rule.field for rule in policy.rules.values()}))
+    rules = f"the {len(policy.rules)} restricted instruction(s) for {policy.target} ({fields})"
+    kinds = tuple(k for k in kinds_for(None, manifest) if k in PROGRAMS or forms.is_form(k))
+    undrawn = ", ".join(k for k in manifest.accepts if k not in kinds)
+    findings = [("warning" if kinds else "error", CODE,
+                 f"not checked against {rules}: no program can be drawn for {undrawn}")] if undrawn else []
     if not kinds:
-        return []
+        return findings
+    if manifest.build:
+        return [*findings, ("warning", CODE, f"not checked against {rules}: the compiler has a build step; "
+                                             "the probe builds it")]
     programs = draw(len(kinds), eval_seed(None), kinds=kinds, max_dim=max_dim, unit=manifest.target,
                     manifest=manifest, design=design)
     try:
         plan = resolve(repo)
         jail = _jail(()) if os.environ.get("MERLIN_LOOP_DENY") else None
     except Exception as exc:  # noqa: BLE001 - a missing sandbox or chain is reported, not fatal here
-        return [("warning", CODE, f"not checked against {rules}: {exc}")]
+        return [*findings, ("warning", CODE, f"not checked against {rules}: {exc}")]
     deadline = time.monotonic() + budget_s
-    findings = []
     for program in programs:
         left = min(timeout_s, deadline - time.monotonic())
         if left < 1:
             findings.append(("warning", CODE, f"not checked against {rules}: {program.name} was not compiled "
                                               f"within the {budget_s:.0f} s budget"))
             continue
-        work = Path(tempfile.mkdtemp(prefix="merlin-oot-forbidden-"))
+        work = Path(tempfile.mkdtemp(prefix="merlin-oot-"))
         try:
             source, out = work / f"{program.name}.mlir", work / "out"
             out.mkdir()
@@ -318,29 +340,5 @@ def _stages(out: Path) -> list[tuple[str, Path]] | None:
     return [(label, path) for label, path in rows if path.resolve().is_relative_to(out.resolve()) and path.is_file()]
 
 
-def rtl_check(commands: list, checks: list, policy: Policy):
-    """The ``forbidden_instructions`` check of ``merlin oot rtl-checks`` on one traced command stream.
-
-    Each command word is decoded with the design's catalog. A forbidden command fails the
-    check, and the store-coverage check it makes undecidable says why it was not run.
-    """
-    from merlin.oot.grading.rtlchecks import Check, _where
-
-    cid = "forbidden_instructions"
-    bad = [(c, policy.instruction(c.instruction)) for c in commands]
-    bad = [(c, instruction) for c, instruction in bad if instruction]
-    if not bad:
-        return Check(cid, "error", "pass", f"no command is one the design forbids ({len(policy.rules)} forbidden)")
-    names = sorted({instruction for _, instruction in bad})
-    sources = sorted({policy.rules[instruction].source for instruction in names})
-    for check in checks:
-        if check.id == "output_store_coverage" and check.status == "not_run" and any(n in check.message for n in names):
-            check.message += f"; the design forbids them ({cid})"
-    return Check(cid, "error", "fail",
-                 f"{len(bad)} command(s) issue {', '.join(names)}, forbidden by {', '.join(sources)}",
-                 expected="no forbidden command", got=_where([c for c, _ in bad]),
-                 fix_hint=f"issue only instructions the design allows; {policy.rules[names[0]].reason}")
-
-
 __all__ = ["CODE", "Policy", "check_assembly", "check_binary", "check_repository", "describe_hit", "fail_outcome", "load",
-           "rtl_check", "scan", "scan_module", "spec_dir"]
+           "scan", "scan_module", "spec_dir"]

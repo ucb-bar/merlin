@@ -1,22 +1,20 @@
 """Program families cut from a real model: the work around the contractions that a matmul probe never sees.
 
 The probe's first families (``matmul``, ``matmul_bias``, ``matmul_chain``) exercise one
-or two integer products. A quantized CNN is more than its products: after
-Merlin's ``prepare`` every convolution arrives as an int8 im2col matmul wrapped in host
-operations (padding, strided slices, NCHW/NHWC transposes and reshapes, a concat of the
-kernel taps, the weight's own OIHW layout change), followed by a float epilogue
+or two integer products. A quantized CNN is more than its products: every convolution
+arrives as one int8 window operation on a padded NCHW image, followed by a float epilogue
 (``sitofp``, the activation scale, the per-channel weight scale, the bias add), and the
 blocks add residuals, apply ReLU, quantize back to int8 (``roundeven``, clamp), max-pool,
 average-pool and finish with a fully connected layer. A compiler graded on products alone
-can win every product and still lose the model to that work (see the Gemmini compiler study grader README).
+can win every product and still lose the model to that work.
 
 Each family here writes a program in the same prepared form as the model, op for op, at
 generated extents scaled to fit ``max_dim``:
 
 ============  =================================================================================
-``conv``      one quantized convolution layer: int8 NCHW input, OIHW weights, padding and the
-              im2col slices, transposes and concat, the int8 product, the float epilogue
-              (activation scale, per-channel scale, bias), ReLU, int8 quantization
+``conv``      one quantized convolution layer: int8 NCHW input, OIHW weights, padding, the int8
+              window operation, the float epilogue (activation scale, per-channel scale, bias),
+              ReLU, int8 quantization
 ``residual``  a bottleneck's last 1x1 convolution, its bias, the residual add (an identity
               shortcut in ``f32``, or a 1x1 projection of the block input at stride 1 or 2),
               ReLU; returns the ``f32`` sum and its int8 quantization, as the model's two users
@@ -24,6 +22,9 @@ generated extents scaled to fit ``max_dim``:
               average pool (``linalg.reduce`` then a divide), each quantized to int8
 ``fc``        the classifier: quantize the pooled ``f32`` features, transpose the ``[N, C]``
               weights, one-row int8 product, float epilogue; returns ``f32`` logits
+``layer``     one layer a matrix unit runs whole: a product or a convolution, with or without an ``i32``
+              bias, and each way its sums may leave (as they are, clamped, or scaled, with or without
+              ReLU). A grader draws :func:`layer_forms` in turn, so no form the spec allows goes untested
 ``block``     a whole bottleneck block: three convolutions (1x1, 3x3 at stride 1 or 2, 1x1),
               each with its epilogue and quantization, the shortcut (identity or projection),
               the residual add and ReLU; ``f32`` in, ``f32`` out
@@ -148,13 +149,6 @@ ins({ins} : {types}) outs({init} : {_t(shape, element)}) {{
                   f"into {_t(out, element)}")
         return name
 
-    def slice(self, value: str, shape, element: str, offsets, sizes, strides) -> str:
-        name = self.fresh()
-        self.emit(f"{name} = tensor.extract_slice {value}[{', '.join(map(str, offsets))}] "
-                  f"[{', '.join(map(str, sizes))}] [{', '.join(map(str, strides))}] : {_t(shape, element)} to "
-                  f"{_t(sizes, element)}")
-        return name
-
     def pad(self, value: str, shape, element: str, pad: int, fill: str) -> tuple[str, list[int]]:
         """Insert into a splat of ``fill``, ``pad`` on each side of the last two dimensions."""
         out = [*shape[:-2], shape[-2] + 2 * pad, shape[-1] + 2 * pad]
@@ -168,15 +162,16 @@ ins({ins} : {types}) outs({init} : {_t(shape, element)}) {{
 
     def matmul(self, lhs: str, rhs: str, m: int, k: int, n: int) -> str:
         """``aten._int_mm``: int8 x int8 -> i32, accumulator initialised by a zero splat."""
-        init = self.splat("0", "i32", [m, n])
+        return self.signed_dot([(lhs, [m, k], "i8"), (rhs, [k, n], "i8")], [m, n],
+                               ["(d0, d1, d2) -> (d0, d2)", "(d0, d1, d2) -> (d2, d1)", "(d0, d1, d2) -> (d0, d1)"])
+
+    def signed_dot(self, inputs, shape, maps, *, reductions: int = 1) -> str:
         return self.generic(
-            [(lhs, [m, k], "i8"), (rhs, [k, n], "i8")], ([m, n], "i32"),
-            ["(d0, d1, d2) -> (d0, d2)", "(d0, d1, d2) -> (d2, d1)", "(d0, d1, d2) -> (d0, d1)"],
-            ["parallel", "parallel", "reduction"],
+            inputs, (shape, "i32"), maps, ["parallel"] * len(shape) + ["reduction"] * reductions,
             lambda a: [f"%wx = arith.extsi {a[0]} : i8 to i32", f"%wy = arith.extsi {a[1]} : i8 to i32",
                        "%prod = arith.muli %wx, %wy : i32",
                        f"%next = arith.addi {a[2]}, %prod : i32", "linalg.yield %next : i32"],
-            init=init,
+            init=self.splat("0", "i32", shape),
         )  # fmt: skip
 
     def elementwise(self, inputs, shape, element: str, line: Callable[[list[str]], list[str]],
@@ -241,34 +236,83 @@ ins({ins} : {types}) outs({init} : {_t(shape, element)}) {{
                        "linalg.yield %q : i8"],
         )  # fmt: skip
 
+    # ---- integer exits -------------------------------------------------------------------------
+
+    def shift(self, value: str, shape, element: str, bits: int) -> str:
+        """An arithmetic shift right, which keeps drawn integers small enough for the exit to show."""
+        return self.elementwise([(value, shape, element)], shape, element, lambda a: [
+            f"%n = arith.constant {bits} : {element}", f"%s = arith.shrsi {a[0]}, %n : {element}",
+            f"linalg.yield %s : {element}"])  # fmt: skip
+
+    def bound(self, value: str, shape, element: str, low=None, high=None) -> str:
+        """Raise to ``low``, then lower to ``high``, by compare and select as ``prepare`` writes ReLU and clamp."""
+        compare = (lambda p: f"arith.cmpf o{p}") if element == "f32" else (lambda p: f"arith.cmpi s{p}")
+
+        def body(a):
+            lines, value = [], a[0]
+            for name, predicate, limit in (("lo", "lt", low), ("hi", "gt", high)):
+                if limit is not None:
+                    lines += [f"%c{name} = arith.constant {limit} : {element}",
+                              f"%p{name} = {compare(predicate)}, {value}, %c{name} : {element}",
+                              f"%{name} = arith.select %p{name}, %c{name}, {value} : {element}"]
+                    value = f"%{name}"
+            return [*lines, f"linalg.yield {value} : {element}"]
+
+        return self.elementwise([(value, shape, element)], shape, element, body)
+
+    def narrow(self, value: str, shape, element: str) -> str:
+        operation = "arith.fptosi" if element == "f32" else "arith.trunci"
+        return self.elementwise([(value, shape, element)], shape, "i8", lambda a: [
+            f"%q = {operation} {a[0]} : {element} to i8", "linalg.yield %q : i8"])
+
+    def scale(self, sums: str, shape, factors) -> str:
+        """Scale ``i32`` sums by one factor, or by one per column, round half to even and clamp to ``i8``."""
+        wide = self.elementwise([(sums, shape, "i32")], shape, "f32",
+                                lambda a: [f"%f = arith.sitofp {a[0]} : i32 to f32", "linalg.yield %f : f32"])
+        maps = ["(d0, d1) -> (d0, d1)", "(d0, d1) -> (d0, d1)"]
+        if len(set(factors)) == 1:
+            factor, extent = self.splat(_f32(factors[0]), "f32", shape), shape
+        else:
+            values, extent = ", ".join(map(_f32, factors)), shape[1:]
+            factor, maps[1] = self.constant(f"dense<[{values}]>", _t(extent, "f32")), "(d0, d1) -> (d1)"
+        scaled = self.elementwise([(wide, shape, "f32"), (factor, extent, "f32")], shape, "f32", lambda a: [
+            f"%p = arith.mulf {a[0]}, {a[1]} : f32", "linalg.yield %p : f32"], maps=maps)  # fmt: skip
+        rounded = self.elementwise([(scaled, shape, "f32")], shape, "f32", lambda a: [
+            f"%r = math.roundeven {a[0]} : f32", "linalg.yield %r : f32"])  # fmt: skip
+        return self.narrow(self.bound(rounded, shape, "f32", "-1.280000e+02", "1.270000e+02"), shape, "f32")
+
     # ---- layers --------------------------------------------------------------------------------
 
-    def conv(self, x: str, shape, weights: str, scale: str, bias: str, out_channels: int, kernel: int,
-             stride: int, act_scale: float) -> tuple[str, list[int]]:  # fmt: skip
-        """A quantized convolution as ``prepare`` presents it: int8 im2col product, float epilogue, NCHW + bias."""
+    def add_bias(self, value: str, shape, bias: str) -> str:
+        """Add one ``i32`` per channel: the second axis of an image, the last of a matrix."""
+        dims = ", ".join(f"d{axis}" for axis in range(len(shape)))
+        return self.elementwise([(value, shape, "i32"), (bias, [shape[1]], "i32")], shape, "i32", lambda a: [
+            f"%s = arith.addi {a[0]}, {a[1]} : i32", "linalg.yield %s : i32"],
+            maps=[f"({dims}) -> ({dims})", f"({dims}) -> (d1)"])  # fmt: skip
+
+    def window(self, x: str, shape, weights: str, out_channels: int, kernel: int, stride: int,
+               bias: str | None = None) -> tuple[str, list[int]]:
+        """One int8 window reduction over a padded NCHW image. Its ``i32`` sums leave as positions by channels."""
         c = shape[1]
         pad = kernel // 2
         source, padded = (self.pad(x, shape, "i8", pad, "0") if pad else (x, list(shape)))
-        hp, wp = padded[2], padded[3]
-        ho, wo = (hp - kernel) // stride + 1, (wp - kernel) // stride + 1
-        taps = []
-        for i in range(kernel):
-            for j in range(kernel):
-                rows = self.slice(source, padded, "i8", [0, 0, i, 0], [1, c, ho, wp], [1, 1, stride, 1])
-                tap = self.slice(rows, [1, c, ho, wp], "i8", [0, 0, 0, j], [1, c, ho, wo], [1, 1, 1, stride])
-                nhwc, nshape = self.transpose(tap, [1, c, ho, wo], "i8", [0, 2, 3, 1])
-                taps.append(self.reshape(nhwc, nshape, "i8", [ho * wo, c]))
-        k = kernel * kernel * c
-        if len(taps) == 1:
-            lhs = taps[0]
-        else:
-            lhs = self.fresh()
-            types = ", ".join(_t([ho * wo, c], "i8") for _ in taps)
-            self.emit(f"{lhs} = tensor.concat dim(1) {', '.join(taps)} : ({types}) -> {_t([ho * wo, k], 'i8')}")
-        ohwi, oshape = self.transpose(weights, [out_channels, c, kernel, kernel], "i8", [0, 2, 3, 1])
-        flat = self.reshape(ohwi, oshape, "i8", [out_channels, k])
-        rhs, _ = self.transpose(flat, [out_channels, k], "i8", [1, 0])
-        acc = self.matmul(lhs, rhs, ho * wo, k, out_channels)
+        ho, wo = ((size - kernel) // stride + 1 for size in padded[2:])
+        out = [1, out_channels, ho, wo]
+        y, z = (f"(d2 * {stride})", f"(d3 * {stride})") if stride > 1 else ("d2", "d3")
+        dims = "(d0, d1, d2, d3, d4, d5, d6)"
+        windows = self.signed_dot(
+            [(source, padded, "i8"), (weights, [out_channels, c, kernel, kernel], "i8")], out,
+            [f"{dims} -> (d0, d4, ({y} + d5), ({z} + d6))", f"{dims} -> (d1, d4, d5, d6)", f"{dims} -> (d0, d1, d2, d3)"],
+            reductions=3)
+        if bias:
+            windows = self.add_bias(windows, out, bias)
+        nhwc, nshape = self.transpose(windows, out, "i32", [0, 2, 3, 1])
+        return self.reshape(nhwc, nshape, "i32", [ho * wo, out_channels]), [ho, wo]
+
+    def conv(self, x: str, shape, weights: str, scale: str, bias: str, out_channels: int, kernel: int,
+             stride: int, act_scale: float) -> tuple[str, list[int]]:  # fmt: skip
+        """A quantized convolution as ``prepare`` presents it: one int8 window reduction, float epilogue, NCHW + bias."""
+        acc, (ho, wo) = self.window(x, shape, weights, out_channels, kernel, stride)
         real = self.dequantize(acc, ho * wo, out_channels, act_scale, scale)
         nhwc = self.reshape(real, [ho * wo, out_channels], "f32", [1, ho, wo, out_channels])
         nchw, nshape = self.transpose(nhwc, [1, ho, wo, out_channels], "f32", [0, 3, 1, 2])
@@ -372,6 +416,91 @@ def draw_conv(rng: random.Random, max_dim: int, observations=()) -> dict:
     return {"c": rng.randint(1, max(1, max_dim // (kernel * kernel))), "f": rng.randint(1, max_dim),
             "kernel": kernel, "stride": stride, "h": _input_size(rng, ho, kernel, stride),
             "w": _input_size(rng, wo, kernel, stride)}  # fmt: skip
+
+
+def layer_forms(design=None, mapping: str | None = None) -> list[tuple]:
+    """Enumerate signed-byte layer programs from each mapping's own physical exits."""
+    from merlin.contracts.numerics.formats import mapping_formats
+
+    if design is None:
+        # A standalone source probe assumes no device epilogue or scale grouping.
+        return [(window, False, "raw", False, 0) for window in (False, True)]
+
+    forms = []
+    for name, bindings in design.software.get("readout_bindings", {}).items():
+        if name not in design.software["mappings"] or mapping not in (None, name):
+            continue
+        report = mapping_formats(design, name)
+        roles = report["roles"]
+        if report["arithmetic_limitation"] or roles["operand"]["bits"] != 8 or roles["accumulator"]["bits"] != 32:
+            continue
+        adapter = report["static_int8_adapter"]
+        scaled = bindings.get(adapter["readout"], {})
+        columns = scaled.get("scale_columns", 0)
+        exits = [("raw", False)] if adapter["bound_accumulator_exit"] else []
+        if scaled:
+            for exit_name in ("clamp", "scale", "scales"):
+                if exit_name == "scales" and not columns:
+                    continue
+                exits.append((exit_name, False))
+                if "relu_after_narrow" in scaled:
+                    exits.append((exit_name, True))
+        bias_options = (False, True) if any(row.get("bias_preload") for row in bindings.values()) else (False,)
+        forms.extend((window, bias, exit_name, relu, columns) for window in (False, True)
+                     for bias in bias_options for exit_name, relu in exits)
+    return list(dict.fromkeys(forms))
+
+
+def layer_program(shape: dict) -> str:
+    n, k, name = shape["n"], shape["k"], shape["exit"]
+    body, scaled = Writer(), name.startswith("scale")
+    kernel, stride, h, w = (shape.get(key, 1) for key in ("kernel", "stride", "h", "w"))
+    lhs, rhs = ([1, k, h, w], [n, k, kernel, kernel]) if shape["window"] else ([shape["m"], k], [k, n])
+    if shape.get("packed"):  # channels last, with the taps of every filter in one column
+        lhs, rhs = [1, h, w, k], [kernel * kernel * k, n]
+    args = [Arg("input", tuple(lhs), "i8"), Arg("weights", tuple(rhs), "i8")]
+    # Full-range operands suit a scale. A clamp alone shows only sums near the int8 range.
+    x, y = ("%input", "%weights") if scaled or name == "raw" else (
+        body.shift("%input", lhs, "i8", 4), body.shift("%weights", rhs, "i8", 5))
+    if shape.get("packed"):
+        x, lhs = body.transpose(x, lhs, "i8", [0, 3, 1, 2])
+        taps = [kernel, kernel, k, n]
+        y, _ = body.transpose(body.reshape(y, rhs, "i8", taps), taps, "i8", [3, 2, 0, 1])
+    bias = None
+    if shape["bias"]:
+        args.append(Arg("bias", (n,), "i32"))
+        bias = body.shift("%bias", [n], "i32", 6 if scaled else 14)
+    if shape["window"]:  # a framework adds the bias to the image, before the sums are flattened
+        value, (ho, wo) = body.window(x, lhs, y, n, kernel, stride, bias if shape.get("packed") else None)
+        out = [ho * wo, n]
+    else:
+        value, out = body.matmul(x, y, shape["m"], k, n), [shape["m"], n]
+    if bias and not shape.get("packed"):
+        value = body.add_bias(value, out, bias)
+    if shape["relu"]:
+        value = body.bound(value, out, "i32", 0)
+    if scaled:
+        base = _act_scale(UNIFORM_RMS, k * kernel * kernel) * QUANT
+        groups = [column // shape["columns"] if name == "scales" else 0 for column in range(n)]
+        value = body.scale(value, out, [base * (1 + group / 4) for group in groups])
+    elif name == "clamp":
+        value = body.narrow(body.bound(value, out, "i32", -128, 127), out, "i32")
+    return module(args, body, [(value, out, "i32" if name == "raw" else "i8")])
+
+
+def draw_layer(rng: random.Random, max_dim: int, observations=()) -> dict:
+    window, bias, name, relu, columns = _pattern(rng, observations, layer_forms())
+    # One factor per group needs a second group of columns to differ from one factor.
+    low = min(columns + 1, max_dim) if name == "scales" else 1
+    shape = {"window": int(window), "bias": int(bias), "exit": name, "relu": int(relu), "columns": columns,
+             "k": rng.randint(1, max_dim), "n": rng.randint(low, max_dim)}
+    if not window:
+        return shape | {"m": rng.randint(1, max_dim)}
+    kernel, stride = rng.choice([(k, s) for k in (1, 3, 5) for s in (1, 2)])
+    ho, wo = _spatial(rng, max_dim)
+    return shape | {"k": rng.randint(1, max(1, max_dim // (kernel * kernel))), "kernel": kernel, "stride": stride,
+                    "packed": rng.randint(0, 1), "h": _input_size(rng, ho, kernel, stride),
+                    "w": _input_size(rng, wo, kernel, stride)}
 
 
 def residual_program(shape: dict) -> str:
@@ -496,6 +625,7 @@ class Family:
 
 FAMILIES = {
     "conv": Family(draw_conv, conv_program),
+    "layer": Family(draw_layer, layer_program),
     "residual": Family(draw_residual, residual_program),
     "pool": Family(draw_pool, pool_program),
     "fc": Family(draw_fc, fc_program),
@@ -538,4 +668,4 @@ def workload_witnesses(profile, root):
                            "pattern": row["pattern"], "observed_count": row["count"], "profile_sha256": digest}
 
 
-__all__ = ["FAMILIES", "Arg", "Family", "Writer", "bottleneck", "draw", "module", "tag"]
+__all__ = ["FAMILIES", "Arg", "Family", "Writer", "bottleneck", "draw", "layer_forms", "module", "tag"]

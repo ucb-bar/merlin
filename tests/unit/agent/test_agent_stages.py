@@ -9,6 +9,8 @@ tiers (:data:`MARK`) that fail when the kernel holds ``# <tier>-fail``.
 
 import json
 import os
+from dataclasses import replace
+from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 from time import time
 
@@ -96,11 +98,13 @@ def tier_log(tmp_path):
 def test_assignments_are_disjoint_and_prioritize_missing_and_regressed_cases():
     metrics = {"cycles_by_program": {"large": 100, "regression": 20, "small": 10},
                "speedup_by_program": {"regression": 0.9}, "lost_timing": ["untimed"],
-               "profile_by_program": {"large": {"busy_cycles": {"mesh": 90, "dma": 43}}}}
+               "profile_by_program": {"large": {"busy_cycles": {"mesh": 90, "dma": 43}},
+                                      "small": {"engine_utilization": {"Matrix0": 0.15, "DMA0": 0.75}}}}
     verdict = Verdict(True, measured={"perf": {"metrics": metrics}})
     assignments = stages.assign_performance_cases(verdict, stages.Objective("perf"), 2)
     assert [[row["case"] for row in arm] for arm in assignments] == [["untimed", "large"], ["regression", "small"]]
     assert assignments[0][1]["busy_resource"] == "mesh"
+    assert assignments[1][1]["busy_resource"] == "DMA0"
 
 
 class TeamAuthor:
@@ -117,12 +121,19 @@ class TeamAuthor:
                 index = len(self.requests)
                 if config.run_dir.parts[-3] == "functional":
                     (self.workspace / "kernel.py").write_text(RIGHT)
+                elif config.run_dir.name == "reconcile":
+                    (self.workspace / "kernel.py").write_text(scored(1.2))
+                    (self.workspace / "residency.txt").write_text("1.3\n")
+                    (self.workspace / "common.py").write_text("# combined\n")
                 elif config.run_dir.name == "arm-0":
                     (self.workspace / "kernel.py").write_text(scored(1.2))
                 else:
                     (self.workspace / "residency.txt").write_text("1.3\n" if not index else "1.4\n")
                     if index:
                         (self.workspace / "kernel.py").write_text(WRONG)
+                if (config.run_dir.parts[-3] == "performance" and config.run_dir.name.startswith("arm-")
+                        and os.getenv("MERLIN_TEST_CONFLICT")):
+                    (self.workspace / "common.py").write_text(f"# {config.run_dir.name}\n")
                 return super().run_turn(request)
 
         completed = (None, TurnStatus.COMPLETED, report())
@@ -130,12 +141,15 @@ class TeamAuthor:
         return Architect(config, runners={"author": runner}, extra_deny=self.extra_deny).run(resume=resume)
 
 
-def test_team_integrates_complementary_graded_snapshots(tmp_path):
+@pytest.mark.parametrize("lanes, conflict", [(1, False), (2, False), (2, True)])
+def test_team_integrates_complementary_graded_snapshots(tmp_path, monkeypatch, lanes, conflict):
+    if conflict:
+        monkeypatch.setenv("MERLIN_TEST_CONFLICT", "1")
     team_stage = PERFORMANCE | {
         "tiers": [*PERFORMANCE["tiers"], "estimate"], "arms": 2, "assign_cases": True,
         "case_tiers": [["perf"], ["estimate"]], "focus": ["dense", "residency"],
         "objective": PERF | {"minimums": {"estimate": 1.0}},
-        "repair": False, "team": True,
+        "repair": False, "team": True, "integration_lanes": lanes, "reconcile_rounds": int(conflict),
     }
     path = write_config(tmp_path, [FUNCTIONAL, team_stage])
     (tmp_path / "graders" / "mark.py").write_text(MARK.replace(
@@ -149,6 +163,10 @@ def test_team_integrates_complementary_graded_snapshots(tmp_path):
     d = stages.StageDriver(p, architect=TeamAuthor)
     assert d.run() == "done"
     team = record(p)["stages"][1]["generations"][0]["team"]
+    assert team["integration_lanes"] == lanes
+    if conflict:
+        assert team["reconciliation"]["outcome"] == "accepted"
+        assert tree(p, "performance", "common.py") == "# combined\n"
     assert team["accepted"] == 2
     assert sorted(team["best_speedups"].values()) == [1.2, 1.3]
     assert tree(p, "performance") == scored(1.2)
@@ -156,6 +174,24 @@ def test_team_integrates_complementary_graded_snapshots(tmp_path):
     specialist = RunState.load(p.run_dir / "stages/performance/gen-0/arm-1")
     assert not specialist.rounds[1].verdict_obj.passed
     assert all(p["round"] == 0 for p in team["proposals"].values() if p["status"] == "accepted")
+
+
+def test_team_preserves_a_verified_improvement_without_complete_timing(tmp_path):
+    team_stage = PERFORMANCE | {
+        "tiers": [*PERFORMANCE["tiers"], "estimate"], "arms": 2, "assign_cases": True,
+        "case_tiers": [["perf"], ["estimate"]], "focus": ["dense", "convolution"],
+        "objective": PERF | {"minimums": {"estimate": 1.0}},
+        "repair": False, "team": True, "keep_verified_improvements": True,
+    }
+    path = write_config(tmp_path, [FUNCTIONAL, team_stage])
+    marker = tmp_path / "graders" / "mark.py"
+    marker.write_text(marker.read_text().replace('{"estimate_s": 12.5, "layers": 7}', '{"speedup": None}'))
+    p = stages.load(path, load_config(path, run_dir=tmp_path / "run"))
+    assert stages.StageDriver(p, architect=TeamAuthor).run() == "done"
+    performance = record(p)["stages"][1]
+    assert tree(p, "performance") == scored(1.2)
+    assert performance["performance_qualified"] is False
+    assert performance["generations"][0]["team"]["accepted"] == 1
 
 
 def test_continuation_pins_the_functional_commit_and_runs_only_performance(tmp_path):
@@ -190,7 +226,7 @@ def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monke
     from merlin.agent.study import _stage_driver
 
     p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
-    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT, RIGHT],
+    script(tmp_path, {"functional/gen-0/arm-0": [scored(1.0), scored(1.0)],
                       "performance/gen-0/arm-0": [scored(1.2), scored(1.4)]})
     assert driver(p).run(only="functional") == "done"
     commit = record(p)["stages"][0]["commit"]
@@ -212,6 +248,15 @@ def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monke
     grades = run_dir / "stages/performance/grades"
     assert not (grades / f"{commit}.json").exists()
     assert json.loads((grades / f"{commit}.seed-refusal.json").read_text())["summary"] == "simulator unavailable"
+    def failed_measurement(stage, record, candidates):
+        return {"seed": Verdict(True, measured={"perf": {
+            "passed": False, "summary": "comparison failed", "metrics": {"speedup": 1.0},
+        }})}
+
+    monkeypatch.setattr(d, "_grades", failed_measurement)
+    assert d.run(resume=True, **options) == "interrupted"
+    assert "authoring_deadline" not in d.record
+    assert "comparison failed" in d.record["stages"][0]["seed_qualification_error"]
     monkeypatch.setattr(d, "_grades", grade)
     assert d.run(resume=True, **options) == "done"
     stage = d.record["stages"][0]
@@ -322,6 +367,23 @@ FULL_MODEL = {"name": "full-model", "tiers": ["public", "strict", "whole", "perf
 
 
 # ---- advancing through the stages ---------------------------------------------------------------------
+
+
+def test_only_paired_grader_can_read_the_designated_baseline(tmp_path, monkeypatch):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    d = driver(p)
+    baseline, private = tmp_path / "baseline", tmp_path / "private"
+    monkeypatch.setattr(stages, "hidden_paths", lambda *_: (baseline, private))
+    monkeypatch.setattr(d, "_baseline", lambda *args, **kwargs: baseline)
+    seed = stages.Candidate("seed", str(tmp_path), "abc")
+    state = {"select_seed": 0, "seed": seed.to_dict()}
+    perf = p.tier("perf")
+    paired = replace(perf, argv=(*perf.argv, "--baseline-from-env"))
+    ladder = d._ladder(p.stages[1], state, [p.tier("public"), paired], tmp_path)
+
+    denied = ladder.graders[0].env["MERLIN_LOOP_DENY"].split(os.pathsep)
+    assert set(denied) == {str(baseline), str(private)}
+    assert ladder.measure[0].env["MERLIN_LOOP_DENY"] == str(private)
 
 
 def test_the_stages_advance_from_functional_to_performance_to_full_model(tmp_path, monkeypatch):
@@ -474,7 +536,7 @@ def test_parallel_arms_are_graded_together_and_the_best_passing_one_wins(tmp_pat
 
 def test_select_ranks_passing_versions_by_the_metric_then_failing_ones():
     def v(passed, speedup=None, n=1, error=None):
-        measured = {"perf": {"metrics": {"speedup": speedup}}} if speedup is not None else {}
+        measured = {"perf": {"passed": True, "metrics": {"speedup": speedup}}} if speedup is not None else {}
         checks = (Check("public/a", passed),) * n
         return Verdict(passed, checks, tier="public" if passed else None, error=error, measured=measured)
 
@@ -488,6 +550,18 @@ def test_select_ranks_passing_versions_by_the_metric_then_failing_ones():
     crashed = Verdict(True, measured={"perf": {"error": "simulator crashed"}})
     assert stages.grade_error(crashed, stages.Objective("perf")) == "simulator crashed"
     assert stages.grade_error(crashed, None) is None and stages.grade_error(v(True, 1.0), stages.Objective("perf")) is None
+
+
+def test_invalid_measurements_cannot_win_a_single_tier_or_a_specialist_trial():
+    for objective in (stages.Objective("speed"), stages.Objective("all", also=("speed",)).for_tier("speed")):
+        for result in ({"passed": False}, {}, {"passed": True, "error": "grader failed"},
+                       {"passed": True, "metrics": {"speedup": 9, "incorrect": ["bad"]}}):
+            row = {"metrics": {"speedup": 9}, **result}
+            candidate = Verdict(True, (Check("public/a", True),), measured={"speed": row})
+            selection = stages.select({"candidate": candidate}, ["public"], objective)
+            assert selection["scores"]["candidate"] is None
+            assert selection["winner"] is None
+            assert not stages.beats(candidate, None, ["public"], objective)
 
 
 def test_select_rejects_a_dense_winner_that_regresses_on_a_required_phase():
@@ -504,6 +578,23 @@ def test_select_rejects_a_dense_winner_that_regresses_on_a_required_phase():
     assert result["passed"] == {"fast": True, "steady": True}
     assert result["eligible"] == {"fast": False, "steady": True}
     assert not stages.beats(fast, steady, ["public"], objective)
+
+
+def test_select_keeps_a_correct_version_that_only_misses_a_required_speed():
+    def graded(dense, phase):
+        return Verdict(True, (Check("public/a", True),), tier="public", measured={"dense": dense, "phase": phase})
+
+    fast = {"passed": True, "metrics": {"speedup": 2.0}}
+    late = {"passed": False, "metrics": {"speedup": None, "incorrect": []}}
+    wrong = {"passed": False, "metrics": {"speedup": 1.5, "incorrect": ["block"]}}
+    objective = stages.Objective("dense", minimums={"phase": 0.99})
+    grades = {"wrong": graded(fast, wrong), "unexplained": graded(fast, {"passed": False}),
+              "untimed": graded(late, late), "slow": graded(fast, late)}
+    result = stages.select(grades, ["public"], objective)
+    assert result["winner"] == "slow" and not any(result["eligible"].values())
+    assert result["reasons"]["slow"].endswith("misses the required timing of phase")
+    assert result["reasons"]["wrong"].endswith("fails a measured program")
+    assert stages.select({"wrong": grades["wrong"]}, ["public"], objective)["winner"] is None
 
 
 def test_each_generation_starts_from_the_last_ones_result_and_the_incumbent_can_stay(tmp_path):
@@ -785,6 +876,22 @@ def test_full_stage_study_qualifies_only_the_frozen_result(tmp_path):
     assert len(calls(tmp_path)) == 6
 
 
+def test_frozen_evaluation_holds_run_lock(tmp_path, monkeypatch):
+    p = plan(tmp_path, [FUNCTIONAL])
+    script(tmp_path, {"functional/gen-0/arm-0": [RIGHT]})
+    run = driver(p)
+    assert run.run(defer_final=True) == "done"
+
+    def evaluate():
+        with (p.run_dir / ".frozen-evaluation.lock").open() as contender:
+            with pytest.raises(BlockingIOError):
+                flock(contender, LOCK_EX | LOCK_NB)
+        return True
+
+    monkeypatch.setattr(run, "_evaluate_locked", evaluate)
+    assert run.evaluate_frozen()
+
+
 def test_grading_cutoff_keeps_the_last_promoted_stage(tmp_path, monkeypatch):
     p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE])
     script(tmp_path, {"functional/gen-0/arm-0": [RIGHT]})
@@ -874,3 +981,242 @@ def test_a_config_without_stages_runs_as_before(tmp_path, capsys):
     result = Architect(config, runners={"author": runner}, sleep=lambda s: None).run()
     assert result.reason.value == "solved" and "# Stage" not in runner.requests[0].prompt
     assert not (tmp_path / "plain" / "stages.json").exists()
+
+
+@pytest.mark.parametrize("gain, repair_ok", [(1.2, True), (0.9, True), (1.2, False)])
+def test_repair_and_specialist_use_one_partial_seed_and_regrade_before_promotion(tmp_path, gain, repair_ok):
+    """A specialist's best edit still fails the strict gate until combined with the repair."""
+    import dataclasses
+
+    functional = FUNCTIONAL | {"tiers": ["public", "strict"], "budget": {"max_rounds": 1}}
+    performance = PERFORMANCE | {
+        "specialists": {"dense": {"measures": ["perf"], "goal": "Improve compute."}},
+        "team": True, "integration": False, "repair": False, "budget": {"max_rounds": 1},
+    }
+    p = plan(tmp_path, [functional, performance])
+    # The toy compiler has no development panel. Exercise the same driver with its public gate.
+    first = dataclasses.replace(p.stages[0], early_specialists={"dense": ("public",)},
+                                 early_budget={"max_rounds": 1, "round_timeout_s": 60})
+    p = dataclasses.replace(p, stages=(first, dataclasses.replace(p.stages[1], integration_lanes=2)))
+    base = scored(1.0) + "\n# strict-fail\n"
+    script(tmp_path, {
+        "functional/gen-0/arm-0": [base],
+        "functional/gen-0/recovery/repair": [scored(1.0) if repair_ok else base],
+        "functional/gen-0/recovery/dense": [scored(gain) + "\n# strict-fail\n"],
+    })
+    d = driver(p)
+    d._open(False, None)
+    st = d.record["stages"][0]
+    assert d._stage(first, st, None) == ("done" if repair_ok else "failed")
+    recovery = st["generations"][0]["recovery"]
+    assert recovery["workers"] == ["repair", "dense"]
+    if not repair_ok:
+        assert not st.get("commit") and not recovery["proposals"]
+        return
+    assert recovery["proposals"]["dense"].get("accepted", False) == (gain > 1)
+    assert tree(p, "functional") == scored(max(gain, 1.0))
+
+
+def test_failing_stage_keeps_one_distinct_graded_snapshot(tmp_path):
+    from merlin.agent.recovery import alternate
+
+    p = plan(tmp_path, [FUNCTIONAL])
+    script(tmp_path, {"functional/gen-0/arm-0": [WRONG, WRONG + "\n# second candidate\n"]})
+    assert driver(p).run() == "failed"
+    directory = p.run_dir / "stages/functional/gen-0/arm-0"
+    run = RunState.load(directory)
+    assert alternate(directory, "candidate").commit == run.rounds[1].commit
+    run.rounds[1].digest = run.rounds[0].digest
+    run.save(directory)
+    assert alternate(directory, "candidate") is None
+
+
+@pytest.mark.parametrize("helpers", [0, 2])
+def test_single_owner_qualifies_before_clock_and_can_delegate(tmp_path, helpers):
+    from dataclasses import replace
+
+    from merlin.agent.study import _stage_driver
+
+    stage = PERFORMANCE | {
+        "team": True, "assign_cases": True, "case_tiers": [["perf"]],
+        "focus": ["Improve compute."], "repair": False, "integration": False,
+        "grader": {"background": True},
+    }
+    p = plan(tmp_path, [FUNCTIONAL, stage])
+    script(tmp_path, {"functional/gen-0/arm-0": [scored(1.0), scored(1.0)],
+                      "performance/gen-0/arm-0": [scored(1.2), scored(1.2)]})
+    assert driver(p).run(only="functional") == "done"
+    commit = record(p)["stages"][0]["commit"]
+    root = tmp_path / "continued"
+    config = replace(p.base, run_dir=root, workspace=root / "workspace", codex=replace(p.base.codex, helpers=helpers))
+    d = _stage_driver(config, (), architect=Scripted, continuation=stages.Seed(p.run_dir, commit))
+    assert d.run(defer_final=True, authoring_seconds=30, grading_drain_seconds=5,
+                 qualify_seed_before_authoring=True) == "done"
+    result = d.record["stages"][0]
+    assert result["seed_qualification_started_at"] < result["authoring_started_at"]
+    seed_grade = result["generations"][0]["team"]["seed_grade"]
+    assert seed_grade["reused"] and seed_grade["seconds"] is not None
+    assert result["generations"][0]["team"]["accepted"] == 1
+    owner = root / "stages/performance/gen-0/arm-0"
+    assert RunState.load(owner).round(1).same_as == 0
+    assert len(result["generations"][0]["team"]["proposals"]) == 1
+    brief = (owner / "rounds/000/brief.md").read_text()
+    assert "Other arms" not in brief
+    assert ("delegate independent" in brief) == bool(helpers)
+    assert "You own the entire compiler" in brief
+
+
+def test_coordination_refuses_missing_secondary_seed_metric(tmp_path):
+    from dataclasses import replace
+
+    from merlin.agent.study import _stage_driver
+
+    stage = PERFORMANCE | {
+        "tiers": [*PERFORMANCE["tiers"], "estimate"], "arms": 2, "team": True,
+        "assign_cases": True, "case_tiers": [["perf"], ["estimate"]],
+        "focus": ["compute", "storage"], "repair": False, "integration": False,
+        "objective": PERF | {"minimums": {"estimate": 0.0}},
+    }
+    p = plan(tmp_path, [FUNCTIONAL, stage])
+    script(tmp_path, {"functional/gen-0/arm-0": [scored(1.0), scored(1.0)]})
+    assert driver(p).run(only="functional") == "done"
+    commit = record(p)["stages"][0]["commit"]
+    root = tmp_path / "continued"
+    config = replace(p.base, run_dir=root, workspace=root / "workspace")
+    d = _stage_driver(config, (), architect=Scripted, continuation=stages.Seed(p.run_dir, commit))
+    # The estimate tier reports seconds, but the shared objective requires speedup.
+    assert d.run(defer_final=True, authoring_seconds=30, grading_drain_seconds=5,
+                 qualify_seed_before_authoring=True) == "interrupted"
+    assert "authoring_deadline" not in d.record
+    assert "estimate lacks a valid seed measurement" in d.record["stages"][0]["seed_qualification_error"]
+    assert not (root / "stages/performance/gen-0").exists()
+
+
+def test_application_reservation_is_absolute_and_survives_resume(tmp_path, monkeypatch):
+    p = plan(tmp_path, [FUNCTIONAL, PERFORMANCE, FULL_MODEL | {"reserve_fraction": 0.25}])
+    run = driver(p)
+    run.top.mkdir(parents=True)
+    monkeypatch.setattr(stages.time, "time", lambda: 1000.0)
+    run._start_clock(14400, 900)
+    _, tune, model = p.stages
+    assert run._limits(tune) == (11080, 11800)
+    assert run._limits(model) is None
+    monkeypatch.setattr(stages.time, "time", lambda: 11500.0)
+    run._start_clock(14400, 900)
+    run._stage_limits = run._limits(tune)
+    assert run._remaining_authoring() == 0
+    assert not run._grading_expired()
+    assert run._with_deadlines(p.base).grading_deadline == 11800
+    run._stage_limits = None
+    assert run._remaining_authoring() == 3900
+    assert run._with_deadlines(p.base).grading_deadline == 16300
+
+
+@pytest.mark.parametrize("fraction", [-1, True, 1, "0.3", float("nan")])
+def test_invalid_application_reservation(tmp_path, fraction):
+    with pytest.raises(ConfigError, match="reserve_fraction"):
+        plan(tmp_path, [FUNCTIONAL, PERFORMANCE | {"reserve_fraction": fraction}])
+
+
+def test_reserved_model_window_carries_only_a_verified_compiler(tmp_path):
+    tune = PERFORMANCE | {
+        "team": True, "assign_cases": True, "case_tiers": [["perf"]],
+        "focus": ["Improve compute."], "repair": False, "integration": False,
+        "grade_seed": False, "keep_verified_improvements": True,
+    }
+    p = plan(tmp_path, [FUNCTIONAL | {"tiers": ["public", "strict"]}, tune,
+                        FULL_MODEL | {"reserve_fraction": 0.25}])
+    script(tmp_path, {"functional/gen-0/arm-0": [scored(1.0)]})
+    run = driver(p)
+    assert run.run(only="functional", defer_final=True) == "done"
+    # The verified functional stage used three quarters of the budget.
+    now = time()
+    run.record.update(authoring_seconds=400, authoring_deadline=now + 95, grading_deadline=now + 115)
+    run._save()
+    assert run.run(resume=True, only="performance", defer_final=True) == "done"
+    first, second, _ = record(p)["stages"]
+    assert second["carried_verified_seed"]
+    assert second["commit"] == first["commit"]
+    assert second["score"] is None and not second["performance_qualified"]
+    assert run._remaining_authoring() > 0
+
+
+@pytest.mark.parametrize("individual", [False, True])
+def test_specialist_can_finish_before_an_unrelated_gate_and_merge_on_a_later_tree(tmp_path, monkeypatch, individual):
+    """The slow gate requires evidence from a separate author before it will finish."""
+    from dataclasses import replace
+
+    monkeypatch.setenv("MERLIN_CPUS", "2")
+    monkeypatch.setenv("MERLIN_CPU_POOL", str(tmp_path / "pool"))
+    functional = FUNCTIONAL | {"tiers": ["public", "strict"], "budget": {"max_rounds": 2}}
+    performance = PERFORMANCE | {
+        "specialists": {"dense": {"measures": ["perf"], "goal": "Improve compute."}},
+        "team": True, "integration": False, "repair": False, "budget": {"max_rounds": 1},
+    }
+    p = plan(tmp_path, [functional, performance])
+    first = replace(p.stages[0], early_tuning=True, early_specialists={"dense": ("public",)},
+                    early_budget={"max_rounds": 1, "round_timeout_s": 60})
+    tiers = tuple(replace(t, gate_group="checks") if t.name in first.tiers else t for t in p.base.tiers)
+    base = replace(p.base, tiers=tiers, snapshot=True, grading=replace(p.base.grading, background=True, parallel_gates=2))
+    p = replace(p, base=base, stages=(first, p.stages[1]))
+    if individual:
+        # Hold the rest of this panel open until a specialist starts. The slow
+        # sibling then fails. The repair author alone fixes it on the next tree.
+        panel = tmp_path / "graders" / "panel.py"
+        panel.write_text("""
+import json, os, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from merlin.oot.grading.panel import _publish_case
+
+worker = "--case" in sys.argv
+text = (Path(os.environ["MERLIN_LOOP_WORKSPACE"]) / "kernel.py").read_text()
+checks = [dict(name="one", passed=True)]
+if not worker:
+    _publish_case(SimpleNamespace(engine=SimpleNamespace(fidelity="cycle-approx"),
+                                  engine_build=dict(pinned=True)), 0, SimpleNamespace(passed=True, program="one"))
+    if "# strict-fail" in text:
+        calls = Path(os.environ["MERLIN_TEST_STAGE_SCRIPTS"]).with_name("calls.jsonl")
+        end = time.monotonic() + 12
+        while "recovery/dense" not in calls.read_text():
+            assert time.monotonic() < end, "worker waited for the rest of its own panel"
+            time.sleep(.05)
+    checks.append(dict(name="two", passed="# strict-fail" not in text))
+metrics = dict(fidelity="cycle-approx", engine_build=dict(pinned=True), cycles_by_program={"one": 500},
+               profile_by_program={"one": dict(estimated_cycles=500, timing_complete=True)})
+print(json.dumps(dict(passed=all(c["passed"] for c in checks), checks=checks, metrics=metrics)))
+""")
+        tiers = tuple(replace(t, argv=("{python}", str(panel), "grade-panel")) if t.name == "public" else t
+                      for t in base.tiers)
+        p = replace(p, base=replace(base, tiers=tiers), workflow={"allocation": "fixed",
+                    "families": {"dense": {"evidence_tiers": ["public"]}}})
+    marker = tmp_path / "graders" / "mark.py"
+    marker.write_text(MARK.replace("bad = ", """
+import time
+from pathlib import Path
+if "# strict-fail" in text:
+    calls = Path(os.environ["MERLIN_TEST_STAGE_SCRIPTS"]).with_name("calls.jsonl")
+    end = time.monotonic() + 12
+    while "recovery/dense" not in calls.read_text():
+        assert time.monotonic() < end, "specialist blocked by a different gate"
+        time.sleep(.05)
+bad = """))
+    partial = scored(1.0) + "\n# strict-fail\n"
+    script(tmp_path, {
+        "functional/gen-0/arm-0": [partial, scored(1.0)],
+        "functional/gen-0/recovery/dense": [scored(1.2) + "\n# strict-fail\n"],
+    })
+    d = driver(p)
+    d._open(False, None)
+    st = d.record["stages"][0]
+    assert d._stage(first, st, None) == "done"
+    gen = st["generations"][0]
+    worker = gen["concurrent"]["workers"]["dense"]
+    if individual:
+        assert worker["trigger"]["program"] == "one"
+        score = RunState.load(p.run_dir / "stages/functional/gen-0/recovery/dense").rounds[0].verdict_obj
+        assert score.measured["perf"]["metrics"]["provisional"]
+    assert worker["round"] == 0
+    assert worker["base"] == gen["recovery"]["proposals"]["dense"]["base"]
+    assert gen["recovery"]["proposals"]["dense"]["accepted"]
+    assert tree(p, "functional") == scored(1.2)

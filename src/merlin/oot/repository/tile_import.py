@@ -8,8 +8,8 @@ from xdsl.ir import Block, Region
 from xdsl.printer import Printer
 from xdsl.rewriter import Rewriter
 
+from merlin.common.xdsl_parse import DenseFloatParser
 from merlin.common.digest import is_sha256
-from merlin.common.xdsl_parse import parse_module
 
 TILE = "merlin_iface.tile"
 DISPATCH = "merlin_iface.dispatch"
@@ -135,7 +135,7 @@ def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_
     ctx = Context(allow_unregistered=True)
     for dialect in (builtin.Builtin, func.Func, arith.Arith, math.Math, scf.Scf, tensor.Tensor, Linalg, tile):
         ctx.load_dialect(dialect)
-    module = parse_module(ctx, text)
+    module = DenseFloatParser(ctx, text).parse_module()
     module.verify()
     placed = outlined.UNITS in module.attributes
     units = module.attributes.get(outlined.UNITS if placed else "merlin_iface.units")
@@ -190,8 +190,8 @@ def import_tiles(text: str, *, tile, target, design_sha256, contracts, resident_
             operands=op.operands, result_types=[op.results[0].type]
         )
         Rewriter.replace_op(op, replacement)
-        if placed:
-            Rewriter.erase_op(placed_calls[op].function)
+    for function in dict.fromkeys(row.function for row in placed_calls.values()):
+        Rewriter.erase_op(function)
     if placed:
         module.attributes.pop(outlined.REUSE, None)
         if requests is not None:

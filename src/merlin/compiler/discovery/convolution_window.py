@@ -1,9 +1,10 @@
-"""Recover a direct convolution over the verified window indexing of a packed dot."""
+"""Recover convolutions and maximum pools from the window indexing of a program's tensor operations."""
 
 from dataclasses import asdict, dataclass
 from math import prod
 
-from xdsl.dialects import tensor
+from xdsl.dialects import arith, tensor
+from xdsl.dialects.builtin import IntegerAttr
 from xdsl.dialects.linalg.ops import GenericOp, TransposeOp
 from xdsl.ir import SSAValue
 from xdsl.ir.affine import AffineBinaryOpExpr, AffineBinaryOpKind, AffineDimExpr, AffineExpr, AffineMap, AffineSymExpr
@@ -87,10 +88,18 @@ def direct_regions(design, ops, regions):
     position = {op: i for i, op in enumerate(ops)}
     storage = {}
     for region in regions:
-        if len(region["ops"]) != 1 or region["parameters"]:
+        if "direct_convolution" in region["parameters"]:
+            continue  # a captured convolution is already whole
+        # Reuse each proven cut of a packed dot, including the INT32 exit
+        # after bias and a scaled exit without bias. These cuts operate on
+        # filter columns, so they cannot move across a transposed output.
+        keys = region["parameters"].keys()
+        raw = len(region["ops"]) == 1 and not keys
+        if not raw and not (keys & {"scale", "bias_argument"} and
+                            keys <= {"bias_argument", "preload", "scale", "relu"}):
             continue
         root = ops[region["ops"][0]]
-        if conv := match(*root.inputs, root.results[0]):
+        if (conv := match(*root.inputs, root.results[0])) and (raw or not conv.transpose_output):
             mapping = region["mapping"]
             if mapping not in storage:
                 storage[mapping] = has_raw_readout(design, mapping) and design.tile_storage(mapping)["fits"]
@@ -98,7 +107,9 @@ def direct_regions(design, ops, regions):
                 continue
             geometry = {**asdict(conv.window), "filters": conv.filters}
             parameters = {"direct_convolution": geometry}
-            yield {**region, "parameters": parameters}
+            yield {**region, "parameters": {**region["parameters"], **parameters}}
+            if not raw:
+                continue
             bindings = design.software["readout_bindings"][mapping]
             preload = next((entry["bias_preload"] for entry in bindings.values() if "bias_preload" in entry), None)
             if preload is None or (fused := epilogue(conv, root.results[0])) is None:
@@ -116,6 +127,64 @@ def direct_regions(design, ops, regions):
                                       "bias": "modular_i32_per_filter"},
                        "parameters": {**parameters, "bias_argument": fused.bias.index, "preload": preload,
                                       "scale": 1.0}}
+
+
+def _coefficients(affine, term, spatial, tap):
+    """The stride and dilation of one window coordinate, or None if it has another form."""
+    if (not term.is_pure_affine() or any(
+            (isinstance(node, AffineDimExpr) and not 0 <= node.position < affine.num_dims)
+            or isinstance(node, AffineSymExpr)
+            or isinstance(node, AffineBinaryOpExpr) and node.kind not in (
+                AffineBinaryOpKind.Add, AffineBinaryOpKind.Mul)
+            for node in term.dfs())):
+        return None
+    # Normalize both sides so commuted or distributed affine terms have
+    # the same identity. Samples only recover coefficients, never prove
+    # the indexing relation.
+    term = term.simplify(affine.num_dims, affine.num_symbols)
+    step, dilation = (term.eval(dims, ()) for dims in (
+        tuple(int(i == part.position) for i in range(affine.num_dims)) for part in (spatial, tap)))
+    expected = (spatial * step + tap * dilation).simplify(affine.num_dims, affine.num_symbols)
+    return (step, dilation) if min(step, dilation) >= 1 and term == expected else None
+
+
+def max_pool(op, lowest):
+    """The NCHW tensor and window of a signed maximum, when no value besides the tensor's can win.
+
+    Padding and the initial value must be ``lowest`` or less, and every window must hold an element of the tensor.
+    """
+    def background(value):
+        literal = value.owner.input.owner if isinstance(value.owner, tensor.SplatOp) else None
+        return (isinstance(literal, arith.ConstantOp) and isinstance(literal.value, IntegerAttr)
+                and literal.value.value.data <= lowest)
+
+    b, c, y, x, ky, kx = (AffineExpr.dimension(i) for i in range(6))
+    if (not isinstance(op, GenericOp) or len(op.inputs) != 2 or len(op.outputs) != 1 or len(op.results) != 1
+            or [it.data.value for it in op.iterator_types] != ["parallel"] * 4 + ["reduction"] * 2):
+        return None
+    affine, *others = (attr.data for attr in op.indexing_maps)
+    body = op.body.block
+    if (others != [AffineMap(6, 0, (ky, kx)), AffineMap(6, 0, (b, c, y, x))]
+            or len(affine.results) != 4 or affine.results[:2] != (b, c)
+            or len(body.ops) != 2 or not isinstance(body.first_op, arith.MaxSIOp)
+            or set(body.first_op.operands) != {body.args[0], body.args[2]}
+            or list(body.last_op.operands) != list(body.first_op.results)
+            or not background(op.outputs[0]) or (padded := _remove_padding(op.inputs[0], background)) is None):
+        return None
+    source, padding = padded
+    axes = _coefficients(affine, affine.results[2], y, ky), _coefficients(affine, affine.results[3], x, kx)
+    if None in axes:
+        return None
+    batch, channels, height, width = _shape(source)
+    kernel, (stride, dilation) = _shape(op.inputs[1]), zip(*axes)
+    try:
+        window = Window2D((batch, height, width, channels), kernel, stride, dilation, padding)
+    except ValueError:
+        return None
+    if (dilation != (1, 1) or any(pad >= size for pad, size in zip(padding, kernel * 2))
+            or (batch, channels, *window.output_spatial) != _shape(op.results[0])):
+        return None
+    return source, window
 
 
 def _affine_windows(lhs, rhs, shape):
@@ -143,46 +212,25 @@ def _affine_windows(lhs, rhs, shape):
     if (affine.num_dims, affine.num_symbols, affine.results[:2]) != (6, 0, (b, c)) or len(affine.results) != 4:
         return None
 
-    def coefficients(term, spatial, tap):
-        if (not term.is_pure_affine() or any(
-                (isinstance(node, AffineDimExpr) and not 0 <= node.position < affine.num_dims)
-                or isinstance(node, AffineSymExpr)
-                or isinstance(node, AffineBinaryOpExpr) and node.kind not in (
-                    AffineBinaryOpKind.Add, AffineBinaryOpKind.Mul)
-                for node in term.dfs())):
-            return None
-        # Normalize both sides so commuted or distributed affine terms have
-        # the same identity. Samples only recover coefficients, never prove
-        # the indexing relation.
-        term = term.simplify(affine.num_dims, affine.num_symbols)
-        step, dilation = (term.eval(dims, ()) for dims in (
-            tuple(int(i == part.position) for i in range(6)) for part in (spatial, tap)))
-        expected = (spatial * step + tap * dilation).simplify(affine.num_dims, affine.num_symbols)
-        return (step, dilation) if min(step, dilation) >= 1 and term == expected else None
+    steps = _coefficients(affine, affine.results[2], y, ky), _coefficients(affine, affine.results[3], x, kx)
+    weight = reshape_source(lhs, (filters, channels, kh, kw))
+    if None in steps or weight is None:
+        return None
+    return _bind(gather.inputs[0], weight, steps, (batch, filters, oh, ow), transpose_output=True)
 
-    vertical = coefficients(affine.results[2], y, ky)
-    horizontal = coefficients(affine.results[3], x, kx)
-    if vertical is None or horizontal is None:
-        return None
-    sh, dh = vertical
-    sw, dw = horizontal
-    activation = gather.inputs[0]
-    if len(_shape(activation)) != 4:
-        return None
-    pn, pc, _, _ = _shape(activation)
-    padded = _remove_padding(activation)
-    if padded is None:
+
+def _bind(activation, weight, steps, output, *, transpose_output):
+    """Bind an NCHW window and FCHW weights to the tensors they view."""
+    (sh, dh), (sw, dw) = steps
+    batch, filters, *spatial = output
+    if len(_shape(activation)) != 4 or (padded := _remove_padding(activation)) is None:
         return None
     activation, padding = padded
     n, ci, height, width = _shape(activation)
-    if (n, ci) != (pn, pc) or (n, ci) != (batch, channels):
+    f, channels, kh, kw = _shape(weight)
+    if (n, ci, f) != (batch, channels, filters):
         return None
     image = transpose_source(activation, (0, 3, 1, 2))
-    if image is not None and _shape(image) != (n, height, width, ci):
-        return None
-    weight = reshape_source(lhs, (filters, ci, kh, kw))
-    if weight is None:
-        return None
     hwio = transpose_source(weight, (3, 2, 0, 1))
     if hwio is not None:
         flat = reshape_source(hwio, (ci * kh * kw, filters))
@@ -192,20 +240,47 @@ def _affine_windows(lhs, rhs, shape):
         window = Window2D((batch, height, width, ci), (kh, kw), (sh, sw), (dh, dw), padding)
     except ValueError:
         return None
-    if window.output_spatial != (oh, ow):
+    if window.output_spatial != tuple(spatial):
         return None
     return Convolution(window, image if image is not None else activation, hwio if hwio is not None else weight,
                        (0, 2, 3, 1) if image is None else None, (2, 3, 1, 0) if hwio is None else None,
-                       filters, True)
+                       filters, transpose_output)
 
 
-def _remove_padding(value):
-    """Peel a zero-padded NCHW view without changing its original tensor."""
+def channels_last(value):
+    """The views, read by nothing else, that lay an NCHW result out as NHWC, or on to positions by filters."""
+    views = []
+    for name in ("linalg.transpose", "tensor.collapse_shape", "tensor.expand_shape"):
+        uses = list(value.uses)
+        if len(uses) != 1 or uses[0].operation.name != name or uses[0].operation.parent is not value.owner.parent:
+            break
+        views.append(uses[0].operation)
+        value = views[-1].results[0]
+    if not views or transpose_source(views[0].results[0], (0, 2, 3, 1)) is None:
+        return []
+    *positions, filters = _shape(views[0].results[0])
+    return views if len(views) == 3 and _shape(value) == (prod(positions), filters) else views[:1]
+
+
+def whole_window(op):
+    """Read a captured convolution: one signed reduction over NCHW windows and FCHW weights."""
+    if len(op.iterator_types) != 7 or not ir.integer_contraction(op):
+        return None
+    d = [AffineExpr.dimension(i) for i in range(7)]
+    image = op.indexing_maps.data[0].data
+    if len(image.results) != 4 or image.results[:2] != (d[0], d[4]):
+        return None
+    steps = [_coefficients(image, term, *dims) for term, dims in zip(image.results[2:], ((d[2], d[5]), (d[3], d[6])))]
+    return None if None in steps else _bind(*op.inputs, steps, _shape(op.results[0]), transpose_output=False)
+
+
+def _remove_padding(value, background=ir.is_zero_splat):
+    """Peel a padded NCHW view without changing its original tensor."""
     pad = value.owner
     if not isinstance(pad, tensor.InsertSliceOp):
         return value, (0, 0, 0, 0)
     offsets = tuple(pad.static_offsets.get_values())
-    if (not ir.is_zero_splat(pad.dest) or any((pad.offsets, pad.sizes, pad.strides))
+    if (not background(pad.dest) or any((pad.offsets, pad.sizes, pad.strides))
             or len(offsets) != 4 or offsets[:2] != (0, 0)
             or tuple(pad.static_strides.get_values()) != (1, 1, 1, 1)
             or tuple(pad.static_sizes.get_values()) != _shape(pad.source)
@@ -236,13 +311,14 @@ def _window_slice(value):
 
 
 def _packed_windows(packed, rhs, shape):
-    """Recognize concat of flattened NHWC windows times flattened OHWI weights."""
+    """Recognize concat of flattened NHWC windows times flattened OHWI or HWIO weights."""
     positions, filters = shape
     flattened = transpose_source(rhs, (1, 0))
-    weights = _flattened_source(flattened) if flattened is not None else None
+    weights = _flattened_source(rhs if flattened is None else flattened)
     if weights is None or len(_shape(weights)) != 4:
         return None
-    f, kh, kw, ci = _shape(weights)
+    weight_axes = None if flattened is None else (1, 2, 3, 0)
+    kh, kw, ci, f = (_shape(weights)[axis] for axis in weight_axes or range(4))
     if min(f, kh, kw, ci) <= 0 or f != filters or _shape(rhs) != (kh * kw * ci, f):
         return None
     concat = packed.owner
@@ -283,4 +359,4 @@ def _packed_windows(packed, rhs, shape):
         return None
     if window.output_spatial != (oh, ow):
         return None
-    return Convolution(window, image, weights, (0, 2, 3, 1), (1, 2, 3, 0), filters, False)
+    return Convolution(window, image, weights, (0, 2, 3, 1), weight_axes, filters, False)

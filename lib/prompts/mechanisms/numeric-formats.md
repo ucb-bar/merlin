@@ -51,6 +51,7 @@ Catalog facet `numeric_formats`; machine-readable entries are in `mechanisms/cat
 - **Applies when:** The original seed and the update order across reduction tiles are exact. Traits: any of `accumulator`, `int8_int32acc`. Program prerequisite: reduction split into tiles.
 - **Target supplies:** How a command selects overwrite versus accumulate, decoded from the encoding. Facts: `Design.software.mappings.*.stages`, `Design.software.readout_bindings`, `Machine.memories[].accumulates`.
 - **Evidence it worked:** Initialization count, accumulation epochs, bias identity and tail checks.
+- **Library entries:** `contract.accumulate`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** Zero input data does not prove an accumulator was initialized; stale sums from a previous tile pass small tests.
 
 ## Correctness hazards

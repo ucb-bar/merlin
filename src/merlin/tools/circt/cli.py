@@ -14,7 +14,7 @@ def register(commands) -> None:
     given = p.add_mutually_exclusive_group()
     given.add_argument("--fir", type=Path, help="elaborated FIRRTL")
     given.add_argument("--hw", type=Path, help="generic HW IR with locations (skips lowering)")
-    p.add_argument("--design", type=Path, help="design directory containing circt.json")
+    p.add_argument("--design", type=Path, help="design or spec directory containing the CIRCT declaration in config.py")
     p.add_argument("--input-mode", choices=("auto", "fir", "hw"), help="choose the input for a configured design")
     p.add_argument("--top", help="module whose closure is analyzed")
     p.add_argument("--source-root", type=Path, help="directory source locators are relative to")
@@ -30,6 +30,22 @@ def register(commands) -> None:
     p.add_argument("--circt-opt")
     p.add_argument("--no-html", action="store_true", help="write machine-readable facts only")
     p.set_defaults(func=_extract)
+
+    from merlin.tools.circt import controller
+
+    p = commands.add_parser("controller", help="replay an isolated command controller from trusted HW MLIR")
+    for name in ("target", "facts", "fir", "elf", "out"):
+        p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--module", required=True)
+    p.add_argument("--entry", required=True)
+    p.add_argument("--cycles", type=int, default=4096)
+    p.add_argument("--ready-period", type=int, default=1,
+                   help="accept controller outputs every N ticks (one is always ready)")
+    p.add_argument("--service-period", type=int, default=0,
+                   help="model one completion per nonempty queue every N ticks (zero disables)")
+    p.add_argument("--firtool", default="firtool")
+    p.add_argument("--verilator", default="verilator")
+    p.set_defaults(func=controller.run)
 
     p = commands.add_parser("coverage", help="compare extracted RTL facts with the spec")
     p.add_argument("facts", type=Path, help="directory written by extract")

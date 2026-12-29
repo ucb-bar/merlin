@@ -9,8 +9,8 @@ from test_compact_dense import encode as plain_encode, project as plain_project,
 from merlin.compiler.schedule.blocks import InitializeAccumulator
 from merlin.compiler.target.systolic.dense.compact import DenseBiasSource, DenseLoopAdapter, schedule_compact_dense
 from merlin.compiler.target.systolic.dense.verification import verify_compact_dense
-from merlin.compiler.schedule.kernel_ir.ir import Call, as_expr, instances
-from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand
+from merlin.compiler.schedule.commands.ir import Call, as_expr, instances
+from merlin.compiler.schedule.commands.ir import InstrDef, InstructionSet, Operand
 
 
 def encode(op):

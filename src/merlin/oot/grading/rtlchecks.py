@@ -1,82 +1,43 @@
-"""Advisory RTL checks on the accelerator commands a compiled program issues: ``merlin oot rtl-checks``.
+"""Advisory checks on the accelerator commands a compiled program issues: ``merlin oot rtl-checks``.
 
-``merlin oot run`` checks the numbers a compiled program computes. These checks read the
-accelerator command stream that computed them and report breaks of hardware rules,
-each bound taken from the RTL facts (CIRCT-extracted, ``MERLIN_RTL_FACTS`` or
-``--facts``). They are advisory: a grade never passes or fails on them, and a clean
-result means the stream is hardware-legal, not that its numbers are right; ``--gate RULE,...``
-(:func:`gated`) makes the named rules fail the tier and leaves the others advisory. Whole-phase
-qualification on functional Spike fails a program that breaks an order, fence or address rule
-(:mod:`merlin.oot.grading.command_rules`). This is the
-historical EL4 ``rtlchecks`` feedback treatment, moved from command buffers to what an
-out-of-tree compiler emits (an object file under ``merlin.c``).
+``merlin oot run`` checks the numbers a compiled program computes. These checks read the accelerator command
+stream that computed them and report breaks of the hardware's rules, as the design's ``spec/`` declares them
+(:mod:`merlin.oot.grading.command_checks` lists the rules). They are advisory: a grade never passes or fails on
+them, and a clean result means the stream is legal, not that its numbers are right; ``--gate RULE,...``
+(:func:`gated`) makes the named rules fail the tier and leaves the others advisory. ``merlin oot spec-test``
+compares the spec itself with the RTL.
 
-Recovering the stream. For each program drawn (as ``merlin oot run`` draws them, with
-the same seeded inputs), the repository's driver compiles it and ``forward.o`` is
-linked into a *trace harness*: it calls ``forward()`` once and holds no expected
-values. The ELF runs on Spike with an instruction and commit log
-(``spike -l --log-commits``) and without the accelerator model: every RoCC command
-(custom-0..3) traps as an illegal instruction and the harness's handler skips it. The
-log replays every register write, so each command's ``rs1``/``rs2`` values are known
-where it issues; RISC-V fences, and host loads and stores that touch an output array,
-stay in program order. Only ``forward()`` is traced, from its entry to its return.
-Without the model a command that returns a value (``xd``) reads 0 and the outputs are
-not computed: the trace is what ``forward()`` issues, which is all the checks read.
-(A target's own Spike model is not needed: the trace takes each command's operands where it
-issues. Gemmini's Spike model now decodes local addresses as the RTL does, but it executes each
-command at once, so it cannot see a race such as a missing final fence; ``fence_before_return``
-here can, which is why the Gemmini compiler experiment gates it. See
-``examples/designs/gemmini/sims/README.md``.)
+Recovering the stream. For each program drawn (as ``merlin oot run`` draws them, with the same seeded inputs),
+the repository's driver compiles it and ``forward.o`` is linked into a *trace harness*: it calls ``forward()``
+once and holds no expected values. The ELF runs on Spike with an instruction and commit log
+(``spike -l --log-commits``) and without an accelerator model: every RISC-V custom instruction (custom-0..3)
+traps as an illegal instruction and the harness's handler skips it. The log replays every register write, so
+each command's ``rs1``/``rs2`` values are known where it issues; fences, and host loads and stores that touch
+an output array, stay in program order. Only ``forward()`` is traced, from its entry to its return. Without the
+model a command that returns a value reads 0 and the outputs are not computed: the trace is what ``forward()``
+issues, which is all the checks read. A model that executes each command at once could not see a race such as a
+missing final fence; the trace can.
 
-What the commands mean is the target's *protocol*, declared as data in its design,
-``<design>/rtl-checks.json`` (``merlin.oot.rtl_checks_protocol``; found like the
-design's simulators, :mod:`merlin.oot.designs`): the decoder's command names and their
-classes, the configuration each class must follow, which computes need a preload, which
-operands carry local addresses and which commands store to host memory. A target without
-one is a grader error.
-
-The checks, per program:
-
-``decode_clean``          every command uses the accelerator's custom opcode and sends both source registers
-``funct_legal``           every funct is one the RTL decoder accepts (facts: the decoder's funct table)
-``local_address_bounds``  every scratchpad/accumulator access, with the rows (and column blocks) it moves,
-                          stays inside the memory its address selects (facts: memory depths, mesh size)
-``preload_before_compute`` a compute that flips in preloaded weights comes after a preload
-``config_before_use``     each command comes after the configuration it reads (a load after the load
-                          configuration of its own state, a store after the store configuration, ...)
-``fence_before_return``   a fence follows the last command before ``forward()`` returns, and also separates an
-                          accelerator access to host memory from a host access to the same bytes, and a store
-                          from a load of what it wrote (``loads``)
-``output_store_coverage`` accelerator and host stores write every byte of every output, and no store
-                          that touches an output runs past it
-``forbidden_instructions`` no command is one the design forbids a compiler to emit
-                          (``isa.<instruction>.compiler_use``; :mod:`merlin.oot.grading.forbidden`)
-
-A check that cannot be decided (facts lack a bound, a store uses native pooling, ...)
-is reported as not run with its reason, never as a pass. Not ported: the old FileCheck
-over the rendered trace (it asserted the same funct and decode facts as the first two
-checks) and the opening half of the old fence bracket (inputs are in memory before
-``forward()`` is called, and the accelerator's DMA reads memory coherently with the host
-core, so only results need a fence).
+A check that cannot be decided is reported as not run with its reason, never as a pass.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
-import math
 import os
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from merlin.common import cpu_pool
+from merlin.contracts.isa.host import HostMachine
 from merlin.oot import designs
 from merlin.oot.engines import NotMeasured, ToolsMissing, watchdog
-from merlin.oot.grading import forbidden
+from merlin.oot.grading import command_checks, forbidden
 from merlin.oot.grading.input import compile_case
 from merlin.oot.grading.probe import (
     Program,
@@ -84,6 +45,7 @@ from merlin.oot.grading.probe import (
     _run,
     draw,
     eval_seed,
+    kinds_for,
 )
 from merlin.oot.grading.run import (
     Param,
@@ -91,6 +53,8 @@ from merlin.oot.grading.run import (
     _array,
     _grading_artifact,
     default_out,
+    jobs_for,
+    ordered,
     program_inputs,
     prototype,
     signature,
@@ -99,179 +63,19 @@ from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
 
 SCHEMA = "merlin.oot.rocc_trace"
-FACTS_SCHEMA = "merlin.circt_facts"
-PROTOCOL_SCHEMA = "merlin.oot.rtl_checks_protocol"
-PROTOCOL_FILE = "rtl-checks.json"
 NM = "riscv64-unknown-elf-nm"
 CUSTOM = {0x0B: 0, 0x2B: 1, 0x5B: 2, 0x7B: 3}  # RISC-V custom-N major opcodes
 MRET = 0x30200073
-ELEMENT_BYTES = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "f16": 2, "bf16": 2, "f32": 4, "f64": 8}
 NOTE = (
-    "ADVISORY RTL-derived hardware-legality checks over the accelerator command stream forward() issued (recovered "
-    "from a Spike commit log; every bound comes from the target's CIRCT-extracted RTL facts). Does NOT gate "
+    "ADVISORY hardware-legality checks over the accelerator command stream forward() issued (recovered "
+    "from a Spike commit log; every rule and bound comes from the design's spec). Does NOT gate "
     "pass/fail. A clean result means the command stream is hardware-legal, not that the numbers are correct, and no "
     "finding says how a kernel should be scheduled or tiled. A check reported as not run did NOT run and is not a pass."
 )
 
 
-class FactsMissing(ToolsMissing):
-    """No RTL facts, or facts this module cannot read: a grader error, like a missing engine."""
-
-
-# ---- RTL facts --------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class RtlFacts:
-    """The RTL bounds the checks read; ``None`` where the facts do not establish one."""
-
-    path: str
-    sha256: str
-    functs: dict[int, str]  # funct -> decoder name, for every funct the RTL decoder accepts
-    scratchpad_rows: int | None = None
-    accumulator_rows: int | None = None
-    dim: int | None = None  # rows (and columns) of one mesh block
-    input_bytes: int | None = None  # bytes per scratchpad element
-    accumulator_bytes: int | None = None  # bytes per accumulator element
-
-
-def facts_path(given: Path | None, target: str | None = None, design: Path | None = None) -> Path:
-    """``facts.json`` in the ``merlin circt extract`` output directory ``given``, else ``$MERLIN_RTL_FACTS`` for the
-    target's design (environment, the design's ``.env``, the root ``.env``: :func:`merlin.oot.designs.env`)."""
-    where = designs.directory(target, design) if target else None
-    value = str(given) if given else designs.env("MERLIN_RTL_FACTS", where)
-    if not value:
-        raise FactsMissing("no RTL facts: pass --facts or set MERLIN_RTL_FACTS (environment, the design's .env "
-                           "or the root .env)")  # fmt: skip
-    directory = Path(value)
-    if not directory.is_dir():
-        raise FactsMissing(f"RTL facts {directory} are not a merlin circt extract output directory")
-    path = directory / "facts.json"
-    if not path.is_file():
-        raise FactsMissing(f"RTL facts {directory} hold no facts.json")
-    return path
-
-
-def load_facts(path: Path, protocol: Protocol) -> RtlFacts:
-    """Read ``merlin circt extract`` facts (``merlin.circt_facts``)."""
-    raw = path.read_bytes()
-    try:
-        doc = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise FactsMissing(f"RTL facts {path} are not JSON: {exc}") from exc
-    if doc.get("schema") != FACTS_SCHEMA:
-        raise FactsMissing(f"RTL facts {path}: schema {doc.get('schema')!r} is not {FACTS_SCHEMA} (merlin circt "
-                           "extract)")
-    return _circt_facts(doc, str(path), hashlib.sha256(raw).hexdigest(), protocol)
-
-
-def _circt_facts(doc: dict, path: str, digest: str, protocol: Protocol) -> RtlFacts:
-    facts = doc.get("facts") or []
-    functs, rows, widths, dim = {}, {}, {}, None
-    for f in facts:
-        value = f.get("value") or {}
-        if f.get("kind") == "command" and str(f.get("id", "")).endswith(protocol.funct_port):
-            functs = {int(a["value"]): a.get("name") or f"funct {a['value']}" for a in value.get("accepted") or ()}
-        elif f.get("kind") == "storage":
-            for memory, pattern in (
-                ("scratchpad", protocol.scratchpad_path),
-                ("accumulator", protocol.accumulator_path),
-            ):
-                if any(pattern in p for p in value.get("paths") or ()):
-                    rows[memory] = value["instances"] * value["banks"] * value["depth"]
-                    widths[memory] = value["width"]
-        elif f.get("kind") == "compute" and value.get("unit") == protocol.mesh_unit and value.get("shape"):
-            dim = int(value["shape"][0])
-
-    def element(memory: str) -> int | None:
-        width = widths.get(memory)
-        return width // dim // 8 if width and dim and width % (dim * 8) == 0 else None
-
-    return RtlFacts(path, digest, functs, rows.get("scratchpad"), rows.get("accumulator"), dim, element("scratchpad"),
-                    element("accumulator"))  # fmt: skip
-
-
-# ---- the target's command protocol ------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Operand:
-    """A local (scratchpad/accumulator) address in one source register: address bits 31..0, cols 47..32, rows 63..48.
-
-    ``blocks`` names how a transfer wider than one mesh block lays out its column blocks:
-    ``"load"`` at the block stride its configuration sets, ``"store"`` one block of rows apart.
-    """
-
-    register: str
-    blocks: str | None = None
-
-
-@dataclass(frozen=True)
-class Protocol:
-    """How a RoCC accelerator's commands decode: declared per target (``rtl-checks.json``); bounds come from facts."""
-
-    target: str
-    opcode: int
-    classes: dict[str, str]  # RTL decoder name -> command class
-    config_class: str  # the class whose rs1 low bits select what it configures
-    config_types: dict[int, str]
-    transfers: dict[str, tuple[Operand, ...]]  # class -> its local-address operands
-    uses: dict[str, tuple[str, ...]]  # class -> configuration classes its first use must follow
-    strides: dict[str, str]  # block transfer class -> the configuration in its ``uses`` that sets its row stride
-    stores: frozenset[str]  # classes that write host memory
-    loads: frozenset[str]  # classes that read host memory, which only a fence orders after a store
-    unmodelled_stores: frozenset[str]  # classes that write host memory through state these checks do not model
-    preloads: dict[str, str]  # compute class that takes preloaded weights -> the class that preloads them
-    acc_bit: int = 31
-    accumulate_bit: int = 30
-    full_row_bit: int = 29
-    # Where the v1 facts name things (storage instance paths, the mesh's compute unit, the funct port).
-    funct_port: str = "inst_funct"
-    scratchpad_path: str = "/spad_mems_"
-    accumulator_path: str = "/acc_mems_"
-    mesh_unit: str = "MacUnit"
-
-    def label(self, cls: str) -> str:
-        return cls.replace("#", " state ")
-
-    @classmethod
-    def read(cls, path: Path) -> Protocol:
-        """A ``merlin.oot.rtl_checks_protocol`` file; raises FactsMissing when it is not one."""
-        try:
-            raw = json.loads(path.read_text())
-            if raw.get("schema") != PROTOCOL_SCHEMA:
-                raise ValueError(f"schema {raw.get('schema')!r} is not {PROTOCOL_SCHEMA}")
-            names = ("acc_bit", "accumulate_bit", "full_row_bit", "funct_port", "scratchpad_path", "accumulator_path",
-                     "mesh_unit")  # fmt: skip
-            optional = {k: raw[k] for k in names if k in raw}
-            transfers = {c: tuple(Operand(o["register"], o.get("blocks")) for o in ops)
-                         for c, ops in raw["transfers"].items()}  # fmt: skip
-            uses = {c: tuple(v) for c, v in raw["uses"].items()}
-            strides = {}
-            for transfer in (c for c, operands in transfers.items() if any(o.blocks for o in operands)):
-                if len(uses.get(transfer, ())) != 1:
-                    raise ValueError(f"uses must name the one configuration that sets the row stride of {transfer}")
-                strides[transfer], = uses[transfer]
-            return cls(
-                target=raw["target"], opcode=int(raw["opcode"]), classes=dict(raw["classes"]),
-                config_class=raw["config_class"], config_types={int(k): v for k, v in raw["config_types"].items()},
-                transfers=transfers, uses=uses, strides=strides, stores=frozenset(raw["stores"]),
-                loads=frozenset(raw.get("loads") or ()),
-                unmodelled_stores=frozenset(raw.get("unmodelled_stores") or ()),
-                preloads=dict(raw.get("preloads") or {}), **optional,
-            )  # fmt: skip
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise FactsMissing(f"RTL-check protocol {path}: {exc}") from exc
-
-def protocol_for(target: str, design: Path | None = None) -> Protocol:
-    """The target's protocol: ``rtl-checks.json`` in its design; raises FactsMissing when there is none."""
-    found, looked = designs.find(target, PROTOCOL_FILE, design)
-    if found is None:
-        raise FactsMissing(f"no RTL-check protocol for target {target!r}: looked in {', '.join(map(str, looked))}")
-    protocol = Protocol.read(found)
-    if protocol.target != target:
-        raise FactsMissing(f"RTL-check protocol {found} is for {protocol.target}, not {target}")
-    return protocol
+class SpecMissing(ToolsMissing):
+    """The target has no design spec to check against: a grader error, like a missing engine."""
 
 
 # ---- recovering the command stream ------------------------------------------------------------
@@ -345,12 +149,26 @@ def trace_harness(name: str, params: list[Param], inputs: list) -> str:
                                 call=", ".join(p.name for p in params))  # fmt: skip
 
 
-def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: str, *, stack_args=()) -> Trace:
-    """Replay a ``spike -l --log-commits`` log and keep what ``forward`` (entered at ``entry``) did."""
+def load_size(bits: int) -> int | None:
+    """Bytes a scalar RISC-V load reads; None for any other instruction."""
+    if bits & 3 == 3:
+        return 1 << (bits >> 12 & 3) if bits & 0x7F in (0x03, 0x07) and bits >> 12 & 7 != 7 else None
+    kind = bits & 3, bits >> 13 & 7  # compressed: c.fld, c.lw, c.ld and their stack forms
+    return {(0, 1): 8, (0, 2): 4, (0, 3): 8, (2, 1): 8, (2, 2): 4, (2, 3): 8}.get(kind)
+
+
+def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: str, *, stack_args=(),
+              routines: frozenset[int] | None = None) -> Trace:
+    """Replay a ``spike -l --log-commits`` log and keep what ``forward`` (entered at ``entry``) did.
+
+    With the entry points of the compiler's own ``routines``, also keep every load and store of the host, with
+    whether one of those routines made it (``"in_routine"``)."""
     trace = Trace(program)
     regs = [0] * 32
     window = trap = False
     ret, last_bits, ranges = None, 0, []
+    every, leave, kept = routines is not None, None, None  # leave: where the routine being run returns to
+    saved = lambda: [regs[i] for i in (2, 3, 4, 8, 9, *range(18, 28))]  # noqa: E731 - what a callee preserves
     for line in lines:
         if not line.startswith("core"):
             continue
@@ -376,7 +194,7 @@ def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: st
                     trace.error = "forward() is missing addresses for stack arguments"
                     break
                 for p, address in zip(params, addresses, strict=True):
-                    nbytes = p.size * ELEMENT_BYTES.get(p.element, 1)
+                    nbytes = p.size * command_checks.BYTES.get(p.element, 1)
                     trace.params.append({"name": p.name, "element": p.element, "shape": list(p.shape),
                                          "output": p.output, "address": address})  # fmt: skip
                     if p.output:
@@ -387,10 +205,19 @@ def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: st
             if trap:
                 continue
             last_bits, op = bits, bits & 0x7F
+            if every:
+                if pc == leave:
+                    if saved() != kept:
+                        trace.error = f"the device routine that returns to 0x{pc:x} changed a register its caller keeps"
+                    leave = None
+                if leave is None and pc in routines:
+                    leave, kept = regs[1], saved()
+                if leave is not None and op == 0x73 and bits >> 12 & 7:
+                    trace.error = f"a device routine accesses a control register at 0x{pc:x}, so it may behave differently elsewhere"
             if bits & 3 == 3 and op in CUSTOM:
                 trace.events.append({"op": "rocc", "pc": pc, "insn": bits, "rs1": regs[(bits >> 15) & 31],
                                      "rs2": regs[(bits >> 20) & 31]})  # fmt: skip
-            elif op == 0x0F and (bits >> 12) & 7 == 0:
+            elif op == 0x0F and (bits >> 12) & 7 == 0 and bits >> 24 & 15 and bits >> 20 & 15:  # one that orders something
                 trace.events.append({"op": "fence", "pc": pc})
             continue
         if len(tokens) < 3 or not tokens[1].startswith("0x"):
@@ -403,7 +230,16 @@ def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: st
                 addr = int(tokens[i + 1], 16)
                 stored = i + 2 < len(tokens) and tokens[i + 2].startswith("0x")
                 size = (len(tokens[i + 2]) - 2) // 2 if stored else 1
-                if window and not trap and any(lo < addr + size and addr < hi for lo, hi in ranges):
+                if window and not trap and bits & 3 == 3 and bits & 127 in CUSTOM:
+                    # An enabled Spike extension reports DMA bytes on the RoCC commit.
+                    # They belong to the accelerator command, never to a scalar host store.
+                    if every:
+                        trace.events.append({"op": "device_store" if stored else "device_load",
+                                             "pc": pc, "addr": addr, "size": size})
+                elif every and window and not trap:
+                    trace.events.append({"op": "store" if stored else "load", "pc": pc, "addr": addr,
+                                         "size": size if stored else load_size(bits), "in_routine": leave is not None})
+                elif window and not trap and any(lo < addr + size and addr < hi for lo, hi in ranges):
                     trace.events.append({"op": "store", "pc": pc, "addr": addr, "size": size} if stored else
                                         {"op": "load", "pc": pc, "addr": addr})  # fmt: skip
                 i += 3 if stored else 2
@@ -440,6 +276,18 @@ def _trace_symbols(tools: Tools, elf: Path, params: list[Param]) -> tuple[int, l
     return found["forward"], [found[p.name] for p in params[8:]]
 
 
+def functions(tools: Tools, binary: Path) -> dict[str, int]:
+    """The global functions a binary defines."""
+    out = subprocess.run([str(tools.bin / NM), str(binary)], capture_output=True, text=True, check=True).stdout
+    return {row[2]: int(row[0], 16) for row in map(str.split, out.splitlines()) if len(row) == 3 and row[1] in "TW"}
+
+
+def device_routines(tools: Tools, dest: Path, record: dict) -> frozenset[str]:
+    """The routines that came from the compiler under test, when Merlin compiled the host program around them."""
+    device = (record.get("host_compilation") or {}).get("device_artifact")
+    return frozenset(functions(tools, dest / "compile" / device)) if device else frozenset()
+
+
 def spike(tools: Tools) -> Path:
     """Spike and ``nm`` from the toolchain; raises ToolsMissing when either is absent."""
     path = tools.bin / "spike"
@@ -449,437 +297,24 @@ def spike(tools: Tools) -> Path:
     return path
 
 
+def cpu(design) -> str:
+    """Spike's name for the instruction set of the CPU that runs a design's host code."""
+    return f"rv64{HostMachine.extended('imafdc', design.software)}_zicntr_zihpm"
+
+
 def capture(tools: Tools, elf: Path, params: list[Param], program: str, *, timeout_s: float = 300.0,
-            isa: str | None = None) -> Trace:  # fmt: skip
+            isa: str | None = None, routines: frozenset[str] | None = None) -> Trace:  # fmt: skip
     """Stream Spike's commit log and retain the events in ``forward``; raises NotMeasured at the time limit."""
     entry, stack_args = _trace_symbols(tools, elf, params)
+    starts = None if routines is None else frozenset(at for name, at in functions(tools, elf).items() if name in routines)
     command = [str(spike(tools)), "-l", "--log-commits", *([f"--isa={isa}"] if isa else []), str(elf)]
     with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                           errors="replace", env=cpu_pool.child_env()) as proc, watchdog(proc, timeout_s, "spike"):
-        trace = parse_log(proc.stderr, entry, params, program, stack_args=stack_args)
+        trace = parse_log(proc.stderr, entry, params, program, stack_args=stack_args, routines=starts)
         for _ in proc.stderr:
             pass  # Spike can still log its exit path after forward returns.
         proc.wait()
     return trace
-
-
-# ---- decoding ---------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Command:
-    index: int  # position among the commands forward() issued
-    event: int  # position in the trace's events
-    pc: int
-    instruction: int
-    opcode: int
-    funct: int
-    xs1: bool
-    xs2: bool
-    rs1: int
-    rs2: int
-    name: str | None  # the RTL decoder's name for funct, when it accepts it
-    cls: str  # protocol class; CONFIG commands carry what they configure (CONFIG_LD#1, ...)
-
-
-def decode(trace: Trace, facts: RtlFacts, protocol: Protocol) -> list[Command]:
-    commands = []
-    stateful = {config.partition("#")[0] for configs in protocol.uses.values() for config in configs if "#" in config}
-    for e, event in enumerate(trace.events):
-        if event["op"] != "rocc":
-            continue
-        insn = event["insn"]
-        funct, xs1, xs2 = insn >> 25, bool(insn >> 13 & 1), bool(insn >> 12 & 1)
-        name = facts.functs.get(funct)
-        cls = protocol.classes.get(name, name) if name else f"funct {funct}"
-        rs1, rs2 = event["rs1"] if xs1 else 0, event["rs2"] if xs2 else 0  # unsent operands arrive as zero
-        if cls == protocol.config_class:
-            cls = protocol.config_types.get(rs1 & 3, cls)
-            if cls in stateful:
-                cls = f"{cls}#{rs1 >> 3 & 3}"
-        commands.append(Command(len(commands), e, event["pc"], insn, insn & 0x7F, funct, xs1, xs2, rs1, rs2,
-                                name, cls))
-    return commands
-
-
-# ---- the checks -------------------------------------------------------------------------------
-
-
-@dataclass
-class Check:
-    id: str
-    severity: str
-    status: str  # "pass", "fail" or "not_run"
-    message: str
-    expected: object = None
-    got: object = None
-    ratio: float | None = None
-    fix_hint: str | None = None
-    evidence: dict = field(default_factory=dict)
-
-
-def _where(commands: list[Command]) -> list[str]:
-    return [f"#{c.index} {c.cls} @0x{c.pc:x}" for c in commands[:6]]
-
-
-def check_decode_clean(commands: list[Command], facts: RtlFacts, protocol: Protocol) -> Check:
-    cid = "decode_clean"
-    opcode = protocol.opcode  # Rocket decodes the custom opcode, outside the accelerator the facts describe
-    slot = f"custom-{CUSTOM[opcode]}"
-    if not commands:
-        return Check(cid, "error", "fail", "forward() issued no accelerator command", expected=">0 commands", got=0,
-                     fix_hint="lower the program's contractions to the accelerator's RoCC commands")  # fmt: skip
-    wrong_slot = [c for c in commands if c.opcode != opcode]
-    unsent = [c for c in commands if c.opcode == opcode and not (c.xs1 and c.xs2)]
-    if wrong_slot or unsent:
-        parts = []
-        if wrong_slot:
-            slots = sorted({f"custom-{CUSTOM[c.opcode]}" for c in wrong_slot})
-            parts.append(f"{len(wrong_slot)} command(s) on {', '.join(slots)}, which the accelerator does not decode")
-        if unsent:
-            parts.append(f"{len(unsent)} command(s) do not send both source registers (funct3 xs1/xs2 clear)")
-        return Check(cid, "error", "fail", "; ".join(parts), expected=f"{slot} with xs1 and xs2 set",
-                     got=_where(wrong_slot + unsent),
-                     fix_hint=f"issue every command as {slot} with funct3 = 3 (rs1 and rs2 sent); the accelerator "
-                              "reads both operands of every command")  # fmt: skip
-    return Check(cid, "error", "pass", f"all {len(commands)} commands decode on {slot}")
-
-
-def check_funct_legal(commands: list[Command], facts: RtlFacts) -> Check:
-    cid = "funct_legal"
-    if not facts.functs:
-        return Check(cid, "error", "not_run", "the RTL facts give no funct table for the decoder")
-    bad = [c for c in commands if c.funct not in facts.functs]
-    if bad:
-        return Check(cid, "error", "fail",
-                     f"{len(bad)} command(s) use funct {sorted({c.funct for c in bad})}, which the RTL decoder does "
-                     "not accept", expected=f"funct in {sorted(facts.functs)}", got=_where(bad),
-                     fix_hint="use only functs in the RTL decoder's table")  # fmt: skip
-    return Check(cid, "error", "pass", "every funct is one the RTL decoder accepts")
-
-
-def _garbage(addr: int, protocol: Protocol, data_bits: int) -> bool:
-    """The no-op local address: the protocol's accumulator, accumulate and full-row flags and every row bit set."""
-    flags = (1 << protocol.acc_bit) | (1 << protocol.accumulate_bit) | (1 << protocol.full_row_bit)
-    low = (1 << (data_bits + 1)) - 1  # the row field and the garbage bit above it
-    return addr & flags == flags and addr & low == low
-
-
-def _row_bits(rows: int) -> int:
-    return max(1, (rows - 1).bit_length())
-
-
-def check_local_address_bounds(commands: list[Command], facts: RtlFacts, protocol: Protocol) -> Check:
-    cid = "local_address_bounds"
-    spad, acc, dim = facts.scratchpad_rows, facts.accumulator_rows, facts.dim
-    if not spad or not acc:
-        return Check(cid, "error", "not_run", "the RTL facts give no scratchpad or accumulator depth")
-    spad_mask, acc_mask = (1 << _row_bits(spad)) - 1, (1 << _row_bits(acc)) - 1
-    data_bits = max(_row_bits(spad), _row_bits(acc))
-    data_mask = (1 << data_bits) - 1
-    block_stride: dict[str, int] = {}
-    over, alias, empty, unresolved, n = [], [], [], [], 0
-    reach = {"scratchpad": 0, "accumulator": 0}
-    for c in commands:
-        if c.cls in protocol.strides.values():
-            block_stride[c.cls] = c.rs1 >> 16 & 0xFFFF
-        for operand in protocol.transfers.get(c.cls, ()):
-            value = c.rs1 if operand.register == "rs1" else c.rs2
-            addr, cols, rows = value & 0xFFFFFFFF, value >> 32 & 0xFFFF, value >> 48 & 0xFFFF
-            if _garbage(addr, protocol, data_bits):
-                continue
-            n += 1
-            if rows == 0:
-                if operand.blocks:
-                    empty.append(c)
-                continue
-            extent = rows
-            if operand.blocks and dim and cols > dim:
-                if operand.blocks == "load":
-                    config = protocol.strides[c.cls]
-                    if config not in block_stride:
-                        unresolved.append(c)
-                        continue
-                    stride = block_stride[config]
-                else:
-                    stride = dim
-                extent = (math.ceil(cols / dim) - 1) * stride + rows
-            if addr >> protocol.acc_bit & 1:
-                memory, depth, mask = "accumulator", acc, acc_mask
-            else:
-                memory, depth, mask = "scratchpad", spad, spad_mask
-            row = addr & mask
-            if (addr & data_mask) & ~mask:
-                alias.append(c)
-            reach[memory] = max(reach[memory], row + extent)
-            if row + extent > depth:
-                over.append((c, memory, row, row + extent))
-    if not n:
-        return Check(cid, "error", "pass", "no command carries a local address")
-    problems = []
-    if over:
-        worst = {m: max(end for _c, mm, _r, end in over if mm == m) for m in {m for _c, m, _r, _e in over}}
-        problems += [
-            f"{m} access reaches row {end} of {spad if m == 'scratchpad' else acc}" for m, end in worst.items()
-        ]
-    if alias:
-        problems.append(f"{len(alias)} accumulator address(es) set row bits beyond its depth, which the RTL drops "
-                        "(the access aliases a lower row)")  # fmt: skip
-    if empty:
-        problems.append(f"{len(empty)} move(s) encode zero rows")
-    if problems:
-        bad = [c for c, *_ in over] + alias + empty
-        return Check(cid, "error", "fail", "local address out of bounds: " + "; ".join(problems),
-                     expected={"scratchpad_rows": spad, "accumulator_rows": acc},
-                     got={"scratchpad_max_row_exclusive": reach["scratchpad"],
-                          "accumulator_max_row_exclusive": reach["accumulator"], "commands": _where(bad)},
-                     fix_hint="keep every local access, with the rows and column blocks it moves, inside the "
-                              "RTL-derived memory depth")  # fmt: skip
-    if unresolved:
-        return Check(cid, "error", "not_run", f"{len(unresolved)} block move(s) come before any load configuration "
-                     "of their state, so their block stride is unknown", got=_where(unresolved))  # fmt: skip
-    return Check(cid, "error", "pass", f"all {n} local addresses stay inside their memory",
-                 evidence={"scratchpad_max_row_exclusive": reach["scratchpad"],
-                           "accumulator_max_row_exclusive": reach["accumulator"]})  # fmt: skip
-
-
-def check_preload_before_compute(commands: list[Command], protocol: Protocol) -> Check:
-    cid = "preload_before_compute"
-    if not protocol.preloads:
-        return Check(cid, "error", "not_run", "the protocol names no compute that takes preloaded weights")
-    first: dict[str, Command] = {}
-    for c in commands:
-        first.setdefault(c.cls, c)
-    met = []
-    for compute, staging in protocol.preloads.items():
-        used, preload = first.get(compute), first.get(staging)
-        if used is None:
-            met.append(f"no {compute} is issued")
-            continue
-        if preload is None or preload.index > used.index:
-            where = "none is issued" if preload is None else f"the first is #{preload.index}"
-            return Check(cid, "error", "fail", f"{compute} #{used.index} is not preceded by a {staging} ({where})",
-                         expected=f"{staging} before {compute}", got=_where([used]),
-                         fix_hint=f"issue {staging} (the weights to flip in) before {compute}")  # fmt: skip
-        met.append(f"{staging} #{preload.index} precedes the first {compute} #{used.index}")
-    return Check(cid, "error", "pass", "; ".join(met))
-
-
-def check_config_before_use(commands: list[Command], protocol: Protocol) -> Check:
-    cid = "config_before_use"
-    first: dict[str, int] = {}
-    for c in commands:
-        first.setdefault(c.cls, c.index)
-    problems, hints = [], []
-    for use, configs in protocol.uses.items():
-        if use not in first:
-            continue
-        for config in configs:
-            if first.get(config, math.inf) > first[use]:
-                problems.append(f"{protocol.label(use)} #{first[use]} reads configuration no "
-                                f"{protocol.label(config)} has written yet")  # fmt: skip
-                hints.append(f"{protocol.label(config)} before the first {protocol.label(use)}")
-    if problems:
-        return Check(
-            cid,
-            "error",
-            "fail",
-            "; ".join(problems),
-            expected="configuration before use",
-            got=f"{len(problems)} use(s) before configuration",
-            fix_hint="issue " + " and ".join(hints),
-        )
-    return Check(cid, "error", "pass", "every configuration is written before a command reads it")
-
-
-class _HostMemory:
-    """The host memory that commands may still be using: every row they access, until a fence."""
-
-    LINE = 64
-
-    def __init__(self, facts: RtlFacts, protocol: Protocol):
-        self.facts, self.protocol = facts, protocol
-        self.config: dict[str, Command] = {}
-        self.writing: dict[int, list] = {}
-        self.reading: dict[int, list] = {}
-
-    def fence(self) -> None:
-        self.writing, self.reading = {}, {}
-
-    def rows(self, c: Command) -> list[tuple[int, int]]:
-        """The bytes ``c`` certainly accesses. Native pooling changes a store's shape, so there these are the first
-        element. A load into the accumulator reads wide elements unless its configuration says that they are narrow."""
-        config = self.config.get(self.protocol.strides.get(c.cls))
-        local, cols, rows = c.rs2 & 0xFFFFFFFF, c.rs2 >> 32 & 0xFFFF, c.rs2 >> 48 & 0xFFFF
-        store = c.cls in self.protocol.stores
-        if store and config is not None and config.rs1 >> 4 & 3:
-            cols, rows = 1, 1
-        wide = local >> self.protocol.full_row_bit & 1 if store else config is not None and not config.rs1 >> 2 & 1
-        full = local >> self.protocol.acc_bit & 1 and wide
-        width = cols * ((self.facts.accumulator_bytes if full else self.facts.input_bytes) or 1)
-        stride = config.rs2 & 0xFFFFFFFF if config is not None else 0
-        return [(c.rs1 + row * stride, c.rs1 + row * stride + width) for row in range(rows)] if width else []
-
-    @classmethod
-    def user(cls, pending: dict, rows) -> Command | None:
-        """The command in ``pending`` that uses a byte of ``rows``."""
-        return next((c for start, end in rows for line in range(start // cls.LINE, (end - 1) // cls.LINE + 1)
-                     for low, high, c in pending.get(line, ()) if low < end and start < high), None)
-
-    def issue(self, c: Command) -> Command | None:
-        """Track ``c``, and return the unfinished store whose bytes it loads."""
-        if c.cls in self.protocol.strides.values():
-            self.config[c.cls] = c
-        stores = c.cls in self.protocol.stores - self.protocol.unmodelled_stores
-        if not stores and c.cls not in self.protocol.loads:
-            return None
-        rows = self.rows(c)
-        found = None if stores else self.user(self.writing, rows)
-        for start, end in rows:
-            for line in range(start // self.LINE, (end - 1) // self.LINE + 1):
-                (self.writing if stores else self.reading).setdefault(line, []).append((start, end, c))
-        return found
-
-
-def check_fence_before_return(trace: Trace, commands: list[Command], facts: RtlFacts, protocol: Protocol) -> Check:
-    cid = "fence_before_return"
-    if not trace.returned:
-        return Check(cid, "error", "not_run", "forward() did not return in the trace")
-    if not commands:
-        return Check(cid, "error", "pass", "no accelerator command to fence")
-    by_event = {c.event: c for c in commands}
-    memory = _HostMemory(facts, protocol)
-    hazards, reloads = [], []
-    for e, event in enumerate(trace.events):
-        if event["op"] == "fence":
-            memory.fence()
-        elif e in by_event:
-            if store := memory.issue(by_event[e]):
-                reloads.append((by_event[e], store))
-        else:
-            rows = [(event["addr"], event["addr"] + event.get("size", 1))]
-            if store := memory.user(memory.writing, rows):
-                hazards.append((event, f"{store.cls} #{store.index} may still be storing"))
-            elif event["op"] == "store" and (load := memory.user(memory.reading, rows)):
-                hazards.append((event, f"{load.cls} #{load.index} may still be loading"))
-    last = commands[-1]
-    fenced = any(ev["op"] == "fence" for ev in trace.events[last.event + 1 :])
-    problems = []
-    if not fenced:
-        problems.append(f"no fence follows the last command (#{last.index} {last.cls}) before forward() returns")
-    if hazards:
-        event, use = hazards[0]
-        problems.append(f"{len(hazards)} host access(es) to memory that {use} (first at pc 0x{event['pc']:x}), "
-                        "with no fence between")  # fmt: skip
-    if reloads:
-        load, store = reloads[0]
-        problems.append(f"{len(reloads)} command(s) load host memory that an earlier command may still be storing "
-                        f"(first {load.cls} #{load.index} after {store.cls} #{store.index}), with no fence between")  # fmt: skip
-    if problems:
-        return Check(cid, "error", "fail", "; ".join(problems),
-                     expected="a fence after the last command, and between two accesses to the same host memory when "
-                              "a command makes the first one",
-                     got={"fence_after_last_command": fenced, "host_accesses_during_commands": len(hazards),
-                          "loads_during_stores": len(reloads)},
-                     fix_hint="RoCC commands complete asynchronously: issue a RISC-V fence after the last command, "
-                              "before the host uses memory that a command accesses, and before a command loads what "
-                              "another one stored")  # fmt: skip
-    return Check(cid, "error", "pass", "a fence follows the last command and every access that must wait for one")
-
-
-def check_output_store_coverage(trace: Trace, commands: list[Command], facts: RtlFacts, protocol: Protocol) -> Check:
-    cid = "output_store_coverage"
-    outputs = [p for p in trace.params if p["output"]]
-    if not trace.returned:
-        return Check(cid, "warn", "not_run", "forward() did not return in the trace")
-    if not outputs:
-        return Check(cid, "warn", "not_run", "forward() has no outputs")
-    unmodelled = sorted({c.cls for c in commands if c.cls in protocol.unmodelled_stores})
-    if unmodelled:
-        return Check(cid, "warn", "not_run", f"{', '.join(unmodelled)} store through loop state these checks do not "
-                     "model, so the stored footprint is unknown")  # fmt: skip
-    if facts.input_bytes is None or facts.accumulator_bytes is None:
-        return Check(cid, "warn", "not_run", "the RTL facts give no scratchpad or accumulator element width")
-    by_event = {c.event: c for c in commands}
-    segments: list[tuple[int, str, int, int]] = []  # (event, label, start, end) of every stored byte range
-    pitch, unconfigured = {}, []  # configuration class -> (row stride, native pooling)
-    for e, event in enumerate(trace.events):
-        c = by_event.get(e)
-        if event["op"] == "store":
-            # One instruction can write different outputs across executions.
-            segments.append((e, f"host @0x{event['pc']:x}", event["addr"], event["addr"] + event["size"]))
-        elif c is not None and c.cls in protocol.strides.values():
-            pitch[c.cls] = c.rs2 & 0xFFFFFFFF, bool(c.rs1 >> 4 & 3)
-        elif c is not None and c.cls in protocol.stores:
-            stride, pooled = pitch.get(protocol.strides.get(c.cls), (None, False))
-            if pooled:
-                return Check(cid, "warn", "not_run", f"{c.cls} #{c.index} stores with native pooling, whose "
-                             "footprint these checks do not model")  # fmt: skip
-            if stride is None:
-                unconfigured.append(c)
-                continue
-            local, cols, rows = c.rs2 & 0xFFFFFFFF, c.rs2 >> 32 & 0xFFFF, c.rs2 >> 48 & 0xFFFF
-            full = local >> protocol.acc_bit & 1 and local >> protocol.full_row_bit & 1
-            width = cols * (facts.accumulator_bytes if full else facts.input_bytes)
-            segments += [(e, f"#{c.index}", c.rs1 + r * stride, c.rs1 + r * stride + width) for r in range(rows)]
-    if unconfigured:
-        return Check(cid, "warn", "not_run", f"{len(unconfigured)} store(s) come before any store configuration, "
-                     "so their row pitch is unknown", got=_where(unconfigured))  # fmt: skip
-    parts, report, ratios = [], {}, []
-    for p in outputs:
-        size = ELEMENT_BYTES[p["element"]]
-        lo, n = p["address"], math.prod(p["shape"]) * size
-        hi = lo + n
-        written = bytearray(n)
-        touching, outside = {}, set()  # stores that write this output, and stores that write outside it
-        for event, label, start, end in segments:
-            if start < hi and lo < end:
-                written[max(start, lo) - lo : min(end, hi) - lo] = b"\x01" * (min(end, hi) - max(start, lo))
-                touching[event] = label
-            if start < lo or end > hi:
-                outside.add(event)
-        past = [touching[event] for event in sorted(touching.keys() & outside)]
-        missing = [i for i in range(n // size) if 0 in written[i * size : (i + 1) * size]]
-        covered = n // size - len(missing)
-        ratios.append(covered / (n // size))
-        report[p["name"]] = {"elements": n // size, "covered": covered, "stores_past_extent": sorted(past)[:8]}
-        if missing or past:
-            cols = p["shape"][-1] if p["shape"] else 1
-            first = [divmod(i, cols) for i in missing[:4]]
-            text = f"{p['name']} {list(p['shape'])}: {covered} of {n // size} elements stored"
-            if missing:
-                text += f" (first unstored at [row, col] {', '.join(map(str, map(list, first)))})"
-            if past:
-                text += f"; {len(past)} store(s) run past its end ({', '.join(sorted(past)[:4])})"
-            parts.append(text)
-    if parts:
-        return Check(cid, "warn", "fail", "outputs not exactly covered: " + "; ".join(parts),
-                     expected="every output element stored, no store past an output's extent", got=report,
-                     ratio=round(min(ratios), 4),
-                     fix_hint="store every output element through that output's pointer, within its extent; an "
-                              f"{facts.accumulator_bytes * 8}-bit result needs full accumulator rows (address bit "
-                              f"{protocol.full_row_bit} set), else each element is stored as "
-                              f"{facts.input_bytes * 8} bits")  # fmt: skip
-    return Check(cid, "warn", "pass", f"all {len(outputs)} output(s) are exactly covered by stores", got=report,
-                 ratio=1.0)  # fmt: skip
-
-
-def screen(trace: Trace, facts: RtlFacts, protocol: Protocol, policy=None) -> list[Check]:
-    """Every check on one program's trace; with ``policy`` (:func:`merlin.oot.grading.forbidden.load`),
-    also the design's forbidden instructions."""
-    commands = decode(trace, facts, protocol)
-    checks = [
-        check_decode_clean(commands, facts, protocol),
-        check_funct_legal(commands, facts),
-        check_local_address_bounds(commands, facts, protocol),
-        check_preload_before_compute(commands, protocol),
-        check_config_before_use(commands, protocol),
-        check_fence_before_return(trace, commands, facts, protocol),
-        check_output_store_coverage(trace, commands, facts, protocol),
-    ]
-    if policy is not None:
-        checks.append(forbidden.rtl_check(commands, checks, policy))
-    return checks
 
 
 # ---- running programs -------------------------------------------------------------------------
@@ -890,9 +325,9 @@ class ProgramChecks:
     program: str
     family: str
     shape: dict[str, int]
-    checks: list[Check] = field(default_factory=list)
+    checks: list[command_checks.Check] = field(default_factory=list)
     error: str = ""  # why no trace was taken (compile, link, the trace itself)
-    not_measured: bool = False  # the clock stopped the trace: no rule was checked, and no gate may pass
+    not_measured: bool = False  # the clock stopped the trace
     commands: int = 0
     trace: str | None = None
 
@@ -901,11 +336,11 @@ class ProgramChecks:
 class Report:
     target: str
     seed: int
-    facts: RtlFacts
     programs: list[dict] = field(default_factory=list)
     results: list[ProgramChecks] = field(default_factory=list)
     build_error: str | None = None
     out: str = ""
+    unverified: dict[str, str] = field(default_factory=dict)  # passes that no program showed right or wrong: why
 
 
 def rtl_checks(
@@ -919,57 +354,97 @@ def rtl_checks(
     timeout_s: float = 300.0,
     max_dim: int = 16,
     isa: str | None = None,
-    facts: Path | None = None,
     tools: Tools | None = None,
     design: Path | None = None,
+    passes: bool = False,
 ) -> Report:
-    """Compile ``count`` fresh programs, trace each one's command stream on Spike and run every check on it."""
+    """Compile ``count`` fresh programs, trace each one's command stream on Spike and run every check on it.
+
+    ``passes`` also compares each program with and without every pass (:mod:`merlin.oot.grading.pass_checks`)."""
     manifest = load(repo)
     plan = resolve(repo)
-    protocol = protocol_for(manifest.target, design)
-    rtl = load_facts(facts_path(facts, manifest.target, design), protocol)
+    described = command_checks.load(manifest.target, design)
+    if described is None:
+        raise SpecMissing(f"no design spec for target {manifest.target!r}; pass --design or set {designs.ENV}")
     policy = forbidden.load(manifest.target, design)
     tools = tools or Tools.find(repo=repo)
     spike(tools)  # raises ToolsMissing before any work
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
+    programs = draw(count, seed, kinds=kinds_for(families, manifest), max_dim=max_dim, unit=manifest.target,
                     manifest=manifest, design=design)
+    if passes and {"matmul", "dispatch"} & set(families or manifest.accepts):
+        from merlin.oot.grading.pass_checks import chosen
+
+        programs += chosen(described)
     out = (out or default_out("rtl-checks", seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    report = Report(manifest.target, seed, rtl, [p.describe() for p in programs], out=str(out))
+    report = Report(manifest.target, seed, [p.describe() for p in programs], out=str(out))
     jail = _jail(()) if sandbox else None
     env = tools.compile_env()
     if manifest.build:
-        report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
+        with cpu_pool.slot(label="build compiler"):
+            report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
         if report.build_error:
             return report
-    for index, program in enumerate(programs):
-        result = ProgramChecks(program.name, program.family, program.shape)
-        try:
-            trace = _trace(repo, manifest.compile, plan, program, index, seed, out / program.name, tools=tools,
-                           timeout_s=timeout_s, jail=jail, env=env, isa=isa)  # fmt: skip
-        except NotMeasured as exc:
-            trace, result.not_measured = f"trace: {exc}", True
-        if isinstance(trace, str):
-            result.error = trace
-        else:
-            result.trace = str(out / program.name / "trace.json")
-            Path(result.trace).write_text(json.dumps(trace.to_json()) + "\n")
-            if trace.error and not trace.events:
-                result.error = f"trace: {trace.error}"
+
+    def one(index):
+        program = programs[index]
+        with cpu_pool.slot(label=f"rtlchecks {program.name}"):
+            result = ProgramChecks(program.name, program.family, program.shape)
+            try:
+                trace = _trace(repo, manifest.compile, plan, program, index, seed, out / program.name, described, tools=tools,
+                               timeout_s=timeout_s, jail=jail, env=env, isa=isa)  # fmt: skip
+            except NotMeasured as exc:
+                trace, result.not_measured = f"trace: {exc}", True
+            if isinstance(trace, str):
+                result.error = trace
             else:
-                result.checks = screen(trace, rtl, protocol, policy)
-                result.commands = sum(e["op"] == "rocc" for e in trace.events)
-                if trace.error:
-                    result.checks.insert(0, Check("trace", "error", "fail", trace.error))
-        report.results.append(result)
+                result.trace = str(out / program.name / "trace.json")
+                Path(result.trace).write_text(json.dumps(trace.to_json()) + "\n")
+                if trace.error and not trace.events:
+                    result.error = f"trace: {trace.error}"
+                else:
+                    elf = out / program.name / f"{program.name}.trace.elf"
+                    result.checks = [*command_checks.screen(described, trace, policy),
+                                     command_checks.transfer_limits(described, trace),
+                                     command_checks.program_result(described, program.text, elf)]
+                    result.commands = sum(e["op"] == "rocc" for e in trace.events)
+                    if trace.error:
+                        result.checks.insert(0, command_checks.Check("trace", "error", "fail", trace.error))
+        return result
+
+    report.results = ordered(one, range(len(programs)), jobs_for(len(programs)))
+    if passes:
+        from merlin.oot.grading.pass_checks import check_passes
+
+        found, report.unverified = check_passes(repo, programs, described, seed, out / "passes", tools=tools,
+                                                timeout_s=timeout_s, jail=jail, env=env, isa=isa)
+        for result, check in zip(report.results, found, strict=True):
+            result.checks.append(check)
     return report
 
 
-def _trace(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
-           timeout_s: float, jail, env, isa) -> Trace | str:  # fmt: skip
+def _trace(repo, command, plan, program: Program, index: int, seed: int, dest: Path, design, *, tools: Tools,
+           timeout_s: float, jail, env, isa, every: bool = False) -> Trace | str:  # fmt: skip
     """Compile ``program``, link it into a trace harness and capture its trace; a string says what failed."""
-    work = Path(tempfile.mkdtemp(prefix="merlin-oot-rtl-"))
+    elf = build(repo, command, plan, program, index, seed, dest, tools=tools, timeout_s=timeout_s, jail=jail, env=env)
+    if isinstance(elf, str):
+        return elf
+    record = json.loads((dest / "compile" / "compile.json").read_text())
+    try:
+        return capture(tools, elf, signature(program.text), program.name, timeout_s=timeout_s, isa=isa or cpu(design),
+                       routines=device_routines(tools, dest, record) if every else None)
+    except NotMeasured:
+        raise
+    except ValueError as exc:
+        return f"trace: {exc}"
+
+
+def build(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, timeout_s: float,
+          jail, env) -> Path | str:  # fmt: skip
+    """Compile ``program`` and link it into a trace harness: the ELF, or a string that says what failed. The object file
+    that the compiler produced and the linker's map stay beside it, as ``.o`` and ``.map``."""
+    work = Path(tempfile.mkdtemp(prefix="merlin-oot-"))
     try:
         source, compiled = work / f"{program.name}.mlir", work / "out"
         compiled.mkdir()
@@ -981,30 +456,33 @@ def _trace(repo, command, plan, program: Program, index: int, seed: int, dest: P
         shutil.copytree(compiled, dest / "compile")
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    return linked(repo, plan.manifest.target, program, index, seed, dest, tools=tools, env=env)
+
+
+def linked(repo, target, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, env) -> Path | str:
+    """Link what the compiler left of ``program`` in ``dest / "compile"`` into a trace harness, as :func:`build` says."""
     record = json.loads((dest / "compile" / "compile.json").read_text())
     params = signature(program.text)
     try:
         artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
     except ValueError as exc:
         return f"link: {exc}"
-    inputs = program_inputs(program, params, plan.manifest.target, env, seed, index)
+    inputs = program_inputs(program, params, target, env, seed, index)
     (dest / "trace.c").write_text(trace_harness(program.name, params, inputs))
     elf = dest / f"{program.name}.trace.elf"
-    error = tools.link([dest / "trace.c", artifact], elf, link_inputs=libraries)
-    if error:
-        return f"link: {error}"
-    try:
-        return capture(tools, elf, params, program.name, timeout_s=timeout_s, isa=isa)
-    except NotMeasured:
-        raise
-    except ValueError as exc:
-        return f"trace: {exc}"
+    made = elf.with_suffix(".o")
+    if artifact.suffix == ".o":
+        shutil.copyfile(artifact, made)
+    elif (done := subprocess.run([str(tools.cc), *tools.cflags, "-c", str(artifact), "-o", str(made)], capture_output=True, text=True)).returncode:
+        return f"link: {done.stderr[-2000:]}"
+    error = tools.link([dest / "trace.c", made], elf, link_inputs=libraries, map_file=elf.with_suffix(".map"))
+    return f"link: {error}" if error else elf
 
 
 # ---- the verdict ------------------------------------------------------------------------------
 
 
-def _detail(check: Check) -> str:
+def _detail(check: command_checks.Check) -> str:
     if check.status == "not_run":
         return f"not run: {check.message}"
     if check.status == "pass":
@@ -1048,25 +526,25 @@ def verdict(report: Report) -> dict:
     return {
         "passed": bool(checks) and all(c["passed"] for c in checks), "advisory": True, "summary": summary,
         "checks": checks, "not_measured": not_measured, "seed": report.seed, "programs": report.programs,
-        "rtl_checks": [redact(r) for r in report.results], "rtl_checks_note": NOTE,
+        "rtl_checks": [redact(r) for r in report.results], "rtl_checks_note": NOTE, "unverified_passes": report.unverified,
         "metrics": {"findings": findings, "not_run": not_run,
                     "commands_by_program": {r.program: r.commands for r in report.results if not r.error}},
-        "facts": {"path": report.facts.path, "sha256": report.facts.sha256},
     }  # fmt: skip
 
 
-#: The rules :func:`screen` checks, by id: what ``--gate`` may name.
-RULES = ("decode_clean", "funct_legal", "local_address_bounds", "preload_before_compute", "config_before_use",
-         "fence_before_return", "output_store_coverage", "forbidden_instructions")  # fmt: skip
+RULES = (*command_checks.RULES, "pass_results")  # what ``--gate`` may name
 
 
 def gated(result: dict, gate: tuple[str, ...], *, advisory: bool = True) -> dict:
-    """``result`` (:func:`verdict`) as a gating verdict: it fails exactly when a rule in ``gate`` reports a finding.
+    """``result`` (:func:`verdict`) as a gating verdict: it fails when a rule in ``gate`` reports a finding, or
+    when a program could not be checked at all (no build, no trace, or nothing drawn), or when a gated rule
+    applied to no program.
 
     The other rules stay advisory: listed (``advisory`` true) or left out (false: an agent run below the
-    tier's ``--min-level``, which gets the gated rules only). A gated rule that could not run (no trace,
-    an undecidable case) is listed as not run and fails nothing, except a trace the clock stopped: a compiler
-    whose program loops forever looks the same, so it never passes.
+    tier's ``--min-level``, which gets the gated rules only). A gated rule that the spec cannot decide for
+    one program is counted as undecided. An explicitly required whole-program proof must succeed
+    on every program. ``decided`` gives each gated
+    rule's passed, failed and undecided programs, so a tier that passes without deciding shows it.
     """
 
     def rule(check: dict) -> str:
@@ -1074,12 +552,43 @@ def gated(result: dict, gate: tuple[str, ...], *, advisory: bool = True) -> dict
 
     keep = [c for c in result["checks"] if advisory or rule(c) in gate or "/" not in c["name"] or rule(c) == "trace"]
     findings = [c for c in keep if rule(c) in gate and not c["passed"] and not c["detail"].startswith("not run:")]
+    missing = [c for c in keep if c["name"] == "build" or rule(c) == "trace"]
+    absent = sorted(set(gate) - {rule(c) for c in keep})  # a rule no program was asked about has checked nothing
+    states = {name: Counter("undecided" if c["detail"].startswith("not run:") else "passed" if c["passed"] else "failed"
+                            for c in keep if rule(c) == name) for name in gate}
+    undecided = sum(count["undecided"] for count in states.values())
     others = sum(not c["passed"] and not c["detail"].startswith("not run:") and rule(c) not in gate for c in keep)
     summary = (f"RTL checks: {len(findings)} gating finding(s) ({', '.join(gate)}) over {len(result['programs'])} "
-               f"program(s)" + (f", {others} advisory finding(s) in the other rules" if advisory else "")
+               f"program(s), {len(missing)} not checked, {undecided} undecided"
+               + (f", never applied: {', '.join(absent)}" if absent else "")
+               + (f", passes not verified: {', '.join(result['unverified_passes'])}" if result.get("unverified_passes") else "")
+               + (f", {others} advisory finding(s) in the other rules" if advisory else "")
                + f" (seed {result['seed']}){_unmeasured(result['not_measured'])}")  # fmt: skip
-    return {**result, "passed": not findings and not result["not_measured"], "advisory": False, "gate": list(gate),
-            "summary": summary, "checks": keep}  # fmt: skip
+    complete = True
+    if "program_result" in gate:
+        required = {p["name"] for p in result["programs"]}
+        proofs = Counter(c["name"].rsplit("/", 1)[0] for c in keep if rule(c) == "program_result"
+                         and c["passed"] and not c["detail"].startswith("not run:"))
+        complete = bool(required) and len(required) == len(result["programs"]) and proofs == Counter(required)
+        if not complete:
+            summary += ", whole-program proof incomplete"
+    # The agent verdict parser treats each entry in checks as a required
+    # pass. Preserve advisory and undecided findings separately, even for a
+    # successful tier. Required whole-program evidence stays fail closed.
+    required_checks, observations = [], []
+    for check in keep:
+        name = rule(check)
+        if (check["name"] == "build" or name == "trace"
+                or (name in gate and (name == "program_result" or not check["detail"].startswith("not run:")))):
+            required_checks.append(check)
+        else:
+            observations.append(check)
+    passed = complete and bool(required_checks) and not findings and not missing and not absent
+    return {**result, "passed": passed, "advisory": False, "gate": list(gate),
+            "decided": {name: {k: count[k] for k in ("passed", "failed", "undecided")} for name, count in states.items()},
+            "summary": summary, "checks": required_checks,
+            "observations": observations,
+            "metrics": {**result.get("metrics", {}), "undecided": undecided, "advisory_findings": others}}
 
 
 def granted_level() -> int | None:
@@ -1094,22 +603,15 @@ def granted_level() -> int | None:
 
 __all__ = [
     "NOTE",
-    "Check",
-    "FactsMissing",
-    "Protocol",
     "RULES",
     "Report",
-    "RtlFacts",
     "Trace",
     "capture",
-    "decode",
     "gated",
     "granted_level",
-    "load_facts",
     "parse_log",
-    "protocol_for",
     "rtl_checks",
-    "screen",
+    "spike",
     "trace_harness",
     "verdict",
 ]

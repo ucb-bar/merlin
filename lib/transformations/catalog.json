@@ -1,0 +1,687 @@
+{
+  "schema": "merlin.lib.catalog",
+  "entries": [
+    {
+      "id": "mean.to_dot",
+      "contract": {
+        "precondition": "Static trailing spatial axes and identical rounded bytes over the full input range",
+        "storage": "one signed byte per reduction element and one accumulator bias",
+        "expected_effect": "replace floating reduction and requantization with a biased dot",
+        "possible_cost": "low column utilization and extra transfers"
+      },
+      "family": "global",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.global_opt.quantized_mean:rewrite_module",
+      "checker": "merlin.compiler.pipeline:check",
+      "proof": "checked",
+      "test": "tests/unit/compiler/pipeline/test_quantized_mean.py::test_spatial_mean_becomes_one_biased_dot",
+      "relieves": ["movement"],
+      "when": "Inspect host reductions between byte regions. Compare the complete program after placement.",
+      "effect": "Forms a standard signed dot with a column of ones. The original reduction stays in place when the FP32 error bound crosses a rounding boundary."
+    },
+    {
+      "id": "layout.propagate",
+      "contract": {
+        "precondition": "Consumers agree on the permutation and padding",
+        "storage": "tensor strides and packed tiles",
+        "expected_effect": "fewer materialized transposes",
+        "possible_cost": "strided access or repacking"
+      },
+      "family": "global",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.global_opt.layout.propagation:rewrite_module",
+      "checker": "merlin.compiler.pipeline:check",
+      "proof": "checked",
+      "test": "tests/unit/compiler/pipeline/test_pipeline.py::test_transforms_run_in_plan_order_and_are_checked_each",
+      "relieves": ["movement"],
+      "when": "Select it in plan.json when transposes or layout changes sit between pointwise operations, slices or reductions and the contraction that demands a layout.",
+      "effect": "Carries the demanded permutation through those operations and cancels transposes that meet, so fewer layout copies reach the device; the interpreter checks the program bit for bit after the pass."
+    },
+    {
+      "id": "move.split_rows",
+      "contract": {
+        "precondition": "Every piece is legal and covers the original interval once",
+        "storage": "transfer rows and bank boundaries",
+        "expected_effect": "requests fit the mover limits",
+        "possible_cost": "more requests and setup"
+      },
+      "family": "common",
+      "requires": [],
+      "any": ["explicit_dma"],
+      "needs": ["transfers.*.load.max_row_bytes", "transfers.*.store.max_row_bytes"],
+      "interface": "mlir",
+      "call": "merlin.compiler.target.common.movement.rows:split_rows",
+      "checker": "merlin.compiler.target.common.movement.rows:check_rows",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_movement_rows.py::test_every_design_gets_the_fewest_legal_rows[eight-row-transfers]",
+      "transfer": "tests/unit/compiler/target/test_movement_rows.py::test_every_design_gets_the_fewest_legal_rows",
+      "relieves": [],
+      "when": "Use it on MLIR with memref.dma_start and memref.dma_wait when a transfer may be longer than one command row of the data mover, or before raising a row length.",
+      "effect": "Splits each transfer into the fewest rows that satisfy the mover's length, size, address and local-row rules in its direction, gives each row a completion tag and keeps no more in flight than the mover has channels. The checker replays both programs and requires the same bytes and the same order of accesses. A length that is not a whole number of size units is refused: pad it first."
+    },
+    {
+      "id": "contract.accumulate",
+      "contract": {
+        "precondition": "The reduction and accumulator precision permit continuation",
+        "storage": "partial sums",
+        "expected_effect": "fewer partial-sum round trips",
+        "possible_cost": "longer accumulator occupancy"
+      },
+      "family": "common",
+      "requires": [],
+      "any": ["accumulator", "register_file"],
+      "needs": ["mappings.*.partials.live_tiles", "mappings.*.partials.continues"],
+      "interface": "mlir",
+      "call": "merlin.compiler.target.common.contraction.accumulate:accumulate",
+      "checker": "merlin.compiler.target.common.contraction.accumulate:check_accumulation",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_contraction_accumulate.py::test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact[transposed-two-live]",
+      "transfer": "tests/unit/compiler/target/test_contraction_accumulate.py::test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact",
+      "relieves": ["movement"],
+      "when": "Use it on static linalg.generic matrix products larger than the unit's tile, above all when K spans several tiles and partial sums would otherwise be read out and added again.",
+      "effect": "Tiles the product, chains the K steps of each output tile through the unit's own partial sums and interleaves as many output tiles as it holds, so they share each weight tile. The body is copied, so any number format works. With several mappings, name the one a product uses in its merlin.mapping attribute."
+    },
+    {
+      "id": "contract.rotate_slots",
+      "contract": {
+        "precondition": "Each prior reader completes before its slot is overwritten",
+        "storage": "weight slots and accumulators",
+        "expected_effect": "alternating owners with completed reuse",
+        "possible_cost": "more live slots and waits"
+      },
+      "family": "common",
+      "requires": ["register_file", "software_hazards"],
+      "any": [],
+      "needs": ["mappings.*.timing.first_result_cycles", "mappings.*.timing.weight_read_cycles"],
+      "interface": "mlir",
+      "level": "commands",
+      "call": "merlin.compiler.target.common.contraction.slots:rotate_slots",
+      "checker": "merlin.compiler.lower.checks:check_schedules",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_contraction_slots.py::test_rotation_is_shorter_and_still_correct[mxu0_matmul-shape0-482]",
+      "relieves": ["waiting", "movement"],
+      "when": "Use it on the commands level of a unit that keeps weights and sums in numbered slots and needs explicit waits, when a product spans more than one tile.",
+      "effect": "Loads and fills the next tile while the current one computes, using every weight slot and accumulator in turn. It times each order the slots allow with the design's own cycle counts, keeps the shortest and rewrites the waits."
+    },
+    {
+      "id": "config.elide",
+      "contract": {
+        "precondition": "Every written field already has the requested value",
+        "storage": "configuration registers",
+        "expected_effect": "fewer setters",
+        "possible_cost": "additional control flow"
+      },
+      "family": "common",
+      "requires": [],
+      "any": ["rocc", "mmio_csr"],
+      "call": "merlin.compiler.target.common.loops.configuration:eliminate_redundant_configuration",
+      "checker": "merlin.compiler.target.common.loops.configuration:verify_configuration_rewrite",
+      "proof": "lean:proved",
+      "lean": "target.common.loops.configuration",
+      "test": "tests/unit/compiler/target/test_configuration_elision.py::test_redundant_setters_are_removed_and_the_rewrite_is_verified",
+      "transfer": "tests/unit/compiler/target/test_configuration_described.py::test_the_design_s_own_description_lets_the_passes_remove_its_repeated_settings",
+      "relieves": ["issue"],
+      "when": "Use it on a straight-line kernel whose configuration commands rewrite persistent fields to values they already hold; supply a ConfigurationAdapter that decodes each call's reads, writes and clobbers from its actual operands. Where the hardware resolves hazards, described_configuration(design) in the same module builds that adapter from the design's own description of its commands.",
+      "effect": "Drops a pure, ordered configuration write only when every field it writes already holds that value; unknown or unordered calls are barriers that forget all state. The checker rebuilds the omissions from the output alone, and the Lean proof covers every pair it accepts."
+    },
+    {
+      "id": "config.hoist_loops",
+      "contract": {
+        "precondition": "The loop runs and its invariant setters commute with entry effects",
+        "storage": "configuration registers",
+        "expected_effect": "fewer executed setters",
+        "possible_cost": "longer configuration lifetime"
+      },
+      "family": "common",
+      "requires": [],
+      "any": ["rocc", "mmio_csr"],
+      "call": "merlin.compiler.target.common.loops.configuration_loops:hoist_loop_configuration",
+      "checker": "merlin.compiler.target.common.loops.configuration_loops:verify_loop_configuration_rewrite",
+      "proof": "lean:proved",
+      "lean": "target.common.loops.configuration_loops",
+      "test": "tests/unit/compiler/target/test_configuration_loops.py::test_nested_loops_never_assume_unknown_initial_state",
+      "transfer": "tests/unit/compiler/target/test_configuration_described.py::test_the_design_s_own_description_lets_the_passes_remove_its_repeated_settings",
+      "relieves": ["issue"],
+      "when": "Use it when a counted loop re-issues the same configuration writes every iteration and nothing in the loop, nested loops included, writes those fields; supply the same ConfigurationAdapter as for config.elide.",
+      "effect": "Moves an ordered prefix of pure configuration writes in front of a loop that runs at least once, and never a setter that mentions the loop variable. The checker rebuilds the moved prefix from the output alone and refuses a prefix longer than the body; the Lean proof covers every pair it accepts. Prefer it to the hoist_config primitive."
+    },
+    {
+      "id": "config.counted_cleanup",
+      "contract": {
+        "precondition": "Every reaching iteration supplies the same state",
+        "storage": "configuration registers",
+        "expected_effect": "fewer setters on counted paths",
+        "possible_cost": "specialized prologue"
+      },
+      "family": "common",
+      "requires": [],
+      "any": ["rocc", "mmio_csr"],
+      "call": "merlin.compiler.target.common.loops.configuration_loops:eliminate_counted_configuration",
+      "checker": "merlin.compiler.target.common.loops.configuration_loops:verify_counted_configuration_rewrite",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_counted_configuration_cleanup.py::test_intact_nested_loop_indices_and_complete_observations",
+      "transfer": "tests/unit/compiler/target/test_configuration_described.py::test_the_design_s_own_description_lets_the_passes_remove_its_repeated_settings",
+      "relieves": ["issue"],
+      "when": "Use it after config.hoist_loops, on loop nests whose later iterations re-write configuration that the previous iteration left in place.",
+      "effect": "Drops a setter inside a counted loop only when every iteration that reaches it already holds the value; unknown or clobbering calls keep the setter. Its verifier checks every run; it has no Lean model yet."
+    },
+    {
+      "id": "storage.temporaries",
+      "contract": {
+        "precondition": "Private copies agree and overlapping lifetimes have disjoint allocations",
+        "storage": "local allocations",
+        "expected_effect": "fewer copies or lower peak address",
+        "possible_cost": "bank contention"
+      },
+      "family": "common",
+      "requires": [],
+      "any": ["scratchpad", "accumulator", "register_file"],
+      "call": "merlin.compiler.target.common.storage.temporaries:allocate_temporary_storage",
+      "checker": "merlin.compiler.target.common.storage.temporaries:verify_temporary_storage",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_private_copy_elimination.py::test_forwarding_can_make_an_otherwise_infeasible_allocation_fit",
+      "relieves": ["movement"],
+      "when": "Use it when a kernel's temporaries do not fit local storage at fixed addresses, or when exact private copies lengthen lifetimes; supply decoded per-call storage effects and the bank layout.",
+      "effect": "Forwards exact private copies, places temporaries with disjoint lifetimes at shared addresses and rewrites the calls; returns None when nothing fits so the caller keeps its route. An independent dataflow check verifies the realized kernel."
+    },
+    {
+      "id": "completion.fuse_streams",
+      "contract": {
+        "precondition": "Each stream preserves order and observes its required drains",
+        "storage": "independent stream buffers",
+        "expected_effect": "interleaved streams with the same completion edges",
+        "possible_cost": "queue pressure"
+      },
+      "family": "common",
+      "requires": [],
+      "any": ["queued_dependency", "explicit_dma"],
+      "call": "merlin.compiler.target.common.loops.completion_events:fuse_completion_streams",
+      "checker": "merlin.compiler.target.common.loops.completion_events:verify_stream_fusion",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_completion_streams.py::test_independent_streams_fuse_and_revalidate",
+      "relieves": ["waiting"],
+      "when": "Use it when two adjacent counted loops each carry their own completion tokens over the same extent and touch disjoint storage, so their transfers and consumers can interleave.",
+      "effect": "Zips the two recurrences into one counted loop, keeping each stream's command order and every drain; the cross-stream reordering is admitted only when the supplied effect envelopes commute, and a separate check then compares the result with the original: the same commands, the same waits, and nothing moved past a command it depends on."
+    },
+    {
+      "id": "dense.reuse_operands",
+      "contract": {
+        "precondition": "The retained operand is invariant and survives through its last consumer",
+        "storage": "scratchpad",
+        "expected_effect": "fewer input bytes with equal logical coverage",
+        "possible_cost": "more live rows",
+        "observation": {
+          "metric": "bytes",
+          "direction": "decrease"
+        }
+      },
+      "cca": {"observations": ["operand_residency", "resident_operand"], "probe": "fewer_requested_input_bytes"},
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "needs": [],
+      "interface": "mlir",
+      "level": "commands",
+      "call": "merlin.compiler.target.systolic.dense.passes:reuse_operands",
+      "checker": "merlin.compiler.lower.checks:check_schedules",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_products.py::test_each_pass_changes_only_the_commands_it_is_for",
+      "relieves": ["movement"],
+      "when": "Use it first on the commands level, when a product is larger than one block, so the same operand block is loaded again for the next output block.",
+      "effect": "Moves the loads of the operand that stays the same out of the loop that repeats them, and runs K outermost so weight tiles can stay in the unit."
+    },
+    {
+      "id": "dense.reuse_array",
+      "contract": {
+        "precondition": "Following products use the same weight tile without clobber",
+        "storage": "array weights",
+        "expected_effect": "more products per fresh weight",
+        "possible_cost": "loop interchange and setup",
+        "observation": {
+          "metric": "fresh",
+          "direction": "decrease"
+        }
+      },
+      "cca": {"observations": ["array_residency"], "probe": "more_products_per_weight_load"},
+      "family": "systolic",
+      "requires": ["weight_stationary"],
+      "any": [],
+      "needs": [],
+      "interface": "mlir",
+      "level": "commands",
+      "call": "merlin.compiler.target.systolic.dense.passes:reuse_array",
+      "checker": "merlin.compiler.lower.checks:check_schedules",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_products.py::test_each_pass_changes_only_the_commands_it_is_for",
+      "relieves": ["issue"],
+      "when": "Use it after dense.reuse_operands when M spans several tiles: every product otherwise reloads the weight tile the unit already holds.",
+      "effect": "Loads each weight tile into the unit for the first left tile only; the following products reuse it."
+    },
+    {
+      "id": "dense.widen_loads",
+      "contract": {
+        "precondition": "Joined transfers cover adjacent tiles with compatible strides and limits",
+        "storage": "transfer windows",
+        "expected_effect": "fewer requests for equal bytes",
+        "possible_cost": "larger live bands",
+        "observation": {
+          "metric": "loads",
+          "direction": "decrease",
+          "preserve": [
+            "bytes"
+          ]
+        }
+      },
+      "cca": {"observations": ["grouped_transfer", "transfer_width"], "probe": "fewer_requests_same_bytes"},
+      "family": "systolic",
+      "requires": ["explicit_dma"],
+      "any": [],
+      "needs": ["transfers.*.load.max_row_bytes"],
+      "interface": "mlir",
+      "level": "commands",
+      "call": "merlin.compiler.target.systolic.dense.passes:widen_loads",
+      "checker": "merlin.compiler.lower.checks:check_schedules",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_products.py::test_each_pass_changes_only_the_commands_it_is_for",
+      "relieves": ["issue", "movement"],
+      "when": "Use it on the commands level when the data mover accepts rows longer than one tile.",
+      "effect": "Joins loads of neighbouring whole tiles into one, up to the design's longest row, and joins the tiles left over. A partial tile keeps its own load."
+    },
+    {
+      "id": "dense.overlap_loads",
+      "contract": {
+        "precondition": "Moved loads dominate their uses without overwriting live rows",
+        "storage": "scratchpad windows",
+        "expected_effect": "smaller input prefix before compute",
+        "possible_cost": "more sites, setup or queue pressure",
+        "observation": {
+          "metric": "first_compute.known_bytes",
+          "direction": "decrease",
+          "costs": [
+            "loads",
+            "bytes"
+          ],
+          "tradeoff": "prefix_traffic_tradeoff"
+        }
+      },
+      "cca": {"observations": ["load_issue_order"], "probe": "smaller_first_compute_prefix"},
+      "family": "systolic",
+      "requires": ["explicit_dma"],
+      "any": [],
+      "needs": [],
+      "interface": "mlir",
+      "level": "commands",
+      "call": "merlin.compiler.target.systolic.dense.passes:overlap_loads",
+      "checker": "merlin.compiler.lower.checks:check_schedules",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_products.py::test_each_pass_changes_only_the_commands_it_is_for",
+      "relieves": ["waiting"],
+      "when": "Use it last on the commands level, when the unit waits for loads: for a whole block before its first product, or for the next tile between two products.",
+      "effect": "Joins a loop of loads with the loop of products after it, then issues each tile's load one step earlier, so it runs while the products before it compute. The same commands run in another order."
+    },
+    {
+      "id": "dense.stage_weights",
+      "contract": {
+        "precondition": "Independent K slots, one M tile, matching producers and readers, no explicit completion edges",
+        "storage": "two disjoint weight banks with capacity for all reduction slots",
+        "expected_effect": "more weight bank switches at equal requests, bytes and product order",
+        "possible_cost": "larger issue prefix, paired loop body and more live rows",
+        "observation": {
+          "metric": "weight_staging.band_sequence.changes",
+          "direction": "increase",
+          "preserve": [
+            "loads",
+            "bytes",
+            "product_order",
+            "weight_staging.rows_per_band",
+            "weight_staging.request_order",
+            "weight_staging.requests"
+          ]
+        }
+      },
+      "cca": {"observations": ["operand_staging"], "probe": "interleaved_weight_banks"},
+      "family": "systolic",
+      "requires": ["explicit_dma"],
+      "any": [],
+      "needs": [],
+      "interface": "mlir",
+      "level": "commands",
+      "call": "merlin.compiler.target.systolic.dense.weight_staging:stage_weights",
+      "checker": "merlin.compiler.lower.checks:check_schedules",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_weight_staging.py::test_paired_weight_staging[70]",
+      "relieves": ["waiting"],
+      "when": "Use it after dense.overlap_loads on a single M tile, when loading the next weights disturbs the current product. Requires two private RHS banks.",
+      "effect": "Alternates the row banks of successive K slices and keeps the order of all commands. Check emitted placement and time the same input. Pairing can increase code size and live rows."
+    },
+    {
+      "id": "dense.compact",
+      "contract": {
+        "precondition": "The chosen block fits all operand and output stores",
+        "storage": "scratchpad and accumulator",
+        "expected_effect": "bounded panel footprint",
+        "possible_cost": "more loop iterations"
+      },
+      "cca": {"observations": ["tile_traversal"], "probe": "different_product_order"},
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.dense.compact:schedule_compact_dense",
+      "checker": "merlin.compiler.target.systolic.dense.verification:verify_compact_dense",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_compact_dense.py::test_reference_counted_encoding_preserves_dense_operands",
+      "relieves": [],
+      "when": "Start here for an integer contraction: it is the base counted schedule every panel and residency entry consumes.",
+      "effect": "Chooses a block that fits the operand and accumulator stores, emits counted load, preload, compute and store loops, and verifies the actual calls symbolically against the source contraction."
+    },
+    {
+      "id": "dense.panel_pipeline",
+      "contract": {
+        "precondition": "Panel reuse respects read, write and completion hazards",
+        "storage": "two reduction windows",
+        "expected_effect": "overlapping issue intervals with valid reuse",
+        "possible_cost": "additional panel storage"
+      },
+      "cca": {"observations": ["alternating_storage"], "probe": "interleaved_slot_lifetimes"},
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.pipeline:schedule_dense_panel_pipeline",
+      "checker": "merlin.compiler.target.systolic.panels.verification:verify_dense_panel_pipeline",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_panel_pipeline.py::test_symbolic_epoch_can_issue_more_than_sixty_four_commands_with_small_pending_queues",
+      "relieves": ["waiting"],
+      "when": "Use it when operand loads can overlap compute through two operand windows and a typed schedule plan states the block, layout, pipeline and loop decisions.",
+      "effect": "Builds the two-window reduction panel with counted loops and checks the actual effects (read-after-write and write-after-read through every reader, serial projection equal); on refusal it emits nothing."
+    },
+    {
+      "id": "dense.m_panels",
+      "contract": {
+        "precondition": "Every row panel uses the same unmodified right operand",
+        "storage": "retained weights",
+        "expected_effect": "fewer repeated weight requests",
+        "possible_cost": "longer weight residency"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.pipeline:schedule_dense_m_panels",
+      "checker": "merlin.compiler.target.systolic.panels.verification:verify_dense_panel_pipeline",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_m_panels.py::test_tail_panels_keep_complete_outputs_and_expose_their_extra_rhs_reload",
+      "relieves": ["movement"],
+      "when": "Use it when the right-hand operand for one output column width fits locally and several row panels reuse it.",
+      "effect": "Stages the right-hand operand once outside the row panels of one counted invocation; with no row count given it proposes the largest legal panel, a capacity choice rather than a measured winner."
+    },
+    {
+      "id": "dense.panel_epochs",
+      "contract": {
+        "precondition": "All reductions retain their original dependencies across the merged epoch",
+        "storage": "partial sums and completion queues",
+        "expected_effect": "fewer drains",
+        "possible_cost": "queue backpressure"
+      },
+      "cca": {"observations": ["fence_spacing"], "probe": "different_sync_count"},
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.epochs:schedule_dense_panel_epochs",
+      "checker": "merlin.compiler.target.systolic.panels.verification:verify_dense_panel_pipeline",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_panel_epochs.py::test_issued_budgets_bound_merged_epochs",
+      "relieves": ["waiting"],
+      "when": "Use it on an already checked panel schedule when the target's ordering law (local read-after-write, ordered accumulator writes, result visibility, finite queue progress) is declared.",
+      "effect": "Merges the reduction steps of each output block into one epoch and removes the drains between them; a drain stays unless every flag that would remove it is backed, and the merged schedule must keep the serial projection."
+    },
+    {
+      "id": "dense.readout_overlap",
+      "contract": {
+        "precondition": "The finalized output has compatible readout and no pending write",
+        "storage": "output accumulator",
+        "expected_effect": "readouts among later products",
+        "possible_cost": "writeback contention"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.readouts:schedule_dense_readout_overlap",
+      "checker": "merlin.compiler.target.systolic.panels.verification:verify_dense_panel_pipeline",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_readout_overlap.py::test_actual_counted_pair_odd_group_tails_and_full_source_proof",
+      "relieves": ["waiting"],
+      "when": "Use it on a checked segmented schedule when finished accumulator tiles can be read out while the next group computes into disjoint accumulator space.",
+      "effect": "Overlaps readout of finished tiles with compute for unbiased raw or uniform readouts with narrow transfers; refusal keeps the original readout."
+    },
+    {
+      "id": "dense.ready_readout",
+      "contract": {
+        "precondition": "The tile is finalized and has a valid store destination",
+        "storage": "accumulator owners",
+        "expected_effect": "earlier readout of finished tiles",
+        "possible_cost": "issue fragmentation"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.ready_schedule:schedule_dense_ready_readout",
+      "checker": "merlin.compiler.target.systolic.panels.verification:_verify_dense_epochs",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_ready_input_bias.py::test_bias_completion_and_original_varying_readouts_survive_pending_input[shape0]",
+      "relieves": ["waiting"],
+      "when": "Use it on a checked segmented or full-reduction schedule when each accumulator tile can be read out at its final reduction step.",
+      "effect": "Moves each readout to the final compute and store frontier of its tile while keeping original ownership and reduction order; refusal keeps the original readout."
+    },
+    {
+      "id": "dense.pipeline",
+      "contract": {
+        "precondition": "The selected pipeline checks every product, consumer and completion",
+        "storage": "operand panels and output tiles",
+        "expected_effect": "smaller issue gaps",
+        "possible_cost": "extra buffers and setup"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.ready_schedule:schedule_dense_pipeline",
+      "checker": "merlin.compiler.target.systolic.dense.verification:verify_compact_dense",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_automatic_dense_panels.py::test_automatic_dense_panels_use_checked_storage_and_issue_geometry",
+      "relieves": [],
+      "when": "Use it as the single entry for one source-bound dense decision: it dispatches to the compact, panel, segmented, epoch and readout consumers named by the plan.",
+      "effect": "Runs the selected consumer through its own checked owner; with automatic_panels it compares two-window schedules within a proof budget and otherwise keeps the compact planner."
+    },
+    {
+      "id": "dense.segmented_pipeline",
+      "contract": {
+        "precondition": "Each segment preserves the K chain and observable stores",
+        "storage": "retained operands and segments",
+        "expected_effect": "fewer repeated transfers",
+        "possible_cost": "segment boundaries"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.segmented_pipeline:schedule_dense_segmented_pipeline",
+      "checker": "merlin.compiler.target.systolic.panels.segmented_pipeline:verify_dense_segmented_pipeline",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_segmented_pipeline.py::test_full_k_rhs_lookahead_runs_the_independent_original_integer_executor",
+      "relieves": ["waiting", "movement"],
+      "when": "Use it when the reduction is too long for one panel and a retained operand can be pipelined across reduction segments.",
+      "effect": "Emits segmented reductions with a retained operand and mixed epochs, and checks every source product and tail against the original executor."
+    },
+    {
+      "id": "dense.segmented_tile_loads",
+      "contract": {
+        "precondition": "Each wide segment projects to the same scalar tiles",
+        "storage": "transfer bands",
+        "expected_effect": "fewer segmented loads",
+        "possible_cost": "tail fragmentation"
+      },
+      "family": "systolic",
+      "requires": ["explicit_dma"],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.segmented_pipeline:admit_segmented_tile_loads",
+      "checker": "merlin.compiler.target.systolic.panels.segmented_pipeline:verify_dense_segmented_pipeline",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_segmented_loop_transforms.py::test_segmented_wide_loads_keep_combined_law_and_check_every_actual_band",
+      "relieves": ["issue", "movement"],
+      "when": "Use it after dense.segmented_pipeline when adjacent tile rows can be merged into wider strided transfers; supply the band encoder and its projection.",
+      "effect": "Replaces tile-width loads with wide bands and projects every actual band back to its scalar tile address before the unchanged segmented checks run; refusal keeps the tile-width loads."
+    },
+    {
+      "id": "dense.panel_tile_loads",
+      "contract": {
+        "precondition": "Wide panel accesses preserve all dependencies and drains",
+        "storage": "panel bands",
+        "expected_effect": "fewer panel loads",
+        "possible_cost": "additional live rows"
+      },
+      "family": "systolic",
+      "requires": ["explicit_dma"],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.tile_loads:admit_panel_tile_loads",
+      "checker": "merlin.compiler.target.systolic.panels.verification:verify_dense_panel_pipeline",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_panel_tile_loads.py::test_actual_wide_panel_keeps_source_products_drains_and_all_bands",
+      "relieves": ["issue", "movement"],
+      "when": "Use it after a checked panel schedule when contiguous columns can be loaded into strided local tile rows by one wide command; supply the band encoder and its projection.",
+      "effect": "Checks the final wide command's complete effects before emission and keeps source products and drains; it does not check a per-command byte limit, so bound the band width from the design's transfer limit yourself."
+    },
+    {
+      "id": "dense.row_join",
+      "contract": {
+        "precondition": "Rows share compatible reduction and readout contracts",
+        "storage": "row tile",
+        "expected_effect": "fewer repeated column loads",
+        "possible_cost": "larger output tile"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.shared_operands.row_join:schedule_dense_row_join",
+      "checker": "merlin.compiler.target.systolic.panels.verification:verify_dense_panel_pipeline",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_row_join.py::test_joined_rows_keep_original_abi_fold_full_k_and_split_readouts",
+      "relieves": ["movement"],
+      "when": "Use it on one placed shared right-operand dispatch whose member row intervals fit one physical row tile.",
+      "effect": "Joins the members into one row tile that stays live across the counted column loop, each column tile staging a disjoint full-reduction stripe, and keeps the original ABI; refusal keeps the shared right-operand route."
+    },
+    {
+      "id": "dense.shared_lhs_group",
+      "contract": {
+        "precondition": "Members use the same unmodified left operand",
+        "storage": "shared left panel",
+        "expected_effect": "fewer left requests",
+        "possible_cost": "group storage and longer lifetime"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.shared_operands.shared_lhs:schedule_compact_dense_group",
+      "checker": "merlin.compiler.target.systolic.shared_operands.shared_lhs_checks:verify_compact_dense_group",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_compact_dense_group.py::test_missing_law_full_k_capacity_and_unknown_completion_fall_back",
+      "relieves": ["movement"],
+      "when": "Use it when several contractions read the same left operand and their right operands and accumulators get distinct windows.",
+      "effect": "Chooses and checks one bounded full-reduction group that loads the shared left operand once for every member; missing retention law or capacity falls back with nothing emitted."
+    },
+    {
+      "id": "dense.shared_rhs",
+      "contract": {
+        "precondition": "Members use the same unmodified right operand",
+        "storage": "shared right panel",
+        "expected_effect": "fewer weight requests",
+        "possible_cost": "group storage and longer lifetime"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.shared_operands.shared_rhs:schedule_dense_shared_rhs",
+      "checker": "merlin.compiler.target.systolic.shared_operands.shared_rhs_checks:verify_dense_shared_rhs",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_shared_rhs.py::test_unknown_epoch_premise_keeps_safe_drains_without_losing_reuse",
+      "relieves": ["movement"],
+      "when": "Use it when sibling integer products share one complete right operand and are zero-seeded with square primitive tiles.",
+      "effect": "Composes the block, retention and epoch entries so the shared right operand is loaded once for all siblings, then checks the effects; unsupported capacity returns None for the original route."
+    },
+    {
+      "id": "dense.shared_rhs_panels",
+      "contract": {
+        "precondition": "Full and tail panels preserve each member's output",
+        "storage": "shared weight panels",
+        "expected_effect": "bounded static sites across panels",
+        "possible_cost": "tail code"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.shared_operands.shared_rhs:schedule_dense_shared_rhs_panels",
+      "checker": "merlin.compiler.target.systolic.shared_operands.shared_rhs_checks:verify_dense_shared_rhs",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_shared_rhs.py::test_rhs_panel_loop_grows_iterations_without_growing_static_calls",
+      "relieves": ["movement"],
+      "when": "Use it instead of dense.shared_rhs when the shared right operand does not fit whole but a full-reduction column panel of it does.",
+      "effect": "Emits one verified loop body for all full column panels plus a separate tail, so more panels add trips, not code; it keeps raw accumulator-width outputs."
+    },
+    {
+      "id": "dense.array_retention",
+      "contract": {
+        "precondition": "The preloaded weights remain live across later row iterations",
+        "storage": "array weights",
+        "expected_effect": "fewer fresh preloads",
+        "possible_cost": "peeled iteration"
+      },
+      "family": "systolic",
+      "requires": ["weight_stationary"],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.panels.array_retention:propose_dense_array_retention",
+      "checker": "merlin.compiler.target.systolic.panels.array_retention:verify_dense_array_retention",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_dense_array_retention.py::test_actual_counted_first_and_remaining_preserve_tails_products_and_completion",
+      "relieves": ["movement"],
+      "when": "Use it on a checked schedule when consecutive row tiles reuse the stationary operand already held in the array.",
+      "effect": "Splits the row loop into a first iteration that preloads and remaining iterations that reuse the array-resident operand, removing their reloads; refusal keeps the original reloads."
+    },
+    {
+      "id": "conv.rhs_residency",
+      "contract": {
+        "precondition": "Every window uses the same packed weights and readout policy",
+        "storage": "filter rows",
+        "expected_effect": "fewer filter loads",
+        "possible_cost": "less space for image rows"
+      },
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.convolution.choices:plan_convolution_rhs_residency",
+      "checker": "merlin.compiler.target.systolic.convolution.choices:verify_resident_weights",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_spatial_producer.py::test_resident_weights_are_checked_against_the_original_products[False]",
+      "relieves": ["movement"],
+      "when": "Use it for a convolution whose weights are immutable and fit the operand store beside the input rows.",
+      "effect": "Places the weights once for the whole invocation, reusing the dense right-operand capacity owner; returns None when they do not fit, leaving the ordinary weight path."
+    },
+    {
+      "id": "spatial.grouped_rolling_window",
+      "contract": {
+        "precondition": "Adjacent windows share rows and every live row fits in the ring",
+        "storage": "image ring",
+        "expected_effect": "fewer transport fences",
+        "possible_cost": "more ring storage"
+      },
+      "cca": {"observations": ["rolling_window"], "probe": "fewer_fences_larger_ring"},
+      "family": "systolic",
+      "requires": [],
+      "any": [],
+      "call": "merlin.compiler.target.systolic.spatial.rolling_window:materialize_grouped_rolling_window",
+      "checker": "merlin.compiler.target.systolic.spatial.rolling_window:verify_grouped_rolling_window",
+      "proof": "checked",
+      "test": "tests/unit/compiler/schedule/test_rolling_cli.py::test_rolling_cli_checks_the_saved_plan_and_actual_payload",
+      "relieves": ["movement"],
+      "when": "Use it for a windowed operator whose input rows can be staged as a rolling window shared by several output rows.",
+      "effect": "Stages the union of input rows once per output-row group, awaits once and completes before reuse, without materializing the full window matrix; the caller still binds consumer semantics and issue laws."
+    }
+  ]
+}

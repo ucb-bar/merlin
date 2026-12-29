@@ -22,6 +22,13 @@
       "tree": "2187581e175ce9c6675e1e95aabf37a27716069e",
       "role": "optimized backend and exact measured configuration reference"
     },
+    "gemmini-rolling-verifier": {
+      "repository": "https://github.com/ucb-bar/gemmini-mlir.git",
+      "branch": "refactor/incremental-migration",
+      "commit": "56db305e6eded630d0f3bff613766e6f1d76102e",
+      "tree": "2f5b8387989e6d978afbff168eae415fe534007a",
+      "role": "verification/rolling_commands.py, independent command replay for the bundled design"
+    },
     "gemmini-refactored": {
       "repository": "https://github.com/ucb-bar/gemmini-mlir.git",
       "branch": "refactor/architecture",
@@ -46,8 +53,8 @@
     "model2mlir-frontend": {
       "repository": "https://github.com/lorenshung/model2MLIR.git",
       "branch": "refactor/incremental-migration",
-      "commit": "95578652c92fa472f2fd5a32caaaf1c4a9bef056",
-      "tree": "63a3113827e6fe50ab636e6b3f8030b7f9a7d59d",
+      "commit": "6e3b6f980b91c6253a1a635e1e5e4db028b8c69f",
+      "tree": "925f4459dc750fe27e7d0d15d7a517a45c7817e8",
       "role": "capture producer for src/merlin/compiler/frontend (m2m.bundle)"
     },
     "lean-mlir": {
@@ -141,10 +148,10 @@
       "role": "Original reference_hw quantizer, model47 integer arithmetic and native phase exporter for the Atlas experiments"
     },
     "atlas-functional-model": {
-      "repository": "https://github.com/ucb-ee194-tapeout/npu_model.git",
-      "commit": "b97b2f5a97e432141c4ef8504bec396651d77a8f",
-      "tree": "dbc20dff9df7a45bcfeb6cb7af1ced11c2e4c451",
-      "role": "Physical instruction definitions and functional model used by the qualified Atlas execution backend"
+      "repository": "https://github.com/ucb-ee194-tapeout/penguin-perfmodel.git",
+      "commit": "6184baa9c659e76b5cc6c053dfd2dac0b04f77b9",
+      "tree": "bba29ba8a83b162149a1156808e8091d54da958a",
+      "role": "Atlas functional and performance reference model (Rust, built with rtl-numerics) used by the Atlas execution backend"
     }
   },
   "integration_status": "The model2MLIR frontend and Atlas OOT compiler are integrated locally. The complete TinyLlama prefill and decode, SmolVLA action trajectory and ResNet-50 classification runs reproduce independent quantized outputs on their recorded inputs. Dataset-level quality and board performance require separate evaluation."

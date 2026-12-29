@@ -1,0 +1,259 @@
+"""A three-slot sequencer and asymmetric tiles independent of the bundled designs."""
+
+from dataclasses import replace
+
+import pytest
+
+from merlin.contracts.formulas import Formula, Symbols
+from merlin.contracts.isa.contraction import (
+    ElementWidths,
+    Panel,
+    PanelLoads,
+    TiledProduct,
+)
+from merlin.contracts.isa.effect_expression import Expr
+from merlin.contracts.isa.effects import footprint
+from merlin.contracts.isa.equations import Equations, LoopInputs
+from merlin.contracts.isa.rocc import (
+    Command,
+    InstructionCatalog,
+    SourceRegisters,
+    bits,
+    word,
+)
+from merlin.contracts.isa.rocc_binding import settings
+from merlin.contracts.isa.sequence import Sequence, Setup, invalidates
+from merlin.contracts.isa.spatial import PoolWindow
+from merlin.contracts.isa.stencil import (
+    Bias,
+    FilterPlane,
+    ImagePlane,
+    Pooling,
+    Sampling,
+    Stencil,
+)
+from merlin.contracts.isa.traversal import ProductStages, TileGrid
+from merlin.contracts.iteration import MATMUL
+
+v = Symbols()
+stages = ProductStages("CAPTURE", "DOT", "AGAIN")
+
+
+def value(expr, **env):
+    return Expr(str(expr), set(env))(env)
+
+
+def test_launch_scope_and_decoder_names_are_checked():
+    class Layout:
+        rocc = word(0x0B)
+        SET = Command(4, rs1=(bits("size", 4, 0),))
+        AUX = Command(5, rs1=(bits("size", 4, 0),))
+        START = Command(6, SourceRegisters())
+        COPY = Command(7, SourceRegisters(), rtl="BURST")
+
+    isa = InstructionCatalog(encoding=Layout())
+    group = isa.sequencer(launch=Layout.START, slots=3)
+    group.setting(Layout.AUX, "Set secondary size")
+    group.setting(Layout.SET, "Choose the size")
+    group(Layout.START, "Launch")
+    assert isa.aliases == {"BURST": "COPY"}
+
+    class Scan(Sequence):
+        command = "START"
+        setup = Setup(primary="SET", secondary="AUX")
+        source = "Example"
+        when = v.length > 0
+        constants = Equations()
+        counts = Equations(stages.uniform(v.length, Formula.constant(2)), BURST=v.words)
+        overwrites = invalidates((v.SET, 1))
+
+        def inputs(self):
+            sizes = self.registers.primary
+            return LoopInputs(shape={"length": sizes.size})
+
+        def equations(self):
+            return Equations(words=v.length * 2)
+
+        def reads(self):
+            return footprint()
+
+        def writes(self):
+            return footprint()
+
+    scan = Scan(isa)
+    assert str(scan.registers.secondary.size) == "AUX.size"
+    with pytest.raises(ValueError, match="duplicate"):
+        Setup(Scan.setup, duplicate="SET")
+    with pytest.raises(AttributeError, match="setup port"):
+        _ = scan.registers.unknown
+    launch = scan.expand()
+    assert launch.expansion(isa.controllers["START"], stages)["slots"] == 3
+    assert str(launch.inputs.shape["length"]) == "SET.size"
+    assert value(launch.counts["BURST"], words=8) == 8
+    with pytest.raises(ValueError, match="no such field"):
+        _ = scan.registers.primary.sizes
+    with pytest.raises(ValueError, match="distinct setup"):
+        settings(isa, "START", "COPY")
+    with pytest.raises(ValueError, match="repeated"):
+        invalidates((v.SET, 1), (v.SET, v.write))
+
+    class Collision:
+        rocc = word(0x0B)
+        RIGHT = Command(1, SourceRegisters(), rtl="LEFT")
+        LEFT = Command(2, SourceRegisters())
+
+    with pytest.raises(ValueError, match="ambiguous RTL"):
+        _ = InstructionCatalog(encoding=Collision()).aliases
+
+
+def test_product_counts_and_addresses_keep_different_guards():
+    port = Panel("X", v.src, v.pitch, v.local_pitch, v.skip, 2)
+    loop = TiledProduct(
+        tile=4,
+        offset_bits=18,
+        bounds={"a": v.A, "b": v.B, "c": v.C},
+        padding=(v.end_a, v.end_b, v.end_c),
+        lhs=port,
+        rhs=replace(port, name="Y", base=v.rhs),
+        result=replace(port, name="Z", base=v.dst),
+    )
+    model = loop.stationary(
+        "lhs",
+        stages,
+        source="Example",
+        bypass=v.other,
+        skip=v.off,
+        local=v.local,
+        transposed=(v.x, v.y),
+        requires=(),
+        overwrites={},
+    )
+    axes = {"a": 3, "b": 5, "c": 2}
+    assert [value(model.counts[key], **axes) for key in stages.order] == [30, 6, 24]
+    env = dict(**axes, other=0, off=0, local=0, x=0, y=0, end_a=0, end_b=1, end_c=2)
+    assert value(model.reads["requires"], **env)
+    assert value(model.when, **(env | {"x": 1}))
+    assert not value(model.reads["requires"], **(env | {"x": 1}))
+    assert not value(model.writes["requires"], **(env | {"end_c": 4}))
+    with pytest.raises(ValueError, match="three ordered"):
+        replace(loop, bounds={"a": v.A, "c": v.C})
+
+    grid = TileGrid(MATMUL.bind(v.a, v.b, v.c), loop.padding, Formula.constant(4), 1 << 18)
+    loads = PanelLoads(grid, {"COPY": ("lhs", port, 2)})
+    assert value(loads.enables["loads_X"], src=9, skip=0)
+    assert not value(loads.enables["loads_X"], src=0, skip=0)
+    assert not value(loads.bounds(v.limit)[0], src=64, limit=64, skip=0)
+    assert value(loads.bursts.counts["COPY"], **axes, loads_X=1, X_blocks=2) == 3
+
+
+def test_stencil_reuse_with_and_without_a_pool_stage():
+    zero, one = Formula.constant(0), Formula.constant(1)
+    sampling = Sampling(
+        stride=one,
+        dilation=one,
+        vertical=(zero, zero),
+        horizontal=(zero, zero),
+        expand=v.expand,
+        decimate=zero,
+    )
+    image = ImagePlane(v.base, (v.height, v.width), v.depth, v.depth, zero)
+    pool = Pooling(
+        bypass=v.plain,
+        image=(v.small_h, v.small_w),
+        counter_bits=6,
+        window=PoolWindow(stride=one, size=one, left=zero, top=zero, field_bits=2),
+    )
+    tile = Stencil(
+        tile={"batches": v.batch, "rows": v.h, "columns": v.w, "channels": v.depth},
+        reduction={"y": v.kh, "x": v.kw, "z": v.c},
+        inputs=image,
+        outputs=replace(image, base=v.dst),
+        sampling=sampling,
+        batch=v.batch,
+        weights=FilterPlane(v.filter, v.side, v.depth, zero, zero),
+        bias=Bias(v.bias, one, 2),
+        before_pool=(v.raw_h, v.raw_w),
+        pool=pool,
+        counter_bits=10,
+        offset_bits=16,
+    )
+    with pytest.raises(ValueError, match="distinct reduction"):
+        replace(tile, reduction={"y": v.kh, "x": v.kw, "rows": v.c})
+    blocks, visits, guards = tile.reuse(4)
+    env = {
+        "plain": 1,
+        "expand": 0,
+        "rows": 2,
+        "columns": 5,
+        "batches": 3,
+        "channels": 9,
+        "z": 5,
+        "y": 3,
+        "x": 2,
+        "raw_h": 4,
+        "raw_w": 10,
+    }
+    assert value(blocks, **env) == 3 * 2 * 3 * 2
+    assert value(visits, **env) == 3 * 2 * 2
+    assert value(visits, **(env | {"plain": 0})) == 3 * 4 * 3
+    # Both row parities must have the same reuse count under input expansion.
+    assert not value(guards[-1], **(env | {"expand": 1, "rows": 3}))
+    with pytest.raises(ValueError, match="width"):
+        replace(tile, counter_bits=0)
+
+
+def test_transfer_widths_come_from_the_element_formats():
+    widths = ElementWidths(16, 64)
+    assert value(widths.full_if(v.bit), bit=1) == 8
+    assert value(widths.narrow_if(v.bit), bit=1) == 2
+    assert value(widths.narrow_if(v.bit), bit=None) is None
+    with pytest.raises(ValueError, match="whole-byte"):
+        ElementWidths(6, 32)
+    with pytest.raises(ValueError, match="smaller"):
+        ElementWidths(64, 16)
+
+
+def test_setup_roles_declared_at_the_instruction_follow_their_command():
+    class Layout:
+        rocc = word(0x0B)
+        SIZE = Command(4, rs1=(bits("n", 4, 0),))
+        OFFSET = Command(5, rs1=(bits("n", 4, 0),), rtl="SHIFT")
+        GO = Command(6, SourceRegisters())
+
+    isa = InstructionCatalog(encoding=Layout())
+    group = isa.sequencer(launch=Layout.GO, slots=1)
+    group(Layout.OFFSET, "Set shift", port="offset")
+    group.setting(Layout.SIZE, "Set size", port="size")
+    group(Layout.GO, "Launch")
+
+    class Scan(Sequence):
+        command = "GO"
+        source = "Test"
+        when = v.length > 0
+        constants = Equations()
+        counts = Equations(ISSUE=v.length)
+        overwrites = invalidates()
+
+        def inputs(self):
+            return LoopInputs(shape={"length": self.registers.size.n, "start": self.registers.offset.n})
+
+        def equations(self):
+            return Equations()
+
+        def reads(self):
+            return footprint()
+
+        def writes(self):
+            return footprint()
+
+    inputs = Scan(isa).expand().inputs
+    assert str(inputs.shape["length"]) == "SIZE.n"
+    assert str(inputs.shape["start"]) == "SHIFT.n"
+    assert group.settings("size", "offset") == {"size": isa["SIZE"], "offset": isa["OFFSET"]}
+    with pytest.raises(ValueError, match="distinct declared"):
+        group.settings("other")
+    with pytest.raises(ValueError, match="duplicate"):
+        group.setting(Layout.OFFSET, "Ambiguous", port="size")
+    Scan.setup = Setup(size="OFFSET")
+    with pytest.raises(ValueError, match="once"):
+        Scan(isa)

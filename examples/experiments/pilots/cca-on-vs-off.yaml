@@ -1,0 +1,12 @@
+# Test expert access against the same frozen compiler and grading panel.
+experiment: coordination
+start: frozen
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
+  - {level: 4, run: optimized, feedback: [library], feedback_level: profile}
+cpu_budget: 15
+authoring_seconds: 600
+repeats: 1
+output: {version: 3}

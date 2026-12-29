@@ -1,4 +1,4 @@
-"""Load the original Gemmini paper tensors and checked PyTorch-derived programs."""
+"""Load the original paper tensors and checked PyTorch-derived programs."""
 
 import json
 from collections import Counter
@@ -7,13 +7,14 @@ from pathlib import Path
 
 import numpy as np
 
+from merlin.oot.grading.archive import ARCHIVE
 from merlin.common.digest import is_sha256, sha256_bytes, sha256_file
 from merlin.oot.grading import measurement
 from merlin.oot.grading.panel import pinned
 from merlin.oot.grading.probe import Program
 from merlin.oot.grading.run import geomean
 
-CATALOG_SHA256 = "3b75c1bed23621764cbe5e7196f4c90d91da34ab0b46f8b67de1b39f15f8336e"
+CATALOG_SHA256 = ARCHIVE["CATALOG_SHA256"]
 DTYPES = {"i8": "i1", "i32": "<i4", "f32": "<f4"}
 REFERENCE_SCHEMA = "merlin.paper_reference.v1"
 
@@ -25,7 +26,7 @@ def timed_reference(path, catalog, engine):
     record = json.loads(path.read_text())
     if (record.get("schema") != REFERENCE_SCHEMA or record.get("catalog_sha256") != sha256_file(catalog)
             or record.get("engine") != engine or not engine.get("pinned")
-            or record.get("protocol") != measurement.WARM_PROTOCOL):
+            or record.get("protocol") not in (measurement.WARM_PROTOCOL, ARCHIVE["warm_protocol"])):
         raise ValueError("paper reference uses a different case catalog, timing protocol or engine")
     roster = {case["case_id"]: case["family"] for case in json.loads(catalog.read_text())["cases"]}
     cases = record["cases"]

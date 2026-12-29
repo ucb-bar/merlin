@@ -22,7 +22,7 @@ from merlin.verification import reference
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 GEMMINI = DESIGNS / "gemmini/spec"
-EXPERIMENT = DESIGNS / "gemmini/experiments/compiler/run.json"
+EXPERIMENT = DESIGNS.parent / "experiments/gemmini/functional/run.json"
 
 
 @pytest.fixture(scope="module")
@@ -173,7 +173,7 @@ def test_a_region_call_binds_to_a_device_routine_and_has_no_command_proof_yet(de
     contracts = {}
     assert list(dispatch_checks.requirements(source, contracts=contracts)) == [0]
     with pytest.raises(ValueError, match="region device execution requires a qualified"):
-        dispatch_commands.verify(design, None, None, contracts[0], (), ())
+        dispatch_commands.verify(design, None, contracts[0], (), ())
 
 
 def test_skipping_the_device_commands_changes_the_answer(drawn):
@@ -220,7 +220,7 @@ def test_regions_come_from_the_design_not_the_run_configuration(tmp_path):
     for key in ("prompt_file", "instructions_file"):
         raw["task"][key] = str(EXPERIMENT.parent / raw["task"][key])
     for tier in raw["grader"]["tiers"]:
-        tier["cwd"] = str((EXPERIMENT.parent / tier["cwd"]).resolve())
+        tier["cwd"] = str((EXPERIMENT.parent / tier.get("cwd", ".")).resolve())
     (tmp_path / "run.json").write_text(json.dumps(raw))
     with pytest.raises(ConfigError, match="derived from the design's region mappings"):
         load_config(tmp_path / "run.json")

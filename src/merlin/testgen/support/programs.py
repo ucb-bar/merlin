@@ -45,7 +45,7 @@ def _content(folder):
     with np.load(folder / "tensors.npz") as tensors:
         for name in sorted(tensors.files):
             digest.update(f"{name}:{tensors[name].dtype}:{tensors[name].shape}:".encode() + tensors[name].tobytes())
-    return digest.hexdigest(), (folder / "interface.mlir").exists()
+    return digest.hexdigest(), *((folder / name).exists() for name in ("interface.mlir", "math.json"))
 
 
 def share_programs(root, cases):

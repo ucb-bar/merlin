@@ -9,7 +9,7 @@ torch = pytest.importorskip("torch")
 
 from merlin.testgen.support.registry import (  # noqa: E402
     CLASSES, Call, Chained, FloatBoundary, Program, Slot, Typed, candidate_calls, drawn, elements, emptied, fitted, join_traced, matrix_calls,
-    optioned, probe_shapes, rescaled, resized, runs, screen, told_apart, widened, workload_calls,
+    optioned, probe_shapes, rescaled, resized, runs, screen, told_apart, widened, window_of, workload_calls,
 )
 from merlin.contracts import load_design  # noqa: E402
 from merlin.testgen.support.generate import _outcome, _refused_calls, _telling  # noqa: E402
@@ -400,6 +400,42 @@ def test_a_convolution_gets_groups_and_two_different_numbers_and_sides_everywher
     assert dict(optioned(told_apart(call, accepts), torch.int8))["bias"].args[2] in {Slot((n,)) for n in range(40)}
 
 
+@pytest.mark.parametrize("call,padding", [
+    (Call("aten.conv2d.default", (Slot((2, 34, 7, 7)), Slot((18, 17, 3, 3)), None, (1, 2), (1, 2), (1, 2), 2)), (1, 2)),
+    (Call("aten.conv1d.padding", (Slot((2, 17, 7)), Slot((18, 17, 3)), None, (1,), "same", (2,), 1)), (2,)),
+    (Call("aten.conv3d.default", (Slot((1, 3, 5, 5, 5)), Slot((4, 3, 3, 3, 3)))), (0, 0, 0)),
+    (Call("aten.conv1d.padding", (Slot((2, 17, 7)), Slot((18, 17, 4)), None, (1,), "same", (1,), 1)), None),
+    (Call("aten.convolution.default", (Slot((2, 18, 7, 7)), Slot((18, 17, 3, 3)), None, (1, 1), (0, 0), (1, 1), True, (0, 0), 1)), None),
+    (Call("aten.matmul.default", (Slot((17, 18)), Slot((18, 19)))), None),
+], ids=["grouped", "same", "volume", "uneven-same", "transposed", "matmul"])
+def test_the_window_of_a_call_computes_its_results(call, padding):
+    window = window_of(call)
+    assert (window and window.padding) == padding
+    if window:
+        arrays = [np.random.default_rng(1).integers(-9, 10, size=slot.shape, dtype=np.int8) for slot in call.slots()]
+        expected = call(*(torch.from_numpy(a).double() for a in arrays)).numpy()
+        assert np.array_equal(window.evaluate(load_design("examples/designs/gemmini/spec"), "matmul", *arrays)[0], expected)
+
+
+@pytest.fixture(scope="module")
+def window_suite():
+    design = load_design("examples/designs/gemmini/spec")
+    return _telling(design, search(design, ["aten.conv2d.default"], jobs=4))[0]
+
+
+def test_a_direct_window_is_told_apart_without_the_groups_that_rule_it_out(window_suite):
+    kept = [(call, record) for call, _, record in window_suite if "told" in record and record["form"] == "raw"]
+    direct = next(call for call, record in kept if record["direct"])
+    _, weight, _, stride, padding, _, groups = direct.args
+    assert groups == 1 and stride[0] != stride[1] and any(padding) and weight.shape[2] != weight.shape[3]
+    assert any(call.args[-1] > 1 for call, _ in kept)
+
+
+def test_a_direct_window_crosses_the_operand_store(window_suite):
+    direct = [record for *_, record in window_suite if record.get("direct")]
+    assert any("scratchpad:input0" in record["past"] for record in direct)
+
+
 def test_the_windows_of_a_told_pool_overlap_and_each_option_changes_alone():
     pool = told_apart(Call("aten.avg_pool2d.default", (Slot((2, 17, 7, 7)), (1, 1))), accepts)
     _, window, stride, padding, ceil, counted, divisor = pool.args
@@ -535,7 +571,7 @@ def test_a_wide_program_reads_the_types_of_its_slots_and_returns_what_pytorch_do
     ("aten.sum.dim_IntList", (Slot((5, 6)), (1,)), "accumulate"),
     ("aten.cumsum.default", (Slot((5, 6)), 0), "accumulate"),
     ("aten.mul.Tensor", (Slot((5, 6)), Slot((5, 6))), None),
-    ("aten.dot.default", (Slot((6,)), Slot((6,))), None),
+    ("aten.dot.default", (Slot((6,)), Slot((6,))), "weighted_wide"),
 ])
 def test_only_matrix_products_and_sums_of_wide_inputs_have_a_mapping(overload, args, mapping):
     design = load_design("examples/designs/gemmini/spec")

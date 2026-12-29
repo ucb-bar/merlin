@@ -3,6 +3,7 @@
 import copy
 import json
 import random
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -280,7 +281,10 @@ def test_families_are_checked_against_the_design_traits(tmp_path):
     repo = _iface_compiler(tmp_path / "r")
     _edit(repo / "merlin-oot.json", lambda m: m.update(families=["systolic"]))
     assert layout.check(repo, design=DESIGNS / "gemmini" / "spec").ok
-    assert layout.check(repo, design=DESIGNS / "mx_gemmini" / "spec").ok
+    # The traits admit the floating-point design; the family's integer formats do not.
+    refused, = _codes(repo, design=DESIGNS / "mx_gemmini" / "spec")["families"]
+    assert refused == ("family 'systolic' is ineligible for mx_gemmini: e2m1/e3m2/fp8 operands with bf16 "
+                       "accumulation; the dense family needs signed integer i8/i16/i32")
     found = _codes(repo, design=_without_compute_bindings(tmp_path))
     assert "requires systolic" in found["families"][0]
     warned = layout.check(repo)
@@ -441,7 +445,9 @@ def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):
     transform = "layout.propagate"
     library = TRANSFORMS[transform]
     module, = library.implementation
-    origin = {"pass": transform, "module": module, "sha256": library.source_record()["modules_sha256"][module]}
+    digests = library.source_record()["modules_sha256"]
+    origin = {"entry": transform, "module": module, "sha256": digests[module],
+              "checker": digests["merlin.compiler.pipeline"]}
     passes = repo / "dialect/transforms/passes"
     for name in ("adapt", "local"):
         (passes / f"{name}.py").write_text("def run(text):\n    return text\n")
@@ -467,6 +473,13 @@ def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):
     assert adapted["origin"] == "declared_derivative" and adapted["derived_from"] == origin
     assert adapted["source"] == "dialect/transforms/passes/adapt.py" and adapted["source_sha256"] != origin["sha256"]
     assert local["origin"] == "repository" and adapted["position"] < local["position"]
+    assert receipt["lib_passes"] == [{"pass": "adapt", "entry": transform, "copy": "derivative",
+                                      "origin": "declared_derivative", "checker": "merlin.compiler.pipeline:check",
+                                      "checker_sha256": origin["checker"], "proof": "checked",
+                                      "verdict": {"status": "not_run", "why": "the entry's checker judges in-process "
+                                                                              "objects; rtl-checks --gate pass_results "
+                                                                              "judges the pass by the results of the "
+                                                                              "compiled program"}}]
 
     # A prepared grading case carries the in-process lowering evidence into the same receipt.
     bundle = open_bundle(FIXTURES / "fp32")
@@ -488,6 +501,37 @@ def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):
     assert mismatch["global"] == {"status": "input_mismatch", "passes": []}
     _edit(pipeline, lambda row: row["passes"][0]["derived_from"].update(sha256="0" * 64))
     assert "derived_from must pin" in _codes(repo)["pipeline"][0]
+
+
+def test_a_copy_of_a_family_entry_is_declared_with_its_checker_pinned(tmp_path):
+    from merlin.library import catalog, entry_sources
+    from merlin.oot.repository.composition import resolve
+
+    repo = _iface_compiler(tmp_path / "r")
+    (repo / "dialect/transforms/passes/elide.py").write_text("def run(text):\n    return text\n")
+    entry = catalog()["config.elide"]
+    (module, sha256), = entry_sources(entry)[0].items()
+    checker = entry_sources(entry)[1]["sha256"]
+    pipeline = repo / "dialect/transforms/pipeline.json"
+    declared = {"entry": "config.elide", "module": module, "sha256": sha256, "checker": checker}
+    _edit(pipeline, lambda row: row.update(passes=[
+        {"name": "elide", "module": "elide", "after": "tile", "derived_from": declared}]))
+    assert layout.check(repo).ok
+    loaded = hooks.load(repo, resolve(repo).manifest)
+    record = hooks.pass_provenance(loaded, {"passes": ["elide"]}, None, None)
+    assert loaded.passes[0].derived_from == declared
+    assert record["lib_passes"] == [{"pass": "elide", "entry": "config.elide", "copy": "derivative",
+                                     "origin": "declared_derivative", "checker": entry["checker"],
+                                     "checker_sha256": checker, "proof": "lean:proved",
+                                     "verdict": {"status": "not_run", "why": "no compile was checked"}}]
+
+    for change, message in (({"checker": "0" * 64}, "pin the sha256 of config.elide's checker"),
+                            ({"entry": "config.elid"}, "not a library catalog entry"),
+                            ({"module": "merlin.compiler.pipeline"}, "current library implementation of config.elide")):
+        _edit(pipeline, lambda row, change=change: row["passes"][0].update(derived_from={**declared, **change}))
+        assert message in _codes(repo)["pipeline"][0]
+    _edit(pipeline, lambda row: row["passes"][0].update(derived_from={**declared, "pass": "config.elide"}))
+    assert "derived_from is {entry, module, sha256, checker}" in _codes(repo)["pipeline"][0]
 
 
 def test_the_context_carries_input_knobs_and_recipe(tmp_path):
@@ -599,3 +643,141 @@ def test_malformed_int8_recipe_reference(tmp_path, malformed):
         hooks.recipe_of(tmp_path)
     assert refusal.value.problems == [
         "bundle requires a complete quantization recipe reference (path, schema, sha256)"]
+
+
+# The fixture's tile stage, with one transfer of 112 bytes: Gemmini's mover takes 64 at most.
+MOVING = """PASS = "convert-input-to-gemmini-tile"  # produces gemmini_tile
+
+DMA = '''module {
+  "gemmini_tile.op"() {shape = "%s"} : () -> ()
+  func.func @load(%%host: memref<112xi8>) {
+    %%tile = memref.alloc() : memref<112xi8, 1>
+    %%tag = memref.alloc() : memref<1xi32>
+    %%zero = arith.constant 0 : index
+    %%row = arith.constant 112 : index
+    "memref.dma_start"(%%host, %%zero, %%tile, %%zero, %%row, %%tag, %%zero)
+        : (memref<112xi8>, index, memref<112xi8, 1>, index, index, memref<1xi32>, index) -> ()
+    "memref.dma_wait"(%%tag, %%zero, %%row) : (memref<1xi32>, index, index) -> ()
+    memref.dealloc %%tag : memref<1xi32>
+    memref.dealloc %%tile : memref<112xi8, 1>
+    return
+  }
+}
+'''
+
+
+def convert(text: str) -> str:
+    header = text.partition("function_type = ")[2].splitlines()[0]
+    return DMA % ",".join(part.partition(">")[0] for part in header.split("tensor<")[1:])
+"""
+SPLIT = """import os
+
+from merlin.compiler.target.common.movement.rows import split_rows
+from merlin.contracts import load_design
+
+
+def run(text):
+    return split_rows(text, load_design(os.environ["MERLIN_OOT_DESIGN"]))
+"""
+
+
+SHORTER = """import os
+from dataclasses import replace
+
+from merlin.compiler.target.common.movement import rows
+from merlin.contracts import load_design
+
+
+def run(text):
+    machine = rows.resolve(load_design(os.environ["MERLIN_OOT_DESIGN"]))
+    return rows.split_on(text, replace(machine, load=replace(machine.load, max_row_bytes=48)))
+"""
+
+
+def _splitting_compiler(tmp_path):
+    """A compiler whose tile stage moves 112 bytes at once, with a pass derived from ``move.split_rows``."""
+    from merlin.contracts import load_design
+    from merlin.library import catalog, entry_sources
+
+    repo = _iface_compiler(tmp_path / "r")
+    (repo / "conversion/input_to_tile/__init__.py").write_text(MOVING)
+    split = repo / "dialect/transforms/passes/split.py"
+    split.write_text(SPLIT)
+    modules, checker = entry_sources(catalog()["move.split_rows"])
+    (module, sha256), = modules.items()
+    origin = {"entry": "move.split_rows", "module": module, "sha256": sha256, "checker": checker["sha256"]}
+    _edit(repo / "dialect/transforms/pipeline.json", lambda row: row.update(passes=[
+        {"name": "split", "module": "split", "after": "tile", "derived_from": origin}]))
+    design = DESIGNS / "gemmini" / "spec"
+    hooks.lower(repo, FIXTURES / "int8", [load_design(design)], tmp_path / "lowered")
+    return repo, split, next((tmp_path / "lowered").glob("*/interface.mlir")), design
+
+
+@pytest.mark.skipif(shutil.which("codex") is None, reason="sandboxed compiles need the codex CLI")
+def test_a_sandboxed_compile_can_call_the_library_the_optimized_profile_exposes(tmp_path):
+    from merlin.agent.architect import LIBRARY_PACKAGES, merlin_source
+
+    repo, _, source, design = _splitting_compiler(tmp_path)
+    hidden = [path for path in merlin_source().iterdir() if path.name not in LIBRARY_PACKAGES]
+    probe.compile(repo, source, tmp_path / "out", design=design, sandbox=True, deny=tuple(hidden))
+    row, = json.loads((tmp_path / "out" / hooks.PASS_PROVENANCE).read_text())["lib_passes"]
+    assert row["verdict"]["status"] == "accepted"
+
+
+def test_merlin_judges_a_specialized_library_pass_with_its_own_checker(tmp_path):
+    """An edited copy may plan as it likes; the pinned checker decides on the IR it produced."""
+    repo, split, source, design = _splitting_compiler(tmp_path)
+
+    def compile_with(body):
+        split.write_text(body)
+        probe.compile(repo, source, tmp_path / "out", design=design)
+        row, = json.loads((tmp_path / "out" / hooks.PASS_PROVENANCE).read_text())["lib_passes"]
+        return row["verdict"]
+
+    verdict = compile_with(SPLIT)
+    assert verdict["status"] == "accepted" and verdict["report"]["rows"] == 2
+    verdict = compile_with(SHORTER)  # an edited plan, still legal
+    assert verdict["status"] == "accepted" and verdict["report"]["rows"] == 3
+    with raises(RuntimeError, contains="the checker of move.split_rows refuses it"):
+        compile_with("def run(text):\n    return text\n")  # the 112-byte row is still there
+    with raises(RuntimeError, contains="the checker of move.split_rows refuses it"):
+        compile_with(SPLIT.replace('"]))', '"])).replace("64 : index", "32 : index")'))  # a gap
+
+    driver = repo / "tools/compile.py"
+    honest = driver.read_text()
+    driver.write_text(honest.replace('record["pass_ir"] = pass_ir', "pass"))
+    with raises(RuntimeError, contains="must record its IR in pass_ir"):
+        compile_with(SPLIT)
+    driver.write_text(honest.replace("write_text(ir_text)", "write_text(ir_text + '// other')"))
+    with raises(RuntimeError, contains="is not the tile stage the compile returned"):
+        compile_with(SPLIT)
+
+
+def test_a_pass_can_be_left_out_of_a_repository(tmp_path):
+    repo = _iface_compiler(tmp_path / "r")
+    for name in ("one", "two"):
+        (repo / f"dialect/transforms/passes/{name}.py").write_text("def run(text):\n    return text\n")
+    _edit(repo / "dialect/transforms/pipeline.json", lambda row: row.update(
+        passes=[{"name": name, "module": name, "after": "tile"} for name in ("one", "two")]))
+    _edit(repo / hooks.PLAN, lambda row: row.update(transforms=[{"pass": "layout.propagate"}]))
+    assert hooks.used_entries(repo) == {"layout.propagate"}
+    with raises(ValueError, contains="the repository declares one, two, layout.propagate"):
+        hooks.without_pass(repo, "three")
+    hooks.without_pass(repo, "one")
+    hooks.without_pass(repo, "layout.propagate")
+    left = hooks.load(repo, load(repo))
+    assert [p.name for p in left.passes] == ["two"] and not left.plan["transforms"] and not left.problems
+
+
+def test_placed_probe_cannot_bypass_the_production_policy(tmp_path, monkeypatch):
+    repo = _iface_compiler(tmp_path / "backend", accepts=("dispatch",))
+    _edit(repo / hooks.PLAN, lambda plan: plan.update(placement={"sites": {"site0": "host"}}))
+    monkeypatch.setenv("MERLIN_REQUIRE_REUSABLE_PLAN", "1")
+    result = probe.probe(repo, count=1, seed=11)
+    assert not result.passed
+    assert "input-bound choices" in result.results[0].detail
+
+
+@pytest.mark.parametrize("automatic", [[], {"case_id": 7}, {"fusion": {"site": "site0"}}])
+def test_production_policy_rejects_undeclared_selectors(automatic):
+    assert hooks.production_plan_problem({"placement": {"automatic": automatic}})

@@ -70,6 +70,15 @@ def register(commands):
     parser = commands.add_parser("run-host", help="compile and run a linked RV64 session using host phases")
     _session_options(parser, design_required=True)
 
+    parser = commands.add_parser("run-flat", help="execute an RV64 program.bin on functional Spike")
+    parser.add_argument("directory", type=Path, help="published program directory including load-map.json")
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--design", type=Path)
+    parser.add_argument("--sha256", help="expected program.json SHA-256")
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--timeout", type=float, default=120)
+    parser.set_defaults(func=_flat)
+
     parser = commands.add_parser("run-elf", help="run a self-checking RV64 ELF on each selected simulator")
     parser.add_argument("elf", type=Path)
     parser.add_argument("--target", required=True)
@@ -140,11 +149,29 @@ def _link(args):
     print(args.out)
 
 
+def _flat(args):
+    from merlin.runtime.flat import replay
+
+    report = replay(args.directory, args.target, args.out, design=args.design, tools=Tools.find(),
+                    timeout_s=args.timeout, sha256=args.sha256)
+    print(args.out / "flat-replay.json")
+    return 0 if report["passed"] else 1
+
+
 def _replay(args):
     report = replay_elf(args.elf, args.target, args.engine, args.out, sha256=args.sha256, design=args.design,
                         tools=Tools.find(), timeout_s=args.timeout)
     print(args.out / "elf-replay.json")
     return 0 if all(result["passed"] for result in report["runs"]) else 1
+
+
+def trace_arguments(path):
+    """Load exact placed-call inputs in original ABI order."""
+    with np.load(path, allow_pickle=False) as inputs:
+        names = [f"arg{i}" for i in range(len(inputs.files))]
+        if set(names) != set(inputs.files):
+            raise ValueError("trace inputs must be named arg0, arg1, ... in ABI order")
+        return [inputs[name] for name in names]
 
 
 def _trace_grouped(args):
@@ -155,13 +182,7 @@ def _trace_grouped(args):
     from merlin.oot.engines import ToolsMissing
 
     try:
-        arguments = None
-        if args.inputs is not None:
-            with np.load(args.inputs, allow_pickle=False) as inputs:
-                names = [f"arg{i}" for i in range(len(inputs.files))]
-                if set(names) != set(inputs.files):
-                    raise ValueError("grouped trace inputs must be named arg0, arg1, ... in ABI order")
-                arguments = [inputs[name] for name in names]
+        arguments = trace_arguments(args.inputs) if args.inputs is not None else None
         report = trace_grouped_elf(args.elf, args.source, args.compiled, sha256=args.sha256, design=args.design,
                                    engine=args.engine, isa=args.isa, sims=args.sims, tools=Tools.find(),
                                    arguments=arguments, timeout_s=args.timeout)

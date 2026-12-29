@@ -1,11 +1,15 @@
 """Structural matching of a bounded reduction with an optional uniform scaled exit."""
 
 import math
+from dataclasses import asdict
 from itertools import product
+from math import prod
+
+from xdsl.ir.affine import AffineExpr
 
 from merlin.compiler.frontend import ir
 from merlin.contracts.numerics.arithmetic import signed_bounds, signed_dot_derivation
-from merlin.contracts.numerics.readout import SCALED
+from merlin.contracts.numerics.readout import SCALED, GroupedScale, column_scale, scale_values
 
 
 def _const(value):
@@ -15,6 +19,29 @@ def _const(value):
         if hasattr(attr, "value"):
             return attr.value.data
     return None
+
+
+def _literal_columns(value):
+    """The elements of a rank-one literal: a dense constant, a splat, or splats joined end to end."""
+    owner = value.owner
+    name = getattr(owner, "name", None)
+    if len(value.type.get_shape()) != 1:
+        return None
+    if name == "arith.constant" and hasattr(owner.value, "get_values"):
+        elements = tuple(owner.value.get_values())
+        return elements * value.type.get_shape()[0] if len(elements) == 1 else elements
+    if name == "tensor.splat" and (element := _const(owner.operands[0])) is not None:
+        return (element,) * value.type.get_shape()[0]
+    if name == "tensor.concat":
+        parts = [_literal_columns(part) for part in owner.operands]
+        return None if None in parts else tuple(element for part in parts for element in part)
+    return None
+
+
+def _channel_axis(mapping):
+    """A channel is the last axis, except in the NCHW result of a whole convolution."""
+    return (len(mapping.results) == 1 and mapping.num_symbols == 0
+            and mapping.results[0] == AffineExpr.dimension(1 if mapping.num_dims == 4 else mapping.num_dims - 1))
 
 
 def _elementwise_term(op, value, term):
@@ -39,6 +66,9 @@ def _elementwise_term(op, value, term):
             and (c := _const(v.owner.operands[0])) is not None
         ):
             env[arg] = ("const", str(arg.type), c)
+        elif _channel_axis(indexing.data) and (columns := _literal_columns(v)) is not None:
+            scale = column_scale(columns)
+            env[arg] = ("columns" if isinstance(scale, GroupedScale) else "const", str(arg.type), scale)
         else:
             return None
     unary = {"arith.sitofp", "math.roundeven", "arith.fptosi", "arith.trunci"}
@@ -51,7 +81,8 @@ def _elementwise_term(op, value, term):
                 _const(inst.results[0]),
             )
             continue
-        args = [env.get(v) for v in inst.operands]
+        # Cleanup hoists a constant out of the body it belongs to.
+        args = [env.get(v, ("const", str(v.type), c) if (c := _const(v)) is not None else None) for v in inst.operands]
         if None in args:
             return None
         if inst.name == "linalg.yield":
@@ -82,7 +113,7 @@ def _elementwise_term(op, value, term):
             args = [false, true]
         elif name not in unary | binary:
             return None
-        if name in binary and args[0][0] == "const":
+        if name in binary and args[0][0] in ("const", "columns"):
             args.reverse()
         env[inst.results[0]] = (name, str(inst.results[0].type), *args)
     return None
@@ -168,11 +199,11 @@ def _scaled_exit(producer, output_bits):
         raise _CutRefused("saturation_mismatch", members[-1])
     if (
         mul[2] != ("arith.sitofp", "f32", start)
-        or mul[3][:2] != ("const", "f32")
+        or mul[3][:2] not in (("const", "f32"), ("columns", "f32"))
     ):
         raise _CutRefused("scale_mismatch", members[-1])
     scale = mul[3][2]
-    if not math.isfinite(scale) or abs(scale) * 2**31 > float.fromhex("0x1.fffffep127"):
+    if any(not math.isfinite(x) or abs(x) * 2**31 > float.fromhex("0x1.fffffep127") for x in scale_values(scale)):
         raise _CutRefused("nonfinite_readout", members[-1])
     execution = list(reversed(stages))
     lower, upper = signed_bounds(output_bits)
@@ -190,7 +221,7 @@ def _scaled_exit(producer, output_bits):
 
 
 def _identity(mapping):
-    return mapping.is_minor_identity() and len(mapping.results) == mapping.num_dims and mapping.num_dims in (2, 3)
+    return mapping.is_minor_identity() and len(mapping.results) == mapping.num_dims and mapping.num_dims in (2, 3, 4)
 
 
 def _accumulator_consumer(producer, block, *, bias):
@@ -215,10 +246,9 @@ def _accumulator_consumer(producer, block, *, bias):
     ):
         return None
     if bias and (
-        op.inputs[1] not in block.args
-        or ir.element_type(op.inputs[1].type) != "i32"
-        or op.inputs[1].type.get_shape() != (value.type.get_shape()[-1],)
-        or str(op.indexing_maps.data[1].data) != {2: "(d0, d1) -> (d1)", 3: "(d0, d1, d2) -> (d2)"}.get(len(value.type.get_shape()))
+        ir.element_type(op.inputs[1].type) != "i32"
+        or not _channel_axis(op.indexing_maps.data[1].data)
+        or op.inputs[1].type.get_shape() != (value.type.get_shape()[1 if len(value.type.get_shape()) == 4 else -1],)
     ):
         return None
     if not bias:
@@ -256,6 +286,8 @@ def _unserved_contraction(op):
 
 
 def dispatch_candidates(design, ops, *, limit, regions_only):
+    from .convolution_window import channels_last, whole_window
+
     positions = {op: i for i, op in enumerate(ops)}
     choices, regions, refusals = [], [], []
     guards = {}
@@ -273,7 +305,9 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
         shape = op.inputs[0].type.get_shape()
         rhs = op.inputs[1].type.get_shape()
         out = op.outputs[0].type.get_shape()
-        if (
+        conv = whole_window(op)
+        depth = shape[-1] if conv is None else prod(rhs[1:])
+        if conv is not None or (
             len(shape) in (2, 3)
             and len(rhs) == len(shape)
             and shape[:-2] == rhs[:-2]
@@ -287,15 +321,18 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
             if unbound or not bound:
                 refusals.append({"root": index, "mappings": unbound, "code": "no_readout_binding"})
             for mapping, bindings in bound.items():
-                guard = (mapping, shape[-1])
+                guard = (mapping, depth)
                 if guard not in guards:
                     guards[guard] = signed_dot_derivation(design, *guard)
                 if not guards[guard]:
                     refusals.append({"root": index, "mapping": mapping, "code": "unproved_bounded_signed_dot",
-                                     "reduction_length": shape[-1]})
+                                     "reduction_length": depth})
                     continue
                 recorded = len(regions) + len(refusals)
-                starts = [(op, [index], {})]
+                views = channels_last(op.results[0]) if conv is not None else []
+                root = views[-1] if len(views) == 3 else op
+                inner = [index, *map(positions.get, views)] if root is not op else [index]
+                starts = [(root, inner, {})]
                 preload = next(
                     (
                         b["bias_preload"]
@@ -305,14 +342,17 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                     None,
                 )
                 if preload:
-                    bias = _accumulator_consumer(op, op.parent_block(), bias=True)
+                    bias = _accumulator_consumer(root, op.parent_block(), bias=True)
                     if bias is not None:
+                        # The exit may read the biased sums through the convolution's own views.
+                        flat = channels_last(bias.results[0]) if conv is not None and root is op else []
+                        tail = [bias, *(flat if len(flat) == 3 else ())]
                         starts.append(
                             (
-                                bias,
-                                [index, positions[bias]],
+                                tail[-1],
+                                [*inner, *map(positions.get, tail)],
                                 {
-                                    "bias_argument": bias.inputs[1].index,
+                                    "bias_argument": getattr(bias.inputs[1], "index", None),  # None: computed
                                     "preload": preload,
                                 },
                             )
@@ -328,6 +368,8 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                         proof = {"dot": guards[guard], "source": source_dot}
                         if len(shape) == 3:
                             parameters["batch"] = shape[0]
+                        if conv is not None:
+                            parameters["direct_convolution"] = {**asdict(conv.window), "filters": conv.filters}
                         if steps == SCALED:
                             relu = _accumulator_consumer(
                                 start, op.parent_block(), bias=False
@@ -347,8 +389,12 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                                 continue
                             if any(consumer not in positions for consumer in consumers):
                                 continue
+                            if isinstance(scale, GroupedScale) and not scale.fits(binding["scale_columns"]):
+                                refusals.append({"root": index, "mapping": mapping, "exit": exit_name,
+                                                 "code": "scale_varies_within_a_store", "at": positions[consumers[-1]]})
+                                continue
                             if relu is not None:
-                                if scale < 0:
+                                if min(scale_values(scale)) < 0:
                                     refusals.append({"root": index, "mapping": mapping, "exit": exit_name,
                                                      "code": "negative_scale_crosses_relu", "at": positions[relu]})
                                     continue
@@ -358,7 +404,9 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                             covered.extend(
                                 positions[consumer] for consumer in consumers
                             )
-                            parameters["scale"] = scale
+                            parameters["scale"] = asdict(scale) if isinstance(scale, GroupedScale) else scale
+                        if conv is not None and root is op:
+                            covered.extend(map(positions.get, channels_last(ops[covered[-1]].results[0])))
                         region = {
                             "mapping": mapping,
                             "derivation": proof,
@@ -399,8 +447,8 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
             return _report(design, regions, plans, False, limit, refusals)
         selected = [r for r in assignment if r is not None]
         plans.append(selected)
-        # Replace two raw dispatches by a shared-operand dispatch. Recurse to
-        # cover multiple disjoint pairs; keep the ordinary partition as well.
+        # Replace a raw run by a shared-operand dispatch. Recurse to
+        # cover multiple disjoint groups; keep the ordinary partition as well.
         alternatives = [selected]
         for pair_index, pair in enumerate(pairs, start=base_count):
             additions = []
@@ -414,7 +462,7 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
                     and regions[i]["exit"] == pair["exit"]
                     and regions[i]["ops"][0] in pair["ops"]
                 ]
-                if len(members) != 2:
+                if len(members) != len(pair["ops"]):
                     continue
                 if len(plans) >= limit:
                     return _report(design, regions, plans, False, limit, refusals)
@@ -435,7 +483,7 @@ def _report(design, regions, plans, complete, limit, refusals):
             "broadcast_i32_preload",
             "positive_scale_relu",
             "single_use_uniform_scaled_exit",
-            "two_products_shared_tile",
+            "shared_operand_tiles",
         ],
         "regions": regions,
         "partitions": plans,

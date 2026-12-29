@@ -36,11 +36,11 @@ import dataclasses
 import hashlib
 import importlib
 import json
-import math
 import os
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -52,13 +52,13 @@ from merlin.agent.codex import Runner, create_runner
 from merlin.agent.codex import version as codex_version
 from merlin.agent.codex.tools import Toolset, install_skills
 from merlin.agent.codex.transcript import write_json
-from merlin.agent.config import RunConfig
+from merlin.agent.config import GradeTier, RunConfig
 from merlin.agent.experiments import Grant
 from merlin.agent.loops import Loop
 from merlin.agent.nodes.steps import snapshot as snapshots
 from merlin.agent.nodes.steps.background import Grades, Result, fill
 from merlin.agent.nodes.steps.base import RETRY, RoundContext, log
-from merlin.agent.nodes.steps.decide import StopReason, before_round
+from merlin.agent.nodes.steps.decide import StopReason, before_round, shortfall_key
 from merlin.agent.nodes.steps.grade import Ladder, Verdict, check_kernel_fixtures, ladder_from_tiers
 from merlin.agent.nodes.steps.snapshot import IGNORE
 from merlin.agent.nodes.tools import (
@@ -71,11 +71,12 @@ from merlin.agent.nodes.tools import (
     unbindable,
 )
 from merlin.agent.prices import cost
-from merlin.agent.state import STATE_FILE, RoundRecord, RunState
+from merlin.agent.state import CHECKPOINT, STATE_FILE, RoundRecord, RunState
 from merlin.agent.subagents import ROLES, Session
-from merlin.common import cache, cpu_pool, disk
+from merlin.common import cache, disk
 from merlin.common import experiment as experiment_record
 from merlin.common.digest import sha256_file
+from merlin.common.paths import read_dotenv, repo_root
 from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
@@ -107,20 +108,81 @@ class RunResult:
         return (self.state.final or {}).get("fraction")
 
 
+#: What the ``optimized`` compiler profile leaves readable: the library and the modules it imports.
+LIBRARY_PACKAGES = frozenset({"__init__.py", "common", "compiler", "contracts", "infra", "runtime", "tools",
+                              "verification"})
+
+
 def merlin_source() -> Path:
     """The Merlin package directory, hidden from agents so levels and ablations hold."""
     return Path(importlib.import_module("merlin").__file__).resolve().parent
 
 
+def grader_digests(tiers: Sequence[GradeTier]) -> dict[str, str | None]:
+    """Identify built-in graders by their code. Their cwd can contain live jobs."""
+    result = {}
+    builtin = None
+    for tier in tiers:
+        if tier.argv[1:3] != ("-m", "merlin.oot"):
+            result[tier.name] = provenance.digest(tier.cwd)
+            continue
+        if builtin is None:
+            root = merlin_source()
+            # The two library directories can be symlinks in a checkout.
+            paths = (root, root / "compiler/global_opt", root / "compiler/target")
+            builtin = provenance.text_digest(json.dumps([provenance.digest(path) for path in paths]))
+        result[tier.name] = builtin
+    return result
+
+
+def library_hidden(library: Path, readable: set[Path]) -> list[Path]:
+    """Everything under ``library`` outside ``readable``, as few paths as possible."""
+    folders = {parent for path in readable for parent in path.parents}
+
+    def walk(folder):
+        for path in sorted(folder.iterdir()):
+            if path in folders:
+                yield from walk(path)
+            elif path.name == "__pycache__":  # a cached module says as much as its source
+                yield from (cached for cached in sorted(path.iterdir())
+                            if folder / f"{cached.name.partition('.')[0]}.py" not in readable)
+            elif path not in readable:
+                yield path
+
+    return list(walk(library))
+
+
 def grader_inputs(config: RunConfig) -> tuple[Path, ...]:
     """Receipts and compiler sources held outside the authoring workspace."""
-    protected = [path for path in (config.baseline_receipts, config.comparison_baseline) if path is not None]
+    protected = [path for path in (config.baseline_receipts, config.comparison_baseline, config.execution_receipts) if path is not None]
     target = config.native_target or (config.oot.target if config.oot and config.oot.author_lowering else None)
     if target:
-        from merlin.oot.designs import backend_source
+        from merlin.oot.designs import publication_paths
 
-        protected.append(backend_source(target))
+        protected.extend(publication_paths(target))
     return tuple(Path(path).resolve() for path in protected)
+
+
+def _git_metadata(root: Path) -> list[Path]:
+    """Follow actual worktree pointers. An empty snapshot marker points nowhere."""
+    entry = root / ".git"
+    if not entry.is_file():
+        return []
+    prefix, separator, value = entry.read_text().partition(":")
+    if not separator or prefix != "gitdir" or not value.strip():
+        return []
+    directory = (root / value.strip()).resolve()
+    common = directory / "commondir"
+    paths = [directory]
+    if common.is_file() and (pointer := common.read_text().strip()):
+        paths.append((directory / pointer).resolve())
+    return paths
+
+
+def private_tool_inputs(config: RunConfig) -> list[Path]:
+    """The tool inputs to hide: all but what the task hands the author too, such as the design's public spec."""
+    handed = {path.resolve() for path in config.inputs.values()}
+    return [p for b in config.tool_inputs if (p := b.private_path) is not None and p.resolve() not in handed]
 
 
 _SYSTEM = ("bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "nix", "opt", "proc", "run", "sbin", "snap", "sys",
@@ -150,65 +212,100 @@ def answer_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     """The paths that hold answers, records or references.
 
     - the config's ``codex.deny_read`` (the grader and other task-private files);
-    - Merlin's own source, except the generic compiler modules in the optimization condition;
+    - Merlin's own source, except the generic compiler modules under the ``optimized`` and ``planner`` profiles;
+      ``planner`` also hides every library file that a generated ``commands`` compiler does not read, and an
+      author who writes the lowering under ``optimized`` reads the library entries shown on a second design
+      (:func:`merlin.library.offered`), not the planner or the generated lowering;
     - this run's records: graded snapshots and verdicts, the compiler history, the state, the final grade,
       the baseline graders compare against;
     - other runs: sibling run directories, and ``extra`` (a study passes every other arm's run
       directory, which may not exist yet; the sandbox masks it all the same);
-    - ``$MERLIN_AGENT_DENY``: a machine-wide list, e.g. reference compilers that would answer the task;
+    - of the checkout's examples and outputs, everything but the design's spec, what the task hands the
+      author and its own run;
+    - in a task folder: the other tasks, the project's folders and loose files, and the checkout's neighbours;
+    - ``$MERLIN_AGENT_DENY``, from the environment and from ``.env``: what only this machine holds, such as the
+      hardware vendor's own kernels or notes that would answer the task;
     - the inputs the run supplies to tools (``task.tool_inputs``), in every arm: an arm without the tool
       must not read what the tool would have been given.
     """
     run = config.run_dir
-    records = ("rounds", "oot.git", "versions", "state.json", "summary.json", "broker", "toolsets", "final", "baseline",
-               "measure", "oot-run")
+    records = ("utilization.jsonl", "rounds", "oot.git", "versions", CHECKPOINT, "summary.json", "broker", "toolsets", "final", "baseline",
+               "measure", "gates", "oot-run", "grant.json")
     own = [run / name for name in records]
     siblings = []
     if run.parent.is_dir():
-        siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / "state.json").exists()]
-    machine = [Path(p) for p in os.environ.get("MERLIN_AGENT_DENY", "").split(os.pathsep) if p]
-    bound = [b.path for b in config.tool_inputs if b.path is not None]
+        siblings = [p for p in run.parent.iterdir() if p.is_dir() and p != run and (p / STATE_FILE).exists()]
+    # Both lists apply: a launcher's own list must not switch off what the checkout says this machine holds.
+    listed = (os.environ.get("MERLIN_AGENT_DENY", ""), read_dotenv(repo_root() / ".env").get("MERLIN_AGENT_DENY", ""))
+    machine = [Path(p) for paths in listed for p in paths.split(os.pathsep) if p]
+    bound = private_tool_inputs(config)
     references = list(grader_inputs(config))
     source = merlin_source()
-    if config.compiler_profile == "optimized":
-        shared = {"__init__.py", "common", "compiler", "contracts", "infra", "runtime", "tools", "verification"}
-        references.extend(path for path in source.iterdir() if path.name not in shared)
+    if config.compiler_profile in ("optimized", "planner"):
+        references.extend(path for path in source.iterdir() if path.name not in LIBRARY_PACKAGES)
         # CCA has its own treatment even when the compiler library is visible.
         references.append(source / "tools" / "cca")
     else:
         references.append(source)
     if config.compiler_profile:
-        from merlin.common.paths import repo_root
-
         root = repo_root()
         references.extend((root / "docs", root / ".git", root / "tests", root / "tmp", root / "lib/prompts"))
-        if config.compiler_profile != "optimized":
-            references.append(root / "lib/transformations")
-        git_entry = root / ".git"
-        if git_entry.is_file():
-            git_directory = (root / git_entry.read_text().removeprefix("gitdir:").strip()).resolve()
-            references.append(git_directory)
-            if (git_directory / "commondir").is_file():
-                references.append((git_directory / (git_directory / "commondir").read_text().strip()).resolve())
+        # Of the examples and the outputs, an author reads its design's spec, what the task hands it and its own run.
         target = config.native_target if config.oot is None else config.oot.target
-        design = root / "examples" / "designs" / target
-        references.extend((design / "experiments", design / "sims"))
-        experiments = root / "out" / "experiments" / target / "compiler" / "runs"
-        references.extend(experiments.glob("*"))
+        spec = root / "examples" / "designs" / target / "spec"
+        given = {form for path in (spec, *config.inputs.values(), run, config.workspace)
+                 for form in (path.absolute(), path.resolve())}
+        for folder in (root / "examples", root / "out"):
+            if folder.is_dir():
+                references.extend(library_hidden(folder, given))
+        # Grant the spec alone. A new sibling directory cannot silently become an author input.
+        if spec.parent.is_dir():
+            references.extend(path for path in spec.parent.iterdir() if path != spec)
+        library = root / "lib/transformations"
+        if config.compiler_profile == "planner":
+            from merlin.oot.repository.scaffold import PLANNER_SOURCES
+
+            references.extend(library_hidden(library, {library / name for name in PLANNER_SOURCES}))
+        elif config.compiler_profile != "optimized":
+            references.append(library)
+        elif config.oot and config.oot.author_lowering:
+            from merlin.library import offered_sources
+
+            lowering = source / "compiler" / "lower"
+            references.extend(library_hidden(library, offered_sources()))
+            references.extend((lowering / "machine_level.py", *lowering.glob("__pycache__/machine_level.*")))
+        references.extend(_git_metadata(root))
+        references.append(root / ".env")
         # Readable .pth files can supply third-party dependencies. Hide the package paths themselves.
         references.extend(path for path in root.glob(".venv/**/site-packages/merlin*") if path.suffix != ".pth")
-        project = root.parent.parent.parent
-        if (project / "tasks").is_dir() and root.parent.parent.name == "tasks":
+        # A checkout in a task folder, or in a copy below one: the other tasks, the project's own folders,
+        # the files beside them (papers, archives) and the checkout's neighbours in its task.
+        tasks = next((path for path in root.parents if path.name == "tasks" and (path.parent / "repos").is_dir()), None)
+        if tasks:
+            project, task = tasks.parent, tasks / root.relative_to(tasks).parts[0]
             references.extend(project / name for name in (
                 "main", "repos", "private", "experiments", "paper", "examples", "venvs",
             ))
-            references.extend(path for path in (project / "tasks").iterdir() if path != root.parent)
+            references.extend(path for path in project.iterdir() if path.is_file())
+            references.extend(path for path in tasks.iterdir() if path != task)
+            keep = {root, Path(tempfile.gettempdir()).resolve(), *given}
+            # The sandbox helper is a link to the selected CLI. Keep its
+            # installation reachable even when it lives beside this checkout.
+            cli = shutil.which("codex")
+            install = Path(cli).resolve().parent if cli else None
+            for path in task.iterdir():
+                if any(path in (kept, *kept.parents) for kept in keep):
+                    continue
+                if install and path in install.parents:
+                    references.extend(library_hidden(path, {install}))
+                elif path != install:
+                    references.append(path)
         if config.compiler_profile == "native":
             locations = dict.fromkeys([*map(Path, filter(None, sys.path)), *root.glob(".venv/**/site-packages")])
             for location in locations:
                 references.extend(location.glob("xdsl*"))
     if config.oot and config.oot.author_lowering:
-        from merlin.common.paths import experiment_dir, repo_root
+        from merlin.common.paths import experiment_dir
 
         archived = repo_root() / "out/tutorials/experiment-prep"
         references.extend(sorted(archived.glob(f"*/oot/{config.oot.target}-native")))
@@ -291,6 +388,8 @@ def tool_input_problems(config: RunConfig, grant: Grant) -> list[str]:
     tools must also exist, since the broker supplies them.
     """
     problems = []
+    if "cca-brief" in grant.feedback and "cca" not in grant.names:
+        problems.append("cca-brief requires a CCA grant")
     if config.compiler_profile:
         from merlin.testgen.workload.public_tests import validate
 
@@ -316,6 +415,15 @@ def tool_input_problems(config: RunConfig, grant: Grant) -> list[str]:
         problem = unbindable(bound.tool, bound.param) or bound.problem
         if problem is None and bound.tool in granted and not bound.path.exists():
             problem = f"task.tool_inputs {bound.name}: {bound.path} does not exist"
+        if problem is None and bound.tool in granted and bound.name == "cca.expert_catalog":
+            from merlin.tools.cca.api import expert_ids
+
+            try:
+                ids = expert_ids(bound.path)
+                if "cca-brief" in grant.feedback and len(ids) != 1:
+                    problems.append("cca-brief requires one designated development expert")
+            except (ValueError, OSError) as exc:
+                problem = f"task.tool_inputs {bound.name}: {exc}"
         if problem:
             problems.append(problem)
     return problems
@@ -377,13 +485,19 @@ class Architect:
         self.final_tiers = tuple(t for t in config.tiers if t.final)
         self.oot_design = config.inputs[config.oot.design_input] if config.oot and config.oot.design_input else None
         self.grader = grader or ladder_from_tiers([t for t in config.tiers if not t.final],
-                                                 parallel_measures=config.grading.parallel_measures)
+                                                 parallel_measures=config.grading.parallel_measures,
+                                                 parallel_gates=config.grading.parallel_gates)
+        if config.tuning_witness:
+            self.grader.tuning_witness = config.tuning_witness
+        if config.concurrent_tuning:
+            self.grader.ready_gates = frozenset(name for group in config.early_gates for name in group)
         self.final_grader = final_grader or (
             ladder_from_tiers(self.final_tiers, complete=True) if self.final_tiers else None
         )
         # Sandboxed graders (merlin oot probe --sandbox) hide the same paths from the code under test,
         # except where graded trees live: the round directories, the baseline (and, for final tiers, final/).
-        graded = (self.run_dir / "rounds", self.baseline_dir, config.comparison_baseline, self.run_dir / "measure")
+        graded = (self.run_dir / "rounds", self.baseline_dir, config.comparison_baseline, self.run_dir / "measure",
+                  self.run_dir / "gates")
         grading_deny = os.pathsep.join(str(p) for p in self.deny if p not in graded)
         final_deny = os.pathsep.join(str(p) for p in self.deny if p not in (*graded, self.final_dir))
         # Measure and advisory tiers grade the same round snapshot as the ladder, so they get the same environment.
@@ -391,8 +505,10 @@ class Architect:
                    *getattr(self.grader, "advisory", ()))  # fmt: skip
         for tier in in_loop:
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
-            if config.grading_cpu_reserve:
-                tier.env[cpu_pool.BACKGROUND_RESERVE_ENV] = str(config.grading_cpu_reserve)
+            if config.execution_receipts is not None:
+                tier.env["MERLIN_EXECUTION_RECEIPTS"] = str(config.execution_receipts)
+            if config.early_tuning and not (tier.tier.measure or tier.tier.advisory):
+                tier.env["MERLIN_PROGRESS_TIER"] = tier.tier.name
             if config.grading_deadline is not None:
                 tier.deadline = config.grading_deadline
             if config.compiler_profile and config.eval_seed is not None:
@@ -400,6 +516,7 @@ class Architect:
         for tier in getattr(self.final_grader, "graders", ()):
             tier.env.setdefault("MERLIN_LOOP_DENY", final_deny)
             tier.env.setdefault("MERLIN_FINAL", "1")
+            tier.env["MERLIN_FROZEN_EVALUATION"] = "1"
             if config.eval_seed is not None:
                 tier.env.setdefault("MERLIN_EVAL_SEED", str(config.eval_seed))
         if config.oot and config.oot.author_lowering:
@@ -410,6 +527,10 @@ class Architect:
                 tier.env["MERLIN_COMPILER_PROFILE"] = config.compiler_profile
                 if config.native_target:
                     tier.env["MERLIN_NATIVE_TARGET"] = config.native_target
+        from merlin.contracts.isa.policy import EXCLUDE_HW_CTRL
+
+        for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
+            tier.env[EXCLUDE_HW_CTRL] = str(int(config.exclude_hw_ctrl))
         if self.oot_design:
             for tier in (*in_loop, *getattr(self.final_grader, "graders", ())):
                 tier.env["MERLIN_OOT_DESIGN"] = str(self.oot_design)
@@ -445,7 +566,7 @@ class Architect:
     def _start(self, resume: bool) -> RunState:
         cfg = self.config
         try:
-            disk.guard(self.run_dir, what=f"run {cfg.name}")
+            disk.guard(self.run_dir, what=f"run {cfg.name}", suggest_archives=False)
         except disk.DiskFull as exc:
             raise RunError(str(exc)) from None
         if resume:
@@ -507,8 +628,10 @@ class Architect:
             scaffold.create(
                 cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
                 base=base, base_commit=pin, unit=o.unit, design=self.oot_design, input=o.input, accepts=o.accepts,
+                dispatch_schedules=o.dispatch_schedules,
                 author_lowering=o.author_lowering, host_compilation=o.host_compilation,
                 outlined_dispatches=o.outlined_dispatches, split_pipeline=o.split_pipeline, output=o.output,
+                library_passes=cfg.compiler_profile == "optimized" and not o.author_lowering,
             )
             if cfg.compiler_profile == "framework":
                 from merlin.oot.repository.hooks import PLACEMENT_POLICY, PLAN
@@ -550,7 +673,6 @@ class Architect:
 
     def _base(self, state: RunState) -> tuple[Path, str]:
         """Extract the base an SoC run extends (a run's version, or a git repository's ref) for vendoring."""
-        import tempfile
 
         from merlin.oot.repository.manifest import load as load_manifest
 
@@ -588,7 +710,10 @@ class Architect:
 
     def _sessions(self, state: RunState) -> dict[str, Session]:
         cfg = self.config
-        base = replace(cfg.codex, deny_read=self.deny, read=tuple(cfg.inputs.values()))
+        scratch = self.run_dir / "scratch"
+        scratch.mkdir(exist_ok=True)
+        # Without the run directory: it holds the records, and Claude Code opens all of ``read`` to its file tools.
+        base = replace(cfg.codex, deny_read=self.deny, read=tuple(cfg.inputs.values()), temp=scratch)
         author_lowering = bool(cfg.oot and cfg.oot.author_lowering)
         guide_instructions, guide_records = self._optimization_guides()
         prompt_dir = self.run_dir / "prompts"
@@ -603,7 +728,8 @@ class Architect:
             broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
                                   design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs,
                                   author_lowering=author_lowering, compiler_profile=cfg.compiler_profile,
-                                  prioritize_checks=cfg.prioritize_checks)
+                                  exclude_hw_ctrl=cfg.exclude_hw_ctrl, prioritize_checks=cfg.prioritize_checks,
+                                  progress=self.run_dir / "rounds" if cfg.early_tuning else None)
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()
@@ -615,6 +741,11 @@ class Architect:
                 record.update(thread_id=None, thread_usage=None)
             record["fingerprint"] = fingerprint
             instructions = subagent.instructions(cfg.instructions, self.grant.tools, self.bindings)
+            if cfg.exclude_hw_ctrl:
+                from merlin.agent.prompts import text
+
+                instructions += "\n" + text("developer/controller-policy")
+
             if role == "author":
                 instructions += guide_instructions
             (prompt_dir / f"{role}.md").write_text(instructions)
@@ -705,6 +836,14 @@ class Architect:
                     )
                 if reason is not None:
                     reason = self._settle(state, sessions, grades, state.next_round - 1) or reason
+            # A later submitted grade can already have solved the failure. Settle it
+            # before handing the workspace to a recovery team or freezing the best.
+            if reason in (StopReason.FAMILY_READY, StopReason.STAGNATED):
+                while state.decided < len(state.rounds):
+                    decision = self._settle(state, sessions, grades, state.next_round - 1)
+                    if decision and decision not in (StopReason.FAMILY_READY, StopReason.STAGNATED):
+                        reason = decision
+                        break
             if reason is not None:
                 self._set_overrun_apart(state, grades)
                 return reason
@@ -841,19 +980,7 @@ class Architect:
             functional = [row for row in state.rounds if not row.pending and row.verdict_obj.passed
                           and not row.verdict_obj.error and row.audit.get("clean", True)]
             if functional:
-                def rank(row):
-                    measured = row.verdict_obj.measured
-
-                    def score(tier, metric=objective.metric):
-                        value = (measured.get(tier, {}).get("metrics") or {}).get(metric)
-                        return value if type(value) in (int, float) and math.isfinite(value) else -math.inf
-
-                    achieved = sum(measured.get(tier, {}).get("passed", False) and score(tier) >= floor
-                                   for tier, floor in objective.minimums.items())
-                    below_floor = score(objective.tier, "below_floor_paired_speedup") if objective.metric == "speedup" else -math.inf
-                    return achieved, score(objective.tier), below_floor, -row.index
-
-                return max(functional, key=rank)
+                return max(functional, key=lambda row: (*shortfall_key(row.verdict_obj, objective), -row.index))
         if self.config.grading_deadline is not None and time.time() >= self.config.grading_deadline:
             choices = (row for row in reversed(state.rounds) if not row.pending and not row.verdict_obj.error
                        and row.audit.get("clean", True))
@@ -880,7 +1007,7 @@ class Architect:
             "passed": None,
             "fraction": None,
             "seed": self.config.eval_seed,
-            "graders": {t.name: provenance.digest(t.cwd) for t in self.final_tiers},
+            "graders": grader_digests(self.final_tiers),
             "commit": None,
             "round": None,
             "artifacts": [],
@@ -946,7 +1073,7 @@ class Architect:
     def grade_final(self) -> dict:
         """Grade a stopped run's final tiers again, without agent turns.
 
-        Updates ``state.json`` and ``summary.json``; the version tag and its records stay as released.
+        Updates ``checkpoint/state.json`` and ``summary.json``; the version tag and its records stay as released.
         """
         if not (self.run_dir / STATE_FILE).is_file():
             raise RunError(f"no run in {self.run_dir}")
@@ -1041,7 +1168,12 @@ class Architect:
         flags = [f"--level {e.level}", *(f"--with {t}" for t in e.add), *(f"--without {t}" for t in e.drop)]
         flags += [f"--feedback-level {e.feedback_level}", *(f"--feedback {f}" for f in e.feedback)]
         # Spell out what the command line can override, so the command repeats this run exactly.
-        flags += [f"--loop {self.loop.name}", f"--runner {c.runner}", f"--max-rounds {cfg.budget.max_rounds}"]
+        flags += [f"--loop {self.loop.name}", f"--runner {c.runner}"]
+        if cfg.budget.max_rounds is not None:
+            flags.append(f"--max-rounds {cfg.budget.max_rounds}")
+        if cfg.source_variant is not None:
+            flags += [f"--variant {cfg.source_variant}"]
+        digests = grader_digests(cfg.tiers)
         grader = [
             {
                 "name": t.name,
@@ -1049,7 +1181,7 @@ class Architect:
                 "timeout_s": t.timeout_s,
                 "final": t.final,
                 "advisory": t.advisory,
-                "directory_sha256": provenance.digest(t.cwd),
+                "source_sha256": digests[t.name],
             }
             for t in cfg.tiers
         ]
@@ -1122,6 +1254,8 @@ class Architect:
                 "the exact commits, and a dirty repository means its working tree differed from that commit",
             },
         }
+        if cfg.source_variant is not None:
+            sections["run"]["config_variant"] = cfg.source_variant
         repositories = {"merlin": merlin_source()}
         if cfg.seed is not None:
             repositories["seed"] = cfg.seed.source
@@ -1135,6 +1269,7 @@ class Architect:
             "name": state.name,
             "loop": self.loop.name,
             "grant": self.grant.id,
+            "starts_from": self.config.starts_from,
             "stop_reason": reason.value,
             "converged": reason.converged,
             "resumable": reason.resumable,

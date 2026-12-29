@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,10 +11,16 @@ from oot_fixtures import make_compiler
 
 from merlin.oot.grading import forbidden
 from merlin.oot.repository import layout
+from merlin.oot.repository.manifest import load
 
 GEMMINI = Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini"
 MX = GEMMINI.parent / "mx_gemmini"
-RULE = "isa.LOOP_WS.compiler_use"
+RULE = "isa.LOOP_WS.hw_ctrl"
+
+
+@pytest.fixture(autouse=True)
+def software_only(monkeypatch):
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
 
 
 def policy():
@@ -23,12 +30,19 @@ def policy():
 def test_the_policy_names_the_machine_ops_of_the_forbidden_instructions():
     p = policy()
     assert p.ops["loop_ws"] == "LOOP_WS" and p.ops["loop_conv_ws_config_6"] == "LOOP_CONV_WS_CONFIG_6"
+    assert len(p.rules) == 18
+    assert p.instruction(0x7B, "normalization") == "CONFIG.normalization"
+    assert p.instruction(0x7B, "load") is None
+    for row in p.modes:
+        unavailable = {"CLKGATE_EN": "CLKGATE_EN.clkgate_en", "STORE_SPAD": "STORE_SPAD.store_spad"}
+        expected = row["id"] if row["id"].startswith("LOOP_") else unavailable.get(row["id"])
+        assert p.instruction(row["match"]) == expected
     assert "mvin" not in p.ops and forbidden.load(design=GEMMINI.parent / "atlas") is None
     assert forbidden.load(design=GEMMINI).rules == p.rules  # the design directory or its spec/
-    assert forbidden.load(design=MX) is None  # MX-Gemmini allows its loops
+    assert "LOOP_WS" in forbidden.load(design=MX).rules
 
 
-def test_binary_policy_follows_executable_boundaries(tmp_path):
+def test_binary_policy_follows_executable_boundaries(tmp_path, monkeypatch):
     from merlin.infra.toolchains import ToolNotFound
     from merlin.runtime.artifact import llvm_tool
 
@@ -42,7 +56,14 @@ def test_binary_policy_follows_executable_boundaries(tmp_path):
     argv = [assemble, "-triple=riscv64", "-mattr=+c", "-filetype=obj", "-o", obj]
     subprocess.run(argv, input=assembly, text=True, check=True)
     assert "at 0x2 holds LOOP_WS" in forbidden.check_binary(obj, policy())
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "0")
     assert forbidden.check_binary(obj, forbidden.load(design=MX)) == ""
+    with monkeypatch.context() as study:
+        study.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
+        restricted = forbidden.load(design=MX)
+        assert len(restricted.rules) == 25
+        assert "isa.LOOP_WS.hw_ctrl" in forbidden.check_binary(obj, restricted)
+    assert "LOOP_WS" not in forbidden.load(design=MX).rules
     subprocess.run(argv, input=assembly.replace("  .word 0x1000307b\n", "")
                    + '.section .rodata\n  .word 0x1000307b\n', text=True, check=True)
     assert forbidden.check_binary(obj, policy()) == ""
@@ -98,8 +119,14 @@ def test_a_compiler_emitting_loops_passes_under_mx_gemmini(tmp_path, monkeypatch
     monkeypatch.delenv("MERLIN_LOOP_DENY", raising=False)
     looping = make_compiler(tmp_path / "loops")
     _emit_loops(looping)
-    assert forbidden.check_repository(looping, MX) == []
     assert [f[:2] for f in forbidden.check_repository(looping, GEMMINI)] == [("error", forbidden.CODE)]
+    # Both designs now have form restrictions. Probe with a matching compiler identity.
+    assert "does not match compiler target" in forbidden.check_repository(looping, MX)[0][2]
+    for path in looping.rglob("*"):
+        if path.is_file() and path.suffix in (".py", ".json", ".toml", ".yaml"):
+            path.write_text(path.read_text().replace("gemmini", "mx_gemmini"))
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "0")
+    assert forbidden.check_repository(looping, MX) == []
 
 
 def test_ops_insn_lines_and_words_of_forbidden_instructions_are_found():
@@ -175,6 +202,22 @@ def test_every_accepted_family_is_compiled_and_scanned(tmp_path, monkeypatch):
     assert all(severity == "warning" and "budget" in message for severity, _, message in late)
 
 
+def test_an_accepted_form_without_a_program_is_named(tmp_path, monkeypatch):
+    monkeypatch.delenv("MERLIN_LOOP_DENY", raising=False)
+    repo = make_compiler(tmp_path / "r")
+    for accepts, expected in ((("dispatch_move",), "error"), (("matmul", "dispatch_move"), "warning")):
+        accepted = replace(load(repo), accepts=accepts)
+        with monkeypatch.context() as patch:
+            patch.setattr("merlin.oot.repository.manifest.load", lambda _: accepted)
+            (severity, code, message), = found = forbidden.check_repository(repo, GEMMINI)
+            accepted = replace(accepted, build=("make",))
+            first, *built = forbidden.check_repository(repo, GEMMINI)
+        assert (severity, code) == (expected, forbidden.CODE)
+        assert message.endswith("no program can be drawn for dispatch_move")
+        assert [first] == found and [(kind, "the compiler has a build step" in reason) for kind, _, reason in built] == (
+            [("warning", True)] if expected == "warning" else [])
+
+
 def test_a_whole_phase_compile_holding_a_forbidden_op_fails(tmp_path):
     from merlin.oot.grading.run import Outcome
     from merlin.oot.repository.composition import resolve
@@ -188,7 +231,7 @@ def test_a_whole_phase_compile_holding_a_forbidden_op_fails(tmp_path):
     forbidden.fail_outcome(outcome, compiled, policy(), resolve(repo))
     assert not outcome.passed and outcome.detail.endswith("; correct")
     assert outcome.detail.startswith(f"decoder: stage isa (ir/2-isa.mlir) holds gemmini_isa.loop_conv_ws "
-                                     f"(LOOP_CONV_WS), forbidden by isa.LOOP_CONV_WS.compiler_use")
+                                     f"(LOOP_CONV_WS), forbidden by isa.LOOP_CONV_WS.hw_ctrl")
     clean = Outcome("decoder", "whole_phase", {}, True, "correct")
     forbidden.fail_outcome(clean, compiled, None, resolve(repo))
     assert clean.passed

@@ -370,10 +370,11 @@ def _digest(module):
 def _normalized(module):
     # Ordinary parsing may move inherent loop annotations from attributes to
     # properties. Normalize both actual and independently regenerated modules.
-    from merlin.compiler.ir.llvm_context import make_llvm_context
-    from merlin.common.xdsl_parse import parse_module
+    from xdsl.parser import Parser
 
-    return text(parse_module(make_llvm_context(), text(module)), generic=True)
+    from merlin.compiler.ir.llvm_context import make_llvm_context
+
+    return text(Parser(make_llvm_context(), text(module)).parse_module(), generic=True)
 
 
 @dataclass(frozen=True)
@@ -785,7 +786,7 @@ class FpBuilder:
     def round_near_even(self, x: SSAValue) -> SSAValue:
         """`x` rounded to the nearest integer, ties to EVEN, still an f32.
 
-        This is the ISA header's own `ROUND_NEAR_EVEN` (`gemmini_params.h`), which is the
+        This is the ISA header's own `ROUND_NEAR_EVEN`, which is the
         rounding the accumulator's scale unit applies before the readout clamps -- so the
         generated CPU-lane readout and the hardware store path agree element for element.
 

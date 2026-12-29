@@ -13,7 +13,7 @@ format) and ``{out}`` (an empty directory). It must write ``{out}/compile.json``
      "stages": [{"level": "tile", "ir": "ir/1-tile.mlir"},
                 {"level": "isa",  "ir": "ir/2-isa.mlir"},
                 {"level": "llvm", "ir": "ir/3-llvm.mlir"}],
-     "passes": ["convert-input-to-gemmini-tile", "...", "convert-gemmini-isa-to-llvm"]}
+     "passes": ["convert-input-to-npu-tile", "...", "convert-npu-isa-to-llvm"]}
 
 One stage per level of the chain, in order, each pointing at the IR after that
 step. The record may also name an ``artifact``: an object file or assembly
@@ -29,8 +29,8 @@ checks, for every program:
   target dialect remain;
 - every conversion pass is reported.
 
-Across programs, the final IR must differ between programs of different shapes:
-a "compiler" that ignores its input and emits one fixed kernel fails.
+The probe flags identical parsed IR across different shapes. This smoke check
+cannot establish numerical correctness or dependence on the input values.
 
 Programs are drawn from ``families`` (default: the manifest's ``accepts``) with
 ``seed`` (default: ``$MERLIN_EVAL_SEED``, which final grading tiers receive, else
@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import random
 import shutil
@@ -60,6 +61,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
 from merlin.oot.grading import families
 from merlin.oot.grading.input import compile_case, design_path
@@ -91,11 +93,15 @@ class Program:
     warmup: bool = False
     # The design tile a ``dispatch_tile`` program calls: its operands are drawn inside that tile's domain.
     mapping: str | None = None
+    # Opt-in captured-output initialization before the timed call.
+    word_poison: bool = False
+    complete: bool = False
 
     def describe(self) -> dict:
         """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
         return {"name": self.name, "family": self.family, "shape": self.shape,
                 **({"sampling": self.sampling} if self.sampling is not None else {}),
+                **({"harness": "word_poison"} if self.word_poison else {}),
                 "sha256": hashlib.sha256(self.text.encode()).hexdigest()}  # fmt: skip
 
 
@@ -213,14 +219,23 @@ def _matches_unwritten(text: str) -> bool:
     return any((value == np.array(UNWRITTEN).astype(value.dtype)).any() for value in outputs)
 
 
+def kinds_for(families, manifest) -> tuple[str, ...]:
+    """The requested program classes, or every accepted form but the moves, for which :func:`draw` has no program."""
+    return tuple(families or (form for form in manifest.accepts if form != "dispatch_move"))
+
+
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
          unit: str = "unit", manifest=None, design=None, profile=None) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
     ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
     tile_mappings = getattr(manifest, "tile_mappings", ())
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
-    if unknown or not kinds:
+    if not kinds:
+        raise ValueError("no program class to draw from; dispatch_move has none")
+    if unknown:
         raise ValueError(f"unknown program classes {unknown}; known: {', '.join(PROGRAMS)} and dispatch forms")
+    if "dispatch_move" in kinds:
+        raise ValueError("no program can be drawn for dispatch_move, since only a backend's own capture marks moves")
     for kind in kinds:
         if forms.is_form(kind):
             forms.parse_form(kind)
@@ -265,14 +280,51 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         if profile is None:
             profile = grading_profile(design, unit)
         sampling_sha = canonical_sha256(profile) if profile else None
+    if "layer" in kinds:
+        from merlin.contracts import load_design
+
+        path = design_path(unit, design)
+        layers = families.layer_forms(load_design(path) if path.is_dir() else None)
+        if count and not layers:
+            raise ValueError("layer probes require a supported signed-byte readout")
     for i in range(count):
         kind = kinds[i % len(kinds)]
         if kind == "dispatch_elementwise":
-            from merlin.compiler.interface.elementwise import witness
-            from merlin.contracts.numerics.elementwise import UNARY
+            from merlin.compiler.interface import InterfaceError
+            from merlin.compiler.interface.elementwise import pool_witness, sum_witness, witness
+            from merlin.compiler.semantic.convolution import Window2D
+            from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 
             name, row, operation = elementwise[(i // len(kinds)) % len(elementwise)]
-            rows = row["max_rows"] if operation in UNARY else rng.randint(1, min(max_dim, row["max_rows"]))
+            if operation == SUM:
+                shape = {"rows": rng.randint(1, max_dim), "columns": rng.randint(1, max_dim),
+                         "offset": rng.choice((0, -128, rng.randint(-128, 127)))}
+                programs.append(Program(f"{kind}_{name}_{operation}_{i}",
+                                        sum_witness(selected, name, (shape["rows"], shape["columns"]), shape["offset"]),
+                                        shape, kind, design=design, interface=True))
+                continue
+            if operation == MAX_POOL:
+                from merlin.contracts.isa.operands import pooling_rows
+
+                limit = min(max_dim, math.isqrt(pooling_rows(selected.isa, row["storage"])))
+                candidates = [(s, t) for s in range(1, limit + 1) for t in range(1, limit + 1)]
+                rng.shuffle(candidates)
+                last_error = None
+                for size, stride in candidates:
+                    shape = {"height": rng.randint(size, max_dim), "width": rng.randint(size, max_dim),
+                             "channels": rng.randint(1, max_dim), "size": size, "stride": stride}
+                    window = Window2D((1, shape["height"], shape["width"], shape["channels"]), (size, size),
+                                      (stride, stride), (1, 1), tuple(rng.randrange(size) for _ in range(4)))
+                    try:
+                        text = pool_witness(selected, name, window)
+                        break
+                    except InterfaceError as error:
+                        last_error = error
+                else:
+                    raise InterfaceError(f"{name}: no sampled pool window passed the store checks") from last_error
+                programs.append(Program(f"{kind}_{name}_{operation}_{i}", text, shape, kind, design=design, interface=True))
+                continue
+            rows = row["max_rows"] if set(row["instruction"]) == {"id"} else rng.randint(1, min(max_dim, row["max_rows"]))
             shape = {"rows": rows, "columns": row["columns"]}
             programs.append(Program(f"{kind}_{name}_{operation}_{i}", witness(selected, name, operation, rows),
                                     shape, kind, design=design, interface=True))
@@ -297,9 +349,11 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                                     exact_float=True))
             continue
         if kind in families.FAMILIES:
-            variants = profile["patterns"][kind] if profile else ()
+            variants = profile["patterns"].get(kind, ()) if profile else ()
+            if kind == "layer":  # every form in turn: count draws cover them all
+                variants = [{"pattern": layers[i // len(kinds) % len(layers)], "count": 1}]
             shape, text = families.draw(kind, rng, max_dim, variants)
-            sampling = {"basis": "workload_frequency" if variants else "generic_coverage",
+            sampling = {"basis": "workload_frequency" if variants and kind != "layer" else "generic_coverage",
                         "profile_sha256": sampling_sha}
             programs.append(Program(f"{kind}_{i}_{families.tag(shape)}", text, shape, kind, sampling, design=design))
             continue
@@ -342,6 +396,7 @@ class ProbeReport:
     results: list[Result] = field(default_factory=list)
     build_error: str | None = None
     programs: list[dict] = field(default_factory=list)
+    not_drawn: list[str] = field(default_factory=list)  # accepted forms that no program of this probe has
 
     @property
     def passed(self) -> bool:
@@ -349,6 +404,7 @@ class ProbeReport:
 
     def to_dict(self) -> dict:
         return {"seed": self.seed, "build_error": self.build_error, "programs": self.programs,
+                "not_drawn": self.not_drawn,
                 "results": [asdict(r) for r in self.results]}  # fmt: skip
 
 
@@ -370,33 +426,41 @@ def probe(
     if plan.problems:
         raise RuntimeError("; ".join(plan.problems))
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), unit=manifest.target,
+    kinds = kinds_for(families, manifest)
+    programs = draw(count, seed, kinds=kinds, unit=manifest.target,
                     manifest=manifest, design=design)
-    report = ProbeReport(seed, programs=[p.describe() for p in programs])
+    report = ProbeReport(seed, programs=[p.describe() for p in programs],
+                         not_drawn=[form for form in manifest.accepts if form not in {p.family for p in programs}])
     jail = _jail(deny) if sandbox else None
     if manifest.build:
-        error = _run(manifest.build, repo, {}, timeout_s * 4, jail)
+        with cpu_pool.slot(label="build probe compiler"):
+            error = _run(manifest.build, repo, {}, timeout_s * 4, jail)
         if error:
             report.build_error = error
             return report
-    for program in programs:
-        report.results.append(_compile(repo, manifest, plan, program, timeout_s, jail))
+    from merlin.oot.grading.run import jobs_for, ordered
+
+    def one(program):
+        with cpu_pool.slot(label=f"probe {program.name}"):
+            return _compile(repo, manifest, plan, program, timeout_s, jail)
+
+    report.results = ordered(one, programs, jobs_for(len(programs)))
     _require_input_dependence(report)
     return report
 
 
 def _require_input_dependence(report: ProbeReport) -> None:
     compiled = [r for r in report.results if r.passed]
-    shapes = {tuple(r.shape.values()) for r in compiled}
+    shapes = {tuple(sorted(r.shape.items())) for r in compiled}
     if len(shapes) > 1 and len({r.final_ir_sha256 for r in compiled}) == 1:
         for r in compiled:
-            r.passed, r.detail = False, "the final IR is identical for every program: the output ignores the input"
+            r.passed, r.detail = False, "the final IR is identical for every program across distinct shapes"
 
 
 def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sandbox: bool = False,
             bundle: Path | None = None, context: Path | None = None, through: str | None = None,
             design: Path | None = None, deny: tuple[Path, ...] = (),
-            scratch: Path | None = None) -> dict:
+            scratch: Path | None = None, resume_commands: str | None = None) -> dict:
     """Compile one program with the repository's own driver; return its checked ``compile.json``.
 
     This is how Merlin uses an out-of-tree compiler: the manifest's ``compiler.compile``
@@ -408,13 +472,18 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     plan = resolve(repo)
     if plan.problems:
         raise RuntimeError("; ".join(plan.problems))
-    if through is not None and (through != "tile" or manifest.flavor != "xdsl" or plan.base is not None
+    if through == "commands":
+        from merlin.oot.repository.manifest import SHARED_COMMANDS
+
+        if manifest.flavor != "xdsl" or plan.base is not None or plan.dialects.get(through) != SHARED_COMMANDS:
+            raise RuntimeError("schedule inspection requires a non-composed shared command stage")
+    elif through is not None and (through != "tile" or manifest.flavor != "xdsl" or plan.base is not None
                                 or not manifest.tile_mappings or plan.levels[0] != through):
         raise RuntimeError("--through tile requires a non-composed xDSL compiler with a typed input-to-tile stage")
     out.mkdir(parents=True, exist_ok=True)
     (out / hooks.PASS_PROVENANCE).unlink(missing_ok=True)
     input_sha256 = sha256_file(source)
-    interface_text = source.read_text() if manifest.input in PLACED_INPUTS and not through else None
+    interface_text = source.read_text() if manifest.input in PLACED_INPUTS and through != "tile" else None
     lowering_path = source.with_name("lowering.json")
     lowering = None
     if manifest.input in PLACED_INPUTS and lowering_path.is_file():
@@ -429,6 +498,8 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     if bundle is not None:
         values["bundle"] = str(Path(bundle).resolve())
     command = (*manifest.compile, "--through", through) if through else manifest.compile
+    if resume_commands:
+        command = (*command, "--resume-commands", resume_commands)
     env = {"MERLIN_OOT_DESIGN": str(design.resolve())} if design else None
     writable = (scratch,) if scratch is not None else ()
     jail = _jail(deny, write=writable) if sandbox else None
@@ -443,19 +514,26 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
 
 
 def _compile(repo: Path, manifest: Manifest, plan, program: Program, timeout_s: float, jail) -> Result:
-    work = Path(tempfile.mkdtemp(prefix="merlin-oot-probe-"))
+    work = Path(tempfile.mkdtemp(prefix="merlin-oot-"))
     try:
         source, out = work / f"{program.name}.mlir", work / "out"
         out.mkdir()
         start = time.monotonic()
         error = compile_case(_run, manifest.compile, repo, plan, program, source, out, timeout_s, jail)
         seconds = round(time.monotonic() - start, 2)
-        detail = error
-        return Result(
-            program.name, program.shape, detail == "", detail, seconds, _final_digest(out) if not detail else None
-        )
+        if not error and (refused := left_out(out)):
+            detail = f"compiled without what Merlin refused: {json.dumps(refused)}"
+        else:
+            detail = error
+        return Result(program.name, program.shape, not error, detail, seconds, None if error else _final_digest(out, timeout_s))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def left_out(out: Path) -> dict:
+    """What each pass of a compile wanted and Merlin refused, by routine."""
+    refused = json.loads((out / "compile.json").read_text()).get("left_out")
+    return refused if isinstance(refused, dict) else {}
 
 
 def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> CompileSandbox:
@@ -470,9 +548,23 @@ def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> CompileSan
     return CompileSandbox(tuple(sorted(path for path in denied if not denied.intersection(path.parents))), write)
 
 
-def _final_digest(out: Path) -> str | None:
+def _final_digest(out: Path, timeout_s: float) -> str:
+    """Hash parsed operations without comments, source locations or SSA name hints."""
+    from merlin.common.digest import sha256_text
+    from merlin.compiler.frontend import ir
+
     record = json.loads((out / "compile.json").read_text())
-    return hashlib.sha256((out / record["stages"][-1]["ir"]).read_bytes()).hexdigest()
+    text = (out / record["stages"][-1]["ir"]).read_text()
+    module = ir.parse_stage(text, timeout=timeout_s)
+    for op in module.walk():
+        for result in op.results:
+            result.name_hint = None
+        for region in op.regions:
+            for block in region.blocks:
+                block.name_hint = None
+                for arg in block.args:
+                    arg.name_hint = None
+    return sha256_text(ir.print_generic(module))
 
 
 __all__ = [

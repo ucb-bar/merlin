@@ -4,20 +4,18 @@ from __future__ import annotations
 
 import argparse
 import shutil
-import tomllib
 from collections import Counter
-from importlib import import_module
 from importlib.metadata import version
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 from merlin.api import load_bundle
 from merlin.common import cache
 from merlin.common.digest import sha256_file, write_pretty_json
-from merlin.common.paths import module_source_path, repo_root
+from merlin.common.paths import repo_root
 from merlin.contracts import load_design
 from merlin.oot.grading.sections import survey
 from merlin.testgen.support import generate_support
+from merlin.testgen.workload import corpus_cases
 from merlin.testgen.workload.applications import (
     declared_capture, package_application_sections, write_workload_inventory,
 )
@@ -84,6 +82,8 @@ def _resolve_captures(designs, settings):
 
     resolved, supplied = {}, set()
     for target, bundle in settings:
+        if target not in designs:
+            raise ValueError(f"capture target {target!r} must be selected with --design or --include")
         bundle = bundle.resolve(strict=True)
         manifest = load_bundle(bundle)
         item = declared_capture(designs[target], manifest)
@@ -97,44 +97,19 @@ def _resolve_captures(designs, settings):
     return resolved
 
 
-def _selection(selection):
-    """Load a developer-selected manifest and check each case against its design."""
-    config = tomllib.loads(selection.read_text())
-    if config["schema"] != "merlin.testgen.corpus.v1":
-        raise ValueError("unsupported corpus selection schema")
-    designs = {key: load_design(selection.parent / path) for key, path in config["designs"].items()}
-    development = config["development"]
-    if development not in designs or any(key != design.name for key, design in designs.items()):
-        raise ValueError("corpus design keys must match the selected specifications")
-    fixtures = (selection.parent / config["fixtures"]).resolve(strict=True) if "fixtures" in config else None
-    examples = {}
-    for target, options in config.get("examples", {}).items():
-        design = designs[target]
-
-        def select(field, key, names):
-            declared = {case[key]: case for case in design.application[field]}
-            if len(set(names)) != len(names) or any(name not in declared for name in names):
-                raise ValueError(f"{target} selects unknown or duplicate {field}: {names}")
-            return [declared[name] for name in names]
-
-        module, separator, function = options["build"].partition(":")
-        if separator:
-            if not function.isidentifier() or not all(part.isidentifier() for part in module.split(".")):
-                raise ValueError(f"{target} build must name a Python module and function (module:function)")
-        elif fixtures is None or not module.isidentifier():
-            raise ValueError(f"{target} build must use module:function or name a function in fixtures")
-        examples[target] = {
-            "build_module": module if separator else None,
-            "build_function": function if separator else module,
-            "matrix": select("matmuls", "name", (options["matrix"],))[0] if "matrix" in options else None,
-            "workloads": select("workloads", "id", options.get("workloads", ())),
-            "requires_mxq": options.get("requires_mxq", False),
-            "source_modules": options.get("source_modules", ()),
-        }
-    return development, designs, examples, fixtures
+def _selection(design, include=()):
+    """Only read cases from the selected designs. The first design owns the parent capture."""
+    designs = {}
+    for path in (design, *include):
+        selected = load_design(path)
+        if selected.name in designs or selected.name in {"registry", "application"}:
+            raise ValueError(f"duplicate or reserved corpus target {selected.name!r}")
+        designs[selected.name] = selected
+    examples = {name: corpus_cases.derive(target) for name, target in designs.items()}
+    return next(iter(designs)), designs, examples
 
 
-def _build(destination, designs, development, examples, fixtures, incoming, mxq, source_exports, extra_captures):
+def _build(destination, designs, development, examples, incoming, mxq, source_exports, extra_captures):
     support, registry = _registry(designs[development], destination / "registry")
     body = {
         "registry": registry,
@@ -143,20 +118,9 @@ def _build(destination, designs, development, examples, fixtures, incoming, mxq,
     }
     evidence = {(development, declared_capture(designs[development], load_bundle(incoming))["id"]):
                 destination / "application"}
-    fixture_module = None
-    for target, settings in examples.items():
+    for target, cases in examples.items():
         directory = destination / target
-        if name := settings["build_module"]:
-            module = import_module(name)
-        else:
-            if fixture_module is None:
-                source = spec_from_file_location("_merlin_corpus_fixtures", fixtures)
-                fixture_module = module_from_spec(source)
-                source.loader.exec_module(fixture_module)
-            module = fixture_module
-        generate = getattr(module, settings["build_function"])
-        body[target] = generate(designs[target], directory, matrix=settings["matrix"],
-                                workloads=settings["workloads"], mxq=mxq)
+        body[target] = corpus_cases.build(designs[target], directory, cases, mxq)
         for name in body[target]["applications"]:
             evidence[target, name] = directory / "applications" / name
     for bundle, workloads in extra_captures.items():
@@ -174,16 +138,15 @@ def _build(destination, designs, development, examples, fixtures, incoming, mxq,
     write_workload_inventory(destination, designs, evidence)
 
 
-def build(destination, incoming, mxq, external_exports=None, captures=(), *, selection):
+def build(destination, incoming, mxq, external_exports=None, captures=(), *, design, include=()):
     """Prepare a declared corpus with captured and explicitly authored cases."""
     import m2m
     import torch
 
     from merlin.testgen.workload.source_exports import exports_from_capture
 
-    selection = Path(selection).resolve(strict=True)
     destination, incoming = Path(destination), Path(incoming).resolve(strict=True)
-    development, designs, examples, fixtures = _selection(selection)
+    development, designs, examples = _selection(design, include)
     if destination.exists():
         raise FileExistsError(f"numerical corpus output must be fresh: {destination}")
     manifest = load_bundle(incoming)
@@ -202,10 +165,9 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, sel
     if any((development, workload["id"]) in row["targets"] for row in extra_captures.values()):
         raise ValueError("the development capture is already supplied as the parent bundle")
     generator_paths = [Path(__file__), REPLAY_SOURCE]
-    if fixtures is not None:
-        generator_paths.append(fixtures)
     identity = {
-        "selection": sha256_file(selection),
+        "development": development,
+        "selection": {name: cases.record() for name, cases in examples.items()},
         "designs": {name: design.sha256 for name, design in designs.items()},
         "parent_bundle": sha256_file(incoming / "bundle.json"),
         "source_exports": {name: sha256_file(path) for name, path in source_exports.items()},
@@ -220,19 +182,16 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, sel
         "merlin": source_digest(ROOT / "src/merlin"),
         "model2mlir": source_digest(Path(m2m.__file__).resolve().parent),
     }
-    if any(settings["requires_mxq"] for settings in examples.values()):
-        from mx_gemmini_support import merlin_operands, mxquant_source
+    from merlin.testgen.quantization.mxquant import MXQuantSource, REVISION
 
-        if mxq is None:
-            raise ValueError("the selected cases require a pinned MXQuant source (--mxq)")
-        mxquant_source.MXQuantSource.read(mxq)
-        identity["mxq_revision"] = mxquant_source.REVISION
-        identity["mx_backend"] = source_digest(Path(merlin_operands.__file__).parent)
-    example_modules = {module for settings in examples.values() for module in settings["source_modules"]}
-    example_modules.update(settings["build_module"] for settings in examples.values() if settings["build_module"])
-    identity["example_sources"] = {module: sha256_file(module_source_path(module)) for module in sorted(example_modules)}
+    for key, settings in examples.items():
+        if settings.requires_mxq:
+            if mxq is None:
+                raise ValueError(f"{key}: the selected cases require a pinned MXQuant source (--mxq)")
+            MXQuantSource.read(mxq)
+            identity.setdefault("upstream", {})[key] = {"revision": REVISION}
     entry = cache.memo("tests", "testgen-workload-corpus", identity, lambda folder: _build(
-        folder, designs, development, examples, fixtures, incoming, mxq, source_exports, extra_captures))
+        folder, designs, development, examples, incoming, mxq, source_exports, extra_captures))
     cache.materialize(entry, destination)
     write_pretty_json(destination / "cache.json", {"key": entry.name, "inputs": identity})
 
@@ -240,7 +199,8 @@ def build(destination, incoming, mxq, external_exports=None, captures=(), *, sel
 def configure(parser):
     parser.add_argument("destination", type=Path)
     parser.add_argument("bundle", type=Path, help="admitted development application capture")
-    parser.add_argument("--selection", required=True, type=Path, help="trusted corpus selection TOML")
+    parser.add_argument("--design", required=True, type=Path, help="development spec for the registry and capture")
+    parser.add_argument("--include", action="append", default=[], type=Path, help="additional design spec (repeatable)")
     parser.add_argument("--mxq", type=Path, help="pinned MXQuant Git checkout or reference archive")
     parser.add_argument("--source-export", action="append", default=[], metavar="PHASE=PATH",
                         help="deployed export for an older capture without source.pt2")
@@ -266,7 +226,7 @@ def _run(args):
         captures.append((target, Path(path)))
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
-    build(args.destination, args.bundle, args.mxq, source_exports, captures, selection=args.selection)
+    build(args.destination, args.bundle, args.mxq, source_exports, captures, design=args.design, include=args.include)
 
 
 def main():

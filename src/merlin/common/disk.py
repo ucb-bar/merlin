@@ -284,10 +284,10 @@ def report_archive_candidates(*, limit: int = 10) -> list:
     return idle
 
 
-def guard(path: Path, *, what: str = "this run") -> int:
+def guard(path: Path, *, what: str = "this run", suggest_archives: bool = True) -> int:
     """Before an experiment starts: keep the cache in budget, then refuse a full disk. Returns the free bytes.
 
-    When space is low (below ``LOW_FACTOR`` times ``$MERLIN_MIN_FREE``) it reports archive candidates too.
+    Agents disable optional archive scans. A hard refusal still reports candidates.
     """
     try:
         keep_cache_in_budget()
@@ -298,7 +298,7 @@ def guard(path: Path, *, what: str = "this run") -> int:
     except DiskFull:
         report_archive_candidates()
         raise
-    if free < LOW_FACTOR * min_free():
+    if suggest_archives and free < LOW_FACTOR * min_free():
         report_archive_candidates()
     return free
 

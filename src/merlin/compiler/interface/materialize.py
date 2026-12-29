@@ -1,6 +1,6 @@
 """Make each placed region a ``merlin_iface.dispatch`` and record what crosses the boundary.
 
-A region's operations are replaced, at the position of its last operation, by one dispatch
+A region's operations are replaced at a verified insertion point by one dispatch
 whose operands are the values the region reads (activations, stored weights, a bias) and
 whose results are the values the rest of the program reads. Its body states the region's
 computation in standard MLIR for opt-in window and scaled projection dispatches, or
@@ -14,8 +14,10 @@ region that fails this is refused before anything is changed.
 from __future__ import annotations
 
 from dataclasses import replace
+from math import prod
 from typing import Any
 
+from xdsl.dialects import func
 from xdsl.dialects.builtin import (
     ArrayAttr,
     DenseArrayBase,
@@ -34,6 +36,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, YIELD, op_name
 from merlin.compiler.interface.window import attributes as window_attributes
 from merlin.compiler.normalize.canonical import eliminate_dead
+from merlin.contracts.numerics.readout import GroupedScale
 
 #: Bundle argument kinds stored in the bundle. A program is a pure function (state such as a
 #: cache arrives as an ``input`` through a session binding), so these never change between calls.
@@ -75,18 +78,24 @@ def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]
     if "bias_argument" in parameters:
         if "direct_convolution" in parameters:
             from merlin.compiler.discovery.convolution_epilogue import epilogue
-            from merlin.compiler.discovery.convolution_window import match
+            from merlin.compiler.discovery.convolution_window import match, whole_window
 
-            window = match(*contraction.inputs, contraction.results[0])
-            fused = epilogue(window, contraction.results[0]) if window is not None else None
-            if fused is None or fused.members != tuple(members[1:]):
-                raise OutlineError("selected convolution epilogue no longer matches")
-            bias = fused.bias
+            window = whole_window(contraction) or match(*contraction.inputs, contraction.results[0])
+            if window is not None and not window.transpose_output:
+                bias = next(op for op in members[1:] if op.name == "linalg.generic").inputs[1]
+            else:
+                fused = epilogue(window, contraction.results[0]) if window is not None else None
+                if fused is None or fused.members != tuple(members[1:]):
+                    raise OutlineError("selected convolution epilogue no longer matches")
+                bias = fused.bias
         else:
             bias = members[1].inputs[1]
     epilogue = (["relu"] if parameters.get("relu") else []) + (["scale"] if "scale" in parameters else [])
     anchor = members[-1].attributes.get(ANCHOR) if "scale" in parameters else None
-    product = [contraction.inputs[0], contraction.inputs[1], bias, epilogue, parameters.get("scale"), anchor]
+    scale = parameters.get("scale")
+    if isinstance(scale, dict):
+        scale = GroupedScale(scale["columns"], tuple(scale["values"]))
+    product = [contraction.inputs[0], contraction.inputs[1], bias, epilogue, scale, anchor]
     return [product], [members[-1].results[0]], members
 
 
@@ -118,6 +127,8 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
         accumulator = _op(compute, operands=args, result_types=[acc_type], attributes=geometry)
         attributes: dict[str, Any] = {"epilogue": _strings(epilogue)}
         if scale is not None:
+            if not isinstance(scale, float):
+                raise OutlineError("one scale per output group requires a placed function")
             attributes["scale"] = FloatAttr(scale, Float32Type())
         if anchor is not None:
             attributes[ANCHOR] = anchor
@@ -130,7 +141,27 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
                regions=[Region(block)])
 
 
-def _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution, *, module=None):
+def _window_view(result, output, convolution, point):
+    """View positions by filters as the NHWC or NCHW image that ``output`` was."""
+    from xdsl.dialects import tensor
+    from xdsl.dialects.builtin import IntegerAttr
+    from xdsl.dialects.linalg.ops import TransposeOp
+
+    n, h, w, f = image = (convolution.window.input_shape[0], *convolution.window.output_spatial, convolution.filters)
+    element = output.type.element_type
+    groups = ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in axes]) for axes in ((0, 1, 2), (3,))])
+    view = tensor.ExpandShapeOp(result, [], groups, image, TensorType(element, image))
+    Rewriter.insert_op(view, point)
+    if isinstance(output.owner, TransposeOp):
+        return view.result
+    empty = tensor.EmptyOp([], TensorType(element, (n, f, h, w)))
+    channels_first = TransposeOp(view.result, empty.tensor, DenseArrayBase.from_list(i64, [0, 3, 1, 2]), output.type)
+    Rewriter.insert_op([empty, channels_first], point)
+    return channels_first.results[0]
+
+
+def _structured_dispatch(unit, region, sites, products, outputs, result_types, members, kinds, convolution, *,
+                         module=None, names=None):
     from merlin.compiler.interface.structured import window_body
 
     operands = list(dict.fromkeys(v for product in products for v in product[:3] if v is not None))
@@ -145,7 +176,8 @@ def _structured_dispatch(unit, region, sites, products, outputs, members, kinds,
         return _op(YIELD, operands=values)
 
     if convolution is not None:
-        attrs["window"] = window_body(block, convolution, end)
+        *_, epilogue, scale, _ = products[0]
+        attrs["window"] = window_body(block, convolution, end, rectified="relu" in epilogue, scale=scale)
     else:
         mapper = dict(zip(operands, block.args, strict=True))
         selected = set(members)
@@ -157,7 +189,7 @@ def _structured_dispatch(unit, region, sites, products, outputs, members, kinds,
                         continue
                     owner = value.owner
                     if owner in selected or getattr(owner, "name", None) in {
-                        "arith.constant", "tensor.empty", "tensor.splat", "linalg.fill",
+                        "arith.constant", "tensor.concat", "tensor.empty", "tensor.splat", "linalg.fill",
                     }:
                         clone(owner)
                     else:
@@ -168,17 +200,16 @@ def _structured_dispatch(unit, region, sites, products, outputs, members, kinds,
             if any(value not in mapper for value in member.results):
                 clone(member)
         block.add_op(end([mapper[value] for value in outputs]))
-    result_types = [value.type for value in outputs]
     if module is not None:
         from merlin.compiler.placement.outlined import insert
 
-        return insert(module, operands, result_types, Region(block), attrs)
+        return insert(module, operands, result_types, Region(block), attrs, names=names)
     attrs["body"] = StringAttr("structured")
     return _op(DISPATCH, operands=operands, result_types=result_types,
                attributes=attrs, regions=[Region(block)])
 
 
-def _group_products(unit, region, sites, products, outputs, kinds, point, *, module=None):
+def _group_products(unit, region, sites, products, outputs, kinds, point, *, module=None, names=None):
     from xdsl.dialects import tensor
     from xdsl.dialects.builtin import IntegerAttr
 
@@ -223,7 +254,7 @@ def _group_products(unit, region, sites, products, outputs, kinds, point, *, mod
         block = Block(arg_types=[value.type for value in operands])
         block.add_op(ReturnOp(signed_dot(block, *block.args)))
         dispatch = define_dispatch(module, operands, [output_type], Region(block),
-                                   _attributes(unit, region, sites, operands, kinds))
+                                   _attributes(unit, region, sites, operands, kinds), names=names)
     flat = insert(dispatch)
     if batched:
         flat_type = TensorType(output_type.element_type, (batch*output_shape[1], output_shape[2]))
@@ -247,110 +278,142 @@ def _argument_index(value: Any) -> int | None:
     return value.index if isinstance(value, BlockArgument) else None
 
 
-def _kind(region):
-    return "elementwise" if "elementwise" in region["parameters"] else region.get("kind")
+def _elementwise_dispatch(module, unit, region, sites, members, positions, names, trace_origins):
+    from merlin.compiler.discovery.elementwise import computation
+    from merlin.compiler.interface.elementwise import emit_binary
+    from merlin.compiler.placement.outlined import insert_boundary
 
-
-def _outlined_dispatch(module, unit, region, sites, members, positions):
-    from merlin.compiler.placement.outlined import insert
-
-    if _kind(region) == "region":
-        from merlin.compiler.discovery.regions import computation
-
-        operands, block, _ = computation(members)
+    sources, recovered, body = computation(members[-1], positions, shared_setup=trace_origins)
+    if recovered != tuple(members):
+        raise OutlineError(f"{sites}: the selected elementwise region changed before outlining")
+    lane = region["parameters"]["elementwise"]
+    if members[-1].doc is None and lane.get("nan") is not None and lane.get("immediate_bits") is not None:
+        block = Block(arg_types=[source.type for source in sources])
+        empty, compute = emit_binary({"operations": [lane["operation"]], **lane}, block.args[0], lane["immediate_bits"])
+        compute.attributes.update(members[-1].attributes)
+        block.add_ops([empty, compute, func.ReturnOp(*compute.results)])
         body = Region(block)
-    else:
-        from merlin.compiler.discovery.elementwise import computation
-
-        source, recovered, body = computation(members[-1], positions)
-        if recovered != tuple(members):
-            raise OutlineError(f"{sites}: the selected elementwise region changed before outlining")
-        operands = [source]
-    attrs = {
-        "unit": StringAttr(unit), "mapping": StringAttr(region["mapping"]), "kind": StringAttr(_kind(region)),
-        "sites": _strings(sites), "resident": DenseArrayBase.from_list(i64, []),
-        "resident_results": DenseArrayBase.from_list(i64, []),
-    }
-    return insert(module, operands, [members[-1].results[0].type], body, attrs)
+    return insert_boundary(module, sources, body, unit, region["mapping"], "elementwise", sites, names=names)
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
-            *, structured=False, module=None, block=None) -> list[Operation]:
+            *, structured=False, module=None, block=None, trace_origins=False) -> list[Operation]:
     """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
 
     ``placed`` holds (unit, region, site names), with region op indices into the function's
     top-level operations as they are now; ``kinds`` maps an argument index to its bundle kind.
+    ``trace_origins`` says that a setup operation names every site that shares it.
     """
+    from merlin.compiler.placement.outlined import function_names
+
     entry = function.body.block
     block = entry if block is None else block
     ops = list(block.ops)
     position = {op: i for i, op in enumerate(ops)}
 
     def computation(region):
-        if _kind(region) is None:
+        if not region["parameters"].keys() & {"elementwise", "moves"} and region.get("kind") != "region":
             return _computation(ops, region)
         if module is None:
-            raise OutlineError(f"{_kind(region)} dispatch requires the placed-function representation")
+            raise OutlineError("elementwise, move and region dispatches require the placed-function representation")
         members = [ops[index] for index in region["ops"]]
+        if "moves" in region["parameters"]:
+            from merlin.compiler.discovery.moves import marked_outputs
+
+            return (), marked_outputs(members), members
         return (), list(members[-1].results), members
 
     plans = []
     for unit, region, sites in placed:
-        _, outputs, members = computation(region)
+        products, outputs, members = computation(region)
         inside = set(members)
-        last = max(position[m] for m in members)
+        anchor = max(members, key=position.__getitem__)
+        if region.get("derivation", {}).get("insert_before_first"):
+            from xdsl.traits import is_side_effect_free
+
+            first = min(members, key=position.__getitem__)
+            if (not region["parameters"].keys() & (PACKING | {"retain"}) or "products" in region
+                    or any(not is_side_effect_free(op) for op in ops[position[first]:position[anchor]]
+                           if op not in inside)
+                    or any(v.owner is not block and position.get(v.owner, len(ops)) >= position[first]
+                           for product in products for v in product[:2])):
+                raise OutlineError(f"{sites}: unsafe early dispatch insertion")
+            anchor = first
         for member in members:
             for result in member.results:
                 readers = [use.operation for use in result.uses]
                 outside = [r for r in readers if _top(r, block) not in inside]
                 if outside and all(result is not o for o in outputs):
                     raise OutlineError(f"{sites}: {member.name} is read outside its region")
-                if any(position[_top(r, block)] < last for r in outside):
-                    raise OutlineError(f"{sites}: a result is read before the region's last operation")
-        plans.append((unit, region, sites))
+                if any(position[_top(r, block)] < position[anchor] for r in outside):
+                    raise OutlineError(f"{sites}: a result is read before the dispatch insertion point")
+        plans.append((unit, region, sites, anchor))
+    names = None if module is None else function_names(module)
     dispatches = []
-    for unit, region, sites in plans:
+    for unit, region, sites, anchor in plans:
         # Earlier dispatches may have replaced inputs of this region.
         products, outputs, members = computation(region)
-        point = InsertPoint.before(max(members, key=position.__getitem__))
-        if _kind(region) is not None:
-            dispatch = _outlined_dispatch(module, unit, region, sites, members, position)
+        point = InsertPoint.before(anchor)
+        if "elementwise" in region["parameters"]:
+            dispatch = _elementwise_dispatch(module, unit, region, sites, members, position, names, trace_origins)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
+        elif "moves" in region["parameters"]:
+            from merlin.compiler.discovery.moves import computation as clone
+            from merlin.compiler.placement.outlined import insert_boundary
+
+            sources, body = clone(members, outputs)
+            dispatch = insert_boundary(module, sources, body, unit, region["mapping"], "move", sites, names=names,
+                                       sha256=region["parameters"]["moves"]["sha256"])
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
+        elif region.get("kind") == "region":
+            from merlin.compiler.discovery.regions import computation as clone
+            from merlin.compiler.placement.outlined import insert_boundary
+
+            sources, body, _ = clone(members)
+            dispatch = insert_boundary(module, sources, Region(body), unit, region["mapping"], "region", sites, names=names)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
         elif region["parameters"].keys() & PACKING:
-            dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module)
+            dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module,
+                                                  names=names)
         else:
             convolution = None
             if "direct_convolution" in region["parameters"]:
-                from merlin.compiler.discovery.convolution_window import match
+                from merlin.compiler.discovery.convolution_window import match, whole_window
 
                 lhs, rhs, *tail = products[0]
-                convolution = match(lhs, rhs, members[0].results[0])
+                convolution = whole_window(members[0]) or match(lhs, rhs, members[0].results[0])
                 if convolution is None:
                     raise OutlineError(f"{sites}: selected convolution window no longer matches")
-                if tail[0] is not None:
+                if tail[0] is not None or tail[2] is not None:
                     # The narrowing chain already exposes spatial rows by filter.
                     convolution = replace(convolution, transpose_output=False)
                 products = [[convolution.image, convolution.weights, *tail]]
+            types = [output.type for output in outputs]
+            if convolution is not None and len(types[0].get_shape()) == 4:
+                # A device writes positions by filters; the host views them as the image it had.
+                positions = convolution.window.input_shape[0] * prod(convolution.window.output_spatial)
+                types = [TensorType(types[0].element_type, (positions, convolution.filters))]
             params = region["parameters"]
             window_body = convolution is not None and (
-                not params.keys() & {"bias_argument", "scale", "relu"}
-                or module is not None and "bias_argument" in params and params.get("scale") == 1.0
-                and not params.get("relu")
-            )
+                module is not None or not params.keys() & {"bias_argument", "scale", "relu"})
             projection_body = convolution is None and (
                 module is not None or "scale" in params and "bias_argument" not in params
             )
             if (structured or module is not None) and (window_body or projection_body):
-                dispatch = _structured_dispatch(unit, region, sites, products, outputs, members, kinds, convolution,
-                                                module=module)
+                dispatch = _structured_dispatch(unit, region, sites, products, outputs, types, members, kinds,
+                                                convolution, module=module, names=names)
             else:
                 if module is not None:
                     raise OutlineError(f"{sites}: placed functions do not yet support this dispatch form")
-                dispatch = _dispatch(unit, region, sites, products, [o.type for o in outputs], kinds,
-                                     convolution=convolution)
+                dispatch = _dispatch(unit, region, sites, products, types, kinds, convolution=convolution)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
+            if types != [output.type for output in outputs]:
+                results = [_window_view(result, output, convolution, point)
+                           for result, output in zip(results, outputs, strict=True)]
         for output, result in zip(outputs, results, strict=True):
             output.replace_all_uses_with(result)
         for member in sorted(members, key=position.__getitem__, reverse=True):
@@ -359,20 +422,19 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     if block is entry:
         eliminate_dead(function)
     attrs = {dispatch: dispatch.attributes for dispatch in dispatches}
-    definitions = {}
+    definitions, boundaries = {}, tuple(map(StringAttr, ("elementwise", "move", "region")))
     if module is not None:
         from merlin.compiler.placement.outlined import PLACEMENT, dispatches as outlined_dispatches
 
         definitions = {row.call: row.function for row in outlined_dispatches(module)}
         attrs = {call: dict(definition.attributes[PLACEMENT].data) for call, definition in definitions.items()}
-    materialized = (StringAttr("elementwise"), StringAttr("region"))
     for dispatch, attributes in attrs.items():
-        if attributes.get("kind") in materialized:
+        if attributes.get("kind") in boundaries:
             continue
         unit = attributes["unit"].data
         kept = [i for i, result in enumerate(dispatch.results)
                 if result.uses and all(use.operation in attrs and attrs[use.operation]["unit"].data == unit
-                                       and attrs[use.operation].get("kind") not in materialized
+                                       and attrs[use.operation].get("kind") not in boundaries
                                        for use in result.uses)]
         attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
         if module is not None:

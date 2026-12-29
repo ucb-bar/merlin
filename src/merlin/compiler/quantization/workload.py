@@ -39,7 +39,7 @@ def _producer(python) -> dict:
 
 
 def capture_workload(design, workload_id, mapping, producer, settings, dest, *, quant_format=None,
-                     observer="histogram", calibration_count=None, oot=None):
+                     observer=None, calibration_count=None, oot=None):
     from merlin.api import prepare
     from merlin.compiler.discovery.space import analyze_dispatch
 

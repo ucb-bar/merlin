@@ -47,6 +47,28 @@ def scores(result):
     return [r.verdict_obj.measured.get("perf", {}).get("metrics", {}).get("speedup") for r in result.state.rounds]
 
 
+def test_command_replay_feedback_explains_unscored_measurements_without_private_paths(tmp_path):
+    from merlin.agent.nodes.steps.brief import objective_brief
+    from merlin.verification.command_replay import CommandMismatch, describe
+
+    mismatch = CommandMismatch("hidden", 2, ("CONFIG.load", {"rs1": 123456}), ("MVIN2.move_in", {"rs1": 987654}))
+    profile = {"command_mismatch": mismatch.evidence, "report": "/private/grader"}
+    result = {"passed": False, "metrics": {"profile_by_program": {"private-program": profile}}}
+    verdict = Verdict(True, measured={"perf": result}).to_dict()
+    graded = RoundRecord(0, "completed", "T", verdict, {"clean": True}, None, None, 1.0)
+    state = RunState("x", rounds=[graded])
+    config = dataclasses.replace(load_config(EXAMPLE, run_dir=tmp_path), objective=Objective("perf"))
+    brief = objective_brief(state, config, 1)
+    assert "no score" in brief and "zero-based command 2" in brief
+    assert "CONFIG.load" in brief and "MVIN2.move_in" in brief
+    assert all(secret not in brief for secret in ("123456", "987654", "private", "hidden"))
+    redacted = dataclasses.replace(config, experiment=dataclasses.replace(config.experiment, feedback_level="verdict"))
+    assert "CONFIG.load" not in objective_brief(state, redacted, 1)
+    operand = CommandMismatch("test", 4, ("LOAD", {"rs1": 3, "rs2": 8}), ("LOAD", {"rs1": 5, "rs2": 8}))
+    assert describe(operand.evidence) == "LOAD differs in rs1."
+    assert describe({**operand.evidence, "observed": "/private/grader"}) is None
+
+
 def test_regression_floor_requires_a_passing_matched_measure():
     objective = Objective("dense", minimums={"phase": 0.99})
     dense = {"passed": True, "metrics": {"speedup": 2.0}}
@@ -54,6 +76,16 @@ def test_regression_floor_requires_a_passing_matched_measure():
     assert objective_value(Verdict(True, measured={"dense": dense, "phase": phase}), objective) == 2.0
     for phase in ({}, {"metrics": {"speedup": 0.98}}, phase | {"passed": False}):
         assert objective_value(Verdict(True, measured={"dense": dense, "phase": phase}), objective) is None
+
+
+def test_a_score_over_several_tiers_needs_each_figure_and_correct_programs():
+    objective = Objective("dense", metric="peak_percent", also=("conv",))
+    dense, conv = ({"passed": True, "metrics": {"peak_percent": value}} for value in (40.0, 10.0))
+    assert objective_value(Verdict(True, measured={"dense": dense, "conv": conv}), objective) == 20.0
+    late = conv | {"passed": False, "metrics": {"peak_percent": 0.1, "incorrect": []}}  # over its time limit, not wrong
+    assert objective_value(Verdict(True, measured={"dense": dense, "conv": late}), objective) == 2.0
+    for other in ({}, conv | {"passed": False, "metrics": {"peak_percent": 10.0, "incorrect": ["c"]}}):
+        assert objective_value(Verdict(True, measured={"dense": dense, "conv": other}), objective) is None
 
 
 def test_spawned_worker_accepts_objective_from_an_older_study_process():

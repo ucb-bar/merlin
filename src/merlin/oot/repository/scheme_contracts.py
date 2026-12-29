@@ -4,7 +4,7 @@ import math
 
 from merlin.common.digest import canonical_sha256, is_sha256
 from merlin.contracts.numerics.formats import mapping_formats
-from merlin.contracts.numerics.recipes import ACTIVATION_OBSERVERS, recipe
+from merlin.contracts.numerics.recipes import recipe
 
 SCHEMA = "merlin.oot.derived_quantization.v1"
 MULTI_DESIGN = "merlin.oot.derived_quantization.v2"
@@ -56,18 +56,26 @@ def design_schemes(design):
             if grid["activation_bits"] == grid["operand_port_bits"]:
                 workloads.extend(runtime_workloads)
             for workload in workloads:
-                for observer in ACTIVATION_OBSERVERS:
+                for observer in found["static_int8_adapter"]["activation_observers"]:
                     body = recipe(design, mapping, quant_format=grid["format"], calibration_count=1,
                                   workload=workload, observer=observer)
                     label = f"{mapping} / {grid['format']} / {observer}"
                     if workload is not None:
                         label += f" / {workload}"
                     contracts[contract_digest(body)] = label
-                    if body["weight"]["channels_per_scale"] != 1:
-                        per_channel = recipe(design, mapping, quant_format=grid["format"], calibration_count=1,
-                                             workload=workload, observer=observer, weight_scale_columns=1)
-                        contracts[contract_digest(per_channel)] = f"{label} / per-channel weights"
+                    for width in found["static_int8_adapter"]["weight_scale_columns"][1:]:
+                        alternate = recipe(design, mapping, quant_format=grid["format"], calibration_count=1,
+                                           workload=workload, observer=observer, weight_scale_columns=width)
+                        contracts[contract_digest(alternate)] = f"{label} / {width} columns per scale"
                     if workload is None and grid["full_port_width"]:
+                        if (body.get("epilogue", {}).get("exits", {}).get("requant")
+                                and (body["activation"]["quant_min"], body["activation"]["quant_max"]) == (-128, 127)):
+                            for zero, stored in ((-128, ""), (0, ", rectified values from zero")):
+                                interlayer = recipe(design, mapping, quant_format=grid["format"], calibration_count=1,
+                                                    observer=observer, integer_interlayer=True, rectified_zero=zero)
+                                contracts[contract_digest(interlayer)] = f"{label} / integer interlayer{stored}"
+                        if 1 not in found["static_int8_adapter"]["weight_scale_columns"]:
+                            continue
                         # Model2MLIR's generic static capture leaves the epilogue explicit in standard IR.
                         portable = {k: body[k] for k in ("schema", "status", "activation", "weight", "families",
                                                          "accumulator_dtype", "bias_domain",

@@ -5,6 +5,8 @@
 # uv run and uv sync write a lock; this repository keeps none (merlin setup uses uv pip).
 /uv.lock
 /.env
+/.claude/
+/.vscode/
 __pycache__/
 *.py[cod]
 .pytest_cache/

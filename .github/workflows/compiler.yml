@@ -1,0 +1,80 @@
+name: Compiler verification
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "lib/**"
+      - "examples/designs/**"
+      - "examples/experiments/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - ".github/workflows/compiler.yml"
+      - "!**/*.md"
+  push:
+    branches: [main, refactor/incremental-migration]
+    paths-ignore: ["docs/**", "**/*.md", "**/*.ipynb"]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      hardware:
+        description: Run on the provisioned device runner (default branch only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compiler-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cpu:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' && '["core"]' ||
+            github.event_name == 'push' && '["portable"]' ||
+            '["portable","integration","mutations"]'
+          ) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e '.[test,float-reference]'
+      - run: python -m tests.ci "${{ matrix.suite }}"
+        env:
+          MERLIN_MUTATION_REPORT: out/mutations
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && matrix.suite == 'mutations'
+        with:
+          name: mutation-verdicts
+          path: out/mutations/*.jsonl
+          if-no-files-found: error
+
+  hardware:
+    if: github.event_name == 'workflow_dispatch' && inputs.hardware && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: hardware
+    runs-on: [self-hosted, linux, merlin-hardware]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: PYTHONPATH="src${PYTHONPATH:+:$PYTHONPATH}" python -m tests.ci hardware
+        env:
+          MERLIN_DEVICE_CI: "1"
+          OMP_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"

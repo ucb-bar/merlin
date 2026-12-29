@@ -31,11 +31,12 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     selected_regions = {id(region) for _, region, _ in regions}
     on_host = {s.site for s in result.sites if s.unit == HOST}
     bound = {s.site for s in result.sites if s.kind == "bound_tile"}
+    placed = bound - on_host
     baseline = [
         r["id"]
         for r in rows
         if (id(r["region"]) in selected_regions
-            or (r["unit"] != HOST and r["sites"][0] in bound - on_host)
+            or (r["unit"] != HOST and r["sites"][0] in placed)
             or (r["unit"] == HOST and r["sites"][0] in on_host))
     ]
     components = comparisons(names, rows, baseline, auto.get("limit", 64))

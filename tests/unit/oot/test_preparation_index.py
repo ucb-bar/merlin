@@ -87,3 +87,54 @@ def test_study_gate_indexes_source_and_requires_pinned_target(tmp_path):
     write_pretty_json(timing, measured | {"gate_sha256": "different"})
     with raises(ValueError, contains="performance gate digest"):
         publish_study_tests(repository, functional=functional, performance=timing)
+
+
+def test_cca_inventory_uses_recorded_inputs_instead_of_target_conventions(tmp_path):
+    from merlin.oot.repository.prepared_kernels import inventory, publish_kernels, record_fixtures
+
+    run = tmp_path / "capture"
+    folder = run / "nonstandard"
+    folder.mkdir(parents=True)
+    source, obj = run / "example.S", folder / "assembled.o"
+    source.write_text("ret")
+    obj.write_bytes(b"fixture")
+    write_pretty_json(folder / "lifted.json", {
+        "target": {"design": "array"}, "program": {"sha256": sha256_file(obj)},
+    })
+    index = record_fixtures(run, "array", source, {"checked": obj})
+    assert str(run) not in index.read_text()
+    publish_kernels(tmp_path / "oot", "array", run)
+    assert "checked/assembled.o" in inventory(tmp_path / "oot")
+    obj.write_bytes(b"changed")
+    with raises(ValueError, contains="differs from its recorded digest"):
+        publish_kernels(tmp_path / "changed", "array", run)
+    record = json.loads(index.read_text())
+    record["fixtures"][0]["input"] = "../outside"
+    (tmp_path / "outside").write_bytes(b"fixture")
+    write_pretty_json(index, record)
+    with raises(ValueError, contains="escapes the run"):
+        publish_kernels(tmp_path / "invalid", "array", run)
+
+
+def test_batch_publication_checks_spec_identity_and_generated_data(tmp_path):
+    from merlin.oot.repository.prepared_kernels import inventory, publish_kernels, record_batch
+
+    files = {key: tmp_path / filename for key, filename in {
+        "source": "example.c", "input": "object.elf", "lift": "lifted.json",
+        "license": "LICENSE", "data": "inputs.h",
+    }.items()}
+    for key, path in files.items():
+        path.write_text(key)
+    write_pretty_json(files["lift"], {
+        "target": {"design": "rtl-name", "spec": {"target": "unit"}},
+        "program": {"sha256": sha256_file(files["input"])},
+    })
+    record_batch(tmp_path, "unit", {"example": files})
+    publish_kernels(tmp_path / "oot", "unit", tmp_path)
+    assert {"example/inputs.h", "example/LICENSE"} <= inventory(tmp_path / "oot").keys()
+    files["data"].write_text("replacement")
+    with raises(ValueError, contains="differs from its recorded digest"):
+        publish_kernels(tmp_path / "changed", "unit", tmp_path)
+    record_batch(tmp_path, "other", {"example": files})
+    with raises(ValueError, contains="does not match"):
+        publish_kernels(tmp_path / "other", "other", tmp_path)

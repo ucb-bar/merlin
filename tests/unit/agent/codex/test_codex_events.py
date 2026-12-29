@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from merlin.agent.codex.events import AgentEvent, EventKind, ItemKind, Usage, from_exec_json, normalize_item
 from merlin.agent.codex.overrides import toml_value
 from merlin.agent.codex.sandbox import permission_profile
@@ -70,19 +72,26 @@ def test_classify_order():
     )
 
 
-def test_permission_profile_denies_hidden_paths_and_codex_home(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    (home / "tmp").mkdir(parents=True)
-    (home / "sessions").mkdir()
+def test_permission_profile_reads_only_what_it_is_given(tmp_path, monkeypatch):
+    home, run, grader = tmp_path / "home", tmp_path / "run", tmp_path / "grader"
+    for folder in (home / "tmp", home / "sessions", run / "scratch", grader / "inputs"):
+        folder.mkdir(parents=True)
     (home / "auth.json").write_text("{}")
     (home / "auth.json.bak-1").write_text("{}")
+    (tmp_path / "link").symlink_to(grader)
     monkeypatch.setenv("CODEX_HOME", str(home))
-    profile = permission_profile(CodexSettings(deny_read=(tmp_path / "grader",)))
-    assert profile["extends"] == ":workspace"
+    settings = CodexSettings(deny_read=(grader,), read=(run, grader / "inputs", tmp_path / "link"), temp=run / "scratch")
+    profile = permission_profile(settings)
+    files = profile["filesystem"]
+    # No built-in profile is extended: a path that the table does not name does not exist for the command.
+    assert "extends" not in profile and files[":minimal"] == "read" and files[":project_roots"] == "write"
+    assert not any(Path(path) in (Path.home(), *Path.home().parents) for path in files)
     # Credentials and old transcripts are hidden; CODEX_HOME/tmp (the sandbox helper) is not.
-    assert sorted(profile["filesystem"]) == sorted(
-        str(p) for p in (tmp_path / "grader", home / "auth.json", home / "auth.json.bak-1", home / "sessions")
-    )
+    assert {path for path, access in files.items() if access == "deny"} == {
+        str(p) for p in (grader, home / "auth.json", home / "auth.json.bak-1", home / "sessions")}  # fmt: skip
+    assert files[str(home / "tmp")] == files[str(run)] == "read" and files[str(run / "scratch")] == "write"
+    # Neither a grant inside a hidden folder nor a link to it reopens it.
+    assert str(grader / "inputs") not in files and str(tmp_path / "link") not in files
     assert profile["network"] == {"enabled": False}
-    assert permission_profile(CodexSettings(sandbox="read-only"))["extends"] == ":read-only"
+    assert permission_profile(CodexSettings(sandbox="read-only"))["filesystem"][":project_roots"] == "read"
     assert toml_value({"a": [1, True], "b/c": 'x"y'}) == '{"a"=[1, true], "b/c"="x\\"y"}'

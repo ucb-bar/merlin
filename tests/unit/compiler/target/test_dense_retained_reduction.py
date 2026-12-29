@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from tests.assertions import raises
+from hardware_fixture import dma_bounds
 from test_compact_dense import ADAPTER, fixture, mutate
 
 from merlin.compiler.target.systolic.dense.compact import emit_compact_dense
@@ -44,13 +45,13 @@ def chosen(p, r, s, b, a, *, role="lhs", order=("m", "n"), hoist=True, compute_o
     transforms = dense_retained_operand_hoists(raw, ADAPTER, role=role) if hoist else ()
     if compute_order is not None:
         from merlin.compiler.target.systolic.panels.retained import dense_retained_compute_order
-        from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+        from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
         current = propose_loop_transforms(raw, transforms)
         transforms += dense_retained_compute_order(current, ADAPTER, order=compute_order)
     if compute_unroll is not None:
         from merlin.compiler.target.systolic.panels.retained import dense_retained_compute_unroll
-        from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+        from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
         current = propose_loop_transforms(raw, transforms)
         axis, factor = compute_unroll
@@ -187,7 +188,7 @@ def test_two_window_grant_cannot_authorize_ordered_accumulator_commits():
 
 def test_overlapping_stage_writes_refuse_even_when_serial_source_is_valid():
     from merlin.compiler.target.systolic.dense.verification import verify_compact_dense
-    from merlin.compiler.schedule.kernel_ir.ir import Call, Loop
+    from merlin.compiler.schedule.commands.ir import Call, Loop
 
     p, r, s, b, a = inputs()
     good = chosen(p, r, s, b, a)
@@ -215,7 +216,7 @@ def test_overlapping_stage_writes_refuse_even_when_serial_source_is_valid():
 def test_final_wide_lhs_k_bands_and_rhs_n_bands_use_retained_hazard_checker(batch):
     from merlin.compiler.target.systolic.panels.tile_loads import admit_panel_tile_loads
     from merlin.compiler.target.systolic.panels.load_coalescing import TileLoadAddressLaw, TileLoadMapping, _linear, propose_tile_load_coalescing
-    from merlin.compiler.schedule.kernel_ir.ir import Const
+    from merlin.compiler.schedule.commands.ir import Const
 
     p, r, s, b, a = inputs(shape=(8, 8, 8), tile=(2, 2, 2))
     original = chosen(p, r, s, b, a)
@@ -237,7 +238,7 @@ def test_final_wide_lhs_k_bands_and_rhs_n_bands_use_retained_hazard_checker(batc
             ),
         )
     laws = {
-        role: TileLoadAddressLaw(2, 2, 8, 1, pitch, 2, "independent-test-physical-addresses")
+        role: TileLoadAddressLaw(2, 2, 8, 1, pitch, 2, "independent-test-physical-addresses", dma_bounds(8))
         for role, pitch in (("lhs", p.k), ("weight", p.n))
     }
 
@@ -298,7 +299,7 @@ def test_final_wide_lhs_k_bands_and_rhs_n_bands_use_retained_hazard_checker(batc
 
 def test_retained_readout_batches_keep_exact_calls_and_original_compute_law():
     from merlin.compiler.target.systolic.panels.readouts import batch_dense_panel_readouts
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+    from merlin.compiler.schedule.commands.ir import evaluate, instances
 
     p, r, s, b, a = inputs()
     original = chosen(p, r, s, b, a)
@@ -399,7 +400,7 @@ def test_shape_and_original_separate_capacity_select_both_residency_families(sha
 def test_resident_compute_interchanges_change_real_commands_and_keep_exact_reductions(compute_order):
     from collections import Counter
 
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+    from merlin.compiler.schedule.commands.ir import evaluate, instances
 
     p, r, s, b, a = inputs()
     original = chosen(p, r, s, b, a)
@@ -449,7 +450,7 @@ def test_compute_interchange_uses_projected_axes_and_refuses_unknown_order():
 @pytest.mark.parametrize("factor", [2, 4])
 @pytest.mark.parametrize("order", [("k", "m", "n"), ("m", "n", "k")])
 def test_semantic_compute_unroll_preserves_exact_command_order_and_partial_reduction(factor, order):
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+    from merlin.compiler.schedule.commands.ir import evaluate, instances
 
     p, r, s, b, a = inputs(shape=(8, 14, 16))
     baseline = chosen(p, r, s, b, a, compute_order=order)
@@ -467,7 +468,7 @@ def test_semantic_compute_unroll_preserves_exact_command_order_and_partial_reduc
 
 def test_semantic_compute_unroll_refuses_unknown_axes_excess_extent_and_static_growth():
     from merlin.compiler.target.systolic.panels.retained import dense_retained_compute_unroll
-    from merlin.compiler.schedule.kernel_ir.primitives import NotApplicable
+    from merlin.compiler.schedule.commands.primitives import NotApplicable
 
     p, _r, s, b, _a = inputs()
     raw = emit_compact_dense(p, b, s, ADAPTER, name="unroll", dtypes=("i8", "i8", "i32"))

@@ -2,22 +2,20 @@
 
 Seeded random straight-line kernels (and some outside the pass's domain) go through the real
 ``eliminate_redundant_configuration``, ``verify_configuration_rewrite`` and
-``verify_configuration_state`` and through ``lake exe merlinlib-model``; outputs, reports and
+``verify_configuration_state`` and through the compiled ``model.lean``; outputs, reports and
 failures (kind and message) must agree exactly. Digests are not modelled and are not compared.
 """
 
-import importlib.util
 import json
-import os
 import random
-import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
-from merlin.compiler.schedule.kernel_ir.ir import NULL, Const, Kernel, KernelError, Ptr, Stage, TensorArg, Var, call, loop
+from merlin.compiler.schedule.commands import kernel_json
+from merlin.compiler.schedule.commands.ir import NULL, Const, CommandSchedule, CommandScheduleError, Ptr, Stage, TensorArg, Var, call, loop
 from merlin.compiler.target.common.loops.configuration import (
     ConfigurationAdapter,
     ConfigurationEffects,
@@ -26,35 +24,17 @@ from merlin.compiler.target.common.loops.configuration import (
     verify_configuration_rewrite,
     verify_configuration_state,
 )
+from merlin.verification import proofs
 
-ROOT = Path(__file__).resolve().parents[3]
-PROOFS = ROOT / "lib" / "proofs"
 CASES = 1000
 SEED = 20261219
 
 
-def _lake():
-    found = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
-    return found if Path(found).exists() else None
-
-
-def _json_module():
-    spec = importlib.util.spec_from_file_location("kernel_json", PROOFS / "py" / "kernel_json.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-kernel_json = _json_module()
-
-
 @pytest.fixture(scope="module")
 def model():
-    lake = _lake()
-    if lake is None:
-        pytest.skip("lake is unavailable; install elan with leanprover/lean4:v4.37.1 to run the Lean model")
-    subprocess.run([lake, "build", "merlinlib-model"], cwd=PROOFS, check=True, capture_output=True, text=True)
-    exe = PROOFS / ".lake" / "build" / "bin" / "merlinlib-model"
+    if proofs.installed() is None:
+        pytest.skip("Lean is not installed")
+    exe = proofs.program("model")
 
     def run(pass_name, cases, workdir):
         path = workdir / f"{pass_name}.json"
@@ -171,7 +151,7 @@ def _kernel(rng):
         attrs = (("tile", "4"),)
     elif roll < 0.13:
         attrs = (rng.choice([("a, b", "1"), ("k=v", "1"), ("k", "1, 2")]),)
-    return Kernel("k", tuple(args), tuple(body), attrs)
+    return CommandSchedule("k", tuple(args), tuple(body), attrs)
 
 
 def _budgets(rng):
@@ -196,10 +176,10 @@ def _variant(rng, original, eliminated):
         i, j = rng.sample(range(len(body)), 2)
         body[i], body[j] = body[j], body[i]
     elif roll < 0.65:
-        return Kernel("other", original.args, original.body, original.attrs)
+        return CommandSchedule("other", original.args, original.body, original.attrs)
     elif roll < 0.7:
         body.append(call("config", field=0, value=rng.randrange(3)))
-    return Kernel(original.name, original.args, tuple(body), original.attrs)
+    return CommandSchedule(original.name, original.args, tuple(body), original.attrs)
 
 
 # ---- outcomes ----------------------------------------------------------------------------------
@@ -217,7 +197,7 @@ def _outcome(fn):
         return {"ok": fn()}
     except ConfigurationUnavailable as exc:
         return {"error": {"kind": "unavailable", "message": str(exc)}}
-    except KernelError as exc:
+    except CommandScheduleError as exc:
         return {"error": {"kind": "kernel", "message": str(exc)}}
     except ValueError as exc:
         return {"error": {"kind": "value", "message": str(exc)}}
@@ -334,7 +314,7 @@ def test_state_matches_the_lean_model(model, tmp_path):
 
 def test_model_reports_a_disagreement(model, tmp_path):
     """The comparison is not vacuous: a wrong expectation is caught."""
-    k = Kernel("k", (), (call("config", field=0, value=1), call("config", field=0, value=1)), ())
+    k = CommandSchedule("k", (), (call("config", field=0, value=1), call("config", field=0, value=1)), ())
     case = _case(k, 4096, 256, enabled=True)
     [out] = model("eliminate_redundant_configuration", [case], tmp_path)
     assert out["ok"]["report"]["removed_calls"] == 1

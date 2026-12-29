@@ -235,7 +235,8 @@ def test_the_broker_removes_its_scratch_when_the_session_ends(tmp_path):
 # ---- CPU classes ------------------------------------------------------------------------------
 
 
-def test_priority_is_read_by_name_or_number_and_passed_or_held():
+def test_priority_is_read_by_name_or_number_and_passed_or_held(tmp_path, monkeypatch):
+    monkeypatch.setenv(cpu_pool.POOL_ENV, str(tmp_path / "pool"))
     assert cpu.priority(environ={"MERLIN_CPU_PRIORITY": "check"}) == cpu_pool.CHECK
     assert cpu.priority(environ={"MERLIN_CPU_PRIORITY": "0"}) == cpu_pool.AGENT
     assert cpu.priority(cpu_pool.PREPARE, environ={"MERLIN_CPU_PRIORITY": "nonsense"}) == cpu_pool.PREPARE
@@ -260,13 +261,15 @@ def test_the_agents_blocking_run_takes_a_check_slot_in_the_session_scratch(tmp_p
 
     def fake_run(repo, **options):
         seen.update(held=cpu_pool.status()["held"], out=options["out"], jobs=options["jobs"])
-        return execution.RunReport("spike", options["seed"], [], [])
+        assert options["fidelity"] == "cycle-approx"
+        return execution.RunReport("spike-timing", options["seed"], [], [])
 
     monkeypatch.setattr(execution, "run", fake_run)
+    monkeypatch.setenv(cpu_pool.POOL_ENV, str(tmp_path / "pool"))
     monkeypatch.setenv(SCRATCH_ENV, str(tmp_path))
     monkeypatch.setenv("MERLIN_CPU_PRIORITY", "CHECK")
     broker = Broker([TOOLS["oot"]], _workspace(tmp_path), [], None)
-    broker.call("oot_run", {"engine": "spike", "count": 1})
+    broker.call("oot_run", {"count": 1})
     assert seen["out"].parent == tmp_path and seen["jobs"] == 1
     assert seen["held"] == [f"oot_run {seen['out'].name}"]
     assert oot.MAX_COUNT >= 1
@@ -300,3 +303,18 @@ def test_grader_tiers_run_in_the_grade_class(tmp_path):
     assert CommandGrader(tier).grade(tmp_path, 0, tmp_path).summary == "GRADE"
     override = CommandGrader(tier, env={"MERLIN_CPU_PRIORITY": "PREPARE"})
     assert override.grade(tmp_path, 0, tmp_path).summary == "PREPARE"
+
+
+def test_pass_comparison_advertises_the_available_result_action(tmp_path):
+    broker = Broker([TOOLS["oot"], TOOLS["ablation"]], _workspace(tmp_path), [], tmp_path / "calls.jsonl")
+    verdict = {"decision": "mixed", "pass": "join", "cycles": {}}
+    broker._jobs = Jobs(tmp_path / "jobs", 1, command=lambda *_: [sys.executable, "-c", f"print({json.dumps(verdict)!r})"])
+    try:
+        text, error = broker.call("oot_compare", {"without": "join", "wait": False})
+        assert not error
+        submitted = json.loads(text)
+        assert all(name in submitted["note"] and name in broker.actions for name in ("oot_status", "oot_result"))
+        text, error = broker.call("oot_result", {"job": submitted["job"]})
+        assert not error and json.loads((tmp_path / "calls.jsonl").read_text().splitlines()[-1])["comparison"] == verdict
+    finally:
+        broker.close()

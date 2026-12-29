@@ -23,13 +23,17 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import ALLOWED_ELEMENTS, FrontendProgram, tensor_values
 from merlin.compiler.pipeline import lower_prepared
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
-from merlin.contracts.numerics.readout import SCALED, equivalent_round_clamp_orders, evaluate
+from merlin.contracts.numerics.readout import (
+    SCALED,
+    equivalent_round_clamp_orders,
+    evaluate,
+)
 from merlin.verification import reference
 from merlin.verification.design_reference import matmul
 from merlin.verification.design_reference import region as region_reference
 from merlin.testgen.support.programs import share_programs, write_programs
 from merlin.testgen.support.search import (
-    LIMIT_ELEMENTS, classify_region, eager, exact as _exact, fresh_draws, isolated, limit_witnesses, longest_transfer, probe_types,
+    LIMIT_ELEMENTS, classify_region, eager, exact as _exact, fresh_draws, isolated, limit_witnesses, probe_types,
     program, search,
 )
 
@@ -39,6 +43,7 @@ STAGES = [
     "mlir_execution_refused", "mlir_numerical_mismatch", "reference_numerical_mismatch",
 ]
 CHAIN_TRIES = 8
+WINDOW_PRODUCTS = 1 << 18  # The design's equations run one product at a time. PyTorch gives a larger window's results.
 PORTABLE_MATH = {f"math.{name}" for name in ("absf", "absi", "ceil", "copysign", "ctlz", "floor", "fma", "round", "roundeven",
                                              "sqrt", "trunc")}  # Every correct library returns the same bits.
 
@@ -104,6 +109,7 @@ def _expected(design, mapping, exit_name, form, args):
 
 def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, index):
     import torch
+
     from merlin.testgen.support.registry import Witness
 
     row = {
@@ -125,9 +131,10 @@ def _probe(root, design, mapping, op, widened, shape, batched, form, exit_name, 
                     expected=lambda: _expected(design, mapping, exit_name, form, arrays))
 
 
-def capture_operator(root, design, row, model, args, arrays, index, *, expected=None, float_policy=None):
+def capture_operator(root, design, row, model, args, arrays, index, *, expected=None, float_policy=None, backend=None):
     import torch
     from m2m.api import convert
+
     from merlin.verification.numerical import compare
 
     def agrees(actual, wanted):
@@ -148,7 +155,7 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
         row["golden_source"] = "design_reference" if expected is not None else golden_source
         stage = "export"
         exported = torch.export.export(model, args)
-        if row["golden_source"] == "pytorch_eager":
+        if golden_source == "pytorch_eager":
             with torch.no_grad():
                 replayed = exported.module()(*args)
             replayed = replayed if isinstance(replayed, tuple) else (replayed,)
@@ -159,6 +166,14 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
         converted = convert(exported, args)
         converted.module.verify()
         row["sites"] = converted.original_aten_sites
+        if "window" in row:
+            # Dispatch sites name model2MLIR regions, not the Python or FX operation.
+            sources = {s["site"] for s in row["sites"] if s["overload"] == row["overload"]}
+            row["source_regions"] = sorted({
+                region.data for inst in converted.module.walk()
+                if (region := inst.attributes.get("prov.region_id")) is not None
+                and any(site.data in sources for site in inst.attributes.get("prov.original_sites", ()))
+            })
         if converted.opaque_calls:
             return dict(row, status="opaque", opaque=converted.opaque_calls)
         stage = "mlir_execution"
@@ -185,10 +200,15 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
 
             stage = "interface"
             try:
-                interface = _family_interface(root, design, converted, wanted, index)
+                interface = _family_interface(root, design, converted, wanted, index, row, backend)
             except FrontendRefusal as error:
                 refusal = str(error)
             if interface is not None:
+                from merlin.oot.repository.forms import forms_of
+
+                row["dispatches"] = forms_of(interface.text)
+                if backend:
+                    backend.check(row["dispatches"])
                 actual = reference.evaluate(reference.parse(interface.text), arrays)
                 if not agrees(actual, wanted):
                     return dict(row, status="interface_numerical_mismatch")
@@ -214,6 +234,25 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
     (folder / "program.mlir").write_text(converted.mlir_text)
     _write(folder / "candidates.json", report)
     _write(folder / "placement.json", space)
+    if row.get("source") in {"operator_family", "indexed"}:
+        from .matching import analyze
+
+        math = analyze(exported, design, include_graph=True)
+        if graph := math.pop("egraph_mlir", None):
+            (folder / "egraph.mlir").write_text(graph)
+            row["egraph"] = "egraph.mlir"
+        _write(folder / "math.json", math)
+        if row["source"] == "indexed":
+            def matched(result):
+                if not result or not result["complete"]:
+                    return False
+                if "consumer" in row:
+                    return any(p["mappings"] == [mapping, row["consumer"]] for p in result["fusion_candidates"])
+                return any(m["mapping"] == mapping for m in result["matches"])
+
+            row["export_match"] = matched(math)
+            row["mlir_match"] = matched(report.get("indexed_candidates"))
+        row["math"] = "math.json"
     if interface is not None:
         (folder / "interface.mlir").write_text(interface.text)
         row["interface"] = interface.record["interface"]
@@ -240,12 +279,14 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
             if r["mapping"] == mapping
         ],
     )
+    if row.get("source") == "indexed" and not (row["export_match"] and row["mlir_match"]):
+        row.update(status="indexed_match_unproved")
     if refusal is not None:
         row.update(status="frontend_refused", reason=refusal)
     return row
 
 
-def _family_interface(root, design, converted, wanted, index):
+def _family_interface(root, design, converted, wanted, index, row, backend):
     from m2m.bundle import write_manifest, write_program
     from m2m.inspect import census
 
@@ -261,15 +302,17 @@ def _family_interface(root, design, converted, wanted, index):
             "format": "as_authored", "workload": {"name": f"aten_case_{index:03d}"},
             "programs": [{"name": "forward", "dir": "forward", "census": census(converted.module), **entry}],
         })
-        result, = lower(open_bundle(bundle), [design], check_level="none", outlined=True)
+        options = backend.options(row) if backend else {}
+        result, = lower(open_bundle(bundle), [design], check_level="none",
+                        outlined=backend is None or backend.compiler.outlined_dispatches, **options)
     return result
 
 
-def _witness(root, design, item, rounding=None):
+def _witness(root, design, item, rounding=None, backend=None):
     """Capture case ``index`` from one witness of the search, given as ``(index, call, compute, record)``."""
     import torch
 
-    from merlin.testgen.support.registry import Program
+    from merlin.testgen.support.registry import Program, window_of
 
     index, call, compute, record = item
     narrow, wide = probe_types(design)
@@ -284,7 +327,44 @@ def _witness(root, design, item, rounding=None):
         "input_shapes": [list(a.shape) for a in arrays], "device_execution": "unverified",
         "hidden": record.get("hidden", []), "proves": record.get("proves", []),
     }
-    return capture_operator(root, design, row, model, tuple(torch.from_numpy(a.copy()) for a in arrays), arrays, index)
+    expected, args = None, tuple(torch.from_numpy(a.copy()) for a in arrays)
+    if row["widened"] and row["form"] == "raw" and row["source"] == "operator_family" and (window := window_of(call)):
+        row["window"] = window.derive(design, row["mapping"])
+        if row["window"]["signed_dot"] and window.groups * math.prod(window.mkn) <= WINDOW_PRODUCTS:
+            expected = partial(window.evaluate, design, row["mapping"], *arrays)
+    row = capture_operator(root, design, row, model, args, arrays, index, expected=expected, backend=backend)
+    if "window" in row:
+        sites = set(row.get("source_regions", ()))
+        row["window_dispatches"] = [
+            d for d in row.get("dispatches", ())
+            if row.get("interface_exact") and row["status"] == "checked"
+            and d.get("mapping") == row["mapping"] and d["unit"] == design.name and sites.intersection(d["sites"])
+        ]
+    return row
+
+
+def _windows(design, mapping, raw, outcomes, rows):
+    """The first case of each window product with this mapping, and why an overload without any mapping has none.
+
+    A call that PyTorch or its export refused is no evidence of a window.
+    """
+    from merlin.testgen.support.registry import window_of
+
+    cases, unproved = {}, {}
+    for index, row in enumerate(rows):
+        if "window" in row and row["mapping"] == mapping:
+            cases.setdefault(row["overload"], index)
+    for overload, outcome in outcomes.items():
+        for reason, (call, *_) in outcome["refused"].items() if not outcome["witnesses"] else ():
+            ran = STAGES.index(reason.split(":")[0]) > STAGES.index("export_refused")
+            if ran and (window := window_of(call)):
+                derivation = window.derive(design, mapping)
+                unproved.setdefault(overload, {
+                    "call": str(call), "window": derivation,
+                    "reason": "unproved_bounded_signed_dot" if not derivation["signed_dot"]
+                    else "no_raw_readout_binding" if raw is None else reason,
+                })
+    return {"operator_family_cases": cases, "unproved_windows": unproved}
 
 
 def _left_to_host(design, module):
@@ -443,7 +523,7 @@ def _proves(call, record):
     overload = call.overload
     if "extreme" in record:
         return {("extreme", overload, *record["extreme"])} if record["form"] == "raw" else set()
-    mapped = record["mapping"], record["exit"]
+    mapped = record["mapping"], record["exit"], record.get("direct", False)
     scales = record.get("scales", ())
     rounds = any(abs(math.frexp(scale)[0]) != 0.5 for scale in scales)
     return {("computes", *mapped, record["inputs"], tuple(record.get("ranks", ())),
@@ -452,7 +532,7 @@ def _proves(call, record):
              tuple((scale < 0, abs(scale) > 1) for scale in scales), record.get("relu", False)),
             ("written", *mapped, record["written_as"], rounds), ("overload", overload),
             *(("past", *mapped, record.get("tiled"), limit) for limit in record["past"]), *([("empty", overload)] if "empty" in record else ()),
-            *(("told", overload, name) for name in record.get("told", ())),
+            *(("told", overload, name, mapped[-1]) for name in record.get("told", ())),
             *([("wide", overload, record["written_as"])] if record["form"] == "wide" else ()),
             *([("option", overload, record["option"])] if "option" in record else ()),
             *([("scalar", overload, *record["scalar"])] if "scalar" in record else ()),
@@ -543,8 +623,12 @@ def _mapping(root, design, name, outcomes, rows):
             key for key in bindings if paths[key]["steps"] not in ([], SCALED)
         ],
     }
+
+    def finish(status):
+        return dict(result, **_windows(design, name, next(iter(raw_exits), None), outcomes, rows), status=status)
+
     if not raw_exits or not bounded_signed_dot(design, name, spec["tile"][2]):
-        return dict(result, status="no_generator_for_mapping")
+        return finish("no_generator_for_mapping")
     raw = raw_exits[0]
     import torch
 
@@ -556,7 +640,7 @@ def _mapping(root, design, name, outcomes, rows):
     geometries = {"tile": tile, "tail": tail, "batched_tail": tail,
                   "m_tail": (m + 1, k, n), "k_tail": (m, k + 2, n), "n_tail": (m, k, n + 3)}
     if max(tail) > 128 or not bounded_signed_dot(design, name, tail[1]):
-        return dict(result, status="outside_probe_bounds")
+        return finish("outside_probe_bounds")
     winners = {}
     reached = [overload for overload, outcome in outcomes.items()
                if any(record["mapping"] == name for _, _, record in outcome["witnesses"])]
@@ -622,7 +706,7 @@ def _mapping(root, design, name, outcomes, rows):
         row = rows[index]
         ok = satisfies(row, item)
         item.update(case=index, status="satisfied" if ok else "unmet")
-    return dict(result, status="probed")
+    return finish("probed")
 
 
 def _region(root, design, name, outcomes, rows):
@@ -756,6 +840,20 @@ def _index(report):
     lines += ["", "| Reason an overload has no match | Overloads |", "| --- | --- |"]
     reasons = Counter(row["reason"].split(":")[0] for row in report["overloads"].values() if "reason" in row)
     lines += [f"| {reason} | {count} |" for reason, count in reasons.most_common()]
+    windows = [r for r in report["cases"] if "window" in r]
+    if windows:
+        lines += ["", "## Window contractions", "",
+                  ("Each row concerns one input shape. M, K and N are per group. A schedule describes the "
+                  "checked compiler input. Hardware loop use needs emitted command evidence."), "",
+                  "| Mapping | Source | M × K × N | Signed dot | Eager exact | Interface | Selected schedule |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        for row in windows:
+            geometry = " × ".join(map(str, row["window"]["per_group_mkn"]))
+            proof = "proved" if row["window"]["signed_dot"] else "unproved"
+            schedules = [d.get("schedule", "product") for d in row["window_dispatches"]]
+            outcome = "host only" if row.get("interface_exact") and not row["dispatches"] else row["status"]
+            lines.append(f"| {row['mapping']} | `{row['overload']}` | {geometry} | {proof} | "
+                         f"{row.get('eager_exact', '—')} | {outcome} | {', '.join(schedules) or '—'} |")
     for mapping in report["mappings"]:
         lines += [
             "",
@@ -773,6 +871,8 @@ def _index(report):
             lines.append(
                 f"| {item['geometry']} | {item['form']} | {item['exit']} | {item['expect_match']} | {outcome} |"
             )
+        for overload, row in mapping.get("unproved_windows", {}).items():
+            lines += ["", f"No case for the window product `{overload}`: {row['reason']}"]
         for title, key in (("Numerical exits without a hardware binding", "unbound_readouts"),
                            ("Bound exits requiring a witness generator", "unmodeled_bound_readouts")):
             if mapping.get(key):
@@ -784,6 +884,21 @@ def _index(report):
                   *(f"| [{directory}]({directory}/) | {reason} |" for directory, reason in marked.items())]
     if report.get("undeclared"):
         lines += ["", f"No case crosses a limit that the design does not declare: {', '.join(report['undeclared'])}"]
+    indexed = [r for r in report["cases"] if r.get("source") == "indexed"]
+    if indexed:
+        lines += ["", "## Indexed equations", "",
+                  "Checked cases agree with the CPU equation and match both the export and MLIR.", ""]
+        for row in indexed:
+            link = f" [Evidence]({row['directory']}/math.json)" if "directory" in row else ""
+            lines.append(f"- {row['mapping']} · {row['overload']} · {row['status']}{link}")
+    if "mixed_equivalence" in report:
+        lines += ["", "## Mixed precision", "",
+                  ("[Sampled product comparisons](mixed.json) include independent CPU arithmetic and "
+                  "a rounding control. The samples do not qualify device execution.")]
+    if "lane_equivalence" in report:
+        lines += ["", "## BF16 arithmetic", "",
+                  ("[Lane evidence](lanes.json) includes exhaustive unary comparisons and sampled pair and row probes. "
+                  "Device placement requires separate verification.")]
     if "observations" in report:
         lines += [
             "",
@@ -804,17 +919,21 @@ def _outcome(outcome):
     return {"status": "unmatched" if tried else "untried", "reason": furthest, "reasons": reasons}
 
 
-def generate_support(design, out, bundles=(), *, overloads=None, jobs=None, seed=None):
+def generate_support(design, out, bundles=(), *, repository=None, overloads=None, jobs=None, seed=None):
     """Search the installed registry, or only ``overloads``, and derive every mapping's obligations.
 
     The calls that the workloads in ``bundles`` make are probed too. With a ``seed``, the cases are random calls of the
     overloads that match, and no obligation is derived. A grader can then use calls that no compiler author has seen.
+    A compiler ``repository`` limits the matrix products and windows to the dispatch forms that its manifest accepts.
     """
     import torch
     from m2m import coverage as m2m_coverage
 
+    from merlin.contracts.numerics.identity import contracts
+    from merlin.testgen.qualification.admission import Admission
     from merlin.testgen.support.registry import functional_schemas, workload_calls
 
+    backend = Admission.read(Path(repository), design, None) if repository is not None else None
     out = Path(out)
     if out.exists() or out.is_symlink():
         raise FileExistsError("support discovery needs a fresh output directory")
@@ -834,11 +953,16 @@ def generate_support(design, out, bundles=(), *, overloads=None, jobs=None, seed
             (kept, lost), refused = _telling(design, outcomes), {}
         else:
             (kept, refused), lost = fresh_draws(design, outcomes, seed, jobs), []
-        rows, mappings, chains, unfit = _capture(root, design, kept, jobs), [], [], {}
+        rows = _capture(root, design, kept, jobs, capture=partial(_witness, backend=backend))
+        mappings, chains, unfit = [], [], {}
         if seed is None:
             mappings += [_mapping(root, design, name, outcomes, rows) for name in design.software["mappings"]]
             mappings += [_region(root, design, name, outcomes, rows)
                          for name in design.software.get("region_mappings", ())]
+            if design.software.get("indexed"):
+                from .indexed import generate_indexed
+
+                generate_indexed(root, design, rows)
             chains = _capture(root, design, _chains(design, outcomes), jobs, capture=_chain, start=len(rows))
             rows += [row for row in chains if "directory" in row]
             refused_rows, unfit = _refused_calls(root, design, outcomes, jobs, len(rows))
@@ -849,8 +973,10 @@ def generate_support(design, out, bundles=(), *, overloads=None, jobs=None, seed
         report = {
             "schema": "merlin.design_support",
             "seed": seed,
+            "numerical_contracts": contracts(design),
             "design_sha256": design.sha256,
             "torch": str(torch.__version__),
+            "family_admission": backend.identity if backend else None,
             "registry_overloads": len(inventory),
             "functional_schemas": functional,
             "matched_overloads": sorted(o for o, row in found.items() if row["status"] == "matched"),
@@ -858,7 +984,7 @@ def generate_support(design, out, bundles=(), *, overloads=None, jobs=None, seed
             "directly, widened to the accumulator format, and in binary32 with a rounded and saturated result. "
             "It also runs with all inputs in the accumulator format, and a call with two inputs with only one of them. "
             "A call that returns one float for each integer also runs unrounded, and between two float tensors. "
-            "A sum also reads the rescaled and saturated result of another one",
+            "A sum also reads the rescaled and saturated result of another one. Indexed probes use declared tensor ports",
             "overloads": dict(sorted(found.items())),
             "mappings": mappings,
             "refused_draws": refused,
@@ -866,9 +992,24 @@ def generate_support(design, out, bundles=(), *, overloads=None, jobs=None, seed
             "unfit_refused_calls": unfit,
             "refused_chains": [row for row in chains if "directory" not in row],
             "untried_workload_calls": workload_calls(sites)[1],
-            "undeclared": [] if longest_transfer(design) else ["sw.address_spaces.host.transfer_bytes"],
+            "undeclared": [] if design.software["transfers"] else ["sw.transfers"],
             "cases": rows,
         }
+        from .lanes import qualify_lanes
+        from .mixed import qualify_mixed
+
+        mixed = qualify_mixed(design)
+        if mixed["rows"]:
+            _write(root / "mixed.json", mixed)
+            report["mixed_equivalence"] = "mixed.json"
+            tiles = {row["mapping"]: row["status"] for row in mixed["rows"]}
+            for mapping in mappings:
+                if mapping["mapping"] in tiles:
+                    mapping["virtual_tile"] = tiles[mapping["mapping"]]
+        lanes = qualify_lanes(design)
+        if lanes["rows"]:
+            _write(root / "lanes.json", lanes)
+            report["lane_equivalence"] = "lanes.json"
         if bundles:
             report["observations"] = _observations(design, bundles, root)
         share_programs(root, rows)

@@ -1,256 +1,284 @@
 """Atlas instructions in decode order. Each declaration adds one word to its family."""
 
-from dataclasses import dataclass
+from collections.abc import Callable
 
-from merlin.contracts.isa.encoding import validate_modes
+from merlin.contracts.isa.encoding import Padding
+from merlin.contracts.isa.issue_rules import IssueGap, LoadSetting
+from merlin.contracts.isa.operands import OPS, Result, Tile, Value, last, own, record
+from merlin.contracts.isa.rv32 import XLEN as XLEN
+from merlin.contracts.isa.rv32 import Commands, InstructionCatalog, InstructionFamily, Operand as WordOperand
+from merlin.contracts.isa.transitions import wait
 
-from .isa_encoding import XLEN, AtlasEncoding, RegisterOperand, RV32I
+from .config import CONFIG
+from .isa_encoding import STATE as REGISTERS
+from .isa_encoding import AtlasEncoding, MReg
+from .nums import DIRECT
 
-
-@dataclass(frozen=True)
-class Instruction:
-    name: str
-    effect: str
-    form: object
-    operands: tuple
-    selectors: dict
-
-    def record(self, priority, bypass=()):
-        mask, match = self.form.word(self.selectors)
-        row = {
-            "id": self.name, "priority": priority, "encoding": "word", "width": XLEN, "mask": mask, "match": match,
-            "operands": [field for operand in self.operands for field in operand.fields()],
-            "operand_domains": [domain for operand in self.operands for domain in operand.domains()],
-            "effect": self.effect,
-        }
-        registers = [operand.record() for operand in self.operands if isinstance(operand, RegisterOperand)]
-        for register in registers:
-            if register["register_file"] in bypass:
-                register["wait_for_readers"] = False
-        if registers:
-            row["register_operands"] = registers
-        return row
+Shape = Callable[[Value], Tile]
 
 
-class InstructionFamily:
-    """Instructions sharing one word layout. Calling the family declares the next one."""
-
-    def __init__(self, form, *, note=None, catalog=None):
-        self.form, self.note, self.catalog = form, note, catalog
-        self.instructions = []
-
-    def __call__(self, mnemonic, effect, *, operands=None, **selectors):
-        effect = f"{effect} {self.note}" if self.note else effect
-        instruction = Instruction(mnemonic, effect, self.form,
-                                  self.form.operands if operands is None else operands, selectors)
-        self.instructions.append(instruction)
-        if self.catalog is not None:
-            self.catalog.append(instruction)
-        return instruction
+def mreg(register: Value) -> Tile:
+    return Tile("mreg", register)
 
 
-class InstructionCatalog:
-    """Instructions in first-match decode order."""
+def pair(register: Value) -> Tile:
+    """Two registers in a row, which hold one BF16 tile."""
+    return Tile("mreg", register, format="accumulator")
 
-    def __init__(self):
-        self.instructions, self.bypass = [], {}
 
-    def family(self, form, *, note=None):
-        return InstructionFamily(form, note=note, catalog=self.instructions)
+def weights(slot: Value, engine: Value, *, transposed: bool = False) -> Tile:
+    return Tile("mxu_weight_slot", slot, copy=engine, transposed=transposed)
 
-    def derive(self, form, family, *, inherit, **names):
-        """Declare new mnemonics on another layout, keeping each base effect and the inherited selectors."""
-        base = {instruction.name: instruction for instruction in family.instructions}
-        derived = self.family(form)
-        for name, source in names.items():
-            selected = base[source]
-            derived(name, selected.effect, **{key: selected.selectors[key] for key in inherit})
-        return derived.instructions
 
-    def variants(self, family, selector, **suffixes):
-        """Repeat a family once per selector value, appending the suffix to every mnemonic."""
-        declared = []
-        for suffix, value in suffixes.items():
-            for instruction in family.instructions:
-                variant = Instruction(instruction.name + suffix, instruction.effect, instruction.form,
-                                      instruction.operands, {**instruction.selectors, selector.name: value})
-                self.instructions.append(variant)
-                declared.append(variant)
-        return declared
+def sums(slot: Value, engine: Value) -> Tile:
+    return Tile("mxu_accumulator_slot", slot, copy=engine)
 
-    def bypass_pending_readers(self, register_file, *mnemonics):
-        """These writes may overwrite registers that earlier instructions are still reading."""
-        for mnemonic in mnemonics:
-            self.bypass.setdefault(mnemonic, set()).add(register_file)
 
-    def build(self):
-        rows = [instruction.record(priority, self.bypass.get(instruction.name, ()))
-                for priority, instruction in enumerate(self.instructions)]
-        validate_modes(rows)
-        return rows
+def lanewise(op: str, destination: Shape, **sources: Shape) -> Callable[[], None]:
+    """The same operation on every lane. Each operand is one register or a pair."""
+    def body() -> None:
+        args: list[Tile | Value] = [shape(getattr(own, name)) for name, shape in sources.items()]
+        if op.startswith("fill_"):
+            args.append(own.immediate)
+        if op in ("fp8_pack", "fp8_unpack"):
+            args.append(last.SELI["scale_register"].scale_bits)
+        destination(own.destination)[:] = Result(op if op in OPS else None, *args,
+                                               identity=op if op not in OPS else None, numerical=DIRECT.get(op))
+    return body
 
 
 class AtlasISA(InstructionCatalog):
     """Software-visible instructions in first-match decode order."""
 
-    def __init__(self):
+    # Canonical output uses zero in every unnamed bit. No hardware tolerance is assumed.
+    padding = Padding()
+
+    def __init__(self) -> None:
         super().__init__()
         self.scalar_instructions()
+        self.issue.riscv(i.name for i in self.instructions if i.name != "DELAY")
         self.memory_instructions()
+        self.issue.riscv(i.name for i in (*self.loads, *self.stores) if i.name != "SELD")
         self.dma_commands()
         self.matrix_commands()
         self.vector_instructions()
         # A VLOAD write to an MREG does not wait for pending readers of that register.
         self.bypass_pending_readers("mreg", "VLOAD")
 
-    def scalar_instructions(self):
+    def scalar_instructions(self) -> None:
         encoding = AtlasEncoding.Scalar
-        alu = self.family(encoding.alu)
-        for name, effect, funct3, funct7 in RV32I.register_arithmetic:
-            alu(name, effect, funct3=funct3, funct7=funct7)
-
-        self.register_arithmetic = alu.instructions
-        self.immediate_arithmetic = self.derive(encoding.immediate, alu, inherit=("funct3",), **RV32I.immediate_alu_names)
-        self.immediate_shifts = self.derive(encoding.shift, alu, inherit=("funct3", "funct7"), **RV32I.immediate_shift_names)
+        self.integer_arithmetic(encoding)
 
         # Branches have one delay slot. Offsets count instruction words.
         branch = self.family(encoding.branch)
-        for name, effect, funct3 in RV32I.branches:
-            branch(name, effect, funct3=funct3)
+        branch("BEQ", "Branch if equal.")
+        branch("BNE", "Branch if unequal.")
+        branch("BLT", "Signed less than.")
+        branch("BGE", "Signed greater than or equal.")
+        branch("BLTU", "Unsigned less than.")
+        branch("BGEU", "Unsigned greater than or equal.")
 
         jump = self.family(encoding.jump)
-        jump("JAL", "Jump relative and link.", opcode=0x6F, operands=encoding.jump_relative)
-        jump("JALR", "Jump indirect and link.", opcode=0x67, funct3=0, operands=encoding.jump_register)
-        jump("DELAY", "Delay the next scalar instruction by the encoded cycle count.", opcode=0x67, funct3=1,
-             operands=encoding.delay)
+        jump("JAL", "Jump relative and link.", operands=encoding.jump_relative)
+        jump("JALR", "Jump indirect and link.", operands=encoding.jump_register)
+        jump("DELAY", "Delay the next scalar instruction by the encoded cycle count.", operands=encoding.delay)
+        self.issue.on("DELAY", IssueGap("cycles"))
         upper = self.family(encoding.upper)
-        upper("LUI", "Load the upper immediate.", opcode=0x37)
-        upper("AUIPC", "Add the upper immediate to the word PC.", opcode=0x17)
+        upper("LUI", "Load the upper immediate.")
+        upper("AUIPC", "Add the upper immediate to the word PC.")
 
         # Control and status registers
         csr = self.family(encoding.csr_register,
                           note="Return the old value in rd. Status and illegal PC are read-only. Unknown CSRs read the cycle counter.")
-        csr("CSRRW", "Read then replace.", action=1)
-        csr("CSRRS", "Read then set bits.", action=2)
-        csr("CSRRC", "Read then clear bits.", action=3)
+        csr("CSRRW", "Read then replace.")
+        csr("CSRRS", "Read then set bits.")
+        csr("CSRRC", "Read then clear bits.")
+        self.derive(encoding.csr_literal, csr)
 
-        self.derive(encoding.csr_literal, csr, inherit=("action",), CSRRWI="CSRRW", CSRRSI="CSRRS", CSRRCI="CSRRC")
         trap = self.family(encoding.trap)
-        trap("ECALL", "Halt without retiring this instruction, reason 2.", word=0x00000073)
-        trap("EBREAK", "Halt without retiring this instruction, reason 3.", word=0x00100073)
+        trap("ECALL", "Halt without retiring this instruction, reason 2.")
+        trap("EBREAK", "Halt without retiring this instruction, reason 3.")
         fence = self.family(encoding.fence)
-        fence("FENCE", "Advance scalar execution without waiting for accelerator completion.", funct3=0)
+        fence("FENCE", "Advance scalar execution without waiting for accelerator completion.")
 
-    def memory_instructions(self):
+    def memory_instructions(self) -> None:
         encoding = AtlasEncoding.Memory
         byte_range = "Use the low 21 bits of (rs1 + signed byte displacement). The address must be within VMEM."
         load = self.family(encoding.load, note=byte_range)
-        load("LB", "Load signed byte.", funct3=0)
-        load("LH", "Load signed halfword.", funct3=1)
-        load("LW", "Load word.", funct3=2)
-        load("LBU", "Load unsigned byte.", funct3=4)
-        load("LHU", "Load unsigned halfword.", funct3=5)
-        load("SELD", "Load the low byte into a scale register.", funct3=6, operands=encoding.load_scale)
+        load("LB", "Load signed byte.")
+        load("LH", "Load signed halfword.")
+        load("LW", "Load word.")
+        load("LBU", "Load unsigned byte.")
+        load("LHU", "Load unsigned halfword.")
+        load("SELD", "Load the low byte into a scale register.", operands=encoding.load_scale)
         scale = self.family(encoding.scale_immediate)
-        scale("SELI", "Write the low byte to a scale register.", funct3=7)
+        @scale("SELI")
+        def set_scale() -> None:
+            "Write the low byte to a scale register."
+        self.issue.on("SELI", bank="scale_register")
+        self.issue.on("SELD", LoadSetting(
+            memory="vmem", base="rs1", offset="offset", alignment=4, bytes=1,
+            address_bits=(CONFIG.vmem.size - 1).bit_length(), setting="SELI",
+            selector="scale_register", field="scale_bits", latency=4, interval=2,
+        ))
         store = self.family(encoding.store, note=byte_range)
-        store("SB", "Store byte.", funct3=0)
-        store("SH", "Store halfword.", funct3=1)
-        store("SW", "Store word.", funct3=2)
+        store("SB", "Store byte.")
+        store("SH", "Store halfword.")
+        store("SW", "Store word.")
         self.loads, self.stores = load.instructions, store.instructions
 
-        vector_move = self.family(encoding.vector_word,
-                                  note="Start at bits 18:3 of the VMEM word address. Stay within one aligned 256 KiB VMEM window.")
-        vector_move("VLOAD", "Load VMEM lines into MREG rows.", function=0, operands=encoding.load_vector)
-        vector_move("VSTORE", "Store MREG rows into VMEM lines.", function=1, operands=encoding.store_vector)
+        vector_move = self.family(
+            encoding.vector_word,
+            note="Bits 18:3 of the word address select the first VMEM line. Align to one register "
+                 "and keep the entire transfer inside one VMEM bank.",
+        )
 
-    def dma_commands(self):
+        @vector_move("VLOAD", operands=encoding.load_vector)
+        def vload(destination: Value, rs1: Value, offset: Value) -> None:
+            "Load VMEM lines into MREG rows."
+            mreg(destination)[:] = Tile("vmem", rs1 + offset)
+
+        @vector_move("VSTORE", operands=encoding.store_vector)
+        def vstore(source: Value, rs1: Value, offset: Value) -> None:
+            "Store MREG rows into VMEM lines."
+            Tile("vmem", rs1 + offset)[:] = mreg(source)
+
+    def dma_commands(self) -> None:
         encoding = AtlasEncoding.DMA
         dma = self.family(encoding.transfer,
                           note="The low 13 bits of rs2 give the byte count. Completion covers the entire destination range.")
-        dma("DMA_LOAD_ANY", "Transfer host bytes to VMEM.", funct7=0, operands=encoding.load)
-        dma("DMA_STORE_ANY", "Transfer VMEM bytes to the host.", funct7=1, operands=encoding.store)
+
+        def host(low: Value, size: Value) -> Tile:
+            high = last.DMA_CONFIG_ANY.host_base_register
+            return Tile("host", (high << 32) + low, rows=1, columns=size.low(13))
+
+        @dma("DMA_LOAD_ANY", operands=encoding.load)
+        def dma_load(local_address_register: Value, host_address_register: Value, size_register: Value) -> None:
+            "Transfer host bytes to VMEM."
+            Tile("vmem", local_address_register)[:] = host(host_address_register, size_register)
+
+        @dma("DMA_STORE_ANY", operands=encoding.store)
+        def dma_store(local_address_register: Value, host_address_register: Value, size_register: Value) -> None:
+            "Transfer VMEM bytes to the host."
+            host(host_address_register, size_register)[:] = Tile("vmem", local_address_register)
+
         dma_control = self.family(encoding.control)
-        dma_control("DMA_CONFIG_ANY", "Set the shared upper host address.", immediate=0, operands=encoding.set_base)
-        dma_control("DMA_WAIT_ANY", "Wait for all earlier transfers on the selected channel to complete.",
-                    immediate=0x20, rs1=0, operands=encoding.wait)
 
-    def matrix_commands(self):
+        @dma_control("DMA_CONFIG_ANY", operands=encoding.set_base)
+        def dma_config() -> None:
+            "Set the shared upper host address."
+
+        @dma_control("DMA_WAIT_ANY", operands=encoding.wait)
+        def dma_wait() -> None:
+            "Wait for all earlier transfers on the selected channel to complete."
+
+        self.issue.controller("DMA_WAIT_ANY", wait(
+            ["DMA_LOAD_ANY", "DMA_STORE_ANY"], channel="channel",
+            initial={"DMA_CONFIG_ANY.host_base_register": 0},
+        ))
+
+    def matrix_commands(self) -> None:
         encoding = AtlasEncoding.MXU
-        # VMATMUL starts at zero. VMATMUL_ACC includes the resident accumulator.
         matrix = InstructionFamily(encoding.command)
-        matrix("VMATPUSH_W", "Load a resident column of weights.", function=encoding.OP_PUSH_WEIGHT,
-               operands=encoding.push_weight)
-        matrix("VMATPUSH_AFP8", "Seed from FP8.", function=encoding.OP_PUSH_FP8, operands=encoding.push_fp8)
-        matrix("VMATPUSH_ABF16", "Seed from a wrapped MREG pair.", function=encoding.OP_PUSH_BF16,
-               operands=encoding.push_bf16)
-        matrix("VMATPOP_FP8", "Scale and narrow the accumulator.", function=encoding.OP_POP_FP8,
-               operands=encoding.pop_fp8)
-        matrix("VMATPOP_BF16", "Write a wrapped MREG pair.", function=encoding.OP_POP_BF16,
-               operands=encoding.pop_bf16)
-        matrix("VMATMUL", "Replace the accumulator.", function=encoding.OP_MATMUL, operands=encoding.matmul)
-        matrix("VMATMUL_ACC", "Include the resident accumulator.", function=encoding.OP_MATMUL_ACC,
-               operands=encoding.matmul_accumulate)
-        self.matrix_instructions = self.variants(matrix, encoding.engine, _MXU0=0, _MXU1=1)
 
-    def vector_family(self, layout, *, suffix=""):
+        @matrix("VMATPUSH_W", operands=encoding.push_weight)
+        def push_weights(source: Value, weight_slot: Value, engine: Value) -> None:
+            "Load a resident column of weights."
+            weights(weight_slot, engine)[:] = mreg(source)
+
+        @matrix("VMATPUSH_AFP8", operands=encoding.push_fp8)
+        def push_fp8(source: Value, accumulator: Value, engine: Value) -> None:
+            "Seed from FP8."
+            sums(accumulator, engine)[:] = Result(None, mreg(source), 127, identity="seed_fp8",
+                                                numerical=DIRECT["seed_fp8"])
+
+        @matrix("VMATPUSH_ABF16", operands=encoding.push_bf16)
+        def push_bf16(source: Value, accumulator: Value, engine: Value) -> None:
+            "Seed from a wrapped MREG pair."
+            sums(accumulator, engine)[:] = pair(source)
+
+        @matrix("VMATPOP_FP8", operands=encoding.pop_fp8)
+        def pop_fp8(destination: Value, accumulator: Value, engine: Value) -> None:
+            "Scale and narrow the accumulator."
+            mreg(destination)[:] = Result(None, sums(accumulator, engine), last.SELI["scale_register"].scale_bits,
+                                         identity="narrow_fp8", numerical=DIRECT["narrow_fp8"])
+
+        @matrix("VMATPOP_BF16", operands=encoding.pop_bf16)
+        def pop_bf16(destination: Value, accumulator: Value, engine: Value) -> None:
+            "Write a wrapped MREG pair."
+            pair(destination)[:] = sums(accumulator, engine)
+
+        @matrix("VMATMUL", operands=encoding.matmul)
+        def multiply(activation: Value, weight_slot: Value, accumulator: Value, engine: Value) -> None:
+            "Replace the accumulator."
+            sums(accumulator, engine)[:] = mreg(activation) @ weights(weight_slot, engine, transposed=True)
+
+        @matrix("VMATMUL_ACC", operands=encoding.matmul_accumulate)
+        def multiply_accumulate(activation: Value, weight_slot: Value, accumulator: Value, engine: Value) -> None:
+            "Include the resident accumulator."
+            result = sums(accumulator, engine)
+            result += mreg(activation) @ weights(weight_slot, engine, transposed=True)
+
+        self.matrix_instructions = self.variants(matrix, encoding.engine, **encoding.engines)
+
+    def vector_family(self, layout: Commands, **shapes: Shape) -> Callable[..., None]:
         """Associate the encoded mnemonic with its architectural operation."""
         family = self.family(layout)
 
-        def declare(op, effect, *, mnemonic=None, **encoding):
-            instruction = family(mnemonic or f"V{op.upper()}{suffix}", effect, **encoding)
-            self.vector_operations[instruction.name] = op
+        def declare(mnemonic: str, op: str, effect: str, *, operands: tuple[WordOperand, ...] | None = None,
+                    shapes: dict[str, Shape] = shapes) -> None:
+            family(mnemonic, effect, body=lanewise(op, **shapes), operands=operands)
+            self.vector_operations[mnemonic] = op
 
         return declare
 
-    def vector_instructions(self):
-        self.vector_operations = {}
+    def vector_instructions(self) -> None:
+        self.vector_operations: dict[str, str] = {}
         encoding = AtlasEncoding.VPU
-        binary = self.vector_family(encoding.binary, suffix="_BF16")
-        binary("add", "Lane sum.", funct7=0x00)
-        binary("sub", "Lane difference.", funct7=0x02)
-        binary("mul", "Lane product.", funct7=0x03)
-        binary("minimum", "Lane minimum.", funct7=0x04, mnemonic="VMIN_BF16")
-        binary("maximum", "Lane maximum.", funct7=0x06, mnemonic="VMAX_BF16")
+        binary = self.vector_family(encoding.binary, destination=pair, lhs=pair, rhs=pair)
+        binary("VADD_BF16", "add", "Lane sum.")
+        binary("VSUB_BF16", "sub", "Lane difference.")
+        binary("VMUL_BF16", "mul", "Lane product.")
+        binary("VMIN_BF16", "minimum", "Lane minimum.")
+        binary("VMAX_BF16", "maximum", "Lane maximum.")
 
-        unary = self.vector_family(encoding.unary)
+        unary = self.vector_family(encoding.unary, destination=pair, source=pair)
+        unary("VREDSUM_BF16", "column_sum", "Sum down columns in FP32, truncate to BF16.")
+        unary("VREDMIN_BF16", "column_min", "Column minimum.")
+        unary("VREDMAX_BF16", "column_max", "Column maximum.")
+        unary("VREDSUM_ROW_BF16", "row_sum", "Pairwise FP32 sum rounded to BF16.")
+        unary("VREDMIN_ROW_BF16", "row_min", "Row minimum.")
+        unary("VREDMAX_ROW_BF16", "row_max", "Row maximum.")
+        unary("VMOV", "move", "Copy every BF16 encoding.")
+        unary("VRECIP_BF16", "reciprocal", "Reciprocal.")
+        unary("VEXP", "exp", "Exponential.")
+        unary("VEXP2", "exp2", "Base-two exponential.")
+        unary("VSQUARE_BF16", "square", "Square.")
+        unary("VCUBE_BF16", "cube", "Cube.")
 
-        def reduction(axis, op, function, effect):
-            suffix = "_ROW_BF16" if axis == "row" else "_BF16"
-            unary(f"{axis}_{op}", effect, funct7=function, mnemonic=f"VRED{op.upper()}{suffix}")
+        convert = self.vector_family(encoding.convert)
+        convert("VFP8PACK", "fp8_pack", "Scale and pack BF16 to FP8.", operands=encoding.pack,
+                shapes=dict(destination=mreg, source=pair))
+        convert("VFP8UNPACK", "fp8_unpack", "Widen and scale FP8.", operands=encoding.unpack,
+                shapes=dict(destination=pair, source=mreg))
 
-        reduction("column", "sum", 0x01, "Sum down columns in FP32, truncate to BF16.")
-        reduction("column", "min", 0x05, "Column minimum.")
-        reduction("column", "max", 0x07, "Column maximum.")
-        reduction("row", "sum", 0x21, "Pairwise FP32 sum rounded to BF16.")
-        reduction("row", "min", 0x24, "Row minimum.")
-        reduction("row", "max", 0x26, "Row maximum.")
-        unary("move", "Copy every BF16 encoding.", mnemonic="VMOV", funct7=0x40)
-        unary("reciprocal", "Reciprocal.", mnemonic="VRECIP_BF16", funct7=0x41)
-        unary("exp", "Exponential.", funct7=0x42)
-        unary("exp2", "Base-two exponential.", funct7=0x43)
-        unary("square", "Square.", mnemonic="VSQUARE_BF16", funct7=0x46)
-        unary("cube", "Cube.", mnemonic="VCUBE_BF16", funct7=0x47)
+        unary("VRELU", "relu", "Clear sign-set BF16 lanes.")
+        unary("VSIN", "sin", "Sine.")
+        unary("VCOS", "cos", "Cosine.")
+        unary("VTANH", "tanh", "Hyperbolic tangent.")
+        unary("VLOG2", "log2", "Base-two logarithm.")
+        unary("VSQRT", "sqrt", "Square root.")
 
-        convert = self.vector_family(encoding.command)
-        convert("fp8_pack", "Scale and pack BF16 to FP8.", mnemonic="VFP8PACK", funct7=0x44, operands=encoding.pack)
-        convert("fp8_unpack", "Widen and scale FP8.", mnemonic="VFP8UNPACK", funct7=0x45, operands=encoding.unpack)
-
-        activation = self.vector_family(encoding.unary)
-        activation("relu", "Clear sign-set BF16 lanes.", funct7=0x48)
-        activation("sin", "Sine.", funct7=0x49)
-        activation("cos", "Cosine.", funct7=0x4A)
-        activation("tanh", "Hyperbolic tangent.", funct7=0x4B)
-        activation("log2", "Base-two logarithm.", funct7=0x4C)
-        activation("sqrt", "Square root.", funct7=0x4D)
-
-        fill = self.vector_family(encoding.fill)
-        fill("fill_all", "Fill both registers.", mnemonic="VLI_ALL", function=0)
-        fill("fill_row", "Fill row zero of both registers.", mnemonic="VLI_ROW", function=1)
-        fill("fill_col", "Fill lane zero in each row.", mnemonic="VLI_COL", function=2, operands=encoding.fill_single)
-        fill("fill_one", "Fill lane zero in row zero.", mnemonic="VLI_ONE", function=3, operands=encoding.fill_single)
+        fill = self.vector_family(encoding.fill, destination=pair)
+        one = dict(destination=lambda reg: Tile("mreg", reg, columns=MReg.bank.storage.lanes // 2, format="accumulator"))
+        fill("VLI_ALL", "fill_all", "Fill both registers.")
+        fill("VLI_ROW", "fill_row", "Fill row zero of both registers and clear the remaining rows.")
+        fill("VLI_COL", "fill_col", "Fill lane zero in each row and clear all other lanes.",
+             operands=encoding.fill_single, shapes=one)
+        fill("VLI_ONE", "fill_one", "Fill lane zero in row zero and clear all other lanes.",
+             operands=encoding.fill_single, shapes=one)
         transpose = self.family(AtlasEncoding.transpose)
-        transpose("VTRPOSE_XLU", "Transpose an FP8 tile.", funct7=0x00)
+        transpose("VTRPOSE_XLU", "Transpose an FP8 tile.", body=lanewise("transpose", mreg, source=mreg))
 
 
 # Redirects take effect after one delay slot. Offsets count words, and MREG pairs stay aligned.
@@ -264,5 +292,10 @@ STREAM = {
     },
 }
 
+STATE = record(REGISTERS)
 atlas = AtlasISA()
+CATALOG = atlas
 ISA = atlas.build()
+UNRESOLVED = (
+    "Controller transitions do not bound physical completion times or internal command effects. Encoding checks do not prove legal scheduling.",
+)

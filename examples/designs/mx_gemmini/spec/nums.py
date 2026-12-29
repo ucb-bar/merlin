@@ -1,252 +1,178 @@
 """MX operand assignments, per-lane reduction precision and quality criteria."""
 
-from dataclasses import asdict, dataclass
-from math import frexp, isfinite, ldexp
+from dataclasses import dataclass
 
-from merlin.contracts import floating, unsigned
+from merlin.contracts import unsigned
+from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, ceil_div, maximum, negate
+from merlin.contracts.isa.equations import Equations
+from merlin.contracts.isa.rocc_binding import Fields
+from merlin.contracts.numerics.blocks import BlockScale, PackedFormat, PackedLayout
+from merlin.contracts.numerics.declarations import BinaryFloat, Codebook, ScalarArithmetic
+from merlin.contracts.numerics.scaled import BlockProduct, LaneSchedule, ScaledDot, Truncate
+from merlin.contracts.views import Numerics
 
-from .config import SCALE_BLOCK
-from .isa_encoding import MX_FP4, MX_FP6, MX_FP8
-
-
-# region 1. Block formats and workload assignments
-
-@dataclass(frozen=True)
-class FloatFormat:
-    name: str
-    bits: int
-    exponent_bits: int
-    fraction_bits: int
-    bias: int
+from .app import decoder_study
+from .config import CONFIG, PROJECTION, SCALE_BLOCK
+from .isa_encoding import FULL_PRECISION, MX_FP4, MX_FP6, MX_FP8
 
 
-@dataclass(frozen=True)
-class ProjectionFormat:
-    name: str
-    operand: FloatFormat
-    config_code: int
-    elements_per_byte: int
-    decoder_meshes: tuple[int, ...]
-    codebook_entries: int = 0
-    codebook_log2_rows: int = 0
-    alternate: FloatFormat | None = None
-
-    def storage_offset(self, role, row, column, row_pitch_bytes):
-        """Byte offset and low-bit position in the packed host matrix."""
-        if min(row, column) < 0 or row_pitch_bytes < 1 or role not in ("activation", "weight"):
-            raise ValueError("expected nonnegative matrix coordinates and a positive host pitch")
-        packing = self.elements_per_byte
-        if role == "activation":
-            row, lane = divmod(row, packing)
-        else:
-            column, lane = divmod(column, packing)
-        if column >= row_pitch_bytes:
-            raise ValueError("column outside the host row")
-        return row * row_pitch_bytes + column, lane * (8 // packing)
-
-    @property
-    def codebook_bytes(self):
-        return self.codebook_entries * self.operand.bits // 8
-
-    def record(self):
-        row = {
-            "name": self.name, "operand": {"name": self.operand.name, "bits": self.operand.bits},
-            "config_code": self.config_code, "elements_per_byte": self.elements_per_byte,
-            "decoder_meshes": list(self.decoder_meshes), "codebook_entries": self.codebook_entries,
-            "codebook_log2_rows": self.codebook_log2_rows, "codebook_bytes": self.codebook_bytes,
-            "stored_bits_per_element": 8 // self.elements_per_byte,
-        }
-        if self.alternate is not None:
-            row["alternate_operand"] = {"name": self.alternate.name, "bits": self.alternate.bits,
-                                        "bias": self.alternate.bias}
-        row["payload_kind"] = "codebook_index" if self.codebook_entries else "encoded_float"
-        return row
-
-
-E4M3 = FloatFormat("fp8.e4m3.raw", 8, exponent_bits=4, fraction_bits=3, bias=7)
-E5M2 = FloatFormat("e5m2", 8, exponent_bits=5, fraction_bits=2, bias=15)
-E3M2 = FloatFormat("e3m2", 6, exponent_bits=3, fraction_bits=2, bias=3)
-E2M3 = FloatFormat("e2m3", 6, exponent_bits=2, fraction_bits=3, bias=1)
-E2M1 = FloatFormat("e2m1", 4, exponent_bits=2, fraction_bits=1, bias=1)
-BF16 = FloatFormat("bf16.raw", 16, exponent_bits=8, fraction_bits=7, bias=127)
-FP32 = FloatFormat("fp32.raw", 32, exponent_bits=8, fraction_bits=23, bias=127)
+E4M3 = BinaryFloat("fp8.e4m3.raw", exponent_bits=4, fraction_bits=3, bias=7)
+E5M2 = BinaryFloat("e5m2", exponent_bits=5, fraction_bits=2, bias=15)
+E3M2 = BinaryFloat("e3m2", exponent_bits=3, fraction_bits=2, bias=3)
+E2M3 = BinaryFloat("e2m3", exponent_bits=2, fraction_bits=3, bias=1)
+E2M1 = BinaryFloat("e2m1", exponent_bits=2, fraction_bits=1, bias=1)
+BF16 = BinaryFloat("bf16.raw", exponent_bits=8, fraction_bits=7, bias=127)
+FP32 = BinaryFloat("fp32.raw", exponent_bits=8, fraction_bits=23, bias=127)
 E8M0_BIAS, E8M0_EXPONENT_BITS = 127, 8
 
-FP8_SINGLE = ProjectionFormat("fp8", E4M3, MX_FP8, 1, (8, 16, 32), alternate=E5M2)
-FP6_LUT = ProjectionFormat("fp6", E3M2, MX_FP6, 2, (4, 8, 16), codebook_entries=16,
-                           codebook_log2_rows=4, alternate=E2M3)
-FP4_QUAD = ProjectionFormat("fp4", E2M1, MX_FP4, 2, (4, 8, 16))
-PROJECTIONS = (FP8_SINGLE, FP6_LUT, FP4_QUAD)
-PRODUCT_FORMAT = E4M3
+PACKING = PackedLayout(activation="rows", weight="columns")
+FP8_SINGLE = PackedFormat("fp8", E4M3, MX_FP8, 1, (8, 16, 32), PACKING, alternate=E5M2)
+FP6_LUT = PackedFormat(
+    "fp6", E3M2, MX_FP6, 2, (4, 8, 16), PACKING, alternate=E2M3,
+    native=Codebook(16, E3M2.bits, group_size=16, activation_fit="tensor", weight_fit="group", max_iterations=50),
+    tile=Codebook(16, E3M2.bits, group_size=2, activation_fit="group", weight_fit="group", max_iterations=50),
+)
+FP4_QUAD = PackedFormat("fp4", E2M1, MX_FP4, 2, (4, 8, 16), PACKING)
 
 
 @dataclass(frozen=True)
-class BlockScale:
-    """Shared scale for one block along the operand's contraction dimension."""
-    elements: int = SCALE_BLOCK
-    bias: int = E8M0_BIAS
-    minimum_absmax: float = 2.0**-23
-    nonfinite_code: int = (1 << E8M0_EXPONENT_BITS) - 1
-    exponent_shift: int = 0
+class Code:
+    """A format selector and the two modifiers that determine its physical representation."""
 
-    def encode(self, values):
-        if len(values) != self.elements:
-            raise ValueError(f"expected {self.elements} decoded operand values")
-        if any(not isfinite(x) for x in values):
-            return self.nonfinite_code
-        peak = max(self.minimum_absmax, max(map(abs, values)))
-        exponent = frexp(peak)[1] - 1 - self.exponent_shift
-        return min(self.nonfinite_code - 1, max(0, exponent + self.bias))
+    format: Formula
+    alternate: Formula
+    lookup: Formula
 
-    def decode_finite(self, code):
-        if type(code) is not int or not 0 <= code < self.nonfinite_code:
-            raise ValueError("expected a finite E8M0 scale")
-        return ldexp(1.0, code - self.bias)
+    @property
+    def direct(self) -> Formula:
+        return all_of(self.format == FP6_LUT.config_code, negate(self.lookup))
+
+    @property
+    def quad(self) -> Formula:
+        packed = any_of(self.format != FP8_SINGLE.config_code, self.alternate)
+        return all_of(packed, negate(self.direct))
+
+    @property
+    def table_bits(self) -> Formula:
+        encoded = all_of(self.format == FP6_LUT.config_code, self.lookup)
+        return FP6_LUT.operand.bits * encoded + FP8_SINGLE.operand.bits * (1 - encoded)
+
+    def primary_fp8(self, *conditions: Formula) -> Formula:
+        """FP8 output can contain sub-byte indices if the codebook remains enabled."""
+        return all_of(self.format == FP8_SINGLE.config_code, negate(self.alternate), *conditions)
 
 
-E8M0_SCALE = BlockScale()
+class Packing:
+    """Packing equations shared by host readout, matrix products and convolution."""
+
+    v = Symbols()
+    activation = Code(v.fmt_a, v.alt, v.uselut)
+    weight = Code(v.fmt_w, v.alt_w, v.uselut)
+    output = Code(v.out_format, v.alt, v.uselut)
+    separate = any_of(v.bf16, output.primary_fp8(), output.direct)
+    byte_codes = any_of(output.direct, output.primary_fp8(UNKNOWN))
+
+    @classmethod
+    def formats(cls, mode: Fields) -> Equations:
+        """Decode the retained format bits. The weight path can invert the alternate flag."""
+        v = cls.v
+        return Equations(
+            fmt_a=mode.a_format, fmt_w=mode.b_format, alt=mode.alt_format, uselut=mode.lut,
+            alt_w=(mode.alt_format + mode.weight_alt_xor) % 2, out_format=mode.out_format,
+            act_quad=cls.activation.quad, weight_quad=cls.weight.quad,
+            bf16=v.out_format == FULL_PRECISION, beat=(1 + v.bf16) * v.sw.mesh_dim * v.bytes.bf16,
+        )
+
+    # Pairs occupy one iteration. A lookup table forces a packed index.
+    pairing = Equations(
+        narrow_act=any_of(v.act_quad, v.A_lut != 0), narrow_type=any_of(v.weight_quad, v.B_lut != 0),
+        shared=all_of(negate(v.narrow_act), negate(v.narrow_type)),
+        ipair=negate(v.narrow_act), pair=negate(v.narrow_type),
+    )
+
+    # Byte pitches of adjacent output tiles depend on both operand formats.
+    D = v.DIM
+    narrow_row = v.bf16 * 4 * D * v.C_stride + (1 - v.bf16) * v.quad_nd * D
+    narrow_col = v.bf16 * 4 * D + (1 - v.bf16) * D // 8
+    pitches = Equations(
+        quad_nd=v.pair * v.J + (1 - v.pair) * 2 * v.J,
+        C_row_tile=v.full_c * 2 * D * v.C_stride + (1 - v.full_c) * narrow_row,
+        C_col_tile=v.full_c * D * D // 2 + (1 - v.full_c) * narrow_col,
+        tag_paired=any_of(all_of(v.weight_quad, negate(v.act_quad)), v.shared),
+        tag_split=any_of(v.act_quad, v.weight_quad, v.shared),
+        P=(1 + v.tag_paired) * v.S,
+    )
+
+    @classmethod
+    def tables(cls, groups: Formula) -> Equations:
+        """Activation codebooks span K. Weight codebooks can repeat for each complete block."""
+        v = cls.v
+        books = maximum(v.J * cls.D << v.narrow_type >> v.G, 1)
+        repeats = v.lut_per_k_block * groups + (1 - v.lut_per_k_block)
+        return Equations(
+            lut_bits_a=cls.activation.table_bits, lut_bits_b=cls.weight.table_bits,
+            act_books=v.I * cls.D << v.narrow_act >> v.G, weight_books=books * repeats,
+        )
+
+    # Scale storage must cover both the grouped and the packed plane.
+    lanes = v.sw.mesh_dim
+    groups = v.scale_tiles_j * (1 + v.weight_quad) * lanes // v.sw.scale_block
+    scales = Equations(
+        walk_rows=(1 - v.act_quad) * ceil_div(v.scale_tiles_i, 2) + v.act_quad * v.scale_tiles_i,
+        walk_bytes=maximum(groups * v.walk_rows * 2 * lanes, v.scale_tiles_j // 2 * v.scale_tiles_i * lanes),
+    )
 
 
-# endregion
+E8M0_SCALE = BlockScale(
+    elements=SCALE_BLOCK, bias=E8M0_BIAS, minimum_absmax=2.0**-23,
+    nonfinite_code=(1 << E8M0_EXPONENT_BITS) - 1,
+)
 
-# region 2. BF16 vector arithmetic
 
 # VpuMath.scala implements ADDS as a*1+b and MULS as a*b with HardFloat
 # rounding once to BF16. These are strict operations, including subnormals.
-SCALAR_VPU_ARITHMETIC = {
-    "format": BF16,
-    "rounding": "nearest_even",
-    "operations": ("add", "multiply"),
-}
-
-# endregion
-
-# region 3. Numerical realization and evaluation
-
-def lane_precision(dim):
-    """(Exponent bits, fraction bits) in reduction order for the profiled meshes."""
-    if dim in (4, 8):
-        return ((8, 7),) * dim
-    if dim in (16, 32):
-        return ((4, 4),) * 8 + ((4, 5),) * 2 + ((4, 6),) * 5 + ((8, 7),) * (dim - 15)
-    raise ValueError("no lane precision profile for this mesh")
+SCALAR_VPU_ARITHMETIC = ScalarArithmetic(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
 
 
-def select_projection(name):
-    for profile in PROJECTIONS:
-        if name == profile.name:
-            return profile
-    raise ValueError(f"unknown projection profile {name!r}")
+FP8_PRODUCT = "mx_fp8"
+FP4_PRODUCT = "mx_fp4"
+LUT_PRODUCT = "mx_fp6_lut"
+PACKED = "mx_packed_block_reference"
+TILE_REFERENCE = "The block-scaled recurrence is evaluated by the typed tile reference."
+
+DOT = ScaledDot(
+    accumulator=BF16,
+    scale=E8M0_SCALE,
+    # Each group gives a lane count, exponent width and fraction width. The tail uses BF16.
+    lanes=(
+        LaneSchedule((4, 8)),
+        LaneSchedule((16, 32), groups=((8, 4, 4), (2, 4, 5), (5, 4, 6))),
+    ),
+    direct=BlockProduct(
+        FP8_PRODUCT, FP8_SINGLE, Truncate(3, flush_below_exp=-16, saturate=448),
+        engine="mx_fp8_block_reference",
+        unsupported="MX block-scaled arithmetic uses the selected packed block contract. "
+                    "The scalar integer reference does not evaluate it.",
+    ),
+    pairs=(
+        BlockProduct(LUT_PRODUCT, FP6_LUT, Truncate(3, saturate=448), PACKED, TILE_REFERENCE),
+        BlockProduct(FP4_PRODUCT, FP4_QUAD, Truncate(3), PACKED, TILE_REFERENCE),
+    ),
+    intermediate=(3, 1),  # Round to E3M1 before packing FP4.
+    mixed_with=FP6_LUT,
+    alternate_codecs_require="mx_flex_scales",
+)
+SELECTED = DOT.select(PROJECTION)
 
 
-FORMATS = {
-    "operand": floating(E4M3.name, E4M3.bits),
-    "fp6": floating(E3M2.name, E3M2.bits), "fp4": floating(E2M1.name, E2M1.bits),
-    "bf16": floating(BF16.name, BF16.bits), "reference": floating(FP32.name, FP32.bits),
-    # Storage words do not imply integer arithmetic for the packed operands.
-    "packed_byte": unsigned(8), "scale_byte": unsigned(8),
-    "lane_storage": unsigned(16),
-}
-
-PACKED_BLOCK = "The block-scaled recurrence is evaluated by the typed tile reference."
-QUALITY_METRIC = "token-weighted perplexity ratio against the same reference evaluation"
-
-
-def packed_block(name, operand, projection, product):
-    return {
-        "operand": operand, "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
-        "mac": None, "add": None, "readout": None, "unsupported": PACKED_BLOCK,
-        "policy": {
-            "model": {"engine": "mx_packed_block_reference", "version": 1},
-            "format": name, "execute_format": projection.config_code,
-            "codebook_bytes_per_pair": projection.codebook_bytes, "product": product,
-            "layout": "codes_then_e8m0_then_codebook",
-            "activation_pairs": "rows", "weight_pairs": "columns",
-            "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16",
-        },
-    }
-
-
-REDUCTIONS = {
-    "mx_fp8": {
-        "operand": "operand", "partial_sum": "lane_storage", "accumulator": "bf16", "result": "bf16",
-        "mac": None, "add": None, "readout": None,
-        "unsupported": "MX block-scaled arithmetic uses the selected packed block contract. "
-                       "The scalar integer reference does not evaluate it.",
-        "policy": {"model": {"engine": "mx_fp8_block_reference", "version": 1},
-                   "activation": "e4m3_codes_with_final_e8m0_column",
-                   "weight": "e4m3_codes_with_final_e8m0_row", "result": "bf16",
-                   "product": "truncate_to_3_fraction_bits_flush_below_2pow_minus16_saturate_at_448",
-                   "input_domain": "finite_e4m3_codes_and_finite_e8m0_scales",
-                   "scale_domain": "paired_exponent_in_normal_range", "output_domain": "normal_or_zero_bf16"},
-    },
-    "mx_fp4": packed_block("fp4", "fp4", FP4_QUAD, "truncate_to_3_fraction_bits"),
-    "mx_fp6_lut": packed_block("fp6_lut", "fp6", FP6_LUT,
-                               "truncate_to_3_fraction_bits_saturate_to_448_at_magnitude_256"),
-}
-
-
-def numerical_spec(dim, projection):
-    if projection not in PROJECTIONS or dim not in projection.decoder_meshes:
-        raise ValueError("decoder projection format and mesh have no upstream workload profile")
-    group = 1 << FP6_LUT.codebook_log2_rows
-    return {
-        "selected_projection": projection.name,
-        "projection_formats": [profile.record() for profile in PROJECTIONS],
-        "scale_block": SCALE_BLOCK,
-        "operand_scale": {
-            "codec": "E8M0", **asdict(E8M0_SCALE),
-            "encode": "floor(log2(max(minimum_absmax, max(abs(values))))) - exponent_shift + bias, "
-                      "clamped to [0,254]; nonfinite inputs use 255",
-            "decode": "2**(code - bias), for codes 0 through 254",
-        },
-        "input_scale_direction": "divide",
-        "output_scale_direction": "multiply",
-        "product": "truncate to three fraction bits, flush below 2^-16 and saturate at magnitude 448",
-        "lane_precision_by_mesh": {str(mesh): [list(lane) for lane in lane_precision(mesh)]
-                                   for mesh in (4, 8, 16, 32)},
-        "reduction": "round the incoming sum and the product to lane precision (nearest even), add them, and "
-                     "round the sum to lane precision (nearest even)",
-        "tile_accumulation": "scale tile sum, round to BF16, accumulate tiles in BF16",
-        "fp4_rounding": "Round BF16 to E3M1 ties-to-even, then pack to saturating E2M1",
-        "fp6_lut_assignment": "BF16 normalized input to E3M2, nearest entry in the row-group codebook, "
-                              "ties to the lowest original index",
-        "fp6_weight_calibration": f"E3M2 codebook fit per {group} columns, up to 50 iterations",
-        "fp6_activation_calibration": f"One fitted E3M2 codebook per tensor, replicated per {group} rows",
-        "attention_format": FP8_SINGLE.name,
-        "kv_cache_format": FP8_SINGLE.name,
-        "vpu_format": BF16.name,
-        "moe_expert_formats": [FP8_SINGLE.name, FP4_QUAD.name],
-        "moe_router_format": FP8_SINGLE.name,
-        "moe_fp4_weight_scale": asdict(BlockScale(exponent_shift=2)),
-        "mixed_k_mask": f"One bit per {SCALE_BLOCK} K values; zero selects plain E4M3 or direct FP6, "
-                        "one selects the primary format.",
-        "scale_codec_requirement": "Alternate codecs require mx_flex_scales.",
-        "kernel_comparison": "exact BF16 bits against the selected independent kernel golden",
-        "screening": ["relative_frobenius_error", "cosine_similarity"],
-        "quality_metric": QUALITY_METRIC,
-        "quality_bound": {"unresolved": "Supply checkpoint, corpus, token policy and perplexity-ratio "
-                                        "acceptance bound."},
-        "host_packing": {
-            "activation_byte_offset": "(row // elements_per_byte) * row_pitch_bytes + column",
-            "activation_bit_offset": "(row % elements_per_byte) * (8 // elements_per_byte)",
-            "weight_byte_offset": "row * row_pitch_bytes + column // elements_per_byte",
-            "weight_bit_offset": "(column % elements_per_byte) * (8 // elements_per_byte)",
-            "codebook_grouping": f"FP6 activation codebooks group {group} rows; weight codebooks "
-                                 f"group {group} columns.",
-        },
-        "optional_scale_codecs": ["E8M0", "E8M0_RNE", *(f"E{x}M{8 - x}_unsigned_relative_base" for x in range(2, 8))],
-    }
-
-
-def numerics(dim, projection):
-    return {
-        "schema": "merlin.design.nums", "target": "mx_gemmini",
-        "formats": FORMATS, "functions": {}, "reductions": REDUCTIONS,
-        "policy": numerical_spec(dim, projection),
-        "unresolved": ["Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
-                       "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need "
-                       "independent numerical qualification."],
-    }
-
-# endregion
+def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Numerics:
+    return DOT.contract(
+        "mx_gemmini", dim, projection, vector=BF16, zero_seed=(DOT.direct,),
+        study=decoder_study(FP8_SINGLE, FP4_QUAD),
+        lane_bits=16, extra_formats={"reference": FP32, "packed_byte": unsigned(8), "scale_byte": unsigned(8)},
+        unresolved=(
+            "Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
+            "FP4/FP6 packing, scale application, BF16 rounding and whole-model quality need "
+            "independent numerical qualification.",
+        ),
+    )

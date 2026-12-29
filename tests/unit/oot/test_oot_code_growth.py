@@ -39,7 +39,7 @@ def test_the_large_program_may_hold_twice_the_code(sizes, passed, said, monkeypa
 
 
 def test_the_task_states_the_limit_and_the_sizes():
-    task = (designs.root() / "gemmini/experiments/compiler/task.md").read_text()
+    task = (designs.root().parent / "experiments/gemmini/functional/task.md").read_text()
     small, large = code_growth.TILES
     assert f"every dimension is {small} tiles and one element, then {large} tiles" in task
     assert f"at most {code_growth.LIMIT} times the bytes" in task

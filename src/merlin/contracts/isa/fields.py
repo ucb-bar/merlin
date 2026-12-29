@@ -1,0 +1,103 @@
+"""Bit ranges shared by instruction words and source register payloads."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from ..formulas import Formula, all_of
+from ..formulas import bits as extract
+from ..views import Record
+
+
+@dataclass(frozen=True)
+class OperandField:
+    """One contiguous field of the instruction word or a source register."""
+    name: str
+    offset: int
+    width: int | None  # None spans a full host register
+    unit: str | None = None
+    maximum: int | None = None
+    minimum: int | None = None
+    step: int = 1
+
+    @classmethod
+    def bits(cls, name: str, high: int, low: int | None = None, *, unit: str | None = None,
+             maximum: int | None = None, minimum: int | None = None) -> OperandField:
+        """Inclusive (high, low) bits. A single bit omits low."""
+        low = high if low is None else low
+        return cls(name, low, high - low + 1, unit, maximum, minimum)
+
+    def renamed(self, name: str) -> OperandField:
+        return replace(self, name=name)
+
+    @property
+    def bit_width(self) -> int:
+        """A field in an instruction word must have a fixed size."""
+        if self.width is None:
+            raise ValueError(f"{self.name}: expected a fixed-width field")
+        return self.width
+
+    def domain(self, *, xlen: int) -> range:
+        """The unsigned, aligned values in this field, including any declared bounds."""
+        if self.step < 1:
+            raise ValueError(f"{self.name}: expected a positive step")
+        low = max(0, self.minimum or 0)
+        high = (1 << (self.width or xlen)) - 1
+        if self.maximum is not None:
+            high = min(high, self.maximum)
+        first = low + (-low % self.step)
+        if first > high:
+            raise ValueError(f"{self.name}: empty field domain")
+        return range(first, high + 1, self.step)
+
+    def accepts(self, value: object, *, xlen: int) -> bool:
+        return type(value) is int and value in self.domain(xlen=xlen)
+
+    def fits(self, value: Formula) -> Formula:
+        """An asserted assignment must be in range before truncating to the destination field."""
+        legal = self.domain(xlen=self.bit_width)
+        bounds = (value >= legal.start, value < legal.stop)
+        return all_of(*bounds, value % legal.step == 0) if legal.step != 1 else all_of(*bounds)
+
+    def truncate(self, value: Formula) -> Formula:
+        """A controller assigning to this field keeps the low bits of the value."""
+        return extract(value, 0, self.bit_width)
+
+    def record(self, *, xlen: int | None = None) -> Record:
+        width = xlen if self.width is None else self.width
+        if width is None:
+            raise ValueError(f"{self.name}: a whole register requires a host width")
+        extra = {key: value for key, value in (("unit", self.unit), ("minimum", self.minimum),
+                                               ("maximum", self.maximum)) if value is not None}
+        return {"name": self.name, "offset": self.offset, "width": width, "step": self.step, **extra}
+
+    def fields(self) -> list[Record]:
+        return [self.record()]
+
+    def domains(self) -> list[Record]:
+        return []
+
+
+bits = OperandField.bits
+
+
+@dataclass(frozen=True)
+class Flags:
+    """Name bits of a packed operand once, from least to most significant."""
+
+    field: OperandField
+    names: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (not self.names or len(self.names) != self.field.bit_width or len(set(self.names)) != len(self.names)
+                or any(not name.isidentifier() for name in self.names)):
+            raise ValueError("expected a distinct name for every flag bit")
+
+    def mask(self, *names: str) -> int:
+        if len(set(names)) != len(names) or set(names) - set(self.names):
+            raise ValueError(f"duplicate or unknown flag in {names}")
+        return sum(1 << self.names.index(name) for name in names)
+
+    def decode(self, *, prefix: str = "") -> dict[str, Formula]:
+        operand = Formula.symbol(self.field.name)
+        return {prefix + name: extract(operand, i, 1) for i, name in enumerate(self.names)}

@@ -1,0 +1,153 @@
+"""Inspect state dependencies from validated operands, sequencers and transfer equations."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from ..views import Record
+from .effect_memory import Footprint
+from .operands import references, results
+
+if TYPE_CHECKING:
+    from ..model import Design
+    from .command_binding import HardwareLoop
+
+
+@dataclass(frozen=True)
+class State:
+    """A use of a setting, optionally qualified by bank and field."""
+
+    writer: str
+    field: str
+    consumer: str
+
+
+def _symbols(value: HardwareLoop | Footprint) -> set[str]:
+    if isinstance(value, Footprint):
+        return value.names
+    expressions = [expr for _, expr in (*value.values, *value.unrolls_to, *value.overwrites)]
+    if value.unrolls_when is not None:
+        expressions.append(value.unrolls_when)
+    return {name for expr in expressions for name in expr.names}
+
+
+def _operands(instructions: list[Record]) -> Iterator[State]:
+    writers: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
+    for op in instructions:
+        forms = op.get("payloads") or [op]
+        for form in forms:
+            if any(case.get("op") == "config" for case in form.get("cases", ())):
+                name = form.get("name", op["id"])
+                prefix = name + "." if len(forms) > 1 else ""
+                writers[name].add((op["id"], prefix, form.get("bank") or ""))
+    for op in instructions:
+        for form in op.get("payloads") or [op]:
+            if form.get("availability") in ("disabled", "reserved"):
+                continue
+            for ref in references(form.get("cases", [])):
+                if ref[0] != "last":
+                    continue
+                _, name, *path = ref
+                candidates = writers[name]
+                if len(candidates) > 1:
+                    raise ValueError(f"ambiguous persistent state writer for {name}")
+                writer, prefix, bank = next(iter(candidates), (name, "", ""))
+                if len(path) == 2 and type(path[0]) is int:
+                    path[0] = f"{bank}{path[0]}"
+                yield State(writer, prefix + ".".join(map(str, path)), op["id"])
+
+
+def describe_architecture(design: Design, binding: Record, aliases: dict[str, str]) -> Record:
+    """Each edge is a possible state read. Guards and resets still govern any individual execution."""
+    from .command_binding import checked_binding
+
+    doc, layouts, loops, reads, writes = checked_binding(design, binding, aliases)
+    names = {command: layout.spec for command, layout in layouts.items() if layout.spec}
+    instructions = design.isa["instructions"]
+    states = set(_operands(instructions))
+    banks = {}
+    for path, selector in doc.get("config_banks", {}).items():
+        command, dot, field = path.partition(".")
+        banks[names[command] + dot + field] = selector
+    # Keep each output paired with its own operands, including multi-output conversions.
+    paths: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for op in instructions:
+        for form in op.get("payloads") or [op]:
+            if form.get("availability") in ("disabled", "reserved"):
+                continue
+            for case in form.get("cases", ()):
+                for kind, inputs, output in results(case):
+                    if output is None:
+                        continue
+                    for source in inputs:
+                        if isinstance(source, dict) and "memory" in source:
+                            paths[
+                                (source["memory"], output["memory"], kind or case.get("identity") or "unknown")
+                            ].add(op["id"])
+    for view in (loops, reads, writes):
+        for command, terms in view.items():
+            for symbol in _symbols(terms):
+                prefix, dot, field = symbol.partition(".")
+                if dot and prefix in layouts and prefix != command:
+                    states.add(State(names[prefix], field, names[command]))
+    consumers: dict[str, set[str]] = defaultdict(set)
+    for state in states:
+        consumers[f"{state.writer}.{state.field}"].add(state.consumer)
+    software = design.software
+    programming = software.get("programming", {})
+    roles = {names[name]: role for role, group in doc["roles"].items() for name in group}
+    limits = []
+    if doc.get("register_storage"):
+        limits.append(
+            "The row allocator does not allocate register groups or verify scalar, vector and DMA timing."
+        )
+    if software.get("storage_resources"):
+        limits.append("The minimum matrix tile check excludes managed storage windows and arbitration.")
+    if loops:
+        limits.append(
+            "Hardware expansion describes command counts and transfers. It does not establish physical overlap."
+        )
+    if not software.get("dataflow", {}).get("parallel"):
+        limits.append("No independent engine issue groups are declared.")
+    return {
+        "commands": roles,
+        "paths": [
+            {"source": src, "destination": dst, "operation": kind, "instructions": sorted(ops)}
+            for (src, dst, kind), ops in sorted(paths.items())
+        ],
+        "state_consumers": {key: sorted(consumers[key]) for key in sorted(consumers)},
+        **{k: programming[k] for k in ("store_updates", "issue_selectors") if k in programming},
+        "banks": banks,
+        "controllers": {
+            name: {
+                "slots": loop.slots,
+                "setup": list(loop.configured_by),
+                "order": list(loop.product_order),
+                "resets": dict(loop.resets),
+                "invalidates_when": {key: expr.text for key, expr in loop.overwrites},
+            }
+            for name, loop in loops.items()
+        },
+        "effects": {
+            names[name]: {
+                "local": _scope(doc, name),
+                "read_footprint": name in reads,
+                "write_footprint": name in writes,
+            }
+            for group in doc["roles"].values()
+            for name in group
+        },
+        "analysis_limits": limits,
+    }
+
+
+def _scope(doc: Record, name: str) -> str:
+    effects = doc.get("command_effects", {})
+    if name not in effects:
+        return "unresolved"
+    if not effects[name]:
+        return "no_local_access"
+    return str(effects[name].get("scope", "declared"))

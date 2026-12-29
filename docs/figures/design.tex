@@ -1,0 +1,38 @@
+\input{common}
+\begin{document}
+\begin{tikzpicture}[diagram,view/.style={input,minimum width=4.32cm}]
+\fill[mist] (0,-.5) rectangle (15.5,-5.12);
+\node[view] (num) at (2.56,-1.37) {\py{nums}\\\sub{Widths, equations, rounding}};
+\node[view] (cfg) at (7.75,-1.37) {\py{config}\\\sub{Storage, queues, RTL ports}};
+\node[view] (enc) at (12.94,-1.37) {\py{isa\_encoding}\\\sub{Opcodes and register fields}};
+\node[view] (isa) at (12.94,-3.45) {\py{isa}\\\sub{Command effects and limits}};
+\node[view] (sw) at (7.75,-3.45) {\py{sw}\\\sub{Mappings and completion}};
+\node[view] (app) at (2.56,-3.45) {\py{app}\\\sub{Inputs, outputs, tolerances}};
+\draw[arrow] (num) -- (cfg);
+\draw[arrow] (cfg) -- (enc);
+\draw[arrow] (enc) -- (isa);
+\draw[arrow] (isa) -- (sw);
+\draw[arrow] (cfg) -- (sw);
+\draw[arrow] (num) -- (app);
+\draw[arrow] (num.south east) -- (sw.north west);
+\fill[sky] (0,-5.32) rectangle (15.5,-6.75);
+\node[tool,minimum width=7.15cm] (d) at (7.75,-6.03)
+  {\textbf{Validate the design}\\\sub{Check encodings, operands, mappings and outputs}};
+\draw[arrow] (sw) -- (d);
+\draw[arrow] (app) |- (d);
+\draw[arrow] (isa) |- (d);
+\node[note] at (4.97,-4.61) {workload contracts};
+\node[note] at (10.7,-4.61) {instruction catalog};
+\fill[mist] (0,-7.47) rectangle (15.5,-9.2);
+\foreach \x/\id/\style/\title/\detail in {
+  2.04/dialect/generated/Target dialect/Operations and fields,
+  5.85/tests/generated/Test generation/Programs and goldens,
+  9.65/sched/tool/Scheduling/Resources and effects,
+  13.46/cca/tool/CCA/Decode expert binaries}{
+ \node[\style,minimum width=3.53cm] (\id) at (\x,-8.34) {\textbf{\title}\\\sub{\detail}};
+ \draw[arrow] (\x,-7.11) -- (\id.north);
+}
+\draw[edge] (d.south) -- (7.75,-7.11);
+\draw[edge] (2.04,-7.11) -- (13.46,-7.11);
+\end{tikzpicture}
+\end{document}

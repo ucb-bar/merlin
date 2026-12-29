@@ -5,7 +5,7 @@ from os.path import relpath
 from pathlib import Path
 
 from merlin.api import load_bundle
-from merlin.common.digest import canonical_sha256, sha256_file, sha256_text, write_pretty_json
+from merlin.common.digest import canonical_sha256, sha256_file, sha256_text, write_canonical_json, write_pretty_json
 from merlin.compiler.discovery import discover
 from merlin.compiler.discovery.space import placement_space
 from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET
@@ -17,8 +17,38 @@ from merlin.oot.repository.manifest import PLACED_INPUTS, MANIFEST, load as load
 SCHEMA = "merlin.tutorial.dispatch_catalog.v1"
 
 
+def discovery_digest():
+    """Bind published choices to the compiler and the backend admission rules."""
+    root = Path(__file__).resolve().parents[2]
+    sources = [root / "oot/repository/forms.py", Path(__file__).resolve()]
+    for package in ("compiler", "contracts"):
+        sources.extend((root / package).rglob("*.py"))
+    return canonical_sha256({path.relative_to(root).as_posix(): sha256_file(path) for path in sources})
+
+
+def check_discovery(record):
+    if record.get("discovery_sha256") != discovery_digest():
+        raise ValueError("dispatch rules changed or are unpinned. Regenerate the catalog with --refresh-dispatch")
+
+
 def _json(path):
     return json.loads(path.read_text())
+
+
+def coverage(search):
+    """Separate local covers, multi-op exits and combinations of independent sites."""
+    devices = [r for r in search["alternatives"] if r["unit"] != "host"]
+    components = search["components"]
+    return {
+        "source_connections": len(search.get("source_connections", ())),
+        "host_reductions": len(search.get("host_reductions", ())),
+        "components": len(components),
+        "listed_component_covers": sum(len(c["options"]) for c in components),
+        "capped_components": sum(not c["complete_for_candidates"] for c in components),
+        "multi_op_regions": sum(len(r["ops"]) > 1 for r in devices),
+        "multi_site_regions": sum(len(r["sites"]) > 1 for r in devices),
+        "sites_with_device_alternatives": len({s for r in devices for s in r["sites"]}),
+    }
 
 
 def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elements=frozenset(), verify_cpu=True):
@@ -71,7 +101,10 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
             ("placement_input", "placement-input.mlir"), ("interface", "interface.mlir"),
             ("dataflow", "dataflow.json"),
             ("discovery", "discovery.json"), ("search", "dispatch-search.json"))}
-        write_pretty_json(destination / paths["discovery"], discovery)
+        # Large sibling sets repeat their operand and proof records for every window.
+        count = len(discovery["regions"]) + len(discovery.get("grouped_products", ()))
+        writer = write_canonical_json if count > 256 else write_pretty_json
+        writer(destination / paths["discovery"], discovery)
         dataflow = placement_space(source, discovery, program.record.get("deployed_aten_sites", ()))
         del dataflow["candidates"]
         for site in result.placement["sites"]:
@@ -84,8 +117,7 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
             "source_sites": len(result.placement["sites"]),
             "device_sites": sum(site["placed"] != "host" for site in result.placement["sites"]),
             "candidate_regions": sum(row["unit"] != "host" for row in search["alternatives"]),
-            "connected_regions": sum(row["unit"] != "host" and len(row["ops"]) > 1
-                                     for row in search["alternatives"]),
+            **coverage(search),
             "conditional_candidates": len(discovery.get("conditional_candidates", ())),
             "rewrite_candidates": len(discovery.get("rewrite_candidates", ())),
             "rule_partitions_complete": discovery["complete_for_rules"],
@@ -100,11 +132,14 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
             "sha256": {key: sha256_file(destination / path) for key, path in paths.items()},
         }
     body = {"schema": SCHEMA, "design": design.name, "design_sha256": design.sha256,
+            "discovery_sha256": discovery_digest(),
             "outlined": options.get("outlined", True),
             "validation": {"interface_verified": True, "cpu_checked": verify_cpu},
             "bundle": relpath(bundle, destination), "bundle_sha256": sha256_file(bundle / "bundle.json"),
             "compiler_manifest_sha256": sha256_file(repository / MANIFEST),
-            "scaffold_accepts": list(backend.accepts), "programs": programs, "elements": sorted(elements),
+            "scaffold_accepts": list(backend.accepts),
+            "scaffold_schedules": list(backend.dispatch_schedules),
+            "programs": programs, "elements": sorted(elements),
             "plan_sha256": sha256_file(destination / "selected-plan.json")}
     write_pretty_json(destination / "catalog.json", body)
     return destination, body
@@ -118,6 +153,7 @@ def read_catalog(repository, catalog, design, *, bundle=None):
     record = _json(directory / "catalog.json")
     if record["schema"] != SCHEMA or (record["design"], record["design_sha256"]) != (design.name, design.sha256):
         raise ValueError("dispatch catalog and selected design differ")
+    check_discovery(record)
     source = (Path(bundle) if bundle is not None else directory / record["bundle"]).resolve(strict=True)
     if sha256_file(source / "bundle.json") != record["bundle_sha256"]:
         raise ValueError("dispatch catalog and selected bundle differ")

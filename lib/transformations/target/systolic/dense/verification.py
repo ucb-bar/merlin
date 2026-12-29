@@ -17,7 +17,7 @@ from itertools import product
 from math import prod
 from threading import Lock
 
-from merlin.compiler.schedule.kernel_ir.ir import Const, Loop, Scaled, Select, Sum, Var, evaluate
+from merlin.compiler.schedule.commands.ir import Const, Loop, Scaled, Select, Sum, Var, evaluate
 from merlin.compiler.schedule.blocks import Compute, InitializeAccumulator, Load, Preload, Store
 
 # ---- compact_verification ----------------------------------------------------------------------
@@ -227,6 +227,35 @@ def _requested_elements(site, *dimensions):
     return total
 
 
+def _shared_meaning(call, operation, tensors):
+    """Refuse an adapter that reads one of Merlin's own dense commands as something else.
+
+    What a shared command does is fixed (:mod:`merlin.compiler.schedule.nests.counted`), and one that carries a host
+    address moves the tile at that address. Only commands of the caller's own keep the meaning the caller gives them.
+    """
+    from merlin.compiler.schedule.commands.ir import Ptr, as_expr
+    from merlin.compiler.schedule.nests.counted import ScaledStore, decode_dense_call
+
+    try:
+        shared = decode_dense_call(call)
+    except (TypeError, KeyError, ValueError):
+        return  # other operands or another name: not a shared command
+    if type(shared) is ScaledStore:
+        same = all(getattr(shared, f.name) == getattr(operation, f.name) for f in fields(Store) if hasattr(operation, f.name))
+    else:
+        same = shared == operation
+    if not same:
+        raise ValueError(f"the adapter reads {call.instr} as another operation than the shared one")
+    host = dict(call.args).get("host")
+    if type(host) is Ptr:
+        tensor = next((t for t in tensors if t.name == host.tensor), None)
+        if tensor is None or len(tensor.shape) != 2:
+            raise ValueError(f"{call.instr} moves data of {host.tensor}, which is not a matrix of the schedule")
+        size = tensor.nbytes // (tensor.shape[0] * tensor.shape[1])
+        if host.offset != (as_expr(shared.dram_row) * tensor.shape[1] + shared.dram_col) * size:
+            raise ValueError(f"{call.instr} moves another tile than the one its address names")
+
+
 def _project(kernel, adapter, *, fold_singleton_loops=True):
     from merlin.compiler.target.systolic.dense.contracts import TiledIntegerStore
 
@@ -243,7 +272,7 @@ def _project(kernel, adapter, *, fold_singleton_loops=True):
                 value, then=fold_singletons(value.then, constants), other=fold_singletons(value.other, constants)
             )
         if isinstance(value, Sum):
-            from merlin.compiler.schedule.kernel_ir.ir import add
+            from merlin.compiler.schedule.commands.ir import add
 
             return add(*(fold_singletons(term, constants) for term in value.terms))
         if isinstance(value, Scaled):
@@ -279,6 +308,7 @@ def _project(kernel, adapter, *, fold_singleton_loops=True):
                 if statement.unit or statement.stages or statement.sets or statement.assumes:
                     raise ValueError("dense verification cannot erase unmodeled execution or configuration effects")
                 operation = adapter.project(statement)
+                _shared_meaning(statement, operation, kernel.args)
                 if type(operation) not in (Load, Preload, Compute, Store, TiledIntegerStore, InitializeAccumulator):
                     raise ValueError("unknown projected dense operation is a conservative barrier")
                 operation = fold_singletons(operation, singleton_values)
@@ -310,7 +340,7 @@ def verify_compact_dense(
     except ImportError as exc:
         raise DenseVerificationUnavailable("symbolic compact dense checking requires z3-solver") from exc
 
-    from merlin.compiler.schedule.kernel_ir.ir import check_structure
+    from merlin.compiler.schedule.commands.ir import check_structure
 
     if type(timeout_ms) is not int or timeout_ms <= 0 or type(static_budget) is not int or static_budget < 0:
         raise ValueError("dense verification requires explicit checking and static command budgets")
@@ -329,7 +359,7 @@ def verify_compact_dense(
     structure = check_structure(kernel)
     if structure:
         raise ValueError("invalid dense kernel: " + "; ".join(structure))
-    from merlin.compiler.schedule.kernel_ir.ir import DTYPE_BYTES
+    from merlin.compiler.schedule.commands.ir import DTYPE_BYTES
     from merlin.compiler.target.systolic.dense.contracts import (
         DenseIntegerReadout,
         DenseTiledIntegerReadout,
@@ -348,7 +378,7 @@ def verify_compact_dense(
         *((((problem.n,), problem.accumulator_bytes, "read"),) if bias_source is not None else ()),
         ((problem.m, problem.n), output_bytes, "write"),
     )
-    from merlin.compiler.schedule.kernel_ir.ir import DTYPE_BYTES
+    from merlin.compiler.schedule.commands.ir import DTYPE_BYTES
 
     if (
         kernel.attrs

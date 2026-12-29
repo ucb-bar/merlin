@@ -51,9 +51,12 @@ from pathlib import Path
 from string import ascii_letters, ascii_lowercase
 from typing import Any
 
+from xdsl.utils.exceptions import ParseError, VerifyException
+
 from merlin.common.digest import canonical_sha256, is_sha256, sha256_file
 from merlin.common.text import identifier
-from merlin.oot.repository.manifest import PLACED, PLACED_INPUTS, Manifest
+from merlin.oot.repository.manifest import PLACED, PLACED_INPUTS, SHARED_COMMANDS, Manifest
+from merlin.oot.repository.manifest import load as load_manifest
 
 PLAN = "global-opt/plan.json"
 GLOBAL_PIPELINE = "global-opt/pipeline.json"
@@ -99,6 +102,12 @@ class Pass:
     source_sha256: str | None = None
     derived_from: dict[str, str] | None = None
     transform: str | None = None
+    library: str | None = None
+
+    @property
+    def entry(self) -> str | None:
+        """The library entry this pass runs or is an edited copy of."""
+        return self.library or (self.derived_from["entry"] if self.derived_from else None)
 
 
 @dataclass(frozen=True)
@@ -177,7 +186,7 @@ def _pipeline(hooks: Hooks) -> None:
     if staged:
         allowed.add("after")
         if xdsl:
-            allowed.add("transform")
+            allowed |= {"transform", "library"}
     passes = []
     for i, entry in enumerate(raw.get("passes", [])):
         where = f"{hooks.manifest.pipeline} passes[{i}]"
@@ -185,8 +194,8 @@ def _pipeline(hooks: Hooks) -> None:
         if staged:
             required.add("after")
         if (not isinstance(entry, dict) or set(entry) - allowed or not required <= set(entry)
-                or xdsl and len(entry.keys() & {"module", "transform"}) != 1
-                or "transform" in entry and "derived_from" in entry):
+                or xdsl and len(entry.keys() & {"module", "transform", "library"}) != 1
+                or "module" not in entry and "derived_from" in entry):
             keys = "{" + ", ".join(sorted(allowed)) + "}"
             hooks.problems.append(("pipeline", f"{where}: an entry is {keys}"))
             continue
@@ -211,6 +220,10 @@ def _pipeline(hooks: Hooks) -> None:
                 continue
             source = location.relative_to(hooks.root).as_posix()
             source_sha256 = sha256_file(location)
+        elif "library" in entry:
+            if problem := _library_pass(entry["library"], after):
+                hooks.problems.append(("pipeline", f"{where}: {problem}"))
+                continue
         elif xdsl:
             module = str(entry["module"])
             directory = path.parent / "passes" if staged else hooks.root / "global-opt/passes"
@@ -222,18 +235,18 @@ def _pipeline(hooks: Hooks) -> None:
                 expected = directory.relative_to(hooks.root) / f"{module}.py"
                 hooks.problems.append(("pipeline", f"{where}: {expected} is missing"))
             elif not _defines_run(location):
-                hooks.problems.append(("pipeline", f"{where}: {location.relative_to(hooks.root)} defines no run(text)"))
+                hooks.problems.append(("pipeline", f"{where}: {location.relative_to(hooks.root)} requires "
+                                                 "run(text) or run_with_context(text, context)"))
             else:
                 source = location.relative_to(hooks.root).as_posix()
                 source_sha256 = sha256_file(location)
             if "derived_from" in entry:
                 derived_from = entry["derived_from"]
-                if not _library_source(derived_from):
-                    hooks.problems.append(("pipeline", f"{where}: derived_from must pin a current library "
-                                           "implementation with pass, module and sha256"))
+                if problem := _library_source(derived_from):
+                    hooks.problems.append(("pipeline", f"{where}: {problem}"))
                     derived_from = None
         passes.append(Pass(str(entry["name"]), entry.get("module"), str(entry.get("summary", "")), after,
-                           source, source_sha256, derived_from, transform))
+                           source, source_sha256, derived_from, transform, entry.get("library")))
     names = [p.name for p in passes]
     if len(set(names)) != len(names):
         hooks.problems.append(("pipeline", f"{hooks.manifest.pipeline}: pass names must be unique"))
@@ -244,15 +257,51 @@ def _pipeline(hooks: Hooks) -> None:
     hooks.passes = tuple(passes)
 
 
-def _library_source(value: Any) -> bool:
-    from merlin.compiler.pipeline import TRANSFORMS
+#: Compiler profiles whose author gets no library pass: calling, copying and selecting one are all refused.
+WITHOUT_LIBRARY = ("framework", "dispatch", "planner")
 
-    if (not isinstance(value, dict) or set(value) != {"pass", "module", "sha256"}
+
+def _library_excluded() -> str:
+    if os.environ.get("MERLIN_COMPILER_PROFILE") not in WITHOUT_LIBRARY:
+        return ""
+    return "this run has no library passes: write the pass as a module or transform in dialect/transforms/passes/"
+
+
+def _library_pass(name: Any, after: str) -> str:
+    """The problem with running library entry ``name`` after level ``after``, or ""."""
+    from merlin.library import catalog
+
+    if problem := _library_excluded():
+        return problem
+    entry = catalog().get(name) if isinstance(name, str) else None
+    if entry is None or entry.get("interface") != "mlir":
+        known = sorted(row["id"] for row in catalog().values() if row.get("interface") == "mlir")
+        return f"library names {name!r}; a pipeline can run {', '.join(known)}"
+    if entry.get("level", after) != after:
+        return f"{name} rewrites the {entry['level']} level, so it runs after {entry['level']}, not {after}"
+    return ""
+
+
+def _library_source(value: Any) -> str:
+    """The problem with a ``derived_from`` declaration, or "" when it pins a current catalog entry's
+    module and the digest of that entry's checker."""
+    from merlin.library import catalog, entry_sources
+
+    if problem := _library_excluded():
+        return problem
+    if (not isinstance(value, dict) or set(value) != {"entry", "module", "sha256", "checker"}
             or not all(isinstance(field, str) for field in value.values())):
-        return False
-    transform = TRANSFORMS.get(value["pass"])
-    return bool(transform and value["module"] in transform.implementation
-                and transform.source_record()["modules_sha256"][value["module"]] == value["sha256"])
+        return "derived_from is {entry, module, sha256, checker}"
+    entry = catalog().get(value["entry"])
+    if entry is None:
+        return f"derived_from names {value['entry']!r}, which is not a library catalog entry"
+    modules, checker = entry_sources(entry)
+    if modules.get(value["module"]) != value["sha256"]:
+        return (f"derived_from must pin a current library implementation of {entry['id']}: "
+                f"module one of {sorted(modules)} with its sha256")
+    if value["checker"] != checker["sha256"]:
+        return f"derived_from must pin the sha256 of {entry['id']}'s checker {checker['callable']}"
+    return ""
 
 
 def _defines_run(source: Path) -> bool:
@@ -260,7 +309,37 @@ def _defines_run(source: Path) -> bool:
         module = ast.parse(source.read_text(), filename=str(source))
     except (OSError, SyntaxError):
         return False
-    return any(isinstance(node, ast.FunctionDef) and node.name == "run" for node in module.body)
+    return any(isinstance(node, ast.FunctionDef) and node.name in {"run", "run_with_context", "steps"}
+               for node in module.body)
+
+
+def without_pass(repo: Path, name: str) -> None:
+    """Remove the declared pass ``name`` from the repository at ``repo``: a target pass or a global transform."""
+    manifest = load_manifest(repo)
+    declared = []
+    for relative, rows, key in ((manifest.pipeline, "passes", "name"), (GLOBAL_PIPELINE, "passes", "pass"),
+                                (PLAN, "transforms", "pass")):
+        path = repo / relative
+        if not path.is_file():
+            continue
+        raw = json.loads(path.read_text())
+        names = [row.get(key) for row in raw.get(rows, [])]
+        declared += names
+        if name in names:
+            raw[rows] = [row for row in raw[rows] if row.get(key) != name]
+            path.write_text(json.dumps(raw, indent=2) + "\n")
+            return
+    raise ValueError(f"no pass {name!r} is declared; the repository declares {', '.join(map(str, declared)) or 'none'}")
+
+
+def used_entries(repo: Path) -> frozenset[str]:
+    """The library entries a repository already uses: global transforms, library passes and edited copies."""
+    try:
+        hooks = load(repo, load_manifest(repo))
+    except (OSError, ValueError):  # an unfinished repository uses nothing yet
+        return frozenset()
+    return frozenset([*(row["pass"] for row in (hooks.plan or {}).get("transforms", [])),
+                      *(entry.entry for entry in hooks.passes if entry.entry)])
 
 
 def staged_pass_names(hooks: Hooks, through: str | None = None) -> list[str]:
@@ -340,8 +419,12 @@ def _plan_part(hooks: Hooks, path: str, schema: str, field: str) -> dict | None:
 
 def production_plan_problem(plan):
     """Input-bound overrides may be replay artifacts, but cannot drive a released compiler."""
-    placement = (plan or {}).get("placement", {})
-    automatic = placement.get("automatic") or {}
+    from merlin.compiler.placement import PlacementError, _validate
+
+    placement = plan.get("placement", {})
+    if not isinstance(placement, dict):
+        return "a reusable compiler plan requires a placement object"
+    automatic = placement.get("automatic", {})
     if not isinstance(automatic, dict):
         return "a reusable compiler plan requires automatic placement to be an object"
     pinned = sorted(key for key in ("selections", "covers", "tile_reuse", "cost_models") if automatic.get(key))
@@ -349,6 +432,10 @@ def production_plan_problem(plan):
         pinned.append("sites")
     if pinned:
         return "store input-bound choices with experiment receipts and publish a reusable compiler policy: " + ", ".join(pinned)
+    try:
+        _validate(placement, placement.get("units", []))
+    except (PlacementError, TypeError, ValueError) as exc:
+        return f"invalid placement policy: {exc}"
     return ""
 
 
@@ -397,6 +484,13 @@ def _schemes(hooks: Hooks) -> None:
     hooks.problems.extend(("quantization", f"{SCHEMES}: {p}") for p in problems)
     if not problems:
         hooks.schemes = raw
+
+
+def load_knobs(repo: Path, manifest: Manifest) -> Hooks:
+    """Validate the declared parameter domain without reading author-selected pass paths."""
+    hooks = Hooks(repo, manifest)
+    _knobs(hooks)
+    return hooks
 
 
 def _knobs(hooks: Hooks) -> None:
@@ -467,6 +561,27 @@ def family_requirements() -> dict[str, tuple[str, ...]]:
     return families
 
 
+def family_refusal(family: str, design: Any, traits: Any = None) -> str | None:
+    """Why ``family`` cannot schedule ``design``: the traits it lacks, else the family's own
+    admission (``refusal(design)`` in the family package, such as its number formats), else None."""
+    from merlin.contracts.hardware.traits import derive
+
+    traits = traits or derive(design)
+    missing = sorted(set(family_requirements()[family]) - traits.present)
+    if missing:
+        return f"requires {', '.join(missing)}, which {traits.design} does not have"
+    return _family_admission(family, design)
+
+
+def _family_admission(family: str, design: Any) -> str | None:
+    from importlib import import_module
+
+    from merlin.compiler import target
+
+    admit = getattr(import_module(f"{target.__name__}.{family}"), "refusal", None)
+    return admit(design) if admit else None
+
+
 def check_families(manifest: Manifest, design: Path | None) -> tuple[list[str], list[str]]:
     """(errors, warnings) for the manifest's ``families`` against the library and, given one, the design."""
     if not manifest.families:
@@ -481,12 +596,15 @@ def check_families(manifest: Manifest, design: Path | None) -> tuple[list[str], 
     from merlin.contracts import load_design
     from merlin.contracts.hardware.traits import derive
 
-    traits = derive(load_design(design))
+    spec = load_design(design)
+    traits = derive(spec)
     for family in manifest.families:
         missing = sorted(set(known[family]) - traits.present)
         if missing:
             errors.append(f"family {family!r} requires {', '.join(missing)}, which {traits.design} does not have"
                           + (f" (undetermined: {traits.unknown})" if traits.unknown else ""))
+        elif refusal := _family_admission(family, spec):
+            errors.append(f"family {family!r} is ineligible for {traits.design}: {refusal}")
     return errors, []
 
 
@@ -588,7 +706,7 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
             if scheme_contracts.contract_digest(body) in schemes["designs"][design]:
                 return []
             return [f"The recipe does not match a numerical contract derived from design {design}."]
-        return ["The recipe must select a design revision declared by this compiler."]
+        return [f"The recipe selects design {design}, and {SCHEMES} declares {', '.join(sorted(schemes['designs']))}."]
     problems: list[str] = []
     if body.get("schema") not in schemes["recipes"]:
         problems.append(f"recipe schema {body.get('schema')!r}; this compiler consumes {schemes['recipes']}")
@@ -603,9 +721,9 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
 
 def admit_forms(accepts: tuple[str, ...], text: str) -> list[dict[str, Any]]:
     """The dispatches of a ``merlin_iface`` program whose form is not in ``accepts``."""
-    from merlin.oot.repository.forms import forms_of
+    from merlin.oot.repository.forms import accepts_form, forms_of
 
-    return [row for row in forms_of(text) if row["form"] not in accepts]
+    return [row for row in forms_of(text) if not accepts_form(accepts, row["form"])]
 
 
 def refused_dispatches(manifest: Manifest, text: str, *, dialects=()) -> list[dict[str, Any]]:
@@ -619,9 +737,11 @@ def refused_forms(manifest: Manifest, rows) -> list[dict[str, Any]]:
 
 
 def _accepts_dispatch(manifest: Manifest, row: dict) -> bool:
+    from merlin.oot.repository.forms import accepts_form
+
     body = row.get("body")
     listed = {"dispatch_tile": manifest.tile_mappings, "dispatch_region": manifest.region_mappings}.get(row["form"])
-    return row["form"] in manifest.accepts and (
+    return accepts_form(manifest.accepts, row["form"]) and (
         listed is None or row["mapping"] in listed
     ) and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules) and (
         body == "outlined" if manifest.outlined_dispatches else
@@ -668,9 +788,88 @@ def _owners(hooks: Hooks, composition: Any) -> Iterator[Hooks]:
         base = base.base
 
 
+def judge_library_passes(hooks: Hooks, record: dict[str, Any], composition: Any, out: Path,
+                         load_spec: Any) -> tuple[str, dict[str, dict[str, Any]]]:
+    """Judge every reported pass that runs a text entry or is ``derived_from`` one: ("" or the problem, verdicts by pass).
+
+    The driver records the IR on both sides of such a pass. Merlin runs its own copy of the entry's checker
+    on them with the design's facts, so an edited copy may specialize the pass but not its legality. The
+    recorded IR must also connect to the stage the compile returned: consecutive judged passes meet, and
+    the last one produced the stage's file. ``load_spec`` gives the design, and is called only when needed.
+
+    Some entries work on in-process schedules, which a compile does not record. When such a pass runs at the
+    ``commands`` level, its text is judged by what it computes on the design (:func:`judge_products`).
+    """
+    from merlin.library import catalog, judge
+
+    entries, verdicts = catalog(), {}
+    shared = {row.level for row in hooks.manifest.dialects if row.name == SHARED_COMMANDS}
+    recorded = record.get("pass_ir") if isinstance(record.get("pass_ir"), dict) else {}
+    stages = {stage["level"]: stage["ir"] for stage in record.get("stages") or []}
+    reported = record.get("passes") or []
+
+    def read(relative: Any) -> str:
+        path = (out / str(relative)).resolve()
+        if not path.is_relative_to(out.resolve()) or not path.is_file():
+            raise ValueError(f"{relative} is not a file in the compile directory")
+        return path.read_text()
+
+    for owner in _owners(hooks, composition):
+        for position, entry in enumerate(owner.passes):
+            if not entry.entry or entry.name not in reported:
+                continue
+            row = entries[entry.entry]
+            sides = recorded.get(entry.name)
+            if row.get("interface") != "mlir":
+                if entry.after not in shared or not isinstance(sides, dict) or set(sides) != {"before", "after"}:
+                    verdicts[entry.name] = {"status": "not_run", "why": "the entry's checker judges in-process objects; "
+                                                                        "rtl-checks --gate pass_results judges the pass by "
+                                                                        "the results of the compiled program"}
+                    continue
+            if not isinstance(sides, dict) or set(sides) != {"before", "after"}:
+                return (f"pass {entry.name} {'runs' if entry.library else 'is derived from'} {row['id']}, so compile.json must record its IR in "
+                        "pass_ir; update tools/compile.py from a new scaffold"), verdicts
+            try:
+                before, after = read(sides["before"]), read(sides["after"])
+                same_level = [p for p in owner.passes[position + 1:] if p.after == entry.after]
+                if not same_level:
+                    if entry.after in stages and read(stages[entry.after]) != after:
+                        raise ValueError(f"its recorded output is not the {entry.after} stage the compile returned")
+                elif same_level[0].name in recorded and read(recorded[same_level[0].name]["before"]) != after:
+                    raise ValueError(f"its recorded output is not the input of {same_level[0].name}")
+                if row.get("interface") != "mlir":
+                    verdicts[entry.name] = judge_products(before, after, load_spec())
+                    continue
+                report = judge(row["id"], before, after, load_spec())
+            except (ValueError, KeyError, TypeError, OSError, ParseError, VerifyException) as error:
+                return f"pass {entry.name}: the checker of {row['id']} refuses it: {error}", verdicts
+            verdicts[entry.name] = {"status": "accepted", "report": report}
+    return "", verdicts
+
+
+def judge_products(before: str, after: str, design: Any) -> dict[str, Any]:
+    """Judge a pass over command schedules by the products they compute; raise :class:`ValueError` for a wrong one.
+
+    Schedules this check does not cover (another kind of unit, or more than one product in a routine) are not run:
+    it must accept the input before it may refuse the output.
+    """
+    from merlin.compiler.lower.checks import check_schedules, computes
+    from merlin.compiler.target.common.loops.scf_commands import read_schedules
+
+    checker = "merlin.compiler.lower.checks:check_schedules"
+    try:
+        check_schedules(None, before, design)
+    except ValueError as error:
+        return {"status": "not_run", "why": f"the products of its input cannot be checked: {error}", "checker": checker}
+    if [*map(computes, read_schedules(before).values())] != [*map(computes, read_schedules(after).values())]:
+        return {"status": "not_run", "why": "it changes which products a routine computes", "checker": checker}
+    return {"status": "accepted", "checker": checker, "report": check_schedules(before, after, design)}
+
+
 def pass_provenance(hooks: Hooks, record: dict[str, Any], composition: Any, input_sha256: str | None,
                     *, lowering: dict[str, Any] | None = None, lowering_source: str | None = None,
-                    input_adapter: dict[str, str] | None = None) -> dict[str, Any]:
+                    input_adapter: dict[str, str] | None = None,
+                    verdicts: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Join global transform evidence to validated target pass declarations for the same input."""
     global_passes = {"status": "unavailable", "passes": []}
     if lowering is not None:
@@ -706,14 +905,37 @@ def pass_provenance(hooks: Hooks, record: dict[str, Any], composition: Any, inpu
                 row.update(source=entry.source, source_sha256=entry.source_sha256)
             if entry.transform is not None:
                 row["implementation"] = "mlir_transform"
+            if entry.library:
+                row.update(library=entry.library, origin="library")
             if entry.derived_from:
                 row["derived_from"] = entry.derived_from
                 row["origin"] = ("byte_identical" if entry.source_sha256 == entry.derived_from["sha256"]
                                  else "declared_derivative")
             passes.append(row)
+    passes.sort(key=lambda row: row["position"])
     return {"schema": "merlin.oot.pass_provenance", "target": hooks.manifest.target,
-            "input_sha256": input_sha256, "global": global_passes,
-            "target_reported": sorted(passes, key=lambda row: row["position"])}
+            "input_sha256": input_sha256, "global": global_passes, "target_reported": passes,
+            "lib_passes": _lib_passes(passes, verdicts or {})}
+
+
+def _lib_passes(passes: list[dict[str, Any]], verdicts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each reported pass that runs a catalog entry or is a copy of one: its label, the checker that judges it
+    and what that checker said about this compile."""
+    from merlin.library import catalog, entry_sources
+
+    entries = catalog()
+    rows = []
+    for row in passes:
+        if "derived_from" not in row and "library" not in row:
+            continue
+        entry = entries[row["library"] if "library" in row else row["derived_from"]["entry"]]
+        rows.append({"pass": row["pass"], "entry": entry["id"],
+                     "copy": "derivative" if row["origin"] == "declared_derivative" else "library",
+                     "origin": row["origin"], "checker": entry["checker"],
+                     "checker_sha256": (entry_sources(entry)[1]["sha256"] if "library" in row
+                                        else row["derived_from"]["checker"]), "proof": entry["proof"],
+                     "verdict": verdicts.get(row["pass"], {"status": "not_run", "why": "no compile was checked"})})
+    return rows
 
 
 def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None, candidates: str | None = None,
@@ -758,7 +980,7 @@ def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | Non
 
 
 def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_level: str = "final",
-          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None) -> dict[str, Any]:
+          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None, keep_stages=False) -> dict[str, Any]:
     """Lower ``bundle`` the way this repository asked, and check that it can take the result.
 
     The recipe must be within ``schemes.json`` (else :class:`HookRefusal` before any work), the
@@ -783,7 +1005,7 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     problems = admit_recipe(hooks.schemes, recipe)
     if problems:
         raise HookRefusal(problems)
-    lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level,
+    lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level, keep_stages=keep_stages,
                              tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
                              tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type,
                              structured=manifest.structured_dispatches,
@@ -835,5 +1057,6 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
 __all__ = [
     "CONTEXT_SCHEMA", "KNOBS", "KNOBS_SCHEMA", "PIPELINE_SCHEMA", "PLAN", "SCHEMES", "SCHEMES_SCHEMA", "HookRefusal",
     "Hooks", "Knob", "Pass", "admit_forms", "admit_recipe", "check_families", "check_record", "context",
+    "family_refusal",
     "context_file", "family_requirements", "load", "load_schemes", "lower", "recipe_of",
 ]

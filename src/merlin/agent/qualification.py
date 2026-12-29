@@ -7,6 +7,7 @@ import numpy as np
 from merlin.api import load_bundle
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.contracts import load_design
+from merlin.contracts.applications import require_model_quality
 from merlin.contracts.numerics.recipes import recipe
 from merlin.testgen.workload.held_out import check_interface_cases
 from merlin.verification.design_quality import _metrics, score_reference_metrics
@@ -17,6 +18,7 @@ def _workload(design, name):
     declared = next((item for item in design.application["workloads"] if item["id"] == name), None)
     if declared is None:
         raise ValueError(f"{name}: unknown application workload for {design.name}")
+    require_model_quality(declared)
     phase, = declared["phases"]
     if declared.get("repeats", {}).get(phase, 1) != 1:
         raise ValueError("qualification requires a single-invocation capture")
@@ -129,7 +131,8 @@ def screen_recipes(design, settings, workload_dir, calibration, roster, inputs, 
     for variant in settings["recipes"]:
         name = variant["id"]
         profile = recipe(design, settings["mapping"], workload=workload["id"],
-                         weight_scale_columns=variant.get("channels_per_scale"))
+                         weight_scale_columns=variant.get("channels_per_scale"),
+                         integer_interlayer=variant.get("integer_interlayer", False))
         config = load_recipe(profile)
         program, = source.build()
         if program.name != program_name:
@@ -196,7 +199,8 @@ def _settings(path):
         name = variant["id"]
         columns = variant.get("channels_per_scale", 1)
         if (not name.isidentifier() or name in seen or type(columns) is not int or columns < 1
-                or variant.keys() - {"id", "channels_per_scale"}):
+                or type(variant.get("integer_interlayer", False)) is not bool
+                or variant.keys() - {"id", "channels_per_scale", "integer_interlayer"}):
             raise ValueError(f"invalid or duplicate recipe choice {name!r}")
         seen.add(name)
     if not seen:

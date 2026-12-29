@@ -77,6 +77,7 @@ def prune(round_dir: Path, run_dir: Path, index: int) -> int:
     """
     paths = [round_dir / "snapshot" / name for name in OUTPUTS]
     paths += sorted((run_dir / "oot-run").glob(f"round-{index:03d}-*"))
+    paths += [run_dir / kind / f"round-{index:03d}" for kind in ("gates", "measure")]
     freed = 0
     for path in paths:
         if path.is_symlink() or path.is_file():

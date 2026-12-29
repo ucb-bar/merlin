@@ -2,8 +2,8 @@
 
 The design's software view supplies the memories (rows, row bytes, banks), which store a
 mapping accumulates into, the square tile a stationary mapping addresses, the hazard
-policy and the wait instructions. RTL facts from ``merlin circt`` are compared with them
-wherever both speak:
+policy, the wait instructions and any declared parallel hierarchy. RTL facts from
+``merlin circt`` are compared with them wherever both speak:
 
 - A declared memory joins the one authored RTL memory of equal capacity. An RTL word is what one
   write addresses: memories written together at one address are slices of one word, side by side.
@@ -32,8 +32,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from merlin.compiler.schedule.kernel_ir.machine import (
+from merlin.compiler.schedule.machine import (
     GeometryDisagreement,
+    Hierarchy,
+    Level,
     Machine,
     Memory,
     Sync,
@@ -295,8 +297,10 @@ def from_design(design, facts=None, commands=None) -> Machine:
         provenance.update(storage_resource_provenance(design, facts))
     except FactDisagreement as error:
         raise GeometryDisagreement(str(error)) from error
+    hierarchy = Hierarchy(tuple(Level(level["name"], level.get("extent"))
+                                for level in programming.get("hierarchy") or ()))
     return Machine(target=design.name, hazard_resolution=hazard, units=tuple(units), memories=tuple(memories),
-                   syncs=tuple(syncs), array_edge=edge, decoded=decoded,
+                   hierarchy=hierarchy, syncs=tuple(syncs), array_edge=edge, decoded=decoded,
                    forbidden={instruction: rule.why() for instruction, rule in policy.items()},
                    unknowns=tuple(unknowns), provenance=provenance)
 

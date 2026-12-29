@@ -21,43 +21,31 @@ from merlin.compiler.target.common.library_sources import (
 
 SCHEMA = "merlin.shared_scheduling_library"
 
+# Public entry points must also be on the reviewed source roster.
 PUBLIC_MODULES = (
-    "merlin.compiler.records",
-    "merlin.compiler.backend.protocol",
-    "merlin.compiler.backend.interface",
-    "merlin.compiler.ir.interface_contract",
-    "merlin.compiler.ir.readout",
     "merlin.compiler.lower.quant.requantization",
-    "merlin.compiler.lower.interface_materialization",
-    "merlin.compiler.dialects.interface",
     "merlin.compiler.schedule.blocks",
     "merlin.compiler.target.systolic.shared_operands.shared_inputs",
     "merlin.compiler.target.systolic.panels.transfers",
-    "merlin.compiler.target.common.storage.buffer_pipelines",
     "merlin.compiler.target.common.loops.configuration_loops",
-    "merlin.compiler.target.common.loops.command_compaction",
     "merlin.compiler.target.systolic.dense.compact",
     "merlin.compiler.target.systolic.dense.loaded_sums",
-    "merlin.compiler.target.systolic.spatial.max_stripes",
     "merlin.compiler.target.systolic.dense.source",
     "merlin.compiler.target.common.loops.configuration",
-    "merlin.compiler.target.common.loops.configuration_ir",
     "merlin.compiler.target.common.storage.spills",
     "merlin.compiler.target.systolic.elementwise.fusion",
     "merlin.compiler.target.common.library_sources",
-    "merlin.compiler.schedule.kernel_ir.counted_loops",
+    "merlin.compiler.schedule.commands.counted_loops",
     "merlin.compiler.target.systolic.elementwise.pointwise_source",
     "merlin.compiler.target.common.pipeline.program_limits",
     "merlin.compiler.target.systolic.elementwise.row_softmax_checks",
-    "merlin.compiler.target.systolic.elementwise.row_softmax",
     "merlin.compiler.target.common.pipeline.stages",
     "merlin.compiler.target.systolic.dense.staged",
     "merlin.compiler.target.common.pipeline.selected_contracts",
     "merlin.compiler.target.common.storage.temporaries",
     "merlin.compiler.target.systolic.convolution.windows",
-    "merlin.compiler.lower.options.nonlinear",
-    "merlin.compiler.schedule.kernel_ir.ir",
-    "merlin.compiler.schedule.kernel_ir.parse",
+    "merlin.compiler.schedule.commands.ir",
+    "merlin.compiler.schedule.commands.parse",
     "merlin.compiler.semantic.allocation_types",
     "merlin.compiler.hardware.isa.dialect_generation",
     "merlin.compiler.hardware.isa.spec",
@@ -66,7 +54,6 @@ PUBLIC_MODULES = (
     "merlin.compiler.ir.pipeline_state",
     "merlin.compiler.target.systolic.spatial.producer",
     "merlin.compiler.target.systolic.spatial.readouts",
-    "merlin.compiler.lower.host.storage",
     "merlin.compiler.lower.host.writers",
     "merlin.compiler.lower.host.borrowed_effects",
     "merlin.compiler.target.systolic.dense.plans",
@@ -75,135 +62,34 @@ PUBLIC_MODULES = (
     "merlin.compiler.target.systolic.panels.construction",
     "merlin.compiler.target.systolic.panels.retained",
     "merlin.compiler.target.common.loops.scf_commands",
-    "merlin.compiler.target.common.loops.configuration_contexts",
     "merlin.compiler.target.systolic.panels.readouts",
     "merlin.compiler.target.systolic.panels.load_coalescing",
     "merlin.compiler.target.systolic.panels.tile_loads",
     "merlin.compiler.target.systolic.panels.segmented_pipeline",
     "merlin.compiler.target.systolic.panels.array_retention",
-    "merlin.compiler.target.common.api_catalog",
     "merlin.compiler.target.systolic.spatial.rolling_window",
     "merlin.compiler.lower.host.builder",
     "merlin.compiler.target.systolic.shared_operands.projections",
-    "merlin.compiler.global_opt.transforms.canonicalization",
-    "merlin.compiler.lower.source.region",
     "merlin.compiler.target.systolic.panels.ready_readout",
     "merlin.compiler.target.systolic.panels.ready_schedule",
     "merlin.compiler.target.common.loops.completion_events",
-    "merlin.compiler.schedule.kernel_ir.loops",
-    "merlin.compiler.linalg.preprocess",
-    "merlin.compiler.partition.outline",
-    "merlin.compiler.ir.logical_abi",
+    "merlin.compiler.schedule.commands.loops",
     "merlin.compiler.target.systolic.convolution.exploration",
     "merlin.compiler.target.systolic.convolution.choices",
     "merlin.compiler.target.systolic.shared_operands.shared_rhs",
     "merlin.compiler.global_opt.transforms.exploration.branch_policy",
     "merlin.compiler.global_opt.transforms.exploration.pass_orders",
-    "merlin.compiler.global_opt.transforms.exploration.cycle_feedback",
-    "merlin.compiler.global_opt.transforms.exploration.shape_assessment",
-    "merlin.compiler.global_opt.transforms.exploration.shape_proposals",
     "merlin.compiler.target.systolic.panels.epochs",
     "merlin.compiler.target.systolic.convolution.dense_views",
     "merlin.compiler.target.systolic.dense.batched",
     "merlin.compiler.target.systolic.convolution.output_groups",
-    "merlin.compiler.global_opt.selection.knobs",
-    "merlin.compiler.global_opt.transforms.dense.row_batching",
-    "merlin.compiler.lower.host.propagation",
-    "merlin.compiler.target.systolic.convolution.input_residency",
-    "merlin.analysis.programs.storage_encoding",
-    "merlin.compiler.lower.host.layout",
     "merlin.compiler.target.systolic.panels.loaded_sums",
-    "merlin.compiler.target.common.device.outline",
-    "merlin.compiler.ir.llvm_context",
-    "merlin.compiler.lower.quant.late_quant_rne",
-    "merlin.compiler.lower.source.interval",
-    "merlin.compiler.lower.source.interval_llvm",
-    "merlin.compiler.lower.source.finite",
     "merlin.compiler.target.systolic.spatial.rolling_lookahead",
-    "merlin.compiler.lower.source.repeated_pointwise",
-    "merlin.compiler.lower.source.row_slice",
-    "merlin.compiler.lower.options.weight_prepack_runtime",
-    "merlin.compiler.global_opt.transforms.dense.shared_rhs_views",
-    "merlin.compiler.linalg.repairs",
-    "merlin.compiler.ir.provenance",
-    "merlin.compiler.global_opt.quantization.linalg",
     "merlin.compiler.target.systolic.convolution.input_rows",
     "merlin.compiler.target.systolic.shared_operands.shared_lhs",
     "merlin.compiler.target.common.pipeline.contracts",
-    "merlin.compiler.ir.static_cfg",
-    "merlin.compiler.global_opt.transforms.radix_product",
-    "merlin.compiler.lower.quant.guarded_mean",
-    "merlin.compiler.lower.quant.enclosed_readout",
-    "merlin.compiler.lower.quant.affine_joint",
-    "merlin.compiler.lower.quant.affine_rectifier",
-    "merlin.compiler.lower.quant.affine_domain",
-    "merlin.compiler.lower.source.integer_domains",
-    "merlin.compiler.lower.source.shared_permutation",
-    "merlin.compiler.lower.source.segmented_inputs",
-    "merlin.compiler.linalg.quantized",
-    "merlin.compiler.global_opt.partition.callback_regions",
-    "merlin.compiler.build.host_regions",
-    "merlin.compiler.build.llvm_bundle",
-    "merlin.compiler.lower.quant.affine_pair",
 )
-
-# These package initializers expose only shared leaf implementations. They
-# omit installed host orchestration and backend discovery, without changing
-# any pass, checker, instruction declaration or numerical implementation.
-_PREPROCESSING_NAMESPACE = '"""Selected shared preprocessing leaves; no driver or backend discovery."""\n'
-NAMESPACES = {
-    "merlin.compiler.backend": '"""Public compiler declaration and protocol records; no provider discovery or source admission."""\n',
-    "merlin.compiler.global_opt.transforms": '"""Shared transforms and selected preprocessing leaves; host proof orchestration is not exported."""\n',
-    "merlin.compiler.dialects": '"""Shared xDSL helpers; dialect modules are explicitly selected."""\n',
-    "merlin.runtime": '"""Selected host arithmetic helpers; execution and oracle modules are not exported."""\n',
-    "merlin.compiler.dialects.lowering": '"""Selected graph lowering leaves; other pipeline owners are not exported."""\n',
-    "merlin.development.targetgen.oot_starterkit": '"""Selected generic LLVM parsing leaf; no package invocation or grading."""\n',
-    "merlin.analysis.perf": '"""Selected storage-layout leaf; performance analyses and measurement are not exported."""\n',
-    "merlin": '"""Selected shared compiler SDK; public APIs are explicit leaf modules."""\n',
-    "merlin.compiler.linalg": '"""Selected shared preprocessing leaves; no driver or backend discovery."""\n',
-    "merlin.compiler.global_opt.quantization": '"""Selected shared preprocessing leaves; no driver or backend discovery."""\n',
-    "merlin.compiler.lower": '"""Selected shared preprocessing leaves; no driver or backend discovery."""\n',
-    "merlin.compiler": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.ir": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.systolic.shared_operands": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.systolic.panels": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.common.storage": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.common.loops": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.systolic.dense": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.systolic.spatial": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.systolic.elementwise": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.common.pipeline": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.systolic.convolution": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.lower.options": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.schedule.kernel_ir": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.semantic": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.semantic.search": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.development": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.hardware": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.hardware.isa": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.global_opt.transforms.dense": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.checks": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.checks.references": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.lower.quant": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.lower.host": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.lower.source": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.common": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.lower.model": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.global_opt.partition": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.global_opt.transforms.exploration": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.global_opt.selection": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.analysis": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.analysis.programs": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.target.common.device": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.development.targetgen": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.capture": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.lower.c": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.schedule.nests": '"""Selected shared compiler leaves; public APIs belong to explicit modules."""\n',
-    "merlin.compiler.build": '"""Selected callback compilation leaves; no operator build or evaluator."""\n',
-}
-
-SOURCE_BINDING_PROTOCOL = "merlin.shared_source_binding"
-SOURCE_BINDING_MODULES = ("merlin.compiler.target.common.source_binding",)
+_NAMESPACE = b'"""Shared scheduling export. Import the selected leaf modules directly."""\n'
 
 
 def public_modules():
@@ -211,18 +97,12 @@ def public_modules():
     return PUBLIC_MODULES
 
 
-def namespace_replacements():
-    """The library's reviewed namespace initializer replacements."""
-    return dict(NAMESPACES)
-
-
-def _source_identities(source_root, *, source_binding):
-    sources = shared_library_sources()
-    if source_binding:
-        for module in SOURCE_BINDING_MODULES:
-            path = source_root.joinpath(*module.split(".")).with_suffix(".py")
-            sources[module] = hashlib.sha256(path.read_bytes()).hexdigest()
-    return sources
+def _namespaces(modules):
+    """Isolate every package, including parents outside the explicit leaf roster."""
+    for module in modules:
+        while "." in module:
+            module = module.rpartition(".")[0]
+            yield module
 
 
 def _license_root(source_root):
@@ -247,7 +127,6 @@ def export_shared_scheduling(
     directory: Path,
     *,
     license_directory: Path | None = None,
-    source_binding: bool = False,
 ) -> dict:
     """Write one declared source set, without granting candidate import access.
 
@@ -258,11 +137,11 @@ def export_shared_scheduling(
 
     Import closure and candidate grants still need independent host review.
     """
-    modules, namespaces = library_modules(), namespace_replacements()
-    if type(source_binding) is not bool:
-        raise ValueError("shared source-binding export requires an explicit Boolean")
-    if source_binding:
-        modules = (*modules, *SOURCE_BINDING_MODULES)
+    modules = library_modules()
+    missing = set(PUBLIC_MODULES) - set(modules)
+    if missing:
+        raise ValueError(f"public modules missing from the reviewed library: {sorted(missing)}")
+    namespaces = set(_namespaces(modules))
     directory = Path(directory).absolute()
     if any(p.is_symlink() for p in (directory, *directory.parents)):
         raise ValueError("shared compiler export requires an unlinked output directory")
@@ -271,7 +150,7 @@ def export_shared_scheduling(
         raise ValueError("shared compiler export requires an empty output directory")
     exporter = Path(__file__).read_bytes()
     source_root = python_source_dir().resolve()
-    sources = _source_identities(source_root, source_binding=source_binding)
+    sources = shared_library_sources()
     if license_directory is None:
         license_directory = _license_root(source_root)
     resources = {name: (Path(license_directory) / name).read_bytes() for name in ("LICENSE", "NOTICE")}
@@ -284,42 +163,41 @@ def export_shared_scheduling(
         payload = source.read_bytes()
         if hashlib.sha256(payload).hexdigest() != sources[module]:
             raise ValueError("shared compiler sources changed during export; regenerate in a fresh directory")
-        if module in namespaces:
-            namespace_changes[module] = hashlib.sha256(payload).hexdigest()
-            payload = namespaces[module].encode()
+        if source.name == "__init__.py":
+            namespace_changes[module] = sources[module]
+            payload = _NAMESPACE
         relative = source.relative_to(source_root)
         destination = directory / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(payload)
         members.append({"module": module, "path": relative.as_posix(), "sha256": hashlib.sha256(payload).hexdigest()})
+    for name in sorted(namespaces - set(modules)):
+        relative = Path(*name.split(".")) / "__init__.py"
+        (directory / relative).write_bytes(_NAMESPACE)
+        members.append({"module": name, "path": relative.as_posix(), "sha256": hashlib.sha256(_NAMESPACE).hexdigest()})
     for name, payload in resources.items():
         (directory / name).write_bytes(payload)
         members.append({"module": None, "path": name, "sha256": hashlib.sha256(payload).hexdigest()})
     manifest = {
         "schema": SCHEMA,
-        "public_modules": list((*PUBLIC_MODULES, *SOURCE_BINDING_MODULES) if source_binding else PUBLIC_MODULES),
+        "public_modules": list(PUBLIC_MODULES),
         "members": members,
         "replaced_namespace_source_sha256": namespace_changes,
         "external_package_versions": {name: package_version(name) for name in ("xdsl", "numpy", "PyYAML", "z3-solver")},
         "dependency_qualification": "versions_only; external implementations and optional native resources unqualified",
-        "interface_compiler_api": {
-            "schema": "merlin.interface_sdk",
-            "source_kind": "merlin.interface",
-            "parser": "merlin.compiler.ir.interface_contract.parse_interface",
-            "declarations": "merlin.compiler.backend.interface",
-            "records": "merlin.compiler.records",
-            "host_source_preparation": "not_exported",
-        },
         "admission": "requires_separate_host_review_and_explicit_compiler_library_contract",
         "review_resources": ["shared-library.json"],
     }
-    if source_binding:
-        manifest["source_binding_protocol"] = SOURCE_BINDING_PROTOCOL
-    from merlin.compiler.target.common.api_catalog import scheduling_capabilities
+    from merlin.compiler.dialects.schedule import get_dialect
 
-    manifest["scheduling_capabilities"] = scheduling_capabilities()
+    dialect = get_dialect()
+    manifest["scheduling_capabilities"] = {
+        "dialect": dialect.name,
+        "operations": sorted(op.name for op in dialect.operations),
+        "attributes": sorted(attr.name for attr in dialect.attributes),
+    }
     if (
-        sources != _source_identities(source_root, source_binding=source_binding)
+        sources != shared_library_sources()
         or exporter != Path(__file__).read_bytes()
     ):
         raise ValueError("shared compiler sources changed during export; regenerate in a fresh directory")
@@ -366,27 +244,19 @@ def main(argv=None):
     parser.add_argument(
         "--license-directory", type=Path, help="selected LICENSE and NOTICE directory for installed sources"
     )
-    parser.add_argument("--source-binding", action="store_true", help="explicit typed-source/LLVM lexer APIs")
     args = parser.parse_args(argv)
     if args.shared_library and args.include_block_schedule:
         parser.error("--shared-library and --include-block-schedule select different export formats")
     if args.license_directory is not None and not args.shared_library:
         parser.error("--license-directory requires --shared-library")
-    if args.source_binding and not args.shared_library:
-        parser.error("--source-binding requires --shared-library")
     if args.shared_library:
         identity = export_shared_scheduling(
             args.output_dir,
             license_directory=args.license_directory,
-            source_binding=args.source_binding,
         )
     else:
         identity = export_dense_planner(args.output_dir, include_block_schedule=args.include_block_schedule)
     print(json.dumps(identity, sort_keys=True))
-
-
-if __name__ == "__main__":
-    main()
 
 
 # ---- standalone --------------------------------------------------------------------------------
@@ -429,3 +299,7 @@ def block_schedule_source() -> bytes:
             first = min([node.lineno, *(item.lineno for item in getattr(node, "decorator_list", ()))])
             pieces.append("\n" + "".join(lines[first - 1 : node.end_lineno]) + "\n")
     return "".join(pieces).encode("utf-8")
+
+
+if __name__ == "__main__":
+    main()

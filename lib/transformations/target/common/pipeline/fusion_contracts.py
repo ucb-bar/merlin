@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, evaluate
+from merlin.compiler.schedule.commands.ir import Call, evaluate
 from merlin.compiler.target.systolic.elementwise.fusion import (
     ElementwiseSemantics,
     FusionCapability,

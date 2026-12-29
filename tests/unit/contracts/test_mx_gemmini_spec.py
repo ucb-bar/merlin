@@ -1,10 +1,8 @@
-"""MX-Gemmini's standalone spec: the Rocket VPU profile binding and native loop packets."""
+"""MX-Gemmini's standalone spec: the Rocket VPU profile binding and native loop contracts."""
 
 from copy import deepcopy
 import hashlib
-import importlib.util
 from pathlib import Path
-import sys
 
 import pytest
 
@@ -58,24 +56,72 @@ def test_rocket_vpu_profile_rejects_mismatches(path, value, message):
         _load_bundled(SPEC, profile=profile)
 
 
-def test_native_projection_packets_are_unchanged():
-    spec = importlib.util.spec_from_file_location("_mx_gemmini_spec", SPEC / "__init__.py",
-                                                  submodule_search_locations=[str(SPEC)])
-    sys.modules[spec.name] = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(sys.modules[spec.name])
-        from _mx_gemmini_spec.app import Applications
-        from _mx_gemmini_spec.config import MxGemminiConfig
-        from _mx_gemmini_spec.isa import ISA
-        from _mx_gemmini_spec.nums import FP8_SINGLE
-        from _mx_gemmini_spec.sw import Buffers, MxGemminiTarget
+def test_native_loop_capabilities_and_tile_packing_are_separate():
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+    from merlin.contracts.numerics.declarations import Codebook
+    from merlin.contracts.numerics.formats import mapping_formats
 
-        config = MxGemminiConfig()
-        software = MxGemminiTarget(config, FP8_SINGLE, ISA, Applications)
-        buffers = Buffers(0x100000, 0x200000, 0x300000, 0x400000, 0x500000)
-        commands = software.mapping.lower(Applications.query_projection, buffers, first_loop=1)
-    finally:
-        for name in [name for name in sys.modules if name.startswith(spec.name)]:
-            del sys.modules[name]
-    trace = "".join(f"{c.instruction['match'] >> 25} {c.rs1} {c.rs2}\n" for c in commands)
-    assert hashlib.sha256(trace.encode()).hexdigest() == "d75e1a30ddf015a204ec61dfcedb21208c22ff027e59111fa3b9fd2f4fd6d036"
+    design = load_design(SPEC)
+    config = design.software["configuration"]
+    assert "decoder_schedule" not in config
+    assert not {"candidate_blocks", "double_buffering"} & config["native_projection"].keys()
+    name = "matmul_fp6_lut"
+    mapping = design.software["mappings"][name]
+    assert [stage["instruction"] for stage in mapping["stages"]][-1] == "LOOP_WS"
+    signature = virtual_tile_signatures(design)[name]
+    layouts = mapping_formats(design, name)["codebooks"]
+    assert not layouts["same_layout"]
+    assert signature.codebook.storage(32) == 192
+    native = Codebook.from_record(layouts["native"])
+    assert native.activation_fit == "tensor" and native.weight_fit == "group"
+    assert native.storage(32) == 24
+    assert signature.shapes == ((1, 736), (1, 736), (32, 32))
+    # Substituting a native codebook would silently read a different number of bytes.
+    design.reduction_policy(name)["tile_codebook"] = native.record()
+    with pytest.raises(ValueError, match="codebook"):
+        design.validate()
+    assert name not in virtual_tile_signatures(design)
+
+
+@pytest.mark.parametrize(("dim", "beat"), [(4, 32), (8, 32), (16, 32), (32, 64)])
+def test_requantization_uses_complete_beats(dim, beat):
+    from examples.designs.mx_gemmini.spec.config import MxGemminiConfig
+    from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
+    from merlin.contracts.isa.encoding import encode_payload
+
+    catalog = MxGemminiISA(MxGemminiConfig(dim=dim))
+    mode = next(op for op in catalog.build() if op["id"] == "SPAD_REQUANT")
+    form, = mode["payloads"]
+    operands = {r["register"]: {f["name"]: 0 for f in r["fields"]} for r in form["registers"]}
+    operands["rs2"].update(m=32, n=beat)
+    assert encode_payload(mode, form["name"], operands)["rs2"] == (beat << 16) | 32
+    operands["rs2"]["n"] = beat // 2
+    with pytest.raises(ValueError, match="n: .*alignment"):
+        encode_payload(mode, form["name"], operands)
+
+
+def test_store_visibility_and_binding_across_mesh_sizes():
+    from examples.designs.mx_gemmini.spec.config import MxGemminiConfig
+    from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
+    from examples.designs.mx_gemmini.spec.sw import MxGemminiSoftware
+    from merlin.contracts.authored import _call_bundled
+
+    report, _ = _call_bundled(SPEC, "architecture")
+    for dim in (4, 8, 16, 32):
+        cfg = MxGemminiConfig(dim)
+        model = MxGemminiSoftware(cfg, MxGemminiISA(cfg))
+        updates = model.execution().protocol["store_updates"]
+        assert "6ef699ba" in updates["source"]
+        assert updates["ordered"]["output_format"] == [
+            {"instruction": "CONFIG", "form": "execute", "when": {"strides_only": 0}}
+        ]
+        assert updates["ordered"]["scale_output"][0]["instruction"] == "CONFIG_SCALE_MEM"
+        if dim == 32:
+            assert not updates["dispatched"]
+        else:
+            enable, disable = updates["dispatched"]["codebook_enabled"]
+            assert (enable["instruction"], enable["when"]) == ("MX_LOAD_LUT", {"gated": 0})
+            assert disable["instruction"] == "MX_LUT_DISABLE"
+            assert updates == report["store_updates"]
+        interface = model.interface()
+        assert interface.project(model.device) == model.traffic()

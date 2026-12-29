@@ -13,12 +13,12 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     DTYPE_BYTES,
     Call,
     Const,
     Expr,
-    Kernel,
+    CommandSchedule,
     Loop,
     TensorArg,
     Var,
@@ -185,7 +185,7 @@ class DenseLoopStorage:
 
 @dataclass(frozen=True)
 class CompactDenseResult:
-    kernel: Kernel
+    kernel: CommandSchedule
     choice: DenseChoice
     realization: dict
     index_bits: int
@@ -238,7 +238,7 @@ class CompactDenseResult:
         Target instruction implementations still own their argument widths and
         address windows. This emits C, not a machine conformance receipt.
         """
-        from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
+        from merlin.compiler.lower.command_c import emit_c_function
 
         self.revalidate()
         source = emit_c_function(self.kernel, instruction_set, symbol=symbol, index_bits=self.index_bits)
@@ -258,7 +258,7 @@ class CompactDenseResult:
         """
         from xdsl.dialects import llvm
 
-        from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
+        from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
         if self.index_bits != 64:
@@ -317,6 +317,14 @@ def _first(group, local):
     if isinstance(group.base, Const):
         return select(local, 0, 0, 1) if group.base.value == 0 else Const(1)
     return select(group.var, 0, select(local, 0, 0, 1), 1)
+
+
+def _bound_effect(bindings, call):
+    """Only an original call from this projection carries a checked effect."""
+    try:
+        return bindings[id(call)]
+    except KeyError as exc:
+        raise ValueError("command has no effect binding in this projection") from exc
 
 
 def _static_calls(body):
@@ -525,7 +533,7 @@ def emit_compact_dense(
             body.extend((Loop(group.var, group.trips, nested),) if group.var is not None else nested)
         return tuple(body)
 
-    kernel = Kernel(
+    kernel = CommandSchedule(
         name,
         (
             TensorArg("lhs", (problem.m, problem.k), dtypes[0], "read"),
@@ -790,7 +798,7 @@ def schedule_compact_dense(
         )
 
         if decision is not None and decision.loop_transforms:
-            from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+            from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
             kernel = propose_loop_transforms(kernel, decision.loop_transforms, index_bits=adapter.index_bits)
         return kernel

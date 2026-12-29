@@ -460,3 +460,39 @@ def test_readback_refuses_a_result_shape_of_another_rank(tmp_path):
         log.write_text(line + "\n")
         with raises(ValueError, contains="invalid session result shape"):
             read_outputs(log, program)
+
+
+def test_linker_packs_in_operand_order_after_layout_and_preserves_live_inputs(tmp_path):
+    from merlin.runtime.packing import WeightPack, fold_weight_concats
+
+    x = np.arange(6, dtype=np.int8).reshape(3, 2)
+    np.savez(tmp_path / "weights.npz", a=x.T, b=x+10, x=x+20)
+    args = tuple(Argument(i, key, "input" if key == "x" else "parameter",
+                          TensorRef("i8", (2, 3) if key == "a" else (3, 2), "weights.npz", key))
+                 for i, key in enumerate(("a", "x", "b")))
+    output = Result(0, TensorRef("i8", (3, 4), "outputs.npz", "out0"))
+    program = Program("forward", tmp_path, "forward", args, (output,), {"files": {"weights.npz": {}}})
+    bundle = Bundle(tmp_path, {}, (program,))
+    source = """
+      func.func @forward(%a: tensor<3x2xi8>, %x: tensor<3x2xi8>, %b: tensor<3x2xi8>) -> tensor<3x4xi8> {
+        %p = "tensor.concat"(%b, %a) <{dim = 1 : i64}> : (tensor<3x2xi8>, tensor<3x2xi8>) -> tensor<3x4xi8>
+        func.return %p : tensor<3x4xi8>
+      }
+    """
+    assert not fold_weight_concats(ir.parse(source.replace("(%b, %a)", "(%b, %x)")), program)
+    assert not fold_weight_concats(ir.parse(source.replace("(%b, %a)", "(%b, %b)")), program)
+    module = ir.parse(source)
+    packs = fold_weight_concats(module, program)
+    assert packs == (WeightPack((2, 0), 1, (3, 4)),)
+    assert all(op.name != "tensor.concat" for op in module.walk())
+    layout = {0: {"permutation": (1, 0), "bound_shape": (3, 2)}}
+    phases = [(signature(ir.print_generic(module)), layout)]
+    write_harness(tmp_path, bundle, {}, {}, phases, packs={"forward": packs})
+    assert (tmp_path / "arguments.bin").read_bytes() == (x+20).tobytes() + np.hstack((x+10, x)).tobytes()
+    layout[0]["bound_shape"] = (2, 3)
+    with raises(ValueError, contains="invalid packed weight layout"):
+        write_harness(tmp_path, bundle, {}, {}, phases, packs={"forward": packs})
+    with raises(ValueError, contains="disjoint stored"):
+        write_harness(tmp_path, bundle, {}, {}, phases, packs={"forward": packs * 2})
+    with raises(ValueError, contains="valid axis"):
+        replace(packs[0], axis=-1)

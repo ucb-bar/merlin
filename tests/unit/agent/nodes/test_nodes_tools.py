@@ -125,8 +125,8 @@ def test_transformations_mcp_grant_is_separate_and_binds_the_selected_design(tmp
     spec = DESIGN.parent.parent / "atlas" / "spec"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    control = resolve(4, add=["schedule", "lower"])
-    treatment = resolve(4, add=["schedule", "lower", "transformations"])
+    control = resolve(3, drop=["transformations"])
+    treatment = resolve(3)
     assert set(treatment.names) - set(control.names) == {"transformations"}
     launch = BrokerLaunch(workspace, (spec,), tmp_path / "calls.jsonl",
                           bindings={"transformations": {"spec": spec}})
@@ -250,6 +250,9 @@ def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
     monkeypatch.setenv("MERLIN_EVAL_SEED", "1")
     monkeypatch.setenv("MERLIN_BASELINE", str(tmp_path / "seed"))
     monkeypatch.setenv("MERLIN_AGENT_SCRATCH", str(tmp_path))  # outputs stay in the test's directory
+    from merlin.oot.repository import manifest
+
+    monkeypatch.setattr(manifest, "load", lambda repo: type("Manifest", (), {"target": "gemmini"})())
     broker = _broker(tmp_path, "oot")
     text, error = broker.call("oot_run", {"engine": "verilator", "count": 1})
     assert not error, text
@@ -274,3 +277,96 @@ def test_oot_run_hides_the_evaluation_and_caps_its_size(tmp_path, monkeypatch):
     text, error = broker.call("oot_run", {"baseline": str(tmp_path / "seed")})
     assert error and text.startswith("refused: unknown arguments")
     assert len(seen) == 2
+
+
+def test_development_status_only_publishes_passing_bound_pending_cases(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.oot.grading import panel
+    from merlin.oot.grading.run import Outcome
+
+    root = tmp_path / "rounds"
+    directory = root / "003"
+    monkeypatch.setenv("MERLIN_PROGRESS_TIER", "panel")
+    monkeypatch.setenv("MERLIN_ROUND_DIR", str(directory))
+    monkeypatch.setenv("MERLIN_SNAPSHOT_DIGEST", "snapshot")
+    monkeypatch.setenv("MERLIN_DEVELOPMENT_PROGRESS", str(root))
+    choice = SimpleNamespace(engine=SimpleNamespace(name="timed", fidelity="cycle-approx"),
+                             engine_build={"pinned": True})
+    result = Outcome("test", "op", {}, True, cycles=40,
+                     profile={"timing_complete": True, "estimated_cycles": 40, "report": "/private"})
+    panel._publish_timing(choice, 0, result)
+    result.passed = False
+    panel._publish_timing(choice, 1, result)
+    result.passed = True
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    panel._publish_timing(choice, 2, result)
+    marker = directory / "progress/pending"
+    assert len(list(marker.parent.glob("*.json"))) == 1
+    broker = Broker([TOOLS["development"]], tmp_path, [], None,
+                    {"development": {name: tmp_path / name for name in ("assignment", "panel", "bundle")}},
+                    scratch=tmp_path / "scratch")
+    try:
+        def status():
+            text, error = broker.call("development_status", {})
+            assert not error
+            return json.loads(text)
+
+        marker.write_text("stale")
+        assert "provisional" not in status()
+        marker.write_text("snapshot")
+        assert status()["provisional"] == {"round": 3, "passing_cases": [
+            {"program": "test", "tier": "panel", "cycles": 40, "engine": "timed"}]}
+        marker.unlink()
+        assert "provisional" not in status()
+    finally:
+        broker.close()
+
+
+def test_diagnostics_follow_the_graded_digest_and_exclude_private_values(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.agent.nodes.steps import background
+    from merlin.oot.grading import diagnostics
+
+    directory = tmp_path / "003"
+    marker = directory / "progress/pending"
+    marker.parent.mkdir(parents=True)
+    monkeypatch.setenv("MERLIN_PROGRESS_TIER", "panel")
+    monkeypatch.setenv("MERLIN_ROUND_DIR", str(directory))
+    monkeypatch.setenv("MERLIN_SNAPSHOT_DIGEST", "snapshot")
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    diagnostics.publish_failure(0, tmp_path)
+    assert not (directory / "diagnostics").exists()
+    monkeypatch.delenv("MERLIN_FINAL")
+    diagnostics.publish_failure(1, tmp_path, detail="2 output elements wrong; first: private", witnesses=[
+        {"offset": 117, "observable": [4], "trace": {"commands": 3, "address": 103}},
+    ])
+    marker.write_text("stale")
+    assert diagnostics.failures(tmp_path) == []
+    marker.write_text("snapshot")
+    rows = diagnostics.failures(tmp_path)
+    assert rows[0]["mismatches"] == 2 and "private" not in str(rows)
+    assert rows[0]["witnesses"] == [{"observable": [4], "trace": {"commands": 3}}]
+    marker.unlink()
+    assert diagnostics.failures(tmp_path) == []
+    result = background.Result(background.Verdict(False), 1)
+    background.fill(SimpleNamespace(digest="snapshot"), result, directory)
+    assert diagnostics.failures(tmp_path) == rows
+
+
+def test_comparison_feedback_requires_schedule_grant_and_pinned_design(tmp_path):
+    for names, pins, enabled in [
+        (["ablation"], {"schedule": {"design": DESIGN}}, False),
+        (["ablation", "schedule"], {}, False),
+        (["ablation", "schedule"], {"schedule": {"design": DESIGN}}, True),
+    ]:
+        broker = Broker([TOOLS[n] for n in names], tmp_path, [], None, pins)
+        tool, action = broker.actions["oot_compare"]
+        assert "schedule_design" not in broker._schema(tool, action)["properties"]
+        bound = broker.bound(tool, action)
+        assert bound == ({"schedule_design": DESIGN} if enabled else {})
+        argv = action.argv(broker._checked(action, {"without": "example"}, bound))
+        assert ("--schedule-design" in argv) == enabled
+        text, error = broker.call("oot_compare", {"without": "example", "schedule_design": "."})
+        assert error and "supplied by the run" in text

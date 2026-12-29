@@ -37,6 +37,40 @@ def test_parse_verdict_defaults_score_to_check_fraction():
     assert v.score == 0.5 and v.n_passed == 1
 
 
+@pytest.mark.parametrize("text", [
+    '{"passed": true, "checks": [{"passed": "false"}]}',
+    '{"passed": true, "checks": [{"passed": false}]}',
+    '{"passed": true, "checks": ["ok"]}',
+    '{"passed": true, "checks": null}',
+    '{"passed": false, "checks": [{"name": "a"}]}',
+    '{"passed": true, "score": Infinity}',
+])
+def test_inconsistent_or_malformed_grades_cannot_pass(text):
+    with pytest.raises(ValueError):
+        parse_verdict(text)
+
+
+def test_broken_verifier_stops_running_gates(tmp_path):
+    tree = tmp_path / "candidate"
+    tree.mkdir()
+    marker = tmp_path / "slow-finished"
+    slow = _tier(tmp_path, "slow", f"import time; time.sleep(9); open({str(marker)!r}, 'w').close(); " + PASS)
+    broken = _tier(tmp_path, "broken", _prints({"passed": False, "error": "broken verifier"}))
+    for tier in (slow, broken):
+        tier.tier = replace(tier.tier, gate_group="correctness")
+    never = _tier(tmp_path, "later", "raise AssertionError('not reached')")
+    result = Ladder([slow, broken, never], parallel_gates=2).grade(tree, 0, tmp_path)
+    assert not marker.exists()
+    assert result.error == "broken verifier" and not result.passed and not result.checks
+    negative = _tier(tmp_path, "negative", HALF + "\nraise SystemExit(1)")
+    assert negative.grade(tree, 0, tmp_path).error is None
+    crashed = _tier(tmp_path, "crash", PASS + "\nraise SystemExit(2)")
+    assert "exit 2" in crashed.grade(tmp_path, 1, tmp_path).error
+    measured = Ladder([_tier(tmp_path, "ok", PASS)], measure=[slow, crashed], parallel_measures=2).grade(tree, 1, tmp_path)
+    assert not marker.exists()
+    assert not measured.passed and "measurement crash" in measured.error
+
+
 def test_ladder_stops_at_first_failing_tier(tmp_path):
     never = _tier(tmp_path, "never", "raise SystemExit('should not run')")
     v = Ladder([_tier(tmp_path, "fast", PASS), _tier(tmp_path, "slow", HALF), never]).grade(tmp_path, 0, tmp_path)
@@ -93,6 +127,36 @@ print(json.dumps({{"passed": True, "checks": [{{"name": "ok", "passed": True}}]}
     assert (tree / "input.txt").read_text() == "source"
 
 
+def test_parallel_gates_overlap_but_cannot_promote_a_partial_result(tmp_path):
+    tree = tmp_path / "snapshot"
+    tree.mkdir()
+    start = """
+import os
+import time
+from pathlib import Path
+root = Path(os.environ["MERLIN_LOOP_RUN_DIR"])
+tree = Path(os.environ["MERLIN_LOOP_WORKSPACE"])
+(tree / "private").write_text(root.name)
+(root / "started").touch()
+peer = root.with_name({peer!r})
+assert str(peer) in os.environ["MERLIN_LOOP_DENY"].split(os.pathsep)
+deadline = time.monotonic() + 5
+while not (peer / "started").exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+assert (peer / "started").exists()
+assert (tree / "private").read_text() == root.name
+"""
+    gates = [_tier(tmp_path, "one", start.format(peer="two") + HALF),
+             _tier(tmp_path, "two", start.format(peer="one") + PASS)]
+    for gate in gates:
+        gate.tier = replace(gate.tier, gate_group="checks")
+    never = _tier(tmp_path, "never", "raise RuntimeError()")
+    verdict = Ladder([*gates, never], measure=[never], parallel_gates=2).grade(tree, 4, tmp_path / "run")
+    assert not verdict.error and not verdict.passed and not verdict.measured
+    assert [c.name for c in verdict.checks] == ["one/a", "one/b", "two/a"]
+    assert not (tree / "private").exists()
+
+
 def test_a_complete_ladder_runs_every_tier_and_keeps_metrics_and_artifacts(tmp_path):
     measured = _prints({"passed": True, "checks": [{"name": "c", "passed": True}], "metrics": {"cycles": 9},
                         "artifacts": [{"path": "a.elf", "run": "r"}]})
@@ -109,23 +173,18 @@ def test_grader_crash_is_an_error_not_a_fail(tmp_path):
     assert not v.passed and "oops" in v.error
 
 
-def test_a_pass_with_a_failed_check_is_an_error_unless_that_check_gates_nothing(tmp_path):
+def test_a_pass_with_a_check_that_did_not_pass_is_an_error(tmp_path):
     claim = {"passed": True, "checks": [{"name": "a", "passed": True}, {"name": "b", "passed": False}]}
     v = Ladder([_tier(tmp_path, "claims", _prints(claim))]).grade(tmp_path, 0, tmp_path)
     assert not v.passed and "checks that did not pass: b" in v.error
     unmeasured = {"passed": True, "checks": [{"name": "a", "passed": True}, {"name": "b", "passed": None}]}
     v = Ladder([_tier(tmp_path, "claims", _prints(unmeasured))]).grade(tmp_path, 0, tmp_path)
     assert not v.passed and "checks that did not pass: b" in v.error
-    gate = {"advisory": False, "gate": ["a"]}
-    for allowed in ({"advisory": True}, gate):
-        assert parse_verdict(json.dumps(claim | allowed)).passed
     with raises(ValueError, contains="checks that did not pass: b"):
-        parse_verdict(json.dumps(unmeasured | gate))
+        parse_verdict(json.dumps(claim | {"advisory": True}))
 
 
-@pytest.mark.parametrize("claim", [
-    {}, {"checks": None}, {"checks": []}, {"gate": ["a"]}, {"gate": ["a"], "checks": [{"name": "b", "passed": False}]},
-])
+@pytest.mark.parametrize("claim", [{}, {"checks": []}, {"gate": ["a"]}])
 def test_a_pass_without_a_check_is_an_error_unless_the_tier_is_advisory(tmp_path, claim):
     claim = {"passed": True} | claim
     v = Ladder([_tier(tmp_path, "empty", _prints(claim))]).grade(tmp_path, 0, tmp_path)
@@ -177,3 +236,21 @@ def test_python_graders_can_import_merlin_from_any_directory(tmp_path, monkeypat
         tmp_path, 0, tmp_path
     )
     assert verdict.passed and verdict.summary.endswith("merlin/__init__.py")
+
+
+def test_failed_tier_with_only_partial_positive_checks_cannot_admit_a_specialist(tmp_path):
+    from merlin.agent.recovery import passed_gates
+
+    partial = _prints({"passed": False, "checks": [{"name": "outputs", "passed": True}]})
+    failed = _tier(tmp_path, "partial", partial)
+    verdict = Ladder([_tier(tmp_path, "ready", PASS), failed]).grade(tmp_path, 0, tmp_path)
+    assert passed_gates(verdict) == {"ready"}
+
+
+def test_authoring_cannot_inherit_frozen_evaluation(tmp_path, monkeypatch):
+    keys = ("MERLIN_ALLOW_FPGA", "MERLIN_FINAL", "MERLIN_FROZEN_EVALUATION")
+    for key in keys:
+        monkeypatch.setenv(key, "1")
+    grader = _tier(tmp_path, "development", _prints({"passed": True, "checks": [{"name": "a", "passed": True}]},
+                   f"import os; assert not set({keys!r}).intersection(os.environ); "))
+    assert grader.grade(tmp_path, 0, tmp_path).passed

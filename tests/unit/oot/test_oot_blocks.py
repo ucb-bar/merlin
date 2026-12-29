@@ -57,7 +57,7 @@ def test_the_block_family_is_one_block():
         blocks.capture(module, inputs, [found])
         # The cut is the whole program: the same arguments, the same output.
         assert len(found.inputs) == len(inputs)
-        assert np.array_equal(found.golden, reference.evaluate(module, inputs)[0])
+        assert np.array_equal(found.golden, reference.evaluate(module, inputs)[0].transpose(0, 2, 3, 1))
 
 
 def test_a_cut_block_reproduces_the_model():
@@ -68,14 +68,65 @@ def test_a_cut_block_reproduces_the_model():
         assert b.data == "model" and b.golden is not None
         params = execution.signature(b.text)
         # The block input, then every weight, scale and bias the block reads, as arguments; constants copied in.
-        assert params[0].shape == ((1, 16, 8, 8)) and params[0].element == "f32"
+        assert params[0].shape == ((1, 8, 8, 16)) and params[0].element == "f32"
         weights = [p for p in params[1:] if not p.output]
         assert len(weights) == (9 if b.shortcut == "identity" else 12)
         (out,) = reference.evaluate(reference.parse(b.text), b.inputs)
         assert np.array_equal(out, b.golden)
     # The last block's output is the network's.
     (whole,) = reference.evaluate(module, arguments)
-    assert np.array_equal(found[-1].golden, whole)
+    assert np.array_equal(found[-1].golden, whole.transpose(0, 2, 3, 1))
+
+
+def _integer_network() -> str:
+    """A projection block, then an identity block, whose branches are summed in i32 and clamped to i8."""
+    lines, names = [], iter(range(1000))
+
+    def generic(inputs, kinds, out, body, maps=None):
+        name, same = f"%v{next(names)}", "affine_map<(d0, d1) -> (d0, d1)>"
+        loops = '"parallel", "parallel"' + (', "reduction"' if maps else "")
+        maps = maps or [same] * (len(inputs) + 1)
+        args = ", ".join(f"%a{i}: {kind}" for i, kind in enumerate([*kinds, out]))
+        lines.append(f"""{name}z = arith.constant 0 : {out}
+        {name}e = tensor.splat {name}z : tensor<4x4x{out}>
+        {name} = linalg.generic {{indexing_maps = [{', '.join(maps)}], iterator_types = [{loops}]}}
+          ins({', '.join(inputs)} : {', '.join(f'tensor<4x4x{kind}>' for kind in kinds)})
+          outs({name}e : tensor<4x4x{out}>) {{ ^bb0({args}): {body} }} -> tensor<4x4x{out}>""")
+        return name
+
+    def narrow(value):
+        value = generic([value], ["i32"], "i32", """%lo = arith.constant -128 : i32 %hi = arith.constant 127 : i32
+            %p = arith.cmpi slt, %a0, %lo : i32 %low = arith.select %p, %lo, %a0 : i32
+            %q = arith.cmpi sgt, %low, %hi : i32 %kept = arith.select %q, %hi, %low : i32 linalg.yield %kept : i32""")
+        return generic([value], ["i32"], "i8", "%t = arith.trunci %a0 : i32 to i8 linalg.yield %t : i8")
+
+    def product(value, weights):
+        maps = [f"affine_map<(d0, d1, d2) -> ({axes})>" for axes in ("d0, d2", "d2, d1", "d0, d1")]
+        return narrow(generic([value, weights], ["i8", "i8"], "i32", """%l = arith.extsi %a0 : i8 to i32
+            %r = arith.extsi %a1 : i8 to i32 %m = arith.muli %l, %r : i32 %s = arith.addi %a2, %m : i32
+            linalg.yield %s : i32""", maps))
+
+    def total(left, right):
+        wide = [generic([v], ["i8"], "i32", "%e = arith.extsi %a0 : i8 to i32 linalg.yield %e : i32")
+                for v in (left, right)]
+        return narrow(generic(wide, ["i32", "i32"], "i32", "%s = arith.addi %a0, %a1 : i32 linalg.yield %s : i32"))
+
+    first = total(product(product("%x", "%w0"), "%w1"), product("%x", "%w2"))
+    last = total(first, product(first, "%w3"))
+    args = "%x: tensor<4x4xi8>, " + ", ".join(
+        f'%w{i}: tensor<4x4xi8> {{prov.arg_name = "w{i}", prov.arg_kind = "parameter"}}' for i in range(4))
+    return (f"func.func @forward({args}) -> tensor<4x4xi8> {{\n" + "\n".join(lines)
+            + f"\nreturn {last} : tensor<4x4xi8>\n}}")
+
+
+def test_blocks_that_stay_in_int8_are_found_and_cut():
+    module = reference.parse(_integer_network())
+    found = blocks.blocks(module, "forward")
+    assert [(b.shortcut, b.macs) for b in found] == [("projection", 3 * 64), ("identity", 64)]
+    arguments = [np.random.default_rng(i).integers(-9, 9, (4, 4), np.int8) for i in range(5)]
+    blocks.capture(module, arguments, found)  # raises unless each cut reproduces the network's values
+    assert [len(b.inputs) for b in found] == [4, 2] and found[1].golden.dtype == np.int8
+    assert [b.text.count('prov.arg_kind = "parameter"') for b in found] == [3, 1]  # weights stay weights
 
 
 def test_a_cut_that_does_not_reproduce_the_model_is_an_error(monkeypatch):

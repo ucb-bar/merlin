@@ -1,0 +1,233 @@
+"""Controller state at command boundaries. Rotation models reuse, not physical completion time."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping
+
+from ..views import Record
+from .automata import Automaton
+from .encoding import decode, decode_payload
+from .operands import commands, references
+
+State = dict[str, tuple[int, int | None]]
+Fields = dict[str, int]
+
+
+def launch(configured_by: list[str] | tuple[str, ...], *, slots: int, resets: Fields | None = None) -> Record:
+    """A launch samples a slot. Before its next use only the named fields are reset."""
+    return {"kind": "launch", "configured_by": list(configured_by), "slots": slots, "resets": dict(resets or {})}
+
+
+def wait(issues: list[str] | tuple[str, ...], *, channel: str, initial: Fields | None = None) -> Record:
+    """A wait completes all earlier issues on its channel. Setting reads come from ISA operands."""
+    return {"kind": "wait", "issues": list(issues), "channel": channel, "initial": dict(initial or {})}
+
+
+def _layouts(isa: Record) -> dict[str, Record | None]:
+    layouts: dict[str, Record | None] = {}
+    for key, _, _, form in commands(isa):
+        if form.get("availability") in ("reserved", "disabled"):
+            continue
+        fields = (form["operands"] if "registers" not in form
+                  else [f for reg in form["registers"] for f in reg["fields"]])
+        name = key.partition(".")[0]
+        unique = {f["name"]: f for f in fields}
+        layouts[name] = None if name in layouts or len(unique) != len(fields) else unique
+    return layouts
+
+
+def _reads(form: Record) -> set[str]:
+    refs = [r for r in references(form.get("cases", ())) if r[0] == "last"]
+    if any(len(r) != 3 for r in refs):
+        raise ValueError("channel controller cannot resolve a banked setting")
+    return {f"{r[1]}.{r[2]}" for r in refs}
+
+
+def validate(isa: Record) -> None:
+    rules = isa.get("controllers", {})
+    if not isinstance(rules, dict):
+        raise ValueError("expected controller declarations keyed by command")
+    if not rules:
+        return
+    layouts = _layouts(isa)
+    taken: set[str] = set()
+    settings = set()
+    settings_defaults: Fields = {}
+    native = {row["id"]: row for row in isa["instructions"]}
+    for command, rule in rules.items():
+        kind = rule.get("kind") if isinstance(rule, dict) else None
+        if kind == "machine":
+            events = Automaton(rule, layouts).edges.keys()
+            if command not in events or taken.intersection(events):
+                raise ValueError(f"{command}: machine must own its key and exclusive commands")
+            taken.update(events)
+            continue
+        if kind == "launch":
+            if (set(rule) != {"kind", "configured_by", "slots", "resets"}
+                    or type(rule["slots"]) is not int or rule["slots"] <= 0):
+                raise ValueError(f"{command}: invalid launch controller")
+            inputs, defaults = rule["configured_by"], rule["resets"]
+        elif kind == "wait":
+            if set(rule) != {"kind", "issues", "channel", "initial"} or not isinstance(rule["channel"], str):
+                raise ValueError(f"{command}: invalid channel controller")
+            inputs, defaults = rule["issues"], rule["initial"]
+        else:
+            raise ValueError(f"{command}: unknown controller kind")
+        if not isinstance(inputs, list) or not inputs or not isinstance(defaults, dict):
+            raise ValueError(f"{command}: expected input commands and reset values")
+        for name in [command, *inputs]:
+            if not isinstance(name, str) or layouts.get(name) is None or name in taken:
+                raise ValueError(f"{command}: unknown, ambiguous or shared controller command {name}")
+            taken.add(name)
+        if kind == "wait":
+            channel = rule["channel"]
+            if any(channel not in (layouts[name] or {}) for name in [command, *inputs]):
+                raise ValueError(f"{command}: missing channel field")
+            if len({(layouts[name] or {})[channel]["width"] for name in [command, *inputs]}) != 1:
+                raise ValueError(f"{command}: inconsistent channel widths")
+            if any(native[name].get("payloads") for name in [command, *inputs]):
+                raise ValueError(f"{command}: channel issues require word operands")
+            reads = set().union(*(_reads(native[name]) for name in inputs))
+            for ref in reads:
+                source, _, field = ref.partition(".")
+                if field not in (layouts.get(source) or {}) or native[source].get("payloads"):
+                    raise ValueError(f"{command}: unknown or ambiguous setting {ref}")
+                settings.add(source)
+            if not defaults.keys() <= reads:
+                raise ValueError(f"{command}: initial value does not name an issue's setting")
+        for key, value in defaults.items():
+            if not isinstance(key, str) or key.endswith("."):
+                raise ValueError(f"{command}: invalid reset key")
+            name, _, field = key.partition(".")
+            if kind == "launch" and name not in inputs:
+                raise ValueError(f"{command}: reset outside the controller")
+            if kind == "wait" and key in settings_defaults and settings_defaults[key] != value:
+                raise ValueError(f"{command}: conflicting initial value for {key}")
+            if kind == "wait":
+                settings_defaults[key] = value
+            layout = (layouts.get(name) or {}).get(field)
+            if (type(value) is not int or (not field and value != 0)
+                    or field and (layout is None or not 0 <= value < 1 << layout["width"])):
+                raise ValueError(f"{command}: invalid reset for {key}")
+    if settings & taken:
+        raise ValueError("controller setting also has an issue or launch role")
+
+
+class Controllers:
+    """Replay resolved operands. Each snapshot retains the issuing step for every field."""
+
+    def __init__(self, isa: Record) -> None:
+        validate(isa)
+        self.rules = isa.get("controllers", {})
+        self.modes = {m["id"]: m for m in isa["instructions"]}
+        layouts = _layouts(isa)
+        self.layouts = {name: row for name, row in layouts.items() if row is not None}
+        self.owner: dict[str, str] = {}
+        self.cursor: defaultdict[str, int] = defaultdict(int)
+        self.banks: dict[tuple[str, int], State] = {}
+        self.pending: defaultdict[tuple[str, int], list[int]] = defaultdict(list)
+        self.current: State = {}
+        self.reads: dict[str, list[str]] = {}
+        self.writes: defaultdict[str, set[str]] = defaultdict(set)
+        self.machines: dict[str, Automaton] = {}
+        for name, rule in self.rules.items():
+            if rule["kind"] == "machine":
+                machine = self.machines[name] = Automaton(rule, layouts)
+                self.owner.update(dict.fromkeys(machine.edges, name))
+            elif rule["kind"] == "launch":
+                self.owner.update(dict.fromkeys(rule["configured_by"], name))
+            else:
+                self.owner.update(dict.fromkeys(rule["issues"], name))
+                for issue in rule["issues"]:
+                    self.reads[issue] = sorted(_reads(self.modes[issue]))
+                    for key in self.reads[issue]:
+                        self.writes[key.partition(".")[0]].add(key)
+                self.current.update({k: (v, None) for k, v in rule["initial"].items()})
+
+    def resolve(self, word: int, *, registers: Mapping[str, int] | None = None,
+                scalar: Mapping[int, int] | None = None) -> tuple[str, Fields, str | None, Fields]:
+        """Decode payloads. Resolve native register reads from the supplied pre-issue values."""
+        command, fields = decode(self.modes.values(), word)
+        mode = self.modes[command]
+        if mode.get("payloads"):
+            payload = dict(registers or {})
+            for reg in mode.get("register_operands", ()):
+                if reg["access"] != "read":
+                    continue
+                key = reg["field"]
+                disabled = reg.get("enable") and not fields[reg["enable"]["field"]]
+                if disabled or (reg.get("hardwired_zero") and not fields[key]):
+                    payload[key] = 0
+            form, operands = decode_payload(mode, payload)
+            fields = {k: v for values in operands.values() for k, v in values.items()}
+            return command, fields, form, payload
+        if command in self.writes:
+            for reg in mode.get("register_operands", ()):
+                key = reg["field"]
+                if f"{command}.{key}" not in self.writes[command]:
+                    continue
+                index = fields[key]
+                if index == 0 and reg.get("hardwired_zero"):
+                    fields[key] = 0
+                elif scalar is None or type(scalar.get(index)) is not int:
+                    raise ValueError(f"{command}: missing register value for {key}")
+                else:
+                    fields[key] = scalar[index]
+        return command, fields, None, {}
+
+    def issue_word(self, step: int, word: int, *, registers: Mapping[str, int] | None = None,
+                   scalar: Mapping[int, int] | None = None) -> Record | None:
+        command, fields, _, _ = self.resolve(word, registers=registers, scalar=scalar)
+        return self.issue(step, command, fields)
+
+    def issue(self, step: int, command: str, fields: Mapping[str, int]) -> Record | None:
+        """Fields are resolved command operands, including the values read from scalar registers."""
+        if command not in self.modes:
+            raise ValueError(f"unknown instruction {command}")
+        if command in self.writes:
+            if any(type(fields.get(key.partition(".")[2])) is not int for key in self.writes[command]):
+                raise ValueError(f"{command}: incomplete setting")
+            updates = {key: (fields[key.partition(".")[2]], step) for key in self.writes[command]}
+            self.current.update(updates)
+            return {"action": "configure", "fields": sorted(updates)}
+        owner = self.owner.get(command, command)
+        rule = self.rules.get(owner)
+        if rule is None:
+            return None
+        if rule["kind"] == "machine":
+            return self.machines[owner].issue(command, fields)
+        if rule["kind"] == "wait":
+            channel = fields.get(rule["channel"])
+            layout = self.layouts[command][rule["channel"]]
+            if type(channel) is not int or not 0 <= channel < 1 << layout["width"]:
+                raise ValueError(f"{command}: invalid channel")
+            port = owner, channel
+            if command == owner:
+                return {"action": "complete", "channel": channel, "issues": self.pending.pop(port, [])}
+            self.pending[port].append(step)
+            return {"action": "issue", "channel": channel, **_snapshot(self.current, self.reads[command])}
+        slot = self.cursor[owner]
+        if owner != command:
+            if fields.keys() != self.layouts[command].keys():
+                raise ValueError(f"{command}: incomplete configuration payload")
+            if any(type(v) is not int or not 0 <= v < 1 << self.layouts[command][k]["width"]
+                   for k, v in fields.items()):
+                raise ValueError(f"{command}: invalid configuration field")
+        if (owner, slot) not in self.banks:
+            self.banks[owner, slot] = {k: (v, None) for k, v in rule["resets"].items()}
+        bank = self.banks[owner, slot]
+        if owner != command:
+            bank[command] = (1, step)
+            bank.update({f"{command}.{k}": (value, step) for k, value in fields.items()})
+            return {"action": "configure", "slot": slot}
+        snapshot = _snapshot(bank, [*rule["configured_by"], *bank])
+        bank.update({k: (v, None) for k, v in rule["resets"].items()})
+        self.cursor[owner] = (slot + 1) % rule["slots"]
+        return {"action": "launch", "slot": slot, "arguments": dict(fields), **snapshot}
+
+
+def _snapshot(state: State, keys: list[str]) -> Record:
+    return {"values": {k: state[k][0] for k in keys if k in state},
+            "writers": {k: state[k][1] for k in keys if k in state},
+            "unset": [k for k in keys if k not in state]}

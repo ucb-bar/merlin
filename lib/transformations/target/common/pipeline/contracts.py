@@ -10,7 +10,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from pathlib import Path
 from types import FunctionType, MethodType
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, check_structure
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, check_structure
 from merlin.compiler.target.common.library_sources import shared_library_sources as shared_library_sources
 from merlin.compiler.target.common.pipeline.program_limits import (
     FinalProgram,
@@ -33,7 +33,7 @@ class ScheduleEncoding:
     establishes that all state and numerical semantics are represented.
     """
 
-    encode: Callable[[Kernel], bytes]
+    encode: Callable[[CommandSchedule], bytes]
     decode_calls: Callable[[bytes], tuple[Call, ...]]
     program_decoder: ProgramDecoder
     numerical_policy_identity: str
@@ -175,7 +175,7 @@ class CopyPipelineMotion:
 
 @dataclass(frozen=True)
 class ScheduleCompilation:
-    kernel: Kernel
+    kernel: CommandSchedule
     program: FinalProgram
     report: dict
 
@@ -203,7 +203,7 @@ def _rewrite_snapshot(value):
 
 
 def _verify_kernel(kernel):
-    if type(kernel) is not Kernel or check_structure(kernel):
+    if type(kernel) is not CommandSchedule or check_structure(kernel):
         raise ValueError("schedule pipeline requires structurally valid typed kernel IR")
 
 

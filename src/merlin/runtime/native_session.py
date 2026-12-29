@@ -23,6 +23,7 @@ from merlin.verification.numerical import read_npz, read_safetensors
 from merlin.verification.reference import storage_dtype
 
 from .abi import Param, returns_descriptors
+from .packing import WeightPack, bindings
 from .artifact import ARTIFACT_SUFFIXES
 from .toolchain import Tools, host_link_inputs
 
@@ -55,6 +56,7 @@ class CompiledPhase:
     artifact: Path
     parameters: Sequence[Param]
     layouts: Mapping[int, dict] = field(default_factory=dict)
+    packs: tuple[WeightPack, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,7 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
         harness = write_harness(out, bundle, repeats or {}, inputs or {},
                                 [(phase.parameters, phase.layouts) for phase in phases],
                                 cycle_reader=profile.cycle_reader, storage_type=storage_type,
+                                packs={phase.name: phase.packs for phase in phases},
                                 argument_layout=argument_layout, input_sequences=input_sequences,
                                 rotate_feedback=rotate_feedback)
         env = tools.child_env()
@@ -153,12 +156,13 @@ def _tensor_bytes(ref):
     return prod(ref.shape) * np.dtype(storage_dtype(ref.dtype)).itemsize
 
 
-def _feedback_rotations(bundle, repeats, phases, recurrent):
+def _feedback_rotations(bundle, repeats, phases, recurrent, packs):
     """Admit only one-to-one feedback edges with the same dense native representation."""
     consumers = Counter(recurrent.values())
     rotations = {}
     for program, (params, layouts) in zip(bundle.programs, phases, strict=True):
-        if repeats.get(program.name, 1) < 2 or len(params) != len(program.arguments) + len(program.results):
+        ports = {i: j for j, (i, _) in enumerate(bindings(program, packs.get(program.name, ())))}
+        if repeats.get(program.name, 1) < 2 or len(params) != len(ports) + len(program.results):
             continue
         inputs = [(index, argument) for index, argument in enumerate(program.arguments) if argument.kind == "input"]
         for port, (index, argument) in enumerate(inputs):
@@ -169,7 +173,7 @@ def _feedback_rotations(bundle, repeats, phases, recurrent):
             result = source[1]
             if source[0] != program.name or not 0 <= result < len(program.results):
                 raise ValueError(f"{program.name}: feedback must name a result of the same phase")
-            target, origin = params[index], params[len(program.arguments) + result]
+            target, origin = params[ports[index]], params[len(ports) + result]
             stored = program.results[result].tensor
             if (target.output or not origin.output
                     or (stored.dtype, stored.shape) != (argument.tensor.dtype, argument.tensor.shape)
@@ -244,7 +248,7 @@ def _assembly(binary, arguments, far):
     return "\n".join(assembly) + "\n"
 
 
-def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | None = None, storage_type=None,
+def write_harness(out, bundle, repeats, inputs, phases, *, packs=None, cycle_reader: Path | None = None, storage_type=None,
                   argument_layout="near", input_sequences=None, rotate_feedback=False) -> SessionHarness:
     """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
     if set(repeats) - {p.name for p in bundle.programs} or any(
@@ -261,7 +265,10 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
                 or np.dtype(storage_dtype(authored)).itemsize == np.dtype(storage_dtype(stored)).itemsize))
 
     initial, recurrent = session_bindings(bundle)
-    rotations = _feedback_rotations(bundle, repeats, phases, recurrent) if rotate_feedback else {}
+    packs = packs or {}
+    if set(packs) - {p.name for p in bundle.programs}:
+        raise ValueError("weight packs require a declared phase")
+    rotations = _feedback_rotations(bundle, repeats, phases, recurrent, packs) if rotate_feedback else {}
     rotated_results = set(rotations.values())
     pending = dict(inputs)
     sequences = dict(input_sequences or {})
@@ -285,20 +292,41 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
         for i, (p, phase) in enumerate(zip(bundle.programs, phases, strict=True)):
             params, layouts = phase
             count = repeats.get(p.name, 1)
-            if len(params) != len(p.arguments) + len(p.results):
+            physical = bindings(p, packs.get(p.name, ()))
+            if len(params) != len(physical) + len(p.results):
                 raise ValueError(f"{p.name}: compiled function arity differs from bundle")
             described = returns_descriptors(params)
             if described and (count > 1 or p is not bundle.programs[-1]):
                 raise ValueError(f"{p.name}: only the last phase, run once, can return a result that it sizes itself")
             argtypes = ["void *" if v.output else "const void *" for v in params]
             if described:
-                argtypes = ["void *", *argtypes[:len(p.arguments)]]
+                argtypes = ["void *", *argtypes[:len(physical)]]
             declarations.append(f"extern void merlin_phase_{i}({', '.join(argtypes) or 'void'});")
             files, arguments, feedback = {}, [], []
             input_index = 0
             if any(type(index) is not int or not 0 <= index < len(p.arguments) for index in layouts):
                 raise ValueError(f"{p.name}: compiled input layout index is outside the signature")
-            for j, (arg, param) in enumerate(zip(p.arguments, params[:len(p.arguments)], strict=True)):
+
+            def stored(index):
+                value = _argument(p, p.arguments[index], None, files)
+                if index in layouts:
+                    layout = layouts[index]
+                    axes = tuple(layout["permutation"])
+                    if (any(type(axis) is not int for axis in axes) or sorted(axes) != list(range(value.ndim))
+                            or tuple(value.shape[axis] for axis in axes) != tuple(layout["bound_shape"])):
+                        raise ValueError(f"{p.name} argument {index}: invalid packed weight layout")
+                    value = value.transpose(axes)
+                return value
+
+            for (j, pack), param in zip(physical, params[:len(physical)], strict=True):
+                arg = p.arguments[j]
+                if pack is not None:
+                    if (param.output or param.shape != pack.shape
+                            or not all(matches_storage(param, p.arguments[k]) for k in pack.sources)):
+                        raise ValueError(f"{p.name}: invalid packed weight ABI")
+                    value = np.ascontiguousarray(pack.bind(stored))
+                    arguments.append(_embed_argument(stream, embedded, weights, f"in_{i}_{j}", value, reusable=True))
+                    continue
                 key = (p.name, input_index)
                 source = next_source = None
                 if arg.kind == "input":
@@ -360,9 +388,9 @@ def write_harness(out, bundle, repeats, inputs, phases, *, cycle_reader: Path | 
             if described:
                 arguments = [f"results_{i}", *(_descriptor(value, param.shape)
                                                for value, param in zip(arguments, params, strict=False))]
-                words = sum(_descriptor_words(len(param.shape)) for param in params[len(p.arguments):])
+                words = sum(_descriptor_words(len(param.shape)) for param in params[len(physical):])
                 declarations.append(f"static long results_{i}[{words}];")
-            for j, (res, param) in enumerate(zip(p.results, params[len(p.arguments):], strict=True)):
+            for j, (res, param) in enumerate(zip(p.results, params[len(physical):], strict=True)):
                 if (not param.output or not matches_storage(param, res) or len(param.shape) != len(res.tensor.shape)
                         or any(0 <= size != stored for size, stored in zip(param.shape, res.tensor.shape, strict=True))):
                     raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")

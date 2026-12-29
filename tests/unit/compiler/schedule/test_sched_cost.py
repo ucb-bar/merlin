@@ -11,16 +11,13 @@ from __future__ import annotations
 
 import dataclasses
 
-import pytest
-
 from tests.assertions import raises
 
-from merlin.compiler.schedule.kernel_ir.checks import KINDS, Bound, price
-from merlin.compiler.schedule.kernel_ir.ir import Kernel, TensorArg, call, loop
-from merlin.compiler.schedule.kernel_ir.machine import Latency, Machine, Unit
-from merlin.compiler.schedule.kernel_ir.primitives import Cursor, NotApplicable, pipeline, place
+from merlin.compiler.schedule.commands.verify import KINDS, Bound, price
+from merlin.compiler.schedule.commands.ir import CommandSchedule, TensorArg, call, loop
+from merlin.compiler.schedule.machine import Latency, Machine, Unit
+from merlin.compiler.schedule.commands.primitives import Cursor, NotApplicable, pipeline, place
 
-pytestmark = pytest.mark.target("gemmini", "atlas", "muon")
 
 ARG = (TensorArg("a", (8,), "i8", "read"),)
 UNITS = (Unit(name="dma", kind="dma", queue="q"), Unit(name="mesh", kind="systolic", queue="q"))
@@ -34,8 +31,8 @@ def _machine(latencies=EXACT, units=UNITS) -> Machine:
     return Machine(target="t", hazard_resolution="explicit", units=units, latencies=latencies, delay_instruction="D")
 
 
-def _pipelined() -> Kernel:
-    return Kernel("k", ARG, (call("ld", unit="dma", produces="t0"), call("mm", unit="mesh", awaits="t0")))
+def _pipelined() -> CommandSchedule:
+    return CommandSchedule("k", ARG, (call("ld", unit="dma", produces="t0"), call("mm", unit="mesh", awaits="t0")))
 
 
 # -- the three kinds -----------------------------------------------------------------------------
@@ -71,7 +68,7 @@ def test_an_underived_cost_makes_the_whole_schedule_undecidable():
 
 def test_an_unplaced_call_is_undecidable_not_free():
     """A call on no unit has no cost on any unit; treating it as zero is the same error."""
-    bound = price(Kernel("k", ARG, (call("ld"),)), _machine())
+    bound = price(CommandSchedule("k", ARG, (call("ld"),)), _machine())
     assert bound.kind == "undecidable" and bound.cycles is None
     assert ("ld", "<unplaced>") in bound.missing
 
@@ -110,7 +107,7 @@ def test_issue_is_serial_per_queue_and_execution_is_not():
     assert one_queue == two_queues == 33, "the token edge, not the queue, is what orders these two"
 
     # Two independent calls on one queue serialise their issue; on two queues they do not.
-    independent = Kernel("k", ARG, (call("ld", unit="dma"), call("mm", unit="mesh")))
+    independent = CommandSchedule("k", ARG, (call("ld", unit="dma"), call("mm", unit="mesh")))
     serial = price(independent, _machine()).cycles
     parallel = price(
         independent,
@@ -123,19 +120,19 @@ def test_a_consumer_cannot_issue_before_the_result_it_awaits():
     """The token edge is what the price is built on, so removing it must make the schedule cheaper."""
     with_edge = price(_pipelined(), _machine()).cycles
     without = price(
-        Kernel("k", ARG, (call("ld", unit="dma", produces="t0"), call("mm", unit="mesh"))), _machine()
+        CommandSchedule("k", ARG, (call("ld", unit="dma", produces="t0"), call("mm", unit="mesh"))), _machine()
     ).cycles
     assert without < with_edge, "the awaited result did not delay the consumer"
 
 
 def test_a_loop_is_priced_once_per_iteration():
-    body = Kernel("k", ARG, (loop("i", 4, call("mm", unit="mesh")),))
+    body = CommandSchedule("k", ARG, (loop("i", 4, call("mm", unit="mesh")),))
     assert price(body, _machine()).cycles == 4 * 3
 
 
 def test_an_empty_kernel_is_exactly_zero_and_says_so():
     """Distinct from undecidable: nothing to do is a cost, not an absence of one."""
-    bound = price(Kernel("k", ARG, ()), _machine())
+    bound = price(CommandSchedule("k", ARG, ()), _machine())
     assert bound.kind == "exact" and bound.cycles == 0 and bound.notes
 
 
@@ -154,7 +151,7 @@ def test_pipeline_refuses_an_overlap_the_machine_says_is_impossible():
     )
     machine = _machine(units=shared)
     k = place(
-        place(Kernel("k", ARG, (call("ld"), call("mm"))), Cursor(index=0), unit="dma", machine=machine),
+        place(CommandSchedule("k", ARG, (call("ld"), call("mm"))), Cursor(index=0), unit="dma", machine=machine),
         Cursor(index=1),
         unit="mesh",
         machine=machine,
@@ -167,7 +164,7 @@ def test_pipeline_still_allows_an_overlap_the_machine_permits():
     """The control: without it the test above passes for a primitive that refuses everything."""
     machine = _machine()
     k = place(
-        place(Kernel("k", ARG, (call("ld"), call("mm"))), Cursor(index=0), unit="dma", machine=machine),
+        place(CommandSchedule("k", ARG, (call("ld"), call("mm"))), Cursor(index=0), unit="dma", machine=machine),
         Cursor(index=1),
         unit="mesh",
         machine=machine,

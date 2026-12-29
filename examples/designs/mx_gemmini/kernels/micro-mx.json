@@ -1,0 +1,27 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/ucb-bar/npu-exploration",
+  "branch": "kernels/micro-mx",
+  "revision": "af42446b6ad45e99e219b8464ed7a697ebcbcd0c",
+  "license": "BSD-3-Clause",
+  "license_file": "LICENSE",
+  "license_sha256": "0977f68cadd20b51b5059e0e3712596b2bea0cef369ed1a8e683ea8355dbc5ed",
+  "source_directory": "baremetal/mxgemmini/src",
+  "pattern": "mxl[0-9]*.c",
+  "build": {
+    "kind": "elf",
+    "generator": "baremetal/mxgemmini/gen/gen_mx_ladder.py",
+    "make_directory": "baremetal/mxgemmini",
+    "dependency": {
+      "repository": "https://github.com/chloe-wong/microscaling-quant",
+      "revision": "47f6ba3ee859c1c81a99f2e3125e33a7e7e1ee3b"
+    },
+    "headers": {
+      "repository": "https://github.com/Rakanic/gemmini-rocc-tests",
+      "revision": "8fd7183c5aec2d1e2f0e8a2824d011ed5b7d0be5",
+      "riscv-tests": "c84daca8824635b7d896003c78f9c6245997cf7a",
+      "rocc-software": "fddb795a0b52e82f8f4ce9ead9b1428440a62ab0"
+    }
+  },
+  "availability": "Requires read access to the pinned repositories. Build outputs are generated locally by Tutorial 07."
+}

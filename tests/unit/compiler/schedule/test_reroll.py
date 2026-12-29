@@ -14,7 +14,7 @@ covering it -- never that it produced a nearly-right one.
 
 from __future__ import annotations
 
-from merlin.compiler.schedule.kernel_ir.codegen import MIN_TRIPS, Encoded, Nest, Run, find_runs, plan, reproduces, savings
+from merlin.compiler.lower.encoded_loops import MIN_TRIPS, Encoded, Nest, Run, find_runs, plan, reproduces, savings
 
 
 def expand(runs: list[Run], encoded: list[Encoded | None]) -> list[Encoded | None]:

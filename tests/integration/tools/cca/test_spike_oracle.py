@@ -73,7 +73,7 @@ def test_cca_lifts_the_full_command_stream_spike_executes(elf, tmp_path):
     if not (facts and spike):
         pytest.skip("set MERLIN_GEMMINI_FACTS, MERLIN_SPIKE")
     program = load_elf(elf)
-    target = load_target(DESIGNS / "gemmini" / "cca.json", Path(facts))
+    target = load_target(DESIGNS / "gemmini" / "spec", Path(facts))
     skip = {program.symbols[s] for s in target.skip_calls if s in program.symbols}
     stop = {program.symbols[s] for s in target.stop_calls if s in program.symbols}
     trace, why = spike_trace(Path(spike), elf, program.symbols["main"], skip, stop,

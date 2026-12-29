@@ -26,6 +26,63 @@ def _env(*names):
     return [Path(v) for v in values]
 
 
+def test_cca_binds_the_placed_schedule_and_generated_isa_to_the_object(tmp_path):
+    import json
+
+    from merlin.compiler.target.common.loops.scf_commands import read_schedules
+    from merlin.contracts import load_design
+    from merlin.infra.toolchains import ToolNotFound
+    from merlin.oot.grading import probe
+    from merlin.oot.repository import forms, hooks, scaffold
+    from merlin.runtime.artifact import assemble_llvm, llvm_tool
+
+    (facts,) = _env("MERLIN_GEMMINI_FACTS")
+    try:
+        for tool in ("mlir-opt", "mlir-translate", "clang"):
+            llvm_tool(tool)
+    except ToolNotFound as error:
+        pytest.skip(str(error))
+    spec = DESIGNS / "gemmini" / "spec"
+    repo, build = tmp_path / "oot", tmp_path / "compile"
+    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["commands", "isa"],
+                    design=spec, input="merlin.placed")
+    pipeline = {"schema": hooks.PIPELINE_SCHEMA, "passes": [
+        {"name": "group", "after": "commands", "library": "dense.widen_loads"},
+    ]}
+    (repo / "dialect/transforms/pipeline.json").write_text(json.dumps(pipeline))
+    placed = tmp_path / "placed.mlir"
+    placed.write_text(forms.placed_program("dispatch", 17, 64, 64, design=load_design(spec)))
+    record = probe.compile(repo, placed, build, design=spec)
+    stages = {row["level"]: build / row["ir"] for row in record["stages"]}
+    symbol = record["program_bindings"]["0"]
+    schedule = read_schedules(stages["commands"].read_text())[symbol]
+    elf = assemble_llvm(stages["llvm"], build / "device.o", entry=None, parameter_count=None, timeout=120)
+    kwargs = dict(elf=elf, target=spec, facts=facts, entry=symbol, html=False,
+                  compile_dir=build, compile_input=placed,
+                  buffers={f"a{i}": (arg.name, arg.nbytes, None) for i, arg in enumerate(schedule.args)})
+    lift = api.lift(out=tmp_path / "lift", **kwargs)
+    compiler = lift["compiler"]
+    assert compiler["binary_sha256"] == lift["program"]["sha256"]
+    assert len(compiler["events"]) == lift["status"]["commands"]
+    assert compiler["contract"]["tensors"][0]["shape"] == [17, 64]
+    assert compiler["passes"][0]["declared_library"] == "dense.widen_loads"
+    assert compiler["passes"][0]["changed_selected_commands"]
+    report = api.analyze(tmp_path / "lift", tmp_path / "analysis")
+    reads = report["candidate"]["effect_profile"]["host_footprints"]["read"]
+    assert reads["by_buffer"]["rhs"]["footprint_bytes"] == 64 * 64
+
+    with pytest.raises(ValueError, match="requires a complete, unassumed binary lift"):
+        api.lift(out=tmp_path / "prefix", max_events=1, **kwargs)
+
+    # Change the first generated load configuration's host stride, leaving the object intact.
+    isa = stages["isa"].read_text()
+    changed = isa.replace("value = 64 : i64", "value = 80 : i64", 1)
+    assert changed != isa
+    stages["isa"].write_text(changed)
+    with pytest.raises(ValueError, match="ISA stage differs from lifted command"):
+        api.lift(out=tmp_path / "wrong-stride", **kwargs)
+
+
 @pytest.mark.parametrize("design, env, missing", [
     ("gemmini", "MERLIN_GEMMINI_FACTS", []),
     ("atlas", "MERLIN_ATLAS_FACTS", []),
@@ -33,7 +90,7 @@ def _env(*names):
 ])
 def test_every_decoded_command_joins_its_description_and_has_a_role(design, env, missing):
     (facts,) = _env(env)
-    target = load_target(DESIGNS / design / "cca.json", facts)
+    target = load_target(DESIGNS / design / "spec", facts)
     assert target.spec["described_not_decoded"] == missing
     assert target.spec["decoded_not_described"] == []
     if design != "atlas":  # Atlas scalar instructions run on the scalar machine and need no role
@@ -42,7 +99,7 @@ def test_every_decoded_command_joins_its_description_and_has_a_role(design, env,
 
 def test_gemmini_matmul_ws_commands_match_the_test_source(tmp_path):
     facts, elf = _env("MERLIN_GEMMINI_FACTS", "MERLIN_GEMMINI_ELF")
-    lifted = api.lift(target=DESIGNS / "gemmini" / "cca.json", facts=facts, out=tmp_path / "plain", elf=elf)
+    lifted = api.lift(target=DESIGNS / "gemmini" / "spec", facts=facts, out=tmp_path / "plain", elf=elf)
     names = [e["name"] for e in lifted["events"]]
     assert names[:3] == ["FLUSH_CMD", "CONFIG_CMD", "LOAD_CMD"]  # gemmini_flush, gemmini_config_ld, mvin A
     config = lifted["events"][1]  # CONFIG_LD with stride DIM * sizeof(elem_t), the spec's "load" payload
@@ -64,7 +121,7 @@ def test_gemmini_matmul_ws_commands_match_the_test_source(tmp_path):
     assert lifted["findings"] == []
 
     # assuming the compare in the check holds, the lift runs every command to exit(0)
-    assumed = api.lift(target=DESIGNS / "gemmini" / "cca.json", facts=facts, out=tmp_path / "assumed", elf=elf,
+    assumed = api.lift(target=DESIGNS / "gemmini" / "spec", facts=facts, out=tmp_path / "assumed", elf=elf,
                        assume_branches={status["pc"]: False})
     st = assumed["status"]
     assert (st["reason"], st["argument"]) == ("the program called exit", 0)
@@ -76,7 +133,7 @@ def test_gemmini_matmul_ws_commands_match_the_test_source(tmp_path):
 
 def test_atlas_mxu0_k2_commands_match_the_assembly(tmp_path):
     facts, words, source = _env("MERLIN_ATLAS_FACTS", "MERLIN_ATLAS_WORDS", "MERLIN_ATLAS_SOURCE")
-    lifted = api.lift(target=DESIGNS / "atlas" / "cca.json", facts=facts, out=tmp_path, words=words, source=source)
+    lifted = api.lift(target=DESIGNS / "atlas" / "spec", facts=facts, out=tmp_path, words=words, source=source)
     assert lifted["status"]["reason"] == "ecall"
     first_load = next(e for e in lifted["events"] if e["name"] == "DMA_LOAD_ANY")
     # DMA.LOAD x6=0, x1=0x90000<<12, x2=1024, channel 0
@@ -108,7 +165,7 @@ def test_every_atlas_program_runs_to_its_halt_or_to_data_the_emulator_cannot_kno
     allowed = {"memory the program did not write", "control and status register", "history cut after 48 writes"}
     for words in hexes:
         source = next((d / f"{words.stem}.S" for d in dirs if (d / f"{words.stem}.S").exists()), None)
-        lifted = api.lift(target=DESIGNS / "atlas" / "cca.json", facts=facts, out=tmp_path / words.parent.name / words.stem,
+        lifted = api.lift(target=DESIGNS / "atlas" / "spec", facts=facts, out=tmp_path / words.parent.name / words.stem,
                           words=words, source=source)
         reason = lifted["status"]["reason"]
         roots = {r for r in _unknown_roots(lifted) if not r.startswith("accelerator wrote memory")}
@@ -130,7 +187,7 @@ def test_every_gemmini_baremetal_test_lifts_to_its_end_or_to_accelerator_results
     # a value computed from data whose recorded history was cut (after 48 writes) has no traceable origin
     allowed = {"memory the program did not write", "accelerator response", "history cut after 48 writes"}
     budget = int(os.environ.get("MERLIN_CCA_BUDGET", 1_000_000_000))
-    lifted = api.lift(target=DESIGNS / "gemmini" / "cca.json", facts=facts, out=tmp_path, elf=elf,
+    lifted = api.lift(target=DESIGNS / "gemmini" / "spec", facts=facts, out=tmp_path, elf=elf,
                       registers={"a0": 0, "a1": 0}, budget=budget, max_events=100)
     reason = lifted["status"]["reason"]
     ended = reason in ("returned from the entry", "the program called exit")
@@ -145,7 +202,7 @@ def test_atlas_pinned_vpu_and_accumulator_effects(tmp_path):
     from merlin.tools.circt.facts import FactSet
 
     facts, words, source = _env("MERLIN_ATLAS_FACTS", "MERLIN_ATLAS_VPU_WORDS", "MERLIN_ATLAS_VPU_SOURCE")
-    binding = DESIGNS / "atlas" / "cca.json"
+    binding = DESIGNS / "atlas" / "spec"
     lifted = api.lift(target=binding, facts=facts, words=words, source=source, out=tmp_path / "real", html=False)
     readouts = {e["name"]: e for e in lifted["events"] if e["name"].startswith("VMATPOP_BF16_")}
     mxu0, mxu1 = (readouts[f"VMATPOP_BF16_MXU{i}"] for i in range(2))
@@ -160,11 +217,16 @@ def test_atlas_pinned_vpu_and_accumulator_effects(tmp_path):
     assert vpu["effects"]["local_reads"][0]["operand_fact"] == "operand.io_instr.18_13"
     incomplete_effects = [e["effects"] for e in lifted["events"] if e["name"] == "VMATMUL_ACC_MXU0"]
     assert incomplete_effects and all(e["scope"] == "operand_only" for e in incomplete_effects)
-    assert all(e["unmodeled_register_files"] == ["mxu_weight_slot"] for e in incomplete_effects)
+    altered = FactSet.read(facts / "facts.json")
+    if any(f.id == "register_array.AtlasCore.mxu0.wbuf.weightSlot0" for f in altered.facts):
+        assert all("unmodeled_register_files" not in e for e in incomplete_effects)
+        assert [r["rows"] for e in incomplete_effects for r in e["local_reads"]
+                if r["memory"] == "mxu0_weights"] == [[0, 32], [32, 64]]
+    else:
+        assert all(e["unmodeled_register_files"] == ["mxu_weight_slot"] for e in incomplete_effects)
     assert compare(lifted, lifted)["opportunities"] == []
 
     # The exact same unknown hardware field must fail admission before analysis uses storage footprints.
-    altered = FactSet.read(facts / "facts.json")
     altered.facts = [fact for fact in altered.facts if fact.id != "operand.io_instr.18_13"]
     with pytest.raises(LiftError, match="no compatible ISA/RTL layout"):
         load_target(binding, altered)
@@ -178,3 +240,57 @@ def test_atlas_pinned_vpu_and_accumulator_effects(tmp_path):
     event = next(e for e in refused["events"] if e["seq"] == vpu["seq"])
     assert event["effects"] == {"unknown": "lhs: unresolved or illegal mreg register group"}
     assert compare(refused, lifted)["opportunities"] == []
+
+
+def test_declared_storage_rejects_rtl_with_a_different_bank_count():
+    from merlin.contracts.isa.command_binding import CommandBindingError, load_command_binding
+    from merlin.tools.circt.facts import FactSet
+
+    (directory,) = _env("MERLIN_GEMMINI_FACTS")
+    facts = FactSet.read(directory / "facts.json")
+    spec = DESIGNS / "gemmini/spec"
+    load_command_binding(spec, facts)
+    facts.get("storage.ScratchpadBank.mem").value["banks"] *= 2
+    with pytest.raises(CommandBindingError, match="memory scratchpad.*banks"):
+        load_command_binding(spec, facts)
+
+
+def test_narrow_convolution_without_bias_survives_emission(tmp_path):
+    import json
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement import outlined
+    from merlin.compiler.target.common.loops.scf_commands import read_schedules
+    from merlin.contracts import load_design
+    from merlin.oot.grading import probe
+    from merlin.oot.repository import scaffold
+    from merlin.runtime.artifact import assemble_llvm
+    from merlin.tools.cca import placed
+
+    facts, = _env("MERLIN_GEMMINI_FACTS")
+    spec = DESIGNS / "gemmini/spec"
+    design = load_design(spec)
+    source = Path(__file__).parents[3] / "fixtures/cca/gemmini/window.mlir"
+    module = ir.parse(source.read_text())
+    outlined.stamp(module, {design.name: design.sha256})
+    repo, build, model = tmp_path / "repo", tmp_path / "build", tmp_path / "model.mlir"
+    model.write_text(ir.print_custom(module))
+    scaffold.create(repo, target=design.name, flavor="xdsl", levels=["commands", "isa"],
+                    design=spec, input="merlin.placed")
+    record = probe.compile(repo, model, build, design=spec)
+    stages = {row["level"]: build / row["ir"] for row in record["stages"]}
+    declared = tmp_path / "declared"
+    dispatch, = placed.publish(declared, model, [design], commands=stages["commands"],
+                               target=spec, facts=facts)["dispatches"]
+    window, = json.loads((declared / "opportunities.json").read_bytes())["windows"]
+    assert window["rolling_readout"]["status"] == "refused"
+    assert window["checked_command_route"]["contract"]["seed"] == "zero"
+    assert dispatch["contract"]["operation"] == "conv2d"
+    assert dispatch["contract"]["tensors"][-1]["dtype"] == "i8"
+    schedule = read_schedules(stages["commands"].read_text())[dispatch["routine"]]
+    elf = assemble_llvm(stages["llvm"], build / "device.o", entry=None, parameter_count=None, timeout=120)
+    recovered = api.lift(elf=elf, target=spec, facts=facts, entry=dispatch["routine"], html=False,
+                         compile_dir=build, compile_input=model, out=tmp_path / "lift", shared_only=True,
+                         buffers={f"a{i}": (arg.name, arg.nbytes, None) for i, arg in enumerate(schedule.args)})
+    for key in ("contract", "selected", "tensor_roles"):
+        assert dispatch[key] == recovered["compiler"][key]

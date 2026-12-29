@@ -14,9 +14,9 @@ from test_oot_qualify import BUNDLE
 from tests.assertions import raises
 
 from merlin.common.digest import sha256_file
-from merlin.oot import engines
+from merlin.oot import designs, engines
 from merlin.oot.engines import base
-from merlin.oot.grading import dispatch_trace, host_work, offload, phase, rtlchecks, versions
+from merlin.oot.grading import command_rules, dispatch_trace, host_work, offload, phase, rtlchecks, versions
 from merlin.oot.grading import run as execution
 from merlin.oot.repository import scaffold
 
@@ -88,7 +88,7 @@ def test_only_the_clock_leaves_a_program_not_measured(shell):
     assert [r.passed for r in report.results] == [True, False, None, False, False]
     verdict = execution.verdict(report)
     assert verdict["counts"] == {"passed": 1, "failed": 3, "not_measured": 1}
-    assert verdict["not_measured"] == [names[2]]
+    assert verdict["not_measured"] == [names[2]] and names[2] not in verdict["metrics"]["incorrect"]
     assert f"1/5 programs correct on shell-functional (seed 5); 3 failed, 1 not measured ({names[2]})" in verdict["summary"]
     assert verdict["checks"][2]["passed"] is None and verdict["checks"][2]["detail"].startswith("not measured: ")
     saved = json.loads(json.dumps(report.to_dict()))
@@ -204,7 +204,7 @@ def test_the_host_work_limit_tells_a_stopped_count_from_a_program_that_ended(tmp
 
 def test_a_program_that_ends_early_in_the_command_check_fails_alone(tmp_path, toolchain):
     outcome = execution.Outcome("p", "whole_phase", {}, True, elf=str(tmp_path / "p.elf"))
-    rules = None, SimpleNamespace(opcode=0x7B)
+    rules = command_rules.declared("gemmini", designs.root() / "gemmini")
     phase._check_commands(outcome, rules, _engine(toolchain.script("spike", "exit 0")), toolchain, 5, None)
     assert outcome.passed is False and "did not return" in outcome.detail
 
@@ -227,34 +227,32 @@ def test_a_command_replay_tells_the_clock_from_a_program_that_ended(tmp_path, to
 def compiled(monkeypatch):
     def compile_case(invoke, command, repo, plan, program, source, out, *_):
         (out / "compile.json").write_text("{}")
+        (out / "forward.o").touch()
 
     for module in (offload, rtlchecks):
         monkeypatch.setattr(module, "compile_case", compile_case)
-        monkeypatch.setattr(module, "_grading_artifact", lambda *_: (None, None))
+        monkeypatch.setattr(module, "_grading_artifact", lambda compiled, *_: (compiled / "forward.o", None))
     monkeypatch.setattr("merlin.oot.grading.forbidden.check_binary", lambda *_, **__: "")
 
 
-def test_offload_does_not_call_a_stopped_program_host_work(tmp_path, toolchain, compiled):
+def test_offload_does_not_call_a_stopped_program_host_work(tmp_path, toolchain, compiled, monkeypatch):
+    monkeypatch.setattr(execution, "select", lambda *_, **__: None)
+    monkeypatch.setattr(dispatch_trace, "product_trace", lambda job, *_, **__: setattr(job.outcome, "passed", True))
     toolchain.script("spike", HANG)
     report = offload.offload(make_compiler(tmp_path / "r"), count=1, seed=3, out=tmp_path / "o", tools=toolchain,
                              timeout_s=0.5)  # fmt: skip
     verdict = offload.verdict(report)
     assert not verdict["passed"] and verdict["counts"] == {"passed": 0, "failed": 0, "not_measured": 1}
-    assert verdict["checks"][0]["detail"].startswith("not measured: ") and "1 not measured" in verdict["summary"]
+    assert "not measured: spike reached" in verdict["checks"][0]["detail"] and "1 not measured" in verdict["summary"]
 
 
-@pytest.mark.parametrize("body,passes", [(HANG, False), ("exit 0", True)])
-def test_a_stopped_trace_never_passes_the_rtl_gate(tmp_path, toolchain, compiled, body, passes):
-    """A trace that ends without ``forward`` stays "not run", which another tier reports; the clock blocks the gate."""
-    from test_oot_rtlchecks import CIRCT
-
+@pytest.mark.parametrize("body,stopped", [(HANG, True), ("exit 0", False)])
+def test_a_missing_trace_never_passes_the_rtl_gate(tmp_path, toolchain, compiled, body, stopped):
     toolchain.script("spike", body)
-    facts = tmp_path / "facts"
-    facts.mkdir()
-    (facts / "facts.json").write_text(json.dumps(CIRCT))
-    report = rtlchecks.rtl_checks(make_compiler(tmp_path / "r"), count=1, seed=3, out=tmp_path / "o", facts=facts,
+    report = rtlchecks.rtl_checks(make_compiler(tmp_path / "r"), count=1, seed=3, out=tmp_path / "o",
                                   tools=toolchain, timeout_s=0.5)  # fmt: skip
     (program,) = [r.program for r in report.results]
     verdict = rtlchecks.gated(rtlchecks.verdict(report), ("fence_before_return",))
-    assert verdict["passed"] is passes and verdict["not_measured"] == ([] if passes else [program])
-    assert (f"not measured: {program}" in verdict["summary"]) is not passes
+    assert not verdict["passed"] and [c["passed"] for c in verdict["checks"]] == [None if stopped else False]
+    assert verdict["not_measured"] == ([program] if stopped else [])
+    assert (f"not measured: {program}" in verdict["summary"]) is stopped

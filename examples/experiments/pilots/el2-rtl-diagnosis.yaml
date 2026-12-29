@@ -1,0 +1,15 @@
+# Add CIRCT facts and performance diagnosis, without expert kernels.
+experiment: levels
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - level: 2
+    run: informed
+    with: [circt]
+    feedback: [diagnosis]
+    feedback_level: performance
+cpu_budget: 15
+authoring_seconds: 1800
+repeats: 1
+output: {version: 3}

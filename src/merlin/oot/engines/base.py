@@ -9,6 +9,7 @@ to a target (which binaries, plusargs, memory map, bitstream) comes from the dec
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -18,6 +19,7 @@ from threading import Event, Timer
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from merlin.common import cpu_pool
+from merlin.infra import phase_usage
 
 if TYPE_CHECKING:
     from merlin.oot.engines.declarations import Option
@@ -26,6 +28,8 @@ if TYPE_CHECKING:
 #: What an engine's cycle counts mean, cheapest first; a design's ``sims/<level>.json`` per level.
 FIDELITIES = ("functional", "cycle-approx", "cycle-accurate", "fpga-sim")
 MARKER = "merlin-oot-run"
+#: The harness exits with this status, and prints nothing, when the program overran its stack.
+STACK_OVERRUN_EXIT = 3
 #: How much of an engine's report file a profile keeps.
 REPORT_CHARS = 4000
 
@@ -84,6 +88,8 @@ class Outcome:
     pruned: bool = False
     # The outcome is an earlier run's: same compiler tree, program, engine build and harness (see _identity).
     reused: bool = False
+    # What the program's multiplications take on one matrix unit that never waits (see Design.peak_multiplications).
+    peak_cycles: int | None = None
 
 
 @dataclass
@@ -142,6 +148,10 @@ class Engine:
         with cap, cpu_pool.slot(cpus, priority=priority, label=label):
             yield
 
+    def check_available(self, tools: Tools | None) -> None:
+        """Validate local dependencies before the experiment has linked a program."""
+        self.command(tools, Path("forward.elf"))
+
     def command(self, tools: Tools | None, elf: Path, *, isa: str | None = None) -> list[str]:
         """The command that runs ``elf``; raises ToolsMissing when this host lacks the engine."""
         raise NotImplementedError
@@ -167,12 +177,13 @@ class Engine:
         outcome.profile.pop("timeout_s", None)
         try:
             command = self.command(tools, job.elf, isa=job.isa)
-            proc = subprocess.run(command, cwd=job.dest, capture_output=True, text=True, errors="replace",
-                                  timeout=timeout_s, stdin=subprocess.DEVNULL, env=self.env(job))  # fmt: skip
+            proc = phase_usage.run("simulate", command, cwd=job.dest, text=True,
+                                  encoding="utf-8", errors="backslashreplace", timeout=timeout_s,
+                                  stdin=subprocess.DEVNULL, env=self.env(job))  # fmt: skip
         except subprocess.TimeoutExpired as exc:
             # TimeoutExpired exposes captured bytes even with text=True.
             streams = (exc.stdout, exc.stderr)
-            log = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+            log = "".join(part.decode(errors="backslashreplace") if isinstance(part, bytes) else part or ""
                           for part in streams)
             (job.dest / f"{self.name}.log").write_text(log)
             outcome.passed, outcome.cycles = None, None
@@ -181,21 +192,25 @@ class Engine:
             return
         log = proc.stdout + proc.stderr
         (job.dest / f"{self.name}.log").write_text(log)
-        outcome.passed, outcome.cycles, outcome.detail = read_result(log, proc.returncode, self.name)
+        outcome.passed, outcome.cycles, outcome.detail = read_result(
+            log, proc.returncode, self.name, failure_markers=self.option.run.get("failure_markers", ()))
         outcome.profile.update(self.profile(job, log))
 
     def profile(self, job: Job, log: str) -> dict[str, Any]:
         """Measurements beyond the harness's cycle count, from the engine's output.
 
         By default: the text of the report file the declaration's ``run.report`` names in the job's
-        directory (a timing model's summary), capped at :data:`REPORT_CHARS`.
+        directory (a timing model's summary), capped at :data:`REPORT_CHARS`, and the busy cycles that
+        ``run.busy`` reads out of it (unit name to a pattern whose first group is the count).
         """
         name = self.option.run.get("report")
         path = job.dest / str(name) if name else None
         if path is None or not path.is_file():
             return {}
         text = path.read_text(errors="replace")
-        return {"report": text[:REPORT_CHARS], "report_path": str(path)}
+        busy = {unit: int(found[1]) for unit, pattern in (self.option.run.get("busy") or {}).items()
+                if (found := re.search(pattern, text))}
+        return {"report": text[:REPORT_CHARS], "report_path": str(path), **({"busy_cycles": busy} if busy else {})}
 
     # ---- pinning (merlin.oot.engines.declarations) ----
 
@@ -237,12 +252,15 @@ def run_limits(run: dict[str, Any], where: str = "run") -> tuple[int | None, int
 WRONG = "output elements wrong"  # After their number, at the start of the detail of a program that computed other values.
 
 
-def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool, int | None, str]:
+def read_result(log: str, returncode: int, engine: str = "engine", *, failure_markers=()) -> tuple[bool, int | None, str]:
     """(passed, cycles, detail) from the harness's output and the engine's exit status."""
     result = None
     first = None
     damage = []
     for line in log.splitlines():
+        for failure in failure_markers:
+            if failure in line:
+                return False, None, f"{engine} reported {failure}"
         _, marker, record = line.partition(f"{MARKER} ")
         if not marker:
             continue
@@ -255,12 +273,15 @@ def read_result(log: str, returncode: int, engine: str = "engine") -> tuple[bool
             words = mismatches.split(maxsplit=1)
             if separator and cycles.isdecimal() and words and words[0].isdecimal():
                 result = int(cycles), int(words[0])
+    if result is None and returncode == STACK_OVERRUN_EXIT:
+        return False, None, "the program overran its 128 KiB stack; put large buffers in static storage"
     if result is None:
         tail = " | ".join(line.strip() for line in log.strip().splitlines()[-3:])
         return False, None, f"{engine} exit {returncode} with no result (a trap, hang or crash): {tail}"
     cycles, bad = result
     if bad:
-        wrong = [f"{bad - len(damage)} {WRONG}; first: {first or '?'}"] if bad > len(damage) else []
+        what = "failed output checks" if first and first.startswith("float tensor ") else WRONG
+        wrong = [f"{bad - len(damage)} {what}; first: {first or '?'}"] if bad > len(damage) else []
         return False, cycles, "; ".join([*wrong, *(f"the program {what}" for what in damage)])
     if returncode != 0:
         return False, cycles, f"{engine} exit {returncode} after a correct result"

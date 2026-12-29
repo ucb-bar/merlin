@@ -31,3 +31,10 @@ def test_derived_recipe_admission():
     assert admit_recipe(ats, {**floating, "scale": True})
     assert admit_recipe(ats, {"operand_dtype": "f8E4M3FN"})
     assert not admit_recipe(gs, recipe(gemmini, "matmul", workload="tiny_llama", calibration_count=2))
+    interlayer = recipe(gemmini, "matmul", calibration_count=1024, integer_interlayer=True)
+    assert not admit_recipe(gs, interlayer)
+    # A network whose padded windows read a stored sum keeps rectified values unshifted.
+    assert not admit_recipe(gs, recipe(gemmini, "matmul", calibration_count=1024, integer_interlayer=True, rectified_zero=0))
+    wrong_interlayer = deepcopy(interlayer)
+    wrong_interlayer["interlayer"]["rectified_zero"] = -64
+    assert admit_recipe(gs, wrong_interlayer)

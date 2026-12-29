@@ -189,7 +189,7 @@ def test_a_program_without_output_elements_may_do_no_host_work():
 
 def test_the_task_states_the_limits_that_the_design_sets():
     gemmini = designs.root() / "gemmini"
-    task = (gemmini / "experiments/compiler/task.md").read_text()
+    task = (gemmini.parents[1] / "experiments/gemmini/functional/task.md").read_text()
     stated = limits(load_design(gemmini / "spec"))
     assert (f"at most {stated.arithmetic_per_element} arithmetic operation, of which at most "
             f"{stated.float_per_element} floating-point") in task

@@ -1,0 +1,30 @@
+# Cross access to schedule checks with library access on the same generated compiler.
+experiment: library
+start: generated
+compiler:
+  hardware_control: forbidden
+development:
+  - matmul:48x96x80
+  - matmul:1x1536x96
+  - matmul:1x160x900
+  - matmul:96x64x256
+  - matmul:200x512x64
+  - matmul:640x384x160
+held_out:
+  - matmul:80x80x80
+  - matmul:1x1100x200
+  - matmul:1x300x700
+  - matmul:8x900x24
+  - matmul:47x64x300
+  - matmul:300x640x48
+  - matmul:130x130x130
+  - matmul:512x768x96
+configurations:
+  - {level: 2, with: [ablation], feedback_level: profile}
+  - {level: 2, with: [ablation, schedule], feedback_level: profile}
+  - {level: 2, with: [ablation, transformations], run: library, feedback: [library], feedback_level: profile}
+  - {level: 2, with: [ablation, schedule, transformations], run: library, feedback: [library], feedback_level: profile}
+cpu_budget: 15
+authoring_seconds: 1800
+repeats: 1
+output: {version: 4}

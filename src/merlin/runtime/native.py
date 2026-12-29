@@ -28,6 +28,7 @@ from merlin.oot.repository.manifest import PLACED_INPUTS, load
 from merlin.runtime.toolchain import Tools, host_link_inputs
 
 from .abi import signature
+from .packing import fold_weight_concats
 from .artifact import link_input
 from .host_calls import finish_host_graph
 from .host_phase import compile_host, phase_placement
@@ -75,12 +76,15 @@ def _phase_input(module, source: Path, *, placed_context=None, designs=(), diale
 
 
 
-def _phase_provenance(input_text, native_text, *, source):
+def _phase_provenance(input_text, native_text, *, source, packs=()):
     """Bind the native ABI entry to the placed payload and its upstream passes."""
     before, after = sha256_text(input_text), sha256_text(native_text)
     if before == after:
         return None
-    return {"kind": "native_phase_entry", "source": source, "placed_sha256": before, "native_sha256": after}
+    record = {"kind": "native_phase_entry", "source": source, "placed_sha256": before, "native_sha256": after}
+    if packs:
+        record["weight_packs_sha256"] = canonical_sha256([asdict(pack) for pack in packs])
+    return record
 
 
 def _artifact(out, path, *, sha256=None):
@@ -114,7 +118,8 @@ def _assembly(out, bundle, session, phases, placements, compilation, inputs):
         entries.append({"name": phase.name, "symbol": f"merlin_phase_{i}", "repeat": placement["repeat"],
                         "abi": "merlin.c", "parameters": [asdict(param) for param in phase.parameters],
                         "argument_kinds": [argument.kind for argument in captured.arguments],
-                        "input_layouts": list(phase.layouts.values()), **generated,
+                        "input_layouts": list(phase.layouts.values()),
+                        "weight_packs": [asdict(pack) for pack in phase.packs], **generated,
                         "link_input": _artifact(out, phase.artifact, sha256=link_input_sha256),
                         "linked_object": _artifact(out, obj)})
 
@@ -281,6 +286,9 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                     values["context"] = str(directory / "context.json")
             else:
                 module = program.module
+            packs = ()
+            if placed_input and manifest.outlined_dispatches:
+                packs = fold_weight_concats(module, admitted.programs[i])
             text, context_file = _phase_input(
                 module, source,
                 placed_context=context if report is not None and manifest.outlined_dispatches else None,
@@ -291,7 +299,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 values["context"] = str(context_file)
                 schedule_sha256 = file_sha256(source.with_name(program_schedule.FILENAME))
             if lowering is not None:
-                input_adapter = _phase_provenance(placed_text, text, source=placed_source.relative_to(out).as_posix())
+                input_adapter = _phase_provenance(placed_text, text, source=placed_source.relative_to(out).as_posix(),
+                                                  packs=packs)
             params = signature(text, dialects=dialects)
             if host:
                 stack_limit = HOST_STACK_BUFFER_LIMIT if manifest is None else None
@@ -322,7 +331,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 artifact = link_input(compiled, record, parameter_count=len(params), target_triple=host_profile.target_triple,
                                       object_flags=host_profile.object_flags,
                                       compatible_triples=host_profile.compatible_triples)
-            phases.append(CompiledPhase(program.name, artifact, params, layouts))
+            phases.append(CompiledPhase(program.name, artifact, params, layouts, packs))
             compilation.append((source, sha256_text(text), schedule_sha256))
         host = any(p["executor"] == "host" for p in placements)
         shared_host = manifest is not None and manifest.host_compilation == "merlin"

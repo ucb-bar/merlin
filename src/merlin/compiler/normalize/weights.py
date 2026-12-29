@@ -5,20 +5,35 @@ function argument. When an argument is a parameter, buffer or constant and every
 is a transpose with one permutation, the argument takes the transposed type, the
 transposes are removed, and the layout is recorded so the binding applies it to
 the stored tensor. The program computes the same values from the same bytes.
+
+A convolution captured as a product reads ``flatten(W).T`` instead: its filters are the
+leading axes of ``W`` and the product wants them last. Moving those axes to the end of the
+stored tensor leaves only the reshape.
+
+A captured convolution reads its filters first, ``FCHW``. They are stored last, ``HWCF``, as a
+product over the window reads them, and the program keeps the transpose that names ``FCHW``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import prod
 from typing import Any
 
 import numpy as np
-from xdsl.dialects.builtin import TensorType
-from xdsl.rewriter import Rewriter
+from xdsl.dialects import tensor
+from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, IntegerAttr, TensorType, i64
+from xdsl.dialects.linalg.ops import TransposeOp
+from xdsl.rewriter import InsertPoint, Rewriter
+
+from merlin.compiler.frontend import ir
 
 #: Argument kinds bound from the bundle's stored weights when the program is built. Session
 #: bindings, which carry one program's results into another, only target ``input`` arguments.
 STORED = ("parameter", "buffer", "constant")
+
+#: The stored axes of ``FCHW`` filters, and the transpose that reads them back.
+FILTERS_LAST, FILTERS_FIRST = (2, 3, 1, 0), (3, 2, 0, 1)
 
 
 @dataclass(frozen=True)
@@ -57,6 +72,8 @@ def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, s
         permutation = permutations.pop()
         if permutation == tuple(range(len(permutation))):
             continue
+        if permutation == FILTERS_FIRST and all(_only_filters(u.results[0]) for u in users):
+            continue  # already stored as the convolution's product reads them
         stored = arg.type
         bound = TensorType(stored.element_type, [stored.get_shape()[p] for p in permutation])
         if any(u.results[0].type != bound for u in users):
@@ -69,7 +86,73 @@ def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, s
             Rewriter.erase_op(user)
         layouts.append(WeightLayout(index, names.get(index, ""), permutation, tuple(stored.get_shape()),
                                     tuple(bound.get_shape())))
-    return layouts
+    by_argument = {layout.argument: layout for layout in layouts}
+    for arg in list(function.body.block.args):
+        if kinds.get(arg.index) not in STORED or (found := _flattened_transposes(arg)) is None:
+            continue
+        leading, transposes = found
+        shape = arg.type.get_shape()
+        rotation = (*range(leading, len(shape)), *range(leading))
+        index, element = arg.index, arg.type.element_type
+        function.replace_argument_type(index, TensorType(element, [shape[axis] for axis in rotation]), Rewriter())
+        arg = function.body.block.args[index]
+        for transpose in transposes:
+            result = transpose.results[0]
+            group = ArrayAttr([ArrayAttr([IntegerAttr(axis, i64) for axis in range(len(shape))])])
+            flat = tensor.CollapseShapeOp.create(operands=[arg], result_types=[TensorType(element, [prod(shape)])],
+                                                 properties={"reassociation": group})
+            pair = ArrayAttr([ArrayAttr([IntegerAttr(axis, i64) for axis in range(2)])])
+            view = tensor.ExpandShapeOp(flat.results[0], [], pair, result.type.get_shape(), result.type)
+            Rewriter.replace_op(transpose, [flat, view])
+        earlier = by_argument.get(index)
+        stored_shape = earlier.stored_shape if earlier else tuple(shape)
+        permutation = tuple(earlier.permutation[axis] for axis in rotation) if earlier else rotation
+        by_argument[index] = WeightLayout(index, names.get(index, ""), permutation, stored_shape,
+                                          tuple(arg.type.get_shape()))
+    for arg in list(function.body.block.args):
+        if kinds.get(arg.index) not in STORED or not _only_filters(arg):
+            continue
+        index, read, users, earlier = arg.index, arg.type, list(arg.uses), by_argument.get(arg.index)
+        shape = tuple(read.get_shape())
+        bound = tuple(shape[axis] for axis in FILTERS_LAST)
+        function.replace_argument_type(index, TensorType(read.element_type, bound), Rewriter())
+        empty = tensor.EmptyOp([], read)
+        view = TransposeOp(function.body.block.args[index], empty.tensor,
+                           DenseArrayBase.from_list(i64, FILTERS_FIRST), read)
+        Rewriter.insert_op([empty, view], InsertPoint.at_start(function.body.block))
+        for use in users:
+            use.operation.operands[use.index] = view.results[0]
+        permutation = tuple(earlier.permutation[axis] for axis in FILTERS_LAST) if earlier else FILTERS_LAST
+        by_argument[index] = WeightLayout(index, names.get(index, ""), permutation,
+                                          earlier.stored_shape if earlier else shape, bound)
+    return [by_argument[index] for index in sorted(by_argument)]
+
+
+def _only_filters(value) -> bool:
+    """Whether captured convolutions, which read ``FCHW`` filters, are the only readers of ``value``."""
+    return bool(value.uses) and all(
+        use.index == 1 and len(value.type.get_shape()) == 4 and ir.integer_contraction(use.operation)
+        for use in value.uses)
+
+
+def _flattened_transposes(arg) -> tuple[int, list[Any]] | None:
+    """The transposes that are the only readers of ``arg`` as a matrix of its leading and trailing axes."""
+    shape = arg.type.get_shape()
+    views, transposes = [use.operation for use in arg.uses], []
+    while views:
+        view = views.pop()
+        if view.name not in ("tensor.collapse_shape", "tensor.expand_shape") or not view.results[0].uses:
+            return None
+        for use in view.results[0].uses:
+            if use.operation.name != "linalg.transpose":
+                views.append(use.operation)
+            elif use.index == 0 and _permutation(use.operation) == (1, 0):
+                transposes.append(use.operation)
+            else:
+                return None
+    rows = {transpose.operands[0].type.get_shape()[0] for transpose in transposes}
+    leading = next((axis for axis in range(1, len(shape)) if {prod(shape[:axis])} == rows), None)
+    return None if leading is None else (leading, transposes)
 
 
 def bind_layouts(layouts: list[WeightLayout], arguments: list[Any]) -> list[Any]:

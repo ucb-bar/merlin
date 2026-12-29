@@ -124,6 +124,39 @@ def publish_boundary_coverage(numerical):
         write_boundary_coverage(found, path.parent)
 
 
+def _connected_inputs(graph, replayed, arguments, results):
+    """Require each live port exactly once, with a producer available at its use."""
+    rows = graph["sections"]
+    order = [s["index"] for s in rows]
+    if (not results or not rows or len(order) != len(set(order))
+            or order != [s["index"] for s in replayed]):
+        raise ValueError("missing, duplicate or reordered section execution")
+    inputs = {i: {} for i in order}
+    position = {i: n for n, i in enumerate(order)}
+    returned = set()
+    for edge in graph["edges"]:
+        source = edge["producer"]
+        earlier = -1
+        if "section" in source:
+            earlier = position.get(source["section"], -1)
+            if earlier < 0 or not 0 <= source["port"] < rows[earlier]["outputs"]:
+                raise ValueError("invalid section output")
+        elif not 0 <= source.get("argument", -1) < arguments:
+            raise ValueError("missing phase input or unsupported host glue")
+        for port in edge["consumers"]:
+            i, k = port["section"], port["port"]
+            if position.get(i, -1) <= earlier or k in inputs[i]:
+                raise ValueError("duplicate or unavailable section input")
+            inputs[i][k] = source
+        for k in edge["returns"]:
+            if k in returned:
+                raise ValueError("duplicate phase return")
+            returned.add(k)
+    if returned != set(range(results)) or any(set(inputs[s["index"]]) != set(range(s["inputs"])) for s in rows):
+        raise ValueError("incomplete phase boundary")
+    return inputs
+
+
 def replay_interfaces(parent, folder):
     """Run the saved interfaces on the original phase inputs and live producer outputs."""
     parent, folder = Path(parent), Path(folder)
@@ -135,11 +168,9 @@ def replay_interfaces(parent, folder):
         raise ValueError("phase or section bundle differs from the PyTorch replay")
     parent_program = load_bundle(parent).program(graph["program"])
     phase = load_program(parent, parent_program.name, io_only=True)
-    inputs = {s["index"]: {} for s in graph["sections"]}
-    for edge in graph["edges"]:
-        for port in edge["consumers"]:
-            inputs[port["section"]][port["port"]] = edge["producer"]
-
+    if not replay["ok"]:
+        raise ValueError("upstream phase replay failed")
+    inputs = _connected_inputs(graph, replay["replayed_sections"], len(phase.arguments), len(phase.goldens))
     live = {}
 
     def value(source):
@@ -182,6 +213,8 @@ def replay_interfaces(parent, folder):
                    for row in receipt["normalized"]["weight_layouts"]]
         module = reference.parse(interface.read_text(), dialects=bundle.dialects)
         live[index] = reference.evaluate(module, bind_layouts(layouts, data.arguments))
+        if not live[index] or len(live[index]) != graph["sections"][len(sections)]["outputs"]:
+            raise ValueError("interface output arity differs from the phase boundary")
         sections.append({"index": index, "interface_sha256": sha256,
                          "outputs": [check(actual, expected)
                                      for actual, expected in zip(live[index], data.goldens, strict=True)]})

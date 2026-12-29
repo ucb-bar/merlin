@@ -1,4 +1,8 @@
-Merlin tools `design_inspect` and `design_generate` read a public design description: the directory with `sw.py` (software interface and tile mappings), `nums.py` (numerical behavior), `isa.py` (instructions) and `app.py` (application requirements).
+The study supplies the selected design to the broker. Call `design_inspect()` to
+read the target summary, memory limits, mappings and matrix test names under
+`cases`. Use `design_generate(case=..., out=...)` for one of those cases.
+The output directory receives `program.mlir` and `test.json` with concrete
+`inputs` and exact `expected` outputs from the declared arithmetic.
 
-- `design_inspect(spec)` validates the four files and prints a summary, including the matrix-product case names under `cases`. Start here to learn the design's tiling, formats and limits.
-- `design_generate(spec, case, out)` writes `program.mlir` and `test.json` for one named case. `test.json` holds concrete `inputs` and the exact `expected` outputs, computed with the design's declared arithmetic, so you can check your own work against it.
+Only pass `spec` when the tool schema requires it. Use the supplied design's
+`spec/` directory containing `isa.py`, `nums.py`, `sw.py` and `app.py`.

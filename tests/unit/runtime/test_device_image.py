@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,6 +109,48 @@ def test_link_predeclared_multiple_images_checks_source_and_leaves_host_external
         device_image.link_runtime_calls(module, bindings, destination, design=design)
 
 
+def test_link_verifies_equal_slices_once_and_checks_each_image(compiled, tmp_path, monkeypatch):
+    from merlin.compiler.frontend import ir
+
+    design, interface, receipt = compiled
+    copy = tmp_path / "copy"
+    shutil.copytree(receipt.parent, copy / "compiled")
+    images = {"first": (interface, receipt),
+              "second": (shutil.copy(interface, copy / "interface.mlir"), copy / "compiled/compile.json")}
+    verified, verify = [], device_image._verified_entry
+    monkeypatch.setattr(device_image, "_verified_entry",
+                        lambda payload, design: verified.append(payload) or verify(payload, design))
+
+    def link(second="tensor<1xi8>"):
+        verified.clear()
+        module = ir.parse(f"""module {{
+          func.func private @first(tensor<1xi8>) -> tensor<1xi8>
+          func.func private @second({second}) -> {second}
+          func.func @forward(%a: tensor<1xi8>, %b: {second}) -> (tensor<1xi8>, {second}) {{
+            %c = func.call @first(%a) : (tensor<1xi8>) -> tensor<1xi8>
+            %d = func.call @second(%b) : ({second}) -> {second}
+            return %c, %d : tensor<1xi8>, {second}
+          }}
+        }}""")
+        device_image.link_runtime_calls(module, images, tmp_path / "linked.mlir", design=design)
+        return (tmp_path / "linked.mlir").read_text()
+
+    text = link()
+    assert '"compiled/compile.json"' in text and '"copy/compiled/compile.json"' in text
+    assert verified == [interface.read_bytes()]
+    with raises(ValueError, contains="interface type differs from the declaration for @second"):
+        link(second="tensor<2xi8>")
+    abi = copy / "compiled/abi.json"
+    abi.write_bytes(abi.read_bytes() + b" ")
+    with raises(ValueError, contains="ABI differs from the compile receipt"):
+        link()
+    abi.write_bytes(abi.read_bytes()[:-1])
+    images["second"][0].write_text(interface.read_text() + "\n")
+    with raises(ValueError, contains="different MLIR interface"):
+        link()
+    assert len(verified) == 2
+
+
 def test_compiled_host_call_waits_for_image_and_preserves_result_order(compiled, tmp_path):
     design, interface, receipt = compiled
     linked = tmp_path / "linked.mlir"
@@ -213,3 +256,22 @@ def test_image_binder_requires_explicit_async_and_falls_back_for_unsupported_ima
     bind = image_binder("unused", design=design, async_queue=queue)
     with raises(ValueError, contains="different queue"):
         link_image_calls(linked, design=design, bind=bind)
+
+
+def test_program_artifact_preserves_image_and_abi(compiled, tmp_path):
+    from merlin.oot.artifacts import export
+
+    design, interface, receipt = compiled
+    record = json.loads(receipt.read_bytes())
+    record.update(stages=[], passes=[])
+    record["device_image"].update(format="raw-le32", word_count=1)
+    receipt.write_text(json.dumps(record))
+    out = tmp_path / "published"
+    export(out, build=receipt.parent, design=design, placed=interface)
+    emission = out / "11-emission"
+    assert json.loads((emission / "program.json").read_bytes())["execution"] == "device"
+    for name in ("program.bin", "abi.json"):
+        assert (emission / name).read_bytes() == (receipt.parent / name).read_bytes()
+    (receipt.parent / "program.bin").write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="differs"):
+        export(tmp_path / "wrong", build=receipt.parent, design=design)

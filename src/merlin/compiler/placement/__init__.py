@@ -16,6 +16,8 @@ The choice among legal alternatives is the plan's (``merlin.plan``, ``placement`
      "prefer": "largest",             # or "smallest": how many operations a dispatch absorbs
      "shared_operands": false,        # merge two bare products that retain one operand
      "bound_tiles": "device",        # select "host" to use verified host bodies by default
+     "shared_tiles": false,           # give equal bound tiles of straight code one definition
+     "trace_origins": false,          # name on a fused or shared operation every site that came into it
      "sites": {"matmul_7": "host", "matmul_9": {"unit": "unit_a", "variant": 0}}}
 
 A plan can only choose from the menu; any other choice is refused. Float contractions are
@@ -32,7 +34,8 @@ from merlin.compiler.frontend import ir
 HOST = "host"
 PREFERENCES = ("largest", "smallest")
 TRIAL_PRIORITIES = ("round_robin", "device_first")
-PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic", "bound_tiles", "conditional", "loops", "tensor_loops"}
+PLACEMENT_KEYS = {"units", "prefer", "shared_operands", "sites", "automatic", "bound_tiles", "conditional", "loops", "tensor_loops",
+                  "shared_tiles", "trace_origins"}
 
 
 class PlacementError(ValueError):
@@ -43,7 +46,7 @@ class PlacementError(ValueError):
 class Site:
     site: str
     op: int
-    kind: str  # integer | float | bound_tile | elementwise | region
+    kind: str  # integer | float | bound_tile | elementwise | move | region
     shape: list[int]
     alternatives: list[dict[str, Any]] = field(default_factory=list)
     unit: str = HOST
@@ -110,8 +113,9 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         raise PlacementError(f"prefer must be one of {PREFERENCES}")
     if type(plan.get("shared_operands", False)) is not bool:
         raise PlacementError("shared_operands is true or false")
-    if any(type(plan.get(key, False)) is not bool for key in ("conditional", "loops", "tensor_loops")):
-        raise PlacementError("conditional, loops and tensor_loops are true or false")
+    if any(type(plan.get(key, False)) is not bool
+           for key in ("conditional", "loops", "tensor_loops", "shared_tiles", "trace_origins")):
+        raise PlacementError("conditional, loops, tensor_loops, shared_tiles and trace_origins are true or false")
     if not isinstance(plan.get("sites", {}), dict):
         raise PlacementError("sites maps a site name to 'host' or {unit, variant}")
     bound_tiles = plan.get("bound_tiles", "device")
@@ -148,8 +152,8 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
 
 
 def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, benchmark=None,
-          identity=None, dialects=(), tile_recipe=None, supports_region=None, outlined=False) -> Placement:
-    """Place contractions and bound tiles, and in an outlined program elementwise and declared linear regions."""
+          identity=None, dialects=(), tile_recipe=None, supports_region=None, elementwise=False) -> Placement:
+    """Place contractions, bound tiles, admitted scalar regions and declared linear regions in a normalized program."""
     from merlin.compiler.discovery import discover
     from merlin.compiler.discovery.regions import linear_regions
     from merlin.compiler.interface.tiles import source_tiles
@@ -171,15 +175,20 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         bound[position] = attrs
         if supports_host(design, attrs["mapping"]):
             host_tiles.add(position)
-    discovered = [(design, discover(design, module, regions_only=True)) for design in designs]
+    discovered = [(design, discover(design, module, regions_only=True, limit=None)) for design in designs]
+    moved = [row["ops"] for _, report in discovered for row in report.get("moves", ()) if elementwise]
+    move_regions, claimed = {row[-1] for row in moved}, {i for row in moved for i in row}
+    for _, report in discovered:  # An operation of a marked region belongs to no other candidate.
+        for key in {"regions", "elementwise", "direct_convolutions", "grouped_products"} & report.keys():
+            report[key] = [row for row in report[key] if claimed.isdisjoint(row["ops"])]
     scalar_regions = ({row["ops"][-1] for _, report in discovered for row in report.get("elementwise", ())}
-                      if outlined else set())
+                      if elementwise else set())
     by_name = {design.name: design for design in designs}
     linear = (linear_regions([by_name[unit] for unit in plan["units"]], ops, [report for _, report in discovered],
-                             supports_region) if outlined else {})
+                             supports_region) if elementwise else {})
     linear_roots = sorted(row["ops"][-1] for rows in linear.values() for row in rows)
     indices = [i for i, op in enumerate(ops)
-               if i in bound or i in integer or i in scalar_regions or ir.float_contraction(op)]
+               if i in bound or i in integer or i in scalar_regions or i in move_regions or ir.float_contraction(op)]
     indices += linear_roots
     site_name = _site_names(ops, indices)
     sites = {}
@@ -187,8 +196,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     menus: dict[int, dict[str, list[dict[str, Any]]]] = {i: {} for i in indices}
     for i in indices:
         op = ops[i]
-        if i in scalar_regions or i in linear_roots:
-            kind = "elementwise" if i in scalar_regions else "region"
+        if i in scalar_regions or i in move_regions or i in linear_roots:
+            kind = "region" if i in linear_roots else "move" if i in move_regions else "elementwise"
             sites[i] = Site(site_name[i], i, kind, list(op.results[0].type.get_shape()))
         else:
             kind = "bound_tile" if i in bound else "integer" if i in integer else "float"
@@ -204,7 +213,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                 menus[i][attrs["unit"]] = [region]
             elif attrs["unit"] in plan["units"]:
                 refusals.append({"code": "backend_capability", "unit": attrs["unit"], "ops": [i],
-                                 "sites": [site_name[i]], "mapping": attrs["mapping"], "parameters": {}})
+                                 "sites": [site_name[i]], "kind": "bound_tile",
+                                 "mapping": attrs["mapping"], "parameters": {}})
     pairs: list[tuple[str, dict[str, Any]]] = []
     stacks = []
     reasons: dict[int, dict[str, list[str]]] = {}  # site -> unit -> distinct refusal codes
@@ -220,6 +230,13 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
                 if supports_region is None or supports_region(region):
                     yield region
                 else:
+                    # Discovery can reject an optional epilogue while the raw product is legal.
+                    # Tell the author when the backend excluded that legal route.
+                    for i in region["ops"]:
+                        if i in site_name:
+                            codes = reasons.setdefault(i, {}).setdefault(design.name, [])
+                            if "backend_capability" not in codes:
+                                codes.insert(0, "backend_capability")
                     refusals.append({"code": "backend_capability", "unit": design.name, "ops": region["ops"],
                                      "sites": [site_name[i] for i in region["ops"] if i in site_name],
                                      "mapping": region["mapping"], "parameters": region["parameters"]})
@@ -234,8 +251,8 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
             menus[root].setdefault(design.name, []).append(region)
         for region in admitted(found.get("direct_convolutions", ())):
             menus[region["ops"][0]].setdefault(design.name, []).append(region)
-        if outlined:
-            for region in admitted([*found.get("elementwise", ()), *linear.get(design.name, ())]):
+        if elementwise:
+            for region in admitted((*found.get("elementwise", ()), *found.get("moves", ()), *linear.get(design.name, ()))):
                 menus[region["ops"][-1]].setdefault(design.name, []).append(region)
     for index, site in sites.items():
         site.alternatives = [
@@ -327,7 +344,12 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         return result
 
     from .automatic import select
-    return select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
+    from merlin.compiler.discovery.connections import connections, uncovered_reductions
+
+    placed = select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
+    placed.search["source_connections"] = connections(ops, sites, discovered, supports_region)
+    placed.search["host_reductions"] = uncovered_reductions(ops, placed.search)
+    return placed
 
 
 __all__ = ["HOST", "Placement", "PlacementError", "Site", "place"]

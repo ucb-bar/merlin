@@ -6,6 +6,7 @@ its verdict is filled in (and ``verdict.json`` written) when the grade finishes.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 from merlin.agent.codex.transcript import write_json
@@ -39,6 +40,7 @@ class Record:
                 error=outcome.error,
                 notes=dict(ctx.notes),
                 grade_s=ctx.grade_s,
+                graded_at=time.time() if verdict is not None else None,
                 tool_calls=dict(outcome.tool_calls),
                 helper_threads=outcome.helper_threads,
                 usage_complete=outcome.usage is not None and outcome.usage_complete,

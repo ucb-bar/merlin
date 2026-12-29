@@ -1,7 +1,7 @@
 """MX-Gemmini's stores, LOOP_WS and LOOP_CONV_WS footprints and unroll counts against the RTL's unrolling FSMs.
 
-The reference below transliterates gemmini-mx 573c801c for its 16-lane E3M2 configuration
-(MxGemminiRocketConfig): the store units of LoopMatmul.scala (LoopMatmulStC, LoopMatmulStCSpad), its
+The reference below transliterates gemmini 6ef699ba (MxGen 0fe52bc6) for its 16-lane E3M2 configuration
+(MxGemminiRocketConfig): the store units of LoopMatmul.scala (LoopMatmulStC, LoopMatmulStCSpadMx), its
 load, execute, scale-load (LdS) and codebook-load (LdL) units, LoopConv.scala's store unit, and the
 store path below them: StoreController.scala pairs accumulator rows by the store's mode tag and
 WriteReqExpander (Scratchpad.scala) writes one 64-byte BF16 beat per row request, and a second one
@@ -11,17 +11,16 @@ bytes and the same number of commands.
 """
 
 import itertools
-import json
 from pathlib import Path
 
 import pytest
 
-from tests.assertions import raises
-
 from merlin.contracts.io import load_design
+from merlin.contracts.isa.command_binding import binding_document
 from merlin.tools.cca.command_effects import command_effects
 from merlin.tools.cca.effects import LocalMemory, constants, footprints
 from merlin.tools.cca.lifting import _bank_names, _hardware_loops, _loop_env, _spec_layout
+from tests.assertions import raises
 
 MX = Path(__file__).resolve().parents[4] / "examples" / "designs" / "mx_gemmini"
 RTL_NAMES = {0: "CONFIG_CMD", 1: "LOAD2_CMD", 2: "LOAD_CMD", 3: "STORE_CMD", 4: "COMPUTE_AND_FLIP_CMD",
@@ -31,17 +30,18 @@ DIM, MASK = 16, (1 << 64) - 1
 EX = "CONFIG_CMD.execute.strides_only0."
 
 
-def test_complete_e4m3_requant_tiles_report_rows_and_scales_with_partial_scope(mx):
+def test_requant_tiles_report_rows_and_scales_with_partial_scope(mx):
     _, writes, _, declared = mx
     design = load_design(MX / "spec")
     payload = next(row for row in design.isa["instructions"] if row["id"] == "SPAD_REQUANT")
-    effects = json.loads((MX / "cca.json").read_text())["command_effects"]
+    effects = binding_document(MX / "spec")["command_effects"]
     scratch = LocalMemory("vpu_scratchpad", 16384, 4, 4096, 16, 8, "scratchpad")
     commands = command_effects({"SPAD_REQUANT": effects["SPAD_REQUANT"]}, None,
                                {"SPAD_REQUANT": _spec_layout(payload, "host_gpr")}, set(declared), {}, writes,
                                {scratch.name: scratch}, operand_slices={}, spec_constants=declared)
     command = commands["SPAD_REQUANT"]
-    env = {**declared, "m": 64, "n": 64, "src": 4096, "dst": 128, "fp4": 0, "lut": 0, "scale_dram": 0xa000}
+    env = {**declared, "m": 64, "n": 64, "src": 4096, "dst": 128, "fp4": 0, "fp6": 0, "alt": 0,
+           "lut": 0, "tiled": 0, "scale_dram": 0xa000}
     scale = writes["SPAD_REQUANT"].evaluate(env, MASK)
     result = command.evaluate(env, set(), None, scale)
     assert result["scope"] == "operand_only"
@@ -53,12 +53,20 @@ def test_complete_e4m3_requant_tiles_report_rows_and_scales_with_partial_scope(m
         "scales [group][row]", 2, 64, 64,
     )
     assert "exceeds storage depth" in command.evaluate(env | {"dst": 16383}, set(), None, scale)["unknown"]
-    assert "requires" in command.evaluate(env | {"lut": 1}, set(), None, scale)["unknown"]
+    for mode in ({"fp4": 1}, {"fp6": 1, "lut": 1}):
+        for tiled in (0, 1):
+            packed = command.evaluate(env | mode | {"tiled": tiled}, set(), None, scale)
+            assert packed["scope"] == "operand_only"
+            assert packed["local_reads"] == result["local_reads"]
+            assert packed["local_writes"][0]["rows"] == [128, 256]
+            assert packed["host_writes"] == result["host_writes"]
+    for mode in ({"lut": 1}, {"fp6": 1}, {"alt": 1}, {"fp4": 1, "lut": 1, "fp6": 1}):
+        assert "requires" in command.evaluate(env | mode, set(), None, scale)["unknown"]
 
 
 @pytest.fixture(scope="module")
 def mx():
-    doc = json.loads((MX / "cca.json").read_text())
+    doc = binding_document(MX / "spec")
     design = load_design(MX / "spec")
     layouts = {RTL_NAMES.get(i["match"] >> 25, i["id"]): _spec_layout(i, "host_gpr") for i in design.isa["instructions"]}
     names = set(layouts)
@@ -95,7 +103,7 @@ def _union(spans) -> list:
 
 
 def code(fmt, alt, uselut):
-    """The front mode tagger's operand code: Cat(lut, fmt, alt), 0 for direct FP6 (Controller.scala:1144-1150)."""
+    """The front mode tagger's operand code: Cat(lut, fmt, alt), 0 for direct FP6 (Controller.scala:1108-1113)."""
     return 0 if fmt == 1 and not uselut else (fmt << 1) | alt
 
 
@@ -112,8 +120,8 @@ def live(fmt_a=0, fmt_w=0, alt=0, uselut=0, xor=0, out=3, stride=128, scale=(0x9
 # ---- the store path -----------------------------------------------------------------------------
 
 def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True, nibbles=False):
-    """Bytes one STORE_CMD writes: StoreController.scala:107-125,163-164,236-237 then WriteReqExpander, which puts
-    the second row of a 4-bit code beat at the first's address (Scratchpad.scala:86-87)."""
+    """Bytes one STORE_CMD writes: StoreController.scala:107-125,175-176,249-250 then WriteReqExpander, which puts
+    the second row of a 4-bit code beat at the first's address (Scratchpad.scala:81-82)."""
     if not from_acc:
         return [(vaddr + r * stride, vaddr + r * stride + cols) for r in range(n)]
     pair_rows = (qw and not qa) or shared
@@ -134,9 +142,9 @@ def rtl_store(vaddr, n, cols, from_acc, stride, qa, qw, shared, bf16=True, nibbl
 
 
 def rtl_scale_walk(tiles_i, tiles_j, act_quad, weight_quad):
-    """The bytes past the live base the requantizer's [GN][M] scale walk reaches (MxRequantizer.scala:547-560),
+    """The bytes past the live base the requantizer's [GN][M] scale walk reaches (MxRequantizer.scala:497-510),
     for a 4-bit or an 8-bit output, whichever is larger: the codebook flag that picks one is shown by no command."""
-    rows_single_act, pair = not act_quad, not weight_quad  # Controller.scala:1201-1204
+    rows_single_act, pair = not act_quad, not weight_quad  # Controller.scala:1243-1246
     out = 0
     for nibble in (False, True):
         pw = nibble or rows_single_act
@@ -199,7 +207,7 @@ def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
     assert "unbounded" in store.evaluate({**env, "CONFIG_SCALE_MEM.dram": None}, MASK)
     assert "unbounded" in store.evaluate({**env, EX + "out_format": None}, MASK)
     assert "pool_size" in store.evaluate({**env, "CONFIG_CMD.store.pool_size": 1}, MASK)["unbounded"]
-    # SPAD_REQUANT: M*N/32 scale bytes in 32-byte words at its own aligned base (MxRequantizer.scala:690)
+    # SPAD_REQUANT: M*N/32 scale bytes in 32-byte words at its own aligned base (MxRequantizer.scala:650)
     fields = {"scale_dram": 0x7000, "m": 24, "n": 64}
     bound = requant.evaluate({**mx[3], **fields}, MASK)
     assert bound["ranges"] == [[0x7000, 0x7000 + 64]]
@@ -211,7 +219,7 @@ def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
 # ---- LoopMatmul ---------------------------------------------------------------------------------
 
 def rtl_stc(I, J, pad_i, pad_j, C, c_stride, full_c, out_fmt, na, nw):
-    """MVOUTs LoopMatmulStC issues as (address, rows, columns): LoopMatmul.scala:677-751, 1984-2008."""
+    """MVOUTs LoopMatmulStC issues as (address, rows, columns): LoopMatmul.scala:681-749, 2072-2097."""
     shared = not nw and not na
     ipair, pair = (nw and not na) or shared, (na and not nw) or shared
     max_i = (I + 1) >> 1 if ipair else I
@@ -238,7 +246,7 @@ def rtl_stc(I, J, pad_i, pad_j, C, c_stride, full_c, out_fmt, na, nw):
 
 
 def rtl_stc_spad(I, J, pad_i, na, nw, tsplit):
-    """STORE_SPAD_CMDs LoopMatmulStCSpad issues: LoopMatmul.scala:950-1130."""
+    """STORE_SPAD_CMDs LoopMatmulStCSpadMx issues: LoopMatmul.scala:1039-1201."""
     shared = not nw and not na
     ipair, pair = (nw and not na) or shared, (na and not nw) or shared
     max_i = (I + 1) >> 1 if ipair else I
@@ -285,7 +293,7 @@ def test_loop_ws_writes_exactly_the_bf16_beats_its_store_unit_moves_out(mx, shap
     I, J, pad_i, pad_j = shape
     fmt_a, fmt_w, alt, uselut, xor = mode
     qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
-    na, nw = qa or luts[0] != 0, qw or luts[1] != 0  # LoopMatmul.scala:1571-1587
+    na, nw = qa or luts[0] != 0, qw or luts[1] != 0  # LoopMatmul.scala:1666-1682
     C = 0x8000_0000
     for full_c, c_stride, stride in [(0, J * 32, J * 64), (0, J * 32 + 40, 24), (1, 3, 1000), (0, 5, 8)]:
         config = _config(I, J, 2, pad_i, pad_j, **{"ADDRS_DC.c": C, "STRIDES_DC.c_stride": c_stride,
@@ -318,7 +326,7 @@ def test_loop_ws_requantized_writes_the_codes_and_the_loops_scale_walk(mx, shape
     codes = _union(s for a, rows, cols in mvouts for s in rtl_store(a, rows, cols, True, 96, qa, qw,
                                                                     not qw and not qa, bf16=False, nibbles=out == 2))
     assert [r for r in written["ranges"] if r[0] >= C] == codes
-    # a loop that manages its scales points the walk at 0 with its own bounds (LoopMatmul.scala:537-547)
+    # a loop that manages its scales points the walk at 0 with its own bounds (LoopMatmul.scala:542-550)
     scales = [r for r in written["regions"] if r["name"] == "requantizer scales"]
     walk = rtl_scale_walk(I, J, qa, qw)
     assert [(r["address"], r["row_bytes"]) for r in scales] == ([(0, walk)] if walk else [])
@@ -408,7 +416,7 @@ def test_loop_ws_spad_stores_unroll_into_the_commands_their_unit_issues(mx, I, J
     qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
     flags = {**FLAGS, "spad_only": 1, "reuse_tiled": reuse_tiled}
     _, _, counts = _launch(mx, "LOOP_WS", _config(I, J, 1, pad_i), flags, live(*mode, out=out))
-    byte_codes = out == 1  # direct FP6 output: 8-bit codes (Controller.scala:1187-1188)
+    byte_codes = out == 1  # direct FP6 output: 8-bit codes (Controller.scala:1228-1229)
     assert counts["STORE_SPAD_CMD"] == rtl_stc_spad(I, J, pad_i, qa, qw, reuse_tiled and byte_codes)
     # E4M3 codes are 8-bit only while no codebook is in use, which no command shows; a quad activation never splits
     e4m3 = _launch(mx, "LOOP_WS", _config(I, J, 1, pad_i), {**flags, "reuse_tiled": 1}, live(*mode, out=0))[2]
@@ -416,7 +424,7 @@ def test_loop_ws_spad_stores_unroll_into_the_commands_their_unit_issues(mx, I, J
 
 
 def rtl_scale_loads(I, J, K, a_scale, b_scale, a_stride, b_stride, na, nw):
-    """LdS's two MX_LOAD_SCALES (LoopMatmul.scala:1841-1850), read as the scale loader does (Controller.scala:470-488)."""
+    """LdS's two MX_LOAD_SCALES (LoopMatmul.scala:1924-1933), read as the scale loader does (Controller.scala:456-474)."""
     spans = []
     for addr, stride, tiles, quad, is_b in ((a_scale, a_stride, I, na, 0), (b_scale, b_stride, J, nw, 1)):
         rs1 = ((stride & 0xFFFFFF) << 40) | (addr & (1 << 40) - 1)
@@ -428,7 +436,7 @@ def rtl_scale_loads(I, J, K, a_scale, b_scale, a_stride, b_stride, na, nw):
 
 
 def rtl_lut_loads(I, J, K, a_lut, b_lut, na, nw, fmt_a, fmt_w, g, per_k_block):
-    """LdL's MX_LOAD_LUTs (LoopMatmul.scala:1870-1893), read as the codebook loader does (Controller.scala:711-771)."""
+    """LdL's MX_LOAD_LUTs (LoopMatmul.scala:1952-1972), read as the codebook loader does (Controller.scala:688-750)."""
     spans = []
     if a_lut:
         books, bits = ((I * DIM) << na) >> g, 6 if fmt_a == 1 else 8
@@ -442,7 +450,7 @@ def rtl_lut_loads(I, J, K, a_lut, b_lut, na, nw, fmt_a, fmt_w, g, per_k_block):
 
 @pytest.mark.parametrize("I, J, K", [(2, 2, 2), (4, 1, 8), (3, 5, 1), (1, 8, 6)])
 @pytest.mark.parametrize("mode", [MODES[0], MODES[1], MODES[2], MODES[5]])
-@pytest.mark.parametrize("scale_strides, g, per_k_block", [((0, 0), 4, 0), ((100, 260), 5, 1), ((24, 0), 6, 0)])
+@pytest.mark.parametrize("scale_strides, g, per_k_block", [((0, 0), 4, 0), ((104, 264), 5, 1), ((24, 0), 6, 0)])
 def test_loop_ws_reads_the_scale_and_codebook_slices_its_loaders_fetch(mx, I, J, K, mode, scale_strides, g, per_k_block):
     fmt_a, fmt_w, alt, uselut, xor = mode
     a_lut, b_lut = 0x70000, 0x78000
@@ -458,6 +466,25 @@ def test_loop_ws_reads_the_scale_and_codebook_slices_its_loaders_fetch(mx, I, J,
     assert counts["MX_LOAD_LUT"] == 2 and counts["MX_LOAD_SCALES"] == 2
     assert {r["name"] for r in read["regions"]} >= {"A last row tile", "A scales", "B scales"}
     assert _union([lo, hi] for lo, hi in read["ranges"] if lo >= 0x20000) == _union(expected)
+
+
+@pytest.mark.parametrize(("address", "pitch_a", "pitch_b", "k", "failed"), [
+    (0x20004, 0, 0, 2, "A scales"),
+    (0x20000, 100, 260, 8, "A scales"),
+    (0x20000, 104, 260, 8, "B scales"),
+    (0x20000, 0, 0, 512, "A scales"),
+])
+def test_loop_scale_dma_rejects_misaligned_and_overflowing_requests(mx, address, pitch_a, pitch_b, k, failed):
+    # Controller.scala:461-462 and LoopMatmul.scala:1933 assert on issue.
+    cfg = _config(2, 2, k, **{"ADDRS_AB.a": 0x10000, "SCALES.a": address, "SCALES.b": 0x30000,
+                              "SCALE_STRIDES.a_stride": pitch_a, "SCALE_STRIDES.b_stride": pitch_b})
+    flags = {**FLAGS, "skip_stages": 0b10110}
+    _, read, _ = _launch(mx, "LOOP_WS", cfg, flags, live())
+    assert failed in read["unbounded"] and "does not hold" in read["unbounded"]
+    # The same bad pitch is irrelevant when the loader does not issue.
+    cfg["LOOP_WS_CONFIG_SCALES.a"] = 0
+    _, inactive, _ = _launch(mx, "LOOP_WS", cfg, flags, live())
+    assert "unbounded" not in inactive
 
 
 def test_loop_ws_reads_a_b_and_d_tiles_with_the_live_load_strides(mx):
@@ -478,7 +505,7 @@ def test_loop_ws_reads_a_b_and_d_tiles_with_the_live_load_strides(mx):
 def test_a_retired_loop_slot_forgets_its_scale_codebook_and_mixed_k_configuration(mx):
     loops = mx[0]
     resets = dict(loops["LOOP_WS"].resets)
-    # LoopMatmulState.reset (LoopMatmul.scala:1227-1266) clears these; bounds, addresses and strides persist
+    # LoopMatmulState.reset (LoopMatmul.scala:1300-1339) clears these; bounds, addresses and strides persist
     assert {k for k, v in resets.items() if v == 0} == set(resets)
     assert {"LOOP_WS_CONFIG_SCALES.a", "LOOP_WS_CONFIG_SCALES.b", "LOOP_WS_CONFIG_LUTS.a", "LOOP_WS_CONFIG_LUTS.b",
             "LOOP_WS_CONFIG_KMIX", "LOOP_WS_CONFIG_KMIX_A", "LOOP_WS_CONFIG_KMASK.low64",
@@ -576,14 +603,14 @@ def storage(instances, depth, width, slices=1):
 
 def test_local_rows_decode_the_way_localaddr_lays_them_out():
     """Every local-address register is a LocalAddr (LocalAddr.scala:21-31): 14 row bits (4 x 4096 scratchpad rows,
-    2 x 256 accumulator rows: ConfigsFP.scala:406, GemminiConfigs.scala:141-147), the garbage bit, then norm_cmd,
+    2 x 256 accumulator rows: ConfigsMx.scala:145, GemminiConfigs.scala:145-151), the garbage bit, then norm_cmd,
     read_full, accumulate and is_acc from bit 26 up. Rows and columns sit at 48 and 32 as the decoders slice them
-    (ExecuteController.scala:302-331, ReservationStation.scala:266-330, GemminiISA.scala:111-145)."""
+    (ExecuteController.scala:305-334, ReservationStation.scala:286-348, GemminiISA.scala:90-124)."""
     from merlin.tools.cca.effects import EffectError, local_addresses
     from merlin.tools.circt.facts import Fact, FactSet
 
     design = load_design(MX / "spec")
-    doc = json.loads((MX / "cca.json").read_text())["local_addresses"]
+    doc = binding_document(MX / "spec")["local_addresses"]
     facts = FactSet("gemmini-mx", "Gemmini", {}, [
         Fact("storage.ScratchpadBank.mem", "storage", "", storage(4, 4096, 128)),
         Fact("storage.AsymmetricTwoPortSyncMem.banks", "storage", "", storage(2, 256, 1024, slices=2))])
@@ -624,3 +651,46 @@ def test_local_rows_decode_the_way_localaddr_lays_them_out():
     facts.facts[1] = Fact("storage.AsymmetricTwoPortSyncMem.banks", "storage", "", storage(2, 512, 512))
     with raises(EffectError, contains="rows per bank 256 (spec) vs 512 (RTL); row bits 1024 (spec) vs 512"):
         local_addresses(doc, design, facts)
+
+
+@pytest.mark.parametrize(("dim", "fold"), [(4, 4), (8, 2), (16, 1), (32, 1)])
+@pytest.mark.parametrize("paired", [False, True])
+def test_store_column_step_from_accumulator_geometry(mx, dim, fold, paired):
+    # Sweep the symbolic sequencer. The host byte oracle above remains specific to DIM16.
+    state = live(*(MODES[0] if paired else MODES[3]))
+    state["sw.mesh_dim"] = dim
+    for col in range(1, 17):
+        cfg = _config(3, col, 2, **{"ADDRS_DC.c": 0x10000})
+        write, _, counts = _launch(mx, "LOOP_WS", cfg, FLAGS, state)
+        rows, cols = ((2, (col + 1) // 2) if paired else (3, col))
+        # LoopMatmul.scala:812-815,844. A partial physical row fails the assertion.
+        expected = None if cols % fold else sum(rows for _ in range(0, cols, fold))
+        assert counts["STORE_CMD"] == expected
+        assert counts["STORE_SPAD_CMD"] == 0
+        if fold > 1:
+            assert "unbounded" in write
+        local = _launch(mx, "LOOP_WS", cfg, {**FLAGS, "spad_only": 1}, state)[2]
+        assert local["STORE_SPAD_CMD"] == expected
+        assert local["STORE_CMD"] == 0
+
+
+def test_managed_setup_must_fit_destination_fields(mx):
+    for axis in range(3):
+        shape = [2, 2, 2]
+        shape[axis] = 512
+        cfg = _config(*shape, **{"SCALES.a": 0x1000, "SCALES.b": 0x2000})
+        counts = _launch(mx, "LOOP_WS", cfg, FLAGS, live())[2]
+        assert counts["CONFIG_SCALE_MEM"] is None
+        cfg["LOOP_WS_CONFIG_SCALES.a"] = 0
+        assert _launch(mx, "LOOP_WS", cfg, FLAGS, live())[2]["CONFIG_SCALE_MEM"] == 0
+
+
+def test_codebook_half_checks_actual_packed_bytes(mx):
+    # At six bits per entry, 32 tables fit exactly. The next table exceeds the physical half.
+    for tiles in (32, 33):
+        cfg = _config(tiles, 1, 2, **{"LUTS.a": 0x70000})
+        _, read, _ = _launch(mx, "LOOP_WS", cfg, FLAGS, live(*MODES[5], scale=(0, 1, 1, 5)))
+        if tiles == 32:
+            assert [0x70000, 0x70000 + 384] in read["ranges"]
+        else:
+            assert "activation codebooks" in read["unbounded"]

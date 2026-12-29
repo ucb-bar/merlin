@@ -245,7 +245,7 @@ def render_comparison(result: dict) -> str:
 
 
 def hardware_loops_line(lifted: dict) -> str:
-    """``hardware loops: LOOP_WS x3, LOOP_CONV_WS x0``, or ``none declared``."""
+    """``hardware loops: RUN_LOOP x3, RUN_CONV_LOOP x0``, or ``none declared``."""
     launches = lifted["status"].get("hardware_loops") or {}
     return "hardware loops: " + (", ".join(f"{k} x{v}" for k, v in launches.items()) or "none declared")
 
@@ -341,6 +341,14 @@ def show_event(lifted: dict, seq: int) -> str:
         out.append(f"  described as {info['described_as']}")
     if ev.get("form"):
         out.append(f"  payload form {ev['form']}")
+    if compiler := lifted.get("compiler"):
+        occurrence = compiler["events"][seq]
+        dispatch = compiler["dispatch"]
+        location = (f"ISA operation {occurrence['isa_op']}" if occurrence["isa_op"] is not None
+                    else f"physical operation {occurrence['physical_op']}")
+        out.append(f"  OOT {dispatch['function']} ({dispatch['mapping']}), {location}")
+        if occurrence["tensors"]:
+            out.append("  schedule tensors " + ", ".join(occurrence["tensors"]))
     if "memory" in ev:
         out.append(f"  memory: {_effect(ev['memory'])}")
     if "loop" in ev:

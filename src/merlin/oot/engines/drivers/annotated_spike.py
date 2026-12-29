@@ -1,6 +1,6 @@
 """Annotated Spike: Spike with a timing model that estimates the timed window's cycles.
 
-A fork of Spike (for Gemmini, ``git@github.com:copparihollmann/riscv-isa-sim-gemmini.git``)
+A fork of Spike (the declaration names its repository)
 that observes every executed instruction, and each accelerator command through a separate
 provider library, against a resource and price model, and estimates the target cycles of one
 window. It does not change execution or the guest's cycle counters: correctness comes from the
@@ -100,6 +100,18 @@ def counter_window(disassembly: str, *, function: str = "main", callee: str = "f
             "lines": [begin[3], body[call][3], end[3]]}  # fmt: skip
 
 
+def read_window(tools, elf: Path, **names) -> dict[str, Any]:
+    """:func:`counter_window` of a linked ELF; raises ScopeError or ToolsMissing."""
+    objdump = tools.bin / OBJDUMP if tools is not None else None
+    if objdump is None or not objdump.is_file():
+        raise ToolsMissing(f"no {OBJDUMP} in the RISC-V toolchain")
+    proc = subprocess.run([str(objdump), "-d", "--no-show-raw-insn", str(elf)], capture_output=True,
+                          text=True, timeout=120, stdin=subprocess.DEVNULL, env=cpu_pool.child_env())  # fmt: skip
+    if proc.returncode != 0:
+        raise ScopeError(f"objdump failed: {proc.stderr.strip()[-200:]}")
+    return counter_window(proc.stdout, **names)
+
+
 def scope_binding(window: dict[str, Any], *, elf_sha256: str, scope_sha256: str) -> tuple[dict, dict]:
     """(binding, evidence) for ``window``: the binding names the evidence by its sha256.
 
@@ -121,7 +133,7 @@ def _canonical(value: Any) -> bytes:
 # ---- the report -------------------------------------------------------------------------------
 
 
-def summarize(report: dict[str, Any], path: Path | None = None) -> dict[str, Any]:
+def summarize(report: dict[str, Any], path: Path | None = None, *, model_path=None) -> dict[str, Any]:
     """The profile of one run: the window's estimate, busy cycles per unit and instruction classes.
 
     ``estimated_cycles`` is None unless the report says its timing is complete. Busy cycles are
@@ -138,7 +150,8 @@ def summarize(report: dict[str, Any], path: Path | None = None) -> dict[str, Any
     counts = report.get("feature_counts") or {}
     classes = observation.get("primary_cpu_features") or sorted(k for k in counts if k.count(".") == 1)
     scoped = report.get("scoped_resource_activity") or {}
-    busy = {r["name"]: r["busy_unit_cycles"] for r in scoped.get("resources") or [] if r.get("busy_unit_cycles")}
+    busy = {r["name"]: r["busy_unit_cycles"] for r in scoped.get("resources") or []
+            if complete and scoped.get("complete") is not False and r.get("busy_unit_cycles")}
     unresolved = list(dict.fromkeys([*(report.get("unresolved") or []), *(observation.get("unresolved") or [])]))
     profile = {
         "estimated_cycles": report.get("estimated_cycles") if complete else None,
@@ -152,8 +165,20 @@ def summarize(report: dict[str, Any], path: Path | None = None) -> dict[str, Any
         "model_sha256": report.get("model_sha256"),
         "report": str(path) if path else None,
     }
+    if complete:
+        from merlin.oot.engines.drivers.activity import analyze
+
+        activity = analyze(report, model_path=model_path, directory=path.parent if path else None)
+        if activity:
+            profile["activity"] = activity
+            if "resources" in activity["missing"]:
+                profile["busy_cycles"] = {}
     if unresolved:
         profile["unresolved"] = unresolved[:8]
+        # Only expose a stable category to author feedback. Raw diagnostics
+        # may include grader paths. Full and partial writes share this epoch.
+        if "typed masked-write source epoch intersects unsupported external shared-cache service before full fence" in unresolved:
+            profile["timing_refusal"] = "write_epoch_shared_cache"
     return profile
 
 
@@ -178,33 +203,36 @@ class AnnotatedSpike(Engine):
         scope = self.option.run.get("scope") or {}
         return scope.get("function", "main"), scope.get("callee", "forward")
 
-    def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
+    def check_available(self, tools) -> None:
+        # Scope binding is per ELF. Preflight validates the build and the profile first.
+        self._command_prefix(None)
+
+    def _command_prefix(self, isa):
         files, run = self.files(), self.option.run
         model = json.loads(files["model"].read_text())
         argv = [str(files["spike"]), f"--extlib={files['extension']}", f"--extlib={files['provider']}",
                 *([f"--extension={run['extension']}"] if run.get("extension") else []), "-p1",
                 f"--isa={isa or run.get('isa') or model['cpu']['isa']}",
                 *([run["memory"]] if run.get("memory") else [])]  # fmt: skip
-        scope = elf.parent / SCOPE
-        if scope.is_file():  # without a binding the model refuses to time, so run functionally
-            binding = json.loads(scope.read_text())
-            argv += [f"--timing-model={files['model']}", f"--timing-report={elf.parent / REPORT}",
-                     f"--timing-scope-binding={scope}", f"--timing-input-sha256={binding['input_sha256']}"]  # fmt: skip
+        return argv, files["model"]
+
+    def command(self, tools, elf: Path, *, isa: str | None = None,
+                scope_path: Path | None = None, report_path: Path | None = None) -> list[str]:
+        argv, model = self._command_prefix(isa)
+        scope = scope_path or elf.parent / SCOPE
+        if not scope.is_file():
+            raise ScopeError("Annotated Spike requires a bound timing window")
+        binding = json.loads(scope.read_text())
+        argv += [f"--timing-model={model}", f"--timing-report={report_path or elf.parent / REPORT}",
+                 f"--timing-scope-binding={scope}", f"--timing-input-sha256={binding['input_sha256']}"]
         return [*argv, *self.args(elf)]
 
     def bind(self, tools, job: Job) -> dict[str, Any]:
         """Write the scope binding (and its evidence) for ``job``'s ELF; raises ScopeError or ToolsMissing."""
-        objdump = tools.bin / OBJDUMP if tools is not None else None
-        if objdump is None or not objdump.is_file():
-            raise ToolsMissing(f"no {OBJDUMP} in the RISC-V toolchain")
-        proc = subprocess.run([str(objdump), "-d", "--no-show-raw-insn", str(job.elf)], capture_output=True,
-                              text=True, timeout=120, stdin=subprocess.DEVNULL, env=cpu_pool.child_env())  # fmt: skip
-        if proc.returncode != 0:
-            raise ScopeError(f"objdump failed: {proc.stderr.strip()[-200:]}")
+        function, callee = self.scope()
+        window = read_window(tools, job.elf, function=function, callee=callee)
         model = json.loads(self.files()["model"].read_text())
         elf_sha256 = sha256_file(job.elf)
-        function, callee = self.scope()
-        window = counter_window(proc.stdout, function=function, callee=callee)
         binding, evidence = scope_binding(window, elf_sha256=elf_sha256, scope_sha256=model["domain"]["scope_sha256"])
         (job.elf.parent / EVIDENCE).write_bytes(_canonical(evidence))
         (job.elf.parent / SCOPE).write_text(json.dumps(binding) + "\n")
@@ -215,12 +243,18 @@ class AnnotatedSpike(Engine):
             (job.elf.parent / name).unlink(missing_ok=True)
         if job.outcome.profile.pop("timeout_receipt", None) is not None:
             job.outcome.profile.pop("unresolved", None)
-        unbound = ""
         try:
             self.bind(tools, job)
         except ScopeError as exc:
-            unbound = str(exc)
+            job.outcome.passed, job.outcome.cycles = False, None
+            job.outcome.detail = f"cannot bind timing window: {exc}"
+            job.outcome.profile = {"timing_complete": False, "report": None, "unresolved": [str(exc)]}
+            return
         super().run_one(tools, job, timeout_s)
+        self.finish(job)
+
+    def finish(self, job: Job) -> None:
+        """Use only the observer estimate, including when a command trace was requested."""
         outcome = job.outcome
         if outcome.passed is None:
             self._record_timeout(job)
@@ -234,7 +268,7 @@ class AnnotatedSpike(Engine):
             return
         reasons = outcome.profile.get("unresolved") or ["timing incomplete"]
         more = f" (+{len(reasons) - 1} more in {REPORT})" if len(reasons) > 1 else ""
-        outcome.detail = f"correct; no cycle estimate: {unbound or reasons[0] + more}"
+        outcome.detail = f"correct; no cycle estimate: {reasons[0] + more}"
 
     def _record_timeout(self, job: Job) -> None:
         path = job.elf.parent / REPORT
@@ -266,7 +300,7 @@ class AnnotatedSpike(Engine):
             reason = "no timed window" if not (job.elf.parent / SCOPE).is_file() else "no timing report"
             return {"estimated_cycles": None, "timing_complete": False, "report": None, "unresolved": [reason]}
         try:
-            return summarize(json.loads(path.read_text()), path)
+            return summarize(json.loads(path.read_text()), path, model_path=self.files()["model"])
         except (ValueError, KeyError, TypeError) as exc:
             return {"estimated_cycles": None, "timing_complete": False, "report": str(path),
                     "unresolved": [f"unreadable report: {exc}"]}  # fmt: skip

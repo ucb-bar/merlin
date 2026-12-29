@@ -78,6 +78,8 @@ def _aten(cases, required, excluded, index, support):
     for position, row in enumerate(attest["cases"]):
         program = "shared_rhs" if row["form"] == "shared_rhs" else f"case_{position:03d}"
         if program not in by_program:
+            if row["status"] == "checked":
+                raise ValueError(f"{program}: missing checked ATen case for {row['overload']}")
             excluded.append({"family": "aten", "overload": row["overload"], "status": row["status"]})
             continue
         entry = by_program[program]

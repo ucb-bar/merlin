@@ -1,25 +1,21 @@
-"""Join frozen compiler measurements with the original Gemmini paper figure data."""
+"""Join frozen compiler measurements with the original paper figure data."""
 
 import csv
 import json
 from pathlib import Path
 from tempfile import mkdtemp
 
+from merlin.oot.grading.archive import ARCHIVE
 from merlin.common.digest import is_sha256, sha256_file, write_pretty_json
 from merlin.oot.grading.measurement import INDEX, WARM_PROTOCOL, genuine_cycles, status as timing_status
 from merlin.oot.grading.paper import CATALOG_SHA256
 from merlin.oot.grading.run import geomean
 
-PEAK_MACS = 256
-FIGURE_INPUTS = {
-    "figure-8": ("f1_cross_framework_compact.notes.json",
-                 "d669f80d25910881a7ba36e6c6c2611f0fa345928a2bd482630155569b2d6825"),
-    "figure-12": ("f2_sandwich_warm_repeat.notes.json",
-                  "563933ab7809e07c80ffe73548652a33a4c3e2f5240e0f83baaef62d86afaf1d"),
-}
+PEAK_MACS = ARCHIVE["PEAK_MACS"]
+FIGURE_INPUTS = ARCHIVE["FIGURE_INPUTS"]
 EXTERNAL = {"iree", "tvm", "voyager", "agentic"}
-PAPER_AGFI = "agfi-09268e63eac5f1c08"
-PAPER_HW_CONFIG = "firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3"
+PAPER_AGFI = ARCHIVE["PAPER_AGFI"]
+PAPER_HW_CONFIG = ARCHIVE["PAPER_HW_CONFIG"]
 SPIKE_SERIES = "Merlin EL3 (Spike)"
 FIRESIM_SERIES = "Merlin EL3 (FireSim)"
 
@@ -81,12 +77,12 @@ def _firesim_inputs(coverage, libraries, cases):
     manifest = _read(coverage.with_name(INDEX))
     if (report.get("schema") != "merlin.paper_replay.v1" or report.get("catalog_sha256") != CATALOG_SHA256
             or report.get("measurement_sha256") != manifest["sha256"]
-            or manifest["identity"]["protocol"] != WARM_PROTOCOL
+            or manifest["identity"]["protocol"] not in (WARM_PROTOCOL, ARCHIVE["warm_protocol"])
             or controls.get("schema") != "merlin.paper_library_replay.v1"
-            or controls.get("catalog_sha256") != CATALOG_SHA256 or controls.get("protocol") != WARM_PROTOCOL):
+            or controls.get("catalog_sha256") != CATALOG_SHA256 or controls.get("protocol") not in (WARM_PROTOCOL, ARCHIVE["warm_protocol"])):
         raise ValueError("FireSim replay needs the frozen paper measurement and matching stock FSM ELF receipts")
     candidates = {row["case"]: row["candidate"] for row in report["cases"]}
-    fsm = controls["systems"]["gemmini-fsm"]
+    fsm = controls["systems"][ARCHIVE["SYSTEMS"][0]]
     if (not cases or len(set(cases)) != len(cases) or set(cases) - (candidates.keys() & fsm.keys())
             or any(Path(case).name != case or case == ".." for case in cases)):
         raise ValueError("choose distinct cases available in both frozen paper reports")
@@ -95,7 +91,7 @@ def _firesim_inputs(coverage, libraries, cases):
     tasks = []
     for case in cases:
         for side, row, elf in (("candidate", candidates[case], paths.get(case)),
-                               ("gemmini-fsm", fsm[case], libraries.parent / "gemmini-fsm" / case / "forward.elf")):
+                               (ARCHIVE["SYSTEMS"][0], fsm[case], libraries.parent / ARCHIVE["SYSTEMS"][0] / case / "forward.elf")):
             digest = row.get("elf_sha256")
             if not row.get("passed") or not elf or not is_sha256(digest) or sha256_file(elf) != digest:
                 raise ValueError(f"{case} {side}: exact passing frozen ELF is unavailable")
@@ -127,7 +123,7 @@ def replay_firesim(coverage, libraries, out, *, cases, plan=False):
                     if target.exists():
                         archive = Path(mkdtemp(dir=target.parent, prefix=f".{case}.incomplete-"))
                         target.rename(archive / "replay")
-                    replay_elf(elf, "gemmini", ("firesim",), target, sha256=digest, tools=tools)
+                    replay_elf(elf, ARCHIVE["target"], ("firesim",), target, sha256=digest, tools=tools)
                 measured = _firesim_result(receipt, {"elf_sha256": digest})
                 if measured["status"] != "timed":
                     failures[f"{side}/{case}"] = measured["detail"] or measured["status"]
@@ -155,17 +151,17 @@ def compare(catalog, figure_data, out, *, coverage=None, firesim=None, libraries
     hardware, hardware_digests = _firesim_receipts(firesim, candidates)
     controls = _read(libraries) if libraries else {}
     if libraries and (controls.get("schema") != "merlin.paper_library_replay.v1"
-                      or controls.get("catalog_sha256") != CATALOG_SHA256 or controls.get("protocol") != WARM_PROTOCOL
+                      or controls.get("catalog_sha256") != CATALOG_SHA256 or controls.get("protocol") not in (WARM_PROTOCOL, ARCHIVE["warm_protocol"])
                       or not controls.get("engine", {}).get("pinned")):
         raise ValueError("library results belong to a different paper panel or timing scope")
     if libraries and coverage:
         manifest = _read(coverage.with_name("measurement.json"))
-        if (manifest["sha256"] != replay.get("measurement_sha256") or manifest["identity"]["protocol"] != WARM_PROTOCOL
+        if (manifest["sha256"] != replay.get("measurement_sha256") or manifest["identity"]["protocol"] not in (WARM_PROTOCOL, ARCHIVE["warm_protocol"])
                 or manifest["identity"]["engine"] != controls.get("engine")):
             raise ValueError("candidate and library measurements use different pinned engines")
     if firesim_libraries is not None and (libraries is None or firesim is None):
         raise ValueError("stock FSM FireSim results require both the library manifest and candidate FireSim directory")
-    fsm, fsm_digests = _firesim_receipts(firesim_libraries, controls.get("systems", {}).get("gemmini-fsm", {}))
+    fsm, fsm_digests = _firesim_receipts(firesim_libraries, controls.get("systems", {}).get(ARCHIVE["SYSTEMS"][0], {}))
 
     def candidate_points(case):
         macs = cases[case]["useful_macs"]
@@ -173,7 +169,7 @@ def compare(catalog, figure_data, out, *, coverage=None, firesim=None, libraries
         if firesim is not None:
             yield _candidate_point(case, macs, hardware.get(case, {}), series=FIRESIM_SERIES, source="paper FireSim image")
         if firesim_libraries is not None:
-            yield _candidate_point(case, macs, fsm.get(case, {}), series="gemmini-fsm (FireSim)",
+            yield _candidate_point(case, macs, fsm.get(case, {}), series=ARCHIVE["SYSTEMS"][0] + " (FireSim)",
                                    source="paper FireSim image")
         for system, results in controls.get("systems", {}).items():
             saved = results.get(case)

@@ -3,17 +3,17 @@
 ::
 
     {"schema": "merlin.oot",
-     "target": "gemmini",
+     "target": "npu",
      "flavor": "xdsl",                       # or "cpp"
      "input": "merlin.placed",            # what Merlin hands the compiler (or "merlin.prepared")
      "accepts": ["dispatch", "dispatch_bias_relu_scale"],  # dispatch forms (merlin.oot.repository.forms)
      "dialects": [                           # ordered from the input side down to the machine
-       {"level": "tile", "name": "gemmini_tile", "path": "dialect/tile", "summary": "..."},
-       {"level": "isa",  "name": "gemmini_isa",  "path": "dialect/isa",  "summary": "..."}],
+       {"level": "tile", "name": "npu_tile", "path": "dialect/tile", "summary": "..."},
+       {"level": "isa",  "name": "npu_isa",  "path": "dialect/isa",  "summary": "..."}],
      "conversions": [                        # exactly one per step of the chain
-       {"from": "input", "to": "tile", "path": "conversion/input_to_tile", "pass": "convert-input-to-gemmini-tile"},
-       {"from": "tile",  "to": "isa",  "path": "conversion/tile_to_isa",   "pass": "lower-gemmini-tile-to-isa"},
-       {"from": "isa",   "to": "llvm", "path": "conversion/isa_to_llvm",   "pass": "convert-gemmini-isa-to-llvm"}],
+       {"from": "input", "to": "tile", "path": "conversion/input_to_tile", "pass": "convert-input-to-npu-tile"},
+       {"from": "tile",  "to": "isa",  "path": "conversion/tile_to_isa",   "pass": "lower-npu-tile-to-isa"},
+       {"from": "isa",   "to": "llvm", "path": "conversion/isa_to_llvm",   "pass": "convert-npu-isa-to-llvm"}],
      "target_pipeline": "dialect/transforms/pipeline.json",
      "compiler": {"build": [], "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}"]}}
 
@@ -65,6 +65,8 @@ from typing import Any
 from merlin.common.text import identifier
 
 SCHEMA = "merlin.oot"
+#: The command level Merlin supplies: it defines the operations and checks what they compute.
+SHARED_COMMANDS = "merlin_commands"
 MANIFEST = "merlin-oot.json"
 FLAVORS = ("cpp", "xdsl")
 # What Merlin can hand a compiler. "merlin.prepared" is the frontend's prepared linalg-on-tensors
@@ -265,7 +267,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
         global_opt = need(raw, "global_opt", "manifest")
         if not isinstance(global_opt, dict) or set(global_opt) != {"pipeline"}:
             raise ManifestError('global_opt is {"pipeline": path}; the other hooks have fixed paths')
-        pipeline = str(global_opt["pipeline"])
+        pipeline = global_opt["pipeline"]
+        if not isinstance(pipeline, str) or not pipeline.strip() or Path(pipeline) == Path("."):
+            raise ManifestError("global_opt.pipeline must name a file")
     tile_mappings, region_mappings = (raw.get(key, []) for key in ("tile_mappings", "region_mappings"))
     for key, names in (("tile_mappings", tile_mappings), ("region_mappings", region_mappings)):
         if (not isinstance(names, list) or any(not isinstance(m, str) or not _name(m) for m in names)
@@ -318,7 +322,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         raise ManifestError("dispatch_tile requires the supported tile_mappings")
     if bool(manifest.region_mappings) != ("dispatch_region" in manifest.accepts):
         raise ManifestError("dispatch_region requires the supported region_mappings")
-    for form in ("dispatch_elementwise", "dispatch_region"):
+    for form in ("dispatch_elementwise", "dispatch_move", "dispatch_region"):
         if form in manifest.accepts and not manifest.outlined_dispatches:
             raise ManifestError(f"{form} requires outlined placed input")
     _check_chain(manifest)

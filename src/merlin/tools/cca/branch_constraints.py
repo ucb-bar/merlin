@@ -1,5 +1,7 @@
 """Bounded symbolic comparison of scalar values across exact register copies."""
 
+from .riscv import sext
+
 # Each relation is (signed order, unsigned order). Different orderings are
 # possible when the two values have different sign bits.
 _RELATIONS = frozenset(((0, 0), (-1, -1), (1, 1), (-1, 1), (1, -1)))
@@ -13,6 +15,23 @@ _PREDICATES = {
 }
 _TAKEN = {name: frozenset(pair for pair in _RELATIONS if predicate(*pair))
           for name, predicate in _PREDICATES.items()}
+
+
+def _constant_relations(constant, bits):
+    """Order pairs for a concrete left operand and an unconstrained right operand."""
+    sign_bit = 1 << (bits - 1)
+    mask = (sign_bit << 1) - 1
+    signed_left = sext(constant, bits)
+    # Each order is constant between the sign boundary and the comparison
+    # point. Include both edges of the bit range and both sides of each cut.
+    points = (0, sign_bit - 1, sign_bit, mask, constant - 1, constant, constant + 1)
+    pairs = set()
+    for right in points:
+        if 0 <= right <= mask:
+            signed_right = sext(right, bits)
+            pairs.add(((signed_left > signed_right) - (signed_left < signed_right),
+                       (constant > right) - (constant < right)))
+    return pairs
 
 
 class BranchConstraints:
@@ -33,7 +52,14 @@ class BranchConstraints:
 
         left, right = value(branch.rs1), value(branch.rs2)
         key = tuple(sorted((left, right)))
-        possible = self._relations.get(key, _RELATIONS if left != right else {(0, 0)})
+        possible = self._relations.get(key)
+        if possible is None:
+            if left == right:
+                possible = {(0, 0)}
+            elif key[0][0] == 0:
+                possible = _constant_relations(key[0][1], state.machine.xlen)
+            else:
+                possible = _RELATIONS
         taken = _TAKEN[branch.name]
         if key[0] != left:
             taken = {(-signed, -unsigned) for signed, unsigned in taken}

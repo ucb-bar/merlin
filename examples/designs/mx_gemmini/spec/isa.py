@@ -1,222 +1,308 @@
 """MX-Gemmini RoCC instructions in decode order. Each declaration adds one command to its family."""
 
-from dataclasses import dataclass
+from typing import Annotated, Unpack
 
-from merlin.contracts.isa.encoding import validate_modes
+from merlin.contracts.isa.blocks import BlockWriter
+from merlin.contracts.isa.encoding import Padding
+from merlin.contracts.isa.issue_rules import Acquire, ClearFlag, LoadPlane
+from merlin.contracts.isa.operands import (
+    HostOptions, Operand, Result, Setting, Tile, TileOptions, Value, assume, last, rescale,
+)
+from merlin.contracts.isa.rocc import Command, InstructionCatalog
 
-from .config import MxGemminiConfig
-from .isa_encoding import MxGemminiEncoding, SourceRegisters
+from .config import CONFIG, MxGemminiConfig, SCALE_BLOCK, SCALE_WORD_BYTES
+from .isa_encoding import VPU_OPS, MxGemminiEncoding
+from .nums import BF16, E8M0_SCALE, FP4_QUAD, FP6_LUT, FP8_SINGLE, SCALAR_VPU_ARITHMETIC
 
-# Whether a compiler for this design may emit the hardware loops.
-HARDWARE_LOOP = {
-    "policy": "allowed",
-    "reason": "MX-Gemmini issues a projection as one native weight-stationary loop: the loop unrollers "
-              "sequence the scale and codebook bindings with the moves and computes, and the projection "
-              "mapping in sw.py is written with LOOP_WS and its configuration commands. A compiler for this "
-              "design may emit the loop instructions and their configuration commands.",
-}
-
-
-@dataclass(frozen=True)
-class Form:
-    """One interpretation of the source registers."""
-    name: str
-    effect: str
-    registers: SourceRegisters
-    availability: str | None = None
-    requirement: str | None = None
-
-    def record(self):
-        row = {"name": self.name, "effect": self.effect, "registers": self.registers.records(),
-               "selector": self.registers.selector_record(), "requirement": self.requirement}
-        if self.availability:
-            row["availability"] = self.availability
-        return row
+ONE = 0x3F800000  # binary32
 
 
-@dataclass(frozen=True)
-class Instruction:
-    name: str
-    form: object
-    funct: int
-    payloads: tuple
+class Host(Operand):
+    """Rows in host memory. The last CONFIG of the stream says how far apart they are."""
 
-    def record(self, priority, compiler_use=None):
-        mask, match = self.form.word(self.funct)
-        row = {
-            "id": self.name, "priority": priority, "encoding": "word", "width": 32, "mask": mask, "match": match,
-            "operands": [field.record() for field in self.form.operands()], "operand_domains": [],
-            "register_operands": [register.record() for register in self.form.registers],
-            "payloads": [payload.record() for payload in self.payloads],
-        }
-        if compiler_use is not None:
-            row["compiler_use"] = dict(compiler_use)
-        return row
+    def tile(self, **reads: Unpack[HostOptions]) -> Tile:
+        return Tile("host", self.address, stride=self.setting.byte_stride, **reads)
+
+    def read(self) -> Tile:
+        return self.tile(null_is_zero=True)
 
 
-class InstructionFamily:
-    """Commands sharing one word layout. Calling the family declares the next one."""
+class Local(Operand):
+    """Rows of the scratchpad, named by a local address."""
 
-    def __init__(self, form, *, catalog):
-        self.form, self.catalog = form, catalog
+    def tile(self, **layout: Unpack[TileOptions]) -> Tile:
+        assume(not self.is_accumulator)
+        return Tile("scratchpad", self.row, self.rows, self.columns, **layout)
 
-    def __call__(self, mnemonic, effect, *, funct, operands, payload=None, availability=None, requirement=None):
-        """A command with one form, named after the mnemonic unless `payload` names it."""
-        return self.forms(mnemonic, Form(payload or mnemonic.lower(), effect, operands, availability, requirement),
-                          funct=funct)
-
-    def forms(self, mnemonic, *forms, funct):
-        """A command whose forms are told apart by a selector field."""
-        instruction = Instruction(mnemonic, self.form, funct, forms)
-        self.catalog.append(instruction)
-        return instruction
-
-
-class InstructionCatalog:
-    """Instructions in first-match decode order."""
-
-    def __init__(self):
-        self.instructions, self.compiler_use = [], {}
-
-    def family(self, form):
-        return InstructionFamily(form, catalog=self.instructions)
-
-    def compiler_policy(self, policy, *mnemonics):
-        """Whether compilers may emit these instructions. They stay decodable either way."""
-        for mnemonic in mnemonics:
-            self.compiler_use[mnemonic] = policy
-
-    def build(self):
-        rows = [instruction.record(priority, self.compiler_use.get(instruction.name))
-                for priority, instruction in enumerate(self.instructions)]
-        validate_modes(rows)
-        return rows
+    def write(self, value: Operand | Tile | Result) -> None:
+        self.tile(block_stride=self.setting.block_stride)[:] = value
 
 
 class MxGemminiISA(InstructionCatalog):
     """Gemmini command families and MX extensions in the native catalog order."""
 
-    def __init__(self, cfg):
-        super().__init__()
-        encoding = MxGemminiEncoding(cfg.row_bits, cfg.scratchpad_rows)
-        self.command = self.family(encoding.rocc)
-        self.config_and_tiles(encoding.Config, encoding.tiles)
-        self.command("FLUSH", "Flush translation state.", funct=7, operands=encoding.Control.flush)
-        self.matrix_loop(encoding.MatrixLoop)
-        self.convolution_loop(encoding.ConvolutionLoop)
-        self.command("CLKGATE_EN", "Select clock gating.", funct=22, operands=encoding.Control.clock_gate,
-                     availability="disabled",
+    # gemmini.h passes GARBAGE_ADDR for an absent mesh operand. LocalAddr.is_garbage
+    # ignores the gap inside this exact address. Other address and extent gaps stay zero.
+    padding = Padding(all_ones={
+        (name, form, reg): 0xFFFFFFFF
+        for name, form in (("PRELOAD", "preload"), ("COMPUTE_PRELOADED", "compute_preloaded"),
+                           ("COMPUTE_ACCUMULATE", "compute_accumulate"))
+        for reg in ("rs1", "rs2")
+    })
+
+    def __init__(self, cfg: MxGemminiConfig) -> None:
+        op = MxGemminiEncoding(cfg)
+        super().__init__(encoding=op)
+        self.command = self.family(op.rocc)
+        # Each launch advances to its next configuration slot. Mixed-format
+        # selectors clear on reuse, while operand addresses and strides persist.
+        self.matrix = self.sequencer(
+            launch=op.LOOP_WS, slots=2,
+            clear=(op.LOOP_WS_CONFIG_SCALES, op.LOOP_WS_CONFIG_LUTS,
+                   (op.LOOP_WS_CONFIG_KMIX, ("alt", "direct_fp6")),
+                   (op.LOOP_WS_CONFIG_KMIX_A, ("alt", "direct_fp6")), op.LOOP_WS_CONFIG_KMASK),
+        )
+        self.convolution = self.sequencer(launch=op.LOOP_CONV_WS, slots=2)
+
+        self.config_and_tiles(op, cfg.dim)
+        self.command(op.FLUSH, "Flush translation state.")
+        self.matrix_loop(op)
+        self.convolution_loop(op)
+        self.command(op.CLKGATE_EN, "Select clock gating.", availability="disabled",
                      requirement="The selected RTL has no clock gate (clock_gate is false): the command changes "
                                  "nothing.")
-        self.scratchpad_commands(encoding)
+        self.scratchpad_commands(op)
 
         # Keep the upstream first-match order across the MX extensions.
-        self.scale_memory(encoding.ScaleMemory)
-        self.mixed_precision_loop(encoding.MixedPrecisionLoop, encoding.ScaleMemory)
-        self.control(encoding.Control)
-        self.vector_commands(encoding.vector)
-        self.compiler_policy(HARDWARE_LOOP, *(i.name for i in self.instructions if i.name.startswith("LOOP_")))
+        self.scale_memory(op, cfg)
+        self.mixed_precision_loop(op)
+        self.control(op)
+        self.vector_commands(op, cfg)
+        self.issue.unavailable("spike", "MX_SCALE_FMT", "QUEUE_FREE", "CLKGATE_EN")
 
-    def register_pair(self, mnemonic, funct, rs1, rs2, effect, *, requirement=None):
-        self.command(mnemonic, effect, funct=funct, operands=MxGemminiEncoding.host_pair(rs1, rs2),
-                     requirement=requirement)
-
-    def config_and_tiles(self, config, tiles):
+    def config_and_tiles(self, op: MxGemminiEncoding, dim: int) -> None:
         command = self.command
-        command.forms(
-            "CONFIG",
-            Form("execute", "Configure the mesh dataflow, operand formats and strides.", config.execute),
-            Form("load", "Configure one load stream.", config.load),
-            Form("store", "Configure output layout, pooling and scale.", config.store),
-            Form("norm", "Configure normalization statistics.", config.normalization, availability="disabled",
-                 requirement="The selected RTL has no normalizer (has_normalizations is false): the store "
-                             "controller runs this payload as a host store."),
-            funct=0,
-        )
-        for mnemonic, funct in (("MVIN2", 1), ("MVIN", 2), ("MVOUT", 3), ("MVIN3", 14)):
-            layout = tiles.move_out if mnemonic == "MVOUT" else tiles.move_in
-            command(mnemonic, "Transfer a tile using the configured load or store stream.", funct=funct,
-                    operands=layout)
-        command("COMPUTE_PRELOADED", "Compute with newly preloaded operands.", funct=4, operands=tiles.compute)
-        command("COMPUTE_ACCUMULATE", "Compute with the resident operands.", funct=5, operands=tiles.compute)
-        command("PRELOAD", "Preload mesh operands and select output.", funct=6, operands=tiles.preload)
+        config = MxGemminiEncoding.Config
+        configure = command.forms(op.CONFIG)
+        @configure(config.execute,
+                   requirement="Weight-stationary only. a_stride must be 1: the execute controller uses 1 whatever is "
+                             "sent, and the reservation station sizes hazards with the value sent. relu6_shift and "
+                             "scale have no effect. The activation and weight formats must select a pair this mesh "
+                             "builds: FP4 with FP4, FP6 through the codebook with FP6 through the codebook, or two "
+                             "one-byte operands (E4M3 or direct FP6). The alternate sub-formats are not built.")
 
-    def matrix_loop(self, encoding):
-        command, pair = self.command, self.register_pair
-        command("LOOP_WS", "Launch the configured weight-stationary loop.", funct=8, operands=encoding.launch)
-        command("LOOP_WS_CONFIG_BOUNDS", "Set loop padding and tile counts.", funct=9, operands=encoding.bounds)
-        pair("LOOP_WS_CONFIG_ADDRS_AB", 10, "a", "b", "Set operand base addresses.")
-        pair("LOOP_WS_CONFIG_ADDRS_DC", 11, "d", "c", "Set bias and result addresses.")
-        pair("LOOP_WS_CONFIG_STRIDES_AB", 12, "a_stride", "b_stride", "Set operand row pitches.")
-        pair("LOOP_WS_CONFIG_STRIDES_DC", 13, "d_stride", "c_stride", "Set bias and result row pitches.")
+        def execute(strides_only: Value) -> None:
+            "Latch the full mesh configuration. Partial stride updates require an existing configuration."
+            assume(not strides_only)
 
-    def convolution_loop(self, encoding):
-        command, pair = self.command, self.register_pair
-        command("LOOP_CONV_WS", "Launch the configured convolution.", funct=15, operands=encoding.launch)
-        command("LOOP_CONV_WS_CONFIG_1", "Set input and output geometry.", funct=16, operands=encoding.tensor_shape)
-        command("LOOP_CONV_WS_CONFIG_2", "Set pooling, kernel and output tile extents.", funct=17,
-                operands=encoding.pool_bounds)
-        command("LOOP_CONV_WS_CONFIG_3", "Set kernel tile extents and padding.", funct=18,
-                operands=encoding.kernel_bounds)
-        command("LOOP_CONV_WS_CONFIG_4", "Set output bounds, kernel dilation and strides.", funct=19,
-                operands=encoding.tensor_strides)
-        pair("LOOP_CONV_WS_CONFIG_5", 20, "weights", "output", "Set weights and output addresses.")
-        pair("LOOP_CONV_WS_CONFIG_6", 21, "bias", "input", "Set bias and input addresses.")
+        @configure(config.load, bank="stream",
+                   requirement="Streams 0, 1 and 2 belong to MVIN, MVIN2 and MVIN3. Only the pinned Spike "
+                             "model scales signed packed bytes. The selected RTL has no load scaler.")
+        def load(shrunk: Value, pixel_repeats: Value) -> None:
+            "Configure one load stream."
+            assume(not shrunk and pixel_repeats <= 1)
 
-    def scratchpad_commands(self, encoding):
+        @configure(config.store,
+                   requirement="No max-pool is built. A non-zero pool_size selects the 1-D store mode. activation and "
+                             "scale are not applied on the MX store path; an all-ones scale keeps the previous "
+                             "value.")
+        def store(pool_stride: Value, pool_size: Value) -> None:
+            "Configure output layout, pooling and scale."
+            assume(not pool_stride and not pool_size)
+
+        configure.fields("norm", "Configure normalization statistics.", config.normalization, availability="disabled",
+                         requirement="The selected RTL has no normalizer (has_normalizations is false): the store "
+                                     "controller runs this payload as a host store.")
+
+        def move_in(instruction: Command, stream: Setting) -> None:
+            if instruction.name is None:
+                raise ValueError("expected a named load command")
+            @command.behavior(instruction, name=instruction.name.lower())
+            def load(host: Annotated[Host, stream], destination: Annotated[Local, stream]) -> None:
+                "Transfer a tile using the configured load or store stream."
+                # libgemmini 6ef699ba treats the all-zero scale word as identity.
+                # Keep every signed-byte product inside the model's signed 64-bit conversion.
+                if stream.scale == 0 or stream.scale == ONE:
+                    destination[:] = host
+                else:
+                    assume(stream.scale.low(31) <= 0x5AFFFFFF)
+                    destination[:] = rescale(host, stream.scale, to="packed_byte", scaler_driver="spike")
+
+        move_in(op.MVIN2, last.load[1])
+        move_in(op.MVIN, last.load[0])
+
+        @command.behavior(op.MVOUT)
+        def mvout(host: Annotated[Host, last.store], source: Local) -> None:
+            "Transfer a tile using the configured load or store stream."
+            assume(source.columns <= dim)  # how a wider store continues has not been compared with the RTL
+            host[:] = source
+
+        move_in(op.MVIN3, last.load[2])
+        scratchpad_operands = ("Operands are scratchpad rows or the no-op address: this configuration cannot read "
+                               "mesh operands from the accumulator.")
+        command(op.COMPUTE_PRELOADED, "Compute with newly preloaded operands.",
+                requirement=scratchpad_operands)
+        command(op.COMPUTE_ACCUMULATE, "Compute with the resident operands.",
+                requirement=scratchpad_operands)
+        command(op.PRELOAD, "Preload mesh operands and select output.",
+                requirement="The preloaded operand is a scratchpad row or the no-op address. The destination is an "
+                            "accumulator row or the no-op address: the mesh never writes the scratchpad.")
+
+    def matrix_loop(self, op: MxGemminiEncoding) -> None:
+        command = self.matrix
+        command(op.LOOP_WS, "Launch the configured weight-stationary loop.")
+        command.setting(op.LOOP_WS_CONFIG_BOUNDS, "Set loop padding and tile counts.", port="bounds",
+                        requirement="With scales bound by LOOP_WS_CONFIG_SCALES, i, j and k must be below 512.")
+        command.setting(op.LOOP_WS_CONFIG_ADDRS_AB, "Set operand base addresses.", port="operands")
+        command.setting(op.LOOP_WS_CONFIG_ADDRS_DC, "Set bias and result addresses.", port="result")
+        command.setting(op.LOOP_WS_CONFIG_STRIDES_AB, "Set operand row pitches.", port="operand_strides")
+        command.setting(op.LOOP_WS_CONFIG_STRIDES_DC, "Set bias and result row pitches.", port="result_stride")
+
+    def convolution_loop(self, op: MxGemminiEncoding) -> None:
+        command = self.convolution
+        command(op.LOOP_CONV_WS, "Launch the configured convolution.")
+        command(op.LOOP_CONV_WS_CONFIG_1, "Set input and output geometry.", port="image")
+        command(op.LOOP_CONV_WS_CONFIG_2, "Set pooling, kernel and output tile extents.", port="kernel")
+        command(op.LOOP_CONV_WS_CONFIG_3, "Set kernel tile extents and padding.", port="padding")
+        command(op.LOOP_CONV_WS_CONFIG_4, "Set output bounds, kernel dilation and strides.", port="strides")
+        command(op.LOOP_CONV_WS_CONFIG_5, "Set weights and output addresses.", port="arrays")
+        command(op.LOOP_CONV_WS_CONFIG_6, "Set bias and input addresses.", port="io")
+
+    def scratchpad_commands(self, op: MxGemminiEncoding) -> None:
         command = self.command
-        command("STORE_SPAD", "Store to scratchpad.", funct=23, operands=encoding.tiles.store_scratchpad)
-        command("LOOP_WS_CONFIG_SPAD_AB", "Set local A start and exclusive B end.", funct=24,
-                operands=encoding.scratchpad_bounds)
-        command("LOOP_WS_CONFIG_SPAD_C", "Consume the selector without updating the loop configuration.", funct=25,
-                operands=MxGemminiEncoding.none, availability="reserved",
-                requirement="The selected loop controller has no payload for this selector.")
+        command(op.STORE_SPAD, "Store to scratchpad.",
+                requirement="The destination is a scratchpad row. Bit 63 of rs1 (the top bit of stride) marks the "
+                            "step as absolute; without it the step is multiplied by j of CONFIG_SCALE_MEM and a "
+                            "factor of the operand and output formats.")
+        self.matrix.setting(op.LOOP_WS_CONFIG_SPAD_AB, "Set local A start and exclusive B end.", port="local")
 
-    def scale_memory(self, encoding):
+        self.matrix(op.LOOP_WS_CONFIG_SPAD_C, "Consume the selector without updating the loop configuration.",
+                  availability="reserved",
+                  requirement="The selected loop controller has no payload for this selector.")
+
+    def scale_memory(self, op: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
         command = self.command
-        command("CONFIG_SCALE_MEM", "Select scale windows, tile bounds and LUT granularity.", funct=26,
-                operands=encoding.configure)
-        command("MX_LOAD_SCALES", "DMA scale rows into the selected scale window.", funct=27,
-                operands=encoding.load_scales)
-        command("MX_READ_SMEM", "Drain BF16 values to host memory.", funct=28, operands=encoding.read_bf16,
+        command.setting(op.CONFIG_SCALE_MEM, "Select scale windows, tile bounds and LUT granularity.",
+                requirement="Bits 19 to 24 of rs2 are set by LOOP_WS in the config it issues. A host command that "
+                            "sets them selects the loop's layouts; leave them 0 in a flat program. managed makes the "
+                            "command wait for gated MX_LOAD_SCALES of its two halves, which must be directly next "
+                            "to it.")
+        command(op.MX_LOAD_SCALES,
+                "Load rows of scale bytes into the weight window (select 1) or the activation window (select 0), at "
+                "byte offset destination; bit 12 of the offset is the half.",
+                requirement=f"dram, pitch, row_bytes and destination are multiples of {SCALE_WORD_BYTES} bytes. "
+                            "rows 0 means one row.")
+        self.issue.on("MX_LOAD_SCALES", LoadPlane(
+            planes=("activation_scales", "weight_scales"), selector="select", base="dram",
+            width="row_bytes", pitch="pitch", rows="rows", start="destination", gated="gated",
+            capacity=2 * cfg.scale_elements_per_half, alignment=SCALE_WORD_BYTES, banks=2,
+            acquire=Acquire(setting="config_scale_mem", enabled="managed", wait="wait",
+                            selectors=("act_half", "weight_half"), resident=("act_in_place", None),
+                            unsupported=("act_codebooks_in_half", "weight_codebooks_in_half")),
+        ))
+        command(op.MX_READ_SMEM, "Drain BF16 values to host memory.",
                 availability="disabled",
-                requirement="The selected RTL decodes no funct 28: GemminiISA.scala names it, but no controller "
-                            "compares against it and the reservation station accepts no such command.")
-        command("MX_LOAD_LUT", "Load little-endian packed 16-entry codebooks.", funct=29, operands=encoding.load_lut)
-        command("MX_LUT_DISABLE", "Disable runtime LUT use.", funct=30, operands=MxGemminiEncoding.none)
+                requirement="The pinned RTL neither names nor decodes funct 28.")
+        @command.behavior(op.MX_LOAD_LUT, bank="bank",
+                 requirement="Full loads have at most 64 tables. Gated half loads use bank 0 or 1.")
+        def mx_load_lut(half_mode: Value, gated: Value, entry_bits: Value) -> None:
+            "Load a bank of packed little-endian tables. A full load selects codebook mode."
+            assume(not half_mode and not gated and entry_bits == FP6_LUT.operand.bits)
 
-    def mixed_precision_loop(self, encoding, scales):
-        command, pair = self.command, self.register_pair
-        pair("LOOP_WS_CONFIG_SCALES", 31, "a", "b", "Bind scale planes to the loop.")
-        pair("LOOP_WS_CONFIG_SCALE_STRIDES", 32, "a_stride", "b_stride", "Bind scale byte pitches.")
-        pair("LOOP_WS_CONFIG_LUTS", 35, "a", "b", "Bind activation and weight codebooks.",
-             requirement="Needs loop-managed scales bound by LOOP_WS_CONFIG_SCALES.")
-        command("LOOP_WS_CONFIG_KMIX", "Select alternate B and direct FP6 subformat.", funct=36,
-                operands=encoding.select_b,
+        command(op.MX_LUT_DISABLE,
+                "Turn the codebook flag off. While it is on (after an MX_LOAD_LUT without gated), a store with "
+                "output format 0 and a plain SPAD_REQUANT write 4-bit codebook indices; this configuration has no "
+                "E4M3 finder, so issue this command between such a load and E4M3 output.")
+
+        self.issue.on("MX_LOAD_LUT", enables="codebook_enabled")
+        self.issue.on("MX_LUT_DISABLE", ClearFlag("codebook_enabled"))
+
+    def mixed_precision_loop(self, op: MxGemminiEncoding) -> None:
+        command = self.matrix
+        command.setting(op.LOOP_WS_CONFIG_SCALES, "Bind scale planes to the loop.", port="bind_scales",
+                        requirement=f"Addresses are multiples of {SCALE_WORD_BYTES} bytes. "
+                                    "0 means the loop does not manage scales.")
+        command.setting(op.LOOP_WS_CONFIG_SCALE_STRIDES, "Bind scale byte pitches.", port="bind_scale_strides",
+                        requirement=f"Pitches are multiples of {SCALE_WORD_BYTES} bytes.")
+        command.setting(op.LOOP_WS_CONFIG_LUTS, "Bind activation and weight codebooks.", port="bind_weight_codebooks",
+                        requirement="Needs loop-managed scales bound by LOOP_WS_CONFIG_SCALES.")
+
+        command.setting(op.LOOP_WS_CONFIG_KMIX, "Select alternate B and direct FP6 subformat.",
                 requirement="Mixed-K execution needs DIM >= 16, supported operand formats and at most 16 "
                             "low-precision K blocks.")
-        pair("LOOP_WS_CONFIG_KMASK", 37, "low64", "high64", "Select low precision per 32-element K block.")
-        command("MX_SCALE_FMT", "Select scale codecs and signed exponent-base byte patterns.", funct=38,
-                operands=scales.format, availability="disabled",
-                requirement="The four decoder mesh profiles use fixed E8M0 scale decoding.")
-        command("LOOP_WS_CONFIG_KMIX_A", "Select alternate A using the primary row stride.", funct=39,
-                operands=encoding.select_a,
+        command.setting(op.LOOP_WS_CONFIG_KMASK, f"Select low precision per {SCALE_BLOCK}-element K block.")
+
+        self.command(op.MX_SCALE_FMT, "Select scale codecs and signed exponent-base byte patterns.",
+                     availability="disabled",
+                     requirement="The selected RTL is built without mx_flex_scales: the command is accepted and ignored, "
+                                 "and scales are E8M0.")
+        command.setting(op.LOOP_WS_CONFIG_KMIX_A, "Select alternate A using the primary row stride.",
                 requirement="Mixed-K execution needs DIM >= 16, loop-managed activation scales, no A transpose "
                             "and no row padding.")
 
-    def control(self, encoding):
+    def control(self, op: MxGemminiEncoding) -> None:
         command = self.command
-        command("QUEUE_FREE", "Return free raw command queue entries in rd.", funct=125,
-                operands=MxGemminiEncoding.none)
-        command("COUNTER_OP", "Read the selected live or snapshotted counter in rd and apply requested updates.",
-                funct=126, operands=encoding.counter)
+        command(op.QUEUE_FREE, "Return free raw command queue entries in rd.")
+        command(op.COUNTER_OP, "Read the selected live or snapshotted counter in rd and apply requested updates.")
 
-    def vector_commands(self, encoding):
+    def vector_commands(self, codes: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
         command = self.command
-        command("VPU_EXEC", "Operate on BF16 scratchpad rows.", funct=33, operands=encoding.execute)
-        command("SPAD_REQUANT", "Convert BF16 rows to packed operands and block scales.", funct=34,
-                operands=encoding.requantize)
+
+        @command.behavior(codes.VPU_EXEC)
+        def vpu_exec(src1: Value, dst: Value, rows: Value, op: Value, broadcast: Value, immediate: Value) -> None:
+            """Operate on BF16 scratchpad rows. Immediate is a BF16 scalar for operations 3 and 4.
+            For operation 13 its low 14 bits name the row for sums. Row length zero means 1,024.
+            """
+            assume(not broadcast)
+
+            def vector(row: Value) -> Tile:
+                return Tile("scratchpad", row, rows=rows, format="bf16")
+
+            rounding = SCALAR_VPU_ARITHMETIC.rounding
+            if op == VPU_OPS.index("adds"):
+                vector(dst)[:] = Result("adds", vector(src1), immediate,
+                                           numerical=dict(operations=["add"], rounding=rounding))
+            else:
+                assume(op == VPU_OPS.index("muls"))
+                vector(dst)[:] = Result("muls", vector(src1), immediate,
+                                           numerical=dict(operations=["multiply"], rounding=rounding))
+
+        writer = BlockWriter(
+            memory="scratchpad", storage=cfg.scratchpad, source=BF16, source_format="bf16",
+            scale=E8M0_SCALE, scale_format="scale_byte", multiple=32, limit=2048, mode_flag="codebook_enabled",
+        )
+
+        @command.behavior(codes.SPAD_REQUANT, name="spad_requant",
+                requirement=f"M*N/{writer.scale.elements} must be a multiple of {writer.multiple} and at most {writer.limit}. "
+                            "With lut set, this configuration has "
+                            "a finder only for fp6 1 and alt 0. The command reads the live codebook flag (see "
+                            "MX_LUT_DISABLE).")
+        def requant(src: Value, dst: Value, scale_dram: Value, m: Value, n: Value, tiled: Value, fp4: Value,
+                    fp6: Value, lut: Value, alt: Value, resident: Value, lut_log2_rows: Value) -> None:
+            "Convert BF16 to block-scaled codes. Packed codes share bytes across adjacent rows."
+            assume(not alt)
+            table = None
+            if lut:
+                assume(fp6 and not fp4)
+                book = last.mx_load_lut[2]
+                table = dict(base=book.dram, count=book.books, bits=book.entry_bits,
+                             log_rows=lut_log2_rows, distance_bits=8)
+                encoding, codec = FP6_LUT, "e3m2_index"
+            else:
+                assume(not fp6)
+                encoding, codec = (FP4_QUAD, "e2m1_via_e3m1") if fp4 else (FP8_SINGLE, "e4m3fn")
+
+            writer.write(
+                src, dst, scale_dram, shape=(m, n), encoding=encoding, codec=codec, table=table,
+                code_format="operand" if encoding.elements_per_byte == 1 else "packed_byte",
+                tile=cfg.dim if tiled else None, mirror="activation_scales" if resident else None,
+            )
 
 
-mx_gemmini = MxGemminiISA(MxGemminiConfig())
+cfg = CONFIG
+mx_gemmini = MxGemminiISA(cfg)
+CATALOG = mx_gemmini
 ISA = mx_gemmini.build()
+UNRESOLVED = (
+    "Loop slots describe configuration lifetimes. Internal command effects and optional-feature legality are not bound to public executable equations.",
+)

@@ -2,8 +2,9 @@
 
 from collections.abc import Mapping
 from dataclasses import asdict
+from pathlib import Path
 
-from xdsl.dialects import bufferization, func, llvm, memref
+from xdsl.dialects import bufferization, builtin, func, llvm, memref
 from xdsl.ir import BlockArgument
 from xdsl.utils.exceptions import VerifyException
 
@@ -14,6 +15,12 @@ from merlin.compiler.interface import verify as verify_interface
 from merlin.compiler.interface import structured
 from merlin.compiler.interface.window import decode
 from merlin.compiler.placement import outlined
+from merlin.contracts.numerics.elementwise import SUM
+from merlin.contracts.numerics.readout import GroupedScale
+from merlin.runtime.device_calls import native_axes
+
+#: The layout of a sum's buffers: any, as long as they share it, for the sum is the same in each.
+SHARED = "shared"
 
 
 def requirements(text, *, dialects=(), contracts=None, placement=None):
@@ -42,15 +49,24 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
             continue
         if definition is not None and not definition.requires_command_proof:
             continue
-        if definition is not None and (definition.is_elementwise or definition.is_region):
-            inputs = [(value.type, None, value.index if isinstance(value, BlockArgument) and value.block is entry else None)
+        if definition is not None and (definition.is_elementwise or definition.is_move or definition.is_region):
+            axes = None
+            if definition.is_region:
+                contract = {"region": True}
+            else:
+                key = "moves" if definition.is_move else "elementwise"
+                computed = getattr(definition, key)()
+                contract = {key: asdict(computed)}
+            if definition.is_elementwise:
+                axes = SHARED
+                if computed.operation != SUM and (axes := native_axes(dispatch, computed.operation)):
+                    axes = tuple(axes.index(axis) for axis in range(len(axes)))
+            inputs = [(value.type, axes, value.index if isinstance(value, BlockArgument) and value.block is entry else None)
                       for value in dispatch.operands]
-            outputs = [(value.type, None, None) for value in dispatch.results]
+            outputs = [(value.type, axes, None) for value in dispatch.results]
             found[index] = (inputs, outputs, None, False, False)
             if contracts is not None:
-                contracts[index] = {"mapping": definition.mapping,
-                                    **({"region": True} if definition.is_region
-                                       else {"elementwise": asdict(definition.elementwise())})}
+                contracts[index] = {"mapping": definition.mapping, **contract}
             continue
         standard = definition is not None or "body" in attrs
         commits = [op for op in body.ops if op_name(op) == COMMIT]
@@ -59,7 +75,7 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
         products = []
         if schedule is None and standard:
             products = definition.projections() if definition is not None else structured.projections(dispatch)
-        scaled_window = standard and schedule is not None and len(dispatch.operands) == 3
+        scaled_window = standard and schedule is not None and structured.window_readout(body).scale is not None
         scaled = (scaled_window or any(product.scale is not None for product in products)
                   or any("scale" in op.attributes for op in commits))
         if definition is None and not (schedule or scaled or retained):
@@ -100,9 +116,10 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
                 else:
                     first = next(op for op in body.ops if op_name(op) == MATMUL)
                     retained_port = first.operands[slot].index
-            readouts = [{"scale": product.scale, "relu": product.relu} for product in products]
+            readouts = [{"scale": asdict(product.scale) if isinstance(product.scale, GroupedScale) else product.scale,
+                         "relu": product.relu} for product in products]
             if standard and conv:
-                readouts = [{"scale": 1.0 if scaled_window else None, "relu": False}]
+                readouts = [asdict(structured.window_readout(body))]
             elif not standard:
                 readouts = [{"scale": op.attributes["scale"].value.data if "scale" in op.attributes else None,
                              "relu": any(step.data == "relu" for step in op.attributes["epilogue"])}
@@ -177,7 +194,11 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
             raise ValueError(f"dispatch {index}: {symbol} contains no device command")
         for value, (tensor, axes, origin) in zip(matches[0].operands, ports, strict=True):
             shape = tensor.get_shape()
-            layouts = (shape,) if axes is None else (shape, tuple(shape[axis] for axis in axes))
+            if axes is SHARED:
+                shared = matches[0].operands[0].type.get_shape()
+                layouts, axes = (shared,) if sorted(shared) == sorted(shape) else (), None
+            else:
+                layouts = (shape,) if axes is None else (shape, tuple(shape[axis] for axis in axes))
             if not any(value.type == memref.MemRefType(tensor.element_type, layout) for layout in layouts):
                 raise ValueError(f"dispatch {index}: {symbol} has a host buffer outside the interface ABI")
             if origin is not None and _entry_argument(value, axes) is not entry.args[origin]:
@@ -196,12 +217,8 @@ def verify(needed, host_graph, record, device_ir, *, device_sha256=None):
 
 
 
-def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
-    """Reconstruct the checked host materialization and verify all region edges.
-
-    Use this capability when the backend follows Merlin's canonical host ABI.
-    A backend with custom host adapters can still use the per-dispatch proof.
-    """
+def materialize_program(source, symbols, *, device_symbols, dialects=()):
+    """Build the canonical host graph inside Merlin from the checked device bindings."""
     from merlin.compiler.schedule import program
     from merlin.oot.placement import PlacedProgram
     from merlin.runtime.device_calls import connect
@@ -217,7 +234,19 @@ def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
     bindings = {index: symbols[str(index)] for index in range(len(dispatches))}
     contracts = [PlacedProgram._contract(index, row) for index, row in enumerate(dispatches)]
     plan = schedule.record()
-    connect(placed, contracts, bindings, program_schedule=plan)
+    specialized = connect(placed, contracts, bindings, program_schedule=plan)
+    return placed, schedule, bindings, specialized
+
+
+def verify_program(source, host_graph, symbols, *, device_symbols, dialects=()):
+    """Reconstruct the checked host materialization and verify all region edges.
+
+    Use this capability when the backend follows Merlin's canonical host ABI.
+    A backend with custom host adapters can still use the per-dispatch proof.
+    """
+    placed, schedule, bindings, _ = materialize_program(
+        source, symbols, device_symbols=device_symbols, dialects=dialects
+    )
     actual = ir.parse(host_graph, dialects=(bufferization.Bufferization, memref.MemRef, *dialects))
     actual.verify()
     if not ir.same_typed_graph(actual, placed):
@@ -232,8 +261,9 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
     """Check the canonical grouped host graph and the emitted device entry ABI.
 
     This establishes logical routing and symbol identity. Target command effects,
-    numerical equivalence and completion require a separate provider proof.
+    numerical equivalence and completion require a separate execution proof.
     """
+    from merlin.compiler.schedule.program import group_ports
     from merlin.oot.placement import PlacedProgram
 
     expected = PlacedProgram(source, design, dialects=dialects)
@@ -258,7 +288,7 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
         grouped[indices[0]] = (indices, symbol)
     if any(type(index) is not int for index in symbols) or symbols.keys() & grouped.keys():
         raise ValueError("invalid or overlapping singleton binding indices")
-    proof = []
+    proof, obligations = [], {}
     for index in sorted(symbols.keys() | grouped.keys()):
         if index in symbols:
             symbol = symbols[index]
@@ -269,6 +299,8 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
             continue
         indices, symbol = grouped[index]
         group = expected.bind_group(indices, symbol)
+        ports = group_ports(expected.schedule, group)
+        obligations[symbol] = {"private_values": ports["required_lifetimes"], "completion": ports["completion"]}
         if not _has_command(definitions[symbol], definitions, set()):
             raise ValueError(f"{symbol}: grouped device routine contains no device command")
         row = asdict(group)
@@ -288,7 +320,50 @@ def verify_grouped_program(source: str, host_graph: str, groups: Mapping[tuple[i
     return {"schema": "merlin.oot.grouped_program_lowering.v1", "scope": "host_routing_and_device_abi",
             "program_schedule_sha256": expected.schedule.sha256, "host_graph_sha256": sha256_text(host_graph),
             "device_ir_sha256": sha256_text(device_ir), "groups": proof,
+            "storage_obligations": obligations,
             "bindings": [{"index": index, "symbol": symbols[index]} for index in sorted(symbols)]}
+
+
+def verify_image_graph(source: str, selection: Mapping[tuple[int, ...], str], linked, *, design, dialects=(),
+                       program=None):
+    """Check that each linked call runs its canonical slice or host region with the source ports.
+
+    With ``program``, the one whose slices and host regions were compiled, the source has to be that whole module.
+
+    Image and receipt integrity at execution remain with ``link_image_calls``.
+    """
+    from merlin.oot.placement import PlacedProgram
+    from merlin.runtime.device_image import IMAGE, RECEIPT, RECEIPT_DIGEST, load_image
+
+    placed = PlacedProgram(source, design, dialects=dialects)
+    if program is not None and not ir.same_typed_graph(placed.module, program.module):
+        raise ValueError("the placed source does not read back as the program that was compiled")
+    graph, slices, hosts = placed.image_graph(selection)
+    linked = Path(linked).resolve()
+    actual = ir.parse(linked.read_text())
+    actual.verify()
+    declarations = {op.sym_name.data: op for op in actual.ops if isinstance(op, func.FuncOp) and not op.body.blocks}
+    if declarations.keys() != slices.keys() | hosts.keys():
+        raise ValueError("linked image graph declares different calls than its placed source")
+    images = []
+    for symbol, declaration in declarations.items():
+        binary, receipt, digest = (declaration.attributes.pop(key, None) for key in (IMAGE, RECEIPT, RECEIPT_DIGEST))
+        if symbol in hosts:
+            if any(field is not None for field in (binary, receipt, digest)):
+                raise ValueError(f"@{symbol} is a host region but links a device image")
+            continue
+        if not all(isinstance(field, builtin.StringAttr) for field in (binary, receipt, digest)):
+            raise ValueError(f"@{symbol} is not linked to a device image")
+        image = load_image(linked.parent / receipt.data, design, binary=(linked.parent / binary.data).resolve(),
+                           digest=digest.data)
+        if image.record["input_sha256"] != sha256_text(slices[symbol]):
+            raise ValueError(f"@{symbol} links an image compiled from a different slice")
+        images.append({"symbol": symbol, "input_sha256": image.record["input_sha256"],
+                       "compile_sha256": image.compile_sha256})
+    if not ir.same_typed_graph(actual, ir.parse(graph)):
+        raise ValueError("linked image graph disagrees with the canonical calls, symbols, or ports")
+    return {"schema": "merlin.oot.image_graph", "source_sha256": sha256_text(source),
+            "graph_sha256": sha256_text(graph), "images": images, "hosts": sorted(hosts)}
 
 
 def _check_grouped_device_abi(routine, arity):

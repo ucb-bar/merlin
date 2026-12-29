@@ -13,15 +13,15 @@ SCHEMA = "merlin.public_tests.v1"
 CAPTURE_FILES = ("program.py", "program.pt2", "inputs.npz")
 
 
-def publish(bundle: Path, destination: Path) -> None:
+def _write_bundle(bundle: Path, destination: Path) -> None:
     loaded = load_bundle(bundle)
-    destination.mkdir(parents=True)
-    files = {}
     records = {row["name"]: row for row in json.loads((bundle / "bundle.json").read_text())["programs"]}
     for program in prepare(loaded):
         if program.name in {"", ".", ".."} or Path(program.name).name != program.name:
             raise ValueError(f"invalid public test name {program.name!r}")
         directory = destination / program.name
+        if directory.exists():
+            raise ValueError(f"duplicate public test name {program.name!r}")
         directory.mkdir()
         (directory / "input.mlir").write_text(program.prepared_text)
         row = records[program.name]
@@ -29,9 +29,32 @@ def publish(bundle: Path, destination: Path) -> None:
         for name in CAPTURE_FILES:
             if name in row["files"]:
                 shutil.copyfile(source / name, directory / name)
-        for file in directory.iterdir():
-            files[file.relative_to(destination).as_posix()] = sha256_file(file)
+
+
+def publish(bundle: Path, destination: Path, design: Path | None = None, *, extra_bundles=()) -> None:
+    """Publish disjoint public programs together, with optional design-derived layers."""
+    destination.mkdir(parents=True)
+    files = {}
+    for source in (bundle, *extra_bundles):
+        _write_bundle(source, destination)
+    for layer in _layers(design) if design is not None else ():
+        (destination / layer.name).mkdir()
+        (destination / layer.name / "input.mlir").write_text(layer.text)
+    for file in sorted(destination.glob("*/*")):
+        files[file.relative_to(destination).as_posix()] = sha256_file(file)
     write_pretty_json(destination / INDEX, {"schema": SCHEMA, "files": files})
+
+
+def _layers(design: Path):
+    from merlin.contracts import load_design
+    from merlin.oot.grading.families import layer_forms
+    from merlin.oot.grading.probe import draw
+
+    loaded = load_design(design)
+    count = len(layer_forms(loaded))
+    if not count:
+        return []
+    return draw(count, 0, kinds=("layer",), max_dim=40, unit=loaded.name, design=design)
 
 
 def validate(source: Path) -> dict[str, str]:
@@ -65,8 +88,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--design", type=Path, help="also publish one layer for every form this design's readouts allow")
+    parser.add_argument("--extra-bundle", type=Path, action="append", default=[],
+                        help="include another public capture with distinct program names")
     args = parser.parse_args()
-    publish(args.bundle, args.out)
+    publish(args.bundle, args.out, args.design, extra_bundles=args.extra_bundle)
 
 
 if __name__ == "__main__":

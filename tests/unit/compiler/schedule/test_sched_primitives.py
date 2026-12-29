@@ -13,10 +13,10 @@ import pytest
 
 from tests.assertions import raises
 
-from merlin.compiler.schedule.kernel_ir.ir import Kernel, Ptr, Stage, TensorArg, call, loop
-from merlin.compiler.schedule.kernel_ir.ir import Var, add, as_expr, mul, select
-from merlin.compiler.schedule.kernel_ir.ir import check_structure
-from merlin.compiler.schedule.kernel_ir.primitives import (
+from merlin.compiler.schedule.commands.ir import CommandSchedule, Ptr, Stage, TensorArg, call, loop
+from merlin.compiler.schedule.commands.ir import Var, add, as_expr, mul, select
+from merlin.compiler.schedule.commands.ir import check_structure
+from merlin.compiler.schedule.commands.primitives import (
     PROOFS,
     Cursor,
     NotApplicable,
@@ -32,7 +32,7 @@ from merlin.compiler.schedule.kernel_ir.primitives import (
     specialize,
     unroll,
 )
-from merlin.compiler.schedule.kernel_ir.primitives import __all__ as PRIMITIVE_EXPORTS
+from merlin.compiler.schedule.commands.primitives import __all__ as PRIMITIVE_EXPORTS
 
 PRIMITIVES = (divide_loop, reorder, unroll, fuse, peel)
 
@@ -40,20 +40,20 @@ PRIMITIVES = (divide_loop, reorder, unroll, fuse, peel)
 ARG = (TensorArg("a", (64,), "i8", "read"),)
 
 
-def _kernel() -> Kernel:
+def _kernel() -> CommandSchedule:
     """A perfect 8x4 nest whose operand is a linear function of both variables, so a mis-indexed
     rewrite changes WHICH bytes are touched rather than merely when."""
-    return Kernel(
+    return CommandSchedule(
         "k",
         (TensorArg("a", (64,), "i8", "read"),),
         (loop("i", 8, loop("j", 4, call("op", src=Ptr("a", add(mul(as_expr(Var("i")), 4), Var("j"))), n=as_expr(1)))),),
     )
 
 
-def _touched(kernel: Kernel) -> list[tuple]:
+def _touched(kernel: CommandSchedule) -> list[tuple]:
     """Every dynamic instance as (instruction, concrete operand values) -- what a loop transformation
     must preserve. Order is deliberately excluded: changing it is the point of a schedule."""
-    from merlin.compiler.schedule.kernel_ir.primitives import _instance_keys
+    from merlin.compiler.schedule.commands.primitives import _instance_keys
 
     return sorted(_instance_keys(kernel))
 
@@ -120,7 +120,7 @@ def test_unroll_preserves_every_instance():
 
 
 def test_unroll_refuses_an_extent_that_is_a_tiling_decision():
-    big = Kernel("k", (TensorArg("a", (8,), "i8", "read"),), (loop("i", 99999, call("op", n=as_expr(1))),))
+    big = CommandSchedule("k", (TensorArg("a", (8,), "i8", "read"),), (loop("i", 99999, call("op", n=as_expr(1))),))
     with raises(NotApplicable, contains="tiling decision"):
         unroll(big, Cursor(loops=("i",)))
 
@@ -138,7 +138,7 @@ def test_reorder_swaps_the_nest_and_preserves_every_instance():
 
 def test_reorder_refuses_an_imperfect_nest():
     """A statement beside the inner loop has no defined position after a swap; fission it first."""
-    imperfect = Kernel(
+    imperfect = CommandSchedule(
         "k",
         (TensorArg("a", (64,), "i8", "read"),),
         (loop("i", 8, loop("j", 4, call("op", n=as_expr(1))), call("other", n=as_expr(1))),),
@@ -154,10 +154,10 @@ def test_the_instance_check_can_actually_fail():
     obligation itself: hand it two kernels that differ in which instances run and require it to refuse.
     A check that returned nothing unconditionally passes every other test in this file.
     """
-    from merlin.compiler.schedule.kernel_ir.primitives import _require_same_instances
+    from merlin.compiler.schedule.commands.primitives import _require_same_instances
 
     before = _kernel()
-    dropped = Kernel(before.name, before.args, (loop("i", 4, loop("j", 4, call("op", n=as_expr(1)))),))
+    dropped = CommandSchedule(before.name, before.args, (loop("i", 4, loop("j", 4, call("op", n=as_expr(1)))),))
     with raises(PrimitiveError, contains="changed which instances run"):
         _require_same_instances(before, dropped, what="a rewrite that dropped half the work")
 
@@ -166,7 +166,7 @@ def test_the_instance_check_can_actually_fail():
 
 
 def test_fuse_joins_two_loops_of_one_extent_and_preserves_every_instance():
-    before = Kernel(
+    before = CommandSchedule(
         "k",
         (TensorArg("a", (64,), "i8", "read"),),
         (
@@ -180,7 +180,7 @@ def test_fuse_joins_two_loops_of_one_extent_and_preserves_every_instance():
 
 
 def test_fuse_refuses_differing_extents():
-    before = Kernel(
+    before = CommandSchedule(
         "k",
         (TensorArg("a", (64,), "i8", "read"),),
         (loop("i", 4, call("op", n=as_expr(1))), loop("j", 8, call("op2", n=as_expr(1)))),
@@ -221,14 +221,14 @@ def test_primitives_compose_and_each_step_preserves_the_instances():
 def test_peel_front_shifts_the_remaining_loop():
     """`for k in 0..N` becomes `B(0)` then `for k in 0..N-1` of `B(k + 1)` -- the shape a reduction
     needs when its first iteration initialises an accumulator."""
-    k = Kernel("k", ARG, (loop("k0", 7, call("ws", K=Var("k0"))),))
+    k = CommandSchedule("k", ARG, (loop("k0", 7, call("ws", K=Var("k0"))),))
     out = peel(k, Cursor(loops=("k0",)), at="front")
     lines = [line.strip() for line in out.text().splitlines()[1:]]
     assert lines == ["ws(K=0)", "for k0 in 0..6:", "ws(K=(k0 + 1))"], lines
 
 
 def test_peel_back_takes_the_last_iteration():
-    k = Kernel("k", ARG, (loop("k0", 7, call("ws", K=Var("k0"))),))
+    k = CommandSchedule("k", ARG, (loop("k0", 7, call("ws", K=Var("k0"))),))
     out = peel(k, Cursor(loops=("k0",)), at="back")
     lines = [line.strip() for line in out.text().splitlines()[1:]]
     assert lines == ["for k0 in 0..6:", "ws(K=k0)", "ws(K=6)"], lines
@@ -236,7 +236,7 @@ def test_peel_back_takes_the_last_iteration():
 
 def test_peeling_both_ends_leaves_the_middle():
     """The composition the matmul recipe needs: first, a middle loop, last."""
-    k = Kernel("k", ARG, (loop("k0", 7, call("ws", K=Var("k0"))),))
+    k = CommandSchedule("k", ARG, (loop("k0", 7, call("ws", K=Var("k0"))),))
     out = peel(peel(k, Cursor(loops=("k0",)), at="front"), Cursor(loops=("k0",)), at="back")
     lines = [line.strip() for line in out.text().splitlines()[1:]]
     assert lines == ["ws(K=0)", "for k0 in 0..5:", "ws(K=(k0 + 1))", "ws(K=6)"], lines
@@ -246,7 +246,7 @@ def test_a_substitution_that_makes_a_subtree_constant_folds_it():
     """THE digest test. `(5 + 1)` and `6` are the same number and a different canonical text, so a
     peel that left the sum unfolded would produce a kernel that is equal in meaning and unequal in
     identity -- which is the only kind of equality this IR has."""
-    k = Kernel("k", ARG, (loop("k0", 7, call("ws", K=Var("k0") + 1)),))
+    k = CommandSchedule("k", ARG, (loop("k0", 7, call("ws", K=Var("k0") + 1)),))
     out = peel(k, Cursor(loops=("k0",)), at="back")
     assert out.text().rstrip().endswith("ws(K=7)"), out.text()
 
@@ -258,7 +258,7 @@ def test_peeling_collapses_a_select_on_the_peeled_variable():
     The remaining loop loses the select too, and that is correct rather than over-eager: it ran 0..3,
     the peel took iteration 3, so no iteration left can satisfy `i == 3`. Leaving the dead select would
     cost nothing at run time and change the kernel's canonical text, which is its identity."""
-    k = Kernel("k", ARG, (loop("i", 4, call("ws", I=select(Var("i"), 3, 2, 8))),))
+    k = CommandSchedule("k", ARG, (loop("i", 4, call("ws", I=select(Var("i"), 3, 2, 8))),))
     out = peel(k, Cursor(loops=("i",)), at="back")
     lines = [line.strip() for line in out.text().splitlines()[1:]]
     assert lines == ["for i in 0..3:", "ws(I=8)", "ws(I=2)"], lines
@@ -267,20 +267,20 @@ def test_peeling_collapses_a_select_on_the_peeled_variable():
 def test_a_select_the_remaining_loop_can_still_reach_is_kept():
     """The control for the pruning above. Peeling the FRONT off the same loop leaves iterations that do
     reach the tested value, so the select must survive -- shifted, since the loop was renumbered."""
-    k = Kernel("k", ARG, (loop("i", 4, call("ws", I=select(Var("i"), 3, 2, 8))),))
+    k = CommandSchedule("k", ARG, (loop("i", 4, call("ws", I=select(Var("i"), 3, 2, 8))),))
     out = peel(k, Cursor(loops=("i",)), at="front")
     lines = [line.strip() for line in out.text().splitlines()[1:]]
     assert lines == ["ws(I=8)", "for i in 0..3:", "ws(I=select(i == 2, 2, 8))"], lines
 
 
 def test_peel_refuses_a_loop_with_nothing_left_behind():
-    k = Kernel("k", ARG, (loop("i", 1, call("ws")),))
+    k = CommandSchedule("k", ARG, (loop("i", 1, call("ws")),))
     with raises(NotApplicable, contains="nothing behind"):
         peel(k, Cursor(loops=("i",)))
 
 
 def test_peel_refuses_a_direction_it_does_not_have():
-    k = Kernel("k", ARG, (loop("i", 4, call("ws")),))
+    k = CommandSchedule("k", ARG, (loop("i", 4, call("ws")),))
     with raises(PrimitiveError, contains="'front' or 'back'"):
         peel(k, Cursor(loops=("i",)), at="middle")
 
@@ -289,7 +289,7 @@ def test_peel_refuses_a_direction_it_does_not_have():
 def test_peel_preserves_the_instances(at):
     """Correct by construction only if it is: the peeled copy plus the remaining loop must run exactly
     the iterations the original did."""
-    k = Kernel("k", ARG, (loop("i", 5, call("ws", I=Var("i") * 3)),))
+    k = CommandSchedule("k", ARG, (loop("i", 5, call("ws", I=Var("i") * 3)),))
     before = sorted(_instance_keys(k))
     assert sorted(_instance_keys(peel(k, Cursor(loops=("i",)), at=at))) == before
 
@@ -304,7 +304,7 @@ def test_a_loop_transformation_keeps_the_unit_token_staging_and_configuration(pr
     # legitimately be refused as two static producers of one token. That refusal has its own test
     # below; this one is about fields surviving a rewrite, and the token is covered by divide_loop,
     # which nests rather than duplicates.
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         ARG,
         (loop("i", 4, call("mm", unit="mesh", stages=(Stage("spad", 0, 8),), sets={"s": 1})),),
@@ -322,7 +322,7 @@ def test_a_loop_transformation_keeps_the_unit_token_staging_and_configuration(pr
 
 def test_divide_loop_keeps_a_completion_token_because_it_does_not_duplicate():
     """The token half of the check above, on the one primitive that can legitimately carry it."""
-    k = Kernel("k", ARG, (loop("i", 4, call("mm", unit="mesh", produces="t0")),))
+    k = CommandSchedule("k", ARG, (loop("i", 4, call("mm", unit="mesh", produces="t0")),))
     assert "t0 = " in divide_loop(k, Cursor(loops=("i",)), 2).text()
 
 
@@ -333,7 +333,7 @@ def test_duplicating_a_body_that_produces_a_token_is_refused(prim):
     `_require_same_instances` cannot catch it -- it compares instruction and operand values only, by
     design, because order is exactly what a transformation changes. So a defect confined to the token
     passed straight through."""
-    k = Kernel("k", ARG, (loop("i", 3, call("mm", x=Var("i"), produces="t0")),))
+    k = CommandSchedule("k", ARG, (loop("i", 3, call("mm", x=Var("i"), produces="t0")),))
     cursor = Cursor(loops=("i",))
     with raises(NotApplicable, contains="already a live token"):
         {"unroll": lambda: unroll(k, cursor), "peel": lambda: peel(k, cursor)}[prim]()
@@ -345,7 +345,7 @@ def test_two_sibling_loops_of_the_same_name_make_a_cursor_ambiguous(prim):
     rejects shadowing of an ENCLOSING name -- and the read path took the first match while the write
     path rewrote EVERY match. `specialize` on the first of two `for i` loops rewrote both, destroying
     the second's operands; `peel` replaced the second loop with a copy of the first."""
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         ARG,
         (loop("i", 4, call("mm", x=Var("i"), acc=0)), loop("i", 4, call("mm", x=Var("i"), acc=1))),
@@ -375,8 +375,8 @@ def _nest(outer: str = "i", inner: str = "j"):
     )
 
 
-def _host(nest) -> Kernel:
-    return Kernel(name="m", args=ARG, body=(call("config", mode=1), nest, call("fence")))
+def _host(nest) -> CommandSchedule:
+    return CommandSchedule(name="m", args=ARG, body=(call("config", mode=1), nest, call("fence")))
 
 
 MACRO = call("loop_ws", rows=4, cols=2)
@@ -433,7 +433,7 @@ def test_replace_refuses_an_empty_expansion():
 
 
 def test_replace_refuses_when_the_expansion_runs_off_the_end():
-    kernel = Kernel(name="m", args=ARG, body=(_nest(),))
+    kernel = CommandSchedule(name="m", args=ARG, body=(_nest(),))
     with raises(NotApplicable, contains="remain at this position"):
         replace(kernel, Cursor(index=0), expansion=(_nest(), call("fence")), call=MACRO)
 
@@ -441,7 +441,7 @@ def test_replace_refuses_when_the_expansion_runs_off_the_end():
 def test_replace_consumes_exactly_the_statements_the_expansion_names():
     """A multi-statement expansion substitutes all of them and nothing else -- an off-by-one here would
     silently swallow a neighbouring fence, which is a correctness instruction on these targets."""
-    kernel = Kernel(name="m", args=ARG, body=(call("config", mode=1), _nest(), call("fence"), call("drain")))
+    kernel = CommandSchedule(name="m", args=ARG, body=(call("config", mode=1), _nest(), call("fence"), call("drain")))
     out = replace(kernel, Cursor(index=1), expansion=(_nest(), call("fence")), call=MACRO)
     assert [s.instr for s in out.body] == ["config", "loop_ws", "drain"]
 
@@ -456,7 +456,7 @@ def _Machine(rows: int = 64):
     `arbiter` and `shared_by`, the bank-starvation pass reached for them, and three tests failed on the
     double rather than on the subject. The model refuses to be built wrong, which is the point of it.
     """
-    from merlin.compiler.schedule.kernel_ir.machine import Machine, Memory
+    from merlin.compiler.schedule.machine import Machine, Memory
 
     return Machine(
         target="a_machine",
@@ -465,8 +465,8 @@ def _Machine(rows: int = 64):
     )
 
 
-def _staged(*stages) -> Kernel:
-    return Kernel(name="m", args=ARG, body=(call("mvin", dst=as_expr(0), stages=stages),))
+def _staged(*stages) -> CommandSchedule:
+    return CommandSchedule(name="m", args=ARG, body=(call("mvin", dst=as_expr(0), stages=stages),))
 
 
 def test_multi_buffer_reserves_the_copies():
@@ -526,10 +526,61 @@ def test_multi_buffer_refuses_an_ambiguous_staging():
 def test_the_capacity_check_prices_the_copies():
     """The half that matters: a reservation nothing prices is a comment. A double-buffered eight-row
     staging occupies sixteen, and a store of twelve cannot hold it."""
-    from merlin.compiler.schedule.kernel_ir.checks import check_placement
+    from merlin.compiler.schedule.commands.verify import check_placement
 
     kernel = _staged(Stage("spad", 0, 8, depth=2))
     report = check_placement(kernel, _Machine(rows=12))
     assert not report.ok
     assert any("x2 copies" in p and "runs past" in p for p in report.problems), report.problems
     assert check_placement(kernel, _Machine(rows=16)).ok
+
+
+@pytest.mark.parametrize("factor", [1, 2, 3, 5, 8])
+def test_partial_unroll_preserves_iteration_order_and_peeled_predicates(factor):
+    from merlin.compiler.schedule.commands.ir import select
+
+    kernel = CommandSchedule(
+        "tiles", ARG,
+        (loop("i", 7, call("load", src=Ptr("a", mul(Var("i"), 8)), n=select("i", 6, 3, 8))),),
+    )
+    changed = unroll(kernel, Cursor(("i",)), factor=factor, remainder="peel")
+    assert _instance_keys(changed) == _instance_keys(kernel)
+
+
+@pytest.mark.parametrize("distance", [1, 2, 4])
+def test_prefetch_distance_issues_ahead_and_drains(distance):
+    from merlin.compiler.schedule.commands.iterations import prefetch
+    from merlin.compiler.schedule.commands.ir import instances, concretize
+
+    k = loop("k", 5, call("load", index=Var("k")), call("use", index=Var("k")))
+    candidate = CommandSchedule("p", ARG, prefetch(k, prefix=1, distance=distance))
+    stream = [(c.instr, concretize(c, env)["index"]) for c, env in instances(candidate)]
+    assert [i for op, i in stream if op == "load"] == list(range(5))
+    assert [i for op, i in stream if op == "use"] == list(range(5))
+    for i in range(5 - distance):
+        assert stream.index(("load", i + distance)) < stream.index(("use", i))
+    with pytest.raises(PrimitiveError):
+        prefetch(k, prefix=1, distance=5)
+
+
+def test_uneven_striped_placement_and_capacity():
+    from merlin.compiler.schedule.commands.iterations import StripedRows
+    from merlin.compiler.schedule.commands.ir import evaluate
+
+    layout = StripedRows(slots=8, pitch=3, bank_rows=10, banks=3)
+    assert [evaluate(layout.place(0, Var("k"), i % 3), {"k": i // 3})
+            for i in range(8)] == [0, 10, 20, 3, 13, 23, 6, 16]
+    with pytest.raises(PrimitiveError, match="capacity"):
+        StripedRows(slots=8, pitch=3, bank_rows=8, banks=3)
+
+
+def test_unrolled_configuration_tracks_the_peeled_iteration():
+    from merlin.compiler.schedule.commands.ir import evaluate, instances
+    from merlin.compiler.schedule.commands.iterations import unroll as expand
+
+    width = select("k", 4, 3, 8)
+    reduction = loop("k", 5, call("set", sets={"width": width}),
+                     call("use", assumes={"width": width}))
+    kernel = CommandSchedule("tiles", ARG, expand(reduction, factor=2))
+    assert [evaluate(v, env) for op, env in instances(kernel)
+            for _, v in (*op.sets, *op.assumes)] == [8] * 8 + [3, 3]

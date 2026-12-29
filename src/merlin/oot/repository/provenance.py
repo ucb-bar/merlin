@@ -163,7 +163,7 @@ def report_markdown(rec: dict[str, Any], rounds: list[dict[str, Any]], checks: d
         f"| loop / roles | `{rec.get('loop')}` / {', '.join(rec.get('roles', []))} |",
         f"| model / effort | `{a.get('model') or 'Codex default (not pinned)'}` / `{a.get('effort') or 'default'}` |",
         f"| runner | `{a.get('runner')}` ({cli or 'codex version unknown'}, helpers {a.get('helpers', 0)}) |",
-        f"| budget | {b.get('max_rounds')} rounds, {b.get('round_timeout_s')} s per round, "
+        f"| budget | {b.get('max_rounds') or 'wall-limited'} rounds, {b.get('round_timeout_s')} s per round, "
         f"wall {b.get('max_wall_s') or '∞'} s, tokens {b.get('max_total_tokens') or '∞'} |",
         f"| tokens used | {o.get('total_tokens', 0):,}{'' if o.get('usage_complete', True) else ' (lower bound)'} |",
         f"| seed | {rec['seed']['source']} @ `{rec['seed']['commit'][:12]}`" + " |"

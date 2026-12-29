@@ -4,20 +4,22 @@ The scaffold fixes the structure and the compiler driver. A design supplies the
 machine dialect and supported virtual tile operations. The design-derived
 interface scaffold imports typed tiles. Physical lowering requires backend code.
 
-    merlin oot new --target gemmini --flavor xdsl --levels tile,isa out/oot/gemmini-mlir
+    merlin oot new --target npu --flavor xdsl --levels tile,isa out/oot/npu-mlir
 """
 
 from __future__ import annotations
 
 import json
-from importlib.resources import files as resources
+from copy import deepcopy
 from pathlib import Path
 
+from merlin.oot.repository.forms import DIRECT_CONVOLUTION, accepts_form, parse_form
 from merlin.oot.repository.manifest import (
     DEVICE_IMAGE,
     FLAVORS,
     PLACED,
     PLACED_INPUTS,
+    SHARED_COMMANDS,
     INPUT,
     INPUTS,
     MANIFEST,
@@ -37,6 +39,10 @@ def _camel(*words: str) -> str:
 COMPILE = ["{python}", "tools/compile.py", "{input}", "--out", "{out}", "--context", "{context}"]
 
 
+#: Levels that Merlin defines and checks itself. A design gets one when the planner admits it: today one of three does.
+SHARED_LEVELS = {"commands": SHARED_COMMANDS}
+
+
 def manifest_for(
     target: str, flavor: str, levels: list[str], *, base: dict | None = None, unit: str | None = None,
     input: str = PREPARED,
@@ -45,7 +51,7 @@ def manifest_for(
     chain = [INPUT, *levels]
     if output == OUTPUT:
         chain.append(OUTPUT)
-    names = {level: f"{target}_{level}" for level in levels}
+    names = {level: SHARED_LEVELS.get(level) or f"{target}_{level}" for level in levels}
     conversions = []
     for a, b in zip(chain, chain[1:], strict=False):
         verb = "convert" if a == INPUT or b == OUTPUT else "lower"
@@ -114,6 +120,8 @@ def create(
     tile_mappings: tuple[str, ...] | None = None,
     split_pipeline: bool = False,
     output: str = OUTPUT,
+    output_tile_only: bool = False,
+    library_passes: bool = False,
 ) -> list[Path]:
     """Write a new repository at ``dest`` (which must not exist). Returns the files written.
 
@@ -125,6 +133,9 @@ def create(
     legal tile mappings. The dialect still describes the design's full vocabulary.
     Select ``output="device_image"`` to end the chain at the target ISA and
     provide a device encoder instead of a conversion to LLVM.
+    ``library_passes`` starts a commands compiler with the checked library passes in its pipeline.
+    ``output_tile_only`` starts a dense commands compiler with one output tile
+    per block, for an untuned scheduling comparator.
 
     With ``base``, the new repository extends that repository: the base is copied to
     ``base/<base target>-mlir/`` and pinned by commit (its git HEAD, or ``base_commit``)
@@ -140,6 +151,10 @@ def create(
         raise FileExistsError(f"{dest} is not empty")
     if levels is None and design is None:
         raise ValueError("automatic dialect levels require a design")
+    if levels and "commands" in levels:
+        host_compilation, outlined_dispatches = "merlin", True
+    if output_tile_only and (not levels or "commands" not in levels or design is None or author_lowering or base):
+        raise ValueError("output_tile_only requires a standalone, generated commands compiler")
     if author_lowering and base is not None:
         raise ValueError("author-lowering scaffolds cannot inherit a compiler")
     if output == DEVICE_IMAGE and (input not in PLACED_INPUTS or base is not None or flavor != "xdsl"):
@@ -171,6 +186,8 @@ def create(
             raise ValueError(f"the base is a {base_manifest.flavor} repository; an extension must use the same flavor")
         pin = vendor(base, dest, commit=base_commit)
     raw = manifest_for(target, flavor, levels, base=pin, unit=unit, input=input, output=output)
+    if "commands" in levels and design is not None and not (author_lowering or accepts or output_tile_only):
+        accepts, dispatch_schedules = command_forms(spec), dispatch_schedules or (DIRECT_CONVOLUTION,)
     if accepts:
         raw["accepts"] = list(accepts)
     if host_compilation is None:
@@ -197,11 +214,16 @@ def create(
                 raise ValueError("tile_mappings must select distinct legal design mappings")
             mappings = sorted(tile_mappings)
         if mappings:
+            raw_dispatch = _raw_products(spec, mappings)
+            if not accepts and base is None and not raw_dispatch:
+                # The implicit raw product has an INT32 exit. A tile may use an
+                # integer encoding while producing a different numerical type.
+                raw["accepts"] = []
             if "dispatch_tile" not in raw["accepts"]:
                 raw["accepts"].append("dispatch_tile")
             raw["tile_mappings"] = mappings
             if base is None and levels[0] == "tile" and not author_lowering:
-                generated.update(_tile_import(spec, mappings))
+                generated.update(_tile_import(spec, mappings, raw_dispatch))
     elif tile_mappings is not None:
         raise ValueError("tile_mappings requires a generated tile dialect and placed compiler input")
     if design is not None and author_lowering and raw.get("outlined_dispatches", input == PLACED):
@@ -210,7 +232,21 @@ def create(
         if rows := legal_regions(spec):
             raw["accepts"].append("dispatch_region")
             raw["region_mappings"] = rows
+    if "commands" in levels:
+        if design is None or levels != ["commands", "isa"] or input not in PLACED_INPUTS or output != OUTPUT:
+            raise ValueError("the commands level comes with a design, placed input and the levels commands, isa")
+        if not author_lowering:
+            from merlin.compiler.lower.device_commands import admit, admit_form
+
+            admit(spec)
+            if unsupported := [form for form in raw["accepts"] if not accepts_form(command_forms(spec), form)]:
+                raise ValueError(f"generated commands compiler cannot lower {', '.join(sorted(unsupported))}")
+            for form in raw["accepts"]:
+                admit_form(spec, parse_form(form))
+            generated.update(_command_lowering(spec, output_tile_only=output_tile_only))
     for dialect in raw["dialects"]:
+        if dialect["level"] == "commands":
+            dialect["summary"] = "Counted loops over loads, products and stores, defined and checked by Merlin."
         if dialect["level"] == "isa" and "dialect/isa/machine.py" in generated:
             dialect["summary"] = "Instruction encodings, operand constraints and verifier rules derived from isa.py."
         if dialect["level"] == "tile" and "dialect/tile/tile.py" in generated:
@@ -220,7 +256,9 @@ def create(
         MANIFEST: json.dumps(raw, indent=2) + "\n",
         "README.md": _readme(raw, split_pipeline=split_pipeline),
         ".gitignore": "build/\nout/\n__pycache__/\n*.egg-info/\n",
-        TARGET_PIPELINE: _json({"schema": "merlin.oot.pipeline", "passes": []}),
+        TARGET_PIPELINE: _json({"schema": "merlin.oot.pipeline", "passes": [
+            {"name": name.replace("_", "-"), "after": "commands", "library": f"dense.{name}"}
+            for name in (DEFAULT_PASSES if library_passes and "commands" in levels else ())]}),
         "global-opt/fusion/README.md": FUSION,
         "dialect/transforms/README.md": PASSES,
         "global-opt/heuristics/README.md": HEURISTICS,
@@ -233,9 +271,9 @@ def create(
     if manifest.host_compilation == "merlin":
         files["README.md"] += (
             "\n## Host compilation\n\n"
-            "Return standard host MLIR from `host_graph(source, device_llvm)`. Keep the entry's tensor ABI "
-            "and replace lowered dispatches with typed device calls. Define target routines in LLVM or a device object. "
-            "Merlin lowers standard host operations and links the entry.\n"
+            "For placed input, return the emitted routine names from `device_symbols(context)`. "
+            "Merlin builds the typed calls, lowers standard host operations and links the entry. "
+            "Use a custom host graph for a different ABI or grouped dispatches.\n"
         )
     if manifest.output == DEVICE_IMAGE:
         files["README.md"] += (
@@ -251,11 +289,12 @@ def create(
             "Read their standard MLIR bodies and lower the selected computations through the target dialects. "
             "Preserve the live operands and results when connecting the device routines to the host.\n"
             "\nThe compile context's `dispatches` lists the verified window geometry, projections and retained "
-            "operands in entry order. The generated `_host_abi.connect(module, contracts, symbols)` builds the "
-            "typed calls and their evidence map. Pass `program_schedule=context.get('program_schedule')` "
-            "to bind the compiler's host-materialized program schedule. See `tools/compile.py` for the "
-            "optional context-aware hook.\n"
+            "operands in entry order. Return one defined LLVM function name per stringified "
+            "dispatch index. Merlin verifies the host graph against the program schedule.\n"
         )
+    if manifest.output == OUTPUT and design is not None and (host := spec.software.get("host")):
+        flags = ",".join(f"+{name}" for name in host["extensions"])
+        files["runtime/host.json"] = _json({"object_flags": [f"-mattr={flags}"]})
     if design is not None:
         files["global-opt/quantization/README.md"] = DERIVED_QUANTIZATION
         files["tests/README.md"] += (
@@ -265,22 +304,23 @@ def create(
             "`merlin design capsules SPEC --oot .`. The index is written to `tests/capsules/README.md`.\n"
         )
     if input in PLACED_INPUTS:
+        plan = deepcopy(PLAN)
+        if raw.get("dispatch_schedules"):  # a gathered product would copy every window on the host first
+            plan["placement"]["automatic"]["fusion"] = {"prefer": list(raw["dispatch_schedules"])}
         if split_pipeline:
             from .hooks import GLOBAL_PIPELINE, GLOBAL_PIPELINE_SCHEMA, PLACEMENT_POLICY, PLACEMENT_POLICY_SCHEMA
 
-            files[GLOBAL_PIPELINE] = _json({"schema": GLOBAL_PIPELINE_SCHEMA, "passes": PLAN["transforms"]})
-            files[PLACEMENT_POLICY] = _json({"schema": PLACEMENT_POLICY_SCHEMA, "placement": PLAN["placement"],
-                                             "why": PLAN["why"]})
+            files[GLOBAL_PIPELINE] = _json({"schema": GLOBAL_PIPELINE_SCHEMA, "passes": plan["transforms"]})
+            files[PLACEMENT_POLICY] = _json({"schema": PLACEMENT_POLICY_SCHEMA, "placement": plan["placement"],
+                                             "why": plan["why"]})
         else:
-            files["global-opt/plan.json"] = _json(PLAN)
+            files["global-opt/plan.json"] = _json(plan)
     if split_pipeline:
         for name in ("global-opt/fusion/README.md", "dialect/transforms/README.md"):
             files[name] = files[name].replace("`../plan.json`", "`policy.json`").replace(
                 "`global-opt/plan.json`", "`global-opt/pipeline.json` and `global-opt/fusion/policy.json`",
             )
     files.update(_xdsl(target, manifest) if flavor == "xdsl" else _cpp(target, manifest, base_manifest, pin))
-    if manifest.outlined_dispatches and manifest.host_compilation == "merlin":
-        files["tools/_host_abi.py"] = resources("merlin.runtime").joinpath("device_calls.py").read_text()
     if generated:
         files["pyproject.toml"] += (
             f'\n[tool.setuptools.package-data]\n"{target}_mlir.dialect.isa" = ["machine.json"]\n'
@@ -295,16 +335,107 @@ def create(
     return written
 
 
-def _tile_import(spec, mappings):
+#: The dispatch forms a generated commands compiler lowers, as products and as convolutions.
+COMMAND_FORMS = ("dispatch", "dispatch_bias", "dispatch_scales", "dispatch_relu_scales", "dispatch_bias_scales", "dispatch_bias_relu_scales")
+
+
+def command_forms(design):
+    """The dispatch forms a generated commands compiler lowers for ``design``."""
+    from merlin.contracts.numerics.elementwise import whole_tensors_only
+
+    return (*COMMAND_FORMS, *(("dispatch_elementwise",) if whole_tensors_only(design) else ()))
+
+
+#: Library passes a commands compiler starts with, in order. Merlin checks the program after each one.
+DEFAULT_PASSES = ("reuse_operands", "reuse_array", "widen_loads", "overlap_loads")
+
+#: The library files a generated ``commands`` compiler reads while it compiles, under ``lib/transformations``.
+#: A run with ``compiler_profile: planner`` can read these and no other library file.
+PLANNER_SOURCES = tuple(f"target/{name}.py" for name in (
+    "__init__",
+    *(f"common/{name}" for name in (
+        "__init__", "library_sources", "loops/__init__", "loops/completion_events", "loops/configuration",
+        "loops/scf_commands", "pipeline/__init__", "pipeline/fusion_contracts", "pipeline/program_contracts",
+        "pipeline/program_limits", "pipeline/row_contracts", "pipeline/selected_contracts",
+        "pipeline/spill_contracts", "pipeline/storage_contracts", "storage/__init__", "storage/spills",
+        "storage/temporaries")),
+    *(f"systolic/{name}" for name in (
+        "__init__", "planning", "dense/__init__", "dense/compact", "dense/contracts", "dense/products",
+        "dense/source", "dense/windows", "elementwise/__init__", "elementwise/fusion", "elementwise/pools",
+        "elementwise/sums",
+        "elementwise/row_softmax_checks")),
+))
+
+
+def _command_lowering(spec, *, output_tile_only=False):
+    """Conversions from a placed program to device LLVM through the shared ``commands`` level."""
+    machine = "from ...dialect.isa import machine\n"
+    design = f'load_design(Path(context["designs"][{spec.name!r}]))'
+    policy = ", output_tile_only=True" if output_tile_only else ""
+    return {
+        "dialect/commands/__init__.py": COMMANDS_LEVEL,
+        "conversion/input_to_commands/__init__.py": f'''"""Cut each matrix product into blocks that fit the unit's memories (``merlin_commands``)."""
+
+from pathlib import Path
+
+from merlin.compiler.target.systolic.dense.products import plan_dispatches
+from merlin.contracts import load_design
+
+PASS = "convert-input-to-merlin-commands"
+
+
+def convert_with_context(text: str, context: dict) -> str:
+    return plan_dispatches(text, {design}, context["dispatches"]{policy})
+''',
+        "conversion/commands_to_isa/__init__.py": f'''"""Replace each command with the {spec.name}_isa operations the design describes for it."""
+
+from pathlib import Path
+
+from merlin.compiler.lower.machine_level import to_machine
+from merlin.contracts import load_design
+
+{machine}
+PASS = "lower-merlin-commands-to-{spec.name}-isa"
+
+
+def convert_with_context(text: str, context: dict) -> str:
+    return to_machine(text, {design}, machine)
+''',
+        "conversion/isa_to_llvm/__init__.py": f'''"""Emit the encoded instructions, and connect the host program to the device routines."""
+
+from merlin.compiler.lower.machine_level import encode_issues, lower_scalar
+
+{machine}
+PASS = "convert-{spec.name}-isa-to-llvm"
+
+
+def convert(text: str) -> str:
+    return lower_scalar(*encode_issues(text, machine))
+
+
+def device_symbols(context: dict) -> dict[str, str]:
+    return {{str(row["index"]): f"{spec.name}_device_{{row['index']}}" for row in context["dispatches"]}}
+''',
+    }
+
+
+def _raw_products(spec, mappings):
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+    from merlin.contracts.numerics.arithmetic import bounded_signed_dot
+
+    signatures = virtual_tile_signatures(spec)
+    return tuple(name for name in mappings
+                 if signatures[name].element == "i8" and signatures[name].result == "i32"
+                 and not signatures[name].transposed and bounded_signed_dot(spec, name, 1))
+
+
+def _tile_import(spec, mappings, raw_dispatch):
     from merlin.compiler.interface.tiles import contract_digest
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
 
     contracts = {name: contract_digest(spec, name) for name in mappings}
     signatures = virtual_tile_signatures(spec)
     seeded_mappings = [name for name, signature in signatures.items() if signature.seeded]
-    raw_dispatch = tuple(name for name in mappings
-                         if signatures[name].element == "i8" and signatures[name].result == "i32"
-                         and not signatures[name].transposed)
     resident_weights = []
     for name in mappings:
         row = spec.software["mappings"][name]
@@ -390,7 +521,15 @@ Which operations a dispatch absorbs is not decided here. Merlin decides what is 
 (from the design description) and `../plan.json` chooses among the legal alternatives
 (`placement`: `prefer`, per-site `sites`, `shared_operands`). The manifest's `accepts`
 lists the dispatch forms this compiler lowers (`dispatch`, `dispatch_bias_relu_scale`,
-...); Merlin refuses to hand it any other form.
+...); Merlin refuses to hand it any other form. Without a form that scales,
+the device returns i32 and the host scales, clamps and narrows every element. `scale` has
+one factor. `scales` has one per group of output columns, given in the contract as
+`{"columns": c, "values": [...]}`. List `dispatch_bias_scales` and `dispatch_bias_relu_scales`
+with the `direct_convolution` schedule to finish convolutions on the device.
+A direct window must read the original image through the dispatch ABI. Materializing
+a patch on the host and loading its address fails the direct-window proof.
+A raw rank-three contraction needs `dispatch_batched` even with a singleton batch.
+Accept a form only once the lowering and its numerical witnesses are ready.
 
 On prepared input, read the dispatch_search member of MERLIN_DISPATCH_CANDIDATES.
 It lists local exact covers, representative comparison classes, SSA boundaries, and
@@ -409,6 +548,7 @@ on that input. Apply a fresh search when a graph rewrite changes the legal regio
 Keep the production decision in `global-opt/plan.json`. Set
 `placement.automatic.fusion.prefer` to an ordered list of supported modes and
 use `min_products`, `max_products` and `min_reused_weight_bytes` to constrain grouping.
+`max_concat_bytes` caps logical input packing per group before bufferization.
 Merlin applies those rules to newly discovered regions on each input. Publish
 input-bound replay receipts as experiment evidence. Use `merlin oot dispatch
 --policy PLAN --rv64-runner` to qualify the reusable plan before release.
@@ -423,7 +563,8 @@ Declare each pass in `pipeline.json` with `name` and `after`. The `after` value
 names the dialect level whose IR the pass consumes. For example, a `tile` pass
 runs after `input_to_tile` and before `tile_to_isa`. Passes at the same level run
 in list order. For xDSL, supply a `module` in `passes/` that exposes `run(text)`,
-or a `transform` filename in `passes/` with an upstream MLIR named sequence.
+a `transform` filename in `passes/` with an upstream MLIR named sequence, or
+`library` with the id of a library entry over program text, which needs no file here.
 For C++, register the pass in the driver's optimizer. The compile receipt
 records the executed pass and conversion names in order.
 
@@ -594,23 +735,16 @@ wrote in ``out`` as the ``artifact`` (a RISC-V object or assembly defining ``for
 with the ``merlin.c`` C signature), which ``merlin oot run`` links and executes.
 An optional ``finalize(input, out, record)`` on that conversion binds backend-specific
 evidence to the completed stage chain before the compile record is written.
-With ``host_compilation: merlin``, the final conversion supplies
-``host_graph(source, device_llvm)``, a standard MLIR graph with typed calls to device symbols.
-Alternatively implement ``host_graph_with_context(source, device_llvm, context)`` and
-return the graph text and specialized dispatch bindings. To certify the whole
-host schedule, return ``(host_text, specialized_bindings, program_bindings)``
-where ``program_bindings`` maps every placed dispatch index to its device symbol.
-The context lists the verified input dispatches. Use ``_host_abi.connect(module, context["dispatches"], symbols,
-program_schedule=context.get("program_schedule"))`` to build
-the host-side calls, where ``symbols`` maps dispatch indices to emitted routines.
-Conversion entry points can also use ``convert_with_context(text, context)``.
-The final LLVM IR defines the device routines called by the graph. An optional
-``emit`` can supply the device object instead. The host owns the ``forward`` entry.
-For a direct convolution, scaled readout or retained operand, use ``finalize`` to
-populate ``record["dispatch_lowerings"]``. Map each specialized dispatch's zero-based
-index in the input function's dispatch sequence to its device symbol. Include
-ordinary and bound dispatches in the indexing. Use one ``func.call`` per specialized
-dispatch with its input and output buffers in interface order.
+For placed inputs with ``host_compilation: merlin``, implement ``device_symbols(context)``
+in the final LLVM conversion. Return a dictionary mapping every stringified dispatch
+index to a distinct emitted function. Merlin constructs the host calls, layout
+adapters and specialization evidence from the checked placement and schedule.
+For device routines, derive temporary sizes from the IR. Use caller-owned buffers
+or bounded local storage. Heap calls depend on external allocator state, which
+whole-program verification cannot assume is private. End device use before
+releasing or reusing a buffer. Shared static scratch requires serialized calls.
+Custom ABIs and grouped calls use ``host_graph_with_context(source, device_llvm, context)``
+instead, returning host MLIR, specialized bindings and optional program bindings and groups.
 Use ``--through tile`` to produce only the checked virtual tile stage.
 """
 
@@ -653,10 +787,11 @@ def main() -> int:
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--context", type=Path, help="merlin.oot.context: knobs, quantization recipe")
-    parser.add_argument("--through", choices=("tile",), help="stop at verified virtual tile IR")
+    parser.add_argument("--through", choices=("tile", "commands"), help="stop before instruction lowering")
+    parser.add_argument("--resume-commands", help="continue from this checked command digest")
     args = parser.parse_args()
     manifest = json.loads((_repo.ROOT / "merlin-oot.json").read_text())
-    if args.through and (manifest.get("extends") or not manifest.get("tile_mappings")
+    if args.through == "tile" and (manifest.get("extends") or not manifest.get("tile_mappings")
                          or manifest["dialects"][0]["level"] != args.through):
         parser.error("--through tile requires a non-composed compiler with a typed input-to-tile stage")
     context = json.loads(args.context.read_text()) if args.context else {}
@@ -664,15 +799,56 @@ def main() -> int:
     source = args.input.read_bytes()
     text = source.decode("utf-8")
     (args.out / "ir").mkdir(parents=True, exist_ok=True)
-    passes, stages = [], []
-    for index, (kind, package, entry) in enumerate(steps, start=1):
+    passes, stages, pass_ir, left_out, unchanged = [], [], {}, {}, {}
+    shared = {row["level"] for row in manifest["dialects"] if row["name"] == "merlin_commands"}
+    if args.through == "commands" and (manifest.get("extends") or "commands" not in shared):
+        parser.error("--through commands requires a shared command stage")
+    design = context.get("designs", {}).get(manifest["target"])
+    start = 0
+    if args.resume_commands:
+        import hashlib
+
+        saved = json.loads((args.out / "compile.json").read_text())
+        if args.through or saved.get("through") != "commands" or "commands" not in shared:
+            parser.error("expected a stopped command compilation")
+        stages, passes = saved["stages"], saved["passes"]
+        start = len(passes)
+        checkpoint = (args.out / stages[-1]["ir"]).resolve()
+        if not checkpoint.is_relative_to(args.out.resolve()) or not 0 < start < len(steps):
+            parser.error("invalid command checkpoint")
+        data = checkpoint.read_bytes()
+        if hashlib.sha256(data).hexdigest() != args.resume_commands:
+            parser.error("command checkpoint changed")
+        text = data.decode()
+        pass_ir, left_out, unchanged = (saved.get(key, {}) for key in ("pass_ir", "left_out", "unchanged"))
+    for index, (kind, package, entry) in enumerate(steps[start:], start=start + 1):
         if kind == "pass":
+            before, refused = text, {}
             if "sequence_path" in entry:
                 from merlin.compiler.schedule.transform import apply_sequence
 
                 text = apply_sequence(text, entry["sequence_path"])
+            elif "library" in entry:
+                from merlin.compiler.target.common.entries import apply
+
+                text = apply(entry["library"], text, design, why := {})
+                if why:
+                    unchanged[entry["name"]] = why
             else:
-                text = importlib.import_module(f"{package}.{entry['module']}").run(text)
+                from merlin.compiler.lower.target_pass import rewrite
+
+                text = rewrite(importlib.import_module(f"{package}.{entry['module']}"), text, context, design, refused)
+            if entry["level"] in shared:
+                from merlin.compiler.lower.target_pass import keep_checked
+
+                text = keep_checked(before, text, design, refused)
+            if refused:
+                left_out[entry["name"]] = refused
+            if "library" in entry or "derived_from" in entry or entry["level"] in shared:  # Merlin checks both sides
+                pass_ir[entry["name"]] = sides = {}
+                for side, ir_text in (("before", before), ("after", text)):
+                    sides[side] = f"ir/{index}-{side}.mlir"
+                    (args.out / sides[side]).write_text(ir_text)
             passes.append(entry["name"])
             level = entry["level"]
         else:
@@ -692,6 +868,12 @@ def main() -> int:
             break
     record = {"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
               "knobs": context.get("knobs", {})}
+    if pass_ir:
+        record["pass_ir"] = pass_ir
+    if left_out:
+        record["left_out"] = left_out  # what each pass wanted and Merlin refused, by routine
+    if unchanged:
+        record["unchanged"] = unchanged  # why a library pass, or a step of it, found nothing to do, by routine
     if args.through:
         record["through"] = args.through
         record["physical_residency_claimed"] = False
@@ -707,7 +889,12 @@ def main() -> int:
         if artifact:
             record["artifact"] = artifact
         record["abi"] = "merlin.c"
-        if manifest.get("host_compilation") == "merlin":
+        symbols = getattr(module, "device_symbols", None)
+        if manifest.get("host_compilation") == "merlin" and symbols is not None:
+            if hasattr(module, "host_graph") or hasattr(module, "host_graph_with_context"):
+                raise ValueError("choose one host binding hook")
+            record["device_symbols"] = symbols(context)
+        elif manifest.get("host_compilation") == "merlin":
             graph = "host.graph.mlir"
             with_context = getattr(module, "host_graph_with_context", None)
             input_text = source.decode("utf-8")
@@ -732,6 +919,24 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+'''
+
+COMMANDS_LEVEL = '''"""The shared command level: counted loops over loads, products and stores.
+
+Each device routine is one named module. Passes with ``"after": "commands"`` in
+``dialect/transforms/pipeline.json`` rewrite its text:
+
+    {"name": "wide-loads", "after": "commands", "library": "dense.widen_loads"}   a library pass
+    {"name": "my-order", "after": "commands", "module": "my_order"}               passes/my_order.py: run(text)
+
+Merlin replays every pass's result against the design, however the pass was written: each product
+computed once, each tile within its memory, each transfer within the data mover's limits. A routine
+that fails stays as it was before the pass, and ``left_out`` in ``compile.json`` says why. ``unchanged``
+there says why a library pass found nothing to do.
+
+A module can define ``steps(schedule)`` instead: the changes it wants, which Merlin makes one by one and
+keeps when they are proved to issue the same commands (``merlin.compiler.schedule.commands.steps``).
+"""
 '''
 
 # Final-stage instructions for backend authors.
@@ -773,6 +978,13 @@ def host_graph(source: str, device_llvm: str) -> str | tuple[str, dict[str, str]
     """Return host MLIR, optionally with the checked dispatch bindings."""
     raise NotImplementedError("provide the host graph with typed device calls")
 ''' if last and manifest.host_compilation == "merlin" else ""
+        if host and manifest.outlined_dispatches:
+            host = '''
+
+def device_symbols(context: dict) -> dict[str, str]:
+    """Return the names defined by convert. Inputs precede outputs in the device ABI."""
+    return {str(row["index"]): f"device_{row['index']}" for row in context["dispatches"]}
+'''
         codegen = (" Return final LLVM dialect defining the device routines."
                    if host else CODEGEN) if last else ""
         if manifest.output == DEVICE_IMAGE and c == manifest.conversions[-1]:

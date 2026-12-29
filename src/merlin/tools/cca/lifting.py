@@ -41,7 +41,7 @@ from string import ascii_letters
 from merlin.common.text import identifier
 from merlin.contracts.isa.command_binding import (
     CommandBindingError as LiftError,
-    HardwareLoop,
+    HardwareLoop as HardwareLoop,
     Layout,
     Pattern,
     Target,
@@ -50,6 +50,7 @@ from merlin.contracts.isa.command_binding import (
     _spec_layout as _spec_layout,
     load_command_binding as load_target,
 )
+from merlin.contracts.isa.execution import loop_env as _loop_env, loop_operation as _loop_operation, remember as _remember
 from merlin.tools.cca.branch_constraints import BranchConstraints
 from merlin.tools.cca.effects import write_note
 from merlin.tools.cca.loops import natural_loops
@@ -154,8 +155,8 @@ def load_elf(path: Path, place: dict[str, int] | None = None, *, object_base: in
     return Program(str(path), _sha256(data), "elf", segments, symbols, code=sorted(code))
 
 
-def _atlas_li_words(source: str) -> tuple[int, ...] | None:
-    """The Atlas assembler's one- or two-word expansion of a literal load."""
+def _li_words(source: str) -> tuple[int, ...] | None:
+    """The one- or two-word RISC-V expansion of a literal load."""
     fields = source.lower().replace(",", " ").split()
     if len(fields) != 3 or fields[0] != "li" or not fields[1].startswith("x") or not fields[1][1:].isdecimal():
         return None
@@ -175,7 +176,7 @@ def _atlas_li_words(source: str) -> tuple[int, ...] | None:
 
 
 def load_words(path: Path, source: Path | None = None) -> Program:
-    """Load word-addressed hex and map optional assembly, including Atlas literal loads."""
+    """Load word-addressed hex and map optional assembly, including literal loads."""
     raw = Path(path).read_text()
     words = [int(line.strip(), 16) for line in raw.splitlines() if line.strip()]
     program = Program(str(path), _sha256(raw.encode()), "words", [], {}, words)
@@ -189,7 +190,7 @@ def load_words(path: Path, source: Path | None = None) -> Program:
             if code.endswith(":") and identifier(code[:-1], first=ascii_letters + "_."):
                 symbols[code[:-1]] = len(rows)
                 continue
-            expansion = _atlas_li_words(code)
+            expansion = _li_words(code)
             size = len(expansion) if expansion else 1
             if expansion and tuple(words[len(rows):len(rows) + size]) != expansion:
                 valid = False
@@ -520,6 +521,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     implications = []
     latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
     latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
+    lost_controller_state = False
     launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
     banks = {n: [{"values": dict(hl.resets), "relative": set(), "pcs": {}} for _ in range(hl.slots)]
              for n, hl in target.hardware_loops.items()}
@@ -583,6 +585,16 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 env = {**target.constants, **latest, **{r: v[0] for r, v in values.items()}, **fields}
                 relative |= latest_relative
                 hl = target.hardware_loops.get(name)
+                # An opaque controller can overwrite persistent configuration,
+                # including the selector of a bank of launch parameters.
+                opaque = target.roles.get(name) == "unsupported"
+                if opaque:
+                    lost_controller_state = True
+                    latest.clear()
+                    latest_relative.clear()
+                if hl is not None and lost_controller_state:
+                    stop = {"pc": pc, "reason": "controller slot is unknown after an unsupported command"}
+                    break
                 if hl is not None:
                     in_slot = launches[name] % hl.slots
                     bank = banks[name][in_slot]
@@ -651,8 +663,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     bank["relative"] = {k for k in bank["relative"] if not k.startswith(name + ".")}
                     bank["relative"] |= {f"{name}.{k}" for k in fields if k in relative}
                     bank["pcs"][name] = pc
-                _remember(target, latest, latest_relative, name,
-                          {r: value[0] for r, value in values.items()} | fields, relative)
+                if not opaque:
+                    _remember(target, latest, latest_relative, name,
+                              {r: value[0] for r, value in values.items()} | fields, relative)
                 for low, width, enable in target.layouts[name].writes:
                     if enable is None or (word >> enable) & 1:
                         state.set_reg(field_of(word, low, width), None, state.new_write(pc, (), None, "accelerator response"))
@@ -760,10 +773,11 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                           "fields": [{"name": f["name"], "form": f["form"], **st.to_json()} for f, st in site["fields"] if st.count],
                           "loops": [lp["id"] for lp in sorted(inner, key=lambda lp: len(lp["body"]))]})
     commands = sum(site["count"] for site in sites.values())
+    entry_name = entry if isinstance(entry, str) and entry else program.symbol_at(entry_pc)
     return {
         "schema": SCHEMA,
         "program": {"path": program.path, "sha256": program.sha256, "kind": program.kind,
-                    "entry": program.symbol_at(entry_pc) or entry_pc,
+                    "entry": entry_name or entry_pc,
                     "registers": {k: f"0x{v:x}" for k, v in (registers or {}).items()},
                     **({"buffers": {r["name"]: {"register": reg, "address": r["address"], "bytes": r["bytes"]}
                                     for reg, r in placed.items()}} if placed else {}),
@@ -845,36 +859,6 @@ def _kept(program: Program, state: State, stack_top: int | None) -> list:
     return kept
 
 
-def _remember(target: Target, latest: dict, relative_keys: set, name: str, fields: dict, relative: set) -> None:
-    """Keep a command's field values as the latest, and a banked form's also under its selector value."""
-    keys = {f"{name}.{k}": k for k in fields}  # latest key -> field
-    for prefix, selector in target.banks.items():
-        command, _, form = prefix.partition(".")
-        if command != name or f"{form}.{selector}" not in fields:
-            continue
-        value, head = fields[f"{form}.{selector}"], f"{prefix}.{selector}"
-        if value is None:  # any bank may have changed
-            for key in [k for k in latest if k.startswith(head) and k[len(head):len(head) + 1].isdigit()]:
-                latest[key] = None
-            continue
-        keys |= {f"{head}{value}.{k[len(form) + 1:]}": k for k in fields if k.startswith(form + ".")}
-    for key, f in keys.items():
-        latest[key] = fields[f]
-        (relative_keys.add if f in relative else relative_keys.discard)(key)
-
-
-def _loop_env(hl: HardwareLoop, bank: dict, env: dict, relative: set) -> tuple[dict, set]:
-    """A launch's environment: its bank's configuration in place of the latest, then its values in order."""
-    own = set(hl.configured_by)
-    env = {k: v for k, v in env.items() if k.split(".", 1)[0] not in own} | bank["values"]
-    relative = {k for k in relative if k.split(".", 1)[0] not in own} | bank["relative"]
-    for key, expr in hl.values:
-        env[key] = expr(env)
-        if expr.names & relative:
-            relative = relative | {key}
-    return env, relative
-
-
 def _shown(effect: dict, relative: set, stack_top: int | None) -> dict:
     """An effect as recorded: relative to the chosen stack pointer when an input comes from it.
 
@@ -886,45 +870,6 @@ def _shown(effect: dict, relative: set, stack_top: int | None) -> dict:
             "ranges": [[lo - stack_top, hi - stack_top] for lo, hi in effect["ranges"]],
             "regions": [{**r, "address": r["address"] - stack_top} for r in effect["regions"]],
             "relative_to": "the initial stack pointer"}
-
-
-def _inputs(hl: HardwareLoop, key: str) -> set[str]:
-    """The names a loop value depends on, through other values."""
-    values, out, todo = dict(hl.values), set(), [key]
-    while todo:
-        name = todo.pop()
-        if name in values:
-            todo += [n for n in values[name].names if n not in out]
-        out.add(name)
-    return out
-
-
-def _loop_operation(hl: HardwareLoop, index: int, pc: int, seq, slot: int, bank: dict, env: dict, relative: set,
-                    fields: dict, writes: dict | None, reads: dict | None) -> dict:
-    """One launch of a hardware loop, built from the configuration its bank held."""
-    missing = [c for c in hl.configured_by if c not in bank["pcs"]]
-    unknown = {}
-    for key in (*hl.shape, *hl.addresses, *hl.strides):
-        if key in relative:
-            unknown[key] = "computed from the stack pointer the lift chose"
-        elif env.get(key) is None:
-            gone = sorted({n.split(".", 1)[0] for n in _inputs(hl, key)} & set(missing))
-            unknown[key] = f"{', '.join(gone)} not issued for this slot" if gone else "an input is unknown"
-
-    def show(keys):
-        return {k: None if k in unknown else env[k] for k in keys}
-
-    exact = 1 if hl.unrolls_when is None else hl.unrolls_when(env)
-    counts = {k: None if not exact or expr.names & relative else expr(env) for k, expr in hl.unrolls_to}
-    if hl.unrolls_to and not exact:
-        unknown["unrolls_to"] = f"{hl.unrolls_when.text} {'is unknown' if exact is None else 'does not hold'}"
-
-    return {"index": index, "command": hl.name, "pc": pc, "event": seq, "slot": slot,
-            "configured_by": {c: bank["pcs"].get(c) for c in hl.configured_by}, "missing": missing,
-            "shape": show(hl.shape), "addresses": show(hl.addresses), "strides": show(hl.strides),
-            "flags": {k: None if k in relative else v for k, v in fields.items()}, "unknown": unknown,
-            "writes": writes, "reads": reads,
-            "unrolls_to": counts, "derived_from": hl.source}
 
 
 def _record(state, target, program, pc, word, pattern, asm, native, sites, events, max_events):

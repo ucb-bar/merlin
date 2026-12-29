@@ -67,10 +67,9 @@ def sites(module, program: str) -> list[Site]:
     found = []
     for index, op in enumerate(ir.entry_function(module).body.block.ops):
         if ir.integer_contraction(op):
-            lhs, rhs = (v.type.get_shape() for v in op.inputs)
             region = op.attributes.get("prov.region_id")
             found.append(Site(program, region.data if region else f"contraction_{index}", index,
-                              (*lhs, rhs[-1])))  # fmt: skip
+                              ir.matrix_shape(op)))
     return found
 
 

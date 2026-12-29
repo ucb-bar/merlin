@@ -13,7 +13,7 @@ from merlin.compiler.target.systolic.panels.pipeline import schedule_dense_panel
 from merlin.compiler.target.systolic.panels.retained import verify_dense_retained_reduction
 from merlin.compiler.target.systolic.panels.readouts import batch_dense_panel_initializers
 from merlin.compiler.target.systolic.dense.plans import make_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Const, Loop, evaluate, instances
+from merlin.compiler.schedule.commands.ir import Const, Loop, evaluate, instances
 
 
 def checked(shape=(9, 14, 25)):

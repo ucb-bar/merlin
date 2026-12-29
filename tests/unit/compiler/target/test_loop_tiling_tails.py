@@ -13,16 +13,16 @@ from test_scf_commands import record
 
 from merlin.compiler.target.systolic.dense.compact import emit_compact_dense
 from merlin.compiler.target.systolic.dense.verification import verify_compact_dense
-from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms, tile_loop_nest_transforms
+from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms, tile_loop_nest_transforms
 from merlin.compiler.target.common.loops.scf_commands import materialize_scf_commands
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Kernel, Loop, Ptr, TensorArg, Var, call, loop, select
-from merlin.compiler.schedule.kernel_ir.primitives import NotApplicable
+from merlin.compiler.schedule.commands.ir import CommandSchedule, Loop, Ptr, TensorArg, Var, call, loop, select
+from merlin.compiler.schedule.commands.primitives import NotApplicable
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 
 def pointwise(m, n):
-    return Kernel("ragged", (TensorArg("x", (m*n,), "i8", "read"),), (
+    return CommandSchedule("ragged", (TensorArg("x", (m*n,), "i8", "read"),), (
         loop("i", m, loop("j", n, call("work", row=Var("i"), column=Var("j"),
             pointer=Ptr("x", Var("i")*n+Var("j")),
             last=select("j", n-1, 1, 0)))),))
@@ -43,7 +43,7 @@ def test_all_original_points_predicates_and_pointer_offsets_survive(shape, order
 
 
 def test_third_axis_reduction_keeps_exact_source_k_order_for_every_original_output():
-    original = Kernel("reduction", (), (loop("m", 5, loop("n", 8, loop("k", 6,
+    original = CommandSchedule("reduction", (), (loop("m", 5, loop("n", 8, loop("k", 6,
         call("mac", m=Var("m"), n=Var("n"), k=Var("k"))))),))
     requests = tile_loop_nest_transforms(original, ("m",), factors=(2, 2, 3),
                                          outer_order=(2, 0, 1), tail_policy="cut")
@@ -59,7 +59,7 @@ def test_third_axis_reduction_keeps_exact_source_k_order_for_every_original_outp
 
 
 def test_huge_ragged_domains_stay_counted_without_instance_enumeration(monkeypatch):
-    from merlin.compiler.schedule.kernel_ir import primitives
+    from merlin.compiler.schedule.commands import primitives
 
     monkeypatch.setattr(primitives, "_instance_keys", lambda *_: pytest.fail("no dynamic enumeration"))
     original = pointwise(10**9+1, 10**6+3)
@@ -110,7 +110,7 @@ def test_unsupported_shell_budget_event_escape_and_policy_refuse_without_mutatin
     imperfect = replace(original, body=(replace(original.body[0], body=(call("unknown"),*original.body[0].body)),))
     with raises(NotApplicable, contains="perfect"):
         tile_loop_nest_transforms(imperfect, ("i",), factors=(2, 3), tail_policy="cut")
-    escaped = Kernel("bad", (), (call("launch", produces="outside"),
+    escaped = CommandSchedule("bad", (), (call("launch", produces="outside"),
         Loop("i",5,(Loop("j",7,(call("consume",awaits="outside"),)),))))
     requests = tile_loop_nest_transforms(escaped, ("i",), factors=(2, 3), tail_policy="cut")
     with raises(ValueError, alternatives=('event', 'scope', 'completion')):

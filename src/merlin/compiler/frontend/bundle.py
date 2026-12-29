@@ -284,6 +284,25 @@ def open_bundle(path: str | Path, *, dialects: tuple[Dialect, ...] = ()) -> Bund
         raise BundleError(prefix + " ".join(str(error).splitlines())) from error
 
 
+def _check_policy(path: Path, manifest: dict) -> None:
+    """Bind the data formats recorded at each product to the captured recipe."""
+    recipe = manifest["quantization"]["recipe"]
+    if recipe.get("schema") != "format_policy" or recipe.get("path") != "recipe.json":
+        raise BundleError("expected a format_policy in recipe.json")
+    _verify_file(path, "recipe.json", recipe, "format policy")
+    policy = json.loads((path / "recipe.json").read_bytes())
+    if policy.get("schema") != "format_policy":
+        raise BundleError("recipe.json is not a format_policy")
+    _fields(policy, "format policy", choices=dict, formats=dict)
+    for program in manifest["programs"]:
+        _fields(program["quantization"], "format policy", sites=list)
+        for site in program["quantization"]["sites"]:
+            choice = policy["choices"][site["choice"]]
+            expected = None if choice is None else {key: choice[key] for key in "abc"}
+            if site["formats"] != expected or (expected and not set(expected.values()) <= policy["formats"].keys()):
+                raise BundleError(f"{program['name']}: site formats differ from recipe.json")
+
+
 def _open_bundle(path: str | Path, dialects: tuple[Dialect, ...]) -> Bundle:
     path = Path(path)
     manifest_path = path / "bundle.json"
@@ -294,6 +313,8 @@ def _open_bundle(path: str | Path, dialects: tuple[Dialect, ...]) -> Bundle:
     _fields(manifest["workload"], "workload", name=str)
     if manifest.get("schema") != SCHEMA:
         raise BundleError(f"bundle schema {manifest.get('schema')!r} is not {SCHEMA!r}")
+    if manifest["format"] == "policy":
+        _check_policy(path, manifest)
     problems: list[str] = []
     programs = []
     for field in ("bindings", "feedback_bindings"):

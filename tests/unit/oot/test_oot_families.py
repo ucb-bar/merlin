@@ -8,14 +8,21 @@ from the program text, so a generator that wrote the wrong program fails.
 
 import math
 import random
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+from merlin.agent.config import read_settings
 from merlin.compiler.frontend import ir
+from merlin.compiler.frontend.prepare import FrontendProgram
+from merlin.compiler.pipeline import lower_prepared
+from merlin.contracts import load_design
 from merlin.oot.grading import families, run
 from merlin.oot.grading.probe import PROGRAMS, draw
-from merlin.oot.repository.manifest import _accepts
+from merlin.oot.repository import forms, scaffold
+from merlin.oot.repository.manifest import _accepts, parse
 from merlin.verification import reference
 
 F32 = np.float32
@@ -31,7 +38,7 @@ def test_draws_are_seeded_bounded_and_generic(kind):
         module = ir.parse(program.text)
         for op in module.walk():
             if op.name == "linalg.generic" and ir.integer_contraction(op):
-                (m, k), n = op.operands[0].type.get_shape(), op.operands[1].type.get_shape()[1]
+                m, k, n = ir.matrix_shape(op)
                 assert m <= 16 and n <= 16 and k <= 49  # one input channel per tap at most when k * k > 16
 
 
@@ -100,6 +107,111 @@ def test_conv_is_a_quantized_convolution(seed):
     act = _act(families.UNIFORM_RMS, s["kernel"] ** 2 * s["c"])
     want = _quantize(_relu(_conv(x, w, scale, bias, s["stride"], act)))
     assert out.dtype == np.int8 and np.array_equal(out, want)
+
+
+GEMMINI = Path(__file__).parents[3] / "examples/designs/gemmini/spec"
+
+
+def _layer(shape, image, weights, bias=None):
+    """The layer from its definition: narrow operands for a clamp, sum, add the bias, ReLU, then the exit."""
+    exit, scaled = shape["exit"], shape["exit"].startswith("scale")
+    x, y = image.astype(np.int64), weights.astype(np.int64)
+    if exit == "clamp":
+        x, y = x >> 4, y >> 5
+    if shape["window"]:
+        kernel, stride, pad = shape["kernel"], shape["stride"], shape["kernel"] // 2
+        if shape["packed"]:
+            x, y = x.transpose(0, 3, 1, 2), y.reshape(kernel, kernel, shape["k"], shape["n"]).transpose(3, 2, 0, 1)
+        x = np.pad(x[0], ((0, 0), (pad, pad), (pad, pad)))
+        rows, columns = ((size - kernel) // stride + 1 for size in x.shape[1:])
+        sums = np.array([[(x[:, r * stride:r * stride + kernel, c * stride:c * stride + kernel] * f).sum() for f in y]
+                         for r in range(rows) for c in range(columns)])
+    else:
+        sums = x @ y
+    if bias is not None:
+        sums = sums + (bias.astype(np.int64) >> (6 if scaled else 14))
+    if shape["relu"]:
+        sums = np.maximum(sums, 0)
+    if exit == "raw":
+        return sums.astype(np.int32)
+    if scaled:
+        reduction = shape["k"] * shape.get("kernel", 1) ** 2
+        base = families._act_scale(families.UNIFORM_RMS, reduction) * families.QUANT
+        group = np.arange(shape["n"]) // shape["columns"] if exit == "scales" else np.zeros(shape["n"])
+        sums = np.round(sums.astype(F32) * (base * (1 + group / 4)).astype(F32))
+    return np.clip(sums, -128, 127).astype(np.int8)
+
+
+def test_layer_tier_counts_only_declared_readouts(monkeypatch):
+    design = load_design(GEMMINI)
+    sw = design.software
+    sw["mappings"]["product"] = sw["mappings"].pop("matmul")
+    for case in design.application["matmuls"]:
+        case["mapping"] = "product"
+    for row in sw["region_mappings"].values():
+        if row.get("products") == "matmul":
+            row["products"] = "product"
+    bindings = sw["readout_bindings"].pop("matmul")
+    sw["readout_bindings"]["product"] = {"raw": {"control": bindings["raw"]["control"]}}
+    assert families.layer_forms(design) == families.layer_forms() == [
+        (False, False, "raw", False, 0), (True, False, "raw", False, 0)]
+    monkeypatch.setattr("merlin.contracts.load_design", lambda path: design)
+    study = read_settings(GEMMINI.parents[2] / "experiments/full/el2-framework.yaml")["run"]
+    tier, = (row["argv"] for row in study["grader"]["tiers"] if row["name"] == "layer-forms")
+    assert tier[tier.index("--count") + 1] == "2"
+
+
+def test_unsatisfiable_pool_probes_stop_with_the_store_error(monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.compiler.interface import InterfaceError
+
+    def reject(*args):
+        raise InterfaceError("unavailable store")
+
+    monkeypatch.setattr("merlin.compiler.interface.elementwise.pool_witness", reject)
+    with pytest.raises(InterfaceError, match="no sampled pool") as failure:
+        draw(16, 1, kinds=("dispatch_elementwise",), unit="gemmini", design=GEMMINI,
+             manifest=SimpleNamespace(outlined_dispatches=True))
+    assert str(failure.value.__cause__) == "unavailable store"
+
+
+def test_layers_cover_every_form_the_spec_allows_and_compute_it():
+    design = load_design(GEMMINI)
+    forms_ = families.layer_forms(design)
+    assert len(set(forms_)) == len(forms_) == 28
+    assert (True, True, "clamp", False, 16) in forms_  # the paper's convolutions
+    study = read_settings(GEMMINI.parents[2] / "experiments/full/el2-framework.yaml")["run"]
+    tier, = (row["argv"] for row in study["grader"]["tiers"] if row["name"] == "layer-forms")
+    assert int(tier[tier.index("--count") + 1]) == len(forms_)
+    assert all("layer-forms" in stage["tiers"] for stage in study["stages"])
+    drawn = draw(len(forms_), 3, kinds=("layer",), max_dim=24, unit="gemmini", design=GEMMINI)
+    assert {p.shape.get("packed") for p in drawn} == {None, 0, 1}
+    programs = [replace(p, shape=shape, text=families.layer_program(shape)) for p in drawn
+                for shape in ([p.shape | {"packed": 0}, p.shape | {"packed": 1}] if p.shape["window"] else [p.shape])]
+    everything = scaffold.manifest_for("gemmini", "xdsl", ["isa"], input="merlin.placed") | {
+        "accepts": list(scaffold.COMMAND_FORMS), "dispatch_schedules": ["direct_convolution"],
+        "outlined_dispatches": True}
+    manifest, placed = parse(everything), set()
+    for index, program in enumerate(programs):
+        arguments = run.inputs_for(run.signature(program.text), 7, index)
+        output, = reference.evaluate(reference.parse(program.text), arguments)
+        np.testing.assert_array_equal(output, _layer(program.shape, *arguments), err_msg=program.name)
+        assert program.shape["exit"] == "raw" or (np.abs(output) < 127).mean() > 0.3, program.name
+        lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", program.text), [design],
+                                 scaffold.PLAN, outlined=True,
+                                 supports_region=lambda region: forms.supports_region(manifest, region))
+        row, = forms.forms_of(lowered.text)
+        placed.add((program.shape["window"], program.shape["bias"], program.shape["exit"], program.shape["relu"],
+                    row["form"], row.get("schedule")))
+        host = [op.name for op in ir.entry_function(ir.parse(lowered.text)).body.block.ops]
+        shifted = program.shape["bias"] + 2 * (program.shape["exit"] == "clamp")  # these loops shape the test data
+        assert host.count("linalg.generic") == shifted, program.name
+        features = forms.parse_form(row["form"])
+        assert (row.get("schedule") == "direct_convolution") == bool(program.shape["window"]), program.name
+        assert ("bias" in features) == bool(program.shape["bias"]), program.name
+        assert bool({"scale", "scales"} & features) == (program.shape["exit"] != "raw"), program.name
+    assert len(placed) == len(forms_)
 
 
 @pytest.mark.parametrize("seed", range(6))

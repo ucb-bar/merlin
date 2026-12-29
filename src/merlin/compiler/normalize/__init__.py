@@ -10,8 +10,8 @@ Merlin separates three kinds of program change:
   the bundle. Merlin admits them or refuses them; it never changes them.
 * **Normalization** (this package) removes work and structure that no target wants:
   identity reshapes, unread values, duplicate computations hidden by per-op
-  provenance, a per-inference transpose of every stored weight, and chains of
-  pointwise operations kept apart only by how they were captured. Each rewrite is
+  provenance, a per-inference transpose of every stored weight, integers widened only
+  to be pooled, and chains of pointwise operations kept apart only by how they were captured. Each rewrite is
   exact, so it is applied to every program and is not a choice for an agent or a
   backend.
 * **Performance choices** that depend on a target's costs or facts (tiling, residency,
@@ -22,7 +22,7 @@ Normalization keeps every boundary those choices rely on: an operation marked
 ``prov.int8_conversion`` (the verifier's anchors) and the single-use pointwise chain
 leaving a contraction (where a target may absorb the exit into its readout) are
 never fused or merged, and contractions are never changed except that a weight
-operand may become the argument it was transposed from.
+operand may become the argument it was transposed from, or a reshape of it.
 """
 
 from __future__ import annotations
@@ -36,11 +36,12 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
 from merlin.compiler.normalize.cse import eliminate_common
 from merlin.compiler.normalize.fusion import fuse_pointwise
+from merlin.compiler.normalize.narrowing import narrow_max_pools
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts, bind_weight_layouts
 
 #: Applied in this order; each entry reports how many rewrites it made.
-PASSES = ("canonicalize", "eliminate-common", "bind-weight-layouts", "fuse-pointwise", "eliminate-common",
-          "eliminate-dead")
+PASSES = ("canonicalize", "eliminate-common", "bind-weight-layouts", "narrow-max-pools", "fuse-pointwise",
+          "eliminate-common", "eliminate-dead")
 
 
 @dataclass
@@ -64,13 +65,18 @@ class Normalized:
                 "weight_layouts": [layout.record() for layout in self.layouts]}
 
 
-def normalize(prepared: Any, *, trace_origins=False, outlined_designs=(), supports_region=None) -> Normalized:
+def _labels(function: Any, key: str) -> dict[int, str]:
+    """What the program itself says about its arguments, for one that comes without a manifest."""
+    return {index: row.data[key].data for index, row in enumerate(function.arg_attrs or ()) if key in row.data}
+
+
+def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), supports_region=None) -> Normalized:
     """Normalize a prepared program; ``prepared`` and its module are not modified."""
     module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
     arguments = prepared.program.arguments if prepared.program is not None else ()
-    kinds = {a.index: a.kind for a in arguments}
-    names = {a.index: a.name for a in arguments}
+    kinds = {a.index: a.kind for a in arguments} or _labels(function, "prov.arg_kind")
+    names = {a.index: a.name for a in arguments} or _labels(function, "prov.arg_name")
     rewrites: dict[str, int] = {}
     timing: dict[str, float] = {}
     layouts: list[WeightLayout] = []
@@ -83,11 +89,13 @@ def normalize(prepared: Any, *, trace_origins=False, outlined_designs=(), suppor
         elif name == "bind-weight-layouts":
             layouts = bind_weight_layouts(function, kinds, names)
             count = len(layouts)
+        elif name == "narrow-max-pools":
+            count = narrow_max_pools(function)
         elif name == "fuse-pointwise":
             from merlin.compiler.discovery import elementwise, regions
 
-            preserve = (elementwise.preserved(function, outlined_designs, supports_region)
-                        | regions.preserved(module, outlined_designs, supports_region))
+            preserve = (elementwise.preserved(function, elementwise_designs)
+                        | regions.preserved(module, elementwise_designs, supports_region))
             count = fuse_pointwise(function, trace_origins=trace_origins, preserve=preserve)
         else:
             count = eliminate_dead(function)

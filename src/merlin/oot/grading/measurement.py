@@ -22,9 +22,18 @@ from merlin.oot.engines import Outcome
 INDEX = "measurement.json"
 SCHEMA = "merlin.oot.measurement.v1"
 PENDING_METRIC = "measurement_incomplete"
-WARM_PROTOCOL = "gemmini.warm_once_complete_measure_once.v1"
+FIRST_PROTOCOL = "merlin.first_complete_measure_once.v1"
+WARM_PROTOCOL = "merlin.warm_once_complete_measure_once.v1"
 _IGNORE = shutil.ignore_patterns(".git", ".build", "build", "out", "__pycache__", ".pytest_cache")
 _ACTIVE = {"compiling", "queued", "simulating"}
+
+
+def invocation_protocol(invocation, *, default_warm):
+    """First means no preceding call. It makes no assumption about cache contents."""
+    if invocation not in (None, "first", "warm"):
+        raise ValueError("expected first or warm invocation")
+    warm = default_warm if invocation is None else invocation == "warm"
+    return WARM_PROTOCOL if warm else FIRST_PROTOCOL
 
 
 def compiler_identity(repo, commit=None):

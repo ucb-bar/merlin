@@ -14,6 +14,11 @@ tensor the shortcut's projection quantizes. The block is the backward slice of t
 ReLU down to values defined before the start; those values become the arguments of a
 standalone ``func.func @forward`` (the block input and every weight, scale and bias the
 block reads), constants are copied in, and the ReLU's result is the program's result.
+A network that keeps its activations in ``i8`` has the same blocks with an integer sum,
+which ends where the sum is clamped and narrowed.
+Images the model computes cross the cut with channels last. Inside the model a compiler
+keeps its own layout from block to block, so a cut that returned to the capture's layout
+would charge every block for conversions the model does not make.
 Nothing here depends on the model's name: any prepared program with this structure
 (ResNets, other bottleneck CNNs) has blocks.
 
@@ -54,6 +59,7 @@ from merlin.verification.numerical import load_program
 
 #: Ops copied into a cut program when it reads them from before the block, instead of becoming arguments.
 CONSTANT_OPS = ("arith.constant", "tensor.empty")
+CHANNELS_LAST = (0, 2, 3, 1)
 
 
 @dataclass
@@ -77,11 +83,28 @@ def blocks(module, program: str) -> list[Block]:
     return [Block(**asdict(r)) for r in residuals(module, program)]
 
 
+def _is_image(value) -> bool:
+    """A rank-four value the model computes; its arguments (weights, the first input) keep their layout."""
+    return producer(value) is not None and len(value.type.get_shape()) == 4
+
+
+def _transposed(value, permutation, body):
+    from xdsl.dialects import builtin, linalg, tensor
+
+    shape = [value.type.get_shape()[axis] for axis in permutation]
+    empty = tensor.EmptyOp([], builtin.TensorType(value.type.element_type, shape))
+    order = builtin.DenseArrayBase.from_list(builtin.i64, permutation)
+    op = linalg.ops.TransposeOp(value, empty.tensor, order, empty.tensor.type)
+    body.add_ops([empty, op])
+    return op.results[0]
+
+
 def cut(module, block: Block) -> tuple[str, list]:
     """The block as a standalone prepared program (generic form), and the values its arguments stand for."""
     from xdsl.dialects import builtin, func
     from xdsl.ir import Block as IRBlock
     from xdsl.ir import Region
+    from xdsl.rewriter import Rewriter
 
     function = ir.entry_function(module)
     ops = list(function.body.block.ops)
@@ -103,13 +126,24 @@ def cut(module, block: Block) -> tuple[str, list]:
                 external.append(v)
     body = IRBlock(arg_types=[v.type for v in external])
     mapping = dict(zip(external, body.args, strict=True))
+    for value in filter(_is_image, external):
+        n, c, h, w = value.type.get_shape()
+        argument = Rewriter.replace_value_with_new_type(
+            mapping[value], builtin.TensorType(value.type.element_type, [n, h, w, c]))
+        mapping[value] = _transposed(argument, (0, 3, 1, 2), body)
     for op in sorted(constants, key=lambda o: position[id(o)]):
         _copy(op, mapping, body)
     for i in members:
         _copy(ops[i], mapping, body)
     result = mapping[ops[block.end].results[0]]
+    if _is_image(result):
+        result = _transposed(result, CHANNELS_LAST, body)
     body.add_op(func.ReturnOp(result))
-    cut_function = func.FuncOp("forward", ([v.type for v in external], [result.type]), Region(body))
+    # A weight keeps its name and kind, so a compiler can store it as it would in the whole model.
+    known = dict(zip(function.args, function.arg_attrs or (), strict=False))
+    attributes = builtin.ArrayAttr(known.get(v, builtin.DictionaryAttr({})) for v in external)
+    cut_function = func.FuncOp("forward", ([a.type for a in body.args], [result.type]), Region(body),
+                               arg_attrs=attributes)
     return ir.print_generic(builtin.ModuleOp([cut_function])), external
 
 
@@ -189,7 +223,9 @@ def capture(module, arguments, chosen: list[Block]) -> None:
     except _Captured:
         pass
     for b, external, _ in plans:
-        b.inputs, b.data = [seen[id(v)] for v in external], "model"
+        b.inputs = [seen[id(v)].transpose(CHANNELS_LAST) if _is_image(v) else seen[id(v)] for v in external]
+        b.golden = b.golden.transpose(CHANNELS_LAST) if b.golden.ndim == 4 else b.golden
+        b.data = "model"
         computed = reference.evaluate(reference.parse(b.text), b.inputs)[0]
         if not np.array_equal(computed, b.golden):
             raise RuntimeError(f"{b.name}: the cut program does not reproduce the model's block output")
@@ -222,9 +258,9 @@ def block_roster_digest(bundle, names):
                              "blocks": list(names)})
 
 
-def check_qualified_baseline(bundle, receipt, *, count, seed, program=None, max_macs=None, design=None):
+def check_qualified_baseline(bundle, receipt, *, count, seed, program=None, max_macs=None, target, design=None):
     admitted, _, _, chosen, _ = _block_roster(bundle, program=program, count=count, seed=seed, max_macs=max_macs)
-    engine = execution.select("gemmini", fidelity="cycle-approx", tools=execution.Tools.find(), design=design)
+    engine = execution.select(target, fidelity="cycle-approx", tools=execution.Tools.find(), design=design)
     return _block_baseline(receipt, admitted, chosen, engine.engine_build)
 
 

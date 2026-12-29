@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 from merlin.compiler.schedule import from_design
-from merlin.compiler.schedule.kernel_ir.machine import GeometryDisagreement
+from merlin.compiler.schedule.machine import GeometryDisagreement
 from merlin.contracts.hardware.facts import FactDisagreement, derive
 from merlin.contracts.model import Design
 from merlin.tools.circt.facts import FactSet

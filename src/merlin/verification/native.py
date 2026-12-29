@@ -65,7 +65,7 @@ def _anchor(module: Any) -> list[str]:
         else:
             extra.append(computed)
             kinds.append("unrounded")
-    terminator.operands = [*terminator.operands, *extra]
+    terminator.set_operands([*terminator.operands, *extra])
     # Captures attach attributes to every argument (and may to every result); the appended
     # arguments and results carry none, and the verifier needs one dictionary per position.
     if function.arg_attrs is not None:
@@ -78,10 +78,10 @@ def _anchor(module: Any) -> list[str]:
 
 
 def _with_c_interface(prepared_text: str, *, anchor: bool = False
-                      ) -> tuple[str, list[str], list[tuple[str, tuple[int, ...]]], list[str]]:
+                      ) -> tuple[str, list[str], list[tuple[str, tuple[int, ...]]], list[str], bool]:
     """The program with ``llvm.emit_c_interface`` on its function (anchored when asked),
-    its argument element types, its result element types and shapes, and the anchored kinds."""
-    from xdsl.dialects.builtin import UnitAttr
+    its argument element types, its result types and shapes, the anchored kinds and whether it needs APFloat."""
+    from xdsl.dialects.builtin import ReducedPrecisionFloatType, UnitAttr
     from xdsl.printer import Printer
 
     module = reference.parse(prepared_text)
@@ -93,7 +93,9 @@ def _with_c_interface(prepared_text: str, *, anchor: bool = False
     results = [(str(t.element_type), tuple(t.get_shape())) for t in function.function_type.outputs.data]
     stream = io.StringIO()
     Printer(stream=stream, print_generic_format=True).print_op(module)
-    return stream.getvalue(), arguments, results, kinds
+    small = any(isinstance(getattr(value.type, "element_type", value.type), ReducedPrecisionFloatType)
+                for op in module.walk() for value in (*op.operands, *op.results))
+    return stream.getvalue(), arguments, results, kinds, small
 
 
 def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "program",
@@ -101,7 +103,7 @@ def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "pro
     """Compile to ``<workdir>/<name>.so``; returns the library path, signature and tool identities."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    text, arguments, results, kinds = _with_c_interface(prepared_text, anchor=anchor)
+    text, arguments, results, kinds, small = _with_c_interface(prepared_text, anchor=anchor)
     source, lowered, llvm_ir, library, shim = (workdir / f"{name}{suffix}" for suffix in
                                                (".mlir", ".llvm.mlir", ".ll", ".so", ".entry.c"))
     source.write_text(text)
@@ -113,16 +115,22 @@ def compile_program(prepared_text: str, workdir: str | Path, *, name: str = "pro
                     + ", ".join(f"a[{i}]" for i in range(count)) + ");\n}\n")
     tools = {tool: resolve(tool) for tool in ("mlir-opt", "mlir-translate", "clang")}
     started = time.perf_counter()
-    run([tools["mlir-opt"].path, source, f"--pass-pipeline={PIPELINE}", "-o", lowered],
+    # Direct truncation to small floats needs one rounding, including at subnormal boundaries.
+    pipeline = tensor_to_llvm(apfloat=True) if small else PIPELINE
+    run([tools["mlir-opt"].path, source, f"--pass-pipeline={pipeline}", "-o", lowered],
         log=workdir / f"{name}.mlir-opt.log")
     run([tools["mlir-translate"].path, "--mlir-to-llvmir", lowered, "-o", llvm_ir],
         log=workdir / f"{name}.mlir-translate.log")
     # Strided memref copies call MLIR's C runner utilities, from the same toolchain as mlir-opt.
     runtime = tools["mlir-opt"].path.resolve().parent.parent / "lib"
-    if not (runtime / "libmlir_c_runner_utils.so").is_file():
-        raise FileNotFoundError(f"libmlir_c_runner_utils.so is not in {runtime}")
+    libraries = ["mlir_c_runner_utils"]
+    if small:
+        libraries.append("mlir_apfloat_wrappers")
+    for lib in libraries:
+        if not (runtime / f"lib{lib}.so").is_file():
+            raise FileNotFoundError(f"lib{lib}.so is not in {runtime}")
     run([tools["clang"].path, "-O2", "-shared", "-fPIC", "-Wno-override-module", llvm_ir, shim, "-o", library,
-         f"-L{runtime}", "-lmlir_c_runner_utils", f"-Wl,-rpath,{runtime}", "-lm"],
+         f"-L{runtime}", *(f"-l{lib}" for lib in libraries), f"-Wl,-rpath,{runtime}", "-lm"],
         log=workdir / f"{name}.clang.log")
     return {"library": library, "arguments": arguments, "results": results, "anchored": kinds,
             "compile_s": round(time.perf_counter() - started, 3),

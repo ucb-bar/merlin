@@ -108,11 +108,14 @@ def _trace_attributes(attributes) -> bool:
         "prov.family",
         "prov.op",
         "prov._pattern_hint",
+        "prov.conv_path",
         "prov.aten",
         "prov.orig_dtype",
+        "prov.int_mm_lhs_dtype",
+        "prov.int_mm_rhs_dtype",
         "prov.trace_role",
     }
-    lists = {"prov.source_node_ids", "prov.origin_node_ids"}
+    lists = {"prov.source_node_ids", "prov.origin_node_ids", "prov.original_sites"}
     for name, value in attributes.items():
         if name in strings:
             if type(value) is not StringAttr:
@@ -283,7 +286,9 @@ def static_zero_integer_matmul_geometry(operation, dtypes=("i8", "i8", "i32"), *
             raise ValueError("dense source splat initializer is not an exact local typed integer zero")
         try:
             constant.verify()
-            splat.verify()
+            # The typed definition only. From xDSL 0.80 on, Operation.verify also refuses a user outside the
+            # defining region, and read_zero_seeded_integer_matmul reads through a detached copy of the product.
+            splat.verify_()
         except Exception as error:
             raise ValueError(f"dense source zero splat failed typed verification: {error}") from error
         # A splat establishes an initialized tensor VALUE. Physical destinations

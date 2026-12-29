@@ -1,16 +1,17 @@
-"""Replay the original Gemmini library objects in the current paper harness."""
+"""Replay the original library objects in the current paper harness."""
 
 from pathlib import Path
 
 from merlin.common import cpu_pool
+from merlin.oot.grading.archive import ARCHIVE
 from merlin.common.digest import sha256_file
 from merlin.oot.grading import measurement, paper, phase, run
 from merlin.runtime.abi import Param
 from merlin.runtime.toolchain import host_link_inputs
 
-SYSTEMS = ("gemmini-fsm", "gemmini-primitive-ws")
-INVENTORY = "kernel-reproducibility-inventory.json"
-INVENTORY_SHA256 = "620bf5cb3361deb2c5a2bf3f683ef64ec63fd90c58aa69c4c8791717ed897ed3"
+SYSTEMS = tuple(ARCHIVE["SYSTEMS"])
+INVENTORY = ARCHIVE["INVENTORY"]
+INVENTORY_SHA256 = ARCHIVE["INVENTORY_SHA256"]
 
 
 def _adapter(arguments, order):
@@ -35,7 +36,7 @@ def replay(archive, panel, captures, out, *, names=None, jobs=None, timeout=900)
     if not selected or (names and selected != set(names)):
         raise ValueError("requested library replay case is outside the frozen paper panel")
     tools = run.Tools.find()
-    choice = run.select("gemmini", fidelity="cycle-approx", tools=tools)
+    choice = run.select(ARCHIVE["target"], fidelity="cycle-approx", tools=tools)
     phase.check_runtime_evidence(choice)
     identity = {"catalog_sha256": paper.CATALOG_SHA256, "inventory_sha256": INVENTORY_SHA256,
                 "programs": [case for case, _, _ in cases], "protocol": measurement.WARM_PROTOCOL,
@@ -78,8 +79,8 @@ def replay(archive, panel, captures, out, *, names=None, jobs=None, timeout=900)
                 session.update(system, index, name, "queued")
                 with choice.engine.hold(label=f"{system} {name}"):
                     session.update(system, index, name, "simulating")
-                    choice.engine.execute(tools, [run.Job(elf, dest, "gemmini", outcome)], timeout)
-                if system == "gemmini-primitive-ws":
+                    choice.engine.execute(tools, [run.Job(elf, dest, ARCHIVE["target"], outcome)], timeout)
+                if system == SYSTEMS[1]:
                     phase.require_device_work(outcome)
             session.finish(system, index, name, outcome)
             return outcome

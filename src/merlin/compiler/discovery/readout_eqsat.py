@@ -5,8 +5,11 @@ from __future__ import annotations
 import math
 from functools import lru_cache
 
-from xdsl.dialects import arith, builtin, equivalence, func, math as xmath
+from xdsl.dialects import arith, builtin, equivalence, func
+from xdsl.dialects import math as xmath
 from xdsl.ir import Block, Region
+
+from merlin.compiler.semantic.egraph import EqSat
 
 
 def _swap(a, b, bounds):
@@ -33,55 +36,45 @@ def readout_graph(lower, upper, seed=("round_even", "lower", "upper")):
     entry = Block(arg_types=(builtin.f32,))
     leaf = equivalence.ClassOp(entry.args[0])
     constants = {key: arith.ConstantOp(builtin.FloatAttr(value, builtin.f32)) for key, value in bounds.items()}
-    # Hash-cons (operation, child class). Each value has exactly one owning e-class.
-    owners = {}
+    engine = EqSat()
+    engine.block.add_op(leaf)
+    engine.eclass_union_find.add(leaf)
     stages = {}
-    classes = [leaf]
 
-    def insert(stage, child, owner=None):
-        key = (stage, child)
-        if key in owners:
-            if owner is not None and owners[key] is not owner:
-                raise ValueError("unexpected overlapping readout classes")
-            return owners[key], False
+    def insert(stage, child):
         if stage == "round_even":
             op = xmath.RoundEvenOp(child.result)
         else:
             constructor = arith.MaximumfOp if stage == "lower" else arith.MinimumfOp
             op = constructor(child.result, constants[stage].result)
-        result, = op.results
-        stages[op] = stage
-        if owner is None:
-            owner = equivalence.ClassOp(result)
-            classes.append(owner)
-        else:
-            owner.operands = (*owner.operands, result)
-        owners[key] = owner
-        return owner, True
+        canonical = engine.intern(op)
+        assert canonical is not None
+        stages[canonical] = stage
+        return engine.group(canonical)
 
     root = leaf
     for stage in seed:
-        root, _ = insert(stage, root)
+        root = insert(stage, root)
     edges = []
-    changed = True
-    while changed:
-        changed = False
-        for outer_class in tuple(classes[1:]):
-            for outer in tuple(outer_class.operands):
+    while True:
+        groups = [op for op in engine.block.ops if isinstance(op, equivalence.ClassOp) and op is not leaf]
+        for group in groups:
+            for outer in tuple(group.operands):
                 b = stages[outer.owner]
                 inner_class = outer.owner.operands[0].owner
                 if inner_class is leaf:
                     continue
                 for inner in tuple(inner_class.operands):
                     a = stages[inner.owner]
-                    law = _swap(a, b, bounds)
-                    if law:
+                    if law := _swap(a, b, bounds):
                         prefix = inner.owner.operands[0].owner
-                        other, _ = insert(b, prefix)
-                        _, added = insert(a, other, outer_class)
-                        if added:
+                        reverse = insert(a, insert(b, prefix))
+                        if engine.merge(group, reverse):
                             edges.append({"rule": law, "before": [a, b], "after": [b, a]})
-                            changed = True
+        if not engine.worklist:
+            break
+        engine.repair_classes()
+    root = engine.eclass_union_find.find(root)
 
     # Print in dependency order so the graph also verifies as ordinary SSA.
     graph_block = Block()
@@ -94,8 +87,8 @@ def readout_graph(lower, upper, seed=("round_even", "lower", "upper")):
         for value in group.operands:
             if group is not leaf:
                 emit(value.owner.operands[0].owner)
-                graph_block.add_op(value.owner)
-        graph_block.add_op(group)
+                graph_block.add_op(engine.block.detach_op(value.owner))
+        graph_block.add_op(engine.block.detach_op(group))
         emitted.add(group)
 
     emit(root)

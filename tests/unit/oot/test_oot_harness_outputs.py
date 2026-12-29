@@ -1,6 +1,6 @@
 """The harness checks each output by its position and its element type.
 
-The harness is compiled for the host here, with its two RISC-V instructions removed, and linked with a C ``forward``.
+The harness is compiled for the host here, with its RISC-V instructions removed, and linked with a C ``forward``.
 """
 
 import json
@@ -38,9 +38,11 @@ def _grade(harness, directory, params, inputs, expected, forward):
     """The engine's reading of one native run of ``harness`` against ``forward``, a C function."""
     sources = harness(directory, params, inputs, expected)
     text = sources[0].read_text()
-    for instruction in ('__asm__ volatile("rdcycle %0" : "=r"(value));', '__asm__ volatile("fence" ::: "memory");'):
+    for instruction, native in (('__asm__ volatile("rdcycle %0" : "=r"(value));', "value = 0;"),
+                                ('__asm__ volatile("mv %0, tp" : "=r"(base));', "base = 0;"),
+                                ('__asm__ volatile("fence" ::: "memory");', "")):
         assert instruction in text
-        text = text.replace(instruction, "value = 0;" if "rdcycle" in instruction else "")
+        text = text.replace(instruction, native)
     sources[0].write_text(text.replace("static const", "static"))  # The target has no read-only memory.
     for assembly in sources[1:]:
         assembly.write_text(assembly.read_text().replace(".section .rodata", ".section .data"))

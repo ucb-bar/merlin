@@ -1,0 +1,29 @@
+% Standalone vector figures sized for a 15.75 cm text column.
+\documentclass[tikz,border=2pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage[sc]{mathpazo}
+\renewcommand{\ttdefault}{lmtt}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{navy}{HTML}{0F3759}
+\definecolor{slate}{HTML}{60768B}
+\definecolor{wine}{HTML}{855C5C}
+\definecolor{ink}{HTML}{25384B}
+\definecolor{mist}{HTML}{F2F4F6}
+\definecolor{sky}{HTML}{E9F1F7}
+\definecolor{blush}{HTML}{F7F0EF}
+\tikzset{
+ diagram/.style={x=1cm,y=1cm,>={Triangle[length=1.7mm,width=1.7mm]},
+   font=\fontsize{9.5}{11.6}\selectfont,text=ink},
+ box/.style={align=center,inner xsep=2pt,inner ysep=2pt,minimum height=1.01cm,
+   text=ink,fill=white,draw=slate!70,line width=.65pt},
+ input/.style={box,fill=slate,draw=none,text=white},
+ tool/.style={box,fill=navy,draw=none,text=white},
+ author/.style={box,fill=wine,draw=none,text=white},
+ generated/.style={box,draw=wine,dashed,line width=.85pt},
+ arrow/.style={draw=ink,line width=.86pt,->},
+ feedback/.style={arrow,draw=wine},
+ edge/.style={draw=ink,line width=.86pt},
+ note/.style={align=center,font=\fontsize{8.6}{10.1}\selectfont,inner sep=1.4pt},
+}
+\newcommand{\sub}[1]{{\fontsize{8.6}{10.2}\selectfont #1}}
+\newcommand{\py}[1]{\texttt{\bfseries #1.py}}

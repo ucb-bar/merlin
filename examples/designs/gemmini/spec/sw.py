@@ -1,130 +1,151 @@
-"""Gemmini software interface.
+"""Gemmini's weight-stationary array accepts explicit products or two hardware loops."""
 
-GemminiTarget binds the matrix mapping to RoCC commands, local memories and the
-completion events a host can observe.
-"""
+from merlin.contracts.architecture import Architecture, Compute, Execution, Interface, RowEvent, Storage, Transfers, VectorUnit
+from merlin.contracts.controllers import (
+    axis_fields, Bias, ElementWidths, FilterPlane, ImagePlane, LocalAddress, Panel, Pooling, PoolWindow,
+    ProductLoop, ProductStages, RowInterface, Sampling, ScaledRows, Stencil, TiledProduct,
+)
+from merlin.contracts.formulas import Symbols, all_of, negate
+from merlin.contracts.numerics.arithmetic import signed_bounds
+from merlin.contracts.programming import LinearRegion, MatrixCapability, Memory, Mover, signed_result
 
-from .nums import ACCUMULATOR_BITS, OPERAND_BITS
-
-INDEXING = {"loops": ["m", "n", "k"], "reduce": "k", "lhs": ["m", "k"], "rhs": ["k", "n"], "out": ["m", "n"]}
-RESULT = {"readout": {"dtype": "sint", "bits": ACCUMULATOR_BITS},
-          "application": {"dtype": "sint", "bits": ACCUMULATOR_BITS}}
-
-
-def _stage(role, instruction, payload, **controls):
-    """A mapping stage. An integer control is a constant; a string names an operand the compiler selects."""
-    return {
-        "role": role, "instruction": instruction,
-        "controls": [
-            {"field": field, "payload": payload, "register": "rs2",
-             **({"constant": value} if type(value) is int else {"selector": value})}
-            for field, value in controls.items()
-        ],
-    }
+from .config import HOST, POOL_BITS, TARGET, GemminiConfig
+from .isa import WEIGHTS_STAY, GemminiISA
+from .nums import ACCUMULATOR_BITS, LANES, MATRIX, OPERAND_BITS
 
 
-class GemminiTarget:
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self.tile = (cfg.mesh_dim,) * 3       # logical M, N, K
-        self.scratchpad_row_bytes = cfg.mesh_dim * OPERAND_BITS // 8
-        self.accumulator_row_bytes = cfg.mesh_dim * ACCUMULATOR_BITS // 8
+STAGES = ProductStages("PRELOAD_CMD", "COMPUTE_AND_FLIP_CMD", "COMPUTE_AND_STAY_CMD")
+WIDTH = ElementWidths(OPERAND_BITS, ACCUMULATOR_BITS)
+OFFSET_BITS = 32
+v = Symbols()
 
-    def stages(self):
-        compute = {"b_row": self.cfg.scratchpad_rows - 1, "b_garbage": 1, "b_read_full": 1,
-                   "b_accumulate": 1, "b_is_accumulator": 1}
-        return [
-            _stage("load_weights", "PRELOAD", "preload", destination_accumulate="accumulate_destination",
-                   destination_is_accumulator=1),
-            _stage("first_product", "COMPUTE_PRELOADED", "compute", **compute),
-            _stage("next_product", "COMPUTE_PRELOADED", "compute", **compute),
-            _stage("readout", "MVOUT", "mvout", source_is_accumulator=1, source_read_full=1),
-        ]
 
-    def regions(self):
-        limit = 1 << (OPERAND_BITS - 1)
-        return {
-            "transfer": {
-                "inputs": "opaque", "terms": 1, "weights": [1, 1], "result": "opaque",
-                "stages": [_stage("load", "MVIN", "move_in", destination_is_accumulator=0),
-                           _stage("store", "MVOUT", "mvout", source_is_accumulator=0)],
-            },
-            "accumulate": {
-                "inputs": ["operand", "accumulator"], "terms": None, "weights": [1, 1], "result": "accumulator",
-                "stages": [_stage("load", "MVIN", "move_in", destination_accumulate="accumulate_destination",
-                                  destination_is_accumulator=1),
-                           _stage("readout", "MVOUT", "mvout", source_is_accumulator=1)],
-            },
-            "weighted": {
-                "inputs": ["operand"], "terms": None, "weights": [-limit, limit - 1], "result": "accumulator",
-                "stages": self.stages(),
-            },
-            "weighted_wide": {
-                "inputs": ["operand", "accumulator"], "terms": None, "weights": [-limit, limit - 1],
-                "result": "accumulator", "products": "matmul",
-                "stages": [_stage("load", "MVIN", "move_in", destination_is_accumulator=0), *self.stages()[:-1],
-                           _stage("reload", "MVIN", "move_in", destination_accumulate="accumulate_destination",
-                                  destination_is_accumulator=1),
-                           _stage("readout", "MVOUT", "mvout", source_is_accumulator=1)],
-            },
-        }
+class GemminiSoftware(Architecture[GemminiConfig, GemminiISA]):
+    name = TARGET
+    unresolved = ("Bind the platform host-memory visibility event before claiming completed device execution.",)
 
-    def readouts(self):
-        """Each binding names [instruction, form, register, field] and an optional constant."""
-        return {
-            "raw": {"bias_preload": ["MVIN", "move_in", "rs2", "destination_is_accumulator", 1],
-                    "control": ["MVOUT", "mvout", "rs2", "source_read_full", 1]},
-            "scaled": {"relu_after_narrow": ["CONFIG", "store", "rs1", "activation", 1],
-                       "control": ["MVOUT", "mvout", "rs2", "source_read_full", 0],
-                       "scale": ["CONFIG", "store", "rs2", "accumulator_scale_bits"],
-                       "scale_columns": self.cfg.mesh_dim},
-        }
-
-    def wide_readouts(self):
-        """The exits of sums that may read accumulator values.
-
-        One accumulator read writes the 32-bit value unchanged, or the value after the configured activation and scale,
-        saturated to 8 bits, so no single read wraps a value or returns a rectified one that is wider than 8 bits."""
-        narrow = {"control": ["MVOUT", "mvout", "rs2", "source_read_full", 0]}
-        return {"raw": self.readouts()["raw"], "wrapped": narrow, "rectified": narrow}
-
-    def software(self, parameters):
+    def storage(self) -> Storage:
         cfg = self.cfg
+        spad = Memory.view("scratchpad", cfg.scratchpad, format="operand", bits=OPERAND_BITS,
+                           bank_mapping="contiguous_rows")
+        sums = Memory.view("accumulator", cfg.accumulator, format="accumulator", bits=ACCUMULATOR_BITS)
+        return Storage((spad, sums))
+
+    def transfers(self) -> Transfers:
+        width = max(mem.row_bytes for mem in self.memory.memories)
+        return Transfers((Mover.symmetric("dma", self.cfg.dma, minimum_bytes=width, unordered=("load", "store")),))
+
+    def array(self) -> ScaledRows:
+        return ScaledRows(
+            isa=self.isa, stages=STAGES, config="CONFIG", execute="execute", unused="b",
+            load=("MVIN", "load"), store=("MVOUT", "store"), destination_flag="destination_is_accumulator",
+            source_flag="source_is_accumulator", full="source_read_full",
+        )
+
+    def compute(self) -> Compute:
+        array, dim = self.array(), self.cfg.mesh_dim
+        spad, sums = self.memory.memories
+        unit = array.mapping(
+            "matmul", tile=(dim,) * 3, registers=self.isa.mesh, operand=spad, accumulator=sums,
+            equation=MATRIX, result=signed_result(ACCUMULATOR_BITS), accumulate="accumulate_destination",
+            readout=array.raw,
+        )
+        narrow = {"control": array.isa.step(array.store[0], None, **{array.full: 0}).binding(array.full)}
+        scaled = array.scaled(unit)
+        return Compute(
+            (unit,), VectorUnit.local(sums, *LANES), regions=self.regions(unit),
+            readouts={name: scaled for name in (unit.name, "accumulate", "weighted")}
+            # One read writes the 32-bit value unchanged, or activates and scales it, then saturates to 8 bits.
+            # No single read wraps a value or returns a rectified one that is wider than 8 bits.
+            | {"weighted_wide": {"raw": scaled["raw"], "wrapped": narrow, "rectified": narrow}},
+        )
+
+    def regions(self, unit: MatrixCapability) -> dict[str, LinearRegion]:
+        step = self.isa.step
+        load, store = step("MVIN", destination_is_accumulator=0), step("MVOUT", source_is_accumulator=0)
+        add = step("MVIN", destination_accumulate="accumulate_destination", destination_is_accumulator=1)
+        read = step("MVOUT", source_is_accumulator=1)
+        narrow = signed_bounds(OPERAND_BITS)
+        either = ("operand", "accumulator")
         return {
-            "schema": "merlin.design.sw", "target": "gemmini", "configuration": parameters,
-            "memories": {
-                "scratchpad": {"bytes": cfg.scratchpad_bytes, "banks": cfg.scratchpad_banks,
-                               "row_elements": cfg.mesh_dim, "format": "operand",
-                               "address_unit": {"kind": "local_row", "bytes": self.scratchpad_row_bytes}},
-                "accumulator": {"bytes": cfg.accumulator_bytes, "banks": cfg.accumulator_banks,
-                                "row_elements": cfg.mesh_dim, "format": "accumulator",
-                                "address_unit": {"kind": "local_row", "bytes": self.accumulator_row_bytes}},
-            },
-            "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1, "transfer_bytes": cfg.dma_max_bytes},
-                               "scratchpad": {"unit": "local_row", "bytes_per_unit": self.scratchpad_row_bytes},
-                               "accumulator": {"unit": "local_row", "bytes_per_unit": self.accumulator_row_bytes}},
-            "mappings": {"matmul": {
-                "operation": "matmul", "tile": list(self.tile), "reduction": "raw_i8", "indexing": INDEXING,
-                "retained_inputs": ["rhs"], "operand_storage": "scratchpad", "result_storage": "accumulator",
-                "stages": self.stages(), "transpose_weights": False, "weight_slots": 1, "result": RESULT,
-            }},
-            "region_mappings": self.regions(),
-            "readout_bindings": {name: self.readouts() for name in ("matmul", "accumulate", "weighted")}
-            | {"weighted_wide": self.wide_readouts()},
-            "programming": {
-                "ingress": "rocc_ready_valid", "issue_order": "dependency_ready_per_queue",
-                "hazard_policy": "hardware_reservation_station", "retirement": "reservation_tag_completion",
-                "wait_instructions": [],
-                "completion": {
-                    "buffers": "platform_host_visibility",
-                    "result_ready": {"unresolved": {
-                        "subject": "machine_binding",
-                        "reason": "Bind the final host memory write and its visibility to the software "
-                                  "completion event."}},
-                    "engine": {"region": "issue.retire", "load": "local rows written",
-                               "store": "local rows dispatched"},
-                },
-            },
-            "unresolved": ["Bind the platform host-memory visibility event before claiming completed device "
-                           "execution."],
+            "transfer": LinearRegion((("load", load), ("store", store))),
+            "accumulate": LinearRegion((("load", add), ("readout", read)), either, "accumulator"),
+            "weighted": LinearRegion(unit.steps, ("operand",), "accumulator", narrow),
+            "weighted_wide": LinearRegion((("load", load), *unit.steps[:-1], ("reload", add), ("readout", read)),
+                                          either, "accumulator", narrow, products=unit.name),
         }
+
+    def execution(self) -> Execution:
+        return Execution.reserved(
+            rows=self.array().transfer(flush="FLUSH", repeat="pixel_repeats"), ingress="rocc_ready_valid",
+            load=RowEvent.WRITTEN, store=RowEvent.DISPATCHED, extensions=("zba", "zbb", "zbs"),
+            visibility="Bind the final host memory write and its visibility to the software completion event.",
+        )
+
+    def interface(self) -> Interface:
+        array = self.array()
+        dma = array.dma(width=v.sw.mesh_dim, address_bits=v.config.DMA_ADDRESS_BITS,
+                        copy_fields=("shrink", "scale_bits"), broadcast_zero_stride=True, zero_is_period=True)
+        return RowInterface(
+            host=HOST, banks=self.cfg.memories(), dma=dma,
+            products=array.port(preload="preload", mode=("dataflow", WEIGHTS_STAY),
+                                require_clear=("transpose_a", "strides_only")),
+            local=LocalAddress(row="_row", select="_is_accumulator", garbage="_garbage"),
+            controls=("FLUSH_CMD", "CLKGATE_EN", "COUNTER_OP"), moves=("STORE_SPAD_CMD",),
+            controllers={"LOOP_WS": self.matrix(), "LOOP_CONV_WS": self.convolution()},
+        )
+
+    def matrix(self) -> ProductLoop:
+        loop = self.isa.registers("LOOP_WS")
+        bounds, ab, dc = loop.bounds, loop.operands, loop.results
+        inputs, outputs = loop.input_strides, loop.output_strides
+        array = self.array()
+        product = TiledProduct(
+            tile=self.cfg.mesh_dim, offset_bits=OFFSET_BITS,
+            bounds={"i": bounds.max_i, "j": bounds.max_j, "k": bounds.max_k},
+            padding=(bounds.pad_i, bounds.pad_j, bounds.pad_k),
+            lhs=Panel("A", ab.a_address, inputs.a_stride, array.load_pitch("MVIN"), v.skip_load_a, WIDTH.narrow),
+            rhs=Panel("B", ab.b_address, inputs.b_stride, array.load_pitch("MVIN2"), v.skip_load_b, WIDTH.narrow),
+            seed=Panel("D", dc.d_address, outputs.d_stride, array.load_pitch("MVIN3"), v.skip_load_d, WIDTH.narrow_if(v.low_d)),
+            result=Panel("C", dc.c_address, outputs.c_stride, array.store_pitch, v.skip_store, WIDTH.full_if(v.full_c)),
+        )
+        return product.stationary(
+            "rhs", STAGES, source="LoopMatmul.scala", overwrites={"CONFIG_CMD": 1},
+            bypass=v.residual_add, skip=v.skip_execute, local=v.scratchpad_only,
+            transposed=(v.transpose_a, v.transpose_b), requires=(v.activation <= 1,),
+        )
+
+    def convolution(self) -> ProductLoop:
+        loop = self.isa.registers("LOOP_CONV_WS")
+        image, tile, kernel = loop.image, loop.tile, loop.kernel
+        layout, out, inp = loop.strides, loop.outputs, loop.inputs
+        sampling = Sampling(
+            stride=image.stride, dilation=layout.kernel_dilation, expand=v.input_dilated, decimate=v.downsample,
+            vertical=(kernel.up_padding, kernel.down_padding), horizontal=(kernel.left_padding, kernel.right_padding),
+        )
+        pool = Pooling(
+            bypass=v.no_pool, image=(image.pool_output_rows, tile.pool_output_columns), counter_bits=8,
+            window=PoolWindow(stride=tile.pool_stride, size=tile.pool_size, field_bits=POOL_BITS,
+                              left=kernel.pool_left_padding, top=layout.pool_up_padding),
+        )
+        stencil = Stencil(
+            batch=image.batch, tile=axis_fields(tile, "batches", "rows", "columns", "channels"),
+            reduction=axis_fields(kernel, "kernel_rows", "kernel_columns", "kernel_channels"),
+            before_pool=(layout.output_rows, layout.output_columns), sampling=sampling, pool=pool,
+            inputs=ImagePlane(inp.input_address, (image.input_rows, kernel.input_columns),
+                              image.input_channels, layout.input_stride, v.transpose_input_3120),
+            weights=FilterPlane(out.weight_address, tile.kernel_dim, layout.weight_stride,
+                                v.transpose_weight_1203, v.transpose_weight_0132),
+            outputs=ImagePlane(out.output_address, (image.output_rows, image.output_columns),
+                               image.output_channels, layout.output_stride, v.transpose_output_1203),
+            bias=Bias(inp.bias_address, v.no_bias, WIDTH.full), counter_bits=15, offset_bits=OFFSET_BITS,
+        )
+        return stencil.stationary(
+            STAGES, source="LoopConv.scala", lanes=self.cfg.mesh_dim, store_pitch=self.array().store_pitch,
+            unpacked=v.max_pixels_per_row <= 1, dense=negate(v.depthwise), pool_when=negate(v.transpose_output_1203),
+            decimate_when=all_of(image.stride == 2, tile.kernel_dim == 1, v.no_pool, negate(v.input_dilated),
+                                 negate(v.transpose_input_3120), *sampling.unpadded()),
+            layout_limits=(negate(all_of(v.transpose_weight_1203, v.transpose_weight_0132)),
+                           negate(all_of(v.transpose_input_3120, v.transpose_weight_0132))),
+            overwrites={"CONFIG_CMD.load": 1, "CONFIG_CMD.execute": 1, "CONFIG_CMD.store": negate(v.no_pool)},
+        )

@@ -3,6 +3,7 @@
 from math import isfinite
 
 from merlin.common.digest import canonical_sha256, is_sha256
+from merlin.common.text import identifier
 
 SCHEMA = "merlin.schedule_timing_policy.v1"
 
@@ -18,12 +19,89 @@ def _paired_ratios(row):
                 or not all(is_sha256(sample.get(key)) for key in
                            ("elf_sha256", "timing_sha256", "program_schedule_lowering_sha256"))):
             return []
+    for field in ("elf_sha256", "program_schedule_lowering_sha256"):
+        if {s[field] for s in incumbent} & {s[field] for s in candidate}:
+            return []  # repeated measurements of one implementation cannot qualify a rewrite
     return [trial["cycles"] / base["cycles"] for base, trial in zip(incumbent, candidate, strict=True)]
 
 
+# Only physical extents can interpolate. Layout, tails and storage remain exact.
+_EXTENTS = {"m", "n", "k", "height", "width", "batch", "channels", "filters"}
+_VECTORS = {"kernel": 2, "stride": 2, "dilation": 2, "padding": 4, "tails": 4,
+            "tile": 3, "tile_counts": 3, "element_bytes": 3, "fixed_k_n": 2}
+
+
+def _label(value):
+    return (isinstance(value, str) and identifier(value, extra="._-")
+            and not any(is_sha256(part, allow_upper=True) for part in value.split(".")))
+
+
+def _vector(values, length, minimum=1):
+    return (isinstance(values, (list, tuple)) and len(values) == length
+            and all(type(n) is int and n >= minimum for n in values))
+
+
+def _window(values):
+    return (isinstance(values, (list, tuple)) and len(values) == 10
+            and _label(values[0]) and type(values[1]) is bool and type(values[9]) is bool
+            and all(_vector(pair, 2) for pair in values[2:5])
+            and _vector(values[5], 4, 0) and _vector(values[6:9], 3))
+
+
+def _resources(value):
+    # These are exact profile descriptors. The emitter checks physical legality.
+    limits = {"operand_bytes", "accumulator_bytes", "max_m_blocks", "max_n_blocks",
+              "max_k_blocks", "candidate_budget"}
+    flags = {"partial_output_tiles", "partial_output_blocks"}
+    return (isinstance(value, dict) and {"operand_bytes", "accumulator_bytes"} <= value.keys() <= limits | flags
+            and all(type(n) is bool if key in flags else type(n) is int and n > 0 for key, n in value.items()))
+
+
+def _storage(value):
+    if not isinstance(value, dict) or value.keys() != {"lhs", "rhs", "accumulator"}:
+        return False
+    names = set()
+    for role, view in value.items():
+        if role == "accumulator" and view is None:
+            continue
+        if (not isinstance(view, dict)
+                or view.keys() != {"name", "backing", "unit_bytes", "capacity", "alignment", "base"}
+                or not _label(view["name"]) or not _label(view["backing"]) or view["name"] in names
+                or not _vector([view["unit_bytes"], view["capacity"], view["alignment"]], 3)
+                or type(view["base"]) is not int or view["base"] < 0 or view["base"] % view["alignment"]):
+            return False
+        names.add(view["name"])
+    return True
+
+
 def _domain(profile):
-    """Keep categorical features exact and interpolate only numeric coordinates."""
-    return {key: value for key, value in profile.items() if type(value) is not int}
+    """Reject replay selectors even when numeric or nested inside an exact feature."""
+    if not isinstance(profile, dict) or not _EXTENTS.intersection(profile):
+        raise ValueError("a schedule profile needs a physical shape extent")
+    domain = {}
+    for name, value in profile.items():
+        if name in _EXTENTS or name == "row_bytes":
+            if type(value) is int and value > 0:
+                continue
+            valid = False
+        elif name in _VECTORS:
+            valid = _vector(value, _VECTORS[name], 0 if name in ("tails", "padding") else 1)
+        elif name in ("schema", "mapping"):
+            valid = _label(value)
+        elif name == "contract":
+            valid = _window(value)
+        elif name == "tail_pattern":
+            valid = isinstance(value, (tuple, list)) and len(value) == 3 and all(type(v) is bool for v in value)
+        elif name == "resources":
+            valid = _resources(value)
+        elif name == "storage":
+            valid = _storage(value)
+        else:
+            valid = False
+        if not valid:
+            raise ValueError(f"invalid or unsupported schedule profile feature {name!r}")
+        domain[name] = value
+    return domain
 
 
 def _coordinates(profile):
@@ -66,7 +144,7 @@ def freeze(identity, training, *, margin=0.01):
         axes = [_coordinates(profile) for profile, _, _ in rows]
         if len(rows) < 2 or len(winners) != 1 or None in winners or any(a.keys() != axes[0].keys() for a in axes):
             continue
-        if len({canonical_sha256(axis) for axis in axes}) < 2:
+        if not any(len({a[key] for a in axes}) > 1 for key in axes[0].keys() & _EXTENTS):
             continue  # repeated inputs on one geometry cannot qualify a shape preference
         selected, = winners
         if len({row["baseline"] for _, _, row in rows}) != 1:

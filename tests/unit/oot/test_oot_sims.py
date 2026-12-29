@@ -376,7 +376,7 @@ def test_the_shipped_declarations_are_well_formed():
     assert accurate[0].build["memory_model"] == accurate[1].build["memory_model"] == "mm_magic"
     atlas = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "atlas" / "sims")}
     assert {f: [o.name for o in lv.options] for f, lv in atlas.items()} == {
-        "functional": ["npu-model-functional"], "cycle-approx": ["npu-model"],
+        "functional": ["penguin-functional"], "cycle-approx": ["penguin-perfmodel"],
         "cycle-accurate": ["verilator-atlas", "atlas-arc"], "fpga-sim": ["firesim-atlas-tl100", "firesim-atlas"]}  # fmt: skip
     assert all(o.target == "atlas" for lv in atlas.values() for o in lv.options)
     runnable = [o for lv in atlas.values() for o in lv.options if o.driver is not None and not o.unavailable]
@@ -392,7 +392,11 @@ def test_the_shipped_declarations_are_well_formed():
     for lv in mx.values():
         assert lv.target == "mx_gemmini"
         for o in lv.options:
-            assert o.driver in engines.driver_names() and engines.build(o).fidelity == lv.fidelity
+            assert o.driver in engines.driver_names()
+            if o.unavailable:  # not built: it pins no digest
+                assert all(e["sha256"] is None for e in o.binaries.values())
+                continue
+            assert engines.build(o).fidelity == lv.fidelity
             assert all(len(e["sha256"]) == 64 for e in o.binaries.values())
     names = [o.name for lv in [*gemmini.values(), *atlas.values(), *mx.values()] for o in lv.options]
     assert len(names) == len(set(names))  # an engine name picks one option across designs too
@@ -456,5 +460,22 @@ def test_run_limits_are_declared_per_option_checked_and_held_host_wide(tmp_path,
 def test_the_shipped_rtl_simulators_declare_their_host_limits():
     for design, name in (("gemmini", "gsim"), ("gemmini", "verilator"), ("atlas", "verilator-atlas"),
                          ("mx_gemmini", "verilator-mx")):  # fmt: skip
-        concurrency, cpus = engines.build(declarations.option(DESIGNS / design / "sims", name)).limits
+        concurrency, cpus = base.run_limits(declarations.option(DESIGNS / design / "sims", name).run)
         assert concurrency and 1 <= concurrency <= 32 and cpus >= 1
+
+
+def test_busy_units_are_read_from_a_text_report_and_classified_by_the_declaration(tmp_path):
+    option = declarations.option(DESIGNS / "mx_gemmini" / "sims", "spike-mx-timed")
+    (tmp_path / "gemmini-perf.txt").write_text(  # an MX-Gemmini run of a 23x10x18 product, abridged
+        "gemmini perf [mx_rocket]: 24 commands, 0 loops, 4 fences; last activity 1212; host stalled 636 cycles\n"
+        "  mesh: 4 tiles, 92 busy cycles; VPU: 0 commands\n"
+        "  memory: L2 89 hits (27 on a pending fill), 7 misses; bus busy 162, DRAM busy 240 cycles\n")
+    job = engines.Job(tmp_path / "p.elf", tmp_path, "mx_gemmini", None)
+    assert engines.build(option).profile(job, "")["busy_cycles"] == {"mesh": 92, "bus": 162, "dram": 240}
+    raw = {"name": "x", "driver": None}
+    where = {"fidelity": "cycle-approx", "target": "t", "file": tmp_path / "f.json", "rank": 0}
+    for run, message in (({"units": {"magic": []}}, "run.units names ['magic']"),
+                         ({"placement_cycles": -1}, "run.placement_cycles is a number of cycles"),
+                         ({"busy": {"mesh": "busy"}}, "needs one group")):
+        with raises(ValueError, contains=message):
+            declarations.Option.parse({**raw, "run": run}, **where)

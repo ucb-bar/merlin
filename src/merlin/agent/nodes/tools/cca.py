@@ -13,18 +13,22 @@ TOOLS = (
         actions=(
             Action(
                 "cca_lift",
-                "Recover accelerator commands and their operands from a program (give elf or words).",
+                "Recover accelerator commands and their operands from a program (give elf, words or image).",
                 ("lift",),
                 (
                     Param("elf", "path", "linked RISC-V executable, or relocatable object such as forward.o"),
                     Param("words", "path", "one hexadecimal instruction word per line"),
+                    Param("image", "path", "raw little-endian native program image"),
                     Param("source", "path", "assembly the words were assembled from"),
-                    Param("target", "path", "design description (cca.json)", required=True),
+                    Param("target", "path", "spec directory or command binding", required=True),
                     Param("facts", "path", "directory written by circt_extract", required=True),
                     Param("entry", "str", "entry symbol (default main; an object's function, e.g. forward)"),
                     Param("set", "list", "initial register values as REG=VALUE"),
                     Param("buffer", "list", "argument registers pointing at buffers, as REG=NAME:BYTES[@ADDRESS]"),
                     Param("place", "list", "an object's section addresses, as SECTION=ADDRESS"),
+                    Param("compile_dir", "path", "checked OOT compile directory for this device symbol"),
+                    Param("compile_input", "path", "original placed MLIR if stored outside the compile directory"),
+                    Param("max_events", "int", "command retention budget for long device routines"),
                     Param("out", "out", "directory to write the lifted program into", required=True),
                 ),
             ),
@@ -35,7 +39,7 @@ TOOLS = (
                 (
                     Param("elf", "path", "linked RISC-V executable or relocatable object"),
                     Param("words", "path", "one hexadecimal instruction word per line"),
-                    Param("target", "path", "design description (cca.json)", required=True),
+                    Param("target", "path", "spec directory or command binding", required=True),
                     Param("facts", "path", "directory written by circt_extract", required=True),
                     Param("entry", "str", "entry symbol"),
                     Param("set", "list", "initial register values as REG=VALUE"),
@@ -60,12 +64,54 @@ TOOLS = (
                 ),
             ),
             Action(
+                "cca_graph",
+                "Verify placed mixed dispatches, lexical value lifetimes and coverage gaps.",
+                ("graph",),
+                (
+                    Param("source", "path", "placed source MLIR", required=True),
+                    Param("compile_dir", "path", "optional mixed compiler artifacts"),
+                    Param("replay", "path", "optional mixed invocation lift with execution evidence"),
+                    Param("out", "out", "directory for graph.json", required=True),
+                ),
+            ),
+            Action(
+                "cca_schedule",
+                "Check a counted product's dependencies and compare logical traffic before code generation.",
+                ("schedule",),
+                (
+                    Param("commands", "path", "counted command MLIR", required=True),
+                    Param("emitted", "path", "optional lift to audit order, dependencies and placement"),
+                    Param("target", "path", "spec directory or command binding", required=True),
+                    Param("facts", "path", "directory written by circt_extract", required=True),
+                    Param("entry", "str", "scheduled device symbol", required=True),
+                    Param("max_events", "int", "maximum counted commands"),
+                    Param("expert_catalog", "path", "operator-prepared expert catalog"),
+                    Param("expert_id", "str", "optional exact-workload expert ID, omit for a candidate-only check"),
+                    Param("out", "out", "directory for schedule.json, cca.mlir and opportunities.json", required=True),
+                ),
+            ),
+            Action(
+                "cca_query",
+                "Inspect a bounded page of one pinned expert's schedule evidence.",
+                ("query",),
+                (
+                    Param("expert_catalog", "path", "operator-prepared expert catalog", required=True),
+                    Param("expert_id", "str", "expert ID from the catalog", required=True),
+                    Param("facet", "str", "schedule, dependencies, observations, barriers, encoding, compute, storage, communication, "
+                          "transfer_shapes, replicated_bodies, alternating_buffers, spatial, layouts, loops, vectors, "
+                          "load_windows, lifetimes, protocol, pipelines, timeline or numerics"),
+                    Param("offset", "int", "first record index"),
+                    Param("limit", "int", "records to return (1 to 16)"),
+                ),
+            ),
+            Action(
                 "cca_analyze",
                 "Analyze lifted accelerator effects for reusable optimization opportunities.",
                 ("analyze",),
                 (
                     Param("candidate", "path", "directory with the candidate's lifted.json",
                           required=True, positional=True),
+                    Param("contract", "path", "optional typed workload declaration for the candidate"),
                     Param("expert", "path", "expert lift directory or prepared analysis.json"),
                     Param("expert_catalog", "path", "operator-prepared expert catalog"),
                     Param("expert_id", "str", "expert ID from the catalog"),

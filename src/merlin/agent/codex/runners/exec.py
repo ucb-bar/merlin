@@ -21,13 +21,14 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from merlin.agent.codex.accounting import metered_turns
 from merlin.agent.codex.confined import codex_confined
 from merlin.agent.codex.events import AgentEvent, EventKind, ItemKind, completed_items, count_tool_calls, from_exec_json
 from merlin.agent.codex.helpers import add_helpers
 from merlin.agent.codex.overrides import cli_flags, config_entries, toml_value
 from merlin.agent.codex.sandbox import codex_home
 from merlin.agent.codex.settings import CodexSettings
-from merlin.agent.codex.transcript import TurnRecorder, clip
+from merlin.agent.codex.transcript import TurnRecorder, clip, write_json
 from merlin.agent.codex.turn import TurnOutcome, TurnRequest, TurnStatus, classify
 
 KILL_GRACE_S = 10.0
@@ -152,7 +153,31 @@ class CodexExecRunner:
             usage = thread_usage - request.thread_usage
         else:
             usage = None  # resumed without a known baseline: unknown, not the whole thread
+        complete = usage is not None
+        if thread_id:
+            # Preserve the response counters with the turn, even if the machine
+            # later removes its session logs. A worker total includes helpers,
+            # while this receipt covers only the CLI thread.
+            readings = metered_turns(codex_home(), thread_id)
+            recent = [row for row in readings if row.started_at >= started_at]
+            if len(recent) == 1:
+                row = recent[0]
+                if (thread_usage is None or row.total == thread_usage) and (usage is None or usage == row.usage):
+                    write_json(turn_dir / "meter.json", {
+                        "thread": thread_id,
+                        "started_at": row.started_at,
+                        "ended_at": row.ended_at,
+                        "reconciled": row.reconciled,
+                        "completed": row.completed,
+                        "usage": row.usage.to_dict() if row.usage else None,
+                        "responses": [{"timestamp": t, **d.to_dict()} for t, d in row.responses],
+                    })
+                    if usage is None:
+                        usage = row.usage
+                        thread_usage = row.total
+                        complete = completed and row.completed and usage is not None
         outcome = TurnOutcome(
+            usage_complete=complete,
             status=status,
             thread_id=thread_id,
             events=events,

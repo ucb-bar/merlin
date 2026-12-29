@@ -6,6 +6,8 @@ Each test is skipped when its tool is missing, so the suite runs anywhere.
 import json
 import shutil
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,8 @@ from oot_fixtures import make_compiler  # noqa: E402
 
 from merlin.common.paths import mlir_dir  # noqa: E402
 from merlin.oot.grading import probe  # noqa: E402
-from merlin.oot.repository import driver, layout, scaffold
+from merlin.oot.repository import layout, scaffold
+from merlin.oot.repository.driver import CompileSandbox, run_command
 
 needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap not installed")
 MLIR_DIR = str(mlir_dir() or "")
@@ -64,15 +67,15 @@ def test_sandboxed_grading_keeps_code_under_test_away_from_hidden_files(tmp_path
 def test_a_hidden_file_that_vanishes_does_not_fail_the_compiler(tmp_path, monkeypatch):
     hidden = Path.home() / ".merlin-oot-sandbox-vanishes"  # in a folder that the sandbox may not write
     hidden.write_text("the answers")
-    argv = driver.CompileSandbox.argv
+    argv = CompileSandbox.argv
 
-    def vanishing(jail, cwd):
-        found = argv(jail, cwd)
+    def vanishing(jail, *given):
+        found = argv(jail, *given)
         hidden.unlink(missing_ok=True)
         return found
 
-    monkeypatch.setattr(driver.CompileSandbox, "argv", vanishing)
-    assert driver.run_command(("true",), tmp_path, {}, 30, driver.CompileSandbox((hidden,))) == ""
+    monkeypatch.setattr(CompileSandbox, "argv", vanishing)
+    assert run_command(("true",), tmp_path, {}, 30, CompileSandbox((hidden,))) == ""
 
 
 @needs_bwrap
@@ -120,3 +123,14 @@ def test_a_cpp_extension_builds_with_its_base(tmp_path, monkeypatch):
     assert "--convert-input-to-saturn-gemmini-matrix" in help_text  # the extension's pass
     assert "--lower-rvv-vector-to-rvv-isa" in help_text  # the base's pass, linked in
     assert "convert-input-to-saturn-gemmini-matrix is not implemented yet" in result.results[0].detail
+
+
+@needs_bwrap
+def test_confined_commands_in_one_folder_do_not_fail_each_other(tmp_path):
+    own = "import os, tempfile; assert tempfile.gettempdir() != os.environ['LAUNCHER']"
+
+    def one(_):
+        return run_command(("{python}", "-c", own), tmp_path, {}, 120, CompileSandbox(denied=()), {"LAUNCHER": tempfile.gettempdir()})
+
+    with ThreadPoolExecutor(16) as pool:
+        assert set(pool.map(one, range(64))) == {""}

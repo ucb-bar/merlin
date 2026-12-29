@@ -11,8 +11,8 @@ Rules (E: refuse, W: report):
     C03 E  no unregistered op, except admitted quant_ext ops before preparation
     C04 E  only builtin, func, linalg, tensor, arith, math, scf and cf.assert
     C05 E  every tensor type is static, unless the caller admits sizes known only at run time
-    C06 E  element types f32, f64, i1, i8, i32, i64 or index, explicit authored
-           extensions, and the element types declared by bound tiles
+    C06 E  element types f32, f64, i1, i8, i32, i64 or index, reduced floats in format policies,
+           explicit authored extensions, and the element types declared by bound tiles
     C07 E  the module verifies; printing is deterministic and round-trips
     C08 E  arguments and results match the bundle's bound tensors
     C09 W  integer multiply-accumulates that are not canonical i8 x i8 -> i32 contractions; the host runs them
@@ -74,7 +74,7 @@ class FrontendProgram:
 
     name: str
     entry: str
-    numerics: str  # "fp32" or "int8", from the bundle
+    numerics: str  # capture format from the bundle
     received_text: str
     received_sha256: str
     prepared_text: str
@@ -238,9 +238,10 @@ def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checke
     # integer_contractions counts emitted contractions (a batched matmul is one per batch);
     # bundles without it record one per rewritten node.
     expected = record.get("integer_contractions", record.get("integerized", 0)) if numerics == "int8" else 0
-    if numerics == "as_authored":
+    count = len(contractions)
+    if numerics in ("as_authored", "policy"):
         expected = program.record.get("census", {}).get("integer_contractions")
-    count = sum(map(ir.byte_product, module.walk())) if numerics == "as_authored" else len(contractions)
+        count = sum(map(ir.byte_product, module.walk()))
     checker.check("C10", "E", [f"{count} integer contractions, capture records {expected}"]
                   if count != expected else [], "integer contraction count differs from the capture")
     untraced = [op for op in contractions if {_trace_to_source(v) for v in op.inputs} - {"quantize", "argument"}]
@@ -264,6 +265,8 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
                     dialects: tuple[Dialect, ...] = (), storage_type=None, dynamic_sizes: bool = False) -> FrontendProgram:
     if (elements or dialects or storage_type is not None) and numerics != "as_authored":
         raise ValueError("frontend extensions require an as-authored program")
+    if numerics == "policy":
+        elements = frozenset({"f16", "bf16", "f4E2M1FN", "f6E2M3FN", "f6E3M2FN", "f8E4M3FN", "f8E5M2", "f8E8M0FNU"})
     clock = time.perf_counter()
     received_bytes = program.mlir_path.read_bytes()
     received_text = received_bytes.decode()
@@ -295,8 +298,7 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
         raise FrontendRefusal(program.name, received.findings)
 
     checked = time.perf_counter()
-    dequantized = {"dequantize_per_tensor": quant.lower_tensor_dequantize(module, unsigned),
-                   "dequantize_per_channel": quant.lower_channel_dequantize(module, unsigned)}
+    dequantized = quant.lower_dequantize(module, unsigned)
     lowered = quant.lower_quantize(module)
     lowered_at = time.perf_counter()
     prepared = _Checker("prepared")
@@ -310,7 +312,7 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
     prepared.check("C12", "E", [p for op in bodies for p in quant.lowered_quantize_problems(op)],
                    "lowered quantize body")
     expected_dequantized = len(quant_ops) - len(quantizes)
-    prepared.check("C12", "E", [] if sum(dequantized.values()) == expected_dequantized else
+    prepared.check("C12", "E", [] if dequantized == expected_dequantized else
                    [f"{dequantized} lowered dequantizes for {expected_dequantized} received"],
                    "dequantization lowering count")
     _contraction_rules(module, program, numerics, prepared)
@@ -320,7 +322,9 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
     census["prepared"] = ir.census(module)
     timing = {"read_and_parse_s": parsed - clock, "received_checks_s": checked - parsed,
               "quantize_lowering_s": lowered_at - checked, "prepared_checks_s": time.perf_counter() - lowered_at}
-    rewrites = {"quantize_per_tensor": lowered, **{name: count for name, count in dequantized.items() if count}}
+    rewrites = {"quantize_per_tensor": lowered}
+    if dequantized:
+        rewrites["dequantize"] = dequantized
     return FrontendProgram(
         name=program.name, entry=program.entry, numerics=numerics,
         received_text=received_text, received_sha256=text_sha256(received_text),
@@ -336,8 +340,8 @@ def prepare(bundle: Bundle, *, elements: frozenset[str] = frozenset(),
 
     ``dynamic_sizes`` admits tensors whose size is known only at run time. Merlin's host path compiles them.
     """
-    if bundle.format not in ("fp32", "int8", "as_authored"):
-        raise ValueError(f"bundle format {bundle.format!r} is not fp32, int8 or as_authored")
+    if bundle.format not in ("fp32", "int8", "as_authored", "policy"):
+        raise ValueError(f"bundle format {bundle.format!r} is not fp32, int8, as_authored or policy")
     return [prepare_program(program, bundle.format, elements=elements, verify_tiles=verify_tiles,
                             dialects=dialects or bundle.dialects, storage_type=storage_type, dynamic_sizes=dynamic_sizes)
             for program in bundle.programs]

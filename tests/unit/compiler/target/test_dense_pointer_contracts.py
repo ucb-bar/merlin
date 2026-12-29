@@ -10,7 +10,7 @@ from test_selected_dense_contracts import inputs
 
 from merlin.compiler.schedule.blocks import Compute, Load, Store
 from merlin.compiler.target.systolic.dense.contracts import DenseSchedulingUnavailable
-from merlin.compiler.schedule.kernel_ir.ir import Const, Ptr
+from merlin.compiler.schedule.commands.ir import Const, Ptr
 
 
 def bound(model):
@@ -143,7 +143,7 @@ def test_compact_llvm_entry_issues_bound_pointers_at_the_c_emitter_addresses(tmp
     from test_scf_commands import concrete_stream, index_llvm, native_streams
     from test_selected_dense_contracts import schedule
 
-    from merlin.compiler.schedule.kernel_ir.ir import instances
+    from merlin.compiler.schedule.commands.ir import instances
 
     result = schedule(inputs(tmp_path, shape=shape))
     assert any(type(v) is Ptr for call, _ in instances(result.kernel) for _, v in call.args)

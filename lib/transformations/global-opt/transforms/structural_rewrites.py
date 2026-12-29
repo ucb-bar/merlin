@@ -303,12 +303,13 @@ def validate_scalar_change(change) -> None:
 # flags and unmodeled metadata remain unchanged. Hardware policies are absent.
 
 _BINARY = (arith.AddiOp, arith.SubiOp, arith.MuliOp)
-_EXTENSIONS = (arith.ExtSIOp, arith.ExtUIOp, arith.TruncIOp)
+_EXTENSIONS = (arith.ExtSIOp, arith.ExtUIOp)
+_OVERFLOWING = (*_BINARY, arith.TruncIOp)  # poison on overflow when a flag is set
 
 
 def eligible_scalar_operation(op: Operation) -> bool:
     """Closed total arithmetic domain; operation traits alone do not admit OOT code."""
-    if type(op) not in (arith.ConstantOp, *_BINARY, *_EXTENSIONS):
+    if type(op) not in (arith.ConstantOp, *_OVERFLOWING, *_EXTENSIONS):
         return False
     if op.regions or op.successors or op.attributes or len(op.results) != 1 or get_effects(op) != set():
         return False
@@ -320,10 +321,10 @@ def eligible_scalar_operation(op: Operation) -> bool:
         for value in values
     ):
         return False
-    allowed = {"value"} if type(op) is arith.ConstantOp else {"overflowFlags"} if type(op) in _BINARY else set()
+    allowed = {"value"} if type(op) is arith.ConstantOp else {"overflowFlags"} if type(op) in _OVERFLOWING else set()
     if set(op.properties) - allowed:
         return False
-    if type(op) in _BINARY and op.overflow_flags != arith.IntegerOverflowAttr("none"):
+    if type(op) in _OVERFLOWING and op.overflow_flags != arith.IntegerOverflowAttr("none"):
         return False
     if type(op) is arith.ConstantOp and not isinstance(op.value, builtin.IntegerAttr):
         return False

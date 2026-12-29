@@ -1,0 +1,16 @@
+# Evaluator-only comparison after authoring has finished.
+preparation:
+  files:
+    MERLIN_PAPER_FIXTURES: cases.json
+    MERLIN_PAPER_TIMING_REFERENCE: null
+    MERLIN_PAPER_CAPTURES: summary.json
+
+run:
+  grader:
+    tiers:
+      paper:
+        timeout_s: 7200
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, paper, --fidelity, cycle-approx,
+               --runtime-evidence, --paired, --paper-reference-env, MERLIN_PAPER_TIMING_REFERENCE,
+               --timeout, "3600", --verdict]
+        final: true

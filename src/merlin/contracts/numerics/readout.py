@@ -2,6 +2,7 @@
 
 import math
 import struct
+from dataclasses import dataclass
 
 from .arithmetic import wrap
 from .recipes import ACTIVATION_OBSERVERS, recipe  # Published import path.
@@ -12,6 +13,75 @@ RECTIFIED = ["rectify"]
 UNSCALED = ([], WRAPPED, RECTIFIED)
 
 INTEGER_SHIFTS = (["right_shift_rne", "saturate"], ["right_shift_half_up", "saturate"])
+
+
+def scale_bits(scale):
+    """Encode an exact binary32 coefficient that keeps every signed i32 input finite."""
+    if not math.isfinite(scale) or abs(scale) * 2**31 > float.fromhex("0x1.fffffep127"):
+        raise ValueError("scale can overflow the finite binary32 readout domain")
+    packed = struct.pack(">f", scale)
+    if struct.unpack(">f", packed)[0] != scale:
+        raise ValueError("scale must be an exact binary32 literal")
+    return int.from_bytes(packed, "big")
+
+
+def scale_value(bits):
+    """Decode one finite, domain-safe scale word."""
+    if type(bits) is not int or not 0 <= bits < 2**32:
+        raise ValueError("scale bits must be a binary32 word")
+    scale = struct.unpack(">f", bits.to_bytes(4, "big"))[0]
+    scale_bits(scale)
+    return scale
+
+
+@dataclass(frozen=True)
+class GroupedScale:
+    """One coefficient for each run of ``columns`` output columns. The last run may be shorter.
+
+    A readout that takes one coefficient per store applies it by storing each run on its own.
+    """
+
+    columns: int
+    values: tuple[float, ...]
+
+    def at(self, column):
+        return self.values[column // self.columns]
+
+    def fits(self, readout_columns):
+        """Whether every store of ``readout_columns`` columns needs a single coefficient."""
+        return self.columns % readout_columns == 0
+
+
+def column_scale(values):
+    """The coefficient of a readout from its value in each column: one float when they all agree."""
+    values = tuple(values)
+    starts = [i for i in range(1, len(values)) if values[i] != values[i - 1]]
+    if not starts:
+        return values[0]
+    columns = math.gcd(*starts)
+    return GroupedScale(columns, values[::columns])
+
+
+def scale_values(scale):
+    """Every coefficient of a matched readout, whether uniform, grouped, or grouped in a JSON record."""
+    if isinstance(scale, dict):
+        return tuple(scale["values"])
+    return scale.values if isinstance(scale, GroupedScale) else (scale,)
+
+
+def scaled_i8_binding(design, mapping, *, relu):
+    """Resolve one declared signed-i32 to signed-i8 binary32 accumulator exit."""
+    formats = design.numerics["formats"]
+    matches = []
+    for name, binding in design.software.get("readout_bindings", {}).get(mapping, {}).items():
+        path = design.numerics["readouts"][name]
+        if (path["steps"] == SCALED
+                and formats[path["input"]] == {"kind": "signed_integer", "bits": 32}
+                and formats[path["output"]] == {"kind": "signed_integer", "bits": 8}):
+            matches.append(binding)
+    if len(matches) != 1 or relu and "relu_after_narrow" not in matches[0]:
+        raise ValueError(f"{mapping}: expected a unique binary32 scaled readout for this activation")
+    return matches[0]
 
 
 def _tolerance(value):
@@ -117,6 +187,20 @@ def validate_readouts(design):
                     raise ValueError("invalid readout selector")
 
 
+def rescale(value, scale, bits):
+    """An integer times a binary32 factor, rounded to the nearest even integer and clipped to ``bits`` signed bits."""
+    def f32(x):
+        return struct.unpack("f", struct.pack("f", x))[0]
+
+    if not math.isfinite(scale):
+        raise ValueError("requires a finite scale")
+    product = f32(f32(value) * f32(scale))
+    if not math.isfinite(product):
+        raise ValueError("outside the finite readout domain")
+    limit = 1 << (bits - 1)
+    return max(-limit, min(limit - 1, round(product)))
+
+
 def evaluate(design, name, value, *, scale=None, shift=None):
     path = design.numerics["readouts"][name]
     formats = design.numerics["formats"]
@@ -151,16 +235,9 @@ def evaluate(design, name, value, *, scale=None, shift=None):
             return max(value, 0)
         return wrap(value, formats[path["output"]]["bits"], True)
 
-    def f32(x):
-        return struct.unpack("f", struct.pack("f", x))[0]
-
-    if scale is None or not math.isfinite(scale):
+    if scale is None:
         raise ValueError("requires a finite scale")
-    product = f32(f32(value) * f32(scale))
-    if not math.isfinite(product):
-        raise ValueError("outside the finite readout domain")
-    limit = 1 << (formats[path["output"]]["bits"] - 1)
-    return max(-limit, min(limit - 1, round(product)))
+    return rescale(value, scale, formats[path["output"]]["bits"])
 
 
 def equivalent_round_clamp_orders(lower, upper):

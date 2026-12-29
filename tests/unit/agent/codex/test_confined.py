@@ -16,7 +16,8 @@ def test_the_runners_real_sandbox_refuses_what_it_hides(tmp_path, runner, cli):
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text("text")
     hidden = [str(tmp_path / name) for name in ("grader", "grader/key", "notes.md")]
-    settings = CodexSettings(runner=runner, deny_read=(tmp_path / "grader", tmp_path / "notes.md"))
+    settings = CodexSettings(runner=runner, deny_read=(tmp_path / "grader", tmp_path / "notes.md"),
+                             read=(tmp_path / "open",))
     author = create_runner(settings, tmp_path / "workspace", "")
     assert refused(author, [*hidden, str(tmp_path / "open"), str(tmp_path / "open/data")]) == set(hidden)
 
@@ -27,7 +28,7 @@ def test_the_doctor_asks_the_sandbox_of_a_claude_author(tmp_path):
     (tmp_path / "grader").mkdir()
     (tmp_path / "grader/key").write_text("text")
     config = SimpleNamespace(private_inputs=(tmp_path / "grader",), tool_inputs=(), inputs={}, baseline_receipts=None,
-                             comparison_baseline=None, native_target=None, oot=None, codex=CodexSettings(runner="claude"))
+                             comparison_baseline=None, execution_receipts=None, native_target=None, oot=None, codex=CodexSettings(runner="claude"))
     assert doctor._sandbox_hides_inputs(config, (tmp_path / "grader",)).status == "ok"
     leaked = doctor._sandbox_hides_inputs(config, ())
     assert leaked.status == "fail" and leaked.detail.startswith("readable")

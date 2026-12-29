@@ -37,3 +37,10 @@ merlin oot sims --repin gsim              # maintainers, after a rebuild: rewrit
 ```
 
 `--repin` reads the binary digests, the source commits and any build settings the engine reports. It refuses a source checkout with uncommitted changes. Commit the changed file with the reason for the rebuild.
+
+## Code placement noise
+
+`run.placement_cycles` is how far the cycle count of identical code moves when only its address changes. It was
+measured on 12 random products (`max_dim` 32) from the Gemmini test compiler, each linked at 8 offsets within a
+64-byte line: 25 to 56 cycles between the best and worst offset on gsim, 28 to 65 on `spike-timing`. The Verilator
+build shares gsim's RTL and memory model, so it uses gsim's value. `oot_compare` treats a smaller difference as none.

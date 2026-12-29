@@ -50,7 +50,7 @@ def tile_inputs(signature):
 
 @pytest.mark.parametrize(("target", "mapping", "seeded"), [
     ("gemmini", "matmul", False), ("atlas", "mxu0_matmul", False), ("atlas", "mxu1_matmul", False),
-    ("atlas", "mxu1_matmul", True), ("mx_gemmini", "projection", False),
+    ("atlas", "mxu0_matmul", True), ("atlas", "mxu1_matmul", True), ("mx_gemmini", "projection", False),
     ("mx_gemmini", "matmul_fp4", False), ("mx_gemmini", "matmul_fp6_lut", False),
 ])
 def test_verified_tile_host_body_matches_independent_words(tmp_path, target, mapping, seeded):
@@ -83,6 +83,9 @@ def test_verified_tile_host_body_matches_independent_words(tmp_path, target, map
     if seeded:
         values = np.arange(np.prod(signature.shapes[-1]), dtype=np.int32) % 15 - 7
         raw.append(values.astype(storage_dtype("bf16")).reshape(signature.shapes[-1]))
+        if mapping == "mxu0_matmul":
+            raw[0][0] = 0
+            raw[2][0, 0] = -0.0
     cases = [raw]
     if not seeded:
         zero_lhs = raw[0].copy()
@@ -97,6 +100,15 @@ def test_verified_tile_host_body_matches_independent_words(tmp_path, target, map
         else:
             zero_lhs.fill(0)
         cases.append([zero_lhs, raw[1]])
+        if signature.packed_format == "fp6_lut":
+            # The first products are 28 x 10 = 280, below the 448 limit, and 28 x 28 = 784, above it.
+            large = [np.zeros(shape, np.uint8) for shape in signature.shapes[:2]]
+            for operand in large:
+                operand[0, 512:544] = 127
+            large[0][0, 15], large[1][0, 15 * 16] = 1, 0x21  # lane 15 holds sums above 256
+            large[0][0, 544:556] = np.frombuffer((31 << 6).to_bytes(12, "little"), np.uint8)
+            large[1][0, 544:556] = np.frombuffer(((25 << 6) | (31 << 12)).to_bytes(12, "little"), np.uint8)
+            cases.append(large)
 
     for case in cases:
         expected = evaluate_virtual_tile(design, mapping, *(arr.tobytes() for arr in case))

@@ -131,12 +131,11 @@ def package_cases(design, destination, cases, *, elements=frozenset(),
             "path": recipe_path.name, "schema": tile_recipe["schema"], "sha256": sha256_file(recipe_path),
         }}
         reference = dict(cpu_reference)
-        from merlin.testgen.workload.tile_references import reference_module
+        from merlin.testgen.workload.tile_references import reference_source as installed_source
 
-        module = reference_module(reference["kind"])
-        if module is not None and Path(module.__file__).resolve() == reference_source:
-            reference["module"] = module.__name__
-            reference["source_sha256"] = sha256_file(reference_source)
+        if reference_source != installed_source(reference["kind"]).resolve():
+            raise ValueError("expected a built-in arithmetic reference")
+        reference["source_sha256"] = sha256_file(reference_source)
         write_pretty_json(bundle / "pytorch-reference.json", reference)
         shutil.copyfile(reference_source, bundle / "pytorch_tile_reference.py")
     write_manifest(bundle, {

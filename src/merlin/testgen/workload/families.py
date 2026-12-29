@@ -6,7 +6,9 @@ from collections import Counter
 from pathlib import Path
 
 from merlin.api import load_bundle
-from merlin.common.digest import sha256_file
+from merlin.common.digest import is_sha256, sha256_file
+from merlin.verification.numerical import phase_inputs
+from merlin.compiler.discovery.convolution_window import whole_window
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import prepare_program
 
@@ -68,7 +70,10 @@ def _source_pattern(row):
 
 
 def _geometry(dot):
-    """Recover OIHW and the spatial sampling stride of the first im2col tap."""
+    """The kernel, stride, input channels and filters of a convolution with a square window, whole or in taps."""
+    if conv := whole_window(dot):
+        (kernel, width), (stride, across) = conv.window.kernel, conv.window.stride
+        return (kernel, stride, conv.window.input_shape[-1], conv.filters) if (kernel, stride) == (width, across) else None
     op = dot.operands[1].owner
     weight = None
     while getattr(op, "name", None) in _LAYOUT:
@@ -99,8 +104,7 @@ def _residual_patterns(module, phase):
     ops = list(ir.entry_function(module).body.block.ops)
     positions = {id(op): i for i, op in enumerate(ops)}
     for block in residuals(module, phase):
-        relu = ops[block.end]
-        add = relu.operands[0].owner
+        add = ops[block.add]
         branches = []
         for value in add.operands[:2]:
             branch = dependency_slice(value.owner, block.start, positions)
@@ -161,7 +165,7 @@ def workload_profile(design, paths):
                               for path in dict.fromkeys(Path(p).resolve() for p in paths)])
 
 
-def capture_profile(design, bundle, prepared=()):
+def capture_profile(design, bundle, prepared=(), *, inputs=None):
     matches = [w for w in design.application.get("workloads", ()) if w.get("capture") == bundle.workload]
     if len(matches) != 1:
         raise ValueError(f"expected one app.py workload bound to {bundle.workload!r}")
@@ -177,7 +181,8 @@ def capture_profile(design, bundle, prepared=()):
             raise ValueError(f"invalid execution count for phase {phase!r}")
         phases.append(phase_evidence(ready.get(name) or prepare_program(programs[name], bundle.format), phase, repeats))
     return {"workload": app["id"], "capture": bundle.workload, "format": bundle.format,
-            "bundle_sha256": sha256_file(bundle.path / "bundle.json"), "phases": phases}
+            "bundle_sha256": sha256_file(bundle.path / "bundle.json"),
+            "phase_input_sha256s": inputs if inputs is not None else phase_inputs(bundle), "phases": phases}
 
 
 def summarize(design, captures):
@@ -193,7 +198,7 @@ def summarize(design, captures):
 
 
 def grading_profile(spec, target):
-    """A grader can derive from its own bundles or reuse a previously emitted receipt."""
+    """Sample from development inputs only. Qualification captures are reserved for final evaluation."""
     import json
     import os
 
@@ -203,8 +208,8 @@ def grading_profile(spec, target):
 
     paths = os.environ.get("MERLIN_FAMILY_BUNDLES")
     receipt = os.environ.get("MERLIN_FAMILY_PROFILE")
-    qualification = os.environ.get("MERLIN_QUALIFY_BUNDLE")
-    if not paths and not receipt and not qualification:
+    development = os.environ.get("MERLIN_DEVELOPMENT_BUNDLE")
+    if not paths and not receipt and not development:
         return None
     if paths and receipt:
         raise ValueError("select either MERLIN_FAMILY_BUNDLES or MERLIN_FAMILY_PROFILE")
@@ -216,16 +221,40 @@ def grading_profile(spec, target):
     design = load_design(directory)
     if design.name != target:
         raise ValueError("sampling design differs from the grading target")
-    if paths:
-        return workload_profile(design, paths.split(os.pathsep))
+    held_out = set()
+    reserved_inputs = set()
+    for variable in ("MERLIN_QUALIFY_BUNDLE", "MERLIN_UNSEEN_BUNDLE"):
+        if location := os.environ.get(variable):
+            manifest = Path(location) / "bundle.json"
+            if manifest.is_file():
+                held_out.add(sha256_file(manifest))
+                reserved_inputs.update(tuple(row) for row in phase_inputs(load_bundle(location)).values() if row)
+
+    def check_source(digest, inputs):
+        if (not is_sha256(digest) or not isinstance(inputs, dict) or not inputs
+                or any(not isinstance(row, list) or not all(map(is_sha256, row)) for row in inputs.values())):
+            raise ValueError("development sampling requires phase input hashes")
+        if digest in held_out or any(tuple(row) in reserved_inputs for row in inputs.values()):
+            raise ValueError("a held-out bundle cannot supply development sampling patterns")
+
     if not receipt:
-        bundle = load_bundle(qualification)
-        if bundle.workload not in {w.get("capture") for w in design.application.get("workloads", ())}:
-            return None
-        return summarize(design, [capture_profile(design, bundle)])
+        sources = paths.split(os.pathsep) if paths else [development]
+        captures = []
+        for source in dict.fromkeys(Path(p).resolve() for p in sources):
+            bundle = load_bundle(source)
+            inputs = phase_inputs(bundle)
+            check_source(sha256_file(source / "bundle.json"), inputs)
+            if not paths and bundle.workload not in {w.get("capture") for w in design.application.get("workloads", ())}:
+                return None
+            captures.append(capture_profile(design, bundle, inputs=inputs))
+        return summarize(design, captures)
     profile = json.loads(Path(receipt).read_text())
     if profile.get("schema") != "merlin.testgen.family-profile.v1" or profile.get("design_sha256") != design.sha256:
         raise ValueError("workload profile differs from the grading design")
+    for capture in profile["captures"]:
+        check_source(capture["bundle_sha256"], capture.get("phase_input_sha256s"))
+        if not all(phase["capture_phase"] in capture["phase_input_sha256s"] for phase in capture["phases"]):
+            raise ValueError("missing input hashes for a sampled phase")
     if profile != summarize(design, profile["captures"]):
         raise ValueError("family profile counts differ from its phase observations")
     return profile

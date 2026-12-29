@@ -14,10 +14,10 @@ from math import gcd
 
 from merlin.compiler.dialects.schedule import OUTPUT_GROUP_PREFETCH
 from merlin.compiler.dialects.schedule import SEGMENTED_PANEL_ISSUE_ORDERS as SEGMENTED_ISSUE_ORDERS
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
-    Kernel,
+    CommandSchedule,
     Loop,
     TensorArg,
     Var,
@@ -218,7 +218,7 @@ def build_dense_segmented_pipeline(
         bias_source.validate(problem, dtypes)
     if type(output_readout) is DenseTiledIntegerReadout:
         output_readout.validate_problem(problem)
-    from merlin.compiler.schedule.kernel_ir.ir import DTYPE_BYTES
+    from merlin.compiler.schedule.commands.ir import DTYPE_BYTES
 
     if (
         tuple(DTYPE_BYTES.get(t) for t in dtypes) != (problem.lhs_bytes, problem.rhs_bytes, problem.accumulator_bytes)
@@ -462,7 +462,7 @@ def build_dense_segmented_pipeline(
                 group = output_group(mg, ng)
                 row.extend((Loop(ng.var, ng.trips, group),) if ng.var is not None else group)
         body.extend((Loop(mg.var, mg.trips, tuple(row)),) if mg.var is not None else row)
-    kernel = Kernel(
+    kernel = CommandSchedule(
         name,
         (
             TensorArg("lhs", (problem.m, problem.k), dtypes[0], "read"),
@@ -497,12 +497,12 @@ def interleave_dense_segmented_frontier(kernel, adapter, *, issue_order="prefetc
     The explicit full-K output-group choice requires equal K coordinates and
     the exact following N panel, retaining a shorter final N load domain.
     """
-    from merlin.compiler.schedule.kernel_ir.ir import free_vars
-    from merlin.compiler.schedule.kernel_ir.primitives import _bound_vars, _loop_at, _splice
-    from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+    from merlin.compiler.schedule.commands.ir import free_vars
+    from merlin.compiler.schedule.commands.primitives import _bound_vars, _loop_at, _splice
+    from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
     from merlin.compiler.target.systolic.panels.load_coalescing import _linear, _plain
 
-    if type(kernel) is not Kernel or check_structure(kernel) or issue_order not in SEGMENTED_ISSUE_ORDERS[1:]:
+    if type(kernel) is not CommandSchedule or check_structure(kernel) or issue_order not in SEGMENTED_ISSUE_ORDERS[1:]:
         raise ValueError("frontier interleaving requires actual closed commands and an explicit interleaving order")
     check_integer_domain(kernel, adapter.index_bits)
     paths = []
@@ -690,7 +690,7 @@ def verify_dense_segmented_pipeline(
 class DenseSegmentedPipelineResult:
     """Checked emitted commands; no target qualification is fabricated."""
 
-    kernel: Kernel
+    kernel: CommandSchedule
     realization: dict
     source_identity: str
     admission: DenseSegmentedAdmission
@@ -735,7 +735,7 @@ class DenseSegmentedPipelineResult:
 
     def emit_index_program(self, control, lower_effect, *, complete_epoch, tensors):
         """Emit actual checked effects with the same encoder and full-drain callback."""
-        from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
+        from merlin.compiler.schedule.commands.counted_loops import emit_index_effect_program
         from merlin.compiler.target.systolic.panels.pipeline import DRAIN
 
         self.revalidate()
@@ -751,7 +751,7 @@ class DenseSegmentedPipelineResult:
         return report
 
     def emit_llvm(self, builder, lower_call, *, tensors):
-        from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
+        from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
         self.revalidate()
         result = emit_index_program(self.kernel, FnBuilderIndexAdapter(builder), lower_call, tensors=tensors)
@@ -853,7 +853,7 @@ def schedule_dense_segmented_pipeline(
         )
     transform_source = kernel.digest()
     if decision.loop_transforms:
-        from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+        from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
         # Typed requests propose real command rewrites. The unchanged complete
         # source and epoch checks below still establish their legality, including

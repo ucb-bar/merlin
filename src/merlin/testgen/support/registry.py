@@ -12,6 +12,9 @@ from dataclasses import dataclass, field, replace
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from merlin.testgen.support.windows import WindowProduct
+
+WINDOW = ["input", "weight", "bias", "stride", "padding", "dilation"]
 CONSTANTS = {"index": torch.int64, "mask": torch.bool}
 TENSORS = ("Tensor", "List[Tensor]", "List[Optional[Tensor]]")
 META_CALLS = 400
@@ -835,3 +838,47 @@ class Witness(torch.nn.Module):
         rounded = scaled.floor() if self.form == "floor" else scaled.round()
         result = rounded.clamp(self.lower, self.upper).to(torch.int8)
         return (raw, result) if self.form == "live_raw" else result
+
+
+def window_of(call):
+    """The window product that a call computes, read from its schema's argument names, or None."""
+    arguments = resolve(call.overload)._schema.arguments
+    names = [argument.name for argument in arguments]
+    given = {a.name: a.default_value for a in arguments} | dict(zip(names, call.args, strict=False)) | dict(call.kwargs)
+    if names[:6] != WINDOW or set(names[6:]) - {"groups", "transposed", "output_padding"} or given.get("transposed"):
+        return None
+    image, weights = given["input"].shape, given["weight"].shape
+    rank = len(weights) - 2
+
+    def each(value):
+        return (value,) * rank if type(value) is int else tuple(value) * (rank if len(value) == 1 else 1)
+
+    dilation, padding = each(given["dilation"]), given["padding"]
+    if isinstance(padding, str):
+        around = [step * (size - 1) for step, size in zip(dilation, weights[2:], strict=True)]
+        if padding == "same" and any(total % 2 for total in around):
+            return None  # One side gets more zeros than the other.
+        padding = tuple(total // 2 if padding == "same" else 0 for total in around)
+    try:
+        return WindowProduct(image, weights, each(given["stride"]), each(padding), dilation, given["groups"])
+    except ValueError:
+        return None
+
+
+class WindowCall(torch.nn.Module):
+    def __init__(self, op, window, same, generic):
+        super().__init__()
+        self.op = op
+        self.stride = window.stride
+        self.padding = "same" if same else window.padding
+        self.dilation = window.dilation
+        self.groups = window.groups
+        self.generic = generic
+        self.bias = not (same or generic)
+
+    def forward(self, image, weights, bias=None):
+        args = (image.int(), weights.int(), None if bias is None else bias.int(),
+                self.stride, self.padding, self.dilation)
+        if self.generic:
+            return self.op(*args, False, (0,) * len(self.stride), self.groups)
+        return self.op(*args, self.groups)

@@ -11,7 +11,7 @@ from xdsl.dialects import llvm
 from xdsl.dialects.builtin import ModuleOp, StringAttr, UnregisteredOp
 
 from merlin.compiler.schedule.blocks import SpatialMaxReadout
-from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderControlAdapter
+from merlin.compiler.schedule.commands.counted_loops import FnBuilderControlAdapter
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 from merlin.compiler.target.systolic.spatial.producer import PackedSpatialProducerPlan, SpatialProducerPlan, emit_packed_spatial_producer, read_spatial_plan_record
 from merlin.compiler.target.systolic.spatial.readouts import RoundedReadout, SpatialReadoutChain

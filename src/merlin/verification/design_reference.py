@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from merlin.contracts import Design
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator, wrap
 from merlin.contracts.numerics.readout import evaluate
 
 
-def matmul(design, mapping, lhs, rhs):
+def matmul(design: Design, mapping: str, lhs: list[list[int]], rhs: list[list[int]]) -> list[list[int]]:
     design.validate()
     binding = design.software["mappings"][mapping]
     rule = design.numerics["reductions"][binding["reduction"]]

@@ -9,11 +9,24 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
-from merlin.agent.codex.sandbox import PERMISSION_PROFILE, permission_profile
+from merlin.agent.codex.sandbox import PERMISSION_PROFILE, codex_home, permission_profile
 from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.codex.tools import config_entries as tool_entries
+
+
+def local_skill_exclusions() -> list[dict[str, Any]]:
+    """Disable ambient user skills. Granted skills have independent workspace copies.
+
+    Codex matches the file, including SKILL.md, even with user config ignored.
+    Avoid discovering or reading the contents of any credential or session files.
+    """
+    roots = (codex_home() / "skills", Path.home() / ".agents" / "skills")
+    files = {path.resolve() for root in roots for path in root.rglob("SKILL.md")
+             if ".system" not in path.relative_to(root).parts}
+    return [{"path": str(path), "enabled": False} for path in sorted(files)]
 
 
 def sandbox_entries(settings: CodexSettings) -> list[tuple[str, Any]]:
@@ -30,6 +43,9 @@ def config_entries(settings: CodexSettings) -> list[tuple[str, Any]]:
         # Agent commands get only core variables (PATH, HOME, ...), not the launcher's
         # environment: no API keys, cloud credentials or PYTHONPATH into Merlin.
         ("shell_environment_policy.inherit", "core"),
+        ("skills.config", local_skill_exclusions()),
+        # Their temporary files go to the run's own folder: the launcher's holds other work.
+        *([("shell_environment_policy.set", {"TMPDIR": str(settings.temp)})] if settings.temp else []),
         *helper_entries(settings.helpers),
         *tool_entries(settings.tools),
     ]

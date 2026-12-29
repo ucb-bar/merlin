@@ -100,7 +100,7 @@ def grade(repo, panel, sims, out, *, design, baseline=None, timeout=300):
         if result.passed:
             if not result.cycles or result.cycles <= 0:
                 result.passed, result.detail = False, "the pinned engine returned no positive timing"
-            elif "gemmini-params" in choice.engine.option.binaries and not _executed_device(result.profile):
+            elif getattr(choice.engine, "hardware_profiles", None) and not _executed_device(result.profile):
                 result.passed, result.detail = False, "the timed program issued no accelerator commands"
         results[name] = asdict(result) | {"engine": choice.engine.name, "engine_build": choice.engine_build}
     checks = [{"name": name, "passed": row["passed"], "detail": row["detail"]} for name, row in results.items()]
@@ -133,7 +133,7 @@ def _paired_speedup(baseline, verdict):
 
 
 def _executed_device(profile):
-    # libgemmini emits the exact count before its loop and fence counters.
+    # The extension emits the exact count before its loop and fence counters.
     for line in profile.get("report", "").splitlines():
         _, separator, report = line.partition("]: ")
         count, unit, _ = report.partition(" commands,")

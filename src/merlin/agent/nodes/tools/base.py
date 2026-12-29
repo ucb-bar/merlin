@@ -115,10 +115,12 @@ class Action:
     workspace_repo: bool = False
     # A synchronous action can attach trusted structured evidence to its broker log entry.
     records_evidence: bool = False
+    # Optional evaluator inputs stay private even for runs that omit a panel.
+    bound_only: tuple[str, ...] = ()
 
     def input_schema(self, bound: Collection[str] = ()) -> dict[str, Any]:
         """The JSON schema the agent sees; ``bound`` parameters are supplied by the run and left out."""
-        params = [p for p in self.params if p.name not in bound]
+        params = [p for p in self.params if p.name not in bound and p.name not in self.bound_only]
         properties = {p.name: p.schema() for p in params}
         if self.background and not self.detached:
             properties[WAIT.name] = WAIT.schema()

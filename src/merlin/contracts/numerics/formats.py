@@ -2,6 +2,7 @@
 
 from .arithmetic import signed_dot_equations
 from .readout import SCALED
+from .quantizer import SymmetricQuantization
 
 
 def _grids(widths, tile_k):
@@ -11,10 +12,10 @@ def _grids(widths, tile_k):
     partial_max = (1 << (widths["partial_sum"] - 1)) - 1
     sum_max = (1 << (min(widths["accumulator"], widths["result"]) - 1)) - 1
     for w in range(port, 1, -1):
-        weight_max = (1 << (w - 1)) - 1
+        weights = SymmetricQuantization.bounds(w, weight=True)
         for a in range(port, 1, -1):
-            activation_magnitude = 1 << (a - 1)
-            product_bound = activation_magnitude * weight_max
+            activations = SymmetricQuantization.bounds(a, weight=False)
+            product_bound = -activations[0] * weights[1]
             if tile_k * product_bound > min(partial_max, sum_max):
                 continue
             result.append(
@@ -22,11 +23,8 @@ def _grids(widths, tile_k):
                     "format": f"W{w}A{a}",
                     "weight_bits": w,
                     "activation_bits": a,
-                    "weight_range": [-weight_max, weight_max],
-                    "activation_range": [
-                        -activation_magnitude,
-                        activation_magnitude - 1,
-                    ],
+                    "weight_range": weights.copy(),
+                    "activation_range": activations,
                     "operand_port_bits": port,
                     "full_port_width": a == w == port,
                     "max_abs_tile_sum": tile_k * product_bound,
@@ -68,6 +66,15 @@ def mapping_formats(design, mapping):
     # A reduction can separately bind a stricter executable arithmetic policy.
     policy = design.numerics["policy"]
     projections = policy.get("projection_formats", [])
+    if tile := design.reduction_policy(mapping).get("tile_codebook"):
+        from .declarations import Codebook
+
+        descriptor, = (p for p in projections if p["operand"] == {
+            "name": roles["operand"]["name"], "bits": roles["operand"]["bits"]
+        } and p["config_code"] == design.reduction_policy(mapping)["execute_format"])
+        virtual = Codebook.from_record(tile)
+        native = Codebook.from_record(descriptor["native_codebook"])
+        report["codebooks"] = dict(tile=virtual.record(), native=native.record(), same_layout=virtual == native)
     operand = roles["operand"]
     if any(
         p["name"] == policy.get("selected_projection")
@@ -124,6 +131,9 @@ def mapping_formats(design, mapping):
         not exits[name]["steps"] and exits[name]["output"] == roles["accumulator"]
         for name in bindings
     )
+    quantization = design.reduction_policy(mapping).get("quantization")
+    if not adapter_reason and quantization is None:
+        adapter_reason = "No static signed quantizer is declared for this reduction."
     eligible = [
         g["format"]
         for g in report["integer_grids"]
@@ -136,6 +146,14 @@ def mapping_formats(design, mapping):
         "formats": eligible,
         "bound_accumulator_exit": accumulator_exit,
     }
+    if eligible:
+        policy = SymmetricQuantization.from_record(quantization)
+        columns = bindings[scaled[0]]["scale_columns"]
+        report["static_int8_adapter"].update(
+            activation_observers=list(policy.activation_observers),
+            weight_observer=policy.weight_observer,
+            weight_scale_columns=list(policy.group_widths(columns)),
+        )
     return report
 
 

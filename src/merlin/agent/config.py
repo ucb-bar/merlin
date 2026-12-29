@@ -1,12 +1,12 @@
 """Run configuration: the task, the loop, the experiment, how Codex runs, how rounds are graded and bounded.
 
-A config is one JSON file. Relative paths resolve against the file's directory,
+A config is a JSON or YAML file. Relative paths resolve against the file's directory,
 so an example folder can be run from anywhere::
 
     {"name": "requantize",
      "task": {"prompt_file": "task.md", "instructions_file": "instructions.md",
               "skills": ["skills/public-check"], "paths": {"DESIGN": "../spec"},
-              "tool_inputs": {"cca": {"target": "../cca.json", "facts": "$MERLIN_GEMMINI_FACTS"}}},
+              "tool_inputs": {"cca": {"target": "../spec", "facts": "$MERLIN_RTL_FACTS"}}},
      "workspace_template": "starter",
      "loop": "improve",
      "experiment": {"level": 3, "with": [], "without": [], "feedback_level": "checks"},
@@ -39,9 +39,11 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from string import Template
+
+import yaml
 
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 from merlin.agent.prices import Price
@@ -110,11 +112,12 @@ class GradeSchedule:
     group_failures: bool = False
     # Independent measure tiers after correctness, sharing the same CPU pool.
     parallel_measures: int = 1
+    parallel_gates: int = 1
 
 
 @dataclass(frozen=True)
 class Budget:
-    max_rounds: int = 5
+    max_rounds: int | None = 5
     min_rounds: int = 1
     round_timeout_s: float = 1800.0
     max_wall_s: float | None = None
@@ -127,6 +130,7 @@ class Budget:
     # With an objective: after this many rounds in a row that do not count, put the best round's files back.
     restore_after: int | None = None
     accept_author_stop: bool = True
+    stagnation_rounds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -146,31 +150,71 @@ class Objective:
     target: float | None = None
     # Minimum values of this same metric on additional measure tiers.
     minimums: dict[str, float] = field(default_factory=dict)
+    # More measure tiers: the score is the geometric mean of the metric over ``tier`` and these.
+    also: tuple[str, ...] = ()
+
+    @property
+    def tiers(self) -> tuple[str, ...]:
+        """Every measure tier the score depends on."""
+        return tuple(dict.fromkeys((self.tier, *self.also, *self.minimums)))
+
+    def for_tier(self, tier: str) -> "Objective":
+        """Score a specialist on its assigned measurement alone."""
+        return replace(self, tier=tier, minimums={}, also=())
 
     def __setstate__(self, state: dict) -> None:
         # A running study may spawn a worker with an Objective pickled before
-        # timing floors existed. Its missing field retains the original policy.
-        self.__dict__.update({"minimums": {}, **state})
+        # these fields existed. A missing field retains the original policy.
+        self.__dict__.update({"minimums": {}, "also": (), **state})
 
     def to_dict(self) -> dict:
         record = asdict(self)
-        if not self.minimums:
-            record.pop("minimums")
-        return record
+        return {k: v for k, v in record.items() if v or k not in ("minimums", "also")}
 
 
 # Optional feedback treatments: extra lines in the brief. One that is on is named in the grant id.
-FEEDBACK = {"unused-tools": "list the granted Merlin tools the author did not call last round"}
+FEEDBACK = {
+    "cca-brief": "compare the latest checked binary with a pinned development expert",
+    "cca-admission": "add pass decisions and independently checked catalog proposals to cca-brief",
+    "unused-tools": "list the granted Merlin tools the author did not call last round",
+    "diagnosis": "name what the timed programs spend their cycles on",
+    "library": "diagnosis, and the library passes that relieve it",
+}
 
 # How much the brief tells the author between rounds, least first; each level adds to the one before.
 # A level other than the default is named in the grant id (EL3@performance).
 FEEDBACK_LEVELS = {
     "verdict": "per round: passed or not and how many checks pass; no check names, details or grader summary",
-    "checks": "plus the grader summary, the failing checks with details, regressions and advisory tiers",
+    "checks": "plus the grader summary, the failing checks with details, regressions and the measured and advisory tiers",
     "performance": "plus the last round's cycles per tier, each labelled with its fidelity and engine",
     "profile": "plus the engines' profile measurements (busy cycles, utilization, instruction mix, traces)",
 }
 DEFAULT_FEEDBACK_LEVEL = "checks"
+
+
+def validate_feedback(
+    feedback: tuple[str, ...], feedback_level: str, *, cca_bound: bool, design_input: bool, compiler_profile: str | None,
+) -> None:
+    """Check feedback against the effective arm, both at recipe expansion and at launch."""
+    unknown = [f for f in feedback if f not in FEEDBACK]
+    if "cca-admission" in feedback and "cca-brief" not in feedback:
+        raise ConfigError("cca-admission requires cca-brief")
+    if "cca-brief" in feedback and (feedback_level == "verdict" or not cca_bound):
+        raise ConfigError("cca-brief requires checks or higher and bound CCA expert_catalog, target and facts")
+    if unknown:
+        raise ConfigError(f"unknown experiment.feedback {unknown}; known: {', '.join(FEEDBACK)}")
+    if {"diagnosis", "library"} & set(feedback) and (
+        not design_input or feedback_level not in ("performance", "profile")
+    ):
+        raise ConfigError("experiment.feedback diagnosis and library need oot.design_input, and feedback_level "
+                          "performance or profile")
+    if "library" in feedback and compiler_profile != "optimized":
+        raise ConfigError("experiment.feedback library needs compiler_profile optimized: the author reads the library")
+    if not isinstance(feedback_level, str) or feedback_level not in FEEDBACK_LEVELS:
+        raise ConfigError(
+            f"unknown experiment.feedback_level {feedback_level!r}; "
+            f"known: {', '.join(FEEDBACK_LEVELS)}"
+        )
 
 
 @dataclass(frozen=True)
@@ -203,6 +247,13 @@ class BoundInput:
     @property
     def name(self) -> str:
         return f"{self.tool}.{self.param}"
+
+    @property
+    def private_path(self) -> Path | None:
+        """A CCA bank includes all the relative analysis files alongside its catalog."""
+        if self.name == "cca.expert_catalog" and self.path is not None:
+            return self.path.parent
+        return self.path
 
     @property
     def problem(self) -> str | None:
@@ -240,6 +291,7 @@ class OotSpec:
     design_input: str | None = None
     input: str = PREPARED
     accepts: tuple[str, ...] = ()
+    dispatch_schedules: tuple[str, ...] = ()
     author_lowering: bool = False
     host_compilation: str | None = None
     outlined_dispatches: bool = False
@@ -271,12 +323,14 @@ class RunConfig:
     operator_draw_env: str | None = None
     operator_draw: Path | None = None
     compiler_profile: str | None = None
+    exclude_hw_ctrl: bool = False
     native_target: str | None = None
     authoring_deadline: float | None = None
     grading_deadline: float | None = None
     oot: OotSpec | None = None
     seed: Seed | None = None
     source: Path | None = None
+    source_variant: str | None = None
     workspace_template: Path | None = None
     codex: CodexSettings = field(default_factory=CodexSettings)
     tiers: tuple[GradeTier, ...] = ()
@@ -296,6 +350,7 @@ class RunConfig:
     stage_brief: str | None = None
     # Stage-owned evaluator records shared by all of its candidate rounds.
     baseline_receipts: Path | None = None
+    execution_receipts: Path | None = None
     comparison_baseline: Path | None = None
     optimization_guides: tuple[str, ...] = ()
     # Stage selection already graded this original seed under the stage's common evaluation seed.
@@ -304,8 +359,13 @@ class RunConfig:
     grade_seed: bool = True
     # Interactive public replays in team stages share the CPU pool with broader grades.
     prioritize_checks: bool = False
-    # This stage's authoring rounds leave CPU headroom for interactive checks.
-    grading_cpu_reserve: int = 0
+    # Expose provisional timing only for explicitly enabled development stages.
+    early_tuning: bool = False
+    early_gates: tuple[tuple[str, ...], ...] = ()
+    # The stage controller watches the grader while the original author continues repair.
+    concurrent_tuning: bool = False
+    # Internal only. A provisional worker scores its own gate execution, never a release grade.
+    tuning_witness: tuple[str, str] | None = None
 
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
@@ -324,6 +384,19 @@ class RunConfig:
                 return (*argv[argv.index("merlin.oot") + 1:], "--bundle", str(self.operator_programs))
         return None
 
+    @property
+    def starts_from(self) -> str:
+        """What the author's compiler is before its first turn.
+
+        ``empty`` or a ``scaffold`` whose lowering the author writes; or one that already compiles
+        programs: a ``seed`` version, a ``template`` or one Merlin ``generated``.
+        """
+        if self.seed is not None or self.workspace_template is not None:
+            return "seed" if self.seed is not None else "template"
+        if self.oot is None:
+            return "empty"
+        return "scaffold" if self.oot.author_lowering else "generated"
+
     def validate(self) -> None:
         c = self.codex
         c.validate()
@@ -335,7 +408,12 @@ class RunConfig:
         mixed = [t.name for t in self.tiers if t.measure and (t.final or t.advisory)]
         if mixed:
             raise ConfigError(f"grader tiers {mixed} are measure and also final or advisory; a tier is one of them")
+        concurrent = [t.name for t in self.tiers if t.gate_group or t.measure]
+        if len(set(concurrent)) != len(concurrent):
+            raise ConfigError("parallel grader tiers need unique names")
         for tier in self.tiers:
+            if (tier.gate_group or tier.measure) and not _stage_name(tier.name):
+                raise ConfigError("parallel grader tiers require filesystem-safe names")
             if tier.gate_group is not None and (
                 tier.final or tier.measure or tier.advisory or not _stage_name(tier.gate_group)
             ):
@@ -354,30 +432,36 @@ class RunConfig:
             )
         self._validate_objective()
         g = self.grading
+        if g.parallel_gates < 1:
+            raise ConfigError("grader.parallel_gates must be at least 1")
         if g.lanes < 1 or g.ahead < 1 or g.parallel_measures < 1:
             raise ConfigError("grader.lanes, grader.ahead and grader.parallel_measures must be at least 1")
         if g.background and not self.snapshot:
             raise ConfigError("grader.background needs grader.snapshot: a grade cannot run on a workspace being edited")
-        unknown = [f for f in self.experiment.feedback if f not in FEEDBACK]
-        if unknown:
-            raise ConfigError(f"unknown experiment.feedback {unknown}; known: {', '.join(FEEDBACK)}")
-        if self.experiment.feedback_level not in FEEDBACK_LEVELS:
-            raise ConfigError(
-                f"unknown experiment.feedback_level {self.experiment.feedback_level!r}; "
-                f"known: {', '.join(FEEDBACK_LEVELS)}"
-            )
+        validate_feedback(
+            self.experiment.feedback, self.experiment.feedback_level,
+            cca_bound={"expert_catalog", "target", "facts"} <= self.bound("cca").keys(),
+            design_input=bool(self.oot and self.oot.design_input),
+            compiler_profile=self.compiler_profile,
+        )
         if not self.task.strip():
             raise ConfigError("task prompt is empty")
         b = self.budget
         if type(b.accept_author_stop) is not bool:
             raise ConfigError("budget.accept_author_stop must be a boolean")
-        if b.max_rounds < 1 or b.min_rounds < 0 or b.min_rounds > b.max_rounds:
+        if b.stagnation_rounds is not None and (type(b.stagnation_rounds) is not int or b.stagnation_rounds < 3):
+            raise ConfigError("budget.stagnation_rounds must allow at least three decisions")
+        if b.max_rounds is None:
+            if (type(b.max_wall_s) not in (float, int) or not math.isfinite(b.max_wall_s)
+                    or b.max_wall_s <= 0 or b.min_rounds < 0):
+                raise ConfigError("wall-only budget needs a positive finite max_wall_s and nonnegative min_rounds")
+        elif b.max_rounds < 1 or b.min_rounds < 0 or b.min_rounds > b.max_rounds:
             raise ConfigError("budget needs max_rounds >= 1 and 0 <= min_rounds <= max_rounds")
         if b.max_cost_usd is not None and self.price is None:
             raise ConfigError("budget.max_cost_usd needs a price section (USD per million tokens)")
         ws = self.workspace.resolve()
-        if self.compiler_profile not in (None, "native", "framework", "dispatch", "optimized"):
-            raise ConfigError("compiler_profile must be native, framework, dispatch or optimized")
+        if self.compiler_profile not in (None, "native", "framework", "dispatch", "planner", "optimized"):
+            raise ConfigError("compiler_profile must be native, framework, dispatch, planner or optimized")
         if self.compiler_profile == "native" and (self.oot or self.seed or self.workspace_template):
             raise ConfigError("a native compiler starts in an empty workspace")
         if self.compiler_profile == "native" and not self.native_target:
@@ -394,8 +478,9 @@ class RunConfig:
             if inside(ws, path) or inside(path, ws):
                 raise ConfigError(f"grader.private_inputs path {path} overlaps the workspace")
         for bound in self.tool_inputs:
-            if bound.path is not None and (inside(ws, bound.path) or inside(bound.path, ws)):
-                raise ConfigError(f"task.tool_inputs {bound.name}: {bound.path} overlaps the workspace")
+            path = bound.private_path
+            if path is not None and (inside(ws, path) or inside(path, ws)):
+                raise ConfigError(f"task.tool_inputs {bound.name}: {path} overlaps the workspace")
         if self.oot is not None:
             if self.oot.flavor not in ("cpp", "xdsl"):
                 raise ConfigError(f"oot.flavor must be cpp or xdsl, not {self.oot.flavor!r}")
@@ -439,8 +524,8 @@ class RunConfig:
                 raise ConfigError("objective.metric must name a metric of the measure tier")
             if not o.min_gain >= 0:
                 raise ConfigError("objective.min_gain must be at least 0")
-            if set(o.minimums) - {t.name for t in self.tiers if t.measure}:
-                raise ConfigError("objective.minimums must name measure tiers")
+            if set(o.tiers) - {t.name for t in self.tiers if t.measure}:
+                raise ConfigError("objective.also and objective.minimums must name measure tiers")
         if restore_after is not None:
             if o is None:
                 raise ConfigError("budget.restore_after needs an objective: only then is there a best round to restore")
@@ -480,7 +565,7 @@ def _objective(data: dict | None) -> Objective | None:
             metric=str(data.get("metric", Objective.metric)),
             min_gain=float(data.get("min_gain", Objective.min_gain)),
             target=None if target is None else float(target),
-            minimums=minimums,
+            minimums=minimums, also=tuple(map(str, data.get("also", ()))),
         )
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"objective: {exc}") from exc
@@ -519,6 +604,7 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         design_input=data.get("design_input"),
         input=str(data.get("input", PREPARED)),
         accepts=tuple(str(form) for form in data.get("accepts", ())),
+        dispatch_schedules=tuple(str(name) for name in data.get("dispatch_schedules", ())),
         author_lowering=author_lowering,
         host_compilation=host_compilation,
         outlined_dispatches=outlined_dispatches,
@@ -547,6 +633,13 @@ def _input_path(spec: str, rel) -> Path | None:
     return rel(str(Path(value) / rest)) if value else None
 
 
+def _seed_path(spec, rel):
+    path = _input_path(spec, rel)
+    if path is None:
+        raise ConfigError(f"seed.from: prepare or set {spec}")
+    return path
+
+
 def _tier(data: dict) -> dict:
     if data.get("hidden"):
         raise ConfigError(
@@ -560,7 +653,7 @@ def default_run_dir(path: Path, name: str, *, design: str | None = None, latest:
     """Where a run of the config at ``path`` goes when neither the caller nor the file names a directory.
 
     ``<out>/experiments/<design>/<experiment>/runs/<UTC time>-<config stem>`` (docs/out-layout.md): the
-    design and experiment come from the config's folder ``examples/designs/<design>/experiments/<name>/``,
+    catalog studies use the selected design and the filename,
     else ``misc/<name>``. A new path is proposed, not created. With ``latest`` (``--resume``, ``final``)
     it is the newest run of this config instead, or, for a run started before ``experiments/``,
     ``<out>/agent/<name>``; a new path when neither exists.
@@ -578,10 +671,29 @@ def default_run_dir(path: Path, name: str, *, design: str | None = None, latest:
     return paths.run_dir(exp_design, exp_name, path.stem, create=False)
 
 
+SETTINGS_SUFFIXES = {".json", ".yaml", ".yml"}
+
+
+class _SettingsLoader(yaml.SafeLoader):
+    """Use the settings schema's string keys and reject ambiguous declarations."""
+
+    def construct_mapping(self, node, deep=False):
+        result = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in result:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"invalid or duplicate key {key!r}", key_node.start_mark
+                )
+            result[key] = self.construct_object(value_node, deep=deep)
+        return result
+
+
 def _read_settings(path: Path) -> dict:
     try:
-        raw = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+        contents = path.read_text()
+        raw = yaml.load(contents, Loader=_SettingsLoader) if path.suffix in {".yaml", ".yml"} else json.loads(contents)
+    except (OSError, json.JSONDecodeError, yaml.YAMLError) as exc:
         raise ConfigError(f"cannot read {path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"{path}: expected a run settings object")
@@ -592,29 +704,47 @@ def _parent_settings(path: Path, raw: dict) -> Path | None:
     if "extends" not in raw:
         return None
     name = raw["extends"]
-    if not isinstance(name, str) or Path(name).name != name or not name.endswith(".json"):
-        raise ConfigError(f"{path}: extends must name a sibling JSON file")
+    if not isinstance(name, str) or Path(name).name != name or Path(name).suffix not in SETTINGS_SUFFIXES:
+        raise ConfigError(f"{path}: extends must name a sibling settings file")
     parent = (path.parent / name).resolve()
     if parent.parent != path.parent or parent == path:
-        raise ConfigError(f"{path}: extends must name a different sibling JSON file")
+        raise ConfigError(f"{path}: extends must name a different sibling settings file")
     return parent
 
 
 def _merge_settings(base: dict, patch: dict) -> dict:
     merged = dict(base)
-    for field, value in patch.items():
-        previous = merged.get(field)
+    for key, value in patch.items():
+        previous = merged.get(key)
         if isinstance(previous, dict) and isinstance(value, dict):
             value = _merge_settings(previous, value)
-        elif field in {"tiers", "stages"} and isinstance(previous, list) and isinstance(value, dict):
+        elif key in {"tiers", "stages"} and isinstance(previous, list) and isinstance(value, dict):
             rows = {row["name"]: row for row in previous}
             for name, changes in value.items():
                 if not isinstance(changes, dict) or "name" in changes:
-                    raise ConfigError(f"{field}.{name}: use the object key to name the entry")
+                    raise ConfigError(f"{key}.{name}: use the object key to name the entry")
                 rows[name] = _merge_settings(rows.get(name, {"name": name}), changes)
             value = list(rows.values())
-        merged[field] = value
+        merged[key] = value
     return merged
+
+
+def excludes_hardware_control(raw: dict) -> bool:
+    """Resolve a study or standalone run to the broker and grader policy."""
+    if "compiler" in raw:
+        if "exclude_hw_ctrl" in raw:
+            raise ConfigError("choose compiler.hardware_control or legacy exclude_hw_ctrl, not both")
+        compiler = raw["compiler"]
+        if not isinstance(compiler, dict) or set(compiler) != {"hardware_control"}:
+            raise ConfigError("compiler expects a hardware_control setting")
+        policy = compiler["hardware_control"]
+        if policy not in ("allowed", "forbidden"):
+            raise ConfigError("compiler.hardware_control must be allowed or forbidden")
+        return policy == "forbidden"
+    legacy = raw.get("exclude_hw_ctrl", False)
+    if type(legacy) is not bool:
+        raise ConfigError("exclude_hw_ctrl must be true or false")
+    return legacy
 
 
 def read_settings(path: Path) -> dict:
@@ -622,11 +752,62 @@ def read_settings(path: Path) -> dict:
     return _settings_stack(path)[0]
 
 
+def run_variants(raw: dict) -> dict:
+    """Resolve named inline runs, each optionally extending another named run."""
+    variants = raw.get("runs", {})
+    if not isinstance(variants, dict):
+        raise ConfigError("study.runs must be a mapping of run names to overlays")
+    if variants and not isinstance(raw.get("run"), dict):
+        raise ConfigError("study.runs requires an inline base run")
+    for name, overlay in variants.items():
+        if not isinstance(name, str) or not _stage_name(name) or not isinstance(overlay, dict):
+            raise ConfigError("study.runs must map plain names to settings mappings")
+
+    resolved = {}
+
+    def resolve(name, seen):
+        if name in seen:
+            raise ConfigError(f"study.runs.{name}: cycle in named run overlays")
+        if name not in resolved:
+            overlay = variants[name]
+            parent = overlay.get("extends")
+            if "extends" in overlay and (not isinstance(parent, str) or parent not in variants):
+                raise ConfigError(f"study.runs.{name}: extends must name another inline run")
+            base = raw["run"] if parent is None else resolve(parent, seen | {name})
+            resolved[name] = _merge_settings(base, {key: value for key, value in overlay.items() if key != "extends"})
+        return resolved[name]
+
+    for name in variants:
+        resolve(name, set())
+    return resolved
+
+
+def read_run_settings(path: Path, *, variant: str | None = None) -> dict:
+    """Read standalone run settings or resolve one run from a study document."""
+    raw = read_settings(path)
+    if "arms" in raw:
+        base = raw.get("run")
+        if not isinstance(base, dict):
+            raise ConfigError(f"{path}: expected inline run settings")
+        if variant is None:
+            return base
+        variants = run_variants(raw)
+        if variant in variants:
+            return variants[variant]
+    if variant is not None:
+        raise ConfigError(f"{path}: unknown inline run {variant!r}")
+    return raw
+
+
 def _settings_stack(path: Path, seen=frozenset()):
     path = path.resolve()
     if path in seen:
         raise ConfigError(f"{path}: cycle in run configuration overlays")
     raw = _read_settings(path)
+    if "experiment" in raw and isinstance(raw["experiment"], str):
+        from merlin.agent.experiments.recipes import expand
+
+        return expand(path, raw)
     parent = _parent_settings(path, raw)
     if parent is None:
         return raw, (path,)
@@ -634,26 +815,35 @@ def _settings_stack(path: Path, seen=frozenset()):
     return _merge_settings(base, {k: v for k, v in raw.items() if k != "extends"}), (*inputs, path)
 
 
-def settings_digest(path: Path) -> str:
+def settings_base(path: Path) -> Path:
+    """Resolve study inputs relative to the public YAML and inline run files relative to their base."""
+    return _settings_stack(path)[1][0].parent
+
+
+def settings_digest(path: Path, *, variant: str | None = None) -> str:
     """Pin every settings file, preserving existing standalone and one-overlay receipts."""
     from merlin.common.digest import sha256_bytes, sha256_file
 
     _, sources = _settings_stack(path)
     digests = [sha256_file(source) for source in reversed(sources)]
+    if variant is not None:
+        return sha256_bytes(("\n".join([*digests, variant])).encode())
     return digests[0] if len(digests) == 1 else sha256_bytes("".join(digests).encode())
 
 
-def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False) -> RunConfig:
-    """Read a run config from JSON. ``run_dir`` overrides the file's value.
+def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False,
+                variant: str | None = None) -> RunConfig:
+    """Read standalone or inline run settings. ``run_dir`` overrides the file's value.
 
     Without either, the run goes to :func:`default_run_dir` (``latest``: the newest existing run).
     A config may name its ``"design"`` when its folder does not say it.
     An overlay can extend a sibling config with ``"extends"``. Objects merge, lists replace,
     and an object keyed by stage or grader-tier name patches entries without moving them.
+    ``variant`` selects a named inline overlay in a study.
     """
     path = path.resolve()
-    base = path.parent
-    raw = read_settings(path)
+    base = settings_base(path)
+    raw = read_run_settings(path, variant=variant)
     if "tools" in raw:
         raise ConfigError("the 'tools' section is gone: grant tools with experiment.level, 'with' and 'without'")
 
@@ -673,12 +863,12 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
     name = str(raw.get("name") or path.stem)
     task = raw.get("task", {})
     paths = {}
-    for name, spec in task.get("paths", {}).items():
+    for key, spec in task.get("paths", {}).items():
         resolved = _input_path(str(spec), rel)
         if resolved is None:
             variable = str(spec).removeprefix("$").partition("/")[0]
-            raise ConfigError(f"task.paths.{name}: set {variable} to the public input path")
-        paths[str(name)] = str(resolved)
+            raise ConfigError(f"task.paths.{key}: set {variable} to the public input path")
+        paths[str(key)] = str(resolved)
     experiment = raw.get("experiment", {})
     grader = raw.get("grader", {})
     budget = raw.get("budget", {})
@@ -690,8 +880,9 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
     if oot and oot.author_lowering and raw.get("seed"):
         raise ConfigError("author_lowering starts from a fresh scaffold; only later stages may inherit a candidate")
 
+    run_path = path if variant is None else path.with_name(f"{path.stem}-{variant}{path.suffix}")
     resolved_run_dir = (run_dir or rel(raw.get("run_dir"))
-                        or default_run_dir(path, name, design=raw.get("design"), latest=latest))  # fmt: skip
+                        or default_run_dir(run_path, name, design=raw.get("design"), latest=latest))  # fmt: skip
     private_inputs = []
     declared_private_inputs = grader.get("private_inputs", [])
     if not isinstance(declared_private_inputs, list):
@@ -699,14 +890,11 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
     for value in declared_private_inputs:
         if not isinstance(value, str) or not value:
             raise ConfigError("grader.private_inputs entries must be paths or $VARIABLE references")
-        if value.startswith("$"):
-            value = config_env(value[1:])
-            if not value:
-                continue  # Optional evaluator inputs can be absent for planning; their tiers check availability.
-        private_inputs.append(rel(value))
+        if resolved := _input_path(value, rel):
+            private_inputs.append(resolved)
     for tier in grader.get("tiers", ()):
         argv = tier.get("argv", ())
-        for option in ("--qualified-baseline-env", "--paper-reference-env"):
+        for option in ("--qualified-baseline-env", "--paper-reference-env", "--bundle-env", "--panel-env"):
             if option in argv:
                 binding = argv[argv.index(option) + 1]
                 if value := config_env(binding):
@@ -715,9 +903,16 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
     draw = rel(config_env(draw_env) or None) if draw_env else None
     if draw is not None:
         private_inputs.append(draw)
+    prompt = text(task, "prompt")
+    if raw.get("loop") == "compiler" and not prompt:
+        from .prompts import text as template
+
+        prompt = template("turns/compiler")
+    exclude_hw_ctrl = excludes_hardware_control(raw)
     config = RunConfig(
+        exclude_hw_ctrl=exclude_hw_ctrl,
         name=name,
-        task=text(task, "prompt"),
+        task=prompt,
         instructions=text(task, "instructions"),
         workspace=rel(raw.get("workspace")) or resolved_run_dir / "workspace",
         run_dir=resolved_run_dir,
@@ -733,7 +928,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         task_tools=tuple(str(t) for t in task.get("tools", ())),
         inputs={k: Path(v) for k, v in paths.items()},
         tool_inputs=_tool_inputs(task.get("tool_inputs", {}), rel),
-        private_inputs=tuple(private_inputs),
+        private_inputs=tuple(dict.fromkeys(private_inputs)),
         public_tests=rel(config_env(task["public_tests_env"])) if task.get("public_tests_env") else None,
         operator_programs=(rel(config_env(task["operator_programs_env"]))
                            if task.get("operator_programs_env") else None),
@@ -742,8 +937,9 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         compiler_profile=raw.get("compiler_profile"),
         native_target=raw.get("design") if raw.get("compiler_profile") == "native" else None,
         oot=oot,
-        seed=Seed(rel(raw["seed"]["from"]), raw["seed"].get("ref")) if raw.get("seed") else None,
+        seed=Seed(_seed_path(raw["seed"]["from"], rel), raw["seed"].get("ref")) if raw.get("seed") else None,
         source=path,
+        source_variant=variant,
         workspace_template=rel(raw.get("workspace_template")),
         codex=CodexSettings.from_dict(raw.get("codex", {}), {}, rel),
         tiers=tuple(
@@ -767,6 +963,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
             ahead=int(grader.get("ahead", GradeSchedule.ahead)),
             group_failures=bool(grader.get("group_failures", False)),
             parallel_measures=int(grader.get("parallel_measures", 1)),
+            parallel_gates=int(grader.get("parallel_gates", 1)),
         ),
         budget=Budget(**budget),
         forbidden=tuple(str(p) for p in raw.get("audit", {}).get("forbidden", ())),
@@ -775,5 +972,17 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         objective=_objective(raw.get("objective")),
         stage=None if raw.get("stage") is None else str(raw["stage"]),
     )
+    # Studies replace this experiment with their explicit treatment. Direct
+    # runs may opt out with feedback: [] even when all evidence is available.
+    if "feedback" not in experiment and config.objective and config.loop == "compiler":
+        from dataclasses import replace
+
+        from merlin.agent.experiments import level_tools
+        from merlin.agent.nodes.steps.cca import qualified_feedback
+
+        arm = config.experiment
+        enabled = (set(level_tools(arm.level)) | set(config.task_tools) | set(arm.add)) - set(arm.drop)
+        if selected := qualified_feedback(config, enabled):
+            config = replace(config, experiment=replace(config.experiment, feedback=selected))
     config.validate()
     return config

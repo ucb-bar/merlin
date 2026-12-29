@@ -1,6 +1,24 @@
 """Describe legal alternatives by their scalar computation, boundary tensors and neighboring work."""
 
+from math import prod
+
 from merlin.common.digest import canonical_sha256 as digest
+
+
+def _bytes(value):
+    tensor = value.type
+    return (prod(tensor.get_shape()) * tensor.element_type.width.data + 7) // 8
+
+
+def _packing(ops, roots, parameters):
+    """Logical concat payload before bufferization, independent of realized copies."""
+    lhs = rhs = 0
+    if parameters.keys() & {"row_stack", "batch_products", "row_batches"}:
+        lhs = sum(_bytes(ops[i].inputs[0]) for i in roots)
+    if parameters.keys() & {"column_stack", "batch_products", "row_batches"}:
+        stride = parameters["row_batches"][0] if "row_batches" in parameters else 1
+        rhs = sum(_bytes(ops[i].inputs[1]) for i in roots[::stride])
+    return {"lhs": lhs, "rhs": rhs}
 
 
 def _shape(op, inputs):
@@ -126,12 +144,12 @@ def build_alternatives(ops, sites, menus, pairs, units):
                 k: True if k == "bias_argument" else v for k, v in region["parameters"].items()
             }
             signature["members"] = [envelope[i] for i in covered]
+            if len(roots) > 1:
+                signature["concat_bytes"] = _packing(ops, roots, region["parameters"])
+                if region.get("derivation", {}).get("insert_before_first"):
+                    signature["insert_before_first"] = True
             if region["parameters"].get("retain") == "rhs":
-                from math import prod
-
-                weight = ops[roots[0]].inputs[1].type
-                # This retention rule matches signed byte matrix operands only.
-                signature["reused_weight_bytes"] = (len(roots) - 1) * prod(weight.get_shape())
+                signature["reused_weight_bytes"] = (len(roots) - 1) * _bytes(ops[roots[0]].inputs[1])
         family = digest(signature)
         inputs = set(ins)
         rows.append(

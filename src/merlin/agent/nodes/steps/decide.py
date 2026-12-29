@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import math
+import statistics
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -39,6 +40,8 @@ log = logging.getLogger("merlin.agent")
 class StopReason(str, Enum):
     SOLVED = "solved"
     TARGET_REACHED = "target_reached"
+    FAMILY_READY = "family_ready"
+    STAGNATED = "stagnated"
     MAX_ROUNDS = "max_rounds"
     WALL_BUDGET = "wall_budget"
     TOKEN_BUDGET = "token_budget"
@@ -72,9 +75,43 @@ _RESUMABLE = frozenset(
 )
 
 
+def stagnation(records):
+    """Lengths of trailing blocked and identical runs.
+
+    Pass only settled rounds. An audit failure or infrastructure
+    error ends a streak. A missing digest never identifies an unchanged tree.
+    """
+    blocked = identical = 0
+    last_digest = None
+    for row in records:
+        if row.pending or row.verdict.get("error") or not row.audit.get("clean", True):
+            blocked = identical = 0
+            last_digest = None
+            continue
+        identical = (identical + 1 if row.digest == last_digest else 1) if row.digest else 0
+        last_digest = row.digest
+        blocked = blocked + 1 if (row.report or {}).get("status") == "blocked" else 0
+    return blocked, identical
+
+
+def repeated_failures(records):
+    """Count settled rounds with the same failing obligations despite source edits."""
+    previous = None
+    count = 0
+    for row in reversed(records):
+        if row.pending or row.verdict.get("error") or not row.audit.get("clean", True):
+            break
+        failures = sorted(c.name for c in row.verdict_obj.failing())
+        if not failures or (previous is not None and previous != failures):
+            break
+        previous = failures
+        count += 1
+    return count
+
+
 def before_round(state: RunState, budget: Budget, price: Price | None = None) -> StopReason | None:
     """Budgets checked before paying for another turn."""
-    if state.next_round >= budget.max_rounds:
+    if budget.max_rounds is not None and state.next_round >= budget.max_rounds:
         return StopReason.MAX_ROUNDS
     if budget.max_wall_s is not None and state.active_wall_s >= budget.max_wall_s:
         return StopReason.WALL_BUDGET
@@ -122,19 +159,54 @@ def after_round(
     return None
 
 
-def objective_value(verdict, objective: Objective) -> float | None:
-    def read(tier):
-        measured = verdict.measured.get(tier) or {}
-        value = (measured.get("metrics") or {}).get(objective.metric)
-        if (not objective.minimums or measured.get("passed", True)) and type(value) in (int, float) and math.isfinite(value):
-            return float(value)
-        return None
+def _figure(verdict, tier: str, metric: str) -> float | None:
+    value = ((verdict.measured.get(tier) or {}).get("metrics") or {}).get(metric)
+    return float(value) if type(value) in (int, float) and math.isfinite(value) else None
 
-    for tier, minimum in objective.minimums.items():
-        value = read(tier)
-        if value is None or value < minimum:
-            return None
-    return read(objective.tier)
+
+def _timing_only(row) -> bool:
+    """Only the grader can distinguish a timeout from a wrong result."""
+    return (row.get("passed") is False and not row.get("error")
+            and (row.get("metrics") or {}).get("incorrect") == [])
+
+
+def missed(verdict, objective: Objective) -> list[str]:
+    """The measured tiers where the version lacks a complete figure, or one at its required minimum."""
+    def short(tier, minimum):
+        row = verdict.measured.get(tier) or {}
+        if row.get("error") or (row.get("metrics") or {}).get("incorrect"):
+            return True
+        # Peak scoring penalizes timeouts explicitly. A partial speedup cannot win.
+        penalty = objective.metric == "peak_percent" and not objective.minimums and _timing_only(row)
+        if row.get("passed") is not True and not penalty:
+            return True
+        value = _figure(verdict, tier, objective.metric)
+        return value is None or value < minimum or (bool(objective.also) and value <= 0)
+
+    return [t for t in objective.tiers if short(t, objective.minimums.get(t, -math.inf))]
+
+
+def objective_value(verdict, objective: Objective) -> float | None:
+    if missed(verdict, objective) or (objective.also and incorrect(verdict)):
+        return None
+    if not objective.also:
+        return _figure(verdict, objective.tier, objective.metric)
+    return round(statistics.geometric_mean(_figure(verdict, t, objective.metric) for t in (objective.tier, *objective.also)), 6)
+
+
+def incorrect(verdict) -> bool:
+    """Whether a measured program failed for any reason but time; a failing tier that does not say why counts."""
+    return any(row.get("error") or (row.get("metrics") or {}).get("incorrect")
+               or (row.get("passed") is not True and not _timing_only(row))
+               for row in verdict.measured.values())
+
+
+def shortfall_key(verdict, objective: Objective) -> tuple:
+    """Ranks versions that miss a required figure: correct ones first, then the fewest misses, then the objective."""
+    figures = [_figure(verdict, objective.tier, metric) for metric in
+               (objective.metric, *(["below_floor_paired_speedup"] if objective.metric == "speedup" else []))]
+    return (not incorrect(verdict), -len(missed(verdict, objective)),
+            *(-math.inf if value is None else value for value in figures))
 
 
 def score(record: RoundRecord, objective: Objective) -> float | None:
@@ -156,8 +228,7 @@ def improves(value: float, best: float | None, min_gain: float) -> bool:
 
 def _after_scored_round(state: RunState, budget: Budget, record: RoundRecord, objective: Objective) -> StopReason | None:
     verdict = record.verdict_obj
-    measures = (objective.tier, *objective.minimums)
-    if verdict.passed and any((verdict.measured.get(t) or {}).get("error") for t in measures):
+    if verdict.passed and any((verdict.measured.get(t) or {}).get("error") for t in objective.tiers):
         return StopReason.GRADER_ERROR
     value = score(record, objective)
     if value is None:
@@ -238,5 +309,21 @@ class Decide:
             reason = after_round(ctx.state, ctx.config.budget, record, objective)
             if reason is None:
                 restore_best(ctx)
+        if (ctx.config.early_gates and not getattr(ctx.config, "concurrent_tuning", False)
+                and reason is None and not record.verdict_obj.passed):
+            from merlin.agent.recovery import passed_gates
+
+            verified = passed_gates(record.verdict_obj)
+            if any(set(group) <= verified for group in ctx.config.early_gates):
+                reason = StopReason.FAMILY_READY
+        limit = ctx.config.budget.stagnation_rounds
+        if limit and reason is None and ctx.index + 1 >= ctx.config.budget.min_rounds:
+            rows = [r for r in ctx.state.rounds if r.index <= ctx.index]
+            blocked, identical = stagnation(rows)
+            repeated = repeated_failures(rows) if getattr(ctx.config, "early_tuning", False) and objective is None else 0
+            if identical >= limit or (max(blocked, repeated) >= limit and ctx.state.stalled_rounds >= limit - 1):
+                reason = StopReason.STAGNATED
+                log.warning("checkpoint after %d blocked decisions, %d identical snapshots, %d repeated failures",
+                            blocked, identical, repeated)
         ctx.state.save(ctx.run_dir)
         return reason

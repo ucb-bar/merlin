@@ -1,11 +1,16 @@
 """Lower tensor graphs with synchronous calls to native device routines."""
 
+from math import prod
 from pathlib import Path
 
 from xdsl.dialects import builtin, func, memref
+from xdsl.rewriter import Rewriter
 
-from merlin.common.xdsl_parse import parse_operation
+from merlin.common.xdsl_parse import DenseFloatParser
 from merlin.compiler.frontend import ir
+from merlin.compiler.normalize.canonical import eliminate_dead
+from merlin.compiler.normalize.cse import eliminate_common
+from merlin.compiler.normalize.fusion import ANCHOR, fuse_pointwise, permuted_copy, read_constants
 from merlin.runtime.device_calls import HOST_TEMPORARY_ALIGNMENT, replace_with_call as _replace_with_call
 
 
@@ -27,47 +32,98 @@ def _reserve_globals(text):
                 line = line.replace(' <{invariant = false, nontemporal = false}>', '')
             if '"memref.store"' in line:
                 line = line.replace(' <{nontemporal = false}>', '')
-            if '"arith.trunci"' in line:
-                # This xDSL revision has no truncation overflow properties.
-                # Only remove LLVM's default, which attaches no promise.
-                line = line.replace(' <{overflowFlags = #arith.overflow<none>}>', '')
             other.append(line)
             continue
-        op = parse_operation(context, line)
+        op = DenseFloatParser(context, line).parse_operation()
         if not isinstance(op, memref.GlobalOp) or op.sym_name.data in globals_:
             raise ValueError("a host constant must have one tracked global declaration")
         globals_[op.sym_name.data] = op.type, line
     return globals_, "\n".join(other)
 
 
+def _host_work(function):
+    """Elements visited by the host's tensor loops, copies included."""
+    total = 0
+    for op in function.walk():
+        if op.name in ("linalg.transpose", "linalg.reduce"):
+            total += prod(op.operands[0].type.get_shape())
+        elif op.name == "linalg.generic":
+            total += prod(op.get_static_loop_ranges())
+        elif op.name in ("tensor.insert_slice", "tensor.pad"):
+            total += prod(op.results[0].type.get_shape())
+    return total
+
+
+def remove_layout_copies(module):
+    """Cancel the transposes that meet once device calls fix the layouts at their boundaries.
+
+    Each call may want its operands in another order than the program carries, so inverse
+    permutations surround the host operations between two calls. Carrying them through is exact.
+    The rewrite is kept when it leaves the host less to visit.
+    """
+    from merlin.compiler.global_opt.layout.propagation import LayoutBudgetExceeded, rewrite_module
+
+    candidate = module.clone()
+    try:
+        rewrite_module(candidate)
+    except LayoutBudgetExceeded:
+        return module
+    eliminate_common(ir.entry_function(candidate))
+    eliminate_dead(ir.entry_function(candidate))
+    candidate.verify()
+    before, after = (_host_work(ir.entry_function(program)) for program in (module, candidate))
+    return candidate if after < before else module
+
+
+def merge_loops(function):
+    """Run each chain of elementwise operations and transposes the device did not take as one loop.
+
+    Until placement they stay apart, because a device may absorb some of them into its readout, and a
+    marked conversion is where the framework's value is compared.
+    """
+    for op in list(function.body.block.ops):
+        op.attributes.pop(ANCHOR, None)
+        if op.name == "linalg.transpose":
+            Rewriter.replace_op(op, permuted_copy(op))
+    fuse_pointwise(function)
+    read_constants(function)
+    eliminate_dead(function)
+
+
 def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes=1,
-              reuse_host_temporaries=False, timeout=300):
+              reuse_host_temporaries=False, join_in_place=False, timeout=300):
     """Keep fixed host temporaries in a caller-owned arena and lower all remaining host IR."""
     from merlin.infra.mlir import separate_results, tensor_to_llvm
     from merlin.infra.processes import run
     from merlin.compiler.global_opt.host_contraction import block_host_contractions
+    from merlin.compiler.global_opt.host_views import fold_repeated_reads
     from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.artifact import llvm_tool
-    from merlin.runtime.host_math import widen_strict_exp
+    from merlin.runtime.host_math import clamp_before_rounding, move_bf16_as_integers, widen_strict_exp
     from merlin.runtime.host_phase import place_host_temporaries
     from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
+    module = remove_layout_copies(module)
     function = ir.entry_function(module)
     if any(not isinstance(arg.type, builtin.TensorType) for arg in function.args):
         raise ValueError("native host assembly requires a tensor-only input ABI")
+    merge_loops(function)
     lower_tensor_recurrences(module, entry_symbol=function.sym_name.data)
     block_host_contractions(function, lanes=contraction_lanes)
+    if fold_repeated_reads(function):
+        eliminate_dead(function)
     readonly = builtin.BoolAttr.from_bool(False)
     function.arg_attrs = builtin.ArrayAttr([
         builtin.DictionaryAttr({**attributes.data, "bufferization.writable": readonly})
         for attributes in (function.arg_attrs or [builtin.DictionaryAttr({}) for _ in function.args])
     ])
     widen_strict_exp(module)
+    clamp_before_rounding(module)
     separate_results(module)
     module.verify()
     source.write_text(ir_text(module))
 
-    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=expand_bf16, fuse_host=True)
+    pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=expand_bf16, fuse_host=True, join_in_place=join_in_place)
     boundary = "buffer-deallocation-pipeline,"
     ahead, tail = pipeline.split(boundary, 1)
     buffered = directory / "buffers.mlir"
@@ -105,6 +161,8 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     final = directory / "host.llvm.mlir"
     run([tool, buffered, f"--pass-pipeline=builtin.module({tail}", "-o", final],
         timeout=timeout, log=directory / "host-lowering.log")
+    if expand_bf16:
+        final.write_text(move_bf16_as_integers(final.read_text()))
     if temporary_bytes and public is not None and public.data != "public":
         raise ValueError("a native entry using scratch must be public")
     return final, temporary_bytes
@@ -128,7 +186,8 @@ def compile_host_graph(module, directory: Path, tools, *, timeout=300):
     profile = tools.profile or HostProfile()
     final, scratch = bufferize(module, directory / "host.mlir", directory, expand_bf16=profile.expand_bf16,
                                contraction_lanes=profile.contraction_lanes,
-                               reuse_host_temporaries=profile.reuse_host_temporaries, timeout=timeout)
+                               reuse_host_temporaries=profile.reuse_host_temporaries,
+                               join_in_place=profile.join_in_place, timeout=timeout)
     name = "forward_with_scratch" if scratch else "forward"
     host = assemble_llvm(final, directory / "host.o", parameter_count=count + bool(scratch), entry=name,
                          target_triple=profile.target_triple, object_flags=profile.object_flags,

@@ -9,11 +9,13 @@ description = "Merlin compiler and development tools"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
-# xDSL 0.75.0 (2026-11-06): newest release at least a month old at the 2026-12 bump.
+# xDSL 0.80.0 (2026-12-18): the first release whose implicit builders, and so its parser, are safe to use
+# from several threads at once. Merlin parses on the grader's worker threads and relies on this.
 # xDSL 0.74 dropped Python 3.10, hence requires-python >= 3.11.
-dependencies = ["xdsl==0.75.0", "numpy>=1.26", "pyyaml>=6"]
+dependencies = ["xdsl==0.80.0", "numpy>=1.26", "pyyaml>=6"]
 
 [project.optional-dependencies]
+spec = ["mypy>=1.15", "ruff>=0.11"]
 float-reference = ["ml-dtypes>=0.5"]
 test = ["pytest>=8", "z3-solver"]
 
@@ -25,6 +27,7 @@ merlin = "src/merlin"
 "merlin._optimization_prompts" = "lib/prompts"
 
 [tool.pytest.ini_options]
+addopts = "--strict-config --strict-markers"
 pythonpath = ["."]
 testpaths = ["tests"]
 
@@ -32,5 +35,6 @@ testpaths = ["tests"]
 "merlin.runtime" = ["bf16.c", "memref_copy.c", "rv64_libc.c", "rv64_session.ld"]
 "merlin.compiler.discovery" = ["proofs/*.lean", "proofs/*.smt2"]
 "merlin.agent.prompts" = ["**/*.md"]
+"merlin.agent.experiments" = ["defaults/*.yaml"]
 "merlin._optimization_prompts" = ["**/*.md", "**/*.json"]
 "merlin.oot.engines" = ["pins/*.json"]

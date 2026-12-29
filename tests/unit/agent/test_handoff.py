@@ -86,7 +86,7 @@ def test_preflight_requires_passing_same_capture_and_same_cohort(tmp_path):
     base = tmp_path / "base"
     saved(base / "bundle.json", {})
     requested, source = select_study_inputs(facts, development=base, selected=selected)
-    assert requested["MERLIN_BUNDLE_RESNET50"] == str(base)
+    assert requested["MERLIN_DEVELOPMENT_BUNDLE"] == str(base)
     assert "MERLIN_QUALIFY_BUNDLE" not in requested
     assert source is None
 
@@ -102,7 +102,7 @@ def test_preflight_requires_passing_same_capture_and_same_cohort(tmp_path):
 
     saved(interface, report)
     requested, source = select_study_inputs(facts, development=base, selected=selected)
-    assert requested["MERLIN_BUNDLE_RESNET50"] == str(capture.parent)
+    assert requested["MERLIN_DEVELOPMENT_BUNDLE"] == str(capture.parent)
     assert requested["MERLIN_QUALIFY_BUNDLE"] == str(selected / "qualification")
     assert source == "selected_recipe_second_seed"
 

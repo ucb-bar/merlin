@@ -45,3 +45,22 @@ def test_cli_generates_declared_case(tmp_path):
     report = json.loads((folder / "test.json").read_text())
     assert (folder / "program.mlir").read_text() == expected.pop("program")
     assert report == expected
+
+
+def test_public_bundles_share_one_index_but_never_overwrite_a_program(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from merlin.testgen.workload import public_tests
+
+    def bundle(name):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "bundle.json").write_text(json.dumps({"programs": [{"name": name, "dir": name, "files": {}}]}))
+        return root
+
+    first, second = bundle("first"), bundle("second")
+    monkeypatch.setattr(public_tests, "load_bundle", lambda root: root.name)
+    monkeypatch.setattr(public_tests, "prepare", lambda name: [SimpleNamespace(name=name, prepared_text="module {}")])
+    public_tests.publish(first, tmp_path / "both", extra_bundles=[second])
+    assert set(public_tests.validate(tmp_path / "both")) == {"first/input.mlir", "second/input.mlir"}
+    with pytest.raises(ValueError, match="duplicate public test"):
+        public_tests.publish(first, tmp_path / "duplicate", extra_bundles=[first])

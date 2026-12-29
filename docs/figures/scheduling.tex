@@ -1,0 +1,43 @@
+\input{common}
+\begin{document}
+\begin{tikzpicture}[diagram]
+\fill[sky] (0,-.55) rectangle (15.5,-3.72);
+\node[box,minimum width=4.1cm] (source) at (2.46,-1.42)
+  {\textbf{Placed program}\\\sub{Linalg, SCF and Func}};
+\node[tool,minimum width=4.82cm] (check) at (7.75,-1.42)
+  {\textbf{Check the host--device graph}\\\sub{SSA values, effects, result order}};
+\node[box,minimum width=4.08cm] (host) at (13.04,-1.42)
+  {\textbf{Host code}\\\sub{Branches, loops and calls}};
+\draw[arrow] (source) -- (check);
+\draw[arrow] (check) -- (host);
+\node[box,minimum width=4.82cm] (region) at (7.75,-2.95)
+  {\textbf{Outlined device region}\\\sub{Signed dot product}};
+\draw[arrow] (check) -- (region);
+\fill[blush] (0,-4.39) rectangle (15.5,-7.66);
+\node[input,minimum width=4.1cm] (target) at (2.46,-5.24)
+  {\textbf{Target facts}\\\sub{Banks, queues, completion}};
+\node[author,minimum width=4.82cm] (rule) at (7.75,-5.24)
+  {\textbf{Select a legal plan}\\\sub{Tile shape, slots and issue order}};
+\node[tool,minimum width=4.82cm] (verify) at (7.75,-6.87)
+  {\textbf{Check counted commands}\\\sub{Bounds, reduction and lifetimes}};
+\node[box,minimum width=4.1cm] (ir) at (2.46,-6.87)
+  {\texttt{commands.mlir}\\\sub{SCF, Arith and Func}};
+\draw[arrow] (region) -- (rule);
+\draw[arrow] (target) -- (rule);
+\draw[arrow] (rule) -- (verify);
+\draw[arrow] (verify) -- (ir);
+\fill[mist] (0,-7.86) rectangle (15.5,-9.86);
+\node[author,minimum width=4.1cm] (emit) at (2.46,-8.9)
+  {\textbf{Target emitter}\\\sub{Device instructions}};
+\node[tool,minimum width=4.82cm] (link) at (7.75,-8.9)
+  {\textbf{Link and execute}\\\sub{One program, shared call ABI}};
+\node[box,minimum width=4.08cm] (result) at (13.04,-8.9)
+  {\textbf{Check the run}\\\sub{Outputs and command trace}};
+\draw[arrow] (ir) -- (emit);
+\draw[arrow] (emit) -- (link);
+\draw[arrow] (link) -- (result);
+\draw[arrow] (host.south) -- (13.04,-2.95) -| (10.65,-8.1) -- (9.65,-8.1) -- (9.65,-8.39);
+\node[note,anchor=west] at (10.94,-5.95)
+  {Host call sites\\and buffer arguments};
+\end{tikzpicture}
+\end{document}

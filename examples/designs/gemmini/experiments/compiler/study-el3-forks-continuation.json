@@ -1,5 +1,0 @@
-{
-  "extends": "study-el3-team-continuation.json",
-  "name": "gemmini-el3-forks-continuation",
-  "run": "run-el3-forks.json"
-}

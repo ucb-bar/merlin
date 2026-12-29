@@ -132,26 +132,124 @@ def _probe(args) -> int:
         passed = sum(c["passed"] for c in checks)
         summary = f"{passed}/{len(checks)} unseen programs compiled through every level (seed {report.seed})"
         print(json.dumps({"passed": report.passed, "summary": summary, "checks": checks, "seed": report.seed,
-                          "programs": report.programs}))  # fmt: skip
+                          "programs": report.programs, "not_drawn": report.not_drawn}))  # fmt: skip
         return 0
     print(json.dumps(report.to_dict(), indent=2))
     return 0 if report.passed else 1
 
 
+def _artifacts(args) -> int:
+    from merlin.contracts import load_design
+    from merlin.oot.artifacts import export
+
+    try:
+        print(export(args.out, build=args.build, lower=args.lower, source=args.source, placed=args.placed,
+                     design=load_design(args.design) if args.design else None, cca=args.cca, elf=args.elf,
+                     lift=args.lift, numerical=args.numerical, timing=args.timing, reconciliation=args.reconciliation))
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError) as error:
+        print(f"artifacts: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _command_analysis(args, repo, options):
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    from merlin.common.digest import sha256_file
+    from merlin.compiler.target.common.loops.scf_commands import read_schedules
+    from merlin.tools.cca.declared import publish
+
+    record = probe.compile(repo, args.input, args.out, through="commands", **options)
+    commands = args.out / record["stages"][-1]["ir"]
+    schedules = read_schedules(commands.read_text())
+    whole = not args.cca_entry and (len(schedules) != 1 or any(s.window or s.offset is not None
+                                                             for s in schedules.values()))
+    if whole and args.cca_expert_catalog:
+        raise ValueError("choose one dense routine with --cca-entry for expert comparison")
+    # Keep expert material out of the candidate's working directory until it has exited.
+    with TemporaryDirectory() as temp:
+        if whole:
+            from merlin.contracts import load_design
+            from merlin.tools.cca import placed
+
+            analysis = placed.publish(temp, args.input, [load_design(args.design)], commands=commands,
+                                      target=args.design, facts=args.facts, probes=not args.no_probes)
+        else:
+            analysis = publish(temp, commands=commands, target=args.design, facts=args.facts,
+                               entry=args.cca_entry or next(iter(schedules)), expert_catalog=args.cca_expert_catalog,
+                               expert_id=args.cca_expert_id, probes=not args.no_probes)
+        if args.with_cca:
+            digest = analysis["commands_sha256"]
+            record = probe.compile(repo, args.input, args.out, resume_commands=digest, **options)
+            kept = [s for s in record["stages"] if s["level"] == "commands"]
+            if len(kept) != 1 or sha256_file(args.out / kept[0]["ir"]) != digest:
+                raise ValueError("resumed compilation changed the analyzed command schedule")
+        shutil.copytree(temp, args.out / "cca")
+    print(f"CCA          {args.out / 'cca/cca.mlir'}")
+    return record
+
+
 def _compile(args) -> int:
+    analyze = args.through == "cca" or args.with_cca
+    if args.with_cca and args.through:
+        print("error: choose a stop point or --with-cca", file=sys.stderr)
+        return 2
+    if analyze and not args.design:
+        print("error: CCA requires --design", file=sys.stderr)
+        return 2
+    if bool(args.cca_expert_catalog) != bool(args.cca_expert_id):
+        print("error: supply both --cca-expert-catalog and --cca-expert-id", file=sys.stderr)
+        return 2
+    if (args.cca_expert_catalog or args.cca_entry or args.no_probes) and not analyze:
+        print("error: CCA options require --through cca or --with-cca", file=sys.stderr)
+        return 2
     if args.validate and (args.through or not all((args.design, args.facts, args.commands, args.lean_project))):
         print("error: --validate requires a full compile plus --design, --facts, --commands and --lean-project",
               file=sys.stderr)
         return 2
     try:
         repo = _repo(args)
-        record = probe.compile(repo, args.input, args.out, timeout_s=args.timeout, sandbox=args.sandbox,
-                               bundle=args.bundle, context=args.context, through=args.through, design=args.design)
-    except (RuntimeError, ManifestError) as exc:
+        from merlin.contracts import load_design
+        from merlin.oot.repository.manifest import PLACED_INPUTS, SHARED_COMMANDS, load
+
+        manifest = load(repo)
+        placed = args.input if manifest.input in PLACED_INPUTS else None
+        options = dict(timeout_s=args.timeout, sandbox=args.sandbox, bundle=args.bundle, context=args.context,
+                       design=args.design)
+        if analyze and any(d.name == SHARED_COMMANDS for d in manifest.dialects):
+            if not args.facts:
+                raise ValueError("command CCA requires --facts")
+            record = _command_analysis(args, repo, options)
+        else:
+            if analyze:
+                from merlin.tools.cca.placed import publish
+
+                if not placed or args.cca_entry or args.cca_expert_catalog:
+                    raise ValueError("program CCA requires placed input and covers all dispatches without a catalog")
+                publish(args.out / "cca", placed, [load_design(args.design)], probes=not args.no_probes)
+                print(args.out / "cca/cca.mlir")
+                if args.through == "cca":
+                    if args.artifacts:
+                        from merlin.oot.artifacts import export
+
+                        print(export(args.artifacts, placed=placed, cca=args.out / "cca",
+                                     source=args.source, lower=args.lower))
+                    return 0
+            record = probe.compile(repo, args.input, args.out, through=args.through, **options)
+        if args.artifacts:
+            from merlin.oot.artifacts import export
+
+            print(export(args.artifacts, build=args.out, placed=placed, source=args.source, lower=args.lower,
+                         cca=args.out / "cca" if analyze else None,
+                         design=load_design(args.design) if "device_image" in record and args.design else None))
+    except (RuntimeError, ManifestError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     for stage in record["stages"]:
         print(f"{stage['level']:<12} {args.out / stage['ir']}")
+    if refused := probe.left_out(args.out):
+        print(f"compiled without what Merlin refused: {json.dumps(refused)}", file=sys.stderr)
     if args.validate:
         return _validate_translation(args, build=args.out, destination=args.out / "validated", candidate=repo)
     return 0
@@ -212,7 +310,9 @@ def _prove_raw_tile(args) -> int:
             facts /= "facts.json"
         commands = args.commands
         if commands is None:
-            commands = view.parent / "cca.json"
+            from merlin.contracts.isa.command_binding import binding_path
+
+            commands = binding_path(view)
         if args.out is None:
             root = execution.default_out("translation-proof", 0)
             root.mkdir(parents=True, exist_ok=True)
@@ -325,6 +425,10 @@ def _check_interfaces(args) -> int:
 
 
 def _run(args) -> int:
+    if args.confirm_engine and (len(args.repo) > 1 or any(grading_versions.is_revision(str(r)) for r in args.repo)
+                                or args.escalate or args.baseline or args.baseline_from_env or args.unpinned):
+        print("error: --confirm-engine requires one pinned candidate and no escalation", file=sys.stderr)
+        return 2
     if len(args.repo) > 1 or any(grading_versions.is_revision(str(r)) for r in args.repo):
         if args.require_full_timing or args.require_candidate_timing:
             print("error: timing completeness options take a compiler directory and an optional baseline directory",
@@ -344,6 +448,8 @@ def _run(args) -> int:
         base = base.resolve() if base else None
         private = (out.resolve(),)
         opposed = base is not None and base != candidate
+        if args.confirm_engine:
+            options["confirm_engine"] = args.confirm_engine
         report = execution.run(candidate, out=out / "candidate" if base else out,
                                deny=private + ((base,) if opposed else ()), **options)
         baseline = None
@@ -362,7 +468,7 @@ def _run(args) -> int:
             print(f"error: baseline {exc}", file=sys.stderr)
             return 2
         return _manifest_refusal(args, exc)
-    except (execution.ToolsMissing, disk.DiskFull) as exc:
+    except (execution.ToolsMissing, disk.DiskFull, ValueError) as exc:
         if args.verdict:  # a host without the engine (or without disk) is a grader error, not a failing compiler
             print(f"error: {exc}", file=sys.stderr)
             return 2
@@ -386,9 +492,10 @@ def _grade_panel(args) -> int:
         source = args.panel or paths.env(variable)
         if not source:
             raise ValueError(f"set {variable} to the prepared {args.kind} panel")
-        dense = paths.env(panel.DENSE_ENV) if args.kind == "dense" else None
+        dense_variable = args.dense_env or panel.DENSE_ENV
+        dense = paths.env(dense_variable) if args.kind == "dense" else None
         if args.kind == "dense" and not dense:
-            raise ValueError("set MERLIN_DENSE_PANEL_BUNDLE to the prepared dense bundle")
+            raise ValueError(f"set {dense_variable} to the prepared dense bundle")
         captures = (args.captures or paths.env(panel.CAPTURES_ENV)) if args.kind == "paper" else None
         receipt = args.qualified_baseline
         if args.qualified_baseline_env:
@@ -399,13 +506,19 @@ def _grade_panel(args) -> int:
         if args.kind == "paper" and not captures:
             raise ValueError("set MERLIN_PAPER_CAPTURES or pass --captures")
         label = args.kind
+        if getattr(args, "development_case", False):
+            if args.kind != "performance" or args.development_family or len(args.case or ()) != 1:
+                raise ValueError("a development case requires one public performance witness")
+            source = Path(source).parent
+            args.witness = True
         if args.kind == "performance":
-            from merlin.testgen.workload.study_timing import FAMILIES
-
-            if args.family not in FAMILIES:
-                raise ValueError(f"choose a performance family from {', '.join(FAMILIES)}")
+            panel.validate_family(Path(source).parent if args.development_family else Path(source), args.family)
+            if args.catalog_baseline:
+                if args.development_family:
+                    raise ValueError("catalog baselines require the evaluation panel")
+                receipt = panel.catalog_baseline(Path(source), args.family)
             label = f"{label}-{args.family}"
-        elif args.family is not None:
+        elif args.family is not None or args.catalog_baseline:
             raise ValueError("--family requires --kind performance")
         historical = args.paper_reference or (paths.env(args.paper_reference_env) if args.paper_reference_env else None)
         if args.paper_reference_env and not historical:
@@ -414,9 +527,7 @@ def _grade_panel(args) -> int:
                              dense=Path(dense) if dense else None,
                              captures=Path(captures) if captures else None, main_only=args.main_only,
                              baseline=execution.baseline_repo(args.baseline, args.baseline_from_env),
-                             names=args.case, fidelity=args.fidelity or (
-                                 "cycle-approx" if args.paired or args.kind == "performance" or receipt
-                                 or args.qualify_baseline else "functional"),
+                             names=args.case, fidelity=args.fidelity or "cycle-approx",
                              timeout_s=args.timeout, jobs=args.jobs, design=args.design,
                              reuse_baseline=args.reuse_baseline, paired=args.paired, family=args.family,
                              require_reusable_plan=args.require_reusable_plan,
@@ -424,7 +535,14 @@ def _grade_panel(args) -> int:
                              require_dispatch=args.require_dispatch, min_case_speedup=args.min_case_speedup,
                              baseline_timing_domain=args.baseline_timing_domain, baseline_receipt=receipt,
                              qualify_baseline=args.qualify_baseline, witness=args.witness,
+                             development_family=args.development_family,
                              runtime_evidence=args.runtime_evidence, precheck=args.precheck,
+                             transfer_probes_only=args.transfer_probes,
+                             keep_artifacts=args.keep_artifacts,
+                             word_poison=args.word_poison,
+                             all_functional=args.all_functional, invocation=args.invocation,
+                             verify_command_schedule=args.verify_command_schedule,
+                             prove=args.prove,
                              paper_reference=Path(historical) if historical else None)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -637,6 +755,8 @@ def _qualify(args) -> int:
     several = len(args.repo) > 1 or any(grading_versions.is_revision(str(r)) for r in args.repo) and not args.paired
     try:
         base = execution.baseline_repo(args.baseline, args.baseline_from_env)
+        if args.invocation and (not args.whole_phase or several or args.compile_only or args.paired):
+            raise ValueError("--invocation requires single-compiler whole-phase evaluation without --paired")
         if fixed and several:
             raise ValueError("qualified phase timing takes one compiler directory")
         receipt = None
@@ -657,7 +777,7 @@ def _qualify(args) -> int:
         if args.whole_phase:
             if not (args.fidelity or args.engine):  # a whole phase is graded on RTL unless told otherwise; a
                 # compile-only check executes nothing, so any engine of the target will do for its link
-                options["fidelity"] = "functional" if args.compile_only else "cycle-approx" if fixed else "cycle-accurate"
+                options["fidelity"] = "functional" if args.compile_only else "cycle-approx" if fixed or args.invocation else "cycle-accurate"
             options["compile_only"] = args.compile_only
             options["placement_evidence"] = args.placement_evidence
             options["runtime_evidence"] = args.runtime_evidence
@@ -690,7 +810,7 @@ def _qualify(args) -> int:
             if not args.verdict:
                 result = {**result, "grading": grading.to_dict()}
         elif args.whole_phase:
-            result = phase.qualify_phase(_repo(args), Path(bundle).resolve(), baseline=base,
+            result = phase.qualify_phase(_repo(args), Path(bundle).resolve(), baseline=base, invocation=args.invocation,
                                          baseline_receipt=receipt, qualify_baseline=args.qualify_baseline,
                                          limit_code_growth=args.limit_code_growth, **options)
         else:
@@ -797,6 +917,34 @@ def _sims(args) -> int:
     return 1 if args.check and bad else 0
 
 
+def _spec_test(args) -> int:
+    """``merlin oot spec-test``: does the hardware do what the spec says each command does?"""
+    from merlin.oot import spec_test
+    from merlin.oot.grading import command_checks
+
+    design = command_checks.load(args.target)
+    if design is None:
+        print(f"error: {args.target} has no design spec", file=sys.stderr)
+        return 2
+    options = dict(seed=args.seed, each=args.count, fidelity=args.fidelity, engine=args.engine,
+                   timeout_s=args.timeout, perturb_unused=not args.zero_unused)
+    try:
+        results = spec_test.run(design, args.target, args.out / "spec", only=args.only, wait=not args.no_wait, **options)
+        right = results and all(result.passed for result in results)
+        changed = spec_test.alterations(design, args.target, args.out / "altered", **options) if args.alter and right else []
+    except execution.ToolsMissing as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not results:
+        print("no command programs matched the selection", file=sys.stderr)
+        return 1
+    print("\n".join(spec_test.report(results)))
+    for outcome in ("also right", "no difference", "noticed") if changed else ():
+        facts = [what for what, found in changed if found == outcome]
+        print(f"{len(facts)} changed facts: {outcome}", *([] if outcome == "noticed" else facts), sep="\n  ")
+    return 0 if right else 1
+
+
 def _sims_setup(design_dirs: list[Path], *, dry_run: bool, clone_into: Path | None) -> int:
     """``merlin oot sims --setup``: bind each design's variables to checkouts and builds this host already has."""
     from merlin.oot.engines import setup
@@ -843,11 +991,10 @@ def _rtl_checks(args) -> int:
     """``merlin oot rtl-checks``: advisory hardware-legality checks on the command streams of fresh programs.
 
     Draws programs as ``run`` does (``--seed``, else ``$MERLIN_EVAL_SEED``, else fresh), compiles each,
-    traces the RoCC commands ``forward()`` issues on Spike and checks them against the RTL facts
-    (``--facts``, else ``$MERLIN_RTL_FACTS``) under the protocol in the design's ``rtl-checks.json``.
+    traces the commands ``forward()`` issues on Spike and checks them against the design's ``spec/``.
     The verdict has ``"advisory": true``, one check per
     program and rule (``<program>/<rule>``, details with expected, got and a fix hint), and no golden
-    values. No facts, toolchain or Spike, or a target without a protocol, is a grader error (exit 2).
+    values. No toolchain or Spike, or a target without a spec, is a grader error (exit 2).
     ``--min-level N`` makes the tier a no-op inside an agent run below level N (from the run's grant.json).
     ``--gate RULE,...`` makes those rules gate (the tier fails on a finding of one) and the others stay
     advisory; below ``--min-level`` only the gated rules are run and reported.
@@ -870,11 +1017,11 @@ def _rtl_checks(args) -> int:
         report = rtlchecks.rtl_checks(
             _repo(args), count=args.count, seed=probe.eval_seed(args.seed), families=_families(args),
             sandbox=args.sandbox, out=args.out, timeout_s=args.timeout, max_dim=args.max_dim, isa=args.isa,
-            facts=args.facts, design=args.design,
+            design=args.design, passes=args.passes or "pass_results" in gate,
         )  # fmt: skip
     except ManifestError as exc:
         return _manifest_refusal(args, exc)
-    except execution.ToolsMissing as exc:  # FactsMissing included: no facts is a grader error
+    except execution.ToolsMissing as exc:  # SpecMissing included: no spec is a grader error
         print(f"error: {exc}", file=sys.stderr)
         return 2
     result = rtlchecks.verdict(report)
@@ -892,8 +1039,7 @@ def _register_rtl_checks(commands) -> None:
         "rtl-checks", help="advisory RTL checks on the accelerator commands compiled programs issue"
     )
     rc.add_argument("repo", type=Path, nargs="?")
-    rc.add_argument("--facts", type=Path, help="merlin circt extract output directory (default: $MERLIN_RTL_FACTS)")
-    rc.add_argument("--design", type=Path, help="the design whose rtl-checks.json holds the command protocol "
+    rc.add_argument("--design", type=Path, help="the design whose spec describes the commands "
                     "(default: $MERLIN_OOT_DESIGN, else examples/designs/<target>)")  # fmt: skip
     rc.add_argument("--count", type=int, default=3)
     rc.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
@@ -906,6 +1052,8 @@ def _register_rtl_checks(commands) -> None:
     )
     rc.add_argument("--min-level", type=int, default=0, help="inside an agent run below this level, check nothing "
                     "(with --gate: only the gated rules)")  # fmt: skip
+    rc.add_argument("--passes", action="store_true", help="also build each program with and without every pass, and "
+                    "compare what the commands compute (rule pass_results)")  # fmt: skip
     rc.add_argument("--gate", metavar="RULE,...", help="rules whose findings fail the tier (e.g. "
                     "fence_before_return,output_store_coverage); the others stay advisory")  # fmt: skip
     rc.add_argument("--verdict", action="store_true", help="print an advisory grading verdict (JSON)")
@@ -919,10 +1067,8 @@ def _register_rtl_checks(commands) -> None:
 def _offload(args) -> int:
     """``merlin oot offload``: check that fresh programs compute on the accelerator, not the host core.
 
-    Draws programs as ``run`` does, compiles each and runs it on Spike with every RoCC command
-    skipped. A program fails when it issues no accelerator command, or when at least
-    ``--max-host-fraction`` of its output elements are right anyway. No toolchain or Spike is a
-    grader error (exit 2).
+    Require correct output and product dataflow on pinned Annotated Spike. Independently
+    skip all commands and count matches only at mathematically observable positions.
     """
     from merlin.oot.grading import offload
 
@@ -957,7 +1103,7 @@ def _register_offload(commands) -> None:
     of.add_argument("--timeout", type=float, default=300.0, help="seconds per compile and per Spike run")
     of.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
     of.add_argument("--max-host-fraction", type=float, default=HOST_FRACTION,
-                    help="fail a program when this fraction of its outputs is right without the accelerator")
+                    help="fail a program when this fraction of observable outputs is right without the accelerator")
     of.add_argument("--out", type=Path, help="where programs go (default: $MERLIN_LOOP_RUN_DIR/oot-run/..., "
                     "else a temp dir)")  # fmt: skip
     of.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
@@ -972,8 +1118,9 @@ def _new(args) -> int:
             args.dest, target=args.target, flavor=args.flavor, levels=levels,
             base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design,
             input=args.input,
+            accepts=tuple(args.accepts),
             author_lowering=args.author_lowering, outlined_dispatches=args.outlined_dispatches,
-            split_pipeline=args.split_pipeline, output=args.output,
+            split_pipeline=args.split_pipeline, output=args.output, library_passes=True,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -991,7 +1138,8 @@ def _lower(args) -> int:
         print("error: give --design (repeatable) or set $MERLIN_OOT_DESIGN", file=sys.stderr)
         return 2
     try:
-        record = lower(_repo(args), args.bundle, [load_design(d) for d in designs], args.out, check_level=args.check)
+        record = lower(_repo(args), args.bundle, [load_design(d) for d in designs], args.out, check_level=args.check,
+                       keep_stages=args.keep_stages)
     except HookRefusal as exc:
         for problem in exc.problems:
             print(f"refused: {problem}", file=sys.stderr)
@@ -1065,6 +1213,7 @@ def register(commands) -> None:
     lo.add_argument("--design", type=Path, action="append",
                     help="a unit's design (repeatable; default $MERLIN_OOT_DESIGN)")
     lo.add_argument("--out", type=Path, required=True)
+    lo.add_argument("--keep-stages", action="store_true", help="retain normalized, global and dispatch MLIR")
     lo.add_argument("--check", choices=("final", "each", "none"), default="final",
                     help="the bit-exact check against the prepared program")
     lo.set_defaults(func=_lower)
@@ -1103,7 +1252,7 @@ def register(commands) -> None:
     verify.add_argument("--engine", help="declared simulator for RV64 verification")
     verify.add_argument("--sims", type=Path, help="simulator declarations for RV64 verification")
     verify.add_argument("--exact-float", action="store_true", help="compare floating point bytes exactly in RV64 mode")
-    verify.add_argument("--arc", type=Path, help="Atlas Arc installation for image verification")
+    verify.add_argument("--arc", type=Path, help="the design's Arc model for image verification")
     verify.add_argument("--out", type=Path, required=True)
     verify.add_argument("--timeout", type=float, default=300)
     verify.set_defaults(func=_check_interfaces)
@@ -1125,7 +1274,8 @@ def register(commands) -> None:
     ex.add_argument("repo", type=Path, nargs="*", metavar="REPO[@REV]",
                     help="the compiler (default: $MERLIN_LOOP_WORKSPACE); several, or PATH@REV git revisions, are "
                     "graded together on the same programs and compared with the first")  # fmt: skip
-    _simulator_options(ex, execution.DEFAULT_FIDELITY)
+    _simulator_options(ex, "cycle-approx")
+    ex.add_argument("--confirm-engine", help="require the same passing ELF to pass on a named RTL engine")
     ex.add_argument("--count", type=int, default=4)
     ex.add_argument("--seed", type=int, help="default: $MERLIN_EVAL_SEED, else a fresh seed")
     ex.add_argument("--families", metavar="A,B", help="program families, comma-separated (default: the manifest's)")
@@ -1164,29 +1314,46 @@ def register(commands) -> None:
                        help="refuse per-input fusion selections in the compiler being graded")
     fixed.add_argument("--require-weight-reuse", action="store_true",
                        help="verify weight-load reduction for a shared-projection speedup")
-    fixed.add_argument("--require-dispatch", choices=("direct_convolution", "scaled", "shared_scaled"),
+    fixed.add_argument("--require-dispatch", choices=("direct_convolution", "biased_direct_convolution", "scaled", "shared_scaled"),
                        help="require verified lowering and device commands for this dispatch on every case")
     fixed.add_argument("--runtime-evidence", action="store_true",
                        help="establish device compute from the executed ELF instead of a placement receipt")
+    fixed.add_argument("--verify-command-schedule", action="store_true",
+                       help="match the checked commands stage against executed instructions and operands")
+    fixed.add_argument("--prove", action="store_true",
+                       help="pass a case only when its binary is proved to compute what its source says, for every input")
+    fixed.add_argument("--keep-artifacts", action="store_true", help="retain compiled IR and executables for inspection")
+    fixed.add_argument("--word-poison", action="store_true",
+                       help="initialize captured outputs and compare exact results with RV64 word copies")
     fixed.add_argument("--min-case-speedup", type=float,
                        help="require this paired speedup on every case")
     fixed.add_argument("--baseline-timing-domain", action="store_true",
                        help="score only on cases the pinned baseline timing model supports; check all outputs")
     fixed.add_argument("--panel", type=Path)
     fixed.add_argument("--panel-env")
+    fixed.add_argument("--dense-env", help="environment variable naming the dense panel's input bundle")
     fixed.add_argument("--captures", type=Path, help="checked PyTorch replay directory for the paper panel")
     fixed.add_argument("--main-only", action="store_true", help="use the 16 main paper workloads")
+    fixed.add_argument("--all-functional", action="store_true", help="grade every case in the functional gate inventory")
     fixed.add_argument("--case", action="append", help="restrict to selected case IDs for a smoke run")
+    fixed.add_argument("--development-case", action="store_true", help="check one public family witness")
+    fixed.add_argument("--development-family", action="store_true",
+                       help="check every public witness of one family without a timing baseline")
     fixed.add_argument("--witness", action="store_true", help="qualify one public timing witness before measuring cycles")
-    fixed.add_argument("--precheck", action="store_true", help="execute candidate outputs on functional Spike before timing")
+    fixed.add_argument("--transfer-probes", action="store_true",
+                       help="check executed transfers on dense shapes crossing the spec's DMA row limit")
+    fixed.add_argument("--precheck", action="store_true", help="check executed compute in the annotated timing window")
     fixed.add_argument("--design", type=Path)
     fixed.add_argument("--fidelity", choices=("functional", "cycle-approx"))
     fixed.add_argument("--timeout", type=float, default=300)
     fixed.add_argument("--jobs", type=int)
     fixed.add_argument("--out", type=Path)
+    fixed.add_argument("--invocation", choices=("first", "warm"),
+                       help="time the first call or execute one complete warm-up before measurement")
     fixed.add_argument("--baseline", type=Path)
     fixed.add_argument("--baseline-from-env", action="store_true")
     qualified = fixed.add_mutually_exclusive_group()
+    qualified.add_argument("--catalog-baseline", action="store_true", help="use the family baseline beside panel.json")
     qualified.add_argument("--qualified-baseline", type=Path, help="fixed timing baseline checked before launch")
     qualified.add_argument("--qualified-baseline-env", help="environment variable naming a fixed timing baseline")
     qualified.add_argument("--qualify-baseline", action="store_true",
@@ -1199,7 +1366,7 @@ def register(commands) -> None:
     historical.add_argument("--paper-reference-env", help="environment variable naming a historical timing receipt")
     fixed.add_argument("--verdict", action="store_true")
     fixed.set_defaults(func=_grade_panel)
-    figures = commands.add_parser("paper-figures", help="export Gemmini paper figure data with a frozen compiler")
+    figures = commands.add_parser("paper-figures", help="export paper figure data with a frozen compiler")
     figures.add_argument("--catalog", type=Path, required=True, help="the frozen paper cases.json")
     figures.add_argument("--figure-data", type=Path, required=True, help="the archived paper figure notes directory")
     figures.add_argument("--coverage", type=Path, help="paper-coverage.json from the frozen compiler")
@@ -1208,7 +1375,7 @@ def register(commands) -> None:
     figures.add_argument("--libraries", type=Path, help="pinned same-engine libraries.json from paper-libraries")
     figures.add_argument("--out", type=Path, required=True)
     figures.set_defaults(func=_paper_figures)
-    libraries = commands.add_parser("paper-libraries", help="replay the original Gemmini libraries on Annotated Spike")
+    libraries = commands.add_parser("paper-libraries", help="replay the original libraries on Annotated Spike")
     libraries.add_argument("--archive", type=Path, required=True, help="restored frozen kernel evaluation directory")
     libraries.add_argument("--panel", type=Path, required=True, help="frozen paper catalog and fixture directory")
     libraries.add_argument("--captures", type=Path, required=True, help="checked PyTorch replay directory")
@@ -1271,13 +1438,15 @@ def register(commands) -> None:
     qu.add_argument("--bundle-env", metavar="NAME", help=f"without --bundle, the variable naming the bundle (environment "
                     f"or .env; default {QUALIFY_BUNDLE}), so tiers can grade several models")  # fmt: skip
     qu.add_argument("--program", help="one program of the bundle (default: all)")
+    qu.add_argument("--invocation", choices=("first", "warm"),
+                    help="whole phase on Annotated Spike, first call or one complete warm-up")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
     qu.add_argument("--compile-only", action="store_true", help="with --whole-phase: compile and link every phase, "
                     "execute none (the whole model compiles; forbidden instructions still fail)")  # fmt: skip
     qu.add_argument("--placement-evidence", action="store_true",
-                    help="require eligible Gemmini sites on device and observe compute in the whole-phase timing trace")
+                    help="require eligible sites on the device and observe compute in the whole-phase timing trace")
     qu.add_argument("--runtime-evidence", action="store_true",
-                    help="with --whole-phase or --blocks: require Gemmini compute in the measured execution")
+                    help="with --whole-phase or --blocks: require accelerator compute in the measured execution")
     qu.add_argument("--limit-host-work", action="store_true",
                     help="with --whole-phase on functional Spike: fail a program whose host computes on its data")
     qu.add_argument("--limit-code-growth", action="store_true",
@@ -1348,11 +1517,31 @@ def register(commands) -> None:
     si.add_argument("--dry-run", action="store_true", help="with --setup: print what would be written")
     si.add_argument("--clone", type=Path, metavar="DIR", help="with --setup: clone missing sources into DIR")
     si.set_defaults(func=_sims)
+    st = commands.add_parser("spec-test", help="run each described command on a design's simulator and compare memory with the spec")
+    st.add_argument("--target", required=True)
+    st.add_argument("--out", type=Path, required=True, help="where the generated programs and logs go")
+    st.add_argument("--count", type=int, default=8, help="random cases per command (default 8)")
+    st.add_argument("--seed", type=int, default=0)
+    st.add_argument("--fidelity", default="cycle-accurate")
+    st.add_argument("--engine", help="a declared engine, instead of the first usable one of --fidelity")
+    st.add_argument("--only", help="a pattern for case names")
+    st.add_argument("--alter", action="store_true", help="then change each fact of the spec on purpose, and list those that the hardware does not contradict")
+    st.add_argument("--zero-unused", action="store_true", help="also leave ignored and unclassified payload bits zero")
+    st.add_argument("--no-wait", action="store_true", help="do not wait between steps, so overlapping commands must be kept in order")
+    st.add_argument("--timeout", type=float, default=120.0)
+    st.set_defaults(func=_spec_test)
     _register_rtl_checks(commands)
     _register_offload(commands)
-    from merlin.oot.grading import sections
+    from merlin.oot.grading import certify, sections
 
     sections.register(commands)
+    certify.register(commands)
+    artifacts = commands.add_parser("artifacts", help="publish a portable compilation tree from retained stages")
+    artifacts.add_argument("--out", type=Path, required=True, help="fresh output directory")
+    for option in ("build", "lower", "source", "placed", "design", "cca", "elf", "lift",
+                   "numerical", "timing", "reconciliation"):
+        artifacts.add_argument(f"--{option}", type=Path)
+    artifacts.set_defaults(func=_artifacts)
     comp = commands.add_parser("compile", help="compile one program with a repository's driver and check its record")
     comp.add_argument("repo", type=Path)
     comp.add_argument("input", type=Path, help="a program in the repository's input format")
@@ -1361,7 +1550,15 @@ def register(commands) -> None:
     comp.add_argument("--sandbox", action="store_true", help="run the repository's code under bubblewrap")
     comp.add_argument("--context", type=Path, help="context.json emitted for this program by oot lower")
     comp.add_argument("--bundle", type=Path, help="the bundle the program came from (its recipe goes into {context})")
-    comp.add_argument("--through", choices=("tile",), help="stop at the verified virtual tile stage")
+    comp.add_argument("--through", choices=("tile", "cca"), help="stop at virtual tiles or checked command CCA")
+    comp.add_argument("--source", type=Path, help="captured program directory for --artifacts")
+    comp.add_argument("--lower", type=Path, help="retained lowering directory for --artifacts")
+    comp.add_argument("--artifacts", type=Path, help="publish ordered snapshots in a fresh directory")
+    comp.add_argument("--with-cca", action="store_true", help="inspect checked commands and resume lowering")
+    comp.add_argument("--no-probes", action="store_true", help="skip trial transformations during --through cca")
+    comp.add_argument("--cca-entry", help="select a command routine when the program contains multiple dispatches")
+    comp.add_argument("--cca-expert-catalog", type=Path, help="pinned expert analyses for --through cca")
+    comp.add_argument("--cca-expert-id", help="matched workload in the expert catalog")
     comp.add_argument("--validate", action="store_true", help="validate the supported raw tile lowering and object")
     for option in ("design", "facts", "commands", "lean-project"):
         comp.add_argument(f"--{option}", type=Path)
@@ -1395,6 +1592,8 @@ def register(commands) -> None:
     new.add_argument("--input", choices=INPUTS, default=PREPARED, help="what Merlin hands the compiler")
     new.add_argument("--author-lowering", action="store_true", help="leave every target conversion for the author")
     new.add_argument("--outlined-dispatches", action="store_true", help="accept placed standard MLIR functions")
+    new.add_argument("--accepts", action="append", default=[], metavar="FORM",
+                     help="declare a supported dispatch form (repeatable; defaults depend on the scaffold)")
     new.add_argument("--output", choices=(OUTPUT, DEVICE_IMAGE), default=OUTPUT,
                      help="lower to LLVM or emit a native device image from the last target dialect")
     new.add_argument("--split-pipeline", action="store_true", help="write separate shared passes and placement policy")

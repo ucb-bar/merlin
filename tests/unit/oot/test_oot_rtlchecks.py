@@ -8,75 +8,44 @@ Faults are injected into the recorded streams.
 
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 
 import pytest
 
-from tests.assertions import raises
+from tests.assertions import product_tensors, raises
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gemmini_fixture import make_gemmini_compiler  # noqa: E402
 
 from merlin.oot import cli  # noqa: E402
+from merlin.oot.grading import command_checks  # noqa: E402
 from merlin.oot.grading import rtlchecks as R  # noqa: E402
 from merlin.oot.grading.run import Param  # noqa: E402
+from merlin.verification.command_stream import Abstained, Refuted, check_matmul  # noqa: E402
 
 DATA = Path(__file__).resolve().parent / "data" / "rtlchecks"
-# The protocol is data in the design, not code: examples/designs/gemmini/rtl-checks.json.
-GEMMINI = R.protocol_for("gemmini", Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini")
-NAMES = {0: "CONFIG_CMD", 1: "LOAD2_CMD", 2: "LOAD_CMD", 3: "STORE_CMD", 4: "COMPUTE_AND_FLIP_CMD",
-         5: "COMPUTE_AND_STAY_CMD", 6: "PRELOAD_CMD", 7: "FLUSH_CMD"}  # fmt: skip
-# The GemminiRocketConfig values of `merlin circt extract` facts (merlin.circt_facts).
-CIRCT = {
-    "schema": "merlin.circt_facts", "design": "Gemmini", "top": "Gemmini", "inputs": {},
-    "facts": [
-        {"id": "command.io_cmd_bits_inst_funct", "kind": "command", "summary": "", "evidence": [],
-         "value": {"accepted": [{"value": v, "name": NAMES.get(v)} for v in [*range(26), 126]]}},
-        {"id": "storage.ScratchpadBank.mem", "kind": "storage", "summary": "", "evidence": [],
-         "value": {"paths": [f"Gemmini/spad/spad_mems_{i}" for i in range(4)], "instances": 4, "banks": 1,
-                   "depth": 4096, "width": 128}},
-        {"id": "storage.TwoPortSyncMem.mem", "kind": "storage", "summary": "", "evidence": [],
-         "value": {"paths": ["Gemmini/spad/acc_mems_0/mem", "Gemmini/spad/acc_mems_1/mem"], "instances": 2,
-                   "banks": 1, "depth": 512, "width": 512}},
-        {"id": "compute.MacUnit.mesh", "kind": "compute", "summary": "", "evidence": [],
-         "value": {"unit": "MacUnit", "shape": [16, 16]}},
-    ],
-}  # fmt: skip
-
-
-@pytest.fixture
-def facts(tmp_path) -> R.RtlFacts:
-    path = tmp_path / "facts.json"
-    path.write_text(json.dumps(CIRCT))
-    return R.load_facts(path, GEMMINI)
+DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
+GEMMINI = command_checks.load("gemmini", DESIGNS / "gemmini")
 
 
 def recorded(name: str) -> R.Trace:
     return R.Trace.from_json(json.loads((DATA / f"{name}.json").read_text()))
 
 
-def statuses(trace: R.Trace, facts: R.RtlFacts) -> dict[str, str]:
-    return {c.id: c.status for c in R.screen(trace, facts, GEMMINI)}
+def checks(trace, policy=None):
+    return {c.id: c for c in command_checks.screen(GEMMINI, trace, policy)}
 
 
-def failing(trace: R.Trace, facts: R.RtlFacts) -> dict[str, R.Check]:
-    return {c.id: c for c in R.screen(trace, facts, GEMMINI) if c.status != "pass"}
+def failing(trace):
+    return {name: c for name, c in checks(trace).items() if c.status != "pass"}
 
 
-def commands(trace: R.Trace, facts: R.RtlFacts, cls: str) -> list[dict]:
-    """The recorded events of every command of class ``cls``."""
-    return [trace.events[c.event] for c in R.decode(trace, facts, GEMMINI) if c.cls == cls]
-
-
-def test_the_circt_facts_give_the_bounds(tmp_path, facts):
-    assert (facts.scratchpad_rows, facts.accumulator_rows, facts.dim) == (16384, 1024, 16)
-    assert (facts.input_bytes, facts.accumulator_bytes) == (1, 4)
-    assert set(facts.functs) == {*range(26), 126}
-    for other in ({}, {**CIRCT, "schema": "merlin.circt_facts.v1"}, {"schema_version": "2.0", "facts": {}}):
-        (tmp_path / "bad.json").write_text(json.dumps(other))
-        with raises(R.FactsMissing, contains="is not merlin.circt_facts"):
-            R.load_facts(tmp_path / "bad.json", GEMMINI)
+def commands(trace, name: str, form=None, **fields) -> list[dict]:
+    """The recorded events of every command with this name, form and field values."""
+    return [trace.events[c.event] for c in command_checks.decoded(GEMMINI, trace.events)
+            if c.name == name and form in (None, c.form) and fields.items() <= c.fields.items()]
 
 
 def test_the_commit_log_gives_each_command_its_operands():
@@ -95,224 +64,132 @@ def test_the_commit_log_gives_each_command_its_operands():
     assert trace.events[-1] == {"op": "store", "pc": 0x80002106, "addr": 0x80002B40, "size": 4}
 
 
+@pytest.mark.parametrize("inside, error", [
+    (["0x44 (0x00000013)", "3 0x44 (0x00000013) x8 0x7", "3 0x48 (0x00000013) x8 0x5"], ""),  # changed and restored
+    (["0x44 (0x00000013)", "3 0x44 (0x00000013) x8 0x7"], "changed a register its caller keeps"),
+    (["0x44 (0xf12025f3)"], "accesses a control register at 0x44"),
+])
+def test_a_routine_leaves_the_machine_to_its_caller(inside, error):
+    lines = ["3 0x10 (0x00000013) x8 0x5", "3 0x10 (0x00000013) x1 0x100", "0x20 (0x00000013)", "3 0x20 (0x00000013) x1 0x24",
+             "0x40 (0x00000013)", *inside, "0x24 (0x0100000f)", "0x28 (0x0ff0000f)", "0x100 (0x00000013)"]
+    trace = R.parse_log([f"core   0: {line} text" for line in lines], 0x20, [], "p", routines=frozenset([0x40]))
+    assert error in trace.error and bool(trace.error) == bool(error)
+    assert [(e["op"], e["pc"]) for e in trace.events] == [("fence", 0x28)]  # `pause` orders nothing
+
+
 @pytest.mark.parametrize("name", ["matmul_0_40x17x23", "matmul_bias_0_2x5x5"])
-def test_a_correct_stream_passes(facts, name):
+def test_a_correct_stream_passes(name):
     trace = recorded(name)
-    assert set(statuses(trace, facts).values()) == {"pass"}, failing(trace, facts)
+    assert {c.status for c in checks(trace).values()} == {"pass"}, failing(trace)
 
 
-def test_a_bad_funct_is_found(facts):
+def test_a_bad_funct_is_found():
     trace = recorded("matmul_0_40x17x23")
     trace.events[5]["insn"] = (trace.events[5]["insn"] & 0x1FFFFFF) | (30 << 25)
-    bad = failing(trace, facts)
-    assert list(bad) == ["funct_legal"] and "funct [30]" in bad["funct_legal"].message
+    bad = failing(trace)
+    assert bad["decode_clean"].status == "fail" and "1 command(s) do not decode" in bad["decode_clean"].message
 
 
-def test_an_out_of_bounds_scratchpad_row_is_found(facts):
+def test_an_out_of_bounds_scratchpad_row_is_found():
     trace = recorded("matmul_0_40x17x23")
-    mvin = commands(trace, facts, "MVIN")[0]
+    mvin = commands(trace, "MVIN")[0]
     mvin["rs2"] = (mvin["rs2"] & ~0xFFFFFFFF) | 16380  # 16 rows from row 16380
-    bad = failing(trace, facts)
+    bad = failing(trace)
     assert list(bad) == ["local_address_bounds"]
     assert "scratchpad access reaches row 16396 of 16384" in bad["local_address_bounds"].message
 
 
-def test_an_accumulator_row_past_its_depth_aliases(facts):
+def test_an_accumulator_row_past_its_depth_aliases():
     trace = recorded("matmul_0_40x17x23")
-    preload = commands(trace, facts, "PRELOAD")[0]
+    preload = commands(trace, "PRELOAD")[0]
     preload["rs2"] |= 1 << 12  # an accumulator row bit the 1024-row accumulator drops
-    assert "aliases a lower row" in failing(trace, facts)["local_address_bounds"].message
+    assert "accumulator access reaches row" in failing(trace)["local_address_bounds"].message
 
 
-def test_the_no_op_address_is_not_an_access(facts):
+def test_the_no_op_address_is_not_an_access():
     trace = recorded("matmul_0_40x17x23")
-    for preload in commands(trace, facts, "PRELOAD"):
+    for preload in commands(trace, "PRELOAD"):
         preload["rs2"] = (preload["rs2"] & ~0xFFFFFFFF) | 0xE0007FFF  # accumulator flags, every row bit set
-    assert statuses(trace, facts)["local_address_bounds"] == "pass"
+    assert checks(trace)["local_address_bounds"].status == "not_run"  # where such a product goes is not described
 
 
-def test_a_missing_fence_is_found(facts):
+def test_a_missing_fence_is_found():
     trace = recorded("matmul_0_40x17x23")
     trace.events = [e for e in trace.events if e["op"] != "fence"]
-    bad = failing(trace, facts)
+    bad = failing(trace)
     assert (
         list(bad) == ["fence_before_return"]
         and "no fence follows the last command" in bad["fence_before_return"].message
     )
 
 
-def test_host_reads_before_the_fence_are_found(facts):
+def test_host_reads_before_the_fence_are_found():
     trace = recorded("matmul_bias_0_2x5x5")
     fence = next(i for i, e in enumerate(trace.events) if e["op"] == "fence")
     trace.events.append(trace.events.pop(fence))  # the bias is added before the fence
-    message = failing(trace, facts)["fence_before_return"].message
-    assert "host access(es) to memory that MVOUT" in message and "no fence follows" not in message
+    message = failing(trace)["fence_before_return"].message
+    assert "host access(es) to an output while MVOUT" in message and "no fence follows" not in message
 
 
-def test_only_the_bytes_that_a_command_uses_need_a_fence(facts):
-    trace = recorded("matmul_bias_0_2x5x5")
-    store = commands(trace, facts, "MVOUT")[0]
-    at = trace.events.index(store)
-    load = commands(trace, facts, "MVIN")[0]
-
-    def verdict(*events):
-        changed = copy.deepcopy(trace)
-        changed.events[at + 1:at + 1] = events
-        return statuses(changed, facts)["fence_before_return"]
-
-    row = (store["rs2"] >> 32 & 0xFFFF) * 4  # an int32 row
-    host = {"op": "store", "pc": 0, "size": 4}
-    assert verdict({**host, "addr": store["rs1"] + row - 4}) == "fail"
-    assert verdict({**host, "addr": store["rs1"] - 4}) == "pass"
-    assert verdict({**host, "op": "load", "addr": load["rs1"]}) == "pass"
-    assert verdict({**host, "addr": load["rs1"]}) == "fail"
-    assert verdict({"op": "fence", "pc": 0}, {**host, "addr": store["rs1"]}) == "pass"
-    reload = {**load, "rs1": store["rs1"]}
-    assert verdict(reload) == "fail"
-    assert verdict({"op": "fence", "pc": 0}, reload) == "pass"
-
-
-@pytest.mark.parametrize("narrow,status", [(0, "fail"), (1, "pass")])
-def test_a_load_into_the_accumulator_reads_wide_elements_unless_it_narrows_them(facts, narrow, status):
-    trace = recorded("matmul_bias_0_2x5x5")
-    load = commands(trace, facts, "MVIN")[0]
-    commands(trace, facts, "CONFIG_LD#0")[0]["rs1"] |= narrow << 2
-    load["rs2"] |= 1 << 31
-    last = {"op": "store", "pc": 0, "addr": load["rs1"] + (load["rs2"] >> 32 & 0xFFFF) * 4 - 4, "size": 4}
-    stride = commands(trace, facts, "CONFIG_LD#0")[0]
-    stride["rs2"] = 4096  # so that no other row reads these bytes
-    trace.events.insert(trace.events.index(load) + 1, last)
-    assert statuses(trace, facts)["fence_before_return"] == status
-
-
-def test_a_missing_store_configuration_is_found(facts):
+def test_a_missing_store_configuration_is_found():
     trace = recorded("matmul_0_40x17x23")
-    config = commands(trace, facts, "CONFIG_ST")[0]
+    config = commands(trace, "CONFIG", "store")[0]
     trace.events.remove(config)
-    bad = failing(trace, facts)
-    assert bad["config_before_use"].status == "fail"
-    assert "MVOUT #" in bad["config_before_use"].message and "CONFIG_ST" in bad["config_before_use"].fix_hint
+    bad = failing(trace)
+    assert bad["set_before_use"].status == "fail"
+    assert "MVOUT #" in bad["set_before_use"].message and "CONFIG.store has set" in bad["set_before_use"].message
     assert bad["output_store_coverage"].status == "not_run"  # the pitch is unknown, which is not a pass
-    assert set(bad) == {"config_before_use", "output_store_coverage"}
+    assert set(bad) == {"set_before_use", "local_address_bounds", "output_store_coverage"}
+    assert bad["local_address_bounds"].status == "not_run"
 
 
-def test_a_load_state_needs_its_own_configuration(facts):
+def test_a_load_state_needs_its_own_configuration():
     trace = recorded("matmul_0_40x17x23")
-    state1 = commands(trace, facts, "CONFIG_LD#1")[0]
+    state1 = commands(trace, "CONFIG", "load", state=1)[0]
     state1["rs1"] &= ~(3 << 3)  # configures state 0 twice; MVIN2 reads state 1
-    assert "MVIN2 #" in failing(trace, facts)["config_before_use"].message
+    assert re.search(r"MVIN2 #\d+ uses .* no CONFIG.load 1 has set", failing(trace)["set_before_use"].message)
 
 
-def test_compute_before_any_preload_is_found(facts):
+def test_compute_before_any_preload_is_found():
     trace = recorded("matmul_0_40x17x23")
-    preloads = commands(trace, facts, "PRELOAD")
+    preloads = commands(trace, "PRELOAD")
     trace.events = [e for e in trace.events if e not in preloads]
-    assert failing(trace, facts)["preload_before_compute"].status == "fail"
+    assert failing(trace)["set_before_use"].status == "fail"
 
 
-UNIT0 = {
-    "schema": R.PROTOCOL_SCHEMA, "target": "unit0", "opcode": 0x2B,
-    "classes": {"SET": "SETUP", "IN_A": "FILL", "IN_B": "FILL_WIDE", "OUT": "DRAIN", "STAGE": "HOLD", "GO": "RUN"},
-    "config_class": "SETUP", "config_types": {"0": "SETUP_OUT", "2": "SETUP_IN", "3": "SETUP_RUN"},
-    "transfers": {"FILL": [{"register": "rs2", "blocks": "load"}], "FILL_WIDE": [{"register": "rs2", "blocks": "load"}],
-                  "DRAIN": [{"register": "rs2", "blocks": "store"}], "HOLD": [{"register": "rs1"}]},
-    "uses": {"FILL": ["SETUP_IN#0"], "FILL_WIDE": ["SETUP_IN#3"], "DRAIN": ["SETUP_OUT"], "RUN": ["SETUP_RUN"]},
-    "preloads": {"RUN": "HOLD"}, "stores": ["DRAIN"],
-}  # fmt: skip
-FUNCTS = {9: "SET", 4: "IN_A", 5: "IN_B", 6: "OUT", 7: "STAGE", 8: "GO"}
-OUTPUT = 0x9000
-
-
-def unit0_checks(tmp_path, *steps, protocol=UNIT0):
-    """Screen (decoder name, rs1, rs2) commands of a target with an 8x8 mesh and 64 local rows; an 8x8 i8 output."""
-    path = tmp_path / "unit0.json"
-    path.write_text(json.dumps(protocol))
-    functs = {name: funct for funct, name in FUNCTS.items()}
-    events = [{"op": "rocc", "pc": 4 * i, "insn": functs[name] << 25 | 3 << 12 | 0x2B, "rs1": rs1, "rs2": rs2}
-              for i, (name, rs1, rs2) in enumerate(steps)]  # fmt: skip
-    output = {"name": "out", "element": "i8", "shape": [8, 8], "output": True, "address": OUTPUT}
-    trace = R.Trace("p", [output], [*events, {"op": "fence", "pc": 0x100}], True)
-    return {c.id: c for c in R.screen(trace, R.RtlFacts("", "", FUNCTS, 64, 64, 8, 1, 4), R.Protocol.read(path))}
-
-
-def tile(row, columns=8):
-    return row | columns << 32 | 8 << 48
-
-
-def set_in(state, stride):
-    return "SET", 2 | state << 3 | stride << 16, 0
-
-
-PROGRAM = [set_in(3, 8), ("IN_B", 0x8000, tile(0, 32)), ("SET", 3, 0), ("STAGE", tile(0), 0), ("GO", 0, 0),
-           ("SET", 0, 8), ("OUT", OUTPUT, tile(32))]  # fmt: skip
-
-
-def test_another_targets_classes_come_from_its_protocol(tmp_path):
-    checks = unit0_checks(tmp_path, *PROGRAM)
-    assert {c.status for c in checks.values()} == {"pass"}, checks
-    assert checks["local_address_bounds"].evidence["scratchpad_max_row_exclusive"] == 40
-
-
-def test_another_targets_block_move_uses_the_stride_of_its_own_state(tmp_path):
-    over = unit0_checks(tmp_path, set_in(0, 8), set_in(3, 24), *PROGRAM[1:])["local_address_bounds"]
-    assert over.status == "fail" and "scratchpad access reaches row 80 of 64" in over.message
-    unknown = unit0_checks(tmp_path, set_in(0, 8), *PROGRAM[1:])
-    assert unknown["local_address_bounds"].status == "not_run"
-    assert "FILL_WIDE #1 reads configuration no SETUP_IN state 3" in unknown["config_before_use"].message
-
-
-def test_a_target_can_have_one_load_configuration_without_states(tmp_path):
-    protocol = {**UNIT0, "uses": {**UNIT0["uses"], "FILL": ["SETUP_IN"], "FILL_WIDE": ["SETUP_IN"]}}
-    assert unit0_checks(tmp_path, *PROGRAM, protocol=protocol)["local_address_bounds"].status == "pass"
-
-
-def test_another_targets_preload_rule_names_its_own_classes(tmp_path):
-    missing = unit0_checks(tmp_path, *(step for step in PROGRAM if step[0] != "STAGE"))["preload_before_compute"]
-    assert missing.status == "fail" and missing.message == "RUN #3 is not preceded by a HOLD (none is issued)"
-    undeclared = {key: value for key, value in UNIT0.items() if key != "preloads"}
-    assert unit0_checks(tmp_path, *PROGRAM, protocol=undeclared)["preload_before_compute"].status == "not_run"
-
-
-@pytest.mark.parametrize("uses", [[], ["SETUP_IN#0", "SETUP_RUN"]])
-def test_a_block_move_without_one_configuration_is_refused(tmp_path, uses):
-    protocol = {**UNIT0, "uses": {**UNIT0["uses"], "FILL": uses}}
-    with raises(R.FactsMissing, contains="the row stride of FILL"):
-        unit0_checks(tmp_path, *PROGRAM, protocol=protocol)
-
-
-def test_uncovered_outputs_are_found(facts):
+def test_uncovered_outputs_are_found():
     trace = recorded("matmul_0_40x17x23")
-    trace.events.remove(commands(trace, facts, "MVOUT")[-1])
-    check = failing(trace, facts)["output_store_coverage"]
+    trace.events.remove(commands(trace, "MVOUT")[-1])
+    check = failing(trace)["output_store_coverage"]
     assert check.status == "fail" and check.ratio < 1 and "first unstored" in check.message
 
 
-def test_int8_readout_of_int32_results_is_found(facts):
+def test_int8_readout_of_int32_results_is_found():
     trace = recorded("matmul_0_40x17x23")
-    for mvout in commands(trace, facts, "MVOUT"):
+    for mvout in commands(trace, "MVOUT"):
         mvout["rs2"] &= ~(1 << 29)  # not full accumulator rows: one byte per element
-    check = failing(trace, facts)["output_store_coverage"]
-    assert check.ratio < 0.5 and "full accumulator rows" in check.fix_hint  # a quarter of each row
+    check = failing(trace)["output_store_coverage"]
+    assert check.ratio < 0.5 and "element width" in check.fix_hint  # a quarter of each row
 
 
-def test_a_store_past_the_output_is_found(facts):
+def test_a_store_past_the_output_is_found():
     trace = recorded("matmul_0_40x17x23")
-    mvout = commands(trace, facts, "MVOUT")[-1]
+    mvout = commands(trace, "MVOUT")[-1]
     mvout["rs2"] = (mvout["rs2"] & ~(0xFFFF << 48)) | (16 << 48)  # 16 rows from the last tile's first row
-    assert "run past its end" in failing(trace, facts)["output_store_coverage"].message
+    assert "run past its end" in failing(trace)["output_store_coverage"].message
 
 
-def test_float_outputs_are_sized_by_their_element_width(facts):
+def test_float_outputs_are_sized_by_their_element_width():
     """residual and conv programs return f32 results: covered by the same bytes as i32 ones."""
     trace = recorded("matmul_0_40x17x23")
     for param in trace.params:
         if param["output"]:
             assert param["element"] == "i32"
             param["element"] = "f32"
-    assert statuses(trace, facts)["output_store_coverage"] == "pass"
+    assert checks(trace)["output_store_coverage"].status == "pass"
 
 
-def test_host_stores_into_two_outputs_are_not_past_either(facts):
+def test_host_stores_into_two_outputs_are_not_past_either():
     """Repeated executions of one host instruction may write different outputs."""
     trace = recorded("matmul_bias_0_2x5x5")
     out = next(p for p in trace.params if p["output"])
@@ -322,26 +199,26 @@ def test_host_stores_into_two_outputs_are_not_past_either(facts):
                       out["address"] <= e["addr"] < out["address"] + 40)
     for i in range(10):  # the host writes every element of the second [2, 5] output, one word at a time
         trace.events.insert(-1, dict(host_store, addr=second["address"] + 4 * i, size=4))
-    assert statuses(trace, facts)["output_store_coverage"] == "pass"
+    assert checks(trace)["output_store_coverage"].status == "pass"
     trace.events.insert(-1, dict(host_store, addr=second["address"] + 36, size=8))
-    check = failing(trace, facts)["output_store_coverage"]
+    check = failing(trace)["output_store_coverage"]
     assert "out0" not in check.message and "out1" in check.message
     assert f"run past its end (host @0x{host_store['pc']:x})" in check.message
 
 
-def test_no_accelerator_command_is_a_finding(facts):
+def test_no_accelerator_command_is_a_finding():
     trace = recorded("matmul_bias_0_2x5x5")
     trace.events = [e for e in trace.events if e["op"] != "rocc"]
-    bad = failing(trace, facts)
+    bad = failing(trace)
     assert list(bad) == ["decode_clean"] and "no accelerator command" in bad["decode_clean"].message
 
 
-def test_the_verdict_is_advisory_and_answer_free(facts):
+def test_the_verdict_is_advisory_and_answer_free():
     good, bad = recorded("matmul_bias_0_2x5x5"), recorded("matmul_0_40x17x23")
     bad.events = [e for e in bad.events if e["op"] != "fence"]
-    report = R.Report("gemmini", 7, facts, results=[
-        R.ProgramChecks(good.program, "matmul_bias", {}, R.screen(good, facts, GEMMINI), commands=9),
-        R.ProgramChecks(bad.program, "matmul", {}, R.screen(bad, facts, GEMMINI), commands=58),
+    report = R.Report("gemmini", 7, results=[
+        R.ProgramChecks(good.program, "matmul_bias", {}, command_checks.screen(GEMMINI, good), commands=9),
+        R.ProgramChecks(bad.program, "matmul", {}, command_checks.screen(GEMMINI, bad), commands=58),
         R.ProgramChecks("matmul_2", "matmul", {}, error="compile: boom"),
     ])  # fmt: skip
     verdict = R.verdict(report)
@@ -354,54 +231,127 @@ def test_the_verdict_is_advisory_and_answer_free(facts):
     assert verdict["metrics"]["findings"] == 1 and verdict["metrics"]["not_run"] == 1
     assert [e["verdict"] for e in verdict["rtl_checks"]] == ["pass", "fail", "error"]
     assert "Does NOT gate" in verdict["rtl_checks_note"]
-    assert verdict["facts"]["sha256"] == facts.sha256
 
 
-def _gate_report(facts) -> R.Report:
+def _gate_report() -> R.Report:
     """One clean program, one with its fence removed, one with an out-of-bounds row, one that did not compile."""
     good, nofence, bounds = recorded("matmul_bias_0_2x5x5"), recorded("matmul_0_40x17x23"), recorded("matmul_0_40x17x23")
     nofence.events = [e for e in nofence.events if e["op"] != "fence"]
-    mvin = commands(bounds, facts, "MVIN")[0]
+    mvin = commands(bounds, "MVIN")[0]
     mvin["rs2"] = (mvin["rs2"] & ~0xFFFFFFFF) | 16380  # 16 rows from row 16380: past the scratchpad's end
-    return R.Report("gemmini", 7, facts, programs=[{"name": n} for n in ("good", "nofence", "bounds", "broken")],
-                    results=[R.ProgramChecks("good", "matmul_bias", {}, R.screen(good, facts, GEMMINI)),
-                             R.ProgramChecks("nofence", "matmul", {}, R.screen(nofence, facts, GEMMINI)),
-                             R.ProgramChecks("bounds", "matmul", {}, R.screen(bounds, facts, GEMMINI)),
+    return R.Report("gemmini", 7, programs=[{"name": n} for n in ("good", "nofence", "bounds", "broken")],
+                    results=[R.ProgramChecks("good", "matmul_bias", {}, command_checks.screen(GEMMINI, good)),
+                             R.ProgramChecks("nofence", "matmul", {}, command_checks.screen(GEMMINI, nofence)),
+                             R.ProgramChecks("bounds", "matmul", {}, command_checks.screen(GEMMINI, bounds)),
                              R.ProgramChecks("broken", "matmul", {}, error="compile: boom")])  # fmt: skip
 
 
-def test_gated_rules_fail_the_tier_and_the_others_stay_advisory(facts):
+def test_gated_rules_fail_the_tier_and_the_others_stay_advisory():
     gate = ("fence_before_return", "output_store_coverage")
-    report = _gate_report(facts)
+    report = _gate_report()
     verdict = R.gated(R.verdict(report), gate)
     assert verdict["passed"] is False and verdict["advisory"] is False and verdict["gate"] == list(gate)
     assert "1 gating finding(s)" in verdict["summary"] and "advisory finding(s)" in verdict["summary"]
-    names = {c["name"] for c in verdict["checks"]}
+    names = {c["name"] for c in verdict["checks"] + verdict["observations"]}
     assert {"nofence/fence_before_return", "bounds/local_address_bounds", "broken/trace"} <= names
-    assert not next(c for c in verdict["checks"] if c["name"] == "bounds/local_address_bounds")["passed"]
-    # Without the fence fault only the advisory finding is left: it is listed, and the tier passes.
+    assert not next(c for c in verdict["observations"] if c["name"] == "bounds/local_address_bounds")["passed"]
+    # Without the fence fault the program that was never traced still fails the tier.
     report.results = [r for r in report.results if r.program != "nofence"]
+    unchecked = R.gated(R.verdict(report), gate)
+    assert unchecked["decided"]["fence_before_return"] == {"passed": 2, "failed": 0, "undecided": 0}
+    assert unchecked["passed"] is False and "1 not checked" in unchecked["summary"]
+    # Without it only the advisory finding is left: it is listed, and the tier passes.
+    report.results = [r for r in report.results if r.program != "broken"]
     clean = R.gated(R.verdict(report), gate)
-    assert clean["passed"] is True and any(not c["passed"] for c in clean["checks"])
+    assert clean["passed"] is True and any(not c["passed"] for c in clean["observations"])
+    assert all(c["passed"] for c in clean["checks"])
     # Below the tier's level only the gated rules are reported (and why a program has none).
-    below = R.gated(R.verdict(_gate_report(facts)), gate, advisory=False)
+    below = R.gated(R.verdict(_gate_report()), gate, advisory=False)
     assert {c["name"].rsplit("/", 1)[-1] for c in below["checks"]} == {*gate, "trace"}
     assert below["passed"] is False and "advisory finding" not in below["summary"]
+    # A gated rule that applied to no program has checked nothing, so the tier fails.
+    absent = R.gated(R.verdict(report), (*gate, "program_result"))
+    assert absent["passed"] is False and "never applied: program_result" in absent["summary"]
+
+
+def test_no_declared_passes_preserves_program_proof_in_the_agent_verdict():
+    import json
+
+    from merlin.agent.nodes.steps.grade import parse_verdict
+
+    program = R.ProgramChecks("probe", "renamed", {}, [
+        command_checks.Check("program_result", "error", "pass", "proved"),
+        command_checks.Check("pass_results", "error", "not_run", "no declared passes to compare"),
+    ])
+    report = R.Report("renamed", 7, programs=[{"name": "probe"}], results=[program])
+    result = R.gated(R.verdict(report), ("program_result", "pass_results"))
+    grade = parse_verdict(json.dumps(result))
+    assert grade.passed and len(grade.checks) == 1 and grade.metrics["undecided"] == 1
+    assert result["observations"][0]["name"] == "probe/pass_results"
+    assert not R.gated(R.verdict(report), ("pass_results",))["passed"]
+
+
+def test_required_proof_and_internal_failure_are_distinct(tmp_path, monkeypatch):
+    program = R.ProgramChecks("probe", "renamed", {}, [
+        command_checks.Check("program_result", "error", "not_run", "external storage")])
+    report = R.Report("renamed", 7, programs=[{"name": "probe"}], results=[program])
+    result = R.gated(R.verdict(report), ("program_result",))
+    assert not result["passed"] and result["decided"]["program_result"]["undecided"] == 1
+    # An internal exception must reach the grader, never a candidate verdict.
+    elf = tmp_path / "probe.elf"
+    elf.touch()
+    elf.with_suffix(".map").touch()
+    monkeypatch.delenv("MERLIN_EXECUTION_RECEIPTS", raising=False)
+
+    def broken(*args):
+        raise AttributeError("missing implementation")
+
+    monkeypatch.setattr(command_checks.whole_program, "verify", broken)
+    with pytest.raises(AttributeError, match="missing implementation"):
+        command_checks.program_result(None, "", elf)
+
+
+def test_the_command_rules_read_the_design_spec():
+    design = command_checks.load("gemmini")
+    trace = recorded("matmul_0_40x17x23")
+    assert command_checks.transfer_limits(design, trace).status == "pass"
+    assert check_matmul(design, command_checks.stream(design, trace.events), **product_tensors(trace.params))
+    trace.events = [e for n, e in enumerate(trace.events) if e["op"] != "rocc" or n % 9]
+    with pytest.raises(Refuted):
+        check_matmul(design, command_checks.stream(design, trace.events), **product_tensors(trace.params))
+
+
+def test_a_host_write_hides_only_the_elements_it_covers():
+    design = command_checks.load("gemmini")
+    check = lambda trace: check_matmul(design, command_checks.stream(design, trace.events), **product_tensors(trace.params))  # noqa: E731
+    first = {"op": "store", "pc": 0, "addr": recorded("matmul_0_40x17x23").params[2]["address"], "size": 4}
+    before, after, broken = (recorded("matmul_0_40x17x23") for _ in range(3))
+    before.events.insert(0, first)  # the accelerator overwrites it
+    after.events.append(first)  # element [0, 0] now holds something this checker cannot see
+    check(before)
+    with pytest.raises(Abstained):
+        check(after)
+    last = max(i for i, e in enumerate(broken.events) if e["op"] == "rocc" and command_checks.decode(
+        design.isa["instructions"], e["insn"])[0] == "PRELOAD")
+    del broken.events[last:last + 2]
+    broken.events.append(first)
+    with pytest.raises(Refuted):
+        check(broken)
 
 
 def test_gate_names_known_rules_and_runs_below_the_level(tmp_path, capsys, monkeypatch):
     repo = _repo(tmp_path)
-    assert cli.main(["rtl-checks", str(repo), "--verdict", "--gate", "fence", "--facts", str(tmp_path)]) == 2
+    assert cli.main(["rtl-checks", str(repo), "--verdict", "--gate", "fence"]) == 2
     assert "--gate names no rule: fence" in capsys.readouterr().err
     (tmp_path / "grant.json").write_text(json.dumps({"level": "EL2"}))
     monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path))
     argv = ["rtl-checks", str(repo), "--verdict", "--min-level", "4", "--gate", "fence_before_return",
-            "--facts", str(tmp_path / "x")]  # fmt: skip
-    assert cli.main(argv) == 2  # the gated rules still run below the level, so they need the facts
-    assert "RTL facts" in capsys.readouterr().err
+            "--design", str(tmp_path)]  # fmt: skip
+    assert cli.main(argv) == 2  # the gated rules still run below the level, so they need the spec
+    assert "no design spec" in capsys.readouterr().err
 
 
-def test_traces_round_trip(facts):
+def test_traces_round_trip():
     trace = recorded("matmul_bias_0_2x5x5")
     assert R.Trace.from_json(copy.deepcopy(trace.to_json())) == trace
 
@@ -410,68 +360,49 @@ def _repo(tmp_path) -> Path:
     return make_gemmini_compiler(tmp_path / "r")
 
 
-def test_missing_facts_are_a_grader_error(tmp_path, capsys):
-    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--facts", str(tmp_path / "none")]
-    assert cli.main(argv) == 2
-    assert "RTL facts" in capsys.readouterr().err
-
-
-def test_facts_are_the_extract_directory(tmp_path):
-    (tmp_path / "facts.json").write_text(json.dumps(CIRCT))
-    assert R.facts_path(tmp_path) == tmp_path / "facts.json"
-    with raises(R.FactsMissing, contains="not a merlin circt extract output directory"):
-        R.facts_path(tmp_path / "facts.json")
-    (tmp_path / "empty").mkdir()
-    with raises(R.FactsMissing, contains="no facts.json"):
-        R.facts_path(tmp_path / "empty")
-
-
-def test_a_target_without_a_protocol_is_a_grader_error(tmp_path, capsys):
+def test_a_target_without_a_spec_is_a_grader_error(tmp_path, capsys):
     repo = _repo(tmp_path)
     raw = json.loads((repo / "merlin-oot.json").read_text())
     raw["target"] = "radiance"
     (repo / "merlin-oot.json").write_text(json.dumps(raw))
-    (tmp_path / "facts.json").write_text(json.dumps(CIRCT))
-    assert cli.main(["rtl-checks", str(repo), "--verdict", "--facts", str(tmp_path)]) == 2
-    assert "no RTL-check protocol" in capsys.readouterr().err
+    assert cli.main(["rtl-checks", str(repo), "--verdict"]) == 2
+    assert "no design spec" in capsys.readouterr().err
 
 
 def test_below_its_level_the_tier_checks_nothing(tmp_path, capsys, monkeypatch):
     (tmp_path / "grant.json").write_text(json.dumps({"level": "EL2"}))
     monkeypatch.setenv("MERLIN_LOOP_RUN_DIR", str(tmp_path))
-    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--min-level", "4", "--facts", str(tmp_path / "x")]
+    argv = ["rtl-checks", str(_repo(tmp_path)), "--verdict", "--min-level", "4"]
     assert cli.main(argv) == 0
     verdict = json.loads(capsys.readouterr().out)
     assert verdict["advisory"] and verdict["passed"] and verdict["checks"] == [] and "EL2" in verdict["summary"]
 
 
-def test_a_forbidden_command_is_a_policy_violation(tmp_path):
+def test_a_forbidden_command_is_a_policy_violation(monkeypatch):
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
     from merlin.oot.grading import forbidden
 
     policy = forbidden.load(design=Path(__file__).resolve().parents[3] / "examples" / "designs" / "gemmini")
-    named = copy.deepcopy(CIRCT)
-    named["facts"][0]["value"]["accepted"][8]["name"] = "LOOP_WS"
-    (tmp_path / "facts.json").write_text(json.dumps(named))
-    rtl = R.load_facts(tmp_path / "facts.json", GEMMINI)
     trace = recorded("matmul_0_40x17x23")
-    assert {c.id: c.status for c in R.screen(trace, rtl, GEMMINI, policy)}["forbidden_instructions"] == "pass"
+    assert checks(trace, policy)["forbidden_instructions"].status == "pass"
     last = max(i for i, e in enumerate(trace.events) if e["op"] == "rocc")
     trace.events.insert(last, {**trace.events[last], "insn": (8 << 25) | (3 << 12) | 0x7B, "rs1": 0, "rs2": 0})
-    checks = {c.id: c for c in R.screen(trace, rtl, GEMMINI, policy)}
-    bad = checks["forbidden_instructions"]
+    found = checks(trace, policy)
+    bad = found["forbidden_instructions"]
     assert (bad.status, bad.severity) == ("fail", "error")
-    assert "issue LOOP_WS, forbidden by isa.LOOP_WS.compiler_use" in bad.message
-    assert bad.got[0].endswith(f"LOOP_WS @0x{trace.events[last]['pc']:x}")
-    coverage = checks["output_store_coverage"]
+    assert "issue LOOP_WS, forbidden by isa.LOOP_WS.hw_ctrl" in bad.message
+    assert bad.got[0].startswith("LOOP_WS #") and bad.got[0].endswith(f" @0x{trace.events[last]['pc']:x}")
+    coverage = found["output_store_coverage"]
     assert coverage.status == "not_run"
     assert coverage.message.endswith("the design forbids them (forbidden_instructions)")
-    assert "forbidden_instructions" not in {c.id for c in R.screen(trace, rtl, GEMMINI)}
+    assert "forbidden_instructions" not in checks(trace)
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "0")
     mx = forbidden.load(design=Path(__file__).resolve().parents[3] / "examples" / "designs" / "mx_gemmini")
-    assert mx is None  # MX-Gemmini allows its loops: nothing to screen a LOOP_WS for
-    assert "forbidden_instructions" not in {c.id for c in R.screen(trace, rtl, GEMMINI, mx)}
+    assert "LOOP_WS" not in mx.rules
+    assert checks(trace, mx)["forbidden_instructions"].status == "pass"
 
 
-def test_forbidden_policy_uses_all_instruction_bits(facts):
+def test_forbidden_policy_uses_all_instruction_bits():
     from merlin.oot.grading.forbidden import Policy
     from merlin.contracts.isa.policy import Rule
 
@@ -482,11 +413,31 @@ def test_forbidden_policy_uses_all_instruction_bits(facts):
                     [{"id": "RESTRICTED", "width": 32, "mask": 0xFFFFFFFF, "match": word}], {})
 
     def verdict():
-        return next(c.status for c in R.screen(trace, facts, GEMMINI, policy)
-                    if c.id == "forbidden_instructions")
+        return checks(trace, policy)["forbidden_instructions"].status
 
     assert verdict() == "fail"
     for event in trace.events:
         if event["op"] == "rocc" and event["insn"] == word:
             event["insn"] ^= 1 << 7  # Same opcode and funct7, different rd.
     assert verdict() == "pass"
+
+
+def test_product_flow_requires_actual_output_bytes_and_rejects_clobber():
+    from merlin.oot.grading.dispatch_trace import product_flow
+
+    trace = recorded("matmul_0_40x17x23")
+    address = next(p["address"] for p in trace.params if p["output"])
+    with pytest.raises(ValueError, match="no product row"):
+        product_flow(GEMMINI, trace)
+    trace.events.append({"op": "device_store", "addr": address, "size": 4})
+    # A store after the fence cannot substantiate an earlier readout.
+    with pytest.raises(ValueError, match="no product row"):
+        product_flow(GEMMINI, trace)
+    store = trace.events.pop()
+    command = next(c for c in command_checks.footprints(GEMMINI, trace.events)
+                   if command_checks.writes_host(c) and c.touch.write.at == address)
+    trace.events.insert(command.event + 1, store)
+    assert product_flow(GEMMINI, trace)["direct_output_bytes"] == 4
+    trace.events.append({"op": "store", "addr": address, "size": 4})
+    with pytest.raises(ValueError, match="no product row"):
+        product_flow(GEMMINI, trace)

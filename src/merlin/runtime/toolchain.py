@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from merlin.common import cache, cpu_pool
+from merlin.infra import phase_usage
 from merlin.common.paths import env as config_env
 from merlin.oot.engines.base import ToolsMissing
 
@@ -170,11 +171,12 @@ class Tools:
             return _RUNTIME[memo_key]
 
     def link(self, sources: list[Path], elf: Path, *, host: bool = False,
-             link_inputs: tuple[str | Path, ...] | None = None, far_session: bool = False) -> str:
-        """Link the harness with shared host support and any supplied runtime inputs in order."""
+             link_inputs: tuple[str | Path, ...] | None = None, far_session: bool = False, map_file: Path | None = None) -> str:
+        """Link the harness with shared host support and any supplied runtime inputs in order. The linker writes to
+        ``map_file`` which bytes came from which input."""
         script = (self.tests / self.native.linker_script if self.native is not None
                   else self.tests / "benchmarks" / "common" / "test.ld")
-        scripts = ["-T", str(script)]
+        scripts = [*([f"-Wl,-Map={map_file}"] if map_file else []), "-T", str(script)]
         if far_session:
             if self.native is not None:
                 raise ValueError("far session arguments require the built-in RV64 linker and startup")
@@ -203,12 +205,12 @@ class Tools:
                     for i, source in enumerate(inputs):
                         if isinstance(source, Path) and source.suffix in _SOURCE_SUFFIXES:
                             obj = Path(work) / f"{i}.o"
-                            subprocess.run([*driver, "-c", str(source), "-o", str(obj)],
-                                           check=True, capture_output=True, text=True, env=env)
+                            phase_usage.run("link", [*driver, "-c", str(source), "-o", str(obj)],
+                                           check=True, text=True, env=env)
                             inputs[i] = obj
                 stage = "link"
-                subprocess.run([*driver, *scripts, *map(str, sources), *map(str, inputs), "-o", str(output)],
-                               check=True, capture_output=True, text=True, env=env)
+                phase_usage.run("link", [*driver, *scripts, *map(str, sources), *map(str, inputs), "-o", str(output)],
+                               check=True, text=True, env=env)
                 if work is not None:
                     output.replace(elf)
         except subprocess.CalledProcessError as error:

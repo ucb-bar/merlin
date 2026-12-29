@@ -80,6 +80,15 @@ def test_lift_recovers_operands_fields_loops_and_rtl_links(setup):
     assert "LOAD_CMD" in (tmp / "out" / "report.html").read_text()
 
 
+def test_lift_retains_the_requested_symbol_at_an_aliased_address(setup):
+    from merlin.tools.cca.lifting import lift, load_words
+
+    _, facts, words, target = setup
+    program = load_words(words)
+    program.symbols = {"mapping_symbol": 0, "device": 0}
+    assert lift(program, load_target(target, facts), entry="device")["program"]["entry"] == "device"
+
+
 @pytest.mark.parametrize(("limit", "kept", "truncated"), [(0, 0, True), (3, 3, True), (4, 4, False)])
 def test_lift_only_reports_truncation_when_events_were_omitted(setup, limit, kept, truncated):
     tmp, facts, words, target = setup
@@ -662,3 +671,22 @@ def test_exploration_tracks_an_unknown_value_across_exact_register_copies(setup,
     for row in zero_paths:
         assert row["derived_branches"] == [{"pc": 5, "visit": 1, "taken": False}]
     assert all(row["reason"] == "ecall" for row in (taken, *zero_paths))
+
+
+def test_branch_exploration_uses_the_signed_and_unsigned_value_bounds(setup):
+    tmp, facts, _, target = setup
+    words = tmp / "bounds.hex"
+    program = [
+        i_type(0, 9, 0, 8, 0x03),   # x8 = unknown load
+        b_type(8, 0, 8, 6),          # bltu x8, x0, impossible
+        i_type(-1, 0, 0, 7, 0x13),  # x7 = unsigned maximum
+        b_type(4, 8, 7, 6),          # bltu x7, x8, impossible
+        0x73,
+        0x00100073,                  # unreachable ebreak
+    ]
+    words.write_text("".join(f"{word:08x}\n" for word in program))
+    report = api.explore(target=target, facts=facts, words=words, out=tmp / "bounds")
+    row, = report["runs"]
+    assert row["reason"] == "ecall"
+    assert not row["assumptions"]
+    assert row["derived_branches"] == [{"pc": pc, "visit": 1, "taken": False} for pc in (1, 3)]

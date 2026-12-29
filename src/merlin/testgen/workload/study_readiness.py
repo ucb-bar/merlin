@@ -7,7 +7,7 @@ from pathlib import Path
 from merlin.common.digest import canonical_sha256, sha256_file, write_pretty_json
 from merlin.contracts.dialects.machine import isa_digest, operations
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
-from merlin.oot.repository.dispatch_catalog import choices, read_catalog
+from merlin.oot.repository.dispatch_catalog import choices, discovery_digest, read_catalog
 from merlin.oot.repository.manifest import MANIFEST
 
 
@@ -36,10 +36,8 @@ def _application(design, repository, capture, catalogs):
     for phase in phases:
         name = phase["program"]
         row = catalog["programs"][name]
-        _, search = choices(directory, catalog, name)
-        coverage = {site for alternative in search["alternatives"] if alternative["unit"] != "host"
-                    for site in alternative["sites"]}
-        result["programs"][name] = {**row, "phase": phase["phase"], "sites_with_device_alternatives": len(coverage),
+        choices(directory, catalog, name)
+        result["programs"][name] = {**row, "phase": phase["phase"],
                                      "distinct_source_aten_overloads": len(phase["aten_overloads"])}
     rows = result["programs"].values()
     compute = [row for row in rows if row["source_sites"]]
@@ -53,8 +51,8 @@ def _application(design, repository, capture, catalogs):
         result["status"] = "baseline_requires_cpu_check"
     else:
         result["status"] = "declared_rules_enumerated"
-    result["host_contraction_sites"] = sum(row["host_sites"] for row in compute)
-    result["device_fusion_regions"] = sum(row["connected_regions"] for row in compute)
+    for key in ("host_sites", "multi_op_regions", "multi_site_regions", "sites_with_device_alternatives"):
+        result[key] = sum(row[key] for row in compute)
     return result
 
 
@@ -75,8 +73,11 @@ def audit(design, panel, repository, *, dialect, functional=None, performance=No
     semantic_gaps = design.numerics.get("unresolved", ())
     catalogs = {}
     compiler_manifest = sha256_file(repository / MANIFEST)
+    discovery = discovery_digest()
     for path in sorted((repository / "experiment/dispatch").glob("*/catalog.json")):
         record = _read(path)
+        if record.get("discovery_sha256") != discovery:
+            continue
         if record["design_sha256"] == design.sha256 and record["compiler_manifest_sha256"] == compiler_manifest:
             digest = record["bundle_sha256"]
             if digest in catalogs:
