@@ -341,6 +341,8 @@ def expand(path, raw):
             from merlin.testgen.workload.study_geometry import rectifier, seeded_probes
 
             run["oot"]["output"] = "device_image"
+            task["tool_inputs"]["oot"] = dict(spec=spec, panel="$MERLIN_IMAGE_PANEL",
+                                               checker="$MERLIN_IMAGE_CHECKER", runner="$MERLIN_IMAGE_RUNNER")
             design = load_design(file.parents[1] / "spec")
             if any(seeded_probes(design, name, tile) and rectifier(design, name, tile)
                    for name, tile in virtual_tile_signatures(design).items()):

@@ -148,6 +148,8 @@ class BrokerLaunch:
             env["MERLIN_DEVELOPMENT_PROGRESS"] = str(self.progress)
         if any(tool.name in {"oot", "development", "lower", "schedule"} for tool in tools):
             env.update(_runtime_env(self.design))
+        if self.bindings.get("oot", {}).get("panel") and (facts := paths.env("MERLIN_RTL_FACTS")):
+            env["MERLIN_RTL_FACTS"] = facts
         if self.design is not None:
             env["MERLIN_OOT_DESIGN"] = str(self.design)
         if self.author_lowering:
