@@ -40,6 +40,7 @@ def register(subparsers):
     modules.add_argument("--modules", action="append", default=[], type=Path, help="trusted Python module library")
     modules.add_argument("--module", action="append", help="registered module to run (repeatable)")
     modules.add_argument("--mapping", help="choose the product supplying the source formats and sizes")
+    modules.add_argument("--recipe", help="source scaling recipe declared by the selected product")
     modules.add_argument("--seed", type=int, default=0)
     modules.add_argument("--sweep", action="store_true", help="include tile boundary sweeps")
     modules.add_argument("--tolerance", type=float, default=0.0, help="relative floating tolerance, default exact")
@@ -258,7 +259,7 @@ def _checked(callback):
 def _module_tests(args):
     from merlin.testgen.modules.suite import run_modules
 
-    report = run_modules(_generation_design(args), args.out, names=args.module, mapping=args.mapping,
+    report = run_modules(_generation_design(args), args.out, names=args.module, mapping=args.mapping, recipe=args.recipe,
                          seed=args.seed, sweep=args.sweep, files=args.modules, compiler=args.compiler,
                          tolerance=args.tolerance)
     rows = report["modules"]
