@@ -84,3 +84,32 @@ def test_module_uses_the_bound_quantizer_and_cached_interface(tmp_path, monkeypa
         sites = json.loads((folder / names[0] / "sources" / names[0] / "annotations.json").read_text())
         assert [site["status"] for site in sites] == ["replaced", "replaced"]
         monkeypatch.setattr(panel, "_build", lambda *_: pytest.fail("recompiled the same placed module"))
+
+
+def test_program_panel_requires_complete_dispatch_and_pins_the_lowering(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    pytest.importorskip("torchao.float8.float8_utils")
+    pytest.importorskip("m2m.capture")
+    from merlin.oot.grading.image_panel import _bound_inputs, load_panel
+    from merlin.verification.numerical import load_program
+
+    source = repo_root() / "examples/designs/atlas/spec"
+    runner = tmp_path / "runner"
+    runner.write_bytes(b"pinned test runner")
+    (tmp_path / "facts.json").write_text("{}")
+    monkeypatch.setenv("MERLIN_RTL_FACTS", str(tmp_path))
+    args = ["design", "module-tests", str(source), "--image-runner", str(runner), "--mapping", "mxu1_matmul"]
+    out = tmp_path / "complete"
+    name = "relu_feed_forward"
+    assert main([*args, "--module", name, "--out", str(out)]) == 0
+    record, cases = load_panel(out / "image-panel.json")
+    interface, bundle, program = cases[name]
+    digest = record["cases"][name]["lowering_sha256"]
+    data = load_program(bundle, program, io_only=True)
+    args_bound = _bound_inputs(interface, digest, bundle, program, data.arguments)
+    assert args_bound[0].shape == data.arguments[0].T.shape
+    with pytest.raises(ValueError, match="lowering changed"):
+        _bound_inputs(interface, "0" * 64, bundle, program, data.arguments)
+    host = tmp_path / "host"
+    assert main([*args, "--module", "softmax", "--tolerance", "0.0625", "--out", str(host)]) == 1
+    assert not (host / "image-panel.json").exists()

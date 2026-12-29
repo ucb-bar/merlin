@@ -132,9 +132,14 @@ def _check_facts(record, directory):
         raise ValueError("MERLIN_RTL_FACTS must match the RTL facts used to prepare the image panel")
 
 
-def create_panel(design_path, runner, cases, destination, *, facts_sha256=None):
-    """Write a device image panel for checked interfaces and their original captures."""
-    write_panel(IMAGE_PANEL, design_path, [(name, ir, bundle, program, {}) for name, ir, bundle, program in cases],
+def create_panel(design_path, runner, cases, destination, *, facts_sha256=None, programs=False):
+    """Pin the lowering as well for programs with host operations and stored weight layouts."""
+    def options(interface):
+        if not programs:
+            return {}
+        return {"lowering_sha256": sha256_file(Path(interface).with_name("lowering.json"))}
+
+    write_panel(IMAGE_PANEL, design_path, [(name, ir, bundle, program, options(ir)) for name, ir, bundle, program in cases],
                 destination, runner_sha256=sha256_file(runner), **({"facts_sha256": facts_sha256} if facts_sha256 else {}))
 
 
@@ -215,51 +220,63 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
     out.mkdir(parents=True, exist_ok=False)
     protected = (out, panel, adapter.parent, runner.parent,
                  *((Path(baseline).parent,) if baseline else ()),
-                 *(path for interface, bundle, _ in cases.values() for path in (interface, bundle)))
+                 *(path for interface, bundle, _ in cases.values() for path in (interface.parent, bundle)))
+
+    def run_image(text, destination, recipe, arguments, goldens):
+        name = destination.name
+        with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
+            work = Path(scratch)
+            source = work / "input.mlir"
+            source.write_text(text)
+            built = work / "build" / "compiled"
+            with (hooks.context_file(repo, manifest, recipe=recipe, design=design_path, source=source,
+                                     directory=work) as settings, cpu_pool.slot(label=f"compile {name} image")):
+                schedule = json.loads(settings.read_text()).get("program_schedule")
+                probe.compile(repo, source, built, context=settings, design=design_path, timeout_s=timeout, sandbox=True,
+                              deny=protected, scratch=built.parent)
+            copied = destination / "compiled"
+            shutil.copytree(built, copied, symlinks=True)
+            receipt = copied / "compile.json"
+            pinned = destination / "input.mlir"
+            shutil.copyfile(source, pinned)
+            signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
+            image = load_image(receipt, design)
+            if len(image.code) % 4:
+                raise ValueError("a device image must contain complete 32-bit words")
+            for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
+                instruction, fields = decode(design.isa["instructions"], word)
+                # Decoding identifies a word even when its operands violate a field's alignment.
+                encode(design.isa["instructions"], instruction, fields)
+                if instruction in prohibited:
+                    raise ValueError(f"word {index}: {prohibited[instruction].why()}")
+            if target:
+                program_image = raw_image(copied / image.record["device_image"]["path"], image.code)
+                check_image(program_image, target, design, mappings=image.mappings, interlocked=interlocked,
+                            ports=image.abi, signature=signature, program_schedule=schedule)
+        with cpu_pool.slot(label=f"simulate {name} image"):
+            return module.check(image, [value.tobytes() for value in arguments],
+                                [value.tobytes() for value in goldens], destination / "execution",
+                                runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
+                                timeout=timeout, design=design, signature=signature)
+
     results = {}
     for name, (interface, bundle, program) in cases.items():
         destination = out / name
         destination.mkdir()
         try:
             data, recipe = inputs(bundle, program)
-            with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
-                work = Path(scratch)
-                source = work / "input.mlir"
-                if manifest.outlined_dispatches:
-                    placed = outlined.adapt_tile_panel(ir.parse(interface.read_text()), design)
-                    source.write_text(ir.print_generic(placed))
-                else:
-                    source.write_bytes(interface.read_bytes())
-                built = work / "build" / "compiled"
-                with (hooks.context_file(repo, manifest, recipe=recipe, design=design_path, source=source,
-                                         directory=work) as settings, cpu_pool.slot(label=f"compile {name} image")):
-                    schedule = json.loads(settings.read_text()).get("program_schedule")
-                    probe.compile(repo, source, built, context=settings, design=design_path, timeout_s=timeout, sandbox=True,
-                                  deny=protected, scratch=built.parent)
-                copied = destination / "compiled"
-                shutil.copytree(built, copied, symlinks=True)
-                receipt = copied / "compile.json"
-                pinned = destination / "input.mlir"
-                shutil.copyfile(source, pinned)
-                signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
-                image = load_image(receipt, design)
-                if len(image.code) % 4:
-                    raise ValueError("a device image must contain complete 32-bit words")
-                for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
-                    instruction, fields = decode(design.isa["instructions"], word)
-                    # Decoding identifies a word even when its operands violate a field's alignment.
-                    encode(design.isa["instructions"], instruction, fields)
-                    if instruction in prohibited:
-                        raise ValueError(f"word {index}: {prohibited[instruction].why()}")
-                if target:
-                    program_image = raw_image(copied / image.record["device_image"]["path"], image.code)
-                    check_image(program_image, target, design, mappings=image.mappings, interlocked=interlocked,
-                                ports=image.abi, signature=signature, program_schedule=schedule)
-            with cpu_pool.slot(label=f"simulate {name} image"):
-                results[name] = module.check(image, [value.tobytes() for value in data.arguments],
-                                             [value.tobytes() for value in data.goldens], destination / "execution",
-                                             runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
-                                             timeout=timeout, design=design, signature=signature)
+            text = interface.read_text()
+            if manifest.outlined_dispatches:
+                placed = outlined.adapt_tile_panel(ir.parse(text), design)
+                text = ir.print_generic(placed)
+            lowering = record.get("cases", {}).get(name, {}).get("lowering_sha256")
+            if lowering:
+                if not manifest.outlined_dispatches:
+                    raise ValueError("program panels require a placed compiler with outlined dispatches")
+                arguments = _bound_inputs(interface, lowering, bundle, program, data.arguments)
+                results[name] = _program(text, design, destination, recipe, arguments, data.goldens, run_image)
+            else:
+                results[name] = run_image(text, destination, recipe, data.arguments, data.goldens)
         except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.TimeoutExpired) as exc:
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
@@ -269,14 +286,76 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
     return verdict
 
 
+def _bound_inputs(interface, digest, bundle, name, arguments):
+    from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
+
+    path = interface.with_name("lowering.json")
+    if sha256_file(path) != digest:
+        raise ValueError("the program lowering changed after panel creation")
+    record = json.loads(path.read_bytes())
+    files = load_bundle(bundle).program(name).record["files"]
+    if (record["program"] != name or record["interface"]["sha256"] != sha256_file(interface)
+            or record["source"]["model.mlir"] != files["model.mlir"]["sha256"] or not record["check"]["final"]["ok"]):
+        raise ValueError("the checked lowering does not match the program and interface")
+    return bind_layouts([WeightLayout.from_record(row) for row in record["normalized"]["weight_layouts"]], arguments)
+
+
+def _program(text, design, destination, recipe, arguments, goldens, run_image):
+    """Check every image before using its exact oracle bytes. Only the device is timed here."""
+    from merlin.oot.placement import PlacedProgram
+    from merlin.oot.repository.dispatch_checks import verify_image_graph
+    from merlin.runtime.device_image import link_runtime_calls
+    from merlin.verification import reference
+
+    placed = PlacedProgram(text, design)
+    selection = placed.adjacent_images()
+    if not selection:
+        raise ValueError("the program has no device dispatch")
+    graph, slices, hosts = placed.image_graph(selection)
+    runs, bindings = {}, {}
+
+    def call(op, env):
+        symbol = op.callee.root_reference.data
+        inputs = [env[id(operand)] for operand in op.operands]
+        if symbol in hosts:
+            return reference.evaluate(ir.parse(hosts[symbol]), inputs)
+        source = slices[symbol]
+        expected = reference.evaluate(ir.parse(source), inputs)
+        folder = destination / symbol
+        folder.mkdir()
+        run = run_image(source, folder, recipe, inputs, expected)
+        if not run["passed"]:
+            raise ValueError(f"{symbol}: {run['summary']}")
+        if run.get("memory_exact") is not True or run.get("timing_scope") != "device":
+            raise ValueError(f"{symbol} needs exact memory and device-only timing")
+        runs[symbol] = run
+        bindings[symbol] = folder / "input.mlir", folder / "compiled/compile.json"
+        return expected
+
+    module = ir.parse(graph)
+    actual = reference.evaluate(module, arguments, evaluate_bound=call)
+    if any(x.dtype != y.dtype or x.shape != y.shape or x.tobytes() != y.tobytes()
+           for x, y in zip(actual, goldens, strict=True)):
+        raise ValueError("the image graph differs from the quantized PyTorch capture")
+    linked = destination / "linked.mlir"
+    link_runtime_calls(module, bindings, linked, design=design)
+    assembly = verify_image_graph(text, selection, linked, design=design, program=placed)
+    write_pretty_json(destination / "assembly.json", assembly)
+    return {"passed": True, "summary": f"{len(runs)} exact images, {len(hosts)} untimed host regions",
+            "cycles": sum(row["cycles"] for row in runs.values()), "timing_scope": "device",
+            "dispatches": len(placed.dispatches), "host_regions": len(hosts), "images": runs}
+
+
 def result_record(panel, adapter, runner_sha256, results, *, interlocked):
     checks = [{"name": name, "passed": row["passed"], "detail": row["summary"]} for name, row in results.items()]
     timing = {name: row["cycles"] for name, row in results.items()}
     profiles = {name: row["profile"] for name, row in results.items()
                 if row["passed"] and isinstance(row.get("profile"), dict)}
     passed = sum(row["passed"] for row in checks)
+    programs = any("images" in row for row in results.values())
+    label = "programs exact with device timing" if programs else "device images exact and timed"
     return {"passed": bool(checks) and passed == len(checks),
-            "summary": f"{passed}/{len(checks)} device images exact and timed",
+            "summary": f"{passed}/{len(checks)} {label}",
             "checks": checks, "metrics": {"cycles_by_program": timing, "timing_scope": "device",
                                          "interlocked": interlocked,
                                          "engine_build": {"pinned": True, "binary_sha256": runner_sha256},
