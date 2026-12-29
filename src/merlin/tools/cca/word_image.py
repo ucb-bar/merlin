@@ -107,8 +107,8 @@ def _oot(root, binary, design, compile_input, abi):
     if record["device_image"]["format"] != "raw-le32" or sha256_bytes(image.code) != binary:
         raise ValueError("image differs from the OOT compile receipt")
     source = _bytes(root, "input.mlir") if compile_input is None else Path(compile_input).read_bytes()
-    entry = device_image._verified_entry(source, design)
-    device_image._check_source(image, source, entry)
+    entry, mappings = device_image._verified_entry(source, design)
+    device_image._check_source(image, source, entry, mappings)
     stage, = (row["ir"] for row in record["stages"] if row["level"] == "isa")
     routine = entry.sym_name.data
     buffers = {}
@@ -251,7 +251,7 @@ def _dma_schedule(events, buffers, abi, controller):
                        "multiset_sha256": canonical_sha256(sorted(logical)), "order_sha256": canonical_sha256(logical)}
 
 
-def _check_issue(lifted, target, design):
+def _check_issue(lifted, target, design, *, interlocked=False):
     """Check the minimum issue distances for the executed path, without credit for memory stalls."""
     program, status = lifted["program"], lifted["status"]
     if (program["kind"] != "words" or program["entry"] != 0 or program.get("buffers") or program["registers"]
@@ -268,18 +268,44 @@ def _check_issue(lifted, target, design):
     if timing.get("register_holds"):
         events = lifted["events"]
         commands = ((target.layouts[e["name"]].spec, e["fields"]) for e in events)
-        for _ in schedule(design.isa, commands, timing=timing, steps=(e["step"] for e in events)):
+        for _ in schedule(design.isa, commands, interlocked=interlocked, timing=timing, steps=(e["step"] for e in events)):
             pass
     return abi, design.isa["controllers"][abi["wait"]]
 
 
-def check_image(program, target, design):
+def _check_mappings(software, mappings, issued):
+    """Require evidence on the executed path. A setup or a readout alone cannot prove a product."""
+    products = {
+        name: {s["instruction"] for s in mapping["stages"] if s["role"] in ("compute", "first_product", "next_product")}
+        for name, mapping in software["mappings"].items()
+    }
+    selected = set(mappings)
+    allowed = {op for key in selected for op in products.get(key, ())}
+    unexpected = issued.intersection(set().union(*products.values())) - allowed
+    if unexpected:
+        raise ValueError(f"image issued unselected products {sorted(unexpected)}")
+    for key in selected:
+        if key in products:
+            present = bool(products[key] & issued)
+        elif key in software.get("elementwise_mappings", {}):
+            present = software["elementwise_mappings"][key]["instruction"]["id"] in issued
+        else:
+            moves = software["move_mappings"][key]["instructions"]
+            present = bool(moves) and issued.issuperset(moves)
+        if not present:
+            raise ValueError(f"no executed instruction for placed mapping {key}")
+
+
+def check_image(program, target, design, *, mappings=(), interlocked=False):
     """Check a bounded raw image before simulation, without a compiler-supplied timing proof."""
     from .lifting import lift
 
     lifted = lift(program, target, budget=100_000, max_events=100_000)
-    abi, controller = _check_issue(lifted, target, design)
+    abi, controller = _check_issue(lifted, target, design, interlocked=interlocked)
     _dma_schedule(lifted["events"], None, abi, controller)
+    if mappings:
+        issued = {target.layouts[event["name"]].spec for event in lifted["events"]}
+        _check_mappings(design.software, mappings, issued)
 
 
 def bind(lifted, target, directory, *, emitter, compile_input=None):

@@ -214,7 +214,6 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
         raise ValueError("expected a Python image checker")
     module = module_from_spec(specification)
     specification.loader.exec_module(module)
-    controls = hooks.load(repo, manifest)
     out.mkdir(parents=True, exist_ok=False)
     protected = (out, panel, adapter.parent, runner.parent,
                  *((Path(baseline).parent,) if baseline else ()),
@@ -225,7 +224,6 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
         destination.mkdir()
         try:
             data, recipe = inputs(bundle, program)
-            context = hooks.context(controls, recipe=recipe, designs={design.name: str(design_path)})
             with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
                 work = Path(scratch)
                 source = work / "input.mlir"
@@ -234,10 +232,9 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
                     source.write_text(ir.print_generic(placed))
                 else:
                     source.write_bytes(interface.read_bytes())
-                settings = work / "context.json"
-                write_pretty_json(settings, context)
                 built = work / "build" / "compiled"
-                with cpu_pool.slot(label=f"compile {name} image"):
+                with (hooks.context_file(repo, manifest, recipe=recipe, design=design_path, source=source,
+                                         directory=work) as settings, cpu_pool.slot(label=f"compile {name} image")):
                     probe.compile(repo, source, built, context=settings, design=design_path, timeout_s=timeout, sandbox=True,
                                   deny=protected, scratch=built.parent)
                 copied = destination / "compiled"
@@ -255,8 +252,9 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
                     encode(design.isa["instructions"], instruction, fields)
                     if instruction in prohibited:
                         raise ValueError(f"word {index}: {prohibited[instruction].why()}")
-                if target and not interlocked:
-                    check_image(raw_image(copied / image.record["device_image"]["path"], image.code), target, design)
+                if target:
+                    program_image = raw_image(copied / image.record["device_image"]["path"], image.code)
+                    check_image(program_image, target, design, mappings=image.mappings, interlocked=interlocked)
             with cpu_pool.slot(label=f"simulate {name} image"):
                 try:
                     results[name] = module.check(image, [value.tobytes() for value in data.arguments],

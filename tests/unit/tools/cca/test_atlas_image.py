@@ -29,6 +29,24 @@ def test_raw_image_is_little_endian_and_requires_complete_words(tmp_path):
     assert load_image(path).words == [0x73]
 
 
+def test_only_executed_compute_commands_witness_a_selected_mapping():
+    def stages(engine):
+        return {"stages": [{"role": role, "instruction": engine + role}
+                           for role in ("load_weights", "first_product", "next_product", "readout")]}
+
+    software = {"mappings": {name: stages(name) for name in ("left", "right")},
+                "elementwise_mappings": {"clip": {"instruction": {"id": "clamp"}}}}
+    selected = ("left", "clip")
+    issued = {"leftload_weights", "leftnext_product", "clamp"}
+    atlas._check_mappings(software, selected, issued)
+    with pytest.raises(ValueError, match="unselected products"):
+        atlas._check_mappings(software, selected, issued | {"rightfirst_product"})
+    with pytest.raises(ValueError, match="no executed instruction.*left"):
+        atlas._check_mappings(software, selected, issued - {"leftnext_product"})
+    with pytest.raises(ValueError, match="no executed instruction.*clip"):
+        atlas._check_mappings(software, selected, issued - {"clamp"})
+
+
 def test_transfer_completion_protects_local_rows_and_cyclic_command_slots():
     abi = dict(load="in", store="out", wait="sync", local="scratch")
     controller = dict(channel="tag", ring_slots=2)
