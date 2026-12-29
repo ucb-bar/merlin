@@ -93,7 +93,9 @@ def _evaluator(kind):
         config = json.loads(file.read_text())
         evaluation = config.get("evaluation", {})
         suite = evaluation.get("suite")
-        if suite == "compiler-panels" or (kind == "smoke" and suite in ("image-panels", "profiled-panels")):
+        panels = suite in ("image-panels", "profiled-panels")
+        # Existing level studies default to the full compiler evaluator unless a design is selected.
+        if suite == "compiler-panels" or (panels and (kind == "smoke" or (selected and kind == "levels"))):
             if config["target"] != name:
                 raise ConfigError(f"{file} names a different target")
             matches.append((name, file, evaluation))
@@ -109,15 +111,14 @@ def _panel(evaluation, spec):
     command, prefix = ("grade-images", "IMAGE") if image else ("grade-rv64-panel", "RV64")
     base = ["{python}", "-m", "merlin.oot"]
     grade = [*base, command, "--design", spec]
-    floor = ["--min-case-speedup", "1"] if image else []
     baseline = f"MERLIN_{prefix}_BASELINE"
     held = f"MERLIN_{prefix}_QUALIFICATION"
     tiers = [
         dict(name="format", argv=[*base, "check", "--input", "merlin.placed", "--verdict"]),
         dict(name="functional", argv=[*grade, "--verdict"]),
-        dict(name="speed", measure=True, argv=[*grade, "--baseline-env", baseline, *floor, "--verdict"]),
+        dict(name="speed", measure=True, argv=[*grade, "--baseline-env", baseline, "--verdict"]),
         dict(name="heldout", final=True, argv=[*grade, "--panel-env", held + "_PANEL",
-                                              "--baseline-env", held + "_BASELINE", *floor, "--verdict"]),
+                                              "--baseline-env", held + "_BASELINE", "--verdict"]),
     ]
     prep = {key: evaluation[key] for key in ("development", "qualification")}
     prep["files"] = evaluation["inputs"]
@@ -253,6 +254,10 @@ def expand(path, raw):
     template = "full" if kind == "compiler" else kind
     if evaluation["suite"] != "compiler-panels":
         template = "pilot"
+    if template == "pilot" and kind == "levels":
+        if len(raw["configurations"]) != 1 or raw["configurations"][0]["level"] != 2:
+            raise ConfigError("standalone panels support one EL2 compiler configuration")
+        template = "panel-level"
     peak_team = template == "team" and raw.get("score") == "peak_percent"
     name = "team-peak" if peak_team else template
     settings, sources = _settings_stack(_DEFAULTS / f"{name}.yaml")
@@ -290,6 +295,9 @@ def expand(path, raw):
                     _DEFAULTS.parent.parent / "prompts/developer/compiler-interface.md", path.parent
                 ),
                 "@rtl": evaluation.get("rtl")}
+
+    if template == "panel-level":
+        bindings["@development"] = "$" + evaluation["development"]
 
     def bind(value):
         if isinstance(value, dict):
@@ -333,7 +341,7 @@ def expand(path, raw):
             variant["oot"]["target"] = target
     task = run.setdefault("task", {})
     task.setdefault("paths", {})["DESIGN"] = spec
-    if template == "pilot":
+    if template in ("pilot", "panel-level"):
         settings["preparation"], run["grader"] = _panel(evaluation, spec)
         if evaluation["suite"] == "image-panels":
             from merlin.contracts import load_design

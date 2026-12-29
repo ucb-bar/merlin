@@ -13,6 +13,8 @@ Choose one YAML and one design. Each entry in `configurations` runs once per rep
 
 Each author has 15 CPUs. Compare the same repeat across levels before starting the next repeat. The four levels share a grader and score performance as a share of hardware peak. The pilots run each configuration once for quick feedback. Use the full runs to measure repeatability.
 
+For a standalone image or profiled panel, select the design explicitly with `--design` and use an EL2 framework, diagnosis or dispatch study. The compiler starts with an empty lowering and a generated interface. Merlin measures the public panel against its paired baseline and grades the qualification panel after freezing the compiler. Ratios below 1 are slowdowns. These studies measure the declared panel scope, which can exclude host execution. Record the scope and the baseline with every comparison.
+
 ## Focused pilots
 
 | Question | Starting compiler | Minutes per configuration |
