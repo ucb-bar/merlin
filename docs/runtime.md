@@ -187,7 +187,10 @@ placed calls ──► image slices ──► OOT compiler ──► program.bin
 
 1. `PlacedProgram.image_graph(selection)` groups adjacent calls on one unit.
    Each external SSA value becomes one port in first-use order. The backend
-   must admit the physical footprint. Bare-pointer groups require connectivity.
+   must admit the physical footprint. `adjacent_images()` selects maximal
+   adjacent calls for a fixed comparison. `native_images(selection)` gives
+   `compile_host_graph` the same image ports while keeping scalar values
+   inside the host function. `bind_group` separately requires connectivity.
 2. `emit_image_call` checks source and design identities and writes a typed
    `func.call` with relative paths to the binary and pinned compile receipt.
    Keep the MLIR and compile directory together.
