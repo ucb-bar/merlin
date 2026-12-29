@@ -233,6 +233,7 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
                 built = work / "build" / "compiled"
                 with (hooks.context_file(repo, manifest, recipe=recipe, design=design_path, source=source,
                                          directory=work) as settings, cpu_pool.slot(label=f"compile {name} image")):
+                    schedule = json.loads(settings.read_text()).get("program_schedule")
                     probe.compile(repo, source, built, context=settings, design=design_path, timeout_s=timeout, sandbox=True,
                                   deny=protected, scratch=built.parent)
                 copied = destination / "compiled"
@@ -252,7 +253,8 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
                         raise ValueError(f"word {index}: {prohibited[instruction].why()}")
                 if target:
                     program_image = raw_image(copied / image.record["device_image"]["path"], image.code)
-                    check_image(program_image, target, design, mappings=image.mappings, interlocked=interlocked)
+                    check_image(program_image, target, design, mappings=image.mappings, interlocked=interlocked,
+                                ports=image.abi, signature=signature, program_schedule=schedule)
             with cpu_pool.slot(label=f"simulate {name} image"):
                 results[name] = module.check(image, [value.tobytes() for value in data.arguments],
                                              [value.tobytes() for value in data.goldens], destination / "execution",

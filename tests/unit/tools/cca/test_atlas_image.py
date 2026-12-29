@@ -47,6 +47,38 @@ def test_only_executed_compute_commands_witness_a_selected_mapping():
         atlas._check_mappings(software, selected, issued - {"clamp"})
 
 
+def test_only_reaching_writes_can_justify_each_live_output():
+    schedule = {"steps": [
+        {"inputs": [0, 1], "outputs": [2], "mapping": "product"},
+        {"inputs": [2], "outputs": [3], "mapping": "clamp"},
+    ], "returns": [3, 2]}
+    assert atlas._required_mappings(schedule) == [{"product", "clamp"}, {"product"}]
+    abi = {"weight_reads": {"mul": 0}, "weight_writes": {"set": 0}, "slot": "slot", "local": "store"}
+    outputs = [{"address": 4, "bytes": 4}, {"address": 8, "bytes": 4}]
+    transfers = [{"event": i, "bytes": [address, address + 4], "local_rows": [row, row + 1], "direction": "write"}
+                 for i, row, address in ((3, 1, 4), (4, 0, 8), (5, 0, 4))]
+
+    def event(index, name, reads=(), writes=()):
+        def rows(indices):
+            return [{"memory": "store", "rows": [i, i + 1]} for i in indices]
+        return {"name": name, "seq": index, "fields": {"slot": 0},
+                "effects": {"local_reads": rows(reads), "local_writes": rows(writes)}}
+
+    events = [event(0, "set"), event(1, "mul", writes=[0]), event(2, "limit", reads=[0], writes=[1]),
+              event(3, "write"), event(4, "write")]
+    product = {"set", "mul"}
+    assert dict(atlas._output_commands(events, transfers, abi, outputs)) == {0: product | {"limit"}, 1: product}
+    with pytest.raises(ValueError, match="unwritten"):
+        list(atlas._output_commands(events[:-1], transfers, abi, outputs))
+    with pytest.raises(ValueError, match="weight write"):
+        list(atlas._output_commands(events[1:], transfers, abi, outputs))
+    events.append(event(5, "write"))
+    assert dict(atlas._output_commands(events, transfers, abi, outputs)) == {0: product, 1: product}
+    events[-1]["host_writes_since_previous"] = [{"range": [8, 9]}]
+    with pytest.raises(ValueError, match="scalar store"):
+        list(atlas._output_commands(events, transfers, abi, outputs))
+
+
 def test_transfer_completion_protects_local_rows_and_cyclic_command_slots():
     abi = dict(load="in", store="out", wait="sync", local="scratch")
     controller = dict(channel="tag", ring_slots=2)
