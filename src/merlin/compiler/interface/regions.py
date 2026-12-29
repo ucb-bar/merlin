@@ -232,7 +232,6 @@ def _add(left, right):
 
 
 def _times(value, factor):
-    """Multiply each row's sum by its integer factor."""
     largest = max(np.abs(part).max(initial=0) for part in (value.terms[3], value.constant))
     if float(largest) * float(np.abs(factor).max(initial=0)) >= 2.0**62:
         raise RegionRefused("may_wrap")
@@ -544,7 +543,6 @@ class _Decoder:
         return None
 
     def scalar(self, op, args):
-        """Apply one operation row by row."""
         if len(op.results) != 1 or op.regions or op.name in _SEES_SIGN_OF_ZERO:
             raise RegionRefused("unsupported_operation", op)
         if all(arg.known for arg in args):
@@ -984,8 +982,7 @@ def check(design, name, regions, input_types):
         formats = {IntegerType(_bits(design, fmt)) for fmt in row["inputs"]}
         if any(_stored(_element(input_types[operand])) not in formats for operand in linear.inputs(len(input_types))):
             raise RegionRefused("input_format", detail=name)
-        low, high = row["weights"]
-        if not _within(linear.weight, (low, high)):
+        if not _within(linear.weight, row["weights"]):
             raise RegionRefused("weight_range", detail=name)
         if row["terms"] is not None and np.bincount(linear.row).max(initial=0) > row["terms"]:
             raise RegionRefused("term_count", detail=name)
@@ -1048,16 +1045,15 @@ def emit(design, result_shape, taps, accesses, input_types, *, constant=0, exit=
     result = outer.emit(
         GenericOp, window, [result], Body(body), [AffineMapAttr(AffineMap(len(dims), 0, tuple(m))) for m in maps],
         [IteratorTypeAttr.parallel()] * len(result_shape) + [IteratorTypeAttr.reduction()] * len(taps), [result.type])
-    identity = AffineMap.identity(len(result_shape))
     if scale is not None:
         result = _scaled(block, result, scale, _bits(design, readout["output"]), relu)
     elif not copied and readout["steps"] == WRAPPED:
         narrow = IntegerType(_bits(design, readout["output"]))
-        result = _tensor_map(block, [result], narrow, _converted(arith.TruncIOp, narrow), input_maps=[identity])
+        result = _tensor_map(block, [result], narrow, _converted(arith.TruncIOp, narrow))
     elif not copied and readout["steps"] == RECTIFIED:
-        result = _tensor_map(block, [result], element, _rectified, input_maps=[identity])
+        result = _tensor_map(block, [result], element, _rectified)
     if widened:
-        result = _tensor_map(block, [result], i64, _converted(arith.ExtSIOp, i64), input_maps=[identity])
+        result = _tensor_map(block, [result], i64, _converted(arith.ExtSIOp, i64))
     block.add_op(func.ReturnOp(result))
     return block
 
@@ -1156,7 +1152,6 @@ def draw(design, name, exit, rng, max_dim):
 
 
 def _drawn_fill(rng, shape, element):
-    """One random constant of ``element`` in every output."""
     if element == f32:
         value = FloatAttr(float(np.float32(rng.uniform(-128, 128))), f32)
     else:

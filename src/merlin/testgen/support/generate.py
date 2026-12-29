@@ -16,7 +16,6 @@ from pathlib import Path
 import numpy as np
 from xdsl.utils.exceptions import VerifyException
 
-from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
 from merlin.compiler.discovery.space import analyze_dispatch
 from merlin.compiler.frontend import ir
@@ -33,8 +32,8 @@ from merlin.verification.design_reference import matmul
 from merlin.verification.design_reference import region as region_reference
 from merlin.testgen.support.programs import share_programs, write_programs
 from merlin.testgen.support.search import (
-    LIMIT_ELEMENTS, classify_region, eager, exact as _exact, fresh_draws, isolated, large_witnesses, limit_witnesses, probe_types,
-    program, rounded, search,
+    FLOAT_FORMS, LIMIT_ELEMENTS, classify_region, eager, exact as _exact, fresh_draws, isolated, large_witnesses,
+    limit_witnesses, probe_dtypes, probe_types, program, rounded, search,
 )
 
 STAGES = [
@@ -315,28 +314,28 @@ def _witness(root, design, item, rounding=None, backend=None):
     from merlin.testgen.support.registry import Program, window_of
 
     index, call, compute, record = item
-    narrow, wide = probe_types(design)
-    model, arrays = program(call, getattr(torch, f"int{narrow}"), compute, record["form"])
+    narrow, wide, _ = probe_dtypes(design)
+    model, arrays = program(call, narrow, compute, record["form"])
     if rounding:
         model = Program(call, model.narrow, compute, rounding)
     row = {
         "overload": call.overload, "call": str(call), "form": rounding.__name__ if rounding else record["form"],
         "mapping": record["mapping"], "exit": record["exit"],
-        "source": "region" if "terms" in record else "operator_family", "widened": compute == getattr(torch, f"int{wide}"),
+        "source": "region" if "terms" in record else "operator_family", "widened": compute == wide,
         "quantized": compute.is_floating_point, "batched": any(a.ndim > 2 for a in arrays),
         "input_shapes": [list(a.shape) for a in arrays], "device_execution": "unverified",
         "hidden": record.get("hidden", []), "proves": record.get("proves", []),
         # Each result has every bit of a float, which takes too long on a cycle-accurate simulator.
-        "slow": bool(record["past"]) and record["form"] in ("returned", "boundary"),
+        "slow": bool(record["past"]) and record["form"] in FLOAT_FORMS,
     }
     if "host_only" in record:
         row["host_only"] = record["host_only"]
-    low, high = signed_bounds(narrow)
+    low, high = signed_bounds(probe_types(design)[0])
     numbers = [value for value in (*call.args, *dict(call.kwargs).values()) if isinstance(value, (int, float))]
     if "terms" not in record and compute.is_floating_point and not all(low <= number <= high for number in numbers):
         row["host_only"] = "scale_past_the_input_type"  # Two addends then need scales that no integer weights relate.
     expected, args = None, tuple(torch.from_numpy(a.copy()) for a in arrays)
-    if row["widened"] and row["form"] == "raw" and row["source"] == "operator_family" and (window := window_of(call)):
+    if compute == wide and row["form"] == "raw" and row["source"] == "operator_family" and (window := window_of(call)):
         row["window"] = window.derive(design, row["mapping"])
         if row["window"]["signed_dot"] and window.groups * math.prod(window.mkn) <= WINDOW_PRODUCTS:
             expected = partial(window.evaluate, design, row["mapping"], *arrays)
@@ -403,7 +402,7 @@ def _refused(root, design, item):
     index, reason, calls = item
     row, unfit = {}, {}
     for call, compute, form in calls:
-        model, arrays = program(call, getattr(torch, f"int{probe_types(design)[0]}"), compute, form)
+        model, arrays = program(call, probe_dtypes(design)[0], compute, form)
         row = capture_operator(root, design, {
             "overload": call.overload, "call": str(call), "form": form, "device_execution": "unverified",
             **({"source": "refused", "host_only": reason} if reason.startswith(REFUSED) else {"source": "wide_sum"}),
@@ -433,7 +432,7 @@ def _refused_calls(root, design, outcomes, jobs, start):
             elif not limited and reason.startswith(REFUSED):
                 calls.setdefault(reason, []).append(call)
     items = [(index, *item) for index, item in enumerate(sorted(calls.items()), start)]
-    found = isolated(partial(_refused, root, design), items, jobs or cpu_pool.capacity(), timeout=300)
+    found = isolated(partial(_refused, root, design), items, jobs, timeout=300)
     found = [({}, {"every call": result}) if isinstance(result, str) else result for result in found]
     return [row for row, _ in found if "directory" in row], {reason: unfit for (_, reason, _), (_, unfit) in zip(items, found)}
 
@@ -477,7 +476,7 @@ def _telling(design, outcomes):
 
 def _capture(root, design, kept, jobs, *, capture=_witness, start=0):
     items = [(index, *witness) for index, witness in enumerate(kept, start)]
-    rows = isolated(partial(capture, root, design), items, jobs or cpu_pool.capacity(), timeout=300)
+    rows = isolated(partial(capture, root, design), items, jobs, timeout=300)
     if lost := [str(call) for (_, call, *_), row in zip(items, rows, strict=True) if row == "worker_lost"]:
         raise RuntimeError("no worker finished capturing " + ", ".join(lost))
     return rows
@@ -512,7 +511,7 @@ def _chain(root, design, item):
     from merlin.testgen.support.registry import Chained, fitted
 
     index, firsts, seconds = item
-    narrow = getattr(torch, f"int{probe_types(design)[0]}")
+    narrow, *_ = probe_dtypes(design)
     row = {"status": "no_fitting_call"}
     fits = ((call, compute, shape, second) for second in sorted(seconds, key=lambda witness: witness[2]["small"])
             for shape in [next(slot.shape for slot in second[0].slots() if slot.role == "data")]
@@ -535,25 +534,25 @@ def _chain(root, design, item):
 def _proves(call, record):
     """The operator, the kind of computation that the mapping executes, and what a compiler reads it from.
 
-    A sum of one product takes the place of no other call, and neither does a call with an extreme scalar. Its integers only saturate or vanish, and so does a
-    boundary's float, but a returned float is exact in every bit.
+    A sum of one product takes the place of no other call, and neither does a call with an extreme scalar. Its integers
+    only saturate or vanish, and so does a boundary's float, but a returned float is exact in every bit.
     """
     overload = call.overload
     mapped = record["mapping"], record["exit"], record.get("direct", False)
-    returned = record["written_as"] if record["form"] in ("returned", "boundary") else None
+    returned = record["written_as"] if record["form"] in FLOAT_FORMS else None
     if "extreme" in record:
         return {"raw": {("extreme", overload, *mapped, *record["extreme"])},
                 "returned": {("extreme", *mapped, returned, *record["extreme"])}}.get(record["form"], set())
     if "product" in record:
         return {("product", overload, record["written_as"])}
     scales = record.get("scales", ())
-    rounds = rounded(record)
     return {("computes", *mapped, record["inputs"], tuple(record.get("ranks", ())),
              tuple(min(n, 2) for n in record.get("terms", ())),
              tuple(max(-2, min(w, 2)) for w in record.get("weights", ())),
              tuple((scale < 0, abs(scale) > 1) for scale in scales), record.get("relu", False)),
-            ("written", *mapped, record["written_as"], rounds), ("overload", overload),
-            *(("past", *mapped, record.get("tiled"), returned, limit) for limit in record["past"]), *([("empty", overload)] if "empty" in record else ()),
+            ("written", *mapped, record["written_as"], rounded(record)), ("overload", overload),
+            *(("past", *mapped, record.get("tiled"), returned, limit) for limit in record["past"]),
+            *([("empty", overload)] if "empty" in record else ()),
             *(("told", overload, name, mapped[-1]) for name in record.get("told", ())),
             *([("wide", overload, record["written_as"])] if record["form"] == "wide" else ()),
             *([("option", overload, record["option"])] if "option" in record else ()),
@@ -905,7 +904,7 @@ def _index(report):
                   "not apply to them, and every other rule does. The limits hold for all other programs.", "",
                   "| Program | Why |", "| --- | --- |",
                   *(f"| [{directory}]({directory}/) | {reason} |" for directory, reason in marked.items())]
-    if report.get("undeclared"):
+    if report["undeclared"]:
         lines += ["", f"No case crosses a limit that the design does not declare: {', '.join(report['undeclared'])}"]
     indexed = [r for r in report["cases"] if r.get("source") == "indexed"]
     if indexed:
@@ -987,9 +986,8 @@ def generate_support(design, out, bundles=(), *, repository=None, overloads=None
 
                 generate_indexed(root, design, rows)
             chains = _capture(root, design, _chains(design, outcomes), jobs, capture=_chain, start=len(rows))
-            rows += [row for row in chains if "directory" in row]
-            refused_rows, unfit = _refused_calls(root, design, outcomes, jobs, len(rows))
-            rows += refused_rows
+            refused_rows, unfit = _refused_calls(root, design, outcomes, jobs, len(rows) + len(chains))
+            rows += [row for row in chains if "directory" in row] + refused_rows
         found = {overload: _outcome(outcome) for overload, outcome in outcomes.items()}
         if overloads is None:
             found |= {overload: {"status": "untried", "reason": reason} for overload, reason in excluded.items()}

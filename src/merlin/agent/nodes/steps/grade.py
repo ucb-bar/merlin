@@ -9,8 +9,9 @@ Tiers run in order, cheapest first. The ladder stops at the first failed gate
 or at the end of its named group. Peer gates in a group produce independent
 diagnostics. A tier that times out, prints no verdict, prints a pass without a
 passing check, or prints a pass and then exits nonzero is a *grader error*, which is
-reported separately from a failing grade: it says nothing about the agent's work. A check whose ``passed`` is null was not
-measured: it does not pass, and feedback does not call it a failure.
+reported separately from a failing grade: it says nothing about the agent's work.
+A check whose ``passed`` is null was not measured: it does not pass, and feedback
+does not call it a failure.
 
 The command sees these environment variables:
 

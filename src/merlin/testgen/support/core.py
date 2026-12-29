@@ -19,7 +19,6 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_leaves, tree_map
 
-from merlin.common import cpu_pool
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import ALLOWED_ELEMENTS
 
@@ -318,7 +317,7 @@ def generate_core(out, *, extra=(), only=(), jobs=None):
     """Write ``out/programs``, a bundle with a program for each overload, and ``out/core.json`` with what became of each."""
     from m2m.bundle import write_manifest
 
-    out, jobs = Path(out), jobs or cpu_pool.capacity()
+    out = Path(out)
     if out.exists() or out.is_symlink():
         raise FileExistsError("the core suite needs a fresh output directory")
     names = roster(extra)

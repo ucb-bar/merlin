@@ -75,17 +75,19 @@ def test_a_telling_call_goes_first():
     assert best < rank([given[:4]], [given[:4] + 1])  # A small call shows less.
 
 
-def test_calls_come_from_the_samples_and_else_from_the_schema():
-    sampled, filled = "aten.erf.default", "aten.bitwise_or.Scalar"
-    found = find_calls([sampled, filled], 4)
-    sources = {name: core._unpack(next(iter(calls.values()))[1])[0] for name, calls in found.items()}
-    assert sources[sampled].endswith(" sample") and sources[filled] == "schema"
-    assert all(len(calls) <= core.TRIED for calls in found.values())
+@pytest.fixture(scope="module")
+def searched():
+    return find_calls(["aten.erf.default", "aten.bitwise_or.Scalar", "aten.prod.default"], 4)
 
 
-def test_a_lone_result_shows_more_than_zero_or_its_only_input():
-    found = find_calls(["aten.prod.default"], 4)
-    _, args, kwargs = core._unpack(next(iter(found["aten.prod.default"].values()))[1])
+def test_calls_come_from_the_samples_and_else_from_the_schema(searched):
+    sources = {name: core._unpack(next(iter(calls.values()))[1])[0] for name, calls in searched.items()}
+    assert sources["aten.erf.default"].endswith(" sample") and sources["aten.bitwise_or.Scalar"] == "schema"
+    assert all(len(calls) <= core.TRIED for calls in searched.values())
+
+
+def test_a_lone_result_shows_more_than_zero_or_its_only_input(searched):
+    _, args, kwargs = core._unpack(next(iter(searched["aten.prod.default"].values()))[1])
     model, inputs = made("aten.prod.default", *args, **kwargs)
     result, = results(model, inputs)
     assert result.item() != 0 and inputs[0].unique().numel() >= core.DISTINCT

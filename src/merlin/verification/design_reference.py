@@ -52,21 +52,20 @@ def region(design, regions, inputs):
 
     results = []
     for item in regions:
-        linear, shape = item.linear, item.result.get_shape()
+        linear = item.linear
         values = linear.constant.tolist()
         terms = zip(linear.row.tolist(), linear.operand.tolist(), linear.column.tolist(), linear.weight.tolist(), strict=True)
         if item.exit == "copy":
             for row, operand, column, _ in terms:
                 values[row] = columns[operand][column]
-            results.append(np.array(values, dtype=storage_dtype(str(item.result.element_type))).reshape(shape))
-            continue
-        for row, operand, column, weight in terms:
-            values[row] += weight * read(operand, column)
-        readout = design.numerics["readouts"][item.exit]
-        bits = design.numerics["formats"][readout["input"]]["bits"]
-        scales = [None] * linear.rows if item.scale is None else item.scale.tolist()
-        values = [wrap(value, bits, True) for value in values]
-        values = [evaluate(design, item.exit, max(value, 0) if item.relu else value, scale=scale)
-                  for value, scale in zip(values, scales, strict=True)]
-        results.append(np.array(values, dtype=storage_dtype(str(item.result.element_type))).reshape(shape))
+        else:
+            for row, operand, column, weight in terms:
+                values[row] += weight * read(operand, column)
+            readout = design.numerics["readouts"][item.exit]
+            bits = design.numerics["formats"][readout["input"]]["bits"]
+            scales = [None] * linear.rows if item.scale is None else item.scale.tolist()
+            values = [wrap(value, bits, True) for value in values]
+            values = [evaluate(design, item.exit, max(value, 0) if item.relu else value, scale=scale)
+                      for value, scale in zip(values, scales, strict=True)]
+        results.append(np.array(values, dtype=storage_dtype(str(item.result.element_type))).reshape(item.result.get_shape()))
     return results

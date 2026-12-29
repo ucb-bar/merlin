@@ -12,6 +12,7 @@ from merlin.compiler.interface.regions import COPY, Access, emit
 from merlin.contracts.numerics.arithmetic import evaluate_scalar, signed_bounds
 from merlin.contracts.numerics.readout import SCALED, UNSCALED
 from merlin.contracts.numerics.regions import OPAQUE
+from merlin.testgen.support.search import tile_edge
 
 PROBE_TERMS = 1 << 17
 NOT_A_COPY = 1
@@ -32,10 +33,6 @@ def _tensor(bits, *shape):
     return TensorType(IntegerType(bits), shape)
 
 
-def _signed_widths(design):
-    return {f["bits"] for f in design.numerics["formats"].values() if f["kind"] == "signed_integer"}
-
-
 def _sum_wraps(design, fmt):
     least, greatest = signed_bounds(design.numerics["formats"][fmt]["bits"])
     adds = {rule["add"] for rule in design.numerics["reductions"].values() if rule["accumulator"] == fmt}
@@ -45,14 +42,15 @@ def _sum_wraps(design, fmt):
 
 def region_obligations(design, name):
     """Yield each exit at tile and tail shapes, then programs at and just past every bound, and one far past the widest weight."""
-    edge = max(m["row_elements"] for m in design.software["memories"].values())
+    edge = tile_edge(design)
     shapes = {"tile": (edge, edge), "tail": (edge + 1, edge + 3)}
     row = design.software["region_mappings"][name]
     return _copies(design, shapes) if row["result"] == OPAQUE else _sums(design, name, row, shapes)
 
 
 def _copies(design, shapes):
-    widths = sorted(bits for bits in _signed_widths(design) if bits % 8 == 0)
+    formats = design.numerics["formats"].values()
+    widths = sorted({f["bits"] for f in formats if f["kind"] == "signed_integer" and f["bits"] % 8 == 0})
     moved = [Access(0, TRANSPOSED, (0, 0))]
     for geometry, shape in shapes.items():
         for bits in widths:

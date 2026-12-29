@@ -5,9 +5,6 @@ commands still breaks them. The functional Spike log shows the difference. A val
 an input, an output or writable memory, or is computed from such a value. Host instructions that compute on program
 data, and host accesses that move it, are counted against the elements the program returns. Addresses, loop counters
 and command operands are not program data, so issuing commands is free.
-
-A design's software view may state its own limits (:func:`limits`). The defaults are those of the mlsys27
-host-compute audit, which counted the emitted LLVM instead.
 """
 
 import json
@@ -22,6 +19,8 @@ from merlin.oot.engines import watchdog
 from merlin.oot.grading.rtlchecks import NM
 
 READELF = NM.removesuffix("nm") + "readelf"
+# The type, address, size and flags of a section in the output of ``readelf -SW``.
+SECTION = re.compile(r"\] +\S+ +([A-Z_]+) +([0-9a-f]+) [0-9a-f]+ ([0-9a-f]+) [0-9a-f]+ +([A-Zop]*) ")
 
 REGISTER = re.compile(r"\b(?:zero|ra|sp|gp|tp|f?[ast]\d+)\b")
 # Moves, comparisons and control flow carry data without computing a new value.
@@ -137,11 +136,8 @@ def layout(symbols: str, sections: str):
     entry = next(address for address, name in rows if name == "forward")
     own = [row for row in rows if row[1] != "__global_pointer$"]  # which the linker may place inside a tensor
     data = [(low, high) for (low, name), (high, _) in zip(own, own[1:]) if re.fullmatch(r"merlin_arg\d+", name)]
-    constants = []
-    row = r"\] \S+ +[A-Z_]+ +([0-9a-f]+) [0-9a-f]+ ([0-9a-f]+) [0-9a-f]+ +([A-Zop]*) "
-    for address, size, flags in re.findall(row, sections):
-        if "A" in flags and "W" not in flags:
-            constants.append((int(address, 16), int(address, 16) + int(size, 16)))
+    constants = [(int(address, 16), int(address, 16) + int(size, 16))
+                 for _, address, size, flags in SECTION.findall(sections) if "A" in flags and "W" not in flags]
     return entry, constants, data
 
 

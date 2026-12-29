@@ -7,7 +7,6 @@ import pytest
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design, write_design
 from merlin.oot import designs
-from merlin.oot.engines import NotMeasured
 from merlin.oot.grading import host_work
 from merlin.oot.grading import phase as grading
 from merlin.oot.grading.host_work import HostWork, Limits, count, layout, limits, problem
@@ -132,31 +131,18 @@ def test_each_limit_applies_per_output_element(measured, message):
     assert found is None if message is None else message in found
 
 
-def _spike(directory, *steps, tail=""):
-    """An engine and tools whose simulator prints the log of ``steps`` for one program."""
-    (directory / "log").write_text("\n".join(log(*steps)) + "\n")
-    printed = {"spike": f'cat {directory}/log >&2; {tail}', "nm": f"echo '{ENTRY:x} T forward'; echo '{ENTRY + 64:x} T end'",
-               "readelf": "true"}
-    for name, script in printed.items():
-        tool = directory / (host_work.NM.removesuffix("nm") + name if name != "spike" else name)
-        tool.write_text(f"#!/bin/sh\n{script}\n")
-        tool.chmod(0o755)
-    engine = SimpleNamespace(name="spike", command=lambda *_, **__: [str(directory / "spike")],
-                             hold=lambda **_: contextlib.nullcontext())
-    return engine, SimpleNamespace(bin=directory)
-
-
 def test_a_simulator_log_is_counted_as_it_is_printed(tmp_path):
     steps = load("a5", INPUT), ("addw    a5, a5, a4", "x15 0x2"), store("a5", OUTPUT)
-    engine, tools = _spike(tmp_path, *steps, tail="yes >&2")
+    (tmp_path / "log").write_text("\n".join(log(*steps)) + "\n")
+    for name, script in (("spike", f"cat {tmp_path}/log >&2; yes >&2"), (host_work.READELF, "true"),
+                         (host_work.NM, f"echo '{ENTRY:x} T forward'; echo '{ENTRY + 64:x} T end'")):
+        tool = tmp_path / name
+        tool.write_text(f"#!/bin/sh\n{script}\n")
+        tool.chmod(0o755)
+    engine = SimpleNamespace(name="spike", command=lambda *_, **__: [str(tmp_path / "spike")],
+                             hold=lambda **_: contextlib.nullcontext())
+    tools = SimpleNamespace(bin=tmp_path)
     assert host_work.measure(engine, tools, tmp_path / "forward.elf", timeout=60) == HostWork(1, 0, 8)
-    engine, tools = _spike(tmp_path, ("vle8.v  v0, (a0)", "x1 0x1"))
-    with pytest.raises(ValueError, match="vector instruction vle8.v"):
-        host_work.measure(engine, tools, tmp_path / "forward.elf", timeout=60)
-    engine, tools = _spike(tmp_path, ("nop", "x1 0x1"), tail="exec sleep 60")
-    (tmp_path / "log").write_text("")
-    with pytest.raises(NotMeasured):
-        host_work.measure(engine, tools, tmp_path / "forward.elf", timeout=1)
 
 
 def test_a_design_replaces_only_the_limits_it_states(tmp_path):

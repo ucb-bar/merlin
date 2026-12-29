@@ -8,18 +8,13 @@ from xdsl.ir import Block, BlockArgument, Operation
 from merlin.compiler.discovery.convolution_window import match, whole_window
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, _check_tensor_body
+from merlin.compiler.interface.materialize import _top
 from merlin.compiler.interface.regions import decode, matches
 from merlin.compiler.interface.tiles import SOURCE
 from merlin.compiler.normalize.canonical import pure
 from merlin.compiler.normalize.fusion import contraction
 
 SEARCH_LIMIT = 64
-
-
-def _top(op, block):
-    while op.parent_block() is not block:
-        op = op.parent_op()
-    return op
 
 
 def _reads(op):

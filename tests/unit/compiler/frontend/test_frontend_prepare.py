@@ -1,5 +1,6 @@
 """Preparing captured programs: rules, quant_ext lowering and refusals."""
 
+import numpy as np
 import pytest
 
 from tests.assertions import raises
@@ -7,10 +8,19 @@ from tests.unit.compiler.frontend.conftest import FIXTURES
 
 from merlin.compiler.frontend import FrontendRefusal, ir, open_bundle, prepare
 from merlin.compiler.frontend.quant import DEQUANTIZE_CHANNELS, QUANTIZE, is_lowered_quantize
+from merlin.infra.toolchains import ToolNotFound, resolve
 
 
 def _errors(refusal):
     return {(f.rule, f.stage) for f in refusal.findings if f.severity == "E"}
+
+
+def _require_host_tools():
+    try:
+        for tool in ("mlir-opt", "mlir-translate", "clang"):
+            resolve(tool)
+    except ToolNotFound as missing:
+        pytest.skip(str(missing))
 
 
 @pytest.mark.parametrize("axis", (0, 1))
@@ -98,8 +108,6 @@ def test_as_authored_bf16_bundle_can_be_prepared_and_replayed(authored_bundle):
 
 @pytest.mark.parametrize("element,admitted", [("f32", True), ("i32", False)])
 def test_a_float_remainder_is_admitted_as_an_arith_operation(authored_bundle, element, admitted):
-    import numpy as np
-
     values = np.array([5.5, -5.5], np.float32 if element == "f32" else np.int32)
     bundle = open_bundle(authored_bundle(f"""
     builtin.module {{
@@ -244,8 +252,6 @@ def test_noncanonical_integer_contraction_is_refused(bundle_copy):
 
 @pytest.mark.parametrize("element,widen", [("i8", None), ("i32", None), ("i64", None), ("i8", "extui")])
 def test_other_integer_products_stay_on_the_host_when_no_region_mapping_is_declared(authored_bundle, element, widen):
-    import numpy as np
-
     from merlin.api import lower
     from merlin.compiler.placement.outlined import dispatches
     from merlin.contracts import load_design
@@ -334,8 +340,6 @@ _ROUNDED = """%e = tensor.empty() : tensor<2x3xi8>
 
 
 def _quantized_bundle(authored_bundle, body, result, expected, zero_point):
-    import numpy as np
-
     arguments = {"x": np.array([[-40, -0.3, 0.5], [3, 31.9, 90]], np.float32), "s": np.array(0.25, np.float32),
                  "z": np.array(zero_point), "cs": np.array([0.5, 0.25, 3], np.float32), "cz": np.array([3, -5, 128])}
     return authored_bundle(f"""
@@ -352,9 +356,6 @@ def _quantized_bundle(authored_bundle, body, result, expected, zero_point):
     (-3, "int8", (-128, 127), None), (128, "uint8", (0, 255), None), (0, "uint8", (0, 100), None),
     (-3, "int8", (-128, 127), 0), (128, "uint8", (0, 255), 0)])
 def test_a_kept_dequantize_runs_on_the_host(authored_bundle, tmp_path, zero_point, output, bounds, channels):
-    import numpy as np
-
-    from merlin.infra.toolchains import ToolNotFound, resolve
     from merlin.verification.native import compile_program, execute
     from merlin.verification.reference import evaluate
 
@@ -370,11 +371,7 @@ def test_a_kept_dequantize_runs_on_the_host(authored_bundle, tmp_path, zero_poin
     (program,) = prepare(open_bundle(root))
     for module in (ir.parse(program.received_text), program.module):
         np.testing.assert_array_equal(evaluate(module, arguments)[0], expected.astype(np.float32), strict=True)
-    try:
-        for tool in ("mlir-opt", "mlir-translate", "clang"):
-            resolve(tool)
-    except ToolNotFound as missing:
-        pytest.skip(str(missing))
+    _require_host_tools()
     compiled = compile_program(program.prepared_text, tmp_path / "native")
     np.testing.assert_array_equal(execute(compiled, arguments, repeats=1)[0][0], expected.astype(np.float32))
 
@@ -388,8 +385,6 @@ def test_a_kept_dequantize_runs_on_the_host(authored_bundle, tmp_path, zero_poin
     (_ROUNDED, (0, 127)),  # nothing states the sign
 ])
 def test_a_dequantize_whose_range_hides_the_sign_is_refused(authored_bundle, codes, bounds, channels):
-    import numpy as np
-
     body = codes + "\n        " + _dequantize("y", "q", bounds, channels=channels)
     root, _ = _quantized_bundle(authored_bundle, body, "tensor<2x3xf32>", np.zeros((2, 3), np.float32), 0)
     with pytest.raises(FrontendRefusal, match="dequantize_per_.*(sign of the codes|codes are unsigned)") as error:
@@ -409,9 +404,6 @@ _UNSIGNED = """
 
 
 def test_uint8_arguments_and_results_use_byte_storage(authored_bundle, tmp_path):
-    import numpy as np
-
-    from merlin.infra.toolchains import ToolNotFound, resolve
     from merlin.verification.native import native_check
     from merlin.verification.numerical import verify_program
 
@@ -422,18 +414,12 @@ def test_uint8_arguments_and_results_use_byte_storage(authored_bundle, tmp_path)
     (program,) = prepare(open_bundle(root))
     report = verify_program(root, "forward", program.received_text, program.prepared_text)
     assert report["ok"] and [row["exact"] for row in report["capture"]] == [True, True]
-    try:
-        for tool in ("mlir-opt", "mlir-translate", "clang"):
-            resolve(tool)
-    except ToolNotFound as missing:
-        pytest.skip(str(missing))
+    _require_host_tools()
     report = native_check(root, "forward", program.prepared_text, tmp_path / "native", repeats=1)
     assert [row["exact"] for row in report["outputs"]] == [True, True]
 
 
 def test_uint8_codes_read_with_a_signed_range_are_refused(authored_bundle):
-    import numpy as np
-
     arguments = {"w": np.full((2, 3), 200, np.uint8), "s": np.ones(3, np.float32), "z": np.zeros(3, np.int64)}
     root = authored_bundle(_UNSIGNED.format(high=127), arguments, [np.full((2, 3), 200, np.float32), arguments["w"]])
     with pytest.raises(FrontendRefusal, match="sign of the codes"):
@@ -441,8 +427,6 @@ def test_uint8_codes_read_with_a_signed_range_are_refused(authored_bundle):
 
 
 def test_an_unregistered_op_is_refused_by_name(authored_bundle):
-    import numpy as np
-
     body = """%y = "quant_ext.quantize_per_channel"(%x, %cs, %cz) <{axis = 1 : i64}>
         : (tensor<2x3xf32>, tensor<3xf32>, tensor<3xi64>) -> tensor<2x3xi8>"""
     root, _ = _quantized_bundle(authored_bundle, body, "tensor<2x3xi8>", np.zeros((2, 3), np.int8), 0)

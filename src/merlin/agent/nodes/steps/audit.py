@@ -1,7 +1,6 @@
 """Check a turn's transcript for attempts to reach the answers.
 
-Codex's ``workspace-write`` sandbox limits writes, not reads. Paths listed in
-``codex.deny_read`` are blocked by a Codex permission profile; this audit is the
+The author's sandbox hides the paths that hold answers. This audit is the
 second line: it flags any command, file change or tool call (with its arguments)
 that names a forbidden path. What the agent's command printed proves nothing, because the
 agent can print anything. The audit therefore tries each path that a command named in the

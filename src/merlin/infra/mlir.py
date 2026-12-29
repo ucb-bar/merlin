@@ -3,7 +3,7 @@
 from xdsl.dialects import bufferization, func, tensor
 from xdsl.dialects.builtin import TensorType
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
-from xdsl.ir import Attribute, BlockArgument, SSAValue
+from xdsl.ir import BlockArgument
 
 _RESHAPES = (tensor.ExpandShapeOp, tensor.CollapseShapeOp, tensor.CastOp, tensor.ReshapeOp)
 _SLICES = (tensor.ExtractSliceOp, tensor.InsertSliceOp)
@@ -69,7 +69,7 @@ def separate_results(module) -> int:
     for op in list(module.walk()):
         if not isinstance(op, func.ReturnOp):
             continue
-        seen: set[tuple[SSAValue, Attribute]] = set()
+        seen = set()
         for index, value in enumerate(op.operands):
             source = _unfolded(value)
             if (source, value.type) in seen and isinstance(value.type, TensorType):

@@ -44,16 +44,7 @@ def terms(region):
 
 def value(region, inputs):
     """What a decoded region computes, from the design's scalar readout."""
-    linear, total = region.linear, region.linear.constant.tolist()
-    for row, operand, column, weight in terms(region):
-        total[row] += weight * inputs[operand].ravel()[column].item()
-    if region.exit == "copy":
-        return total
-    total = [(t + 2**31) % 2**32 - 2**31 for t in total]
-    if region.scale is None:
-        return [readout.evaluate(GEMMINI, region.exit, t) for t in total]
-    narrow = [readout.evaluate(GEMMINI, region.exit, t, scale=float(s)) for t, s in zip(total, region.scale)]
-    return [max(v, 0) for v in narrow] if region.relu else narrow
+    return design_reference.region(GEMMINI, [region], inputs)[0].ravel().tolist()
 
 
 def draws(types, seed=0):

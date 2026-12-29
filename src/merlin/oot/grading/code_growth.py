@@ -10,7 +10,6 @@ is half of that. The small program already spans 8 tiles, because shorter ones n
 """
 
 import json
-import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,7 +20,7 @@ from merlin.common import cpu_pool
 from merlin.compiler.interface import regions
 from merlin.contracts import load_design
 from merlin.oot.grading import run as execution
-from merlin.oot.grading.host_work import READELF
+from merlin.oot.grading.host_work import READELF, SECTION
 from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.grading.probe import PROGRAMS, Program, _run
 from merlin.oot.repository import forms
@@ -32,7 +31,6 @@ from merlin.runtime.abi import signature
 TILES = 8, 32
 LIMIT = 2.0
 PRODUCTS = ("matmul", "matmul_bias", "matmul_chain")
-SECTION = re.compile(r"\] +\S+ +([A-Z_]+) +[0-9a-f]+ [0-9a-f]+ ([0-9a-f]+) [0-9a-f]+ +([A-Zop]*) ")
 
 
 def computations(design, manifest, path: Path | None = None) -> dict:
@@ -126,4 +124,4 @@ def _size(repo, manifest, plan, program, tools, jail, timeout_s) -> int | str:
             if built.returncode:
                 return f"assemble: {built.stderr[-500:]}"
         sections = subprocess.run([tools.bin / READELF, "-SW", artifact], capture_output=True, text=True, check=True).stdout
-    return sum(int(size, 16) for kind, size, flags in SECTION.findall(sections) if "A" in flags and kind != "NOBITS")
+    return sum(int(size, 16) for kind, _, size, flags in SECTION.findall(sections) if "A" in flags and kind != "NOBITS")

@@ -246,9 +246,8 @@ class Grading:
             undecided = None in states and False not in states
             checks.append({"name": label, "passed": None if undecided else one["passed"], "detail": detail})
         report = self.reports[self.baseline]
-        parts = [f"{c['name']} {sum(bool(x['passed']) for x in verdicts[c['name']]['checks'])}/"
-                 f"{len(verdicts[c['name']]['checks'])}{execution.unmeasured(verdicts[c['name']]['checks'])}"
-                 for c in checks]  # fmt: skip
+        parts = [f"{label} {sum(bool(c['passed']) for c in one['checks'])}/{len(one['checks'])}"
+                 f"{execution.unmeasured(one['checks'])}" for label, one in verdicts.items()]  # fmt: skip
         summary = f"{len(checks)} versions on {report.engine} (seed {report.seed}), programs correct: {', '.join(parts)}"
         metrics = {**comparison, "simulations": self.simulations, "shared": self.shared, "same_elf": self.same_elf,
                    "seconds": self.seconds}  # fmt: skip

@@ -380,7 +380,7 @@ class RunConfig:
                     or not {"merlin.oot", "--bundle-env"} <= set(argv)):
                 continue
             programs = config_env(argv[argv.index("--bundle-env") + 1])
-            if programs and self.operator_programs and Path(programs).resolve() == self.operator_programs:
+            if programs and Path(programs).resolve() == self.operator_programs:
                 return (*argv[argv.index("merlin.oot") + 1:], "--bundle", str(self.operator_programs))
         return None
 

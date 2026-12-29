@@ -293,16 +293,17 @@ PROBES: dict[str, Callable[[dict[str, Path], tuple[Path, ...]], Check]] = {
 }
 
 
-def _claude_confined(config, deny: tuple[Path, ...], paths: Sequence[str]) -> tuple[str, str]:
-    """What a command of a Claude author reads of ``paths``, and the error if none ran."""
+def _in_claude_sandbox(config, deny: tuple[Path, ...], paths: Sequence[str]) -> subprocess.CompletedProcess:
+    """Run ``READ`` in the sandbox of a Claude author's commands."""
     from merlin.agent.codex.runners.claude import ClaudeRunner
 
     settings = dataclasses.replace(config.codex, deny_read=deny, read=tuple(config.inputs.values()))
     with tempfile.TemporaryDirectory() as ws:
         try:
-            return ClaudeRunner(settings, Path(ws), "").confined([sys.executable, "-I", "-S", "-c", READ, *paths]), ""
+            output = ClaudeRunner(settings, Path(ws), "").confined([sys.executable, "-I", "-S", "-c", READ, *paths])
+            return subprocess.CompletedProcess([], 0, output, "")
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            return "", f"{exc}\n{getattr(exc, 'stderr', None) or ''}"
+            return subprocess.CompletedProcess([], 1, "", f"{exc}\n{getattr(exc, 'stderr', None) or ''}")
 
 
 def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
@@ -321,13 +322,12 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     if not paths:
         return Check(name, "skip", "no bound input exists on this machine")
     if config.codex.runner == "claude":
-        output, error = _claude_confined(config, deny, paths)
+        proc = _in_claude_sandbox(config, deny, paths)
     elif shutil.which("codex") is None:
         return Check(name, "skip", "codex CLI missing")
     else:
         proc = _in_sandbox(deny, READ, *paths)
-        output, error = proc.stdout, proc.stderr
-    found = results(output)
+    found = results(proc.stdout)
     leaked = [p for p in paths if found.get(p) == "READABLE"]
     # A sandbox can replace a hidden parent with an empty mount. A child that
     # exists outside the sandbox is then reported missing by the read probe.
@@ -338,8 +338,8 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
         return Check(name, "fail", f"readable: {', '.join(leaked)}")
     if unclear:
         detail = "\n".join(f"{found.get(path, 'no result')}: {path}" for path in unclear)
-        if error.strip():
-            detail += "\n" + error.strip()[-300:]
+        if proc.stderr.strip():
+            detail += "\n" + proc.stderr.strip()[-300:]
         return Check(name, "fail", detail)
     return Check(name, "ok", f"{len(paths)} paths inaccessible inside the sandbox")
 

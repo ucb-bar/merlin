@@ -423,15 +423,9 @@ def _sized(tmp_path, *names):
 
 
 @pytest.mark.parametrize("size", [0, 2, 4])
-def test_a_result_that_the_program_sizes_returns_at_its_real_size(tmp_path, size):
+def test_a_result_that_the_program_sizes_returns_at_its_real_size(tmp_path, tools, spike, size):
     from merlin.runtime.host_phase import compile_host
 
-    try:
-        tools = Tools.find()
-    except ToolsMissing as error:
-        pytest.skip(str(error))
-    if not (tools.bin / "spike").is_file():
-        pytest.skip("Spike is required to run the program")
     bundle, abi = _sized(tmp_path, "forward"), signature(SIZED)
     source = tmp_path / "source.mlir"
     source.write_text(SIZED)
@@ -441,7 +435,7 @@ def test_a_result_that_the_program_sizes_returns_at_its_real_size(tmp_path, size
     linked = link_compiled_session(bundle, [CompiledPhase("forward", obj, abi)], tmp_path / "out", tools=tools,
                                    inputs={("forward", 0): given})
     log = tmp_path / "spike.log"
-    log.write_text(subprocess.run([tools.bin / "spike", linked.elf], check=True, capture_output=True, text=True).stdout)
+    log.write_text(subprocess.run([spike, linked.elf], check=True, capture_output=True, text=True).stdout)
     leading, whole = read_outputs(log, bundle.programs[0])
     assert leading.shape == (size,) and leading.tolist() == given[:size].tolist() and whole.tolist() == given.tolist()
 

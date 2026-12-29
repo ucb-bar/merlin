@@ -1,4 +1,4 @@
-"""Stand-in for ``claude -p --output-format stream-json``. FAKE_CLAUDE_SCENARIO selects the behaviour."""
+"""Stand-in for ``claude -p --output-format stream-json``. The name of the working directory selects the behaviour."""
 
 import json
 import os

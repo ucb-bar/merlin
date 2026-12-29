@@ -51,6 +51,7 @@ def test_a_command_that_the_spec_does_not_describe_is_a_problem():
 
 CONFIG, MVIN, MVOUT, COMPUTE, PRELOAD = 0, 2, 3, 4, 6
 OVERWRITE, ADD = 1 << 31, 3 << 30
+WAIT = {"op": "fence", "pc": 0}
 
 
 def move(funct, local, *, rows=16, cols=16, rs1=0x80400000):
@@ -66,29 +67,28 @@ def loaded(*events, design=DESIGN):
     """The recorded program with ``events`` before its last fence. Loads read rows of 64 bytes."""
     recorded = issued()
     last = max(i for i, event in enumerate(recorded) if event["op"] == "fence")
-    return problem([*recorded[:last], {"op": "fence", "pc": 0}, reads(64), *events, *recorded[last:]], design)
+    return problem([*recorded[:last], WAIT, reads(64), *events, *recorded[last:]], design)
 
 
 def test_two_loads_into_the_same_rows_need_a_fence_unless_both_accumulate():
     other = 0x80410000
-    first, fence = move(MVIN, OVERWRITE | 32), {"op": "fence", "pc": 0}
+    first = move(MVIN, OVERWRITE | 32)
     unordered = "earlier load into it may still be running"
     assert unordered in loaded(first, move(MVIN, ADD | 32, rs1=other))
     assert unordered in loaded(move(MVIN, ADD | 32), move(MVIN, OVERWRITE | 32, rs1=other))
     assert unordered in loaded(first, move(MVIN, ADD | 40, rs1=other))
     assert unordered in loaded(move(MVIN, 32), move(MVIN, 32, rs1=other))
-    assert loaded(first, fence, move(MVIN, ADD | 32)) is None
+    assert loaded(first, WAIT, move(MVIN, ADD | 32)) is None
     assert loaded(move(MVIN, ADD | 32), move(MVIN, ADD | 32)) is None
     assert loaded(first, move(MVIN, ADD | 48)) is None
     assert loaded(first, move(MVIN, 32)) is None
 
 
 def test_a_store_of_the_rows_orders_the_loads_around_it():
-    first, fence = move(MVIN, OVERWRITE | 32), {"op": "fence", "pc": 0}
-    again = move(MVIN, OVERWRITE | 32, rs1=0x80410000)
-    assert loaded(first, move(MVOUT, OVERWRITE | 32, rs1=0x80500000), again, fence) is None
+    first, again = move(MVIN, OVERWRITE | 32), move(MVIN, OVERWRITE | 32, rs1=0x80410000)
+    assert loaded(first, move(MVOUT, OVERWRITE | 32, rs1=0x80500000), again, WAIT) is None
     part = move(MVOUT, OVERWRITE | 32, rows=4, rs1=0x80500000)
-    assert "earlier load into it may still be running" in loaded(first, part, again, fence)
+    assert "earlier load into it may still be running" in loaded(first, part, again, WAIT)
 
 
 def product(local):
@@ -100,12 +100,12 @@ def test_a_load_and_a_product_do_not_add_into_two_banks_at_once(design):
     def loaded(*events):
         return globals()["loaded"](*events, design=design)
 
-    mixed, fence = "the banks share one adder", {"op": "fence", "pc": 0}
+    mixed = "the banks share one adder"
     bank = 512
     load, other = move(MVIN, ADD), product(ADD | bank)
     assert mixed in loaded(load, *other) and mixed in loaded(*other, load)
     assert mixed in loaded(move(MVIN, ADD | bank - 8), *product(ADD | bank - 32))
-    assert loaded(load, fence, *other) is None and loaded(*other, fence, load) is None
+    assert loaded(load, WAIT, *other) is None and loaded(*other, WAIT, load) is None
     assert loaded(load, *product(ADD | 32)) is None and loaded(*product(ADD | 32), load) is None
     assert loaded(move(MVIN, OVERWRITE), *other) is None and loaded(load, *product(OVERWRITE | bank)) is None
     assert loaded(load, *product(OVERWRITE), *other) is None
@@ -132,16 +132,16 @@ def test_only_the_bytes_that_a_command_uses_need_a_fence():
         return problem([*recorded[:at], *events, *recorded[at:]])
 
     row = (store["rs2"] >> 32 & 0xFFFF) * 4  # an int32 row
-    host, fence = {"op": "store", "pc": 0, "size": 4}, {"op": "fence", "pc": 0}
+    host = {"op": "store", "pc": 0, "size": 4}
     assert "may still be storing" in after(store, {**host, "addr": store["rs1"] + row - 4})
     assert after(store, {**host, "addr": store["rs1"] - 4}) is None
     assert after(store, {**host, "op": "load", "addr": load["rs1"]}) is None
     assert "may still be loading" in after(store, {**host, "addr": load["rs1"]})
     assert "may still be loading" in after(load, {**host, "addr": load["rs1"]})
-    assert after(store, fence, {**host, "addr": store["rs1"]}) is None
+    assert after(store, WAIT, {**host, "addr": store["rs1"]}) is None
     reload = {**load, "rs1": store["rs1"]}
     assert "load host memory that an earlier command may still be storing" in after(store, reload)
-    assert after(store, fence, reload) is None
+    assert after(store, WAIT, reload) is None
 
 
 @pytest.mark.parametrize("narrow", [0, 1])
@@ -201,7 +201,7 @@ def test_a_region_proves_its_device_work_by_loaded_rows():
     pitch = move(CONFIG, 0) | {"rs1": 2, "rs2": 64}
     full = OVERWRITE | 1 << 29
     written = {"op": "device_store", "pc": 0, "addr": output["address"], "size": 1024}
-    events = [reads(64), pitch, move(MVIN, full), move(MVOUT, full, rs1=output["address"]), written, {"op": "fence", "pc": 0}]
+    events = [reads(64), pitch, move(MVIN, full), move(MVOUT, full, rs1=output["address"]), written, WAIT]
 
     def flow(*events, loads):
         return product_flow(DESIGN, rtlchecks.Trace("p", [output], list(events), True), loads=loads)

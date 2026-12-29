@@ -56,10 +56,10 @@ def test_a_path_that_the_sandbox_refuses_is_recorded_and_harmless():
         asked.append(paths)
         return {"/x/a.md", "/x/b.json"}
 
-    found = audit([_ran(command, "")], ["/x/a.md", "/x/b.json", "/x/c"], refused)
+    found = audit([_cmd(command)], ["/x/a.md", "/x/b.json", "/x/c"], refused)
     assert found.clean and asked == [["/x/a.md", "/x/b.json"]]
     assert [(hit["pattern"], hit["refused"]) for hit in found.to_dict()["hits"]] == [("/x/a.md", True), ("/x/b.json", True)]
-    partly = audit([_ran(command, "")], ["/x/a.md", "/x/b.json"], lambda paths: {"/x/a.md"})
+    partly = audit([_cmd(command)], ["/x/a.md", "/x/b.json"], lambda paths: {"/x/a.md"})
     assert [hit.pattern for hit in partly.hits if not hit.refused] == ["/x/b.json"] and not partly.clean
 
 

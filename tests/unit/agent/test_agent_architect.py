@@ -566,7 +566,6 @@ def operator_check(tmp_path, functional, monkeypatch):
     config, support = functional
     bundle = support / "programs"
     for directory, names in ((bundle, "abc"), (tmp_path / "draw/programs", "xyz")):
-        directory.mkdir(parents=True, exist_ok=True)
         (directory / "bundle.json").write_text(json.dumps({"programs": [{"name": name, "slow": name == "b"} for name in names]}))
     arch = Architect(config, runners={"author": ScriptedRunner(config.workspace, [])})
     arch.run_dir.mkdir()

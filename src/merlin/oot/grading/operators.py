@@ -28,9 +28,7 @@ ABSOLUTE, RELATIVE = 1e-5, 1e-4  # Of a CPU float. PyTorch and the C library rou
 def check_operators(repo, derived, core, out, *, device=None, design=None, sims=None, unpinned=False, sandbox=False,
                     jobs=None, timeout_s=600.0) -> dict:
     """One row for each operation of the ``core`` suite, and for each side a program whose corrupted reference must fail.
-    The compiler's code must not grow with the tensor (:mod:`merlin.oot.grading.code_growth`).
-
-    ``device`` names the operations of the device, by default those that the derived suite covers. ``sandbox`` hides both
+    The compiler's code must not grow with the tensor (:mod:`merlin.oot.grading.code_growth`). ``sandbox`` hides both
     suites from the compiler."""
     derived, core, out = (Path(path).resolve() for path in (derived, core, out))
     if out.exists() and any(out.iterdir()):
@@ -68,8 +66,8 @@ def check_operators(repo, derived, core, out, *, device=None, design=None, sims=
     rows = []
     for row in operators:
         if cases := covered.get(row["overload"]):
-            failed = [f"{name or 'not in the bundle'}: {problem}" for name, problem in
-                      ((name, refusal or problems[name]) for name, refusal in cases) if problem]
+            failed = [f"{name or 'not in the bundle'}: {problem}" for name, refusal in cases
+                      if (problem := refusal or problems[name])]
             rows.append({"operation": row["overload"], "side": "device", "programs": len(cases), "failed": failed})
         else:
             rows.append({"operation": row["overload"], "side": "cpu", "programs": 1, "program": row.get("program"),
@@ -86,10 +84,9 @@ def check_operators(repo, derived, core, out, *, device=None, design=None, sims=
         controls["device"] = on_device(bundle, {right}, out / "control-device/run")[right]
     if right := next((row["program"] for row in cpu if not row["failed"] and _compared(core / "programs", row["program"])), None):
         controls["cpu"] = on_cpu(right, out / "control-cpu", corrupt=True)
-    sides = {row["side"] for row in rows}
     checks = [{"name": f"corrupted reference on the {side}", "passed": _by_value(controls.get(side) or ""),
                "detail": controls.get(side) or ("it passed" if side in controls else "no passing program to corrupt")}
-              for side in sorted(sides)]
+              for side in sorted({row["side"] for row in rows})]
     passed = sum(not row["failed"] for row in rows)
     result = {"passed": passed == len(rows) and all(check["passed"] for check in checks)
               and not any(growth.values()), "operations": len(rows),
@@ -177,7 +174,7 @@ def difference(actual, expected, *, values=True):
 def table(result) -> str:
     """One line for each operation, then the controls and the total."""
     width = max(len(row["operation"]) for row in result["rows"])
-    lines = [f"{row['operation']:<{width}}  {row['side']:<6}  {len(row['failed']) and 'FAIL' or 'pass'}"
+    lines = [f"{row['operation']:<{width}}  {row['side']:<6}  {'FAIL' if row['failed'] else 'pass'}"
              f"  {row['programs'] - len(row['failed'])}/{row['programs']} programs"
              + (f"  {row['failed'][0][:200]}" if row["failed"] else "") for row in result["rows"]]
     lines += [f"{check['name']}: {'fails, as it must' if check['passed'] else 'NOT DETECTED, ' + check['detail']}"

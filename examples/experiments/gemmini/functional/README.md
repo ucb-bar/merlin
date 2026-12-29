@@ -4,7 +4,7 @@ The repository holds no finished Gemmini compiler. An agent writes one from an e
 
 1. Install Merlin, LLVM and the simulators as in the [main README](../../../../README.md). Set `MERLIN_EXT_CHIPYARD`, `MERLIN_MLIR_INSTALL` and `MERLIN_EXT_SPIKE_TIMING`. Point `MERLIN_M2M_DIR` at a checkout of the `model2mlir-frontend` commit in [sources.lock.json](../../../../sources.lock.json). Install and log in to the author's command line tool.
 
-   Spike's Gemmini model needs [a rounding fix](../../../designs/gemmini/sims/libgemmini-rounding.patch). Apply it before you build the model, then pin your own builds. A run refuses to grade with a build that is not pinned. Keep the changed pins out of shared commits.
+   Apply [the rounding fix](../../../designs/gemmini/sims/README.md#what-a-host-sets) before you build Spike's Gemmini model, then pin your own builds. A run refuses to grade with a build that is not pinned. Keep the changed pins out of shared commits.
 
    ```sh
    patch -d "$SPIKE_TIMING/examples/gemmini" -p1 < examples/designs/gemmini/sims/libgemmini-rounding.patch
@@ -51,15 +51,13 @@ The repository holds no finished Gemmini compiler. An agent writes one from an e
      --limit-host-work --limit-code-growth --exact-float --timeout 600 --sandbox
    ```
 
-5. Check every core ATen operation. The compiler runs its operations on Gemmini, and Merlin compiles the others for the CPU. `--sandbox` hides the expected results from the compiler. Add `--device FILE` to choose which operations belong to Gemmini.
+5. Check every core ATen operation. The compiler runs its operations on Gemmini, and Merlin compiles the others for the CPU. [Test generation](../../../../src/merlin/testgen/README.md#check-every-core-aten-operation) explains the check.
 
    ```sh
    merlin design core --overload aten._fft_c2r.default --out "$WORK/core"
    merlin oot check-operators "$WORK/compiler" --design examples/designs/gemmini --derived "$WORK/derived" \
      --core "$WORK/core" --out "$WORK/check" --sandbox
    ```
-
-[Test generation](../../../../src/merlin/testgen/README.md) explains the operator check.
 
 ## What the tiers check
 
@@ -71,4 +69,4 @@ The repository holds no finished Gemmini compiler. An agent writes one from an e
 | Command order | Read the commands that each program issues on functional Spike. Fail a program that breaks an order, fence or local-address rule, even if its result is right. |
 | Code growth | Compile one computation for each accepted form and region row at two sizes. Fail the compiler if the code grows more than the limit in [code_growth.py](../../../../src/merlin/oot/grading/code_growth.py). |
 
-The `operators-rtl` tier runs the derived programs on Verilator, where the order of commands matters. A binary that passed is not simulated again in the same run. It leaves out the programs above its `--max-macs` limit and those that the derivation marks `slow`, and its verdict lists them under `larger_phases`. The limit counts loop steps and tensor elements. The programs above the limit can simulate for hours, and the `operators` tier runs them on Spike.
+The `operators-rtl` tier runs the derived programs on Verilator, where the order of commands matters. A binary that passed is not simulated again in the same run. Programs that can simulate for hours run only on Spike: those above `--max-macs`, which counts loop steps and tensor elements, and those that the derivation marks `slow`. The verdict lists them under `larger_phases`.

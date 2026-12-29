@@ -255,17 +255,28 @@ def _call(overload, arguments, values):
                 tuple((a.name, _freeze(v)) for a, v in zip(arguments[split:], values[split:], strict=True)))
 
 
+def _arguments(call):
+    """The schema's arguments and the value of each one, given or by default."""
+    arguments = resolve(call.overload)._schema.arguments
+    given = dict(zip((a.name for a in arguments), call.args, strict=False)) | dict(call.kwargs)
+    return arguments, [given.get(a.name, a.default_value) for a in arguments]
+
+
+def _with_argument(call, place, value):
+    arguments, values = _arguments(call)
+    return _call(call.overload, arguments, [*values[:place], value, *values[place+1:]])
+
+
 def variants(call, result_dtypes):
     """The same call with one option changed, or with one of several tensors a constant index map or mask."""
-    arguments = resolve(call.overload)._schema.arguments
-    values, shapes = [*call.args, *(v for _, v in call.kwargs)], [s.shape for s in call.slots()]
-    for i, argument in enumerate(arguments):
+    shapes = [s.shape for s in call.slots()]
+    for i, (argument, value) in enumerate(zip(*_arguments(call), strict=True)):
         if argument.has_default_value():
-            for value in _values(argument, shapes, result_dtypes)[1:]:
-                yield _call(call.overload, arguments, [*values[:i], value, *values[i+1:]])
-        elif isinstance(values[i], Slot) and len(shapes) > 1:
+            for other in _values(argument, shapes, result_dtypes)[1:]:
+                yield _with_argument(call, i, other)
+        elif isinstance(value, Slot) and len(shapes) > 1:
             for role in CONSTANTS:
-                yield _call(call.overload, arguments, [*values[:i], replace(values[i], role=role), *values[i+1:]])
+                yield _with_argument(call, i, replace(value, role=role))
 
 
 def widened(call, result_types=()):
@@ -285,15 +296,11 @@ def widened(call, result_types=()):
 
 def rescaled(call, scalars=CLASSES):
     """``(argument, scalar, call)`` for each number argument, given or by default, which each scalar replaces."""
-    arguments = resolve(call.overload)._schema.arguments
-    given = dict(zip((a.name for a in arguments), call.args, strict=False)) | dict(call.kwargs)
-    values = [given.get(a.name, a.default_value) for a in arguments]
-    for i, argument in enumerate(arguments):
-        number = str(argument.real_type) in ("number", "Optional[number]")
-        if number and (argument.name in given or values[i] is not None):
+    for i, (argument, value) in enumerate(zip(*_arguments(call), strict=True)):
+        given = value is not None or i < len(call.args) or argument.name in dict(call.kwargs)
+        if given and str(argument.real_type) in ("number", "Optional[number]"):
             for scalar in scalars:
-                changed_values = [*values[:i], scalar, *values[i + 1:]]
-                yield argument.name, scalar, replace(_call(call.overload, arguments, changed_values), source="scalar")
+                yield argument.name, scalar, replace(_with_argument(call, i, scalar), source="scalar")
 
 
 def optioned(call, dtype):
@@ -302,68 +309,58 @@ def optioned(call, dtype):
     A flag is flipped, a number that replaces a computed one is left out, a result type becomes ``dtype``, and a tensor
     that may be absent is present.
     """
-    arguments = resolve(call.overload)._schema.arguments
-    given = dict(zip((a.name for a in arguments), call.args, strict=False)) | dict(call.kwargs)
-    values = [given.get(a.name, a.default_value) for a in arguments]
     extents = sorted({size for slot in call.slots() for size in slot.shape})
-    for i, argument in enumerate(arguments):
-        kind, value = str(argument.real_type), values[i]
+    for i, (argument, value) in enumerate(zip(*_arguments(call), strict=True)):
+        kind = str(argument.real_type)
         others = [not value] if kind == "bool" else []
         if kind.startswith("Optional["):
             others = [None] if value is not None else {
                 "Optional[ScalarType]": [dtype], "Optional[Tensor]": [Slot((n,)) for n in extents]}.get(kind, [])
         for other in others:
-            yield argument.name, replace(_call(call.overload, arguments, [*values[:i], other, *values[i+1:]]), source="option")
+            yield argument.name, replace(_with_argument(call, i, other), source="option")
 
 
 def told_apart(call, accepts, rng=None, only=None):
     """The same call with other integers wherever a lowering could ignore or swap them unnoticed.
 
-    An integer at zero or at its default gets another value, and a list with equal entries gets different ones, as far as
-    ``accepts`` allows. An integer that has to divide an axis, like a number of groups, also makes that axis longer. One
-    that moves a smaller tensor inside a larger one, like a start, also makes an axis shorter. Integers that have to add
-    up to an axis, like the sizes of a split, also change its length.
-    An integer that an earlier call of this function set to one, as a power, gets a larger value.
+    An integer at zero or at its default gets another value, and so does one that an earlier call of this function set to
+    one, as a power. A list with equal entries gets different ones. An axis changes with a number of groups that divides
+    it, a start that moves a smaller tensor inside it, or split sizes that add up to it. ``accepts`` limits all changes.
     With ``rng`` the values are random, and so are lists of any length. ``only`` changes that argument alone, or only the
     ``shape`` of the tensors.
     """
-    arguments = resolve(call.overload)._schema.arguments
-    given = dict(zip((a.name for a in arguments), call.args, strict=False)) | dict(call.kwargs)
-    values = [given.get(a.name, a.default_value) for a in arguments]
+    arguments, values = _arguments(call)
     rank, lists, again = max(call.rank(), 1), 0, call.source == "told"
     for i, argument in enumerate(arguments):
         if only in (None, argument.name):
             value = None if again and values[i] == 1 and not argument.has_default_value() else values[i]
             for choice in _telling_values(argument, value, rank, rng, i, lists):
-                trial = _call(call.overload, arguments, [*values[:i], choice, *values[i+1:]])
+                trial = _with_argument(call, i, choice)
                 trials = [trial, *(_fitted(trial, choice) if type(choice) is int and choice > 0 else ()),
                           *([_refilled(trial, sum(values[i]), sum(choice))] if type(choice) is tuple and values[i] else ())]
                 if (found := next(filter(accepts, trials), None)) is not None:
                     call = replace(found, source="told", seed=call.seed)
-                    values = [*call.args, *(v for _, v in call.kwargs)]
+                    _, values = _arguments(call)
                     break
         lists += str(argument.real_type) == "List[int]"
     if not rng and only in (None, "shape"):
-        for trial in _uneven(call):
-            if accepts(trial := trial(call)):
+        for index, shape in _uneven([slot.shape for slot in call.slots()]):
+            trial = _reshaped(call, [shape if i == index else slot.shape for i, slot in enumerate(call.slots())])
+            if accepts(trial):
                 call = replace(trial, source="told")
     return call
 
 
-def _uneven(call):
-    """Changes of one tensor: a window or image with two different sides, a window smaller than its image, and a second
-    operand that repeats its only row."""
-    def reshaped(index, shape):
-        return lambda call: _reshaped(call, [shape if i == index else s.shape for i, s in enumerate(call.slots())])
-
-    shapes = [slot.shape for slot in call.slots()]
+def _uneven(shapes):
+    """Other shapes of one tensor: a window or image with two different sides, a window smaller than its image, and a
+    second operand that repeats its only row."""
     for i, shape in enumerate(shapes):
         if len(shape) > 3 and shape[-2] == shape[-1] > 2:
-            yield reshaped(i, (*shape[:-2], shape[-2] - 1, shape[-1]))
+            yield i, (*shape[:-2], shape[-2] - 1, shape[-1])
         if i and len(shape) > 2 and shape[2:] == shapes[0][2:] and min(shape[2:]) > 3:
-            yield reshaped(i, (*shape[:2], *(max(size // 2 - axis, 1) for axis, size in enumerate(shape[2:]))))
+            yield i, (*shape[:2], *(max(size // 2 - axis, 1) for axis, size in enumerate(shape[2:])))
         if i and len(shape) > 1 and shape == shapes[0]:
-            yield reshaped(i, shape[-1:])
+            yield i, shape[-1:]
 
 
 def _telling_values(argument, value, rank, rng, place, lists):
@@ -414,10 +411,8 @@ def _refilled(call, total, other):
 
 def changed(call, other):
     """The names of the arguments that differ between two calls of one overload, and ``shape`` if a tensor's shape does."""
-    arguments = resolve(call.overload)._schema.arguments
-    given, wanted = (dict(zip((a.name for a in arguments), c.args, strict=False)) | dict(c.kwargs) for c in (call, other))
-    names = [a.name for a in arguments if str(a.real_type) not in TENSORS
-             and given.get(a.name, _freeze(a.default_value)) != wanted.get(a.name, _freeze(a.default_value))]
+    names = [a.name for a, given, wanted in zip(*_arguments(call), _arguments(other)[1], strict=True)
+             if str(a.real_type) not in TENSORS and _freeze(given) != _freeze(wanted)]
     return names + ["shape"] * ([s.shape for s in call.slots()] != [s.shape for s in other.slots()])
 
 
@@ -461,7 +456,7 @@ def resized(call, sizes):
 def fitted(call, dtype, shape):
     """The same call resized so that its one matrix result holds a tensor of ``shape`` row by row, or None."""
     def results(call):
-        return [result for result, _ in accept(call, (dtype,), Counter()).get(dtype, ())]
+        return [result for result, _ in accept(call, (dtype,)).get(dtype, ())]
 
     found, wanted = results(call), (math.prod(shape[:-1]), *shape[-1:])
     if len(found) != 1 or not len(found[0]) == len(wanted) == 2:
@@ -555,9 +550,9 @@ def _signature(result):
     return tuple((tuple(v.shape), v.dtype) for v in values)
 
 
-def accept(call, dtypes, refusals):
+def accept(call, dtypes, refusals=None):
     """Result signatures by input type, for the types whose abstract kernel returns nonempty strided tensors."""
-    accepted = {}
+    accepted, refusals = {}, Counter() if refusals is None else refusals
     for dtype in dtypes:
         try:
             with warnings.catch_warnings(), torch.no_grad():
@@ -586,7 +581,7 @@ def elements(call, dtype):
 
 def runs(call, dtypes):
     """Whether PyTorch executes the call for one of the types. An abstract kernel accepts shapes that a real one refuses."""
-    for dtype in accept(call, dtypes, Counter()):
+    for dtype in accept(call, dtypes):
         try:
             with warnings.catch_warnings(), torch.no_grad():
                 warnings.simplefilter("ignore")
@@ -855,9 +850,9 @@ class Witness(torch.nn.Module):
 
 def window_of(call):
     """The window product that a call computes, read from its schema's argument names, or None."""
-    arguments = resolve(call.overload)._schema.arguments
+    arguments, values = _arguments(call)
+    given = {argument.name: value for argument, value in zip(arguments, values, strict=True)}
     names = [argument.name for argument in arguments]
-    given = {a.name: a.default_value for a in arguments} | dict(zip(names, call.args, strict=False)) | dict(call.kwargs)
     if names[:6] != WINDOW or set(names[6:]) - {"groups", "transposed", "output_padding"} or given.get("transposed"):
         return None
     image, weights = given["input"].shape, given["weight"].shape

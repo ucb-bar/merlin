@@ -62,6 +62,16 @@ def imported(function, *shapes, dtype="int8"):
     return convert(Program(), tuple(torch.ones(shape, dtype=getattr(torch, dtype)) for shape in shapes)).mlir_text
 
 
+def assert_one_verified_dispatch(source, row):
+    result = place(source)
+    dispatch, = regions(result)
+    assert dispatch.mapping == row
+    assert verify(ir.parse(result.text), [GEMMINI]) == {
+        "dispatches": {"gemmini": 1}, "contractions": {"gemmini": 0}, "host_ops": 0}
+    assert_same_values(result, source, random_inputs(source))
+    return result
+
+
 @pytest.mark.parametrize("function,shapes,row,exit", [
     (lambda t, x: x.sum(1, dtype=t.int32), [(6, 5)], "accumulate", "raw"),
     (lambda t, x: x.cumsum(0, dtype=t.int32), [(6, 5)], "accumulate", "raw"),
@@ -78,15 +88,9 @@ def imported(function, *shapes, dtype="int8"):
     (lambda t, x: t.full((2, 3), 7, dtype=t.int8), [(1,)], "transfer", "copy"),
 ], ids=["sum", "cumsum", "slice", "permute", "cat", "scaled_add", "view", "product", "large_factor", "least_factor", "many_copies", "full"])
 def test_an_imported_linear_program_becomes_one_verified_dispatch(function, shapes, row, exit):
-    source = imported(function, *shapes)
-    result = place(source)
-    dispatch, = regions(result)
-    assert dispatch.mapping == row
+    result = assert_one_verified_dispatch(imported(function, *shapes), row)
     site, = result.placement["sites"]
     assert (site["kind"], site["alternatives"][1]["exit"]) == ("region", exit)
-    assert verify(ir.parse(result.text), [GEMMINI]) == {"dispatches": {"gemmini": 1}, "contractions": {"gemmini": 0},
-                                                       "host_ops": 0}
-    assert_same_values(result, source, random_inputs(source))
 
 
 @pytest.mark.parametrize("function,row", [
@@ -95,13 +99,7 @@ def test_an_imported_linear_program_becomes_one_verified_dispatch(function, shap
     (lambda t, x: x * 3, "weighted"),
 ], ids=["sum", "cumsum", "scaled"])
 def test_a_sum_of_bools_becomes_one_verified_dispatch(function, row):
-    source = imported(function, (6, 5), dtype="bool")
-    result = place(source)
-    assert verify(ir.parse(result.text), [GEMMINI]) == {
-        "dispatches": {"gemmini": 1}, "contractions": {"gemmini": 0}, "host_ops": 0}
-    dispatch, = regions(result)
-    assert dispatch.mapping == row
-    assert_same_values(result, source, random_inputs(source))
+    assert_one_verified_dispatch(imported(function, (6, 5), dtype="bool"), row)
 
 
 @pytest.mark.parametrize("function,shapes", [
