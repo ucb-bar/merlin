@@ -37,6 +37,42 @@ def test_exported_linear_uses_live_inputs_and_pads_all_three_axes(mapping):
         rewrite(other, quantizer)
 
 
+@pytest.mark.parametrize("mapping, recipe", [("mxu0_matmul", "tensor"), ("mxu1_matmul", "tile_dynamic")])
+def test_batched_products_preserve_heads_and_live_operands(mapping, recipe):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    from merlin.compiler.quantization.torchao import module_quantizer
+
+    class Projections(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(3, 4)
+            with torch.no_grad():
+                self.linear.weight.copy_(torch.eye(4, 3))
+                self.linear.bias.fill_(0.5)
+
+        def forward(self, x, y):
+            return self.linear(x), torch.bmm(x, y), torch.matmul(x[None], y[:1])
+
+    design = load_design(ATLAS)
+    for view in (design.software, design.numerics, design.isa, design.application, design.configuration):
+        view["target"] = "quartz"
+    model = Projections()
+    x = torch.stack((torch.ones(5, 3), -torch.ones(5, 3)))
+    y = torch.stack((torch.eye(3, 4), torch.eye(3, 4) * 16))
+    source = torch.export.export(model, (x, y))
+    quantizer = module_quantizer(design, mapping, source, (x, y), variant=recipe)
+    graph, _ = rewrite(source, quantizer)
+    deployed = torch.export.export(graph, (x, y))
+    assert sum(node.target == torch.ops.merlin_contract.tile.default for node in deployed.graph.nodes) == 5
+    for args in ((x, y), (-x * 8, -y / 2)):
+        for actual, expected in zip(deployed.module()(*args), model(*args), strict=True):
+            assert torch.equal(actual, expected)
+    with pytest.raises(ValueError, match="same operand shapes"):
+        rewrite(torch.export.export(model, (x[:1], y[:1])), quantizer)
+
+
 def test_atlas_torchao_rule_checks_hardware_domain():
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
