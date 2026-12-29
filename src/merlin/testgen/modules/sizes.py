@@ -1,7 +1,4 @@
-"""One input shape per module or a sweep over the three axes of a product.
-
-Adapted from Graham Anderson, feat/compiler-from-spec at 14cb00f0ff.
-"""
+"""One input shape per module or a sweep over the three axes of a product."""
 
 from __future__ import annotations
 

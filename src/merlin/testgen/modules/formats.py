@@ -1,8 +1,6 @@
 """PyTorch source probes use the product operand and vector storage formats.
 The integer scales are fixture choices. FP8 casts do not simulate block scaling.
 Placement and numerical agreement are measured separately by qualification.
-
-Adapted from Graham Anderson, feat/compiler-from-spec at 14cb00f0ff.
 """
 
 from __future__ import annotations
@@ -17,15 +15,18 @@ STORED = {"i8": torch.int8, "i32": torch.int32, "f8E4M3FN": torch.float8_e4m3fn,
 LARGEST_FP8 = 448
 PER_ONE = 32            # the int8 number that stands for 1
 AFTER_PRODUCT = 2.0**-7         # the scale of an int32 number, such as a sum of products, that is multiplied again
-PRODUCTS = {"matmul", "__matmul__", "__rmatmul__", "linalg_matmul", "mm", "linear", "conv1d", "conv2d", "inner", "tensordot"}
+PRODUCTS = {"matmul", "__matmul__", "__rmatmul__", "linalg_matmul", "mm", "bmm", "linear", "conv1d", "conv2d", "inner", "tensordot"}
 POOLED = {"max_pool1d", "max_pool2d", "_max_pool1d", "_max_pool2d"}
 TURNED = {"transpose", "t", "permute"}
 
 
 @dataclass(frozen=True)
 class Formats:
+    """The formats of a product. ``admitted`` has the ranges of FP8 codes that it takes, if the design limits them."""
+
     operand: str        # MLIR types
     vector: str
+    admitted: tuple = ()
 
     @property
     def integer(self):
@@ -38,7 +39,13 @@ class Formats:
         if self.integer:
             narrow = torch.clamp(torch.round(value * PER_ONE), -128, 127)
             return (narrow if kind == self.operand else narrow / AFTER_PRODUCT).to(STORED[kind])
-        return torch.clamp(value, -LARGEST_FP8, LARGEST_FP8).to(STORED[kind]) if kind == self.operand else value.to(STORED[kind])
+        if kind != self.operand:
+            return value.to(STORED[kind])
+        narrow = torch.clamp(value, -LARGEST_FP8, LARGEST_FP8).to(STORED[kind])
+        if self.admitted:
+            codes = narrow.view(torch.uint8)
+            codes[~sum((codes >= low) & (codes <= high) for low, high in self.admitted).bool()] = 0
+        return narrow
 
     def narrow(self, value):
         """The same number in the format ``operand``."""

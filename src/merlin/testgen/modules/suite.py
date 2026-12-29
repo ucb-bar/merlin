@@ -1,12 +1,21 @@
-"""Generate a repeatable workload per module and check its actual pre-OOT placement."""
+"""Generate a repeatable workload per module and check its actual pre-OOT placement.
+
+The design decides what a module tests: its products give the sizes and formats, and placement compares each computation with
+the operations that it declares. Every matmul mapping that is not excluded gets a run of ``PRODUCT``, a module that is nothing
+but one matmul, in which placement cannot choose another one.
+The report says for every mapping whether a checked program placed it.
+"""
 
 import json
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.contracts.isa.policy import forbidden, instruction_uses
 from merlin.contracts.numerics.arithmetic import floating, signed
 from merlin.testgen.qualification.operations import catalog
+
+PRODUCT = "matmul_edges"
 
 
 def profiles(design, table):
@@ -31,6 +40,8 @@ def profiles(design, table):
             missing[name] = "no source module recipe for this format pair"
             continue
         usable[name] = {"mkn": list(op["geometry"]), "operand": operand, "vector": vector}
+        if codes := design.reduction_policy(name).get("encoding", {}).get("admitted_codes"):
+            usable[name]["admitted"] = codes
     return usable, missing
 
 
@@ -41,8 +52,21 @@ def _workload(folder, name, profile, seed, sweep, files):
         'schema = "m2m.workload"\nname = "module_tests"\nentry = "model:build"\n'
         f'seed = {seed}\n\n[params]\nnames = {json.dumps([name])}\nmkn = {json.dumps(profile["mkn"])}\n'
         f'sweep = {json.dumps(sweep)}\nfiles = {json.dumps(files)}\n\n[params.formats]\n'
-        f'operand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\n'
+        f'operand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\nadmitted = {json.dumps(profile.get("admitted", []))}\n'
     )
+
+
+def _coverage(mappings, missing, results):
+    """What the checked programs did with each mapping. An ``offered`` one fits a program, but placement chose another one."""
+    placed, offered = defaultdict(Counter), defaultdict(set)
+    for module, row in results:
+        for name in row["candidates"]:
+            offered[name].add(module)
+        for name, count in row["placements"].items():
+            placed[name][module] += count
+    return {name: {"modules": sorted(placed[name] or offered[name]), "dispatches": placed[name].total(), "status":
+                   "excluded" if name in missing else "placed" if placed[name] else "offered" if offered[name] else "untested"}
+            for name in mappings}
 
 
 def _failure(row):
@@ -52,6 +76,10 @@ def _failure(row):
         return "rewrite check failed"
     if not row["interface_check"]["ok"]:
         return "final interface check failed"
+    if above := [error for error in row.get("device_arithmetic", ()) if not error["ok"]]:
+        return "above the error limit of the design: " + ", ".join(
+            f"{error['mapping']} {error['tile_rel_l2']:.4g} > {error['maximum']}" if error["same_nonfinite"]
+            else f"{error['mapping']} has other infinities or NaNs" for error in above)
     return "source output outside tolerance"
 
 
@@ -82,39 +110,44 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
     out = Path(out)
     out.mkdir(parents=True)
     write_pretty_json(out / "operations.json", table)
-    rows = {}
+    runs = {name: (name, mapping if name == PRODUCT else None) for name in names}
+    if PRODUCT in names:
+        runs |= {f"{PRODUCT}_{other}": (PRODUCT, other) for other in sorted(available.keys() - {mapping})}
+    rows, results = {}, []
     report = {
         "schema": "merlin.module_tests.v1", "design_sha256": design.sha256, "seed": seed,
         "source_profile": profile, "profile_mapping": mapping, "available_profiles": available, "tolerance": tolerance,
         "unavailable": missing, "sweep": sweep, "modules": rows, "device_execution": "unmeasured",
-        "scope": "source storage formats and pre-OOT placement only; no block scale simulation",
+        "scope": "pre-OOT placement and the arithmetic of the specification; no simulator",
         "requested": names, "torch": str(torch.__version__),
         "library_sha256": {name: sha256_file(Path(__file__).with_name(name))
                            for name in ("library.py", "formats.py", "sizes.py")},
         "files": {path: sha256_file(Path(path)) for path in files},
     }
-    for name in names:
+    for name, (module, product) in runs.items():
         folder = out / name
         folder.mkdir()
         workload = folder / "workload"
-        _workload(workload, name, profile, seed, sweep, files)
+        _workload(workload, module, available[product or mapping], seed, sweep, files)
         stage = "capture"
         try:
             bundle = capture(workload, format="as_authored", out=folder / "bundle", keep_exports=True, emit_fx=True)
             stage = "qualification"
             checked = qualify(design, bundle, folder / stage, elements={"bf16", "f8E4M3FN"},
-                              repository=compiler, tolerance=tolerance)
+                              repository=compiler, tolerance=tolerance, product=product)
             rows[name] = {key: checked[key] for key in (
                 "programs", "checked", "exact_outputs", "checked_with_dispatch", "checked_placements",
                 "without_checked_dispatch", "refused")}
             programs = json.loads((folder / stage / "programs.json").read_text())
+            results += [(module, programs[program]) for program in checked["checked_programs"]]
             rows[name]["failures"] = {
                 program: _failure(row)
                 for program, row in programs.items() if program not in checked["checked_programs"]
             }
         except (ValueError, RuntimeError, NotImplementedError) as exc:
             rows[name] = {"stage": stage, "refusal": f"{type(exc).__name__}: {exc}"}
-        report["complete"] = len(rows) == len(names)
+        report["complete"] = len(rows) == len(runs)
+        report["operations"] = _coverage(table["mappings"], missing, results)
         report["summary"] = {
             "module_refusals": sum("refusal" in row for row in rows.values()),
             **{field: sum(row.get(field, 0) for row in rows.values())

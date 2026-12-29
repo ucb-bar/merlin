@@ -71,7 +71,7 @@ def catalog(design):
     for key, form in forms.items():
         name = key.partition(".")[0]
         form["mappings"] = sorted(by_instruction.get(name, ()))
-        form["effects"] = sorted({out["operation"] or "unknown"
+        form["effects"] = sorted({out["operation"] or out["identity"] or "unknown"
                                   for eq in form["equations"] for out in eq["outputs"]})
         if controller := design.isa.get("controllers", {}).get(name):
             form["controller"] = controller

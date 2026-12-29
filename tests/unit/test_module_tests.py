@@ -7,7 +7,7 @@ import pytest
 from merlin.common.paths import repo_root
 from merlin.contracts import load_design
 from merlin.testgen.modules.sizes import around
-from merlin.testgen.modules.suite import profiles
+from merlin.testgen.modules.suite import _coverage, profiles
 from merlin.testgen.qualification.operations import catalog
 from merlin.testgen.workload.study_geometry import AXES, landmarks
 from tests.assertions import raises
@@ -62,6 +62,13 @@ def test_extension_registration_is_local_and_rejects_duplicates(tmp_path):
     with raises(ValueError, contains="two modules with the name my_layer"):
         registry([extension, extension])
     assert "my_layer" not in registry([])
+
+
+def test_every_mapping_has_a_status():
+    checked = [("m", {"placements": {"used": 1}, "candidates": ["used", "passed_over"]})]
+    report = _coverage(["used", "passed_over", "not_found", "no_format"], {"no_format": "no recipe"}, checked)
+    assert {name: (row["status"], row["modules"]) for name, row in report.items()} == {
+        "used": ("placed", ["m"]), "passed_over": ("offered", ["m"]), "not_found": ("untested", []), "no_format": ("excluded", [])}
 
 
 def test_seed_is_independent_of_module_selection():

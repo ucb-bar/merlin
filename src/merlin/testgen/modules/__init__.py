@@ -1,1 +1,1 @@
-"""Graham Anderson's PyTorch test modules, adapted to Merlin's six-view design contracts."""
+"""PyTorch test modules for the operations and formats that a design declares."""
