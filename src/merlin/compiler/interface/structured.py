@@ -7,15 +7,18 @@ from math import prod
 
 from xdsl.dialects import arith, math, tensor
 from xdsl.dialects.builtin import (
-    AffineMapAttr, ArrayAttr, DenseIntOrFPElementsAttr, DictionaryAttr, FloatAttr, IntegerAttr, StringAttr, TensorType, f32, i8, i32, i64,
+    AffineMapAttr, ArrayAttr, DenseArrayBase, DenseIntOrFPElementsAttr, DictionaryAttr, FloatAttr, IntegerAttr, StringAttr, TensorType,
+    f32, i8, i32, i64,
 )
 from xdsl.dialects.linalg.attrs import IteratorTypeAttr
-from xdsl.dialects.linalg.ops import GenericOp, YieldOp
+from xdsl.dialects.linalg.ops import GenericOp, MatmulOp, TransposeOp, YieldOp
 from xdsl.ir import Block, Region
 from xdsl.ir.affine import AffineExpr, AffineMap
 
-from merlin.compiler.discovery.contraction import _CutRefused, _accumulator_consumer, _scaled_exit
+from merlin.compiler.discovery.contraction import _CutRefused, _accumulator_consumer, _scaled_exit, float_factors, rounded_product
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.moves import cast_loop, casts, swaps
+from merlin.compiler.interface.tiles import product_formats
 from merlin.compiler.interface.window import attributes, decode_geometry
 from merlin.contracts.numerics.readout import GroupedScale, scale_values
 
@@ -26,6 +29,15 @@ class Product:
     scale: float | GroupedScale | None
     relu: bool
     bias: int | None = None
+
+
+@dataclass(frozen=True)
+class FloatProduct(Product):
+    """A product of short floats, with its sums rounded to the format of the result. The device rounds where its design says.
+
+    With ``transposed``, the dispatch holds the second factor by its other axis, as the mapping loads it."""
+
+    transposed: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,6 +64,36 @@ def signed_dot(block, lhs, rhs):
     init = _zero(block, (*shape[:-1], rhs.type.get_shape()[-1]), i32)
     return _signed_reduction(block, lhs, rhs, init, [(*batch, m, k), (*batch, k, n), (*batch, m, n)],
                              parallel=len(shape), reduction=1)
+
+
+def float_dot(block, lhs, rhs, element, *, transposed):
+    """Build a rank-two or batched product of short floats. Its FP32 sums are rounded once, to ``element``."""
+    shape = lhs.type.get_shape()
+    if transposed:
+        *batch, columns, depth = rhs.type.get_shape()
+        empty = tensor.EmptyOp([], TensorType(rhs.type.element_type, (*batch, depth, columns)))
+        order = DenseArrayBase.from_list(i64, [*range(len(batch)), len(batch) + 1, len(batch)])
+        block.add_ops([empty, turned := TransposeOp(rhs, empty.tensor, order, empty.tensor.type)])
+        rhs = turned.results[0]
+    wide = []
+    for value in (lhs, rhs):
+        block.add_ops(ops := cast_loop(value, arith.ExtFOp, f32))
+        wide.append(ops[-1].results[0])
+    zero = arith.ConstantOp(FloatAttr(0.0, f32))
+    init = tensor.SplatOp(zero.result, [], TensorType(f32, (*shape[:-1], rhs.type.get_shape()[-1])))
+    if len(shape) == 2:
+        dot = MatmulOp(wide, [init.result], [init.result.type])
+    else:
+        body, d = Block(arg_types=[f32] * 3), AffineExpr.dimension
+        product = arith.MulfOp(*body.args[:2])
+        added = arith.AddfOp(product, body.args[2])
+        body.add_ops([product, added, YieldOp(added.result)])
+        maps = [AffineMapAttr(AffineMap(4, 0, tuple(map(d, axes)))) for axes in ((0, 1, 3), (0, 3, 2), (0, 1, 2))]
+        dot = GenericOp(wide, [init.result], Region(body), maps,
+                        [IteratorTypeAttr.parallel()] * 3 + [IteratorTypeAttr.reduction()], [init.result.type])
+    rounded = cast_loop(dot.results[0], arith.TruncFOp, element)
+    block.add_ops([zero, init, dot, *rounded])
+    return rounded[-1].results[0]
 
 
 def _signed_reduction(block, lhs, rhs, init, maps, *, parallel, reduction):
@@ -281,6 +323,9 @@ def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
     by_output = {}
     outputs = tuple(block.last_op.operands)
     for root in block.ops:
+        if ir.float_product(root):
+            by_output[rounded_product(root)[-1].results[0]] = _float_product(root, block)
+            continue
         if not ir.integer_contraction(root):
             continue
         _check_matmul_signature(root.inputs, root.results)
@@ -322,6 +367,17 @@ def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
     return products
 
 
+def _float_product(root, block):
+    """The rounded result of a float product in a dispatch body, and what the product reads."""
+    if not all(casts(value.owner, arith.ExtFOp) for value in root.inputs):
+        raise ValueError("a float product requires factors that are widened just before it")
+    transposed = swaps(root.inputs[1].owner.inputs[0].owner)
+    factors = float_factors(root, transposed=transposed)
+    if any(value.owner is not block for value in factors):
+        raise ValueError("a float product requires external factors")
+    return FloatProduct(tuple(value.index for value in factors), None, False, transposed=transposed)
+
+
 def check_mapping(dispatch, products, design, *, attributes=None):
     from merlin.compiler.interface import InterfaceError
     from merlin.contracts.numerics.arithmetic import bounded_signed_dot
@@ -331,6 +387,13 @@ def check_mapping(dispatch, products, design, *, attributes=None):
     mapping = attrs["mapping"].data
     if design is None or mapping not in design.software["mappings"]:
         raise InterfaceError("structured projection requires a declared mapping")
+    if any(isinstance(product, FloatProduct) for product in products):
+        formats = [value.type.element_type for value in (*dispatch.operands, *dispatch.results)]
+        operand, result = product_formats(design).get(mapping, (None, None))
+        if formats != [operand] * len(dispatch.operands) + [result] or (
+                products[0].transposed and not design.software["mappings"][mapping]["transpose_weights"]):
+            raise InterfaceError("a float product requires a mapping with its formats and weight layout")
+        return
     bindings = design.software["readout_bindings"].get(mapping, {})
     lengths = set()
     for product in products:

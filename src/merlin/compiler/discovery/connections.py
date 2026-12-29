@@ -9,6 +9,7 @@ from collections import defaultdict
 from xdsl.dialects import tensor
 from xdsl.dialects.linalg.ops import GenericOp, ReduceOp, TransposeOp
 
+from .contraction import float_factors
 from .convolution_window import match, whole_window
 from .elementwise import computation
 
@@ -52,6 +53,8 @@ def _sources(region, ops, positions):
     first = ops[region["ops"][0]]
     if "elementwise" in params:
         return computation(ops[region["ops"][-1]], positions)[0]
+    if "transposed" in params:
+        return float_factors(first, transposed=params["transposed"])
     if "direct_convolution" in params:
         window = whole_window(first) or match(*first.inputs, first.results[0])
         return window.image, window.weights
@@ -80,7 +83,7 @@ def connections(ops, sites, discovered, supports_region):
     for design, found in discovered:
         producers = defaultdict(list)
         consumers = defaultdict(list)
-        for section in ("regions", "direct_convolutions", "elementwise"):
+        for section in ("regions", "direct_convolutions", "float_products", "elementwise"):
             for region in found.get(section, ()):
                 indices = region["ops"]
                 roots = [i for i in indices if i in sites]

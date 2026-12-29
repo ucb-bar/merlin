@@ -21,7 +21,7 @@ The choice among legal alternatives is the plan's (``merlin.plan``, ``placement`
      "sites": {"matmul_7": "host", "matmul_9": {"unit": "unit_a", "variant": 0}}}
 
 A plan can only choose from the menu; any other choice is refused. Float contractions are
-listed as sites too, so the record says why each one stays on the host.
+listed as sites too, so the record says why one stays on the host.
 """
 
 from __future__ import annotations
@@ -179,7 +179,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     moved = [row["ops"] for _, report in discovered for row in report.get("moves", ()) if elementwise]
     move_regions, claimed = {row[-1] for row in moved}, {i for row in moved for i in row}
     for _, report in discovered:  # An operation of a marked region belongs to no other candidate.
-        for key in {"regions", "elementwise", "direct_convolutions", "grouped_products"} & report.keys():
+        for key in {"regions", "elementwise", "direct_convolutions", "grouped_products", "float_products"} & report.keys():
             report[key] = [row for row in report[key] if claimed.isdisjoint(row["ops"])]
     scalar_regions = ({row["ops"][-1] for _, report in discovered for row in report.get("elementwise", ())}
                       if elementwise else set())
@@ -246,7 +246,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
         pairs.extend((design.name, r) for r in available if "retain" in r["parameters"])
         if plan["automatic"] is not None:
             stacks.extend((design.name, r) for r in admitted(found.get("grouped_products", ())))
-        for region in base:
+        for region in (*base, *(admitted(found.get("float_products", ())) if elementwise else ())):
             root = region["ops"][0]
             menus[root].setdefault(design.name, []).append(region)
         for region in admitted(found.get("direct_convolutions", ())):

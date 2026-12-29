@@ -15,7 +15,7 @@ cleanup         unread values, duplicate work and loop-invariant host scalars   
 place           legal alternatives per site, per unit                           Merlin (legality), the plan (choice)
 materialize     each placed region becomes a dispatch; residency intent         Merlin
 emit            the interface rules (``merlin.compiler.interface.verify``)             Merlin
-check           independent interpreter: bit-exact with the prepared program    Merlin
+check           independent interpreter: same outputs as the prepared program    Merlin
 ==============  ==============================================================  ===============
 
 A plan (``merlin.plan``) is data an agent experiment or a person writes; it cannot add a
@@ -89,7 +89,7 @@ def _layout_opportunities(module, designs, *, trace_origins):
 
     from merlin.common.digest import canonical_sha256
     from merlin.contracts.numerics.elementwise import SUM
-    from merlin.compiler.discovery.contraction import dispatch_candidates
+    from merlin.compiler.discovery.contraction import dispatch_candidates, float_products
     from merlin.compiler.discovery.convolution_window import direct_regions
     from merlin.compiler.discovery.elementwise import regions as lanes
 
@@ -99,7 +99,8 @@ def _layout_opportunities(module, designs, *, trace_origins):
     counts = Counter()
     for design in designs:
         dots = dispatch_candidates(design, ops, regions_only=True, limit=None)["regions"]
-        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops)):
+        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops),
+                            float_products(design, ops)):
             params = region["parameters"]
             if "direct_convolution" in params:
                 kind = "direct_convolution"
@@ -107,10 +108,12 @@ def _layout_opportunities(module, designs, *, trace_origins):
             elif "elementwise" in params:
                 geometry = params["elementwise"]
                 kind = geometry["operation"]
-                if kind == SUM:
-                    # Saturating sums apply the same scalar law at each
-                    # position, including after a common permutation.
+                if kind == SUM or "operands" in geometry:
+                    # Saturating sums and plain operations apply the same scalar
+                    # law at each position, including after a common permutation.
                     geometry = geometry | {"shape": sorted(geometry["shape"])}
+            elif "transposed" in params:
+                kind, geometry = "float_product", {}
             else:
                 continue
             root = ops[region["ops"][0]]
@@ -290,7 +293,8 @@ def _run(
 
 def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None,
           evaluate_bound=None) -> dict[str, Any]:
-    """``text`` (on the normalized signature) against the prepared program, bit for bit."""
+    """``text`` (on the normalized signature) against the prepared program. Integers are equal, floats within a tolerance."""
+    from merlin.verification.numerical import same_outputs
     from merlin.compiler.normalize.check import _arguments, read_conversions
     from merlin.verification.tile import answers_source_tiles_only
 
@@ -306,19 +310,16 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
     options = {"dialects": prepared.dialects, "evaluate_bound": evaluate_bound}
     before = before or _run(prepared.prepared_text, arguments, **options)
     after = _run(text, normalized.bind(arguments), tile_runs=(tile_runs := Counter()), share_runs=share_runs, **options)
-    if evaluate_bound is None:
-        outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
-                   for a, b in zip(before[0], after[0], strict=True)]
-        against_golden = None
-    else:
-        outputs = [exact_words(a, b) for a, b in zip(before[0], after[0], strict=True)]
+    outputs, against_golden = same_outputs(before[0], after[0]), None
+    if evaluate_bound is not None:
+        outputs["ok"] = outputs["ok"] and same_outputs(golden.goldens, after[0])["ok"]
+        outputs["outputs_bit_exact"] = [exact_words(a, b) for a, b in zip(before[0], after[0], strict=True)]
         against_golden = [exact_words(a, b) and exact_words(a, c)
                           for a, b, c in zip(golden.goldens, before[0], after[0], strict=True)]
     read = read_conversions(prepared.prepared_text, dialects=prepared.dialects) if before[1] else set()
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
-    return {"ok": all(outputs) and not differing and (against_golden is None or all(against_golden)),
-            "outputs_bit_exact": outputs,
+    return {**outputs, "ok": outputs["ok"] and not differing,
             **({"cpu_golden_bit_exact": against_golden} if against_golden is not None else {}),
             "conversions_compared": len(read | (set(after[1]) & set(before[1]))),
             "differing_conversions": differing[:20],

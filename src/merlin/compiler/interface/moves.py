@@ -6,7 +6,9 @@ from math import prod
 
 import numpy as np
 from xdsl.dialects import arith, builtin, func, tensor
+from xdsl.dialects.linalg.attrs import IteratorTypeAttr
 from xdsl.dialects.linalg.ops import GenericOp, TransposeOp, YieldOp
+from xdsl.ir import Block, Region
 from xdsl.ir.affine import AffineMap
 
 from . import InterfaceError
@@ -37,6 +39,34 @@ def copies(op):
             and len(op.results) == 1 and _yields_input(op.body.block)
             and all(kind.data.value == "parallel" for kind in op.iterator_types)
             and op.indexing_maps.data[1].data == AffineMap.identity(len(op.iterator_types)))
+
+
+def casts(op, kind) -> bool:
+    """Whether ``op`` applies only the scalar cast ``kind`` to each element."""
+    if not isinstance(op, GenericOp) or len(op.inputs) != 1 or len(op.body.block.ops) != 2:
+        return False
+    cast, end = op.body.block.ops
+    return (isinstance(cast, kind) and cast.operands[0] is op.body.block.args[0]
+            and list(end.operands) == list(cast.results)
+            and all(attr.data == AffineMap.identity(len(op.iterator_types)) for attr in op.indexing_maps))
+
+
+def cast_loop(source, kind, element, attributes=None):
+    """A loop that casts every element, and its empty output."""
+    shape = source.type.get_shape()
+    empty = tensor.EmptyOp([], builtin.TensorType(element, shape))
+    block = Block(arg_types=[source.type.element_type, element])
+    block.add_ops([cast := kind(block.args[0], element), YieldOp(cast.result)])
+    loop = GenericOp([source], [empty.tensor], Region(block), [builtin.AffineMapAttr(AffineMap.identity(len(shape)))] * 2,
+                     [IteratorTypeAttr.parallel()] * len(shape), [empty.tensor.type])
+    loop.attributes.update(attributes or {})
+    return [empty, loop]
+
+
+def swaps(op) -> bool:
+    """Whether ``op`` transposes the last two axes."""
+    order = list(op.permutation.get_values()) if isinstance(op, TransposeOp) else []
+    return len(order) >= 2 and order == [*range(len(order) - 2), len(order) - 1, len(order) - 2]
 
 
 def is_move(op):

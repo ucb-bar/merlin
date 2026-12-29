@@ -71,10 +71,11 @@ class Dispatch:
             isinstance(self.call.parent_op(), (scf.IfOp, scf.ForOp)) or self.schedule or self.retained_operand
             or any(product.scale is not None for product in self.projections())))
 
-    def elementwise(self):
-        from merlin.compiler.interface.elementwise import recognize
+    def elementwise(self, design=None):
+        """What the dispatch computes. The mapping of a ``design`` decides between two names of one computation."""
+        from merlin.compiler.interface.elementwise import declaration, recognize
 
-        return recognize(self.block)
+        return recognize(self.block, None if design is None else declaration(design, self.mapping)[1]["operations"])
 
     def moves(self):
         from merlin.compiler.interface.moves import recognize
@@ -394,16 +395,11 @@ def _verify_dispatch(dispatch, design, pins):
             require_moves(design, mapping, moves)
         return 0
     if dispatch.is_elementwise:
-        from merlin.compiler.interface.elementwise import mapping as require_mapping, recognize
+        from merlin.compiler.interface.elementwise import mapping as require_mapping
 
-        if design is None:
-            dispatch.elementwise()
-        else:
-            declared = design.software.get("elementwise_mappings", {}).get(mapping)
-            if declared is None:
-                raise InterfaceError("elementwise dispatch requires a declared elementwise mapping")
-            operations = design.numerics["elementwise"][declared["semantics"]]["operations"]
-            require_mapping(design, mapping, recognize(dispatch.block, operations))
+        computed = dispatch.elementwise(design)
+        if design is not None:
+            require_mapping(design, mapping, computed)
         return 0
     if attrs.get("kind") == builtin.StringAttr("tile"):
         from merlin.common.digest import is_sha256

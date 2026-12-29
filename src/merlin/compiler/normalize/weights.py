@@ -12,6 +12,9 @@ stored tensor leaves only the reshape.
 
 A captured convolution reads its filters first, ``FCHW``. They are stored last, ``HWCF``, as a
 product over the window reads them, and the program keeps the transpose that names ``FCHW``.
+
+A float matmul mapping can load its weight by the other axis. Then the weight keeps its layout, and the dispatch takes it as
+it is stored.
 """
 
 from __future__ import annotations
@@ -21,12 +24,14 @@ from math import prod
 from typing import Any
 
 import numpy as np
-from xdsl.dialects import tensor
+from xdsl.dialects import arith, tensor
 from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, IntegerAttr, TensorType, i64
 from xdsl.dialects.linalg.ops import TransposeOp
 from xdsl.rewriter import InsertPoint, Rewriter
 
+from merlin.compiler.discovery.contraction import float_products
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.moves import casts, swaps
 
 #: Argument kinds bound from the bundle's stored weights when the program is built. Session
 #: bindings, which carry one program's results into another, only target ``input`` arguments.
@@ -58,8 +63,14 @@ def _permutation(op) -> tuple[int, ...]:
     return tuple(op.permutation.get_values())
 
 
-def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, str]) -> list[WeightLayout]:
-    layouts = []
+def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, str], designs=(),
+                        supports_region=None) -> list[WeightLayout]:
+    layouts, taken, ops = [], {}, tuple(function.body.block.ops)
+    for design in designs:
+        for region in float_products(design, ops):
+            if supports_region is None or supports_region(region):
+                taken.setdefault(ops[region["ops"][0]], []).append(region["parameters"]["transposed"])
+    turned = {root for root, transposed in taken.items() if all(transposed)}
     for arg in list(function.body.block.args):
         if kinds.get(arg.index) not in STORED or not arg.uses:
             continue
@@ -74,6 +85,8 @@ def bind_weight_layouts(function: Any, kinds: dict[int, str], names: dict[int, s
             continue
         if permutation == FILTERS_FIRST and all(_only_filters(u.results[0]) for u in users):
             continue  # already stored as the convolution's product reads them
+        if all(_only_factors(u, turned) for u in users):
+            continue
         stored = arg.type
         bound = TensorType(stored.element_type, [stored.get_shape()[p] for p in permutation])
         if any(u.results[0].type != bound for u in users):
@@ -133,6 +146,14 @@ def _only_filters(value) -> bool:
     return bool(value.uses) and all(
         use.index == 1 and len(value.type.get_shape()) == 4 and ir.integer_contraction(use.operation)
         for use in value.uses)
+
+
+def _only_factors(transpose, products) -> bool:
+    """Whether some of ``products``, which read it as their second factor, are the only readers of a transposed matrix."""
+    widened = [use.operation for use in transpose.results[0].uses]
+    return swaps(transpose) and all(
+        casts(op, arith.ExtFOp) and all(use.index == 1 and use.operation in products for use in op.results[0].uses)
+        for op in widened)
 
 
 def _flattened_transposes(arg) -> tuple[int, list[Any]] | None:

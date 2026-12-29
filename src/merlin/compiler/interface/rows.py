@@ -6,7 +6,7 @@ from xdsl.ir import SSAValue
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.elementwise import emit_binary
 from merlin.compiler.interface.unary import emit
-from merlin.contracts.numerics.elementwise import BINARY, ROWS, reference_table, validate_row_program
+from merlin.contracts.numerics.elementwise import BINARY, ROWS, direct, reference_table, validate_row_program
 
 
 def emit_rows(design, program, *inputs):
@@ -18,7 +18,7 @@ def emit_rows(design, program, *inputs):
     values = dict(zip(names, inputs, strict=True))
     mappings = {}
     for mapping in design.software["elementwise_mappings"].values():
-        if set(mapping["instruction"]) == {"id"}:
+        if direct(mapping["instruction"]):
             mappings.setdefault(mapping["instruction"]["id"], []).append(mapping)
     ops = []
     for name, instruction, *arguments in stages:
