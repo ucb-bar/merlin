@@ -79,3 +79,10 @@ def test_matrix_to_vector(tmp_path, design, high):
         checked.add((mapping, op))
     assert checked == {(m, op) for m in ("mxu0_matmul", "mxu1_matmul")
                        for op in ("VRELU", "VADD_BF16", "VSUB_BF16", "VMUL_BF16")}
+
+
+def test_consumer_needs_the_dma_wait(tmp_path, design):
+    inputs, output = golden("VRELU")
+    _, _, steps = next(row for row in matrix_chains(design, 0x90000000) if row[1] == "relu")
+    (_, _, early), = issue_cases(design, steps, omit_wait="DMA_LOAD_ANY")
+    run(tmp_path, early, inputs, output, "mismatches=2304")
