@@ -32,6 +32,11 @@ def table_operation(op):
     return isinstance(op, str) and op.isidentifier() and op not in BINARY | UNARY | {SUM, MAX_POOL}
 
 
+def direct(binding):
+    """Whether an instruction computes a mapping by itself: by its opcode, or by the values of some of its ``fields``."""
+    return "opcodes" not in binding
+
+
 def is_nan(word):
     return 0 <= word <= 0xffff and word & 0x7fff > 0x7f80
 
@@ -221,8 +226,9 @@ def validate_elementwise(design, instructions):
             raise ValueError(f"{name}: row broadcast requires a power-of-two width")
         binding = mapping["instruction"]
         if (arithmetic["rounding"] in ("table", "function") or set(operations) <= UNARY
-                or isinstance(binding, dict) and set(binding) == {"id"}):
-            if (len(operations) != 1 or not isinstance(binding, dict) or set(binding) != {"id"}
+                or isinstance(binding, dict) and direct(binding)):
+            if (len(operations) != 1 or not isinstance(binding, dict)
+                    or set(binding) not in ({"id"}, {"id", "payload", "fields", "rows"})
                     or not isinstance(binding["id"], str) or binding["id"] not in instructions):
                 raise ValueError(f"{name}: a direct lane mapping requires one operation and one explicit instruction")
             refuse(forbidden(design), [binding["id"]], f"elementwise mapping {name}")

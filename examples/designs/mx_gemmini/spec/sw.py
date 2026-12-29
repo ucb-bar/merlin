@@ -1,7 +1,8 @@
 """Both hardware sequencers share the host readout and scale port."""
 
 from merlin.contracts.architecture import (
-    Architecture, Compute, Execution, Interface, IssueSelectors, MatrixEngine, Option, Storage, StoreUpdates, Transfers, result,
+    Architecture, Compute, Execution, Interface, IssueSelectors, MatrixEngine, Option, Storage, StoreUpdates, Transfers,
+    VectorUnit, result,
 )
 from merlin.contracts.controllers import (
     BlockConversion, BlockStream, Bytes, Controls, DualReadout, Equations, FilterSweep, FilterTile,
@@ -11,6 +12,7 @@ from merlin.contracts.controllers import (
     ScalePlane, TableLoad, TileLoad,
 )
 from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, bits, implies, maximum, negate
+from merlin.contracts.numerics.lanes import LaneOps
 from merlin.contracts.programming import MatrixOperands, Memory, Mover, TransferLimit
 from merlin.contracts.views import Record
 
@@ -54,13 +56,17 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
                                          "result", "operand_strides", "result_stride"),
         )
         packed = (2 * dim, 2 * dim, SCALE_BLOCK)
+        scalar = self.vector().mapping(self.memory["scratchpad"], semantics="scalar_bf16", tile_rows=dim)
+        lanes = LaneOps.ports(isa, "VPU_EXEC", rows="rows")
+        vector = VectorUnit({"vpu_scalar": scalar} | lanes.mappings(
+            *lanes.rules, width=scalar["columns"], rows=scalar["max_rows"]))
         return Compute((
             array.bind("projection", (dim,) * 3, math=nums.FP8_PRODUCT, retained=("rhs",)),
             array.bind("matmul_fp4", packed, math=nums.FP4_PRODUCT),
             array.bind("matmul_fp6_lut", packed, math=nums.LUT_PRODUCT,
                        state={"load_activation_codebooks": isa["MX_LOAD_LUT"]},
                        settings=isa.matrix.settings("bind_weight_codebooks")),
-        ))
+        ), vector)
 
     def execution(self) -> Execution:
         step = self.isa.step
@@ -103,10 +109,7 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
         return {"native_projection": config.loop_resources(self.cfg, SELECTED.elements_per_byte)}
 
     def profile(self, profile: Record) -> Option:
-        selected = config.select_vpu(self.cfg, profile)
-        return Option("mx_vpu_profile", selected, (
-            self.vector().mapping("vpu_scalar", semantics="scalar_bf16", tile_rows=self.cfg.dim),
-        ))
+        return Option("mx_vpu_profile", config.select_vpu(self.cfg, profile))
 
     def vector(self) -> ScalarPort:
         if SCALAR_VPU_ARITHMETIC.format != BF16:

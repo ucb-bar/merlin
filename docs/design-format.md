@@ -51,7 +51,8 @@ Use the [return types](../src/merlin/contracts/views.py) `Configuration`, `Numer
 - Put selectable geometry in `config.py`. Use a [Profile](../src/merlin/contracts/hardware/profile.py) to check the identity and source pins of a build that enables an optional capability.
 - In `isa_encoding.py`, use class attributes for fixed fields and [ConfiguredEncoding](../src/merlin/contracts/isa/rocc.py) for command layouts that depend on parameters. The attribute supplies the command name.
 - In `isa.py`, use `Annotated[Host, last.store]` to bind an address to the last store configuration. Reuse [RV32Arithmetic](../src/merlin/contracts/isa/rv32.py) when the design implements that integer subset.
-- Declare arithmetic and rounding in `nums.py`. Bind it to instruction fields and physical storage in `sw.py`. For example, [ImmediateRows](../src/merlin/contracts/programming.py) checks the opcode selector, immediate width and live buffer capacity against the selected design.
+- Declare arithmetic and rounding in `nums.py`. Bind it to instruction fields and physical storage in `sw.py`. For example, [ImmediateRows](../src/merlin/contracts/programming.py) checks the opcode selector, immediate width and live buffer capacity against the selected design. [LaneOps](../src/merlin/contracts/numerics/lanes.py) binds the vector operations that `isa.py` describes, for a unit with one opcode per operation or with one opcode and a selector.
+- Placement gives a plain operation or a matrix product of short floats to a mapping by its name and its formats, at any size. It does not read the formulas in `nums.py`. The [module tests](../src/merlin/testgen/README.md#run-a-small-test) do, and `device_errors` in `app.py` declares how far a mapping may be from the program there. A mapping without a limit has to give equal numbers.
 - Use [Controller.expand](../src/merlin/contracts/isa/equations.py) for a controller's fixed expansion. The declaration records slots, dimensions, guards and issue counts. It does not prescribe software loop ordering or prove physical overlap.
 
 A parameter domain can list several builds. Only the selected build determines the current encodings. Changing geometry requires regenerating and qualifying the layouts. The configuration digest binds the selected parameters, constants and domains.
@@ -151,12 +152,12 @@ and ISA types that the loader selects. Each section has a checked signature.
 | `execution()` | `Execution` | Issue, completion and shared resources |
 | `interface()` | `Interface` | Instruction transport and hardware-imposed traversal |
 | `dataflow()` (optional) | `Dataflow` | Permitted handoffs and issue constraints |
-| `profile(profile)` (optional) | `Option` | Capabilities enabled by a verified build |
+| `profile(profile)` (optional) | `Option` | The profile of a verified build |
 
-For an optional scalar port, declare its numerical operations once on the port. Use
-`port.mapping(name, semantics=..., tile_rows=...)` in the selected option. Merlin derives
-the lane count from the address unit and element width, checks live storage and records
-the profile digest. The default build omits these capabilities.
+For a scalar port, declare its numerical operations once on the port. Use
+`port.mapping(memory, semantics=..., tile_rows=...)` in `compute()`. Merlin derives the
+lane count from the address unit and element width and checks live storage. A profile
+does not add operations. Its digest is recorded with the design.
 
 Merlin provides `self.cfg` and `self.isa`. Within sections, use `self.memory`, `self.engines`,
 `self.links` and `self.issue` to refer to the other declarations. The base class evaluates

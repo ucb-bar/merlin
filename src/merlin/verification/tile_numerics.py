@@ -1,5 +1,7 @@
 """Concrete raw-word execution of instruction equations for observable command probes."""
 
+from functools import lru_cache
+
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator
 from merlin.contracts.numerics.elementwise import reference_table
 
@@ -88,6 +90,14 @@ def _encoded(y, block, table, read):
     return values.astype("u1")
 
 
+@lru_cache(maxsize=32)
+def _table(digest, sign_insensitive):
+    """The words of a checked table. The digest names the content, so one read is enough."""
+    import numpy as np
+
+    return np.frombuffer(reference_table({"sha256": digest, "sign_insensitive": sign_insensitive}), dtype="<u2")
+
+
 def evaluate(numerics, spec, args, shape):
     """Apply only a directly bound rule. A program containing the instruction is insufficient."""
     import numpy as np
@@ -102,7 +112,7 @@ def evaluate(numerics, spec, args, shape):
             fn = ScalarEvaluator(numerics["functions"][rule["function"]])
             y = np.vectorize(fn, otypes=[np.uint16])(x, *rest)
         elif rule["rounding"] == "table":
-            y = np.frombuffer(reference_table(rule), dtype="<u2")[x]
+            y = _table(rule["sha256"], rule.get("sign_insensitive", False))[x]
         elif op in ("add", "subtract", "multiply"):
             if rule["rounding"] not in ("truncate", "nearest_even"):
                 raise Abstained("unrecognized arithmetic rounding")
@@ -147,3 +157,31 @@ def product(design, mapping, lhs, rhs, seed):
         raise Abstained("expected byte-encoded tile operands")
     raw = evaluate_virtual_tile(design, mapping, lhs.astype("u1").tobytes(), rhs.T.astype("u1").tobytes(), *seeds)
     return np.frombuffer(raw, dtype="<u2").reshape(lhs.shape[0], rhs.shape[1])
+
+
+def matrix_product(design, mapping, lhs, rhs):
+    """The BF16 words of an FP8 product of any size, [m, k] by [k, n], cut into the tiles of the mapping.
+
+    Zeros fill up the last tiles, and the sums continue over k from tile to tile. Every block scale is one.
+    """
+    import numpy as np
+    from merlin.contracts.dialects.virtual import evaluate_panels, virtual_tile_signatures
+
+    signature = virtual_tile_signatures(design)[mapping]
+    (m, n, k), rows, columns = signature.mnk, len(lhs), rhs.shape[1]
+    depth = -len(rhs) % k
+    lhs, rhs = np.pad(lhs, ((0, -rows % m), (0, depth))), np.pad(rhs, ((0, depth), (0, -columns % n)))
+    words = np.empty((len(lhs), rhs.shape[1]), "<u2")
+
+    def panel(left, right):
+        if signature.lane_precision:
+            one = design.numerics["policy"]["operand_scale"]["bias"]
+            left, right = (np.pad(tile, pad, constant_values=one) for tile, pad in (
+                (left, ((0, 0), (0, 1))), (right, ((0, 1), (0, 0)))))
+        return left.tobytes(), (right.T if signature.transposed else right).tobytes()
+
+    for i in range(0, len(lhs), m):
+        for j in range(0, rhs.shape[1], n):
+            panels = (panel(lhs[i:i + m, s:s + k], rhs[s:s + k, j:j + n]) for s in range(0, len(rhs), k))
+            words[i:i + m, j:j + n] = np.frombuffer(evaluate_panels(design, mapping, panels), "<u2").reshape(m, n)
+    return words[:rows, :columns]

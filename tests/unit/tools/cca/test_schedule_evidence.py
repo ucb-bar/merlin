@@ -105,6 +105,7 @@ def test_connected_mx_graph_checks_both_codes_and_scale_edges():
 
 
 def test_changed_block_design_requires_its_own_numerical_and_conversion_bindings():
+    """The other array has no vector unit."""
     design = deepcopy(load_design(MX / "spec"))
     binding = binding_document(MX / "spec")
     protocol = binding["dataflow"]["protocol"]
@@ -116,6 +117,8 @@ def test_changed_block_design_requires_its_own_numerical_and_conversion_bindings
     protocol["encoding"] = "E5M2"
     protocol["outputs"] = {"0": "tiled E5M2", "3": "FP16"}
     design.numerics["formats"]["bf16"]["name"] = "fp16.raw"
+    del design.numerics["elementwise"], design.software["elementwise_mappings"]
+    del next(row for row in design.isa["instructions"] if row["id"] == "VPU_EXEC")["payloads"][0]["cases"]
     for row in design.software["mappings"].values():
         row["result"]["readout"]["dtype"] = "fp16.raw"
     profile["operand_scale"]["codec"] = protocol["scale_encoding"] = "Alternate"

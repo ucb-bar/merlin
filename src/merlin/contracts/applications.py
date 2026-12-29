@@ -274,6 +274,20 @@ def attention(*, queries: int, keys: int, head_dim: int, operand: tuple, score: 
     )
 
 
+def device_errors(maximum: dict[str, float], *, scope: str) -> dict:
+    """The largest error of a float computation that a device does in its own arithmetic, for each mapping.
+
+    The reference is what the program computes. The metric is the relative error of the worst tile of the result
+    (``merlin.testgen.qualification.panel``). Tests accept no error of a mapping without a limit. Placement reads no limits.
+    """
+    return dict(metric="tile_rel_l2", maximum=dict(maximum), scope=scope)
+
+
+def accepted_device_error(design, mapping: str) -> float:
+    """The declared error limit of a float computation on this mapping. Without one it is zero."""
+    return design.application["acceptance"].get("device_errors", {}).get("maximum", {}).get(mapping, 0.0)
+
+
 def workloads(target: str, *, matmuls: tuple[Matmul, ...], probes: tuple[dict, ...], acceptance: dict,
               unresolved: tuple[str, ...], dataset: Dataset | None = None,
               models: tuple[Model, ...] = ()) -> Application:

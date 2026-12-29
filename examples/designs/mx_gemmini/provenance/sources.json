@@ -76,6 +76,11 @@
     "numerical_execution": "Exact independent references for finite E4M3FN/E8M0, packed FP4 E2M1 and FP6 E3M2 LUT K32 tiles, checked on the selected simulator.",
     "hardware_binding": "Selected scale memory geometry is checked against CIRCT. Logical scale-window timing follows the target schedule and simulator timing."
   },
+  "vector_tables": {
+    "source": "mx/include/vpu_ref.h of host_abi at its pinned revision: exp, reciprocal and rsqrt, the same reference that the functional simulator uses.",
+    "format": "gzip of little-endian BF16 outputs in unsigned input-word order. Filenames pin the uncompressed SHA-256 recorded in spec/nums.py.",
+    "cross_check": "All 65536 outputs of each table agree with a separate Python transcription of vpu/VpuMath.scala at the hardware revision. No readback from RTL."
+  },
   "notices": [
     "licenses/gemmini.txt",
     "licenses/mxgen.txt",

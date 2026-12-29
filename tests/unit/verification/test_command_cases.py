@@ -27,9 +27,13 @@ def described(target):
 
 @pytest.mark.parametrize("target, key", [(t, k) for t in DESIGNS for k in described(t)])
 def test_every_described_command_gets_a_case_that_ends_in_its_effect(target, key):
-    for seed in range(5):
+    """Except for an operation that the spec only names, when it describes no way out for the result."""
+    for seed in range(8):
         try:
             case = generator(target, seed).case(key)
+        except Abstained:
+            assert not any(case["op"] for case in generator(target).isa.forms[key]["cases"])
+            return
         except ValueError as error:
             if "missing unary reference" not in str(error):
                 raise
