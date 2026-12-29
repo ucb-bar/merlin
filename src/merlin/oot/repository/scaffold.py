@@ -239,7 +239,8 @@ def create(
     manifest = parse(raw)  # the scaffold's own manifest must be valid
     files: dict[str, str] = {
         MANIFEST: json.dumps(raw, indent=2) + "\n",
-        "README.md": _readme(raw, split_pipeline=split_pipeline),
+        "README.md": _readme(raw, split_pipeline=split_pipeline,
+                             importer="conversion/input_to_tile/importer.py" in generated),
         ".gitignore": "build/\nout/\n__pycache__/\n*.egg-info/\n",
         TARGET_PIPELINE: _json({"schema": "merlin.oot.pipeline", "passes": [
             {"name": name.replace("_", "-"), "after": "commands", "library": f"dense.{name}"}
@@ -265,8 +266,24 @@ def create(
             "\n## Device image\n\n"
             "Implement `emit_image(machine, context)` in the final conversion. Return the binary bytes, "
             "the ABI object, and the encoding metadata, which `tools/_image.py` describes. The generated driver "
-            "writes `program.bin` and its receipt. Provide the execution adapter in `runtime/device-image.json`.\n"
+            "writes `program.bin` and its receipt. The evaluator supplies the runner for image panels.\n"
         )
+        if design is not None:
+            from merlin.contracts.isa.command_binding import binding_document, binding_path
+
+            path = binding_path(design)
+            image = binding_document(path).get("word_image", {}) if path.is_file() else {}
+            if abi := image.get("abi"):
+                files["runtime/image-abi.json"] = _json(abi)
+                files["README.md"] += (
+                    "See [image ABI](runtime/image-abi.json) for the declared binary format and tile ports. "
+                    "Return an ABI object containing `schema`, `geometry`, the placed function name as `entry`, "
+                    "and `inputs` and `outputs` in signature order. Each port takes the corresponding `dtype`, "
+                    "`layout` and `bytes` plus a zero-based `index` within its list and an absolute byte `address`. "
+                    "Use disjoint slots from `geometry.input_base` within the frame, leaving the guard free. "
+                    "Include the top-level fields listed under `mapping_fields` for each selected mapping. "
+                    "Use lists for indices, empty when unused.\n"
+                )
     if manifest.outlined_dispatches:
         files["README.md"] += (
             "\n## Placed input\n\n"
@@ -274,9 +291,15 @@ def create(
             "Read their standard MLIR bodies and lower the selected computations through the target dialects. "
             "Preserve the live operands and results when connecting the device routines to the host.\n"
             "\nThe compile context's `dispatches` lists the verified window geometry, projections and retained "
-            "operands in entry order. Return one defined LLVM function name per stringified "
-            "dispatch index. Merlin verifies the host graph against the program schedule.\n"
+            "operands in entry order. "
         )
+        if manifest.output == DEVICE_IMAGE:
+            files["README.md"] += "Encode the complete placed region in one image, preserving all live results.\n"
+        else:
+            files["README.md"] += (
+                "Return one defined LLVM function name per stringified dispatch index. "
+                "Merlin verifies the host graph against the program schedule.\n"
+            )
     if manifest.output == OUTPUT and design is not None and (host := spec.software.get("host")):
         flags = ",".join(f"+{name}" for name in host["extensions"])
         files["runtime/host.json"] = _json({"object_flags": [f"-mattr={flags}"]})
@@ -631,7 +654,7 @@ Run end-to-end compilation tests once the full conversion chain is implemented.
 """
 
 
-def _readme(raw: dict, *, split_pipeline=False) -> str:
+def _readme(raw: dict, *, split_pipeline=False, importer=False) -> str:
     levels = "\n".join(f"| `{d['level']}` | `{d['name']}` | {d['summary']} |" for d in raw["dialects"])
     chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), raw.get("output", OUTPUT)])
     fusion = ""
@@ -642,11 +665,10 @@ def _readme(raw: dict, *, split_pipeline=False) -> str:
             " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
         )
     virtual = ""
-    if raw.get("tile_mappings") and "extends" not in raw and raw["dialects"][0]["level"] == "tile":
+    if importer:
         virtual = """
 The generated [tile importer](conversion/input_to_tile/__init__.py) checks the
-design and mapping hashes and translates bound tile computations
-operations to the generated virtual dialect. Run
+design and mapping hashes and translates bound tile operations to the generated virtual dialect. Run
 `merlin oot compile . INTERFACE --through tile --out DIR` for the virtual IR
 receipt. Run `python tools/run_tile.py --help` for the raw buffer options.
 Residency metadata records a request for a later stage. Tile-to-ISA, scheduling

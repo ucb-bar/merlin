@@ -1,8 +1,11 @@
 """Two matrix engines share a register interface and can feed the vector unit."""
 
+from dataclasses import replace
+
 from merlin.contracts.architecture import Architecture, Compute, Execution, Halt, Interface, Storage, Transfers, VectorUnit, result
 from merlin.contracts.dataflow import Dataflow
 from merlin.contracts.formulas import Symbols
+from merlin.contracts.hardware.images import TileFrame
 from merlin.contracts.isa.registers import RegisterProducts
 from merlin.contracts.isa.word_stream import LinePort, RegisterSpace, TaggedChannel, WordStream, ordered_commands
 from merlin.contracts.numerics.lanes import LaneOps
@@ -122,7 +125,8 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
         v = Symbols()
         line = v.sw.vmem_line_bytes
         return WordStream(
-            port=config.INSTRUCTIONS, image=config.IMAGE, capacity=cfg.imem_bytes, tile=cfg.tile,
+            port=config.INSTRUCTIONS, image=replace(config.IMAGE, frame=tile_frame(cfg)),
+            capacity=cfg.imem_bytes, tile=cfg.tile,
             dma=TaggedChannel.from_wait(isa, beat_bytes=v.sw.system_bytes, address_bits=PLATFORM.address_bits),
             lines=LinePort(load=isa["VLOAD"], store=isa["VSTORE"], row_bytes=line, rows=v.sw.tile,
                            line_slice=cfg.vmem.row_slice(unit_bytes=WORD_BYTES), byte_mask=v.config.VMEM_BYTE_MASK,
@@ -141,6 +145,19 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
             ),
             storage=config.physical_storage(cfg, MXU.engines), sources=config.EFFECT_SOURCES,
         )
+
+
+def tile_frame(cfg: AtlasConfig) -> TileFrame:
+    return TileFrame(
+        base=0x90000000, size=cfg.frame_bytes, guard=cfg.frame_guard_bytes, window=cfg.vmem_bank_bytes,
+        register_bytes=cfg.tile * cfg.vmem.row_bytes, result_registers=config.REGISTERS_PER_BF16_ROW,
+        mapping_fields={"mxu0_matmul": {"mxu0_operands": {
+            "inputs": "indices of external FP8 product operands", "packs": "indices of internal packs",
+            "exponent_range": list(nums.MXU0_RAW_OPERAND_EXPONENT_RANGE),
+            "signed_zero": nums.MXU0_PRESERVE_SIGNED_ZERO,
+            "subnormal_flush": nums.MXU0_FLUSH_SUBNORMAL_OPERANDS,
+        }}},
+    )
 
 
 def systolic_timing(cfg: AtlasConfig) -> IssueTiming:

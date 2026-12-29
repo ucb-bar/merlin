@@ -388,6 +388,27 @@ module attributes {transform.with_named_sequence} {
     assert pass_record["source_sha256"] == sha256_file(sequence)
 
 
+def test_placed_image_starter_exposes_the_design_abi_without_a_backend(tmp_path):
+    from merlin.contracts.isa.command_binding import binding_document
+
+    spec = DESIGNS / "atlas" / "spec"
+    repo = tmp_path / "starter"
+    scaffold.create(repo, target="atlas", flavor="xdsl", levels=None, design=spec, input=IFACE,
+                    output="device_image", author_lowering=True, outlined_dispatches=True)
+    docs = (repo / "README.md").read_text()
+    assert "tile importer" not in docs and "LLVM function name" not in docs
+    assert "runtime/image-abi.json" in docs and "emit_image" in docs
+    abi = json.loads((repo / "runtime/image-abi.json").read_text())
+    image = binding_document(spec)["word_image"]
+    assert abi == image["abi"] and abi["geometry"]["imem_bytes"] == image["capacity"]
+    assert abi["ports"]["bf16"]["bytes"] == abi["slot_bytes"] == 2 * image["tile"] ** 2
+    assert abi["mapping_fields"]["mxu0_matmul"]["mxu0_operands"]["exponent_range"] == [1, 15]
+    other = tmp_path / "other"
+    scaffold.create(other, target="independent", flavor="xdsl", levels=["isa"], input=IFACE,
+                    output="device_image", author_lowering=True)
+    assert not (other / "runtime/image-abi.json").exists()
+
+
 def test_generated_device_image_driver_publishes_native_bytes_and_the_abi(tmp_path):
     """The driver runs without Merlin, whose source is hidden from an author's compiler."""
     from merlin.contracts import load_design
