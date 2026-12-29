@@ -216,11 +216,12 @@ def typed_call(module, before, symbol, inputs, outputs):
     return call.results
 
 
-def bind_group(module, entry, calls, symbol, *, image_ports=None):
+def bind_group(module, entry, calls, symbol, *, image_ports=None, native=False):
     """Replace an adjacent group inside the same entry or branch block.
 
     With ``image_ports``, the inputs and outputs of a device image, the calls become one
-    call on tensors. An image can have one member.
+    call on tensors, or a bare-pointer call with the same ports for native host compilation.
+    An image can have one member.
     """
     from merlin.compiler.placement.outlined import in_conditional_scope
 
@@ -229,7 +230,7 @@ def bind_group(module, entry, calls, symbol, *, image_ports=None):
             or any(left.next_op is not right for left, right in zip(calls[:-1], calls[1:], strict=True))):
         raise ValueError("grouped calls must still be adjacent in one entry or scf.if block")
     arguments, exported = image_ports or group_ports(calls)
-    if image_ports:
+    if image_ports and not native:
         results = typed_call(module, calls[-1], symbol, arguments, exported)
     else:
         declaration, ops, results = _native_call(module, symbol, arguments, [value.type for value in exported])

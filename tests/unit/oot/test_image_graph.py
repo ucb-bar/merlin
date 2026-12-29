@@ -114,6 +114,27 @@ def test_equal_tiles_of_another_design_share_a_definition_and_an_image_slice(tar
         assert len({row.function for row in outlined.dispatches(image)}) == 1
 
 
+def test_native_and_typed_images_use_the_same_cuts_and_ports(program):
+    design, source = program
+    placed = PlacedProgram(source, design)
+    selection = placed.adjacent_images()
+    assert list(selection) == [(0, 1), (2,)]
+    graph, slices, hosts = placed.image_graph(selection)
+    module, native = placed.native_images(selection)
+    assert slices == native
+    assert len(hosts) == 1 and not module.attributes
+    assert any(op.name == "arith.addf" for op in module.walk())
+    calls = [op for op in ir.entry_function(module).body.block.ops if isinstance(op, func.CallOp)]
+    assert [op.callee.root_reference.data for op in calls] == list(selection.values())
+    for call, text in zip(calls, slices.values(), strict=True):
+        function = ir.entry_function(ir.parse(text)).function_type
+        assert [arg.type.get_shape() for arg in call.operands] == [
+            typ.get_shape() for typ in (*function.inputs, *function.outputs)
+        ]
+    with raises(ValueError, contains="adjacent calls"):
+        placed.native_images({(0, 1, 2): "too_far"})
+
+
 def test_a_later_host_span_reads_an_earlier_host_span_across_an_image():
     design, source = placed_program()
     module = ir.parse(source)

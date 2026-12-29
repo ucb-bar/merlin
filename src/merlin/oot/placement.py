@@ -86,13 +86,17 @@ class PlacedProgram:
         arguments, exported = group_ports([row.call for row in rows])
         return list(dict.fromkeys(arguments)), exported
 
-    def image_graph(self, selection: Mapping[tuple[int, ...], str]) -> tuple[str, dict[str, str], dict[str, str]]:
-        """Return a typed call graph, its placed image slices, and its outlined host regions.
+    def adjacent_images(self) -> dict[tuple[int, ...], str]:
+        """A fixed comparison on maximal same-unit runs. The compiler still has to admit each image."""
+        groups = []
+        for index, row in enumerate(self.dispatches):
+            previous = self.dispatches[index - 1] if index else None
+            if previous is None or previous.unit != row.unit or row.call.prev_op is not previous.call:
+                groups.append([])
+            groups[-1].append(index)
+        return {tuple(group): f"__merlin_image_{i}" for i, group in enumerate(groups)}
 
-        Each symbol covers adjacent calls of one unit, which need no connection,
-        and each external value gets one port. Slices keep the tensor types and
-        port order for ``link_runtime_calls``. Host spans keep their graph ABI.
-        """
+    def _images(self, selection, *, native):
         if self._bound or self.module.attributes.get(outlined.REUSE, builtin.ArrayAttr([])).data:
             raise ValueError("an image graph requires an unbound program with materialized residency")
         ordered = sorted(selection.items())
@@ -109,25 +113,45 @@ class PlacedProgram:
         taken = {op.sym_name.data for op in module.ops if isinstance(op, func.FuncOp)}
         if taken.intersection(symbols):
             raise ValueError("image symbols must be fresh")
-        slices, hosts = {}, {}
+        slices = {}
         for indices, symbol in ordered:
             members = [rows[index] for index in indices]
             if any(b.call.prev_op is not a.call or b.unit != a.unit for a, b in pairwise(members)):
                 raise ValueError("an image requires adjacent calls of one unit")
             slices[symbol], *ports = _typed_slice(module, members, entry.sym_name.data)
-            bind_group_calls(module, entry, [row.call for row in members], symbol, image_ports=ports)
+            bind_group_calls(module, entry, [row.call for row in members], symbol, image_ports=ports, native=native)
         for function in dict.fromkeys(row.function for row in rows):
             Rewriter.erase_op(function)
         if len(module.ops) != 1 + len(slices):
             raise ValueError("an image graph supports only placed calls and host operations in its entry")
 
+        module.attributes.clear()
+        module.verify()
+        return module, slices
+
+    def native_images(self, selection: Mapping[tuple[int, ...], str]) -> tuple[builtin.ModuleOp, dict[str, str]]:
+        """Keep the host operations in one entry for compile_host_graph, with the same image cuts and ports."""
+        return self._images(selection, native=True)
+
+    def image_graph(self, selection: Mapping[tuple[int, ...], str]) -> tuple[str, dict[str, str], dict[str, str]]:
+        """Return a typed call graph, its placed image slices, and its outlined host regions.
+
+        Each symbol covers adjacent calls of one unit, which need no connection,
+        and each external value gets one port. Slices keep the tensor types and
+        port order for ``link_runtime_calls``. Host spans keep their graph ABI.
+        """
+        module, slices = self._images(selection, native=False)
+        entry = ir.entry_function(module)
+        block = entry.body.block
+        taken = {op.sym_name.data for op in module.ops if isinstance(op, func.FuncOp)}
+        hosts = {}
         devices = {op for op in block.ops if isinstance(op, func.CallOp)}
         operations, values, _, _, regions = program.block_graph(block, block.args, devices, ())
         for region in regions:
             if region["target"] == "device":
                 continue
             symbol = f"__merlin_host_{len(hosts)}"
-            if symbol in taken or symbol in slices:
+            if symbol in taken:
                 raise ValueError("host region symbols must be fresh")
             spans = [operations[key] for key in region["operations"]]
             inputs, outputs = ([values[slot] for slot in region[port]] for port in ("inputs", "outputs"))
@@ -140,7 +164,6 @@ class PlacedProgram:
                 Rewriter.erase_op(op)
         entry.detach()
         module.body.block.add_op(entry)
-        module.attributes.clear()
         module.verify()
         return ir.print_generic(module), slices, hosts
 
