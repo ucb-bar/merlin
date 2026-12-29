@@ -137,6 +137,23 @@ TOOLS = (
                 workspace_repo=True,
             ),
             Action(
+                "oot_images",
+                "For device-image compilers, list the public cases or check up to four. "
+                "Each case returns its first failure or estimated device cycles. Use out to inspect the placed inputs.",
+                ("images",),
+                (
+                    Param("repo", "path", "compiler workspace", positional=True),
+                    Param("names", "list", "public cases to run, omitted to list them"),
+                    Param("out", "out", "new workspace directory for inputs, compiler files and execution logs"),
+                    Param("spec", "path", "bound design", required=True),
+                    Param("panel", "path", "bound development panel", required=True),
+                    Param("checker", "path", "bound image checker", required=True),
+                    Param("runner", "path", "bound timing engine", required=True),
+                ),
+                requires_bound=("spec", "panel", "checker", "runner"),
+                background=True, workspace_repo=True,
+            ),
+            Action(
                 "oot_status",
                 "State of background oot jobs: queued (with position in the queue), running, or done; with "
                 "how many run at once and how busy the machine is. Without job, every job of this session.",
@@ -202,6 +219,13 @@ def register(commands) -> None:
     cli.register(commands)
     commands.choices["probe"].set_defaults(func=_probe, seed=PUBLIC_SEED)
     commands.choices["run"].set_defaults(func=_run, count=2, max_dim=16, seed=PUBLIC_SEED)
+    images = commands.add_parser("images")
+    images.add_argument("repo", type=Path, nargs="?")
+    images.add_argument("--names", action="append")
+    images.add_argument("--out", type=Path)
+    for name in ("spec", "panel", "checker", "runner"):
+        images.add_argument(f"--{name}", type=Path, required=True)
+    images.set_defaults(func=_images)
     compare = commands.add_parser("compare")
     compare.add_argument("repo", nargs="?", type=Path)
     compare.add_argument("--without", required=True)
@@ -338,6 +362,29 @@ def _without(names: tuple[str, ...]):
         yield
     finally:
         os.environ.update(saved)
+
+
+def _images(args) -> int:
+    """Replay a bounded subset of the broker's development panel with the normal grader."""
+    from merlin.oot.grading import image_panel
+
+    try:
+        if not args.names:
+            _, cases = image_panel.load_panel(args.panel)
+            print(json.dumps({"programs": list(cases)}))
+            return 0
+        if len(args.names) > MAX_COUNT:
+            raise ValueError(f"select at most {MAX_COUNT} programs")
+        with (_without(HIDDEN_ENV), _candidate(args) as repo,
+              tempfile.TemporaryDirectory(dir=os.environ.get(SCRATCH_ENV) or None) as temp):
+            result = image_panel.grade(repo, args.panel, args.spec, args.checker, args.runner,
+                                       args.out or Path(temp) / "runs", names=args.names, timeout=TIMEOUT_S)
+    except (OSError, KeyError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}")
+        return 2
+    print(json.dumps({"passed": result["passed"], "checks": result["checks"],
+                      "cycles_by_program": result["metrics"]["cycles_by_program"], "timing_scope": "device"}))
+    return 0 if result["passed"] else 1
 
 
 def _run(args) -> int:

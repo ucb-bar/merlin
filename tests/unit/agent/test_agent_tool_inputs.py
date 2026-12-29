@@ -568,3 +568,19 @@ def test_snapshot_marker_does_not_hide_public_design(tmp_path):
     design = REPO / "examples/designs/gemmini/spec"
     assert doctor._probe_design(design, (design.parent,)).status == "fail"
     assert doctor._probe_design(design, (design.parent / "experiments",)).status == "ok"
+
+
+def test_image_replay_is_only_available_with_a_bound_development_panel(tmp_path, monkeypatch):
+    assert "oot_images" not in _listing(_broker(tmp_path, "oot"))
+    bound = {name: tmp_path / "hidden" / name for name in ("spec", "runner", "checker", "panel")}
+    broker = _broker(tmp_path, "oot", bindings={"oot": bound})
+    assert set(_listing(broker)["oot_images"]["properties"]) == {"names", "out", "repo", "wait"}
+    assert broker.call("oot_images", {"repo": "../outside"})[1]
+    for name in bound:
+        assert broker.call("oot_images", {name: "override"})[1]
+    seen = []
+    monkeypatch.setattr(broker_module, "_run", lambda tool, argv: (seen.extend(argv), (0, "ok"))[1])
+    assert not broker.call("oot_images", {"names": ["one", "two"]})[1]
+    assert seen[:6] == ["images", str(broker.workspace), "--names", "one", "--names", "two"]
+    for name, path in bound.items():
+        assert seen[seen.index(f"--{name}") + 1] == str(path)

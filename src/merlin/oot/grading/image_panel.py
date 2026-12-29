@@ -173,9 +173,15 @@ def write_panel(schema, design_path, cases, destination, **metadata):
 
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, min_case_speedup=None,
-          interlocked=False, timeout=120):
+          interlocked=False, timeout=120, names=None):
     panel = Path(panel).resolve()
     record, cases = load_panel(panel)
+    if names is not None:
+        if not names or len(names) != len(set(names)) or set(names) - cases.keys():
+            raise ValueError("select distinct names from the bound image panel")
+        if baseline is not None:
+            raise ValueError("paired timing requires the entire panel")
+        cases = {name: cases[name] for name in names}
 
     def inputs(bundle, program):
         load_bundle(bundle).program(program)
@@ -230,6 +236,8 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
             work = Path(scratch)
             source = work / "input.mlir"
             source.write_text(text)
+            pinned = destination / "input.mlir"
+            shutil.copyfile(source, pinned)
             built = work / "build" / "compiled"
             with (hooks.context_file(repo, manifest, recipe=recipe, design=design_path, source=source,
                                      directory=work) as settings, cpu_pool.slot(label=f"compile {name} image")):
@@ -239,8 +247,6 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
             copied = destination / "compiled"
             shutil.copytree(built, copied, symlinks=True)
             receipt = copied / "compile.json"
-            pinned = destination / "input.mlir"
-            shutil.copyfile(source, pinned)
             signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
             image = load_image(receipt, design)
             if len(image.code) % 4:
