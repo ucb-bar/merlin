@@ -10,7 +10,7 @@ import pytest
 from merlin.contracts import load_design
 from merlin.contracts.isa.encoding import decode
 from merlin.testgen.qualification import panel
-from merlin.testgen.qualification.dependencies import matrix_chains
+from merlin.testgen.qualification.dependencies import matrix_chains, setting_chains
 from merlin.testgen.qualification.native import issue_cases
 from merlin.verification import reference
 from merlin.verification.numerical import FloatPolicy
@@ -54,6 +54,7 @@ def test_register_probes_follow_renamed_stages_holds_and_capacity():
         next(matrix_chains(design, 0x10000))
     sw["dataflow"]["edges"] = []
     assert not list(matrix_chains(design, 0x10000))
+    assert not list(setting_chains(design, ("CLAMP", {}), previous=1, address=0))
 
 
 def test_cached_programs_are_rescored_and_compared_to_other_splits(tmp_path, monkeypatch):

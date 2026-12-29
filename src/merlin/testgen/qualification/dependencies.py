@@ -1,5 +1,6 @@
 """Observable producer/consumer chains for register-backed, explicitly issued designs."""
 
+from merlin.contracts.isa.operands import references
 from merlin.testgen.workload.study_geometry import connected_lanes
 from merlin.verification.command_cases import Commands
 
@@ -90,3 +91,22 @@ def matrix_chains(design, host, *, high=False):
             consumer = record.get("instruction", {}).get("id")
             if consumer in holds and rule.get("output", rule["format"]) == rule["format"]:
                 yield name, lane, _chain(design, Commands(design), mapping, consumer, high, host)
+
+
+def setting_chains(design, consumer, *, previous, address):
+    """Seed an old value and load a new one before a declared reader at either bank limit."""
+    isa = Commands(design)
+    name, fields = consumer
+    for mode in design.isa["instructions"]:
+        effect = mode.get("issue_effect", {})
+        if effect.get("kind") != "load_setting":
+            continue
+        setting, field = effect["setting"], effect["field"]
+        for ref in references(isa.forms[name]["cases"]):
+            if len(ref) != 4 or ref[:2] != ["last", setting] or ref[-1] != field or not isinstance(ref[2], str):
+                continue
+            selector = isa.forms[setting]["bank"]
+            for bank in sorted({0, isa.limits[setting][selector]}):
+                yield [(setting, {selector: bank, field: previous}),
+                       (mode["id"], {effect["selector"]: bank, effect["base"]: address, effect["offset"]: 0}),
+                       (name, {**fields, ref[2]: bank})]

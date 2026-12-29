@@ -9,8 +9,8 @@ import pytest
 
 from merlin.common.digest import sha256_file
 from merlin.contracts import load_design
-from merlin.testgen.qualification.dependencies import matrix_chains
-from merlin.testgen.qualification.native import issue_cases
+from merlin.testgen.qualification.dependencies import matrix_chains, setting_chains
+from merlin.testgen.qualification.native import delay, issue_cases
 
 pytestmark = pytest.mark.skipif(not os.getenv("MERLIN_ATLAS_CORE"), reason="needs an assertion-enabled AtlasCore")
 
@@ -34,6 +34,15 @@ def run(tmp_path, code, inputs, result, error=None):
         assert p.returncode and error in p.stdout + p.stderr, p.stdout + p.stderr
     else:
         assert p.returncode == 0 and " mismatches=0\n" in p.stdout, p.stdout + p.stderr
+
+
+def dma(direction, channel, local, host, size):
+    return "DMA_" + direction + "_ANY", {"channel": channel, "local_address_register": local // 4,
+                                        "host_address_register": 0x90000000 + host, "size_register": size}
+
+
+def store(reg, slot):
+    return "VSTORE", {"source": reg, "rs1": slot * 256, "offset": 0}
 
 
 def golden(op):
@@ -86,3 +95,23 @@ def test_consumer_needs_the_dma_wait(tmp_path, design):
     _, _, steps = next(row for row in matrix_chains(design, 0x90000000) if row[1] == "relu")
     (_, _, early), = issue_cases(design, steps, omit_wait="DMA_LOAD_ANY")
     run(tmp_path, early, inputs, output, "mismatches=2304")
+
+
+def test_loaded_scale_replaces_the_immediate(tmp_path, design):
+    inputs = bytes([127, 128, 129, 130]) + bytes(1020)
+    pack = "VFP8PACK", {"destination": 2, "source": 0}
+    cases = list(setting_chains(design, pack, previous=126, address=3))
+    assert [c[-1][1]["scale_register"] for c in cases] == [0, 31]
+    for chain in cases:
+        # The fill and pack have no declared register holds. Isolate the setting dependency.
+        steps = [[dma("LOAD", 0, 0, 0, 32), ("VLI_ALL", {"destination": 0, "immediate": 0x3f80}),
+                  delay(design.isa, 100)], chain, [delay(design.isa, 128), store(2, 1),
+                  delay(design.isa, design.software["timing"]["transfers"]["VSTORE"]),
+                  dma("STORE", 1, 1024, 1024, 1024)]]
+        offsets = []
+        for edge, offset, code in issue_cases(design, steps):
+            assert edge is None or edge == ("SELD", "VFP8PACK")
+            # One at the old scale 1/2 packs as two. At the loaded scale 1 it packs as one.
+            run(tmp_path, code, inputs, bytes([0x40 if offset < 0 else 0x38]) * 1024)
+            offsets.append(offset)
+        assert sorted(offsets) == [-1, 0, 1]

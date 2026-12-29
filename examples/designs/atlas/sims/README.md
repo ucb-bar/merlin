@@ -102,6 +102,7 @@ completion on another. Scalar halt alone promises no DMA drain.
 | BF16 pop to a reader of either output register | 33 | Each sequencer writes a pair for 32 rows. AtlasCore.scala:238–261 joins the busy masks. |
 | ReLU, add, subtract or multiply to store of either output register | 66 | VectorFSM.scala:200–218,442–481 retains the pair through the final write of 64 beats. |
 | VLOAD to a reader or another VLOAD, VSTORE to another VSTORE | 35 | LSU.scala:193–203,322–325 includes the response stages. |
+| SELD to a pack reading the same scale | 4 | ScalarCore.scala:456–474 and ScalingFactorRegFile.scala. An early pack can silently use the old scale. |
 
 The MXU pairs can wrap from bank 63 to 0. VPU pairs must be even-aligned.
 `SELI` and `SELD` write the 32 scale slots. The names at 0x860–0x87f in
