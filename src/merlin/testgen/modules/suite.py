@@ -82,7 +82,7 @@ def _failure(row):
     return "source output outside tolerance"
 
 
-def _products(design, mapping, workload, folder, signature):
+def _products(design, mapping, workload, folder, signature, recipe):
     """Use the same model-level quantizer as a prepared OOT. Keep unrelated modules on their source path."""
     import torch
     from m2m.workload import load_workload
@@ -93,28 +93,41 @@ def _products(design, mapping, workload, folder, signature):
     from merlin.testgen.workload.pytorch_corpus import capture_cases
     from merlin.testgen.workload.study_quantization import _export_authored
     from merlin.testgen.workload.tile_references import reference_source
+    from merlin.verification.numerical import FloatPolicy, compare
 
-    cases = []
+    cases, comparisons = [], {}
     for program in load_workload(workload).build():
         model = torch.export.export(program.module, program.inputs)
         if not any(node.target in PRODUCTS for node in model.graph.nodes):
             if cases:
                 raise ValueError("a module sweep must use the same quantization contract throughout")
-            return None
-        quantizer = module_quantizer(design, mapping, model, program.inputs)
+            return None, {}
+        quantizer = module_quantizer(design, mapping, model, program.inputs, variant=recipe)
         directory = folder / "sources" / program.name
         graph = _export_authored(model, program.inputs, quantizer, directory)
         with torch.no_grad():
-            leaves = torch.utils._pytree.tree_leaves(graph(*program.inputs))
-        cases.append((program.name, directory, program.inputs, [value.numpy() for value in leaves]))
+            expected = torch.utils._pytree.tree_leaves(program.module(*program.inputs))
+            values = [value.numpy() for value in torch.utils._pytree.tree_leaves(graph(*program.inputs))]
+        # Quantization error is separate from checking the compiler against the quantized graph.
+        comparisons[program.name] = []
+        for value, original in zip(values, expected, strict=True):
+            metrics = compare(value, original.numpy(), FloatPolicy())
+            if "error" in metrics:
+                raise ValueError(f"quantization changed an output: {metrics['error']}")
+            if not torch.isfinite(original).all() or not torch.isfinite(torch.from_numpy(value)).all():
+                raise ValueError("non-finite source or quantized module output")
+            comparisons[program.name].append({k: metrics[k] for k in ("exact", "max_abs", "rel_l2", "cosine")
+                                              if k in metrics})
+        cases.append((program.name, directory, program.inputs, values))
     kind = "anchored_fp8_bf16" if is_anchored(design, mapping) else "ordered_fp8_bf16"
     reference = {"kind": kind, "unit": design.name, "mapping": mapping, "output_shape": signature.mnk[:2]}
-    return capture_cases(folder, cases, tile_recipe=reference_recipe(design, mapping),
-                         cpu_reference=reference, reference_source=reference_source(kind))
+    bundle = capture_cases(folder, cases, tile_recipe=reference_recipe(design, mapping),
+                           cpu_reference=reference, reference_source=reference_source(kind))
+    return bundle, comparisons
 
 
 def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, files=(), compiler=None,
-                tolerance=0.0):
+                recipe=None, tolerance=0.0):
     """One refusal cannot remove the results of another module."""
     import torch
     from m2m.capture import capture
@@ -128,14 +141,23 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         raise ValueError("expected a relative tolerance in [0, 1)")
     table = catalog(design)
     available, missing = profiles(design, table)
-    bind = mapping is not None
     if mapping is None and available:
         mapping = max(sorted(available), key=lambda key: max(available[key]["mkn"]))
     if mapping not in available:
         raise ValueError(f"no usable module profile for {mapping!r}, available={sorted(available)}, reasons={missing}")
     profile = available[mapping]
     signature = virtual_tile_signatures(design).get(mapping)
-    products = bind and signature and signature.seeded_fp8 and design.tile_storage(mapping)["fits"]
+    products = recipe is not None
+    if products:
+        from merlin.compiler.quantization.anchored import scaling
+        from merlin.contracts.dialects.virtual import is_anchored
+
+        if not (signature and signature.seeded_fp8 and design.tile_storage(mapping)["fits"]):
+            raise ValueError("a scaling recipe requires a seeded floating product")
+        if is_anchored(design, mapping):
+            scaling(design, mapping, recipe=recipe)
+        elif recipe != "tensor":
+            raise ValueError("the selected product only supports the tensor recipe")
     files = [str(Path(f).resolve(strict=True)) for f in files]
     examples = registry(files)
     names = list(names or sorted(examples))
@@ -165,8 +187,9 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         _workload(workload, module, available[product or mapping], seed, sweep, files)
         stage = "capture"
         try:
-            bundle = _products(design, mapping, workload, folder, signature) if products else None
-            quantized = bundle is not None
+            bundle, comparisons = None, {}
+            if products:
+                bundle, comparisons = _products(design, mapping, workload, folder, signature, recipe or "tensor")
             if bundle is None:
                 with (workload / "workload.toml").open("a") as config:
                     fmt = available[product or mapping]
@@ -179,7 +202,10 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
             rows[name] = {key: checked[key] for key in (
                 "programs", "checked", "exact_outputs", "checked_with_dispatch", "checked_placements",
                 "without_checked_dispatch", "refused")}
-            rows[name]["source"] = "torchao" if quantized else "storage"
+            rows[name]["source"] = "torchao" if comparisons else "storage"
+            if comparisons:
+                rows[name]["fp32_comparison"] = comparisons
+                rows[name]["recipe"] = recipe or "tensor"
             programs = json.loads((folder / stage / "programs.json").read_text())
             results += [(module, programs[program]) for program in checked["checked_programs"]]
             rows[name]["failures"] = {

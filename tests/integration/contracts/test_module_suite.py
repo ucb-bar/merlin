@@ -106,15 +106,26 @@ def test_module_uses_the_bound_quantizer_and_cached_interface(tmp_path, monkeypa
     design = load_design(repo_root() / "examples/designs/atlas/spec")
     views = ("software", "numerics", "configuration", "isa", "application")
     design = replace(design, **{key: dict(getattr(design, key), target="laboratory") for key in views})
-    names = ["relu_feed_forward", "attention_scores"]
+    names = ["relu_feed_forward", "attention_scores", "scaled_dot_product_attention", "dot_relu_add"]
+    variant = "tile_dynamic" if mapping == "mxu1_matmul" else "tensor"
+    with pytest.raises(ValueError, match="recipe"):
+        run_modules(design, tmp_path / "invalid", names=names, mapping=mapping, recipe="unknown")
     for folder in (tmp_path / "first", tmp_path / "again"):
-        report = run_modules(design, folder, names=names, mapping=mapping)
-        assert report["summary"]["checked_with_dispatch"] == 2
-        for name, count in zip(names, [4, 1], strict=True):
+        report = run_modules(design, folder, names=names, mapping=mapping, recipe=variant)
+        assert report["summary"]["checked_with_dispatch"] == len(names)
+        for name, count in zip(names, [4, 1, 4, 1], strict=True):
             row = report["modules"][name]
-            assert row["source"] == "torchao" and row["checked_placements"] == {mapping: count}
+            assert row["source"] == "torchao"
+            assert {key: value for key, value in row["checked_placements"].items()
+                    if key in report["available_profiles"]} == {mapping: count}
+            assert row["recipe"] == variant
+            outputs = row["fp32_comparison"][name]
+            assert len(outputs) == (2 if name == "dot_relu_add" else 1)
+            assert all(metric["rel_l2"] > 0 for metric in outputs)
             source, = load_workload(folder / name / "workload").build()
             assert all(x.dtype == torch.float32 for x in source.inputs)
+            if name == "relu_feed_forward":
+                assert source.inputs[0].ndim == 3
             recipe = json.loads((folder / name / "bundle/recipe.json").read_text())
             assert recipe["design_sha256"] == design.sha256 and recipe["mapping"] == mapping
         sites = json.loads((folder / names[0] / "sources" / names[0] / "annotations.json").read_text())
