@@ -51,7 +51,7 @@
       "role": "frontend revision pinned by full-model release"
     },
     "model2mlir-frontend": {
-      "repository": "https://github.com/lorenshung/model2MLIR.git",
+      "repository": "https://github.com/ucb-bar/model2MLIR.git",
       "branch": "refactor/incremental-migration",
       "commit": "6e3b6f980b91c6253a1a635e1e5e4db028b8c69f",
       "tree": "925f4459dc750fe27e7d0d15d7a517a45c7817e8",

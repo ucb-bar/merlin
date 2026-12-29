@@ -22,7 +22,7 @@ merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec
 
 The first command validates the design. The second writes MLIR, inputs, and an exact reference result for a Gemmini matrix product. The third lowers a checked-in capture and writes the interface, placement, and numerical comparison. These examples run on the CPU.
 
-To capture new models, initialize the pinned [model2MLIR submodule](https://github.com/lorenshung/model2MLIR) with `git submodule update --init third_party/model2MLIR`. Set `MERLIN_M2M_DIR` to use a separate checkout. Native compilation and simulator replay use the toolchains declared by the target. See [lowering](docs/lowering.md), [runtime](docs/runtime.md), and [example configuration](.env.example). `merlin setup` can reuse an already configured checkout.
+To capture new models, initialize the pinned [model2MLIR submodule](https://github.com/ucb-bar/model2MLIR) with `git submodule update --init third_party/model2MLIR`. Set `MERLIN_M2M_DIR` to use a separate checkout. Native compilation and simulator replay use the toolchains declared by the target. See [lowering](docs/lowering.md), [runtime](docs/runtime.md), and [example configuration](.env.example). `merlin setup` can reuse an already configured checkout.
 
 For native verification, build the pinned LLVM with CMake 3.31 or newer and Ninja. Use the same install for host-phase compilation and put its `bin` directory first on `PATH` for `merlin verify --native` and native tests. Update any `MERLIN_MLIR_OPT`, `MERLIN_MLIR_TRANSLATE`, or `MERLIN_CLANG` overrides to point to this install.
 
