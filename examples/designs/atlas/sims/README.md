@@ -77,6 +77,8 @@ firtool "$ATLAS_FIR" --disable-annotation-unknown --split-verilog -o "$build"
     -j 3 -f filelist.f "$bench" -o "$build/atlas-core")
 export MERLIN_ATLAS_CORE="$build/atlas-core"
 export MERLIN_ATLAS_CORE_SHA256=$(sha256sum "$MERLIN_ATLAS_CORE" | cut -d' ' -f1)
+# Optional for the standalone bench. Replay the same images with the grader's issue checks.
+export MERLIN_ATLAS_FACTS="$MERLIN_RTL_FACTS"
 (ulimit -c 0 && python -m pytest -q tests/integration/designs/atlas/test_rtl_issue.py)
 ```
 
