@@ -47,6 +47,7 @@ def register(subparsers):
     modules.add_argument("--tolerance", type=float, default=0.0, help="relative floating tolerance, default exact")
     modules.add_argument("--require-dispatch", action="store_true", help="fail any program without checked placement")
     modules.add_argument("--compiler", type=Path, help="check a placed-input compiler manifest")
+    modules.add_argument("--image-runner", type=Path, help="pin fully checked, dispatched programs for grade-images")
     modules.set_defaults(func=_checked(_module_tests))
     corpus.configure(subparsers.add_parser("corpus", help="prepare a declared PyTorch test corpus"))
     panel = subparsers.add_parser("study-panel", help="derive application and hardware boundary test cases")
@@ -276,8 +277,14 @@ def _module_tests(args):
     print(json.dumps(rows, indent=2))
     if absent := [name for name, row in report["operations"].items() if row["status"] != "placed"]:
         print(f"design: no module placed {', '.join(absent)}", file=sys.stderr)
-    required = "checked_with_dispatch" if args.require_dispatch else "checked"
-    return int(any("refusal" in r or r["programs"] != r[required] for r in rows.values()))
+    required = "checked_with_dispatch" if args.require_dispatch or args.image_runner else "checked"
+    if any("refusal" in r or r["programs"] != r[required] for r in rows.values()):
+        return 1
+    if args.image_runner:
+        from merlin.testgen.modules.suite import pin_images
+
+        pin_images(args.spec, args.out, args.image_runner, report)
+    return 0
 
 
 def _prove_prefix(args):

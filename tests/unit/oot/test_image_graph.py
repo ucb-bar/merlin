@@ -474,3 +474,36 @@ def test_assembly_check_rejects_what_the_runtime_linker_accepts(linked, mutation
     link_image_calls(path, design=design, bind=lambda *_: lambda *_: [b""], bind_host=lambda *_: lambda *_: [b""])
     with raises(ValueError, contains=message):
         verify_image_graph(source, SELECTION, path, design=design)
+
+
+def test_program_panel_checks_intermediate_images_and_the_connected_golden(program, tmp_path):
+    import ml_dtypes
+    import numpy as np
+
+    from merlin.oot.grading.image_panel import _program
+
+    design, text = program
+    inputs = np.ones((32, 32), dtype=ml_dtypes.bfloat16)
+    outputs = inputs + inputs
+    values = []
+
+    def simulate(source, folder, recipe, arguments, goldens):
+        values.append(arguments[0])
+        src, _ = compile_slice(folder, "compiled", source, design, folder.name.encode())
+        (folder / "input.mlir").write_bytes(src.read_bytes())
+        return {"passed": True, "memory_exact": True, "timing_scope": "device", "cycles": 19}
+
+    row = _program(text, design, tmp_path, {}, [inputs], [outputs], simulate)
+    assert row["dispatches"] == 3 and len(row["images"]) == 2 and row["host_regions"] == 1
+    assert row["cycles"] == 38 and row["timing_scope"] == "device"
+    assert len(values) == 2 and np.array_equal(values[0], inputs) and np.array_equal(values[1], outputs)
+
+    def wrong(*args):
+        return {"passed": False, "summary": "unexpected value"}
+
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "wrong").mkdir()
+    with pytest.raises(ValueError, match="unexpected value"):
+        _program(text, design, tmp_path / "bad", {}, [inputs], [outputs], wrong)
+    with pytest.raises(ValueError, match="quantized PyTorch capture"):
+        _program(text, design, tmp_path / "wrong", {}, [inputs], [inputs], simulate)

@@ -223,3 +223,30 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         }
         write_pretty_json(out / "report.json", report)
     return report
+
+
+def pin_images(spec, out, runner, report):
+    """Bind the entire selected suite. Never silently drop an unsupported or inexact case."""
+    from merlin.common import paths
+    from merlin.contracts import load_design
+    from merlin.oot.grading.image_panel import create_panel
+
+    design = load_design(spec)
+    if report["design_sha256"] != design.sha256 or not report["complete"]:
+        raise ValueError("expected a complete module suite for the selected design")
+    facts_sha256 = None
+    if design.software.get("timing", {}).get("register_holds"):
+        facts = paths.env("MERLIN_RTL_FACTS")
+        if not facts:
+            raise ValueError("a timed image panel requires MERLIN_RTL_FACTS")
+        facts_sha256 = sha256_file(Path(facts) / "facts.json")
+    cases = []
+    for name in report["modules"]:
+        folder = out / name
+        checked = folder / "qualification"
+        for program, row in json.loads((checked / "programs.json").read_text()).items():
+            if not row.get("exact") or not row.get("dispatches"):
+                raise ValueError(f"{program} needs an exact dispatched interface for image grading")
+            interface = checked / row["directory"] / program / "interface.mlir"
+            cases.append((program, interface, folder / "bundle", program))
+    create_panel(spec, runner, cases, out / "image-panel.json", facts_sha256=facts_sha256, programs=True)

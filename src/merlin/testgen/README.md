@@ -44,6 +44,20 @@ The suite has no list of operations for a design. The matmul mappings give the s
 
 A device rounds in other places than PyTorch. The suite computes every placed float product and vector operation again with the formulas of the design, and a program fails if an error exceeds the limit that `app.py` declares for the mapping. A mapping without a limit has to give equal numbers. The errors are under `device_arithmetic` in `programs.json`. No simulator runs.
 
+Use `--recipe` to bind floating products to a single mapping and quantify the error against the original PyTorch module. Without a recipe, the source uses the formats of the selected product directly.
+
+For a complete module on a device-image target, use an evaluator-owned image checker, runner and RTL facts directory. The runner pins the panel at preparation time. This example uses an outlined compiler.
+
+```sh
+merlin design module-tests examples/designs/atlas/spec --module relu_feed_forward \
+  --mapping mxu1_matmul --recipe tile_dynamic --image-runner "$MERLIN_IMAGE_RUNNER" \
+  --out out/scratch/feed-forward
+merlin oot grade-images "$COMPILER" --design examples/designs/atlas/spec \
+  --panel out/scratch/feed-forward/image-panel.json --out out/scratch/feed-forward-result
+```
+
+Set `MERLIN_RTL_FACTS` before both commands and `MERLIN_IMAGE_CHECKER` before grading. Every program must have an exact checked interface and a dispatch. The grader groups adjacent calls, checks every device image against the reference at its output boundary, and checks the final result against the quantized PyTorch capture. It interprets host spans. The reported cycles cover device images only. Compare source accuracy separately in `report.json`.
+
 The operator screen exercises a bounded domain. A support report records its shapes, dtypes, positive and negative obligations, and accepted registry calls. Capsule production combines those witnesses with the applicable numerical checks and supplied application phases. The discovery and proof rules live in [the compiler](../compiler/discovery/). Downstream graders use the published cases and workload frequencies. Historical OOT suites can use their original Python import paths through the static re-exports in [_compat](_compat). See the [capsule and replay walkthrough](../../../docs/derivation-capsules.md) for the full frontend and proof-tool setup.
 
 ### Check every core ATen operation
