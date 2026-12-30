@@ -39,7 +39,9 @@ PORTABLE = (
     "tools/cca/test_equations.py",
     "contracts/test_dma_effects.py",
     "contracts/test_immediate_rows.py",
-    "oot/test_scratch_mounts.py",
+    # The other tests in this file need Codex, which GitHub's runners do not have.
+    "oot/test_scratch_mounts.py::test_scratch_mount_covers_only_its_descendants",
+    "oot/test_scratch_mounts.py::test_broken_launcher_does_not_count_as_a_rejected_candidate",
     "contracts/test_numerical_declarations.py",
     "test_no_target_names.py",
     "contracts/test_authoring.py",
