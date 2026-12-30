@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from .io import load_design
@@ -150,8 +151,17 @@ def register(subparsers):
     support.add_argument("spec", type=Path)
     support.add_argument("--out", required=True, type=Path)
     support.add_argument("--bundle", action="append", type=Path, default=[], help="also analyze this captured workload")
+    support.add_argument("--seed", type=int, help="draw random calls of the matched overloads instead, for a final grade")
     support.add_argument("--repository", type=Path, help="apply this compiler’s admission rules to family probes")
     support.set_defaults(func=_checked(_support))
+    core = subparsers.add_parser("core", help="write a program for each core ATen overload, with PyTorch's result")
+    core.add_argument("--out", required=True, type=Path)
+    core.add_argument("--overload", action="append", default=[], metavar="ATEN.NAME.OVERLOAD",
+                      help="add an overload that PyTorch does not tag core")
+    core.add_argument("--only", action="append", default=[], metavar="ATEN.NAME.OVERLOAD",
+                      help="write only this overload of the roster")
+    core.add_argument("--jobs", type=int, help="worker processes (default: the CPUs that Merlin may use)")
+    core.set_defaults(func=_checked(_core))
     study = subparsers.add_parser("capture", help="capture and analyze the workload selected in app.py")
     study.add_argument("spec", type=Path)
     study.add_argument("--workload", required=True)
@@ -429,18 +439,32 @@ def _match(args):
     return int(not report["complete"])
 
 
-def _support(args):
-    from merlin.testgen.support import generate_support
+@contextmanager
+def _frontend(command):
     try:
-        report = generate_support(load_design(args.spec), args.out, args.bundle, repository=args.repository)
+        yield
     except ModuleNotFoundError as error:
         if error.name not in ("torch", "m2m"):
             raise
-        raise ValueError("run support in the model2MLIR/PyTorch capture environment with Merlin installed") from error
+        raise ValueError(f"run {command} in the model2MLIR/PyTorch capture environment with Merlin installed") from error
+
+
+def _support(args):
+    from merlin.testgen.support import generate_support
+    with _frontend("support"):
+        report = generate_support(load_design(args.spec), args.out, args.bundle, seed=args.seed, repository=args.repository)
+    refused = {case["directory"] for case in report["cases"] if case.get("frontend_refusal")}
+    note = f"{len(refused)} programs refused by the frontend"
+    if args.seed is not None:
+        checked = sum(case["status"] == "checked" and not case.get("frontend_refusal") for case in report["cases"])
+        if undrawn := sorted({*report["matched_overloads"]} - {case["overload"] for case in report["cases"]}):
+            print("no legal draw for " + ", ".join(undrawn))
+        print(f"{args.out / 'support.json'}: {checked}/{len(report['cases'])} drawn calls checked, {note}")
+        return 0 if report["cases"] and checked == len(report["cases"]) else 1
     obligations = [o for m in report["mappings"] for o in m["obligations"]]
     satisfied = sum(o["status"] == "satisfied" for o in obligations)
     count = f"{satisfied}/{len(obligations)}" if obligations else "no applicable"
-    print(f"{args.out / 'support.json'}: {count} signed product obligations")
+    print(f"{args.out / 'support.json'}: {count} obligations satisfied, {note}")
     direct = report.get("fused_equations", []) + report.get("stateful_equations", [])
     for row in direct:
         print(f"Direct equation {row['mapping']}: {row['status']}")
@@ -473,6 +497,17 @@ def _support(args):
         row["status"] == "requires_live_rounding" and row.get("sampled_modes") == list(range(5))
     ) for row in direct)
     return 0 if (obligations or indexed or direct) and products_ok and checked == len(indexed) and direct_ok else 1
+
+
+def _core(args):
+    with _frontend("core"):
+        from merlin.testgen.support.core import generate_core
+        report = generate_core(args.out, extra=args.overload, only=args.only, jobs=args.jobs)
+    refused = [row for row in report["operators"] if "program" not in row]
+    for row in refused:
+        print(f"{row['overload']}: {row['refusal']}")
+    print(f"{args.out / 'core.json'}: {len(report['operators']) - len(refused)}/{len(report['operators'])} operations have a program")
+    return 1 if refused else 0
 
 
 def _capture(args):
