@@ -337,6 +337,10 @@ class RunConfig:
     # Inputs owned by grading. They must never be visible to the candidate or author.
     private_inputs: tuple[Path, ...] = ()
     public_tests: Path | None = None
+    operator_programs: Path | None = None
+    # The variable that names a second, seeded draw of the operator programs, which only the final grade uses.
+    operator_draw_env: str | None = None
+    operator_draw: Path | None = None
     compiler_profile: str | None = None
     exclude_hw_ctrl: bool = False
     native_target: str | None = None
@@ -393,6 +397,19 @@ class RunConfig:
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
         return {b.param: b.path for b in self.tool_inputs if b.tool == tool and b.path is not None}
+
+    @property
+    def operator_gate(self) -> tuple[str, ...] | None:
+        """The ``merlin oot`` arguments of the gate that grades all of ``operator_programs``, which they name by path."""
+        for tier in self.tiers:
+            argv = tier.argv
+            if (tier.final or tier.advisory or tier.measure or "--max-macs" in argv
+                    or not {"merlin.oot", "--bundle-env"} <= set(argv)):
+                continue
+            programs = config_env(argv[argv.index("--bundle-env") + 1])
+            if programs and Path(programs).resolve() == self.operator_programs:
+                return (*argv[argv.index("merlin.oot") + 1:], "--bundle", str(self.operator_programs))
+        return None
 
     @property
     def starts_from(self) -> str:
@@ -509,6 +526,8 @@ class RunConfig:
                     for form in self.oot.accepts:
                         if form == "dispatch_tile":
                             raise ValueError("dispatch_tile is derived from the design's typed tile mappings")
+                        if form == "dispatch_region":
+                            raise ValueError("dispatch_region is derived from the design's region mappings")
                         parse_form(form)
                 except ValueError as exc:
                     raise ConfigError(f"oot.accepts: {exc}") from exc
@@ -905,6 +924,10 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
                     raise ConfigError(f"{option} requires an environment variable")
                 if path_value := config_env(binding):
                     private_inputs.append(rel(path_value))
+    draw_env = grader.get("operator_draw_env")
+    draw = rel(config_env(draw_env) or None) if draw_env else None
+    if draw is not None:
+        private_inputs.append(draw)
     prompt = text(task, "prompt")
     if raw.get("loop") == "compiler" and not prompt:
         from .prompts import text as template
@@ -932,6 +955,10 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
         tool_inputs=_tool_inputs(task.get("tool_inputs", {}), rel),
         private_inputs=tuple(dict.fromkeys(private_inputs)),
         public_tests=rel(config_env(task["public_tests_env"])) if task.get("public_tests_env") else None,
+        operator_programs=(rel(config_env(task["operator_programs_env"]))
+                           if task.get("operator_programs_env") else None),
+        operator_draw_env=draw_env,
+        operator_draw=draw,
         compiler_profile=raw.get("compiler_profile"),
         native_target=raw.get("design") if raw.get("compiler_profile") == "native" else None,
         oot=oot,

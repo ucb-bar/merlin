@@ -43,7 +43,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -185,8 +185,31 @@ def private_tool_inputs(config: RunConfig) -> list[Path]:
     return [p for b in config.tool_inputs if (p := b.private_path) is not None and p.resolve() not in handed]
 
 
-def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, ...]:
-    """Everything the agent may not read, beyond what Codex hides itself.
+_SYSTEM = ("bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "nix", "opt", "proc", "run", "sbin", "snap", "sys",
+           "usr", "var")
+
+
+def unlisted(allowed: Sequence[Path], root: Path = Path("/")) -> Iterator[Path]:
+    """Every path outside the system directories that is neither allowed nor on the way to an allowed path.
+
+    A link is left out, because its target is hidden or allowed where it is.
+    """
+    allowed = [q for p in allowed for q in (p, p.resolve())]
+
+    def walk(directory):
+        for child in sorted(directory.iterdir()):
+            if child.is_symlink() or child in allowed or directory == root and (child.name in _SYSTEM or child.is_file()):
+                continue
+            if any(child in a.parents for a in allowed):
+                yield from walk(child)
+            else:
+                yield child
+
+    return walk(root)
+
+
+def answer_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, ...]:
+    """The paths that hold answers, records or references.
 
     - the config's ``codex.deny_read`` (the grader and other task-private files);
     - Merlin's own source, except the generic compiler modules under the ``optimized`` and ``planner`` profiles;
@@ -206,7 +229,7 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     """
     run = config.run_dir
     records = ("utilization.jsonl", "rounds", "oot.git", "versions", CHECKPOINT, "summary.json", "broker", "toolsets", "final", "baseline",
-               "measure", "gates", "oot-run", "grant.json")
+               "measure", "gates", "oot-run", "grant.json", "phase-usage.jsonl", "telemetry")
     own = [run / name for name in records]
     siblings = []
     if run.parent.is_dir():
@@ -271,9 +294,27 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
             design, name = experiment_record.identify(config.source, config.name)
             runs = experiment_dir(design, name) / "runs"
             references.extend(sorted(path for path in runs.glob("*") if path.is_dir() and path not in run.parents))
-    workspace = config.workspace.resolve()
-    paths = [*config.codex.deny_read, *config.private_inputs, *own, *siblings, *extra, *machine,
+    # A draw of `merlin design support` keeps its seed and a second copy of each case beside its programs.
+    draws = [path.parent for path in config.private_inputs if (path.parent / "support.json").is_file()]
+    paths = [*config.codex.deny_read, *config.private_inputs, *draws, *own, *siblings, *extra, *machine,
              *bound, *references]
+    return _outermost(paths, config.workspace.resolve())
+
+
+def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, ...]:
+    """Everything the sandbox hides from the agent, beyond what the runner hides itself.
+
+    These are the :func:`answer_paths` and Merlin's cache. With ``$MERLIN_AGENT_ALLOW``, they are also everything on
+    this machine outside the system directories, the run and the listed paths, so that nobody has to list what to hide.
+    The audit does not look for those others: an ordinary command names ``/tmp`` or ``~/.bashrc``.
+    """
+    paths = [*answer_paths(config, extra), cache.root()]
+    if listed := [Path(p) for p in os.environ.get("MERLIN_AGENT_ALLOW", "").split(os.pathsep) if p]:
+        paths += unlisted([*listed, config.run_dir, config.workspace, Path(sys.prefix), Path(sys.base_prefix)])
+    return _outermost(paths, config.workspace.resolve())
+
+
+def _outermost(paths: Sequence[Path], workspace: Path) -> tuple[Path, ...]:
     # A path that contains the workspace would hide the workspace itself; such entries are dropped.
     kept = [
         p for p in dict.fromkeys(Path(p).resolve() for p in paths) if not (workspace == p or p in workspace.parents)
@@ -296,6 +337,31 @@ def resolve_grant(config: RunConfig) -> Grant:
         raise RunError(str(exc)) from exc
 
 
+def input_problem(path: Path, deny: Sequence[Path]) -> str | None:
+    """Why the author cannot read all of an input that the task tells it to read."""
+    path = path.resolve()
+    if hidden := next((p for p in deny if p == path or p in path.parents), None):
+        return f"{path} is hidden by {hidden}"
+    if inside := next((p for p in deny if path in p.parents), None):  # The author's shell hides it, its Read tool may not.
+        return f"{path} holds {inside}, which is hidden"
+    return None if path.exists() else f"{path} does not exist"
+
+
+def _draw_problems(config: RunConfig) -> Iterator[str]:
+    """Why the private operator programs are not a second, seeded draw. No message names the seed."""
+    draw, public = config.operator_draw, config.operator_programs
+    if draw is None:
+        yield "not set, so the final grade would have no programs that the author never saw"
+        return
+    support, bundle = draw.parent / "support.json", draw / "bundle.json"
+    if not (support.is_file() and bundle.is_file()):
+        yield f"{draw}: not the programs directory of `merlin design support --seed`"
+    elif json.loads(support.read_text()).get("seed") is None:
+        yield f"{support}: has no seed, so these are the public programs and not a fresh draw"
+    elif public and (public / "bundle.json").is_file() and sha256_file(public / "bundle.json") == sha256_file(bundle):
+        yield f"{draw}: holds the public programs of {public}"
+
+
 def tool_input_problems(config: RunConfig, grant: Grant) -> list[str]:
     """Why the run's bound tool inputs cannot be hidden from this arm or supplied to it.
 
@@ -314,6 +380,17 @@ def tool_input_problems(config: RunConfig, grant: Grant) -> list[str]:
             validate(config.public_tests)
         except (OSError, ValueError) as exc:
             problems.append(f"public study tests: {exc}")
+    if config.operator_programs is not None:
+        support = config.operator_programs.parent / "support.json"
+        if not support.is_file():
+            problems.append(f"{config.operator_programs}: not the programs directory of `merlin design support`")
+        else:
+            read = json.loads(support.read_text()).get("observations", {}).get("bundles", {})
+            problems += [f"{support}: made from the calls of {path}, which the author may not read"
+                         for path in config.private_inputs
+                         if (path / "bundle.json").is_file() and sha256_file(path / "bundle.json") in read]
+    if config.operator_draw_env:
+        problems += [f"${config.operator_draw_env}: {problem}" for problem in _draw_problems(config)]
     granted = set(grant.names)
     for bound in config.tool_inputs:
         problem = unbindable(bound.tool, bound.param) or bound.problem
@@ -343,7 +420,10 @@ def tool_input_problems(config: RunConfig, grant: Grant) -> list[str]:
 
 def bindings(config: RunConfig, grant: Grant) -> dict[str, dict[str, Path]]:
     """The inputs the broker supplies in this arm: the bound parameters of granted tools only."""
-    return {t: config.bound(t) for t in grant.names if config.bound(t)}
+    found = {t: config.bound(t) for t in grant.names if config.bound(t)}
+    if "oot" in grant.names and config.operator_gate:
+        found.setdefault("oot", {})["gate"] = config.run_dir / "broker" / "operator-gate.json"
+    return found
 
 
 def tool_input_records(config: RunConfig, grant: Grant) -> dict[str, dict[str, dict]]:
@@ -380,6 +460,10 @@ class Architect:
         if config.team_slot:
             extra_deny = (*extra_deny, config.team_slot.parent)
         self.deny = hidden_paths(config, extra_deny)
+        self.answers = answer_paths(config, extra_deny)
+        if problems := [f"the author cannot read {name}: {problem}" for name, path in config.inputs.items()
+                        if (problem := input_problem(path, self.deny))]:
+            raise RunError("; ".join(problems))
         # Inputs the broker supplies to granted tools (task.tool_inputs); hidden from the agent in every arm.
         self.bindings = bindings(config, self.grant)
         self.tool_inputs: dict | None = None
@@ -523,6 +607,7 @@ class Architect:
             commit = versions.extract(self.history, ref, cfg.workspace)
             state.seed = {"source": str(cfg.seed.source), "ref": ref, "commit": commit}
             log.info("seeded from %s at %s (%s)", cfg.seed.source, ref, commit[:12])
+            self._copy_operator_suite()
             return
         if cfg.oot and cfg.oot.author_lowering and cfg.workspace.exists() and any(cfg.workspace.iterdir()):
             raise RunError("agent-authored lowering requires an empty starter workspace")
@@ -562,9 +647,17 @@ class Architect:
             from merlin.testgen.workload.public_tests import install
 
             install(cfg.public_tests, cfg.workspace / "public-tests")
+        self._copy_operator_suite()
         if self.versioned and cfg.workspace.is_dir():
             versions.init(self.history)
             versions.commit(self.history, cfg.workspace, f"start: {origin}")
+
+    def _copy_operator_suite(self) -> None:
+        """Give the author the suite of this run, in place of one that a seed brought along."""
+        if (programs := self.config.operator_programs) is not None:
+            suite = self.config.workspace / "tests/capsules/operators"
+            shutil.rmtree(suite, ignore_errors=True)
+            cache.copy_tree(programs.parent, suite, ignore=shutil.ignore_patterns(programs.name))
 
     def _extract_baseline(self, state: RunState) -> None:
         """Extract the seed version once into ``<run_dir>/baseline``, the repository graders compare against.
@@ -633,6 +726,8 @@ class Architect:
                 raise RunError("the public inputs changed while resuming the seeded run")
         if guide_records:
             write_json(prompt_dir / "optimization-guides.json", guide_records)
+        if gate := self.bindings.get("oot", {}).get("gate"):
+            write_json(gate, cfg.operator_gate)
         sessions = {}
         for role in self.loop.roles:
             subagent = ROLES[role]
@@ -772,7 +867,7 @@ class Architect:
             round_dir=self._round_dir(index),
             sessions=sessions,
             grader=self.grader,
-            deny=self.deny,
+            answers=self.answers,
             sleep=self._sleep,
             merlin_tools=self.merlin_tools,
             grades=grades,
@@ -1252,7 +1347,7 @@ def _never_passed(state: RunState) -> list[str]:
         for c in v.checks:
             if c.passed:
                 passed.add(c.name)
-            else:
+            elif c.passed is False:
                 failed.setdefault(c.name)
     return [name for name in failed if name not in passed]
 

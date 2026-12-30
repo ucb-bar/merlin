@@ -218,7 +218,7 @@ class Broker:
         record["argv"] = argv
         if bound:
             record["bound"] = sorted(bound)
-        if wait is not None and not wait:
+        if action.detached or wait is not None and not wait:
             return self._submit(record, start, tool, action, checked, bound)
         evidence: dict[str, Any] = {}
         if action.records_evidence:
@@ -461,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
         if not (sep and dot and path) or tool not in names or param not in TOOLS[tool].bindable():
             parser.error(f"--bind {item}: expected TOOL.PARAM=PATH for an input of a served tool")
         bindings.setdefault(tool, {})[param] = Path(path)
-    # Tools that run the agent's code under codex sandbox hide the same paths the agent cannot read.
+    # Tools that run the agent's code under bubblewrap hide the same paths the agent cannot read.
     os.environ["MERLIN_LOOP_DENY"] = os.pathsep.join(str(p.resolve()) for p in args.deny)
     # Every file the session writes (outputs the agent reads back, job snapshots) lives here until it ends.
     scratch = background.session_scratch()

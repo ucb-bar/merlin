@@ -15,6 +15,7 @@ from merlin.api import load_bundle, prepare
 from merlin.common import cache, cpu_pool, paths
 from merlin.common.digest import canonical_sha256, is_sha256, sha256_file, sha256_text
 from merlin.contracts import load_design
+from merlin.oot.engines import NotMeasured
 from merlin.oot.grading import execution_receipts, forbidden, measurement, phase, run
 from merlin.oot.grading.input import design_path
 from merlin.oot.grading.probe import Program, _jail, _run
@@ -515,6 +516,10 @@ def load_cases(panel, kind, *, dense=None, names=None, family=None, all_function
         yield name, program, partial(_fixture_io, artifacts["tensors"], case["inputs"], case["outputs"])
 
 
+def _refusal(exc):
+    return None if isinstance(exc, NotMeasured) else False
+
+
 def application_counts(record, programs):
     """Only exact captured geometries have a per-program count. Omit site identities."""
     counts = {}
@@ -868,7 +873,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                             with primary.engine.hold(label=f"{primary.engine.name} {name}"):
                                 run.execute_job(primary.engine, selected_tools, job, timeout_s)
                     except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                        result.passed, result.detail = False, f"dispatch command evidence: {exc}"
+                        result.passed, result.detail = _refusal(exc), f"dispatch command evidence: {exc}"
             else:
                 if candidate == repo and executions:
                     checks = {"kind": kind, "catalog": catalog_sha256, "case": name, "runtime": runtime_evidence,
@@ -904,7 +909,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     measurement.write(compiled / "dispatch-commands.json", proof)
                     result.profile["dispatch_commands"] = proof
                 except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                    result.passed, result.detail = False, f"dispatch command evidence: {exc}"
+                    result.passed, result.detail = _refusal(exc), f"dispatch command evidence: {exc}"
             if result.passed and verify_command_schedule and candidate == repo:
                 from merlin.oot.grading.dispatch_trace import check_matrix_commands
                 from merlin.oot.repository import command_level
@@ -923,7 +928,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     measurement.write(compiled / "executed-command-schedule.json", proof)
                     result.profile["executed_command_schedule"] = proof
                 except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                    result.passed, result.detail = False, f"command schedule evidence: {exc}"
+                    result.passed, result.detail = _refusal(exc), f"command schedule evidence: {exc}"
                     if isinstance(exc, CommandMismatch):
                         result.profile["command_mismatch"] = exc.evidence
             if result.passed and prove and candidate == repo:
@@ -967,6 +972,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                         selected_tools, artifact, dest, params, bound,
                         libraries=libraries, timeout=timeout_s, weight_arguments=(weight,),
                         design=selected_design)
+                except NotMeasured as exc:
+                    result.passed, result.detail = None, f"weight command evidence: {exc}"
                 except (OSError, ValueError, RuntimeError) as exc:
                     result.profile["command_trace_error"] = str(exc)
             result.program = name

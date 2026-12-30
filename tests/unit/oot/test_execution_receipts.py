@@ -102,7 +102,7 @@ def test_timeout_cannot_score(runner, monkeypatch):
     run(0, timeout=1)
     row = run(1, timeout=1)
     assert row.profile["execution"]["status"] == "timeout_backoff"
-    assert not row.passed and row.cycles is None and len(attempts) == 1
+    assert row.passed is None and row.cycles is None and len(attempts) == 1
     monkeypatch.setattr(receipts, "RETRY_AFTER_S", 0)
     run(2, timeout=1)
     assert len(attempts) == 2

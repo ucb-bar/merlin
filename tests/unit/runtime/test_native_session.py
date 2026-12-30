@@ -185,11 +185,11 @@ def test_external_input_sequence_consumes_one_aligned_tensor_per_invocation(tmp_
         write_harness(tmp_path, bundle, {"step": 2}, {}, _phases(bundle), input_sequences={("step", 1): values})
 
 
-def test_harness_uses_authored_storage_mapping(tmp_path):
-    values = np.array([255, 128], dtype=np.uint8)
+@pytest.mark.parametrize("dtype,values", [("ui8", np.array([255, 128], np.uint8)), ("i1", np.array([True, False]))])
+def test_harness_uses_authored_storage_mapping(tmp_path, dtype, values):
     np.savez(tmp_path / "inputs.npz", x=values)
-    argument = Argument(0, "x", "input", TensorRef("ui8", (2,), "inputs.npz", "x"))
-    result = Result(0, TensorRef("ui8", (2,), "outputs.npz", "out0"))
+    argument = Argument(0, "x", "input", TensorRef(dtype, (2,), "inputs.npz", "x"))
+    result = Result(0, TensorRef(dtype, (2,), "outputs.npz", "out0"))
     program = Program("forward", tmp_path, "forward", (argument,), (result,), {"files": {"inputs.npz": {}}})
     bundle = Bundle(tmp_path, {}, (program,))
     phases = [(signature("""
@@ -197,9 +197,12 @@ def test_harness_uses_authored_storage_mapping(tmp_path):
       func.return %x : tensor<2xi8>
     }"""), {})]
     args = tmp_path, bundle, {}, {}, phases
-    with raises(ValueError, contains="compiled signature differs from binding"):
-        write_harness(*args)
-    harness = write_harness(*args, storage_type=lambda binding: "i8")
+    if dtype == "ui8":  # MLIR states no sign, so uint8 needs no mapping
+        harness = write_harness(*args)
+    else:
+        with raises(ValueError, contains="compiled signature differs from binding"):
+            write_harness(*args)
+        harness = write_harness(*args, storage_type=lambda binding: "i8")
     assert (tmp_path / "arguments.bin").read_bytes() == values.tobytes()
     assert "emit(0, out_0_0, 2);" in harness.source.read_text()
 
@@ -411,6 +414,62 @@ def test_session_timing_binds_estimate_and_compute_to_completed_elf(tmp_path):
     outcome.cycles = 11
     with raises(ValueError, contains="differ from"):
         _session_timing(tmp_path, outcome, elf)
+
+
+SIZED = """
+module {
+  func.func @forward(%x: tensor<4xi32>) -> (tensor<?xi32>, tensor<4xi32>) {
+    %zero = arith.constant 0 : index
+    %first = tensor.extract %x[%zero] : tensor<4xi32>
+    %size = arith.index_cast %first : i32 to index
+    %y = tensor.extract_slice %x[0] [%size] [1] : tensor<4xi32> to tensor<?xi32>
+    return %y, %x : tensor<?xi32>, tensor<4xi32>
+  }
+}
+"""
+
+
+def _sized(tmp_path, *names):
+    """A bundle whose programs return as many leading elements as the first one says, declared as two."""
+    np.savez(tmp_path / "inputs.npz", x=np.array([2, 5, 7, 9], dtype=np.int32))
+    argument = Argument(0, "x", "input", TensorRef("i32", (4,), "inputs.npz", "x"))
+    results = (Result(0, TensorRef("i32", (2,), "outputs.npz", "out0")), Result(1, TensorRef("i32", (4,), "outputs.npz", "out1")))
+    programs = tuple(Program(name, tmp_path, "forward", (argument,), results, {"files": {"inputs.npz": {}}}) for name in names)
+    return Bundle(tmp_path, {}, programs)
+
+
+@pytest.mark.parametrize("size", [0, 2, 4])
+def test_a_result_that_the_program_sizes_returns_at_its_real_size(tmp_path, tools, spike, size):
+    from merlin.runtime.host_phase import compile_host
+
+    bundle, abi = _sized(tmp_path, "forward"), signature(SIZED)
+    source = tmp_path / "source.mlir"
+    source.write_text(SIZED)
+    obj = compile_host(source, tmp_path, len(abi), 30)
+    assert json.loads((tmp_path / "compile.json").read_text())["abi"] == "mlir.ciface"
+    given = np.array([size, 5, 7, 9], dtype=np.int32)
+    linked = link_compiled_session(bundle, [CompiledPhase("forward", obj, abi)], tmp_path / "out", tools=tools,
+                                   inputs={("forward", 0): given})
+    log = tmp_path / "spike.log"
+    log.write_text(subprocess.run([spike, linked.elf], check=True, capture_output=True, text=True).stdout)
+    leading, whole = read_outputs(log, bundle.programs[0])
+    assert leading.shape == (size,) and leading.tolist() == given[:size].tolist() and whole.tolist() == given.tolist()
+
+
+def test_only_the_last_phase_run_once_may_size_its_result(tmp_path):
+    abi = signature(SIZED)
+    for names, repeats, goldens in ((("first", "last"), {}, None), (("last",), {"last": 2}, None), (("last",), {}, [])):
+        with raises(ValueError, contains="only the last phase, run once"):
+            write_harness(tmp_path, _sized(tmp_path, *names), repeats, {}, [(abi, {})] * len(names), goldens=goldens)
+
+
+def test_readback_refuses_a_result_shape_of_another_rank(tmp_path):
+    program = _sized(tmp_path, "forward").programs[0]
+    log = tmp_path / "engine.log"
+    for line in ("merlin-shape 0 1 1", "merlin-shape 0 -1", "merlin-shape 2 1"):
+        log.write_text(line + "\n")
+        with raises(ValueError, contains="invalid session result shape"):
+            read_outputs(log, program)
 
 
 def test_linker_packs_in_operand_order_after_layout_and_preserves_live_inputs(tmp_path):

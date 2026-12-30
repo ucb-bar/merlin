@@ -105,6 +105,8 @@ class Action:
     produces: str | None = None
     # The broker may run it as a background job (``wait: false``).
     background: bool = False
+    # With ``background``: it always runs as a job, so the agent is not offered ``wait``.
+    detached: bool = False
     # Answered by the broker from its background jobs ("status" or "result"), not a merlin subcommand.
     job: str | None = None
     # Actions that use evaluator-owned data are served only with these inputs bound.
@@ -120,7 +122,7 @@ class Action:
         """The JSON schema the agent sees; ``bound`` parameters are supplied by the run and left out."""
         params = [p for p in self.params if p.name not in bound and p.name not in self.bound_only]
         properties = {p.name: p.schema() for p in params}
-        if self.background:
+        if self.background and not self.detached:
             properties[WAIT.name] = WAIT.schema()
         return {
             "type": "object",

@@ -19,4 +19,8 @@ merlin oot run "$OOT" --fidelity cycle-approx --seed 7
 
 `offload` exists because a compiler can pass every numerical check by computing on the host.
 
+`qualify --limit-host-work` limits the host's share of a program. The software view of a design may state `host_work_limits`, which replace the defaults: `arithmetic_per_element` (1.0), `float_per_element` (0.25) and `data_bytes_per_output_byte` (0.5). A limit that it leaves out keeps its default.
+
+A simulator that reaches the time limit gives no result. The verdict marks that check `"passed": null` and names it in `not_measured`. It is not a failure and never a pass. Run it again with a longer `--timeout`.
+
 Next: [Compiler optimizations](../08-compiler-optimizations/README.md)

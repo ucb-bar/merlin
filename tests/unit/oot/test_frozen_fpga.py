@@ -395,3 +395,14 @@ def test_scored_replay_binds_inputs_and_engine_without_requiring_identical_timin
     stage["plan"]["objective"]["also"] = ["other"]
     with pytest.raises(ValueError, match="objective"):
         frozen._verified_replays(stage, verdict)
+
+
+@pytest.mark.parametrize("passed", [None, False])
+def test_only_a_case_that_passed_reaches_the_fpga(promoted, passed):
+    run = promoted["run"]
+    _, _, tree, final = frozen._promotion(run)
+    verdict = read(next((run / "final").glob("*.json")))
+    assert len(list(frozen._independent(run, verdict, tree))) == 4
+    verdict["checks"][1]["passed"] = passed
+    with pytest.raises(ValueError, match="incomplete qualification case"):
+        list(frozen._independent(run, verdict, tree))

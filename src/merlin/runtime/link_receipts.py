@@ -15,7 +15,7 @@ from merlin.infra import build_receipts
 
 
 def _dependencies(tools, sources, artifact, libraries):
-    from merlin.runtime.toolchain import CFLAGS
+    from merlin.runtime.toolchain import CFLAGS, DEVICE_LIBRARIES
 
     if tools.native is not None or artifact.suffix != ".o" or tools.cflags != CFLAGS:
         return None
@@ -28,8 +28,8 @@ def _dependencies(tools, sources, artifact, libraries):
     if header[:6] != b"\x7fELF\x02\x01" or header[16:18] != b"\x01\x00":
         return None
     if libraries is None:
-        libraries = ("-lgcc",)
-    helpers = {Path(__file__).with_name(name) for name in ("rv64_libc.c", "memref_copy.c")}
+        libraries = DEVICE_LIBRARIES
+    helpers = {Path(__file__).with_name(name) for name in ("rv64_libc.c", "memref_copy.c", "bf16.c", "errno.c")}
     if any(item not in helpers and item not in ("-lm", "-lc", "-lgcc") for item in libraries):
         return None
     startup = tools.runtime()

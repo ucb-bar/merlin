@@ -55,4 +55,6 @@ Every Merlin process on the host shares eight slots, and this run compiles four 
 
 `MERLIN_AGENT_DENY` lists paths, separated by colons, that an agent writing a compiler must not read: for example a finished compiler for the same design. The lists in the environment and in the root `.env` both apply.
 
+`MERLIN_AGENT_ALLOW` lists the only folders outside the system folders that a Claude Code author may read, separated by colons. Without it, such an author reads everything that is not denied.
+
 Next: [Variables for study inputs](variables-for-study-inputs.md)

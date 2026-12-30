@@ -100,6 +100,18 @@ def counter_window(disassembly: str, *, function: str = "main", callee: str = "f
             "lines": [begin[3], body[call][3], end[3]]}  # fmt: skip
 
 
+def read_window(tools, elf: Path, **names) -> dict[str, Any]:
+    """:func:`counter_window` of a linked ELF; raises ScopeError or ToolsMissing."""
+    objdump = tools.bin / OBJDUMP if tools is not None else None
+    if objdump is None or not objdump.is_file():
+        raise ToolsMissing(f"no {OBJDUMP} in the RISC-V toolchain")
+    proc = subprocess.run([str(objdump), "-d", "--no-show-raw-insn", str(elf)], capture_output=True,
+                          text=True, timeout=120, stdin=subprocess.DEVNULL, env=cpu_pool.child_env())  # fmt: skip
+    if proc.returncode != 0:
+        raise ScopeError(f"objdump failed: {proc.stderr.strip()[-200:]}")
+    return counter_window(proc.stdout, **names)
+
+
 def scope_binding(window: dict[str, Any], *, elf_sha256: str, scope_sha256: str) -> tuple[dict, dict]:
     """(binding, evidence) for ``window``: the binding names the evidence by its sha256.
 
@@ -219,17 +231,10 @@ class AnnotatedSpike(Engine):
 
     def bind(self, tools, job: Job) -> dict[str, Any]:
         """Write the scope binding (and its evidence) for ``job``'s ELF; raises ScopeError or ToolsMissing."""
-        objdump = tools.bin / OBJDUMP if tools is not None else None
-        if objdump is None or not objdump.is_file():
-            raise ToolsMissing(f"no {OBJDUMP} in the RISC-V toolchain")
-        proc = subprocess.run([str(objdump), "-d", "--no-show-raw-insn", str(job.elf)], capture_output=True,
-                              text=True, timeout=120, stdin=subprocess.DEVNULL, env=cpu_pool.child_env())  # fmt: skip
-        if proc.returncode != 0:
-            raise ScopeError(f"objdump failed: {proc.stderr.strip()[-200:]}")
+        function, callee = self.scope()
+        window = read_window(tools, job.elf, function=function, callee=callee)
         model = json.loads(self.files()["model"].read_text())
         elf_sha256 = sha256_file(job.elf)
-        function, callee = self.scope()
-        window = counter_window(proc.stdout, function=function, callee=callee)
         binding, evidence = scope_binding(window, elf_sha256=elf_sha256, scope_sha256=model["domain"]["scope_sha256"])
         (job.elf.parent / EVIDENCE).write_bytes(_canonical(evidence))
         (job.elf.parent / SCOPE).write_text(json.dumps(binding) + "\n")
@@ -253,7 +258,7 @@ class AnnotatedSpike(Engine):
     def finish(self, job: Job) -> None:
         """Use only the observer estimate, including when a command trace was requested."""
         outcome = job.outcome
-        if "timeout_s" in outcome.profile:
+        if outcome.passed is None:
             self._record_timeout(job)
             return
         estimate = outcome.profile.get("estimated_cycles")

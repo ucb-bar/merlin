@@ -128,6 +128,7 @@ def test_an_author_reads_its_design_and_its_run_and_nothing_else_around_them(tmp
         return not hidden & {path, *path.parents}
 
     assert all(readable(path) for path in (spec, run))
+    assert not any(readable(run / log) for log in ("phase-usage.jsonl", "telemetry/gates/round-000/t/phase-usage.jsonl"))
     assert not any(readable(path) for path in others)
     assert {Path("/vendor/kernels"), Path("/launcher/list")} <= hidden  # the checkout's list and the launcher's
 

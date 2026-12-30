@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 from math import prod
@@ -17,13 +17,14 @@ import numpy as np
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
 from merlin.common.text import hexadecimal
+from merlin.compiler.frontend.bundle import stored_element
 from merlin.compiler.normalize.weights import STORED
 from merlin.oot.engines import MARKER, STACK_OVERRUN_EXIT
 from merlin.runtime import rv64_stack
 from merlin.verification.numerical import FloatPolicy, read_npz, read_safetensors
 from merlin.verification.reference import storage_dtype
 
-from .abi import Param
+from .abi import Param, returns_descriptors
 from .packing import WeightPack, bindings
 from .artifact import ARTIFACT_SUFFIXES
 from .output_checks import FLOAT_CTYPES, float_check, word_check, word_prepare
@@ -69,10 +70,10 @@ class LinkedSession:
     link_input_sha256: tuple[str, ...]
 
 
-def rename_phase(obj, directory, entry, objcopy, *, env=None):
-    """Rename forward and localize other definitions before linking a phase."""
+def rename_phase(obj, directory, entry, objcopy, *, symbol="forward", env=None):
+    """Rename ``symbol`` and localize other definitions before linking a phase."""
     renamed, final = directory / "renamed.o", directory / "phase.o"
-    subprocess.run([objcopy, "--redefine-sym", f"forward={entry}", obj, renamed], check=True, env=env)
+    subprocess.run([objcopy, "--redefine-sym", f"{symbol}={entry}", obj, renamed], check=True, env=env)
     subprocess.run([objcopy, "--keep-global-symbol", entry, renamed, final], check=True, env=env)
     return final
 
@@ -135,7 +136,8 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
                 assembled = directory / "phase-input.o"
                 subprocess.run([tools.cc, *tools.cflags, "-c", obj, "-o", assembled], check=True, env=env)
                 obj = assembled
-            linked.append(rename_phase(obj, directory, f"merlin_phase_{index}", tools.objcopy, env=env))
+            symbol = "_mlir_ciface_forward" if returns_descriptors(phases[index].parameters) else "forward"
+            linked.append(rename_phase(obj, directory, f"merlin_phase_{index}", tools.objcopy, symbol=symbol, env=env))
         if error := tools.link([harness.source, harness.arguments, *linked], elf, host=host,
                                link_inputs=host_link_inputs(profile) if link_inputs is None else link_inputs,
                                far_session=harness.far_arguments):
@@ -224,6 +226,17 @@ def _embed_argument(stream, arguments, weights, symbol, value, *, reusable):
     return symbol
 
 
+def _descriptor_words(rank):
+    """The 64-bit words of a memref descriptor: two pointers, an offset, the sizes and the strides."""
+    return 3 + 2 * rank
+
+
+def _descriptor(value, shape):
+    """A C expression for the address of the descriptor of a dense tensor at ``value``."""
+    strides = [prod(shape[axis + 1:]) for axis in range(len(shape))]
+    return f"(long[]){{{', '.join(map(str, [f'(long)({value})', f'(long)({value})', 0, *shape, *strides]))}}}"
+
+
 def _assembly(binary, arguments, far):
     path = json.dumps(str(binary.resolve()))
     assembly = []
@@ -277,7 +290,7 @@ def write_harness(out, bundle, repeats, inputs, phases, *, packs=None, cycle_rea
 
     def matches_storage(param, binding):
         stored = binding.tensor.dtype
-        authored = storage_type(binding) if storage_type is not None else stored
+        authored = storage_type(binding) if storage_type is not None else stored_element(stored)
         return (param.element == authored and (authored == stored
                 or np.dtype(storage_dtype(authored)).itemsize == np.dtype(storage_dtype(stored)).itemsize))
 
@@ -312,7 +325,13 @@ def write_harness(out, bundle, repeats, inputs, phases, *, packs=None, cycle_rea
             physical = bindings(p, packs.get(p.name, ()))
             if len(params) != len(physical) + len(p.results):
                 raise ValueError(f"{p.name}: compiled function arity differs from bundle")
+            described = returns_descriptors(params)
+            if described and (count > 1 or p is not bundle.programs[-1] or goldens is not None):
+                raise ValueError(f"{p.name}: only the last phase, run once and read back by the caller, can return "
+                                 "a result that it sizes itself")
             argtypes = ["void *" if v.output else "const void *" for v in params]
+            if described:
+                argtypes = ["void *", *argtypes[:len(physical)]]
             declarations.append(f"extern void merlin_phase_{i}({', '.join(argtypes) or 'void'});")
             files, arguments, feedback = {}, [], []
             input_index = 0
@@ -399,9 +418,17 @@ def write_harness(out, bundle, repeats, inputs, phases, *, packs=None, cycle_rea
                         feedback.append(f"    memcpy({state}, {output(*next_source)}, {size});")
                 else:
                     arguments.append(first_value)
+            if described:
+                arguments = [f"results_{i}", *(_descriptor(value, param.shape)
+                                               for value, param in zip(arguments, params, strict=False))]
+                words = sum(_descriptor_words(len(param.shape)) for param in params[len(physical):])
+                declarations.append(f"static long results_{i}[{words}];")
             for j, (res, param) in enumerate(zip(p.results, params[len(physical):], strict=True)):
-                if not param.output or not matches_storage(param, res) or param.shape != res.tensor.shape:
+                if (not param.output or not matches_storage(param, res) or len(param.shape) != len(res.tensor.shape)
+                        or any(0 <= size != stored for size, stored in zip(param.shape, res.tensor.shape, strict=True))):
                     raise ValueError(f"{p.name} output {j}: compiled signature differs from binding")
+                if described:
+                    continue
                 symbol = output(p.name, j)
                 size = max(_tensor_bytes(res.tensor), 1)
                 if (p.name, j) in rotated_results:
@@ -447,8 +474,14 @@ static unsigned long cycle(void) {
 """
     if goldens is None:
         preparation = []
-        results = [f"  emit({n}, {final_output(last.name, n)}, {_tensor_bytes(result.tensor)});"
-                   for n, result in enumerate(last.results)]
+        results, word = [], 0
+        for n, result in enumerate(last.results):
+            if described:
+                rank, width = len(result.tensor.shape), np.dtype(storage_dtype(result.tensor.dtype)).itemsize
+                results.append(f"  emit_sized({n}, results_{len(phases) - 1} + {word}, {rank}, {width});")
+                word += _descriptor_words(rank)
+                continue
+            results.append(f"  emit({n}, {final_output(last.name, n)}, {_tensor_bytes(result.tensor)});")
         results.extend([f'  printf("{MARKER} cycles=%lu mismatches=0\\n", elapsed);', "  return 0;"])
         code += r"""
 static void emit(unsigned index, unsigned char *data, size_t bytes) {
@@ -463,6 +496,19 @@ static void emit(unsigned index, unsigned char *data, size_t bytes) {
     text[2*n] = 0;
     printf("merlin-output %u %lu %s\n", index, (unsigned long)off, text);
   }
+}
+"""
+    if described:
+        code += r"""
+static void emit_sized(unsigned index, const long *result, int rank, size_t width) {
+  size_t bytes = width;
+  printf("merlin-shape %u", index);
+  for (int i = 0; i < rank; ++i) {
+    printf(" %ld", result[3 + i]);
+    bytes *= result[3 + i];
+  }
+  printf("\n");
+  emit(index, (unsigned char *)result[1] + result[2] * width, bytes);
 }
 """
     if stack_guard:
@@ -482,10 +528,20 @@ static void emit(unsigned index, unsigned char *data, size_t bytes) {
 
 
 def read_outputs(log: Path, program):
-    """Recover returned bytes in ordinal and offset order, including scalar and empty tensors."""
+    """Recover returned bytes in ordinal and offset order, including scalar and empty tensors.
+
+    A result that the program sized itself has the shape that the program printed, not the declared one.
+    """
     buffers = [bytearray() for result in program.results]
+    tensors = [result.tensor for result in program.results]
     with log.open(errors="replace") as stream:
         for line in stream:
+            if line.startswith("merlin-shape "):
+                ordinal, *shape = line.split()[1:]
+                if (not all(field.isdecimal() for field in (ordinal, *shape)) or int(ordinal) >= len(tensors)
+                        or buffers[int(ordinal)] or len(shape) != len(tensors[int(ordinal)].shape)):
+                    raise ValueError("invalid session result shape")
+                tensors[int(ordinal)] = replace(tensors[int(ordinal)], shape=tuple(map(int, shape)))
             if not line.startswith("merlin-output "):
                 continue
             fields = line.split()
@@ -499,12 +555,12 @@ def read_outputs(log: Path, program):
             if ordinal >= len(buffers) or len(buffers[ordinal]) != offset:
                 raise ValueError("invalid session readback ordinal or offset")
             row = bytes.fromhex(payload)
-            if offset + len(row) > _tensor_bytes(program.results[ordinal].tensor):
+            if offset + len(row) > _tensor_bytes(tensors[ordinal]):
                 raise ValueError("oversized session readback")
             buffers[ordinal].extend(row)
     result = []
-    for raw, item in zip(buffers, program.results, strict=True):
-        if len(raw) != _tensor_bytes(item.tensor):
+    for raw, tensor in zip(buffers, tensors, strict=True):
+        if len(raw) != _tensor_bytes(tensor):
             raise ValueError("incomplete session readback")
-        result.append(np.frombuffer(raw, dtype=storage_dtype(item.tensor.dtype)).reshape(item.tensor.shape))
+        result.append(np.frombuffer(raw, dtype=storage_dtype(tensor.dtype)).reshape(tensor.shape))
     return tuple(result)

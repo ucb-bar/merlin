@@ -1,6 +1,11 @@
 """Read Spike's disassembly and commit log records."""
 
+import re
 from typing import NamedTuple
+
+#: The scalar loads and stores by their disassembled names, and the bytes that each width letter moves.
+ACCESS = re.compile(r"(?:c\.)?(f?[ls])([bhwd])u?(?:sp)?")
+SIZES = {"b": 1, "h": 2, "w": 4, "d": 8}
 
 
 class Commit(NamedTuple):

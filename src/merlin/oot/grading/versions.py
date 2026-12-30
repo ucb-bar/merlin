@@ -19,8 +19,8 @@ pass or fail per program) is the one ``merlin oot run`` gives for it. What the v
   one run; nothing is sized N times to the whole machine;
 - simulations: programs whose ELFs are byte-identical (same sha256: same compiled code, same
   harness) are simulated once, and every version with that ELF takes the outcome. The runs
-  cache (:mod:`merlin.common.cache`, ``runs``) keys outcomes by the compiler's tree, not the
-  ELF, so it cannot do this; within one grading the ELF digest does;
+  cache (:mod:`merlin.common.cache`, ``runs``) keeps a pass that has no key by tree, so a later
+  grading takes it too;
 - the runs cache itself: a version whose tree, programs and engine build are unchanged since
   an earlier grading reuses its outcomes, and every simulated outcome is recorded for each
   version that produced it.
@@ -53,7 +53,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from merlin.common import cpu_pool
+from merlin.common import cache, cpu_pool
 from merlin.common.text import portable_name
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.measurement import final_evaluation
@@ -243,10 +243,12 @@ class Grading:
             speed = comparison["speedup"].get(label)
             if label != base and speed:
                 detail += f"; {speed}x the speed of {base}"
-            checks.append({"name": label, "passed": one["passed"], "detail": detail})
+            states = [c["passed"] for c in one["checks"]]
+            undecided = None in states and False not in states
+            checks.append({"name": label, "passed": None if undecided else one["passed"], "detail": detail})
         report = self.reports[self.baseline]
-        parts = [f"{c['name']} {sum(x['passed'] for x in verdicts[c['name']]['checks'])}/"
-                 f"{len(verdicts[c['name']]['checks'])}" for c in checks]  # fmt: skip
+        parts = [f"{label} {sum(bool(c['passed']) for c in one['checks'])}/{len(one['checks'])}"
+                 f"{execution.unmeasured(one['checks'])}" for label, one in verdicts.items()]  # fmt: skip
         summary = f"{len(checks)} versions on {report.engine} (seed {report.seed}), programs correct: {', '.join(parts)}"
         metrics = {**comparison, "simulations": self.simulations, "shared": self.shared, "same_elf": self.same_elf,
                    "seconds": self.seconds}  # fmt: skip
@@ -265,6 +267,7 @@ def compare(labels: list[str], reports: list[RunReport], baseline: int = 0) -> d
     """Cycles per program side by side, pass or fail differences, and each version's speed against ``baseline``.
 
     ``cycles[program][label]`` is None where the version failed that program (or did not draw it).
+    ``differences[program][label]`` is None where the program was not measured.
     ``speedup[label]`` is the geometric mean over programs both pass of the baseline's cycles over the
     version's (above 1: faster than the baseline).
     """
@@ -275,7 +278,7 @@ def compare(labels: list[str], reports: list[RunReport], baseline: int = 0) -> d
         programs += [p["name"] for p in report.programs if p["name"] not in programs]
     cycles = {p: {label: (o[p].cycles if p in o and o[p].passed else None) for label, o in zip(labels, outcomes)}
               for p in programs}  # fmt: skip
-    passed = {p: {label: bool(p in o and o[p].passed) for label, o in zip(labels, outcomes)} for p in programs}
+    passed = {p: {label: p in o and o[p].passed for label, o in zip(labels, outcomes)} for p in programs}
     differences = {p: row for p, row in passed.items() if len(set(row.values())) > 1}
     base = labels[baseline]
     speedup, by_program = {}, {}
@@ -310,6 +313,8 @@ def decide(grading: Grading, noise: int = 0) -> dict:
     for report, which in ((before, base), (after, label)):
         if report.build_error:
             return said("inconclusive", f"{which} does not build: {report.build_error}")
+        if unmeasured := sorted(r.program for r in report.results if r.passed is None):
+            return said("inconclusive", f"{which} was not measured on {', '.join(unmeasured)}")
     passed = [{r.program for r in report.results if r.passed} for report in (before, after)]
     if broken := sorted(passed[0] - passed[1]):
         return said("drop", f"{label} is wrong on {', '.join(broken)}, which {base} gets right")
@@ -582,7 +587,6 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
         grading.jobs = max(1, min(grading.jobs, cap))
     for lane in lanes:
         lane.report.jobs = grading.jobs
-    tally = threading.Lock()
 
     def compile_and_link(item: tuple[int, int]) -> tuple[Outcome, object]:
         lane, i = lanes[item[0]], item[1]
@@ -599,8 +603,7 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
 
     def settle(item: tuple[int, int], outcome: Outcome) -> Outcome:
         lane, i = lanes[item[0]], item[1]
-        with tally:
-            lane.done[i] = outcome
+        lane.done[i] = outcome
         execution._remember(lane.keys[i], outcome)  # the engine's decision, before the lane adds its own
         if lane.finish:
             lane.finish(i, outcome)
@@ -611,18 +614,22 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
 
     if runner.batch == 1:
         simulations = _Simulations()
+        identity = execution._engine_identity(lanes[0].report, runner, isa, timeout_s) if share_execution and not keep else None
 
-        def one(item: tuple[int, int]) -> Outcome:
+        def one(item: tuple[int, int]) -> tuple[Outcome, bool, str | None]:
+            """The outcome, whether the engine ran for it, and else the version whose run it took."""
             outcome, job = compile_and_link(item)
             if job is None:
-                return settle(item, outcome)
+                return settle(item, outcome), False, None
             claimed, mine = simulations.claim(outcome.sha256 if share_execution else item)
             if not mine:
                 label, first = claimed.result()
-                outcome = settle(item, _take(outcome, first))
-                with tally:  # by the name the lane reports (a whole phase's, not its compiler-facing "forward")
-                    grading.same_elf.setdefault(lanes[item[0]].version.label, {})[outcome.program] = label
-                return outcome
+                return settle(item, _take(outcome, first)), False, label
+            keyed = identity and lanes[item[0]].keys[item[1]] is None
+            key = cache.key("elf", {**identity, "elf": outcome.sha256}) if keyed else None
+            if saved := key and execution._reused(key, "ELF"):
+                claimed.set_result((lanes[item[0]].version.label, saved))
+                return settle(item, _take(outcome, saved)), False, None
             try:
                 if lanes[item[0]].progress:
                     lanes[item[0]].progress(item[1], "queued")
@@ -637,11 +644,18 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
                 raise
             # A copy: a lane's finish may change its own outcome (a forbidden instruction), never the engine's.
             claimed.set_result((lanes[item[0]].version.label, replace(outcome, profile=dict(outcome.profile))))
-            with tally:
-                grading.simulations += 1
-            return settle(item, outcome)
+            if outcome.passed and not outcome.profile:  # a profile names report files of this run
+                execution._remember(key, outcome)
+            return settle(item, outcome), True, None
 
-        execution.ordered(one, items, grading.jobs, cost=cost)
+        # Several versions share runs, and a session follows its progress, so those stay in this process.
+        alone = len(lanes) == 1 and lanes[0].progress is None
+        for (n, i), (outcome, ran, label) in zip(
+                items, execution.ordered(one, items, grading.jobs, cost=cost, processes=alone), strict=True):  # fmt: skip
+            lanes[n].done[i] = outcome
+            grading.simulations += ran
+            if label is not None:  # by the name the lane reports (a whole phase's, not its compiler-facing "forward")
+                grading.same_elf.setdefault(lanes[n].version.label, {})[outcome.program] = label
     else:  # a batching engine (a remote one): every program built first, then each distinct ELF in groups
         firsts: dict[str | tuple[int, int], tuple[str, Outcome]] = {}
         queued, copies, built = [], [], []

@@ -17,7 +17,9 @@ from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode
 from merlin.contracts.isa.policy import forbidden
+from merlin.oot.engines import NotMeasured
 from merlin.oot.grading import probe
+from merlin.oot.grading.run import tally, unmeasured
 from merlin.oot.repository import hooks
 from merlin.oot.repository.manifest import load
 from merlin.runtime.device_image import emit_image_call, load_image
@@ -225,10 +227,13 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
                     if instruction in prohibited:
                         raise ValueError(f"word {index}: {prohibited[instruction].why()}")
             with cpu_pool.slot(label=f"simulate {name} image"):
-                results[name] = module.check(image, [value.tobytes() for value in data.arguments],
-                                             [value.tobytes() for value in data.goldens], destination / "execution",
-                                             runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
-                                             timeout=timeout, design=design, signature=signature)
+                try:
+                    results[name] = module.check(image, [value.tobytes() for value in data.arguments],
+                                                 [value.tobytes() for value in data.goldens], destination / "execution",
+                                                 runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
+                                                 timeout=timeout, design=design, signature=signature)
+                except subprocess.TimeoutExpired as exc:
+                    results[name] = {"passed": None, "summary": str(NotMeasured(runner.name, exc.timeout)), "cycles": None}
         except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.TimeoutExpired) as exc:
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
@@ -243,9 +248,10 @@ def result_record(panel, adapter, runner_sha256, results, *, interlocked):
     timing = {name: row["cycles"] for name, row in results.items()}
     profiles = {name: row["profile"] for name, row in results.items()
                 if row["passed"] and isinstance(row.get("profile"), dict)}
-    passed = sum(row["passed"] for row in checks)
-    return {"passed": bool(checks) and passed == len(checks),
-            "summary": f"{passed}/{len(checks)} device images exact and timed",
+    found = tally(checks)
+    passed = found["counts"]["passed"]
+    return {"passed": bool(checks) and passed == len(checks), **found,
+            "summary": f"{passed}/{len(checks)} device images exact and timed{unmeasured(checks)}",
             "checks": checks, "metrics": {"cycles_by_program": timing, "timing_scope": "device",
                                          "interlocked": interlocked,
                                          "engine_build": {"pinned": True, "binary_sha256": runner_sha256},

@@ -11,6 +11,7 @@ An optional pinned ``<model>-params`` role is the extension's hardware profile, 
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from merlin.oot.engines.base import Engine, register
@@ -19,6 +20,10 @@ from merlin.oot.engines.base import Engine, register
 @register
 class Spike(Engine):
     driver = "spike"
+
+    def without_extension(self) -> Engine:
+        run = {key: value for key, value in self.option.run.items() if key != "extension"}
+        return type(self)(replace(self.option, run=run))
 
     def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
         found = self.binaries(tools)

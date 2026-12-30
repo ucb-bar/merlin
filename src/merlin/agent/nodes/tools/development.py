@@ -424,7 +424,8 @@ def _replay(args):
         **({"command_scf_receipt": str(exported) if exported is not None else None} if saved is not None else {}),
         "checks": [{"name": check["name"], "passed": check["passed"],
                     **({"detail": check["detail"].replace(tmp, "<build>")[-1200:]}
-                       if timing is not None or check["detail"].startswith("dispatch command evidence:") else {})}
+                       if timing is not None or check["passed"] is None
+                       or check["detail"].startswith("dispatch command evidence:") else {})}
                    for check in result["checks"]],
         "engine": metrics.get("engine"), "engine_build": metrics.get("engine_build"),
         "estimated_cycles": metrics.get("cycles_by_program", {}).get(args.case),

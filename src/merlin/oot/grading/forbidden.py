@@ -6,7 +6,7 @@ generated machine dialect, so a compiler can name and recognize them, but a comp
 not issue them. A design that forbids nothing is not scanned.
 
 ``merlin oot check`` (the ``format`` tier) compiles one small fresh program of every accepted
-family that has one with the repository's own driver (under ``codex sandbox`` when grading, that is
+family that has one with the repository's own driver (under bubblewrap when grading, that is
 when ``$MERLIN_LOOP_DENY`` is set), within one time budget, and scans what it wrote.
 A compiler with a build step is not compiled here. The scan reads:
 

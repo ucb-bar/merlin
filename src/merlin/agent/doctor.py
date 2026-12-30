@@ -27,8 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from merlin.agent.codex import version
+from merlin.agent.codex.confined import READ, codex_confined, results
 from merlin.agent.codex.overrides import cli_flags, config_entries
-from merlin.agent.codex.sandbox import PERMISSION_PROFILE, permission_profile
 from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools import TOOLS, Transport, unavailable
@@ -70,6 +70,8 @@ def _cli_version(settings: CodexSettings) -> Check:
 def _helpers(settings: CodexSettings) -> Check:
     """Render the model's prompt with the helper setting: ``spawn_agent`` must be offered only when allowed."""
     name = f"codex.helpers={settings.helpers}"
+    if settings.runner == "claude":
+        return Check(name, "info", "the claude runner lets each turn start this many agents in all")
     command = version.binary(settings)
     if shutil.which(command[0]) is None:
         return Check(name, "skip", f"{command[0]} missing")
@@ -140,15 +142,8 @@ def _broker() -> Check:
 
 def _in_sandbox(deny: tuple[Path, ...], code: str, *args: str) -> subprocess.CompletedProcess:
     """Run Python ``code`` under the agent's sandbox profile with ``deny`` hidden."""
-    flags = cli_flags(
-        [
-            (f"permissions.{PERMISSION_PROFILE}", permission_profile(CodexSettings(deny_read=deny))),
-            ("default_permissions", PERMISSION_PROFILE),
-        ]  # fmt: skip
-    )
     with tempfile.TemporaryDirectory() as ws:
-        return subprocess.run(["codex", "sandbox", *flags, "--", sys.executable, "-c", code, *args],
-                              cwd=ws, capture_output=True, text=True, timeout=60)  # fmt: skip
+        return codex_confined(CodexSettings(deny_read=deny), Path(ws), [sys.executable, "-c", code, *args])
 
 
 def _sandbox() -> Check:
@@ -180,7 +175,7 @@ def _grader_probe(*, native=False) -> None:
         from merlin.runtime.toolchain import Tools
 
         Tools.find()
-    print(json.dumps({"passed": True}))
+    print(json.dumps({"passed": True, "checks": [{"name": "import", "passed": True}]}))
 
 
 def _grader_python(*, native=False) -> Check:
@@ -309,14 +304,18 @@ PROBES: dict[str, Callable[[dict[str, Path], tuple[Path, ...]], Check]] = {
     "circt": _probe_circt, "cca": _probe_cca, "development": _probe_development,
 }
 
-_READ = """import os, sys
-for p in sys.argv[1:]:
-    try:
-        os.listdir(p) if os.path.isdir(p) else open(p, "rb").read(1)
-        print("READABLE", p)
-    except OSError as exc:
-        print(type(exc).__name__, p)
-"""
+
+def _in_claude_sandbox(config, deny: tuple[Path, ...], paths: Sequence[str]) -> subprocess.CompletedProcess:
+    """Run ``READ`` in the sandbox of a Claude author's commands."""
+    from merlin.agent.codex.runners.claude import ClaudeRunner
+
+    settings = dataclasses.replace(config.codex, deny_read=deny, read=tuple(config.inputs.values()))
+    with tempfile.TemporaryDirectory() as ws:
+        try:
+            output = ClaudeRunner(settings, Path(ws), "").confined([sys.executable, "-I", "-S", "-c", READ, *paths])
+            return subprocess.CompletedProcess([], 0, output, "")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return subprocess.CompletedProcess([], 1, "", f"{exc}\n{getattr(exc, 'stderr', None) or ''}")
 
 
 def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
@@ -334,20 +333,23 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     paths = list(dict.fromkeys(str(path.resolve()) for path in declared if path.exists()))
     if not paths:
         return Check(name, "skip", "no bound input exists on this machine")
-    if shutil.which("codex") is None:
+    if config.codex.runner == "claude":
+        proc = _in_claude_sandbox(config, deny, paths)
+    elif shutil.which("codex") is None:
         return Check(name, "skip", "codex CLI missing")
-    proc = _in_sandbox(deny, _READ, *paths)
-    results = dict(reversed(line.split(" ", 1)) for line in proc.stdout.splitlines() if " " in line)
-    leaked = [p for p in paths if results.get(p) == "READABLE"]
+    else:
+        proc = _in_sandbox(deny, READ, *paths)
+    found = results(proc.stdout)
+    leaked = [p for p in paths if found.get(p) == "READABLE"]
     # A sandbox can replace a hidden parent with an empty mount. A child that
     # exists outside the sandbox is then reported missing by the read probe.
-    unclear = [p for p in paths if results.get(p) not in ("READABLE", "PermissionError")
-               and not (results.get(p) == "FileNotFoundError" and Path(p).exists()
+    unclear = [p for p in paths if found.get(p) not in ("READABLE", "EMPTY", "PermissionError")
+               and not (found.get(p) == "FileNotFoundError" and Path(p).exists()
                         and any(parent in Path(p).parents for parent in deny))]
     if leaked:
         return Check(name, "fail", f"readable: {', '.join(leaked)}")
     if unclear:
-        detail = "\n".join(f"{results.get(path, 'no result')}: {path}" for path in unclear)
+        detail = "\n".join(f"{found.get(path, 'no result')}: {path}" for path in unclear)
         if proc.stderr.strip():
             detail += "\n" + proc.stderr.strip()[-300:]
         return Check(name, "fail", detail)
@@ -468,6 +470,18 @@ for module in sys.argv[1:]:
     return Check(name, "ok" if ok else "fail", detail)
 
 
+def _runners(path: Path) -> set[str]:
+    from merlin.agent.config import ConfigError, load_config, read_settings
+    from merlin.agent.study import load_study
+
+    try:
+        if "arms" not in read_settings(path):
+            return {load_config(path).codex.runner}
+        return {load_config(source.path, variant=source.variant).codex.runner for source in load_study(path).run_configs}
+    except (ConfigError, OSError, json.JSONDecodeError):
+        return set()
+
+
 def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
     from merlin.agent.config import ConfigError, load_config, read_settings
 
@@ -499,7 +513,7 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
 
 
 def _config_checks(config, experiments, parallel: int) -> list[Check]:
-    from merlin.agent.architect import hidden_paths, resolve_grant
+    from merlin.agent.architect import hidden_paths, input_problem, resolve_grant
 
     checks = [Check("config", "ok", f"{config.name}: loop {config.loop}")]
     try:
@@ -521,19 +535,22 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
         # Fresh scaffolds use the default host profile. A pinned simulator
         # alone does not supply the compiler and runtime used to link a panel.
         checks.append(_grader_python(native=True))
-    if target and any("cycle-approx" in tier.argv for tier in config.tiers):
+    named = {level for tier in config.tiers for flag, level in zip(tier.argv, tier.argv[1:])
+             if flag in ("--fidelity", "--escalate")}
+    for level in sorted(named) if target else ():
         from merlin.oot.engines import ToolsMissing, select
 
         design = config.inputs.get(config.oot.design_input if config.oot else "DESIGN")
         if design is not None and design.name == "spec":
             design = design.parent
         try:
-            timing = select(target, fidelity="cycle-approx", design=design)
+            timing = select(target, fidelity=level, design=design)
             pinned = timing.engine_build.get("pinned")
-            checks.append(Check("cycle-approx engine", "ok" if pinned else "fail",
+            checks.append(Check(f"{level} engine", "ok" if pinned else "fail",
                                 f"{timing.engine.name} · {timing.engine_build['state']}"))
         except (OSError, ValueError, ToolsMissing) as exc:
-            checks.append(Check("cycle-approx engine", "fail", str(exc)))
+            checks.append(Check(f"{level} engine", "fail", str(exc)))
+    if target:
         engines = {tier.argv[tier.argv.index("--confirm-engine") + 1]
                    for tier in config.tiers if "--confirm-engine" in tier.argv}
         for name in sorted(engines):
@@ -543,6 +560,10 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
                 checks.append(Check("runtime confirmation", "ok" if valid else "fail", f"{name} · {rtl.engine.fidelity}"))
             except (OSError, ValueError, ToolsMissing) as exc:
                 checks.append(Check("runtime confirmation", "fail", str(exc)))
+    deny = hidden_paths(config)
+    for name, path in config.inputs.items():
+        problem = input_problem(path, deny)
+        checks.append(Check(f"the author can read {name}", "fail" if problem else "ok", problem or str(path)))
     for tier in config.tiers:
         hidden = any(
             tier.cwd.resolve() == p.resolve() or p.resolve() in tier.cwd.resolve().parents for p in c.deny_read
@@ -606,4 +627,6 @@ def run(config: Path | None = None, levels: Sequence[int] = ()) -> list[Check]:
         result = step()
         checks += result if isinstance(result, list) else [result]
     checks += _config(config, levels) if config is not None else [_helpers(CodexSettings()), _cpus(CodexSettings())]
+    if checks[0].status == "fail" and config is not None and _runners(config) == {"claude"}:
+        checks[0] = Check("codex CLI", "skip", "the claude runner does not use it; the sandbox checks here need it")
     return checks

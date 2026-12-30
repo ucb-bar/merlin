@@ -7,9 +7,11 @@ Each tier is a command that prints one JSON verdict::
 
 Tiers run in order, cheapest first. The ladder stops at the first failed gate
 or at the end of its named group. Peer gates in a group produce independent
-diagnostics. A tier that crashes, times out or prints no verdict is a *grader
-error*, which is reported separately from a failing grade: it says nothing about
-the agent's work.
+diagnostics. A tier that times out, prints no verdict, prints a pass without a
+passing check, or prints a pass and then exits nonzero is a *grader error*, which is
+reported separately from a failing grade: it says nothing about the agent's work.
+A check whose ``passed`` is null was not measured: it does not pass, and feedback
+does not call it a failure.
 
 The command sees these environment variables:
 
@@ -94,7 +96,7 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class Check:
     name: str
-    passed: bool
+    passed: bool | None  # None: not measured
     detail: str = ""
 
 
@@ -121,7 +123,13 @@ class Verdict:
 
     @property
     def n_passed(self) -> int:
-        return sum(c.passed for c in self.checks)
+        return sum(bool(c.passed) for c in self.checks)
+
+    @property
+    def tally(self) -> str:
+        """``3/5``, and how many of the others nobody measured."""
+        missing = sum(c.passed is None for c in self.checks)
+        return f"{self.n_passed}/{len(self.checks)}" + (f" ({missing} not measured)" if missing else "")
 
     def progress_key(self) -> tuple[int, float]:
         """Higher is better. Used to detect a plateau, never to decide success."""
@@ -156,8 +164,10 @@ class Verdict:
         )
 
 
-def parse_verdict(stdout: str) -> Verdict:
-    """Read the verdict from stdout: the whole text, or else its last JSON line."""
+def parse_verdict(stdout: str, *, advisory: bool = False) -> Verdict:
+    """Read the verdict from stdout: the whole text, or else its last JSON line.
+
+    A pass that decides something needs its checks. An ``advisory`` tier, or a verdict that says it is, decides nothing."""
     candidates = [stdout] + [line for line in reversed(stdout.splitlines()) if line.strip().startswith("{")]
     for text in candidates:
         try:
@@ -169,16 +179,18 @@ def parse_verdict(stdout: str) -> Verdict:
                 return Verdict(False, error=clip(str(data["error"]), 2000))
             rows = data.get("checks", [])
             if not isinstance(rows, list) or any(
-                not isinstance(c, dict) or type(c.get("passed")) is not bool for c in rows
+                not isinstance(c, dict) or type(c.get("passed", "")) not in (bool, type(None)) for c in rows
             ):
-                raise ValueError("each verdict check needs a boolean 'passed' field")
+                raise ValueError("each verdict check needs a boolean or null 'passed' field")
             checks = tuple(Check(str(c.get("name", f"check{i}")), c["passed"], str(c.get("detail", "")))
                            for i, c in enumerate(rows))
-            if data["passed"] and any(not c.passed for c in checks):
-                raise ValueError("a passing verdict contains a failed check")
+            if data["passed"] and (failed := [c.name for c in checks if not c.passed]):
+                raise ValueError("a passing verdict contains checks that did not pass: " + ", ".join(failed))
+            if data["passed"] and not checks and not (advisory or data.get("advisory")):
+                raise ValueError("the tier printed a pass without a check that passed")
             score = data.get("score")
             if score is None:
-                score = (sum(c.passed for c in checks) / len(checks)) if checks else float(data["passed"])
+                score = (sum(bool(c.passed) for c in checks) / len(checks)) if checks else float(data["passed"])
             elif type(score) not in (int, float) or not math.isfinite(score):
                 raise ValueError("verdict score must be finite")
             metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
@@ -284,7 +296,7 @@ class CommandGrader:
             _kill_group(proc.pid)  # whatever the tier left running in its group
             launch.finished(proc.pid)
         try:
-            verdict = parse_verdict(stdout)
+            verdict = parse_verdict(stdout, advisory=self.tier.advisory)
             # A CLI may signal a valid negative verdict with exit 1.
             if proc.returncode and (proc.returncode != 1 or verdict.passed or "Traceback (most recent call last)" in stderr):
                 raise ValueError("grader exited unsuccessfully")

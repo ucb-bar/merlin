@@ -21,6 +21,7 @@ from pathlib import Path
 
 from merlin.common import cache, cpu_pool
 from merlin.common.digest import canonical_sha256, sha256_file
+from merlin.oot.engines import NotMeasured
 from merlin.oot.grading import command_checks
 from merlin.oot.grading.probe import Program, _run, left_out, matmul_program
 from merlin.oot.repository import hooks
@@ -214,8 +215,11 @@ def check_passes(repo: Path, programs, design, seed: int, out: Path, *, tools, t
             return f"build: {error}"
         dest = out / program.name / str(number)
         with cpu_pool.slot(label=f"pass {number} {program.name}"):
-            found = _trace(directory, manifest.compile, plan, program, index, seed, dest, design, tools=tools,
-                           timeout_s=timeout_s, jail=jail, env=env, isa=isa, every=True)
+            try:
+                found = _trace(directory, manifest.compile, plan, program, index, seed, dest, design, tools=tools,
+                               timeout_s=timeout_s, jail=jail, env=env, isa=isa, every=True)
+            except NotMeasured as exc:
+                found = f"trace: {exc}"
         if isinstance(found, str) or found.error:
             return found if isinstance(found, str) else found.error
         return Version(found.params, found.events, sha256_file(dest / f"{program.name}.trace.elf"),

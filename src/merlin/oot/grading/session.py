@@ -149,7 +149,7 @@ def grade(repo, directory, *, timeout_s=18000, out=None, link_only=False):
         if link_only:
             # This tier only validates the link. Never add to numerical passes or emit estimated cycles.
             result = {
-                "passed": True, "checks": [], "summary": "Session linked. Numerical and timing checks await FPGA.",
+                "passed": True, "advisory": True, "checks": [], "summary": "Session linked. Numerical and timing checks await FPGA.",
                 "metrics": {"session": receipt, "evaluation": "pending_fpga",
                             "invocation_protocol": measurement.FIRST_PROTOCOL},
                 "artifacts": [{"path": str(linked.elf), "sha256": digest, "kind": "session-link"}],

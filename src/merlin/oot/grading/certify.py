@@ -89,5 +89,5 @@ def register(commands) -> None:
     parser.add_argument("--max-dim", type=int, default=16)
     parser.add_argument("--timeout", type=float, default=300.0)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    parser.add_argument("--sandbox", action="store_true", help="compile under bubblewrap ($MERLIN_LOOP_DENY hidden)")
     parser.set_defaults(func=main)

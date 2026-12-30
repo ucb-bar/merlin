@@ -109,10 +109,10 @@ def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failure
         v = r.verdict_obj
         status = "error" if v.error else ("yes" if v.passed else "no")
         if not names:
-            lines.append(f"| {r.index} | {status} | {v.n_passed}/{len(v.checks)} |")
+            lines.append(f"| {r.index} | {status} | {v.tally} |")
             continue
         lines.append(
-            f"| {r.index} | {status} | {v.n_passed}/{len(v.checks)} | "
+            f"| {r.index} | {status} | {v.tally} | "
             f"{'' if v.score is None else f'{v.score:.3g}'} | {v.tier or '-'} |"
             + "".join(f" {c.cell(r.index)} |" for c in columns)
         )
@@ -192,7 +192,7 @@ def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failure
         grade = "The grader could not score it (grader error)."
     else:
         state = "passed" if verdict.passed else "failed"
-        grade = f"It {state} {verdict.n_passed}/{len(verdict.checks)} checks."
+        grade = f"It {state} {verdict.tally} checks."
         if _at_least(level, "checks"):
             failing = _diagnostic_lines(verdict, group=group_failures)
             grade += "\n".join(["", *([""] if failing else []), *failing, *_side_lines(verdict)])
@@ -716,6 +716,8 @@ def take_notice(run_dir: Path, round_dir: Path) -> str | None:
 
 
 def _unavailable(check) -> str | None:
+    if check.passed is None:
+        return "unmeasured"
     detail = check.detail or ""
     if "bwrap: Can't bind mount" in detail:
         return "sandbox"
@@ -726,8 +728,8 @@ def _unavailable(check) -> str | None:
 
 def _diagnostic_lines(verdict, *, group: bool, index: int | None = None) -> list[str]:
     """Give failed checks a separate display budget. Keep every grade unchanged."""
-    failures, skipped, sandbox = [], [], []
-    buckets = {None: failures, "skipped": skipped, "sandbox": sandbox}
+    failures, unmeasured, skipped, sandbox = [], [], [], []
+    buckets = {None: failures, "unmeasured": unmeasured, "skipped": skipped, "sandbox": sandbox}
     for check in verdict.failing():
         buckets[_unavailable(check)].append(check)
     lines = []
@@ -735,6 +737,11 @@ def _diagnostic_lines(verdict, *, group: bool, index: int | None = None) -> list
         if index is not None:
             lines += ["", f"## Failing checks after round {index}", ""]
         lines += _check_lines(failures, group=group)
+    if unmeasured:
+        lines += ["", "## Not measured" + ("" if index is None else f" after round {index}"), "",
+                  "The time limit stopped the simulator first, so nobody saw a wrong answer. These do not pass "
+                  "until they are measured.", ""]  # fmt: skip
+        lines += _check_lines(unmeasured, group=group)
     if sandbox:
         lines += ["", "## Sandbox launch failures", "",
                   "A bind mount failed before compilation. These checks need a new grade.", ""]
@@ -797,7 +804,7 @@ def _side_lines(v: Verdict) -> list[str]:
             if a.error:
                 lines.append(f"- `{name}`: could not be computed (grader error); it does not affect the run.")
                 continue
-            count = f"{a.n_passed}/{len(a.checks)} checks pass" if a.checks else ("passed" if a.passed else "failed")
+            count = f"{a.tally} checks pass" if a.checks else ("passed" if a.passed else "failed")
             lines.append(f"- `{name}`: {count}" + (f". {clip(a.summary, DETAIL_CAP)}" if a.summary else ""))
             failing = [Check(f"{name}/{c.name}", c.passed, c.detail) for c in a.failing()]
             lines += ["  " + line for line in _check_lines(failing)]

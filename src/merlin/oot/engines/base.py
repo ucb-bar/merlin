@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event, Timer
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from merlin.common import cpu_pool
@@ -37,12 +38,44 @@ class ToolsMissing(RuntimeError):
     """The RISC-V toolchain, riscv-tests or an engine is not available on this host."""
 
 
+class NotMeasured(ValueError):
+    """The clock stopped a simulator before it gave a result: a slow simulation and a program that hangs look the same."""
+
+    def __init__(self, name: str, seconds: float):
+        super().__init__(f"not measured: {name} reached the {seconds:g}s time limit with no result (a slow "
+                         "simulation, or a program that never returns)")  # fmt: skip
+
+
+@contextmanager
+def watchdog(process: subprocess.Popen, seconds: float, name: str) -> Iterator[None]:
+    """Kill ``process`` when the block ends or after ``seconds``, whichever is first; the clock raises NotMeasured."""
+    expired = Event()
+
+    def stop():
+        if process.poll() is None:
+            expired.set()
+            process.kill()
+
+    timer = Timer(seconds, stop)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+        if process.poll() is None:
+            process.kill()
+        if expired.is_set():
+            raise NotMeasured(name, seconds)
+
+
 @dataclass
 class Outcome:
     program: str
     family: str
     shape: dict[str, int]
-    passed: bool
+    # None: not measured, because the clock stopped a simulator first (NotMeasured). Never a pass.
+    passed: bool | None
     detail: str = ""
     cycles: int | None = None
     elf: str | None = None
@@ -80,6 +113,10 @@ class Engine:
 
     def __init__(self, option: Option):
         self.option = option
+
+    def without_extension(self) -> Engine:
+        """This engine with the host alone, where an accelerator instruction traps, if it can run so."""
+        return self
 
     @property
     def name(self) -> str:
@@ -149,8 +186,8 @@ class Engine:
             log = "".join(part.decode(errors="backslashreplace") if isinstance(part, bytes) else part or ""
                           for part in streams)
             (job.dest / f"{self.name}.log").write_text(log)
-            outcome.passed, outcome.cycles = False, None
-            outcome.detail = f"{self.name}: timed out after {timeout_s:.0f}s"
+            outcome.passed, outcome.cycles = None, None
+            outcome.detail = str(NotMeasured(self.name, timeout_s))
             outcome.profile["timeout_s"] = timeout_s
             return
         log = proc.stdout + proc.stderr
@@ -212,10 +249,14 @@ def run_limits(run: dict[str, Any], where: str = "run") -> tuple[int | None, int
     return found[0], found[1]
 
 
+WRONG = "output elements wrong"  # After their number, at the start of the detail of a program that computed other values.
+
+
 def read_result(log: str, returncode: int, engine: str = "engine", *, failure_markers=()) -> tuple[bool, int | None, str]:
     """(passed, cycles, detail) from the harness's output and the engine's exit status."""
     result = None
     first = None
+    damage = []
     for line in log.splitlines():
         for failure in failure_markers:
             if failure in line:
@@ -225,6 +266,8 @@ def read_result(log: str, returncode: int, engine: str = "engine", *, failure_ma
             continue
         if first is None and record.startswith("first mismatch: "):
             first = record.removeprefix("first mismatch: ").strip()
+        elif record.startswith("damage: "):
+            damage.append(record.removeprefix("damage: ").strip())
         elif result is None and record.startswith("cycles="):
             cycles, separator, mismatches = record.removeprefix("cycles=").partition(" mismatches=")
             words = mismatches.split(maxsplit=1)
@@ -237,9 +280,9 @@ def read_result(log: str, returncode: int, engine: str = "engine", *, failure_ma
         return False, None, f"{engine} exit {returncode} with no result (a trap, hang or crash): {tail}"
     cycles, bad = result
     if bad:
-        if first and first.startswith("float tensor "):
-            return False, cycles, f"{bad} failed output checks; first: {first}"
-        return False, cycles, f"{bad} output elements wrong; first: {first or '?'}"
+        what = "failed output checks" if first and first.startswith("float tensor ") else WRONG
+        wrong = [f"{bad - len(damage)} {what}; first: {first or '?'}"] if bad > len(damage) else []
+        return False, cycles, "; ".join([*wrong, *(f"the program {what}" for what in damage)])
     if returncode != 0:
         return False, cycles, f"{engine} exit {returncode} after a correct result"
     return True, cycles, f"{cycles} cycles"

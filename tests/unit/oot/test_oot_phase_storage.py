@@ -21,8 +21,9 @@ def test_capture_holds_inputs_and_goldens_once_and_outputs_start_inverted_at_run
     (source, assembly), weights, result = _harness(tmp_path)
     assert (tmp_path / "capture.bin").stat().st_size == weights.nbytes + result.nbytes  # no inverted copy
     text = source.read_text()
-    assert "static unsigned char merlin_arg1[256]" in text  # an output has no bytes in the ELF
-    assert "merlin_arg1[i] = (unsigned char)~merlin_arg1_expected[i]" in text
+    assert ".section .bss\n.balign 64\n.globl merlin_arg1_before" in assembly.read_text()  # no bytes in the ELF
+    assert "merlin_arg1:\n.zero 256\n" in assembly.read_text()
+    assert "merlin_arg1[i] = (unsigned char)~merlin_arg1_expected[i];" in text
     assert text.index("merlin_prepare();") < text.index("uint64_t start = cycle();")  # filled before the clock
     assert ".data" not in assembly.read_text()
 

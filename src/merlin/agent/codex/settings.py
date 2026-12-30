@@ -14,7 +14,7 @@ from typing import Any
 from merlin.agent.codex.tools import SWITCHES, McpServer, Toolset, skill_name
 from merlin.common.text import portable_name
 
-RUNNERS = ("exec", "sdk")
+RUNNERS = ("exec", "sdk", "claude")
 SANDBOXES = ("read-only", "workspace-write")
 THREAD_MODES = ("continue", "fresh")
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
@@ -42,7 +42,8 @@ class CodexSettings:
     sandbox: str = "workspace-write"
     network: bool = False
     deny_read: tuple[Path, ...] = ()
-    # What the run hands its author outside the workspace, and the folder for its commands' temporary files.
+    # What the run hands its author outside the workspace to read and not change, and the folder for its commands'
+    # temporary files.
     read: tuple[Path, ...] = ()
     temp: Path | None = None
     thread: str = "continue"
@@ -64,6 +65,7 @@ class CodexSettings:
             "sandbox": self.sandbox,
             "network": self.network,
             "deny_read": [str(p) for p in self.deny_read],
+            "read": [str(p) for p in self.read],
             "config_overrides": list(self.config_overrides),
             "tools": self.tools.fingerprint(),
             "helpers": self.helpers,

@@ -1,9 +1,12 @@
+import json
 import os
 import subprocess
 import sys
 from dataclasses import replace
 
 import pytest
+
+from tests.assertions import raises
 
 from merlin.agent.config import GradeTier
 from merlin.agent.nodes.steps.grade import CommandGrader, Ladder, parse_verdict
@@ -40,6 +43,8 @@ def test_parse_verdict_defaults_score_to_check_fraction():
     '{"passed": true, "checks": [{"passed": "false"}]}',
     '{"passed": true, "checks": [{"passed": false}]}',
     '{"passed": true, "checks": ["ok"]}',
+    '{"passed": true, "checks": null}',
+    '{"passed": false, "checks": [{"name": "a"}]}',
     '{"passed": true, "score": Infinity}',
 ])
 def test_inconsistent_or_malformed_grades_cannot_pass(text):
@@ -114,7 +119,7 @@ while not (peer / "started").exists() and time.monotonic() < deadline:
     time.sleep(0.01)
 assert (peer / "started").exists()
 assert (tree / "input.txt").read_text() == directory.name
-print(json.dumps({{"passed": True}}))
+print(json.dumps({{"passed": True, "checks": [{{"name": "ok", "passed": True}}]}}))
 """
     measures = [_tier(tmp_path, name, script.format(peer=peer, marker=str(marker)))
                 for name, peer in (("dense", "phase"), ("phase", "dense"))]
@@ -182,12 +187,13 @@ assert (tree / "private").read_text() == root.name
 
 
 def test_a_complete_ladder_runs_every_tier_and_keeps_metrics_and_artifacts(tmp_path):
-    measured = _prints({"passed": True, "metrics": {"cycles": 9}, "artifacts": [{"path": "a.elf", "run": "r"}]})
+    measured = _prints({"passed": True, "checks": [{"name": "c", "passed": True}], "metrics": {"cycles": 9},
+                        "artifacts": [{"path": "a.elf", "run": "r"}]})
     v = Ladder([_tier(tmp_path, "slow", HALF), _tier(tmp_path, "fpga", measured)], complete=True).grade(
         tmp_path, 0, tmp_path
     )
     assert not v.passed and v.tier is None and v.score == 1.5  # half of the first tier plus the second
-    assert [c.name for c in v.checks] == ["slow/a", "slow/b"] and v.metrics == {"cycles": 9}
+    assert [c.name for c in v.checks] == ["slow/a", "slow/b", "fpga/c"] and v.metrics == {"cycles": 9}
     assert v.artifacts == ({"path": str(tmp_path / "a.elf"), "run": "r"},)  # relative to the tier's directory
 
 
@@ -196,11 +202,45 @@ def test_grader_crash_is_an_error_not_a_fail(tmp_path):
     assert not v.passed and "oops" in v.error
 
 
+def test_a_pass_with_a_check_that_did_not_pass_is_an_error(tmp_path):
+    claim = {"passed": True, "checks": [{"name": "a", "passed": True}, {"name": "b", "passed": False}]}
+    v = Ladder([_tier(tmp_path, "claims", _prints(claim))]).grade(tmp_path, 0, tmp_path)
+    assert not v.passed and "checks that did not pass: b" in v.error
+    unmeasured = {"passed": True, "checks": [{"name": "a", "passed": True}, {"name": "b", "passed": None}]}
+    v = Ladder([_tier(tmp_path, "claims", _prints(unmeasured))]).grade(tmp_path, 0, tmp_path)
+    assert not v.passed and "checks that did not pass: b" in v.error
+    with raises(ValueError, contains="checks that did not pass: b"):
+        parse_verdict(json.dumps(claim | {"advisory": True}))
+
+
+@pytest.mark.parametrize("claim", [{}, {"checks": []}, {"gate": ["a"]}])
+def test_a_pass_without_a_check_is_an_error_unless_the_tier_is_advisory(tmp_path, claim):
+    claim = {"passed": True} | claim
+    v = Ladder([_tier(tmp_path, "empty", _prints(claim))]).grade(tmp_path, 0, tmp_path)
+    assert not v.passed and "without a check" in v.error
+    assert parse_verdict(json.dumps(claim | {"advisory": True})).passed
+    advisory = _tier(tmp_path, "note", _prints(claim))
+    advisory.tier = replace(advisory.tier, advisory=True)
+    assert advisory.grade(tmp_path, 0, tmp_path).passed
+
+
+def test_a_pass_from_a_tier_that_then_crashes_is_an_error(tmp_path):
+    never = _tier(tmp_path, "never", "raise SystemExit('should not run')")
+    crashed = _tier(tmp_path, "crashed", PASS + "; raise SystemExit(3)")
+    v = Ladder([crashed, never]).grade(tmp_path, 0, tmp_path)
+    assert not v.passed and v.tier is None and "exit 3" in v.error
+
+
+def test_a_failing_verdict_with_a_nonzero_exit_is_a_grade(tmp_path):
+    v = Ladder([_tier(tmp_path, "public", HALF + "; raise SystemExit(1)")]).grade(tmp_path, 0, tmp_path)
+    assert not v.passed and v.error is None and [c.name for c in v.failing()] == ["public/b"]
+
+
 def test_grader_sees_workspace_env(tmp_path):
     body = (
         "import json, os\n"
         'ok = os.environ["MERLIN_LOOP_WORKSPACE"].endswith("snap") and os.environ["MERLIN_LOOP_ROUND"] == "4"\n'
-        'print(json.dumps({"passed": ok}))\n'
+        'print(json.dumps({"passed": ok, "checks": [{"name": "env", "passed": ok}]}))\n'
     )
     v = Ladder([_tier(tmp_path, "env", body)]).grade(tmp_path / "snap", 4, tmp_path)
     assert v.passed
@@ -208,7 +248,8 @@ def test_grader_sees_workspace_env(tmp_path):
 
 def test_python_placeholder_runs_the_architects_interpreter(tmp_path):
     script = tmp_path / "which.py"
-    script.write_text("import json, sys; print(json.dumps({'passed': True, 'summary': sys.executable}))")
+    script.write_text("import json, sys\nprint(json.dumps({'passed': True, 'summary': sys.executable, "
+                      "'checks': [{'name': 'ok', 'passed': True}]}))")
     verdict = CommandGrader(GradeTier("t", ("{python}", str(script)), tmp_path, timeout_s=10)).grade(
         tmp_path, 0, tmp_path
     )
@@ -218,7 +259,8 @@ def test_python_placeholder_runs_the_architects_interpreter(tmp_path):
 def test_python_graders_can_import_merlin_from_any_directory(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", "src")  # relative, as when launched from the repository root
     script = tmp_path / "imports.py"
-    script.write_text("import json, merlin; print(json.dumps({'passed': True, 'summary': merlin.__file__}))")
+    script.write_text("import json, merlin\nprint(json.dumps({'passed': True, 'summary': merlin.__file__, "
+                      "'checks': [{'name': 'ok', 'passed': True}]}))")
     verdict = CommandGrader(GradeTier("t", ("{python}", str(script)), tmp_path, timeout_s=30)).grade(
         tmp_path, 0, tmp_path
     )
@@ -238,6 +280,10 @@ def test_authoring_cannot_inherit_frozen_evaluation(tmp_path, monkeypatch):
     keys = ("MERLIN_ALLOW_FPGA", "MERLIN_FINAL", "MERLIN_FROZEN_EVALUATION")
     for key in keys:
         monkeypatch.setenv(key, "1")
-    grader = _tier(tmp_path, "development", _prints({"passed": True},
+    grader = _tier(tmp_path, "development", _prints({"passed": True, "checks": [{"name": "a", "passed": True}]},
                    f"import os; assert not set({keys!r}).intersection(os.environ); "))
     assert grader.grade(tmp_path, 0, tmp_path).passed
+
+
+def test_a_pass_that_exits_with_one_is_an_error(tmp_path):
+    assert _tier(tmp_path, "t", PASS + "\nraise SystemExit(1)").grade(tmp_path, 0, tmp_path / "run").error

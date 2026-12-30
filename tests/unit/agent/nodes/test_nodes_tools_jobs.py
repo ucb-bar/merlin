@@ -296,7 +296,8 @@ def test_grader_tiers_run_in_the_grade_class(tmp_path):
     script = tmp_path / "tier.py"
     script.write_text(
         "import json, os\n"
-        "print(json.dumps({'passed': True, 'summary': os.environ.get('MERLIN_CPU_PRIORITY')}))\n"
+        "print(json.dumps({'passed': True, 'summary': os.environ.get('MERLIN_CPU_PRIORITY'),\n"
+        "                  'checks': [{'name': 'ok', 'passed': True}]}))\n"
     )
     tier = GradeTier("t", (sys.executable, str(script)), tmp_path, timeout_s=30)
     assert CommandGrader(tier).grade(tmp_path, 0, tmp_path).summary == "GRADE"

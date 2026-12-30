@@ -9,6 +9,7 @@ import numpy as np
 
 from merlin.oot.grading.archive import ARCHIVE
 from merlin.common.digest import is_sha256, sha256_bytes, sha256_file
+from merlin.oot.grading import measurement
 from merlin.oot.grading.panel import pinned
 from merlin.oot.grading.probe import Program
 from merlin.oot.grading.run import geomean
@@ -96,7 +97,7 @@ def coverage(candidate, baseline, catalog):
             row = found.get(name)
             passed = bool(row and row.passed)
             cycles = row.cycles if passed else None
-            status = ("not_run" if row is None else "failed" if not passed else "timed" if cycles else "untimed")
+            status = ("not_run" if row is None else measurement.status(row.passed, cycles))
             entry[side] = {"passed": passed, "status": status, "cycles": cycles,
                            "detail": row.detail if row else report.build_error or "case not run",
                            "elf_sha256": row.sha256 if row else None}

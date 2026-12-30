@@ -67,9 +67,10 @@ def test_compiler_broker_pins_runtime_tools_without_forwarding_unrelated_environ
     monkeypatch.setenv("MERLIN_EXT_CHIPYARD", str(tmp_path / "chipyard"))
     monkeypatch.setenv("MERLIN_EXT_SPIKE_TIMING", str(tmp_path / "spike"))
     monkeypatch.setenv("MERLIN_MLIR_INSTALL", str(tmp_path / "llvm"))
+    monkeypatch.setenv("MERLIN_CPUS", "7")
     monkeypatch.setenv("EXAMPLE_PRIVATE_ENV", "ignored")
     server = launch.server((TOOLS["development"],))
-    for name in ("MERLIN_EXT_CHIPYARD", "MERLIN_EXT_SPIKE_TIMING", "MERLIN_MLIR_INSTALL"):
+    for name in ("MERLIN_EXT_CHIPYARD", "MERLIN_EXT_SPIKE_TIMING", "MERLIN_MLIR_INSTALL", "MERLIN_CPUS"):
         assert server.codex_table()["env"][name] == os.environ[name]
     assert "EXAMPLE_PRIVATE_ENV" not in server.env
     catalog = launch.server((TOOLS["transformations"],))

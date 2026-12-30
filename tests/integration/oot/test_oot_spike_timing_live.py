@@ -63,7 +63,7 @@ def test_wrong_numbers_fail_on_spike_timing(tmp_path):
     assert not result.passed and "output elements wrong" in result.detail
 
 
-@pytest.mark.skipif(shutil.which("codex") is None, reason="the agent's compiles run under codex sandbox")
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="the agent's compiles run under bubblewrap")
 @pytest.mark.parametrize("configures, decision", [("0", "keep"), ("60", "drop"), ("30", "no_change"), ("29", "too_close")])
 def test_an_agent_can_test_whether_a_pass_earns_its_place(tmp_path, monkeypatch, configures, decision):
     """The compiler configures the array 30 times per tile; the pass under test changes how often."""

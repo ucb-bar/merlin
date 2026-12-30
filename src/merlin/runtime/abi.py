@@ -72,6 +72,11 @@ def signature(text: str, *, dialects=()) -> list[Param]:
     return params
 
 
+def returns_descriptors(params: list[Param]) -> bool:
+    """Whether the program returns memref descriptors through ``_mlir_ciface_forward``, because only it knows a result's shape."""
+    return any(p.output and min(p.shape, default=0) < 0 for p in params)
+
+
 def prototype(params: list[Param], *, named: bool = True) -> str:
     arguments = ", ".join(p.declaration(named=named) for p in params)
     return f"void forward({arguments or 'void'})"

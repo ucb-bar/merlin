@@ -29,11 +29,17 @@ def local_skill_exclusions() -> list[dict[str, Any]]:
     return [{"path": str(path), "enabled": False} for path in sorted(files)]
 
 
-def config_entries(settings: CodexSettings) -> list[tuple[str, Any]]:
-    """Permission profile, environment policy, helper and toolset entries, in a stable order."""
+def sandbox_entries(settings: CodexSettings) -> list[tuple[str, Any]]:
     return [
         (f"permissions.{PERMISSION_PROFILE}", permission_profile(settings)),
         ("default_permissions", PERMISSION_PROFILE),
+    ]
+
+
+def config_entries(settings: CodexSettings) -> list[tuple[str, Any]]:
+    """Permission profile, environment policy, helper and toolset entries, in a stable order."""
+    return [
+        *sandbox_entries(settings),
         # Agent commands get only core variables (PATH, HOME, ...), not the launcher's
         # environment: no API keys, cloud credentials or PYTHONPATH into Merlin.
         ("shell_environment_policy.inherit", "core"),

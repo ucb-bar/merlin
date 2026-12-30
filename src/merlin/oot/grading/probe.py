@@ -37,7 +37,7 @@ Programs are drawn from ``families`` (default: the manifest's ``accepts``) with
 a fresh one). The report lists each program's family, shape and sha256, so a
 draw can be repeated and compared across runs.
 
-With ``sandbox=True`` the repository's commands run under ``codex sandbox``: they
+With ``sandbox=True`` the repository's commands run under bubblewrap: they
 may write only the repository and temporary files, cannot reach the network, and
 cannot read the paths in ``deny`` or ``$MERLIN_LOOP_DENY`` (the grader, Merlin's
 source, other runs), so the code under test cannot read the answers or tamper with
@@ -58,6 +58,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
@@ -189,6 +191,33 @@ PROGRAMS = {"matmul": matmul_program, "matmul_bias": matmul_bias_program, "matmu
             **{name: family.program for name, family in families.FAMILIES.items()}}  # fmt: skip
 
 
+#: Outputs start as this in every byte, so a result of a narrower type than the program returns is never right.
+UNWRITTEN = 0x5A5A5A5A5A5A5A5A
+
+
+def _region(design, name: str, exit: str, rng: random.Random, max_dim: int, step: int) -> tuple[str, dict]:
+    from merlin.compiler.interface import regions
+
+    tile = max(extent for row in design.software["mappings"].values() for extent in row["tile"])
+    extent = min((tile, tile - 1, 2 * tile + 1)[step % 3], max_dim)
+    for _ in range(100):
+        body, shape = regions.draw(design, name, exit, rng, extent)
+        text = forms.region_program(design, name, body)
+        if not _matches_unwritten(text):
+            return text, shape
+    raise ValueError(f"every {name} region drawn with a {exit} exit matches unwritten memory")
+
+
+def _matches_unwritten(text: str) -> bool:
+    from merlin.runtime.abi import signature
+    from merlin.verification import reference
+
+    zeros = [np.zeros(p.shape, reference.storage_dtype(p.element)) for p in signature(text) if not p.output]
+    outputs = (value.view(f"<u{value.itemsize}") if value.dtype.kind == "V" else value
+               for value in reference.evaluate(reference.parse(text), zeros))
+    return any((value == np.array(UNWRITTEN).astype(value.dtype)).any() for value in outputs)
+
+
 def kinds_for(families, manifest) -> tuple[str, ...]:
     """The requested program classes, or every accepted form but the moves, for which :func:`draw` has no program."""
     return tuple(families or (form for form in manifest.accepts if form != "dispatch_move"))
@@ -241,6 +270,14 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             elementwise.extend((name, row, operation) for operation in semantics["operations"])
         if not elementwise:
             raise ValueError("elementwise probes require a declared target mapping")
+    regions = []
+    if "dispatch_region" in kinds:
+        if selected is None:
+            raise ValueError("region probes require an outlined target design")
+        readouts = selected.software.get("readout_bindings", {})
+        regions = [(name, exit) for name in forms.legal_regions(selected) for exit in readouts.get(name, ("copy",))]
+        if not regions:
+            raise ValueError("region probes require a declared region mapping")
     if set(kinds) & families.FAMILIES.keys():
         from merlin.common.digest import canonical_sha256
         from merlin.testgen.workload.families import grading_profile
@@ -308,6 +345,13 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             programs.append(Program(f"{kind}_{mapping}_{i}",
                                     tile_program(selected, mapping, seeded=seeded, outlined=outlined),
                                     shape, kind, design=design, interface=outlined, mapping=mapping))
+            continue
+        if kind == "dispatch_region":
+            cycle, case = divmod(i // len(kinds), len(regions))
+            name, exit = regions[case]
+            text, shape = _region(selected, name, exit, rng, max_dim, cycle + case)
+            programs.append(Program(f"{kind}_{name}_{exit}_{i}", text, shape, kind, design=design, interface=True,
+                                    exact_float=True))
             continue
         if kind in families.FAMILIES:
             variants = profile["patterns"].get(kind, ()) if profile else ()
@@ -499,10 +543,11 @@ def left_out(out: Path) -> dict:
 
 def _jail(deny: tuple[Path, ...], *, write: tuple[Path, ...] = ()) -> CompileSandbox:
     """Confine candidate code and allow writes to the specified compile output directories."""
-    if shutil.which("codex") is None:
-        raise RuntimeError("sandboxed grading needs the codex CLI on PATH")
+    if shutil.which("bwrap") is None:
+        raise RuntimeError("sandboxed grading needs bwrap (bubblewrap) on PATH")
     paths = [*deny, *(Path(p) for p in os.environ.get("MERLIN_LOOP_DENY", "").split(os.pathsep) if p)]
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    paths.append(Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"))
     paths += sorted(home.glob("auth.json*")) + [home / n for n in ("sessions", "archived_sessions", "history.jsonl")]
     denied = {p.resolve() for p in paths}
     return CompileSandbox(tuple(sorted(path for path in denied if not denied.intersection(path.parents))), write)

@@ -1,0 +1,20 @@
+--- a/libgemmini/gemmini_params.h
++++ b/libgemmini/gemmini_params.h
+@@ -49,15 +49,8 @@
+ #define SAME_TYPE(x) typeof(x)
+ #endif
+ 
+-#define ROUND_NEAR_EVEN(x) \
+-    ({ const SAME_TYPE(x) x_ = (x); \
+-         const long long i = x_; \
+-         const long long next = x_ < 0 ? x_ - 1 : x_ + 1; \
+-         SAME_TYPE(x) rem = x_ - i; \
+-         rem = rem < 0 ? -rem : rem; \
+-         SAME_TYPE(x) result = rem < 0.5 ? i : (rem > 0.5 ? next : ( \
+-                     i % 2 == 0 ? i : next)); \
+-         result; })
++// `x + 1` in binary32 rounds up for an x just below a whole number, so the integer part must not be found that way.
++#define ROUND_NEAR_EVEN(x) __builtin_rintf(x)
+ 
+ // Rounding right shift equation: https://riscv.github.io/documents/riscv-v-spec/#_vector_fixed_point_rounding_mode_register_vxrm
+ #define ROUNDING_RIGHT_SHIFT_BITS(x, shift) \

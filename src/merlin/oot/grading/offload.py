@@ -2,9 +2,10 @@
 
 Select witnesses from the reference alone. Compare each output with the same
 program with its products removed before downstream arithmetic. Run the linked
-compiler object normally under pinned Annotated Spike and again with RoCC
-commands trapped. Each observable output must independently depend on the accelerator.
-This is a whole-program intervention, not a proof about every individual MAC.
+compiler object normally under a pinned Spike (Annotated Spike where it is
+installed) and again with RoCC commands trapped. Each observable output must
+independently depend on the accelerator. This is a whole-program intervention, not a proof about every individual MAC.
+A program without products (a linear region or a pool) is compared with zeros instead.
 """
 
 from __future__ import annotations
@@ -20,10 +21,12 @@ import numpy as np
 
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
-from merlin.oot.engines import ToolsMissing
+from merlin.oot.engines import NotMeasured, ToolsMissing
 from merlin.oot.grading import command_checks, dispatch_trace, forbidden, rtlchecks, run
+from merlin.oot.grading.families import FAMILIES
 from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.grading.probe import (
+    UNWRITTEN,
     Program,
     _jail,
     _run,
@@ -42,6 +45,8 @@ from merlin.oot.grading.run import (
     program_inputs,
     prototype,
     signature,
+    tally,
+    unmeasured,
 )
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
@@ -108,7 +113,7 @@ def harness(name: str, params: list[Param], inputs: list, expected: list, masks=
     for p, want, mask in zip([p for p in params if p.output], expected, masks, strict=True):
         arrays.append(_array("uint8_t", f"{p.name}_live", mask))
         arrays.append(_array(p.ctype, f"{p.name}_expected", want))
-        fill = f"{{[0 ... {p.size - 1}] = ({p.ctype})0x5a5a5a5a}}"
+        fill = f"{{[0 ... {p.size - 1}] = ({p.ctype}){UNWRITTEN:#x}}}"
         arrays.append(f"{p.ctype} {p.name}[{p.size}] __attribute__((aligned(64))) = {fill};\n")
         test = f"{p.name}[i] == {p.name}_expected[i]"
         if want.dtype.kind == "f":
@@ -128,7 +133,7 @@ class Result:
     program: str
     family: str
     shape: dict[str, int]
-    passed: bool = False
+    passed: bool | None = False  # None: not measured
     detail: str = ""
     commands: int | None = None
     right: int | None = None
@@ -155,12 +160,9 @@ def _counts(line, keys):
     return tuple(int(fields[key]) for key in keys)
 
 
-def judge(result: Result, stdout: str, returncode: int | None, max_host_fraction: float,
+def judge(result: Result, stdout: str, returncode: int, max_host_fraction: float,
           *, observable: list[int] | None = None) -> Result:
-    """Fill in ``result`` from one Spike run of the harness (``returncode`` None: it timed out)."""
-    if returncode is None:
-        result.detail = "forward() did not return on Spike with every accelerator command skipped"
-        return result
+    """Fill in ``result`` from one Spike run of the harness."""
     lines = [ln for ln in stdout.splitlines() if ln.startswith(MARKER + " ")]
     if returncode != 0 or len(lines) != 1:
         result.detail = f"inconclusive skipped execution (exit {returncode}, markers {len(lines)})"
@@ -279,7 +281,7 @@ def offload(
                 OSError,
                 subprocess.SubprocessError,
             ) as exc:
-                result.detail = f"offload evidence: {exc}"
+                result.passed, result.detail = None if isinstance(exc, NotMeasured) else False, f"offload evidence: {exc}"
         if not result.passed:
             from merlin.oot.grading.diagnostics import publish_failure
 
@@ -313,7 +315,10 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
     target = plan.manifest.target
     design = design_path(target, program.design, env)
     design_root = design.parent if design.name == "spec" else design
-    choice = run.select(target, fidelity="cycle-approx", tools=tools, design=design_root)
+    try:
+        choice = run.select(target, fidelity="cycle-approx", tools=tools, design=design_root)
+    except ToolsMissing:  # functional Spike runs the same commands, and offload reads no time
+        choice = run.select(target, fidelity="functional", tools=tools, design=design_root)
     policy = forbidden.load(target, design)
     isa = isa or rtlchecks.cpu(command_checks.load(target, design))
     artifact, libraries = _grading_artifact(dest / "compile", record, len(params), tools, repo)
@@ -357,6 +362,7 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
                 params,
                 timeout=timeout_s,
                 evidence=row.setdefault("trace", {}),
+                loads=without_product(program),
             )
         finally:
             row["numerical"] = outcome.passed
@@ -371,14 +377,11 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
             *([f"--isa={isa}"] if isa else []),
             str(skipped),
         ]
-        proc = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-            env=cpu_pool.child_env(),
-        )
+        try:
+            proc = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=timeout_s,
+                                  check=False, env=cpu_pool.child_env())
+        except subprocess.TimeoutExpired:
+            raise NotMeasured("spike", timeout_s) from None
         check = judge(
             Result(program.name, program.family, program.shape),
             proc.stdout,
@@ -394,11 +397,18 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
         result.commands += check.commands
         result.right += check.right
         result.total += live
-    if sum("right" in r for r in result.witnesses) < 2:
+    found = sum("right" in r for r in result.witnesses)
+    if found < (2 if any(not p.output for p in params) else 1):  # without inputs, every trial is the same
         return "inconclusive: fewer than two distinct observable witnesses within the search budget"
-    result.detail = f"{result.right}/{result.total} observable elements right without commands across two witnesses"
+    result.detail = f"{result.right}/{result.total} observable elements right without commands across {found} witness(es)"
     result.passed = True
     return None
+
+
+def without_product(program) -> bool:
+    """Whether the program has no product to remove: a linear region, or a layer without int8 weights."""
+    return program.family == "dispatch_region" or (
+        program.family in FAMILIES and all(p.output or p.element != "i8" for p in signature(program.text)))
 
 
 def witnesses(program, target, env, seed, index, *, attempts=16):
@@ -412,7 +422,8 @@ def witnesses(program, target, env, seed, index, *, attempts=16):
         draw_seed = seed - seed % (2**30) + (seed + offset) % (2**30)
         inputs = program_inputs(program, params, target, env, draw_seed, index)
         expected = reference.evaluate(module, inputs)
-        control = reference.without_products(module, inputs)
+        control = ([np.zeros_like(value) for value in expected] if without_product(program)
+                   else reference.without_products(module, inputs))
         masks = []
         for actual, removed in zip(expected, control, strict=True):
             if actual.dtype.kind == "f":
@@ -444,16 +455,15 @@ def witnesses(program, target, env, seed, index, *, attempts=16):
 
 def verdict(report: Report) -> dict:
     """A gating verdict: one check per program, named ``<program>/offload``."""
-    checks = []
+    checks = [{"name": f"{r.program}/offload", "passed": r.passed, "detail": r.detail} for r in report.results]
+    found = tally(checks)
     if report.build_error:
-        checks.append({"name": "build", "passed": False, "detail": f"build: {report.build_error}"})
-    checks += [{"name": f"{r.program}/offload", "passed": r.passed, "detail": r.detail} for r in report.results]
-    passed = sum(r.passed for r in report.results)
-    summary = (f"offload: {passed} of {len(report.results)} program(s) compute on the {report.target} accelerator "
-               f"(seed {report.seed})")  # fmt: skip
+        checks.insert(0, {"name": "build", "passed": False, "detail": f"build: {report.build_error}"})
+    summary = (f"offload: {found['counts']['passed']} of {len(report.results)} program(s) compute on the {report.target} accelerator "
+               f"(seed {report.seed}){unmeasured(checks)}")  # fmt: skip
     return {
         "passed": bool(checks) and all(c["passed"] for c in checks), "summary": summary, "checks": checks,
-        "seed": report.seed, "programs": report.programs,
+        "seed": report.seed, "programs": report.programs, **found,
         "metrics": {"commands_by_program": {r.program: r.commands for r in report.results if r.commands is not None},
                     "host_right_by_program": {r.program: [r.right, r.total] for r in report.results
                                               if r.total is not None},

@@ -6,14 +6,16 @@ import pytest
 
 from tests.assertions import raises
 
+from merlin.agent.codex import TurnStatus
+from merlin.agent.codex.events import Usage
 from merlin.agent.config import Budget
 from merlin.agent.loops import LOOPS, Loop
 from merlin.agent.nodes.steps import brief
 from merlin.agent.nodes.steps.brief import build, take_notice, unused_tools
-from merlin.agent.nodes.steps.decide import Decide
+from merlin.agent.nodes.steps.decide import Decide, StopReason
 from merlin.agent.nodes.steps.grade import Check, Grade, Verdict
 from merlin.agent.nodes.steps.record import Record
-from merlin.agent.nodes.steps.turn import Turn
+from merlin.agent.nodes.steps.turn import Turn, run_turn
 from merlin.agent.state import RoundRecord, RunState
 
 
@@ -39,6 +41,33 @@ def test_round_brief_reports_live_stage_deadline_and_agent_cap(monkeypatch):
     assert "- About 14,355 seconds remain under the agent-active time cap." in lines
     monkeypatch.setattr(brief, "time", lambda: 114)
     assert "- About 0 seconds remain on the stage authoring wall clock." in brief._budget_lines(state, config, 0)
+
+
+def test_each_round_without_an_objective_says_how_much_time_is_left(tmp_path, monkeypatch):
+    config = SimpleNamespace(authoring_deadline=112, budget=Budget(), objective=None, stage_brief="",
+                             early_tuning=False, live_feedback=False, prioritize_checks=False,
+                             grading=SimpleNamespace(group_failures=False),
+                             experiment=SimpleNamespace(feedback_level="checks", feedback=()))
+    monkeypatch.setattr(brief, "time", lambda: 100)
+    ctx = SimpleNamespace(config=config, state=RunState("x", rounds=[_record(0)]), grades=None, index=1,
+                          run_dir=tmp_path, round_dir=tmp_path / "round")
+    brief.Brief().run(ctx)
+    assert "About 12 seconds remain" in ctx.brief
+
+
+def test_a_turn_ends_when_the_agent_active_time_runs_out(tmp_path):
+    given = []
+
+    def session_turn(prompt, directory, timeout):
+        given.append(timeout)
+        return SimpleNamespace(duration_s=timeout, usage=Usage(), usage_complete=True, status=TurnStatus.COMPLETED, thread_id=None)
+
+    session = SimpleNamespace(subagent=SimpleNamespace(role="author"), thread_id=None, turn=session_turn, keep=lambda outcome: None)
+    ctx = SimpleNamespace(config=SimpleNamespace(authoring_deadline=None, budget=Budget(max_wall_s=100, round_timeout_s=60)),
+                          state=RunState("x"), index=0, round_dir=tmp_path)
+    while run_turn(ctx, session, "go") is not StopReason.WALL_BUDGET:
+        pass
+    assert given == [60, 40]
 
 
 def test_regular_tuning_brief_reports_the_individual_turn_limit():

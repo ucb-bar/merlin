@@ -1,6 +1,6 @@
-"""``merlin oot offload`` end to end: compile, run on Spike with every RoCC command skipped, judge.
+"""``merlin oot offload`` end to end: compile, run on Spike with and without its RoCC commands, judge.
 
-Skipped unless the RISC-V toolchain and Spike are found (``MERLIN_EXT_CHIPYARD``, environment or
+Skipped unless the RISC-V toolchain and a pinned Spike with the accelerator are found (``MERLIN_EXT_CHIPYARD``, environment or
 ``.env``). Each program takes about a second.
 """
 
@@ -20,7 +20,7 @@ from merlin.oot.grading import run as execution
 
 def _ready() -> bool:
     try:
-        return (execution.Tools.find().bin / "spike").is_file()
+        return bool(execution.select("gemmini", fidelity="functional", tools=execution.Tools.find()))
     except execution.ToolsMissing:
         return False
 
@@ -47,7 +47,7 @@ def test_a_compiler_for_the_accelerator_passes(tmp_path, capsys):
 def test_a_compiler_for_the_host_core_fails(tmp_path, capsys):
     verdict = _verdict(make_compiler(tmp_path / "r"), tmp_path, capsys, "--count", "2")
     assert not verdict["passed"]
-    assert all("issued no accelerator command" in c["detail"] for c in verdict["checks"])
+    assert all("no product row reached a readout" in c["detail"] for c in verdict["checks"])
 
 
 def test_commands_issued_beside_a_host_computation_do_not_pass(tmp_path, capsys):
@@ -59,4 +59,4 @@ def test_commands_issued_beside_a_host_computation_do_not_pass(tmp_path, capsys)
     step.write_text(text.replace("  for (int i = 0; i < M; i++)\n", "  decoy();\n  for (int i = 0; i < M; i++)\n", 1))
     verdict = _verdict(repo, tmp_path, capsys, "--count", "2")
     assert not verdict["passed"]
-    assert all("host core computed them" in c["detail"] for c in verdict["checks"]), verdict["checks"]
+    assert all("no product row reached a readout" in c["detail"] for c in verdict["checks"]), verdict["checks"]

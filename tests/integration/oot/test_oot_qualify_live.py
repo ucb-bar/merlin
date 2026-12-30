@@ -111,4 +111,4 @@ def test_capture_harness_checks_floats_under_the_policy_and_every_returned_tenso
     engines.engine("spike", "gemmini").execute(TOOLS, [Job(elf, tmp_path, "gemmini", result)], 60)
     assert result.passed is passes, result.detail
     if not passes:
-        assert "1 output elements wrong" in result.detail
+        assert ("1 failed output checks" if "float" in case else "1 output elements wrong") in result.detail

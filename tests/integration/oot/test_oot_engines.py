@@ -142,7 +142,7 @@ def test_gsim_and_verilator_agree_cycle_for_cycle(tmp_path):
     assert [j.outcome.cycles for j in jobs] == [r.cycles for r in report.results]
 
 
-@pytest.mark.skipif(shutil.which("codex") is None, reason="codex CLI not installed")
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bubblewrap not installed")
 @needs_spike
 def test_sandboxed_compiles_still_see_the_toolchain(tmp_path):
     report = execution.run(_compiler(tmp_path / "r"), engine="spike", count=1, seed=2, out=tmp_path / "out",

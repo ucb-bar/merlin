@@ -421,6 +421,9 @@ def test_spike_loads_its_extension_by_path_with_the_declared_environment(tmp_pat
     elf = tmp_path / "job" / "forward.elf"
     assert engine.command(None, elf) == [str(root / "spike"), f"--extlib={root / 'lib/libacc.so'}", "--extension=acc",
                                          "-m0x80000000:0x400000000", str(elf)]  # fmt: skip
+    alone = engine.without_extension()
+    assert alone.command(None, elf) == [str(root / "spike"), "-m0x80000000:0x400000000", str(elf)]
+    assert "--extension=acc" in engine.command(None, elf)
     job = base.Job(elf, tmp_path / "job", "t", None)
     env = engine.env(job)
     assert env["MODE"] == "both" and env["OUT"] == f"{tmp_path / 'job'}/report.txt" and "PATH" in env

@@ -139,8 +139,8 @@ def _run(args: argparse.Namespace) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     if stages.declared(args.config, variant=args.variant):
         return _run_stages(args)
-    if args.stage or args.parallel:
-        raise ConfigError("--stage and --parallel need a config with stages")
+    if args.stage or args.parallel or args.authoring_seconds:
+        raise ConfigError("--stage, --parallel and --authoring-seconds need a config with stages")
     config = _configured(args)
     result = Architect(config).run(resume=args.resume)
     print(json.dumps(json.loads((config.run_dir / "summary.json").read_text()), indent=2))
@@ -150,7 +150,8 @@ def _run(args: argparse.Namespace) -> int:
 def _run_stages(args: argparse.Namespace) -> int:
     """A config with ``stages``: run them in order (or only ``--stage``), resuming with ``--resume``."""
     plan = stages.load(args.config, _configured(args))
-    status = stages.StageDriver(plan, parallel=args.parallel).run(resume=args.resume, only=args.stage)
+    status = stages.StageDriver(plan, parallel=args.parallel).run(
+        resume=args.resume, only=args.stage, authoring_seconds=args.authoring_seconds)
     record = json.loads((plan.run_dir / stages.STAGES_FILE).read_text())
     print("\n".join(stages.describe(record)))
     print(f"\n{plan.run_dir / stages.STAGES_FILE}")
@@ -517,6 +518,8 @@ def register(commands) -> None:
                      "stages must have finished; default run directory: this config's newest)")  # fmt: skip
     run.add_argument("--parallel", type=_positive, metavar="N",
                      help="a config with stages: authors at once, each in its own process (default: all of a stage's)")  # fmt: skip
+    run.add_argument("--authoring-seconds", type=_positive, metavar="N",
+                     help="a config with stages: stop authoring after this wall-clock time, then grade the best version")  # fmt: skip
     _experiment_flags(run)
     run.set_defaults(func=_run)
     study = commands.add_parser("study", help="run every configuration of a study, resuming where it stopped")

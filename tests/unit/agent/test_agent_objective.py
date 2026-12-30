@@ -181,7 +181,7 @@ def test_a_measure_tier_runs_only_on_a_passing_ladder_and_never_gates(tmp_path):
 
     failing_measure = tier("perf", {"passed": False, "metrics": {"speedup": 0.5}}, measure=True)
     for gate, expected in ((True, {"speedup": 0.5}), (False, None)):
-        ladder = ladder_from_tiers([tier("public", {"passed": gate}), failing_measure])
+        ladder = ladder_from_tiers([tier("public", {"passed": gate, "checks": [{"name": "ok", "passed": gate}]}), failing_measure])
         assert [g.tier.name for g in ladder.graders] == ["public"] and [g.tier.name for g in ladder.measure] == ["perf"]
         v = ladder.grade(tmp_path, 0, tmp_path)
         assert v.passed is gate and v.score == float(gate) and v.metrics == {}

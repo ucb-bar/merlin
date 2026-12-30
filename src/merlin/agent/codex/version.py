@@ -17,6 +17,8 @@ from merlin.agent.codex.settings import CodexSettings, ConfigError
 
 def binary(settings: CodexSettings) -> tuple[str, ...]:
     """The command the runner starts. The SDK runner uses the SDK's own pinned binary unless told otherwise."""
+    if settings.runner == "claude" and settings.command == ("codex",):
+        return ("claude",)
     if settings.runner == "sdk" and settings.command == ("codex",):
         try:
             from codex_cli_bin import bundled_codex_path

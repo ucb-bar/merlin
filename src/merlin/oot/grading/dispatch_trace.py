@@ -7,10 +7,10 @@ import time
 from collections import deque
 from itertools import zip_longest
 from pathlib import Path
-from threading import Timer
 
 from merlin.common.digest import sha256_file
 from merlin.infra.spike_log import commit_body, memory_write, record_body, register_writes
+from merlin.oot.engines import watchdog
 from merlin.oot.grading import measurement, run
 from merlin.oot.grading.rtlchecks import CUSTOM, NM
 from merlin.verification.command_replay import CommandMismatch
@@ -314,9 +314,7 @@ def _run_trace(outcome, scope, tools, target, design, timeout, read, *, choice=N
         with tempfile.TemporaryFile(mode="w+t", dir=temp) as output:
             with subprocess.Popen([command[0], "-l", "--log-commits", *command[1:]], cwd=elf.parent,
                                   stdout=output, stderr=subprocess.PIPE, text=True, env=engine.env(job)) as proc:
-                watchdog = Timer(timeout, proc.kill)
-                watchdog.start()
-                try:
+                with watchdog(proc, timeout, engine.name):
                     result = read(proc.stderr)
                     tail = "".join(deque((line for line in proc.stderr if not line.startswith("core")), maxlen=12))
                     status = proc.wait()
@@ -331,21 +329,18 @@ def _run_trace(outcome, scope, tools, target, design, timeout, read, *, choice=N
                         outcome.seconds += time.monotonic() - start
                     if not passed:
                         raise ValueError(f"command trace: {detail}")
-                finally:
-                    watchdog.cancel()
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait()
     return result
 
 
-def product_trace(job, choice, tools, design, params, *, timeout, evidence=None):
+def product_trace(job, choice, tools, design, params, *, timeout, evidence=None, loads=False):
     """Bind retired products and their storage effects to the checked forward invocation."""
     from merlin.contracts import load_design
+    from merlin.oot.engines.drivers.annotated_spike import read_window
     from merlin.oot.grading import rtlchecks
 
     spec = load_design(design)
-    scope = choice.engine.bind(tools, job)
+    timed = choice.engine.driver == "annotated-spike"
+    scope = choice.engine.bind(tools, job) if timed else {**read_window(tools, job.elf), "elf_sha256": job.outcome.sha256}
     entry, stack = rtlchecks._trace_symbols(tools, job.elf, params)
 
     def inspect(lines):
@@ -374,14 +369,17 @@ def product_trace(job, choice, tools, design, params, *, timeout, evidence=None)
         issued = [(e["pc"], e["insn"]) for e in trace.events if e["op"] == "rocc"]
         if trace.error or not trace.returned or retired != issued:
             raise ValueError("forward trace and retired accelerator instructions disagree")
-        return product_flow(spec, trace, evidence=evidence)
+        return product_flow(spec, trace, evidence=evidence, loads=loads)
 
-    return _run_trace(job.outcome, scope, tools, job.target, design, timeout, inspect,
-                      choice=choice, isa=job.isa)
+    proof = _run_trace(job.outcome, scope, tools, job.target, design, timeout, inspect,
+                       choice=choice, isa=job.isa)
+    if not timed:  # it raises for a wrong output
+        job.outcome.passed = True
+    return proof
 
 
-def product_flow(spec, trace, *, evidence=None):
-    """Track product rows to a readout and then to output memory or a live host read."""
+def product_flow(spec, trace, *, evidence=None, loads=False):
+    """Track product rows, or with ``loads`` also loaded rows, to a readout and then to output memory or a live host read."""
     import math
 
     from merlin.oot.grading import command_checks as checks
@@ -432,7 +430,8 @@ def product_flow(spec, trace, *, evidence=None):
         sources = live.copy() if touch.parts else live
         for part in touch.parts or (touch,):
             destination = rows([part.write], touch=part)
-            carries = command.name in products or not sources.isdisjoint(rows(part.reads, touch=part))
+            carries = (command.name in products or not sources.isdisjoint(rows(part.reads, touch=part))
+                       or loads and any(not place.store for place in part.reads))
             if not part.write.accumulate:
                 live.difference_update(destination)
             if carries:

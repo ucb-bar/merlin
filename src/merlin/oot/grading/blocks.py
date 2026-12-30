@@ -401,9 +401,9 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
     model = f"{admitted.workload}/{admitted.format}"
     result["metrics"] |= {"model": model, "bundle_sha256": digest, "blocks_total": len(found),
                           "blocks_chosen": len(chosen), "max_macs": max_macs}  # fmt: skip
-    correct = sum(r.passed for r in report.results)
+    correct = result["counts"]["passed"]
     result["summary"] = (f"{model}: {correct}/{len(chosen)} residual blocks correct on {choice.engine.name} "
-                         f"(seed {seed}; {len(found)} blocks)")  # fmt: skip
+                         f"(seed {seed}; {len(found)} blocks){execution.unmeasured(result['checks'])}")  # fmt: skip
     if report.build_error:
         result["summary"] = f"{model}: build failed"
     result |= {"skipped": skipped, "out": str(out), "results": [asdict(r) for r in report.results]}

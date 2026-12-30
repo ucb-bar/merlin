@@ -22,8 +22,8 @@ def test_scratch_mount_covers_only_its_descendants(tmp_path):
 
 
 def test_large_exclusion_lists_stay_with_the_grader(tmp_path, monkeypatch):
-    if not shutil.which("codex"):
-        pytest.skip("needs Codex sandbox")
+    if not shutil.which("bwrap"):
+        pytest.skip("needs bubblewrap")
     repo = tmp_path / "compiler"
     repo.mkdir()
     private = repo / "hidden"
@@ -32,18 +32,18 @@ def test_large_exclusion_lists_stay_with_the_grader(tmp_path, monkeypatch):
     monkeypatch.setenv("MERLIN_AGENT_DENY", str(private))
     check = ('import os, pathlib; assert "MERLIN_LOOP_DENY" not in os.environ; '
              'assert "MERLIN_AGENT_DENY" not in os.environ; '
-             'assert not os.access("hidden", os.R_OK) or not pathlib.Path("hidden").read_bytes()')
+             'hidden = pathlib.Path("hidden")\ntry: found = hidden.read_bytes()\nexcept PermissionError: found = b""\nassert not found')
     assert run_command(("{python}", "-c", check), repo, {}, 30, _jail(())) == ""
 
 
 def test_oversized_sandbox_fails_the_grade(tmp_path):
-    if not sys.platform.startswith("linux") or not shutil.which("codex"):
-        pytest.skip("needs Codex on Linux")
+    if not sys.platform.startswith("linux") or not shutil.which("bwrap"):
+        pytest.skip("needs bubblewrap")
     with pytest.raises(SandboxLaunchError, match="OS argument limit"):
         run_command(("{python}", "-c", " " * (2**20)), tmp_path, {}, 30, CompileSandbox(()))
 
 
-@pytest.mark.skipif(not shutil.which("codex"), reason="needs Codex sandbox")
+@pytest.mark.skipif(not shutil.which("bwrap"), reason="needs bubblewrap")
 def test_concurrent_compilers_use_independent_helpers(tmp_path, monkeypatch):
     repo = tmp_path / "compiler"
     repo.mkdir()
@@ -52,7 +52,7 @@ def test_concurrent_compilers_use_independent_helpers(tmp_path, monkeypatch):
     private = repo / "grader"
     private.write_text("hidden")
     check = ('import os, pathlib; assert "CODEX_HOME" not in os.environ; '
-             'assert not os.access("grader", os.R_OK) or not pathlib.Path("grader").read_bytes()')
+             'hidden = pathlib.Path("grader")\ntry: found = hidden.read_bytes()\nexcept PermissionError: found = b""\nassert not found')
 
     def compile_one(_):
         return run_command(("{python}", "-c", check), repo, {}, 30, CompileSandbox((private,)))
@@ -63,8 +63,8 @@ def test_concurrent_compilers_use_independent_helpers(tmp_path, monkeypatch):
 
 
 def test_compiler_stderr_cannot_impersonate_a_sandbox_failure(tmp_path):
-    if not shutil.which("codex"):
-        pytest.skip("needs Codex sandbox")
+    if not shutil.which("bwrap"):
+        pytest.skip("needs bubblewrap")
 
     message = "Error: Argument list too long (os error 7)"
     argv = ("{python}", "-c", "import sys; sys.exit(sys.argv[1])", message)
