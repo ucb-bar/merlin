@@ -25,3 +25,28 @@ def test_shared_input_is_bound_once_and_both_outputs_complete():
 def test_unmatched_historical_abi_is_refused(change):
     with pytest.raises(ValueError, match="unsupported archive ABI"):
         adapter_source(CASE, SLOT | change)
+
+
+def test_refinement_binds_inventory_interface_and_image_to_the_same_object(tmp_path, monkeypatch):
+    from merlin.common.digest import canonical_sha256, sha256_file
+    from merlin.oot.grading.measurement import write
+    from tests.integration.designs.gemmini.replay.historical import timing_reference as ref
+
+    case = {"case_id": "projection", "interface_sha256": "a" * 64}
+    directory = tmp_path / case["case_id"]
+    directory.mkdir()
+    obj = directory / "kernel.o"
+    obj.write_bytes(b"original")
+    slot = dict(system=ref.EXO, kernel_o_sha256=sha256_file(obj))
+    receipt = directory / "result.json"
+    write(receipt, dict(case, system=ref.EXO, kernel_sha256=sha256_file(obj)))
+    monkeypatch.setattr(ref, "EXO_RESULTS", canonical_sha256({directory.name: sha256_file(receipt)}))
+    files = ref.exo_inventory(tmp_path, {directory.name: slot})
+    assert ref.checked_object(tmp_path, files, case, slot) == obj
+    with pytest.raises(ValueError, match="interface"):
+        ref.checked_object(tmp_path, files, dict(case, interface_sha256="b" * 64), slot)
+    with pytest.raises(ValueError, match="changed expert"):
+        ref.exo_inventory(tmp_path, {})
+    obj.write_bytes(b"other")
+    with pytest.raises(ValueError, match="input changed"):
+        ref.checked_object(tmp_path, files, case, slot)

@@ -40,4 +40,42 @@ python tests/integration/designs/gemmini/replay/historical/timing_reference.py \
 
 The script checks the inventory, objects, interfaces and tensor hashes of the archived compiler that `SYSTEM` names in the script. It binds each argument by tensor name, links the archived object into the current harness, runs one complete warm-up and measures one complete invocation. The harness compares the outputs with the archived expected outputs. Each case directory holds the adapter, the executable and the counter report.
 
-Pass the resulting `historical-reference.json` as `MERLIN_HISTORICAL_TIMING_REFERENCE`. The paired score uses the newly modeled cycles. The optional field `firesim_cycles` holds the median of the archived FPGA measurements, for context. Only the evaluator reads the archived objects.
+Pass the resulting `historical-reference.json` as `MERLIN_HISTORICAL_TIMING_REFERENCE`. Keep its case directories alongside it. The figure and hardware evaluators verify each `outcome.json`, `forward.elf` and `spike-timing.json` before comparing results. The paired score uses the newly modeled cycles. The optional field `firesim_cycles` holds the median of the archived FPGA measurements, for context. Only the evaluator reads the archived objects.
+
+## Check both compiler references and the library controls
+
+The Exo-assisted compiler uses the separate pinned object archive. The primitive
+and FSM library objects are controls. Neither library supplies code to the author.
+
+```sh
+python tests/integration/designs/gemmini/replay/historical/timing_reference.py \
+    --archive "$MERLIN_HISTORICAL_ARCHIVE" --fixtures "$MERLIN_HISTORICAL_FIXTURES" \
+    --captures "$MERLIN_HISTORICAL_CAPTURES" --jobs 8 --out out/historical/exo \
+    --exo-objects "$MERLIN_HISTORICAL_ARCHIVE/../additional-compiled-kernels/CCA-EXO-R3"
+python -m merlin.oot historical-libraries --archive "$MERLIN_HISTORICAL_ARCHIVE" \
+    --panel "$MERLIN_HISTORICAL_FIXTURES" --captures "$MERLIN_HISTORICAL_CAPTURES" \
+    --jobs 8 --out out/historical/libraries
+```
+
+After promotion and independent evaluation, set `RUN` to the repetition directory,
+`DESIGN` to its frozen design directory and `COVERAGE` to the final
+`historical-coverage.json`. Set `FIGURE_DATA` to the archived figure inputs. Use
+the reference selected when preparing the study.
+
+```sh
+catalog="$MERLIN_HISTORICAL_FIXTURES/cases.json"
+controls=out/historical/libraries/libraries.json
+export MERLIN_FIRESIM_MAX_CYCLES=none
+python -m merlin.oot frozen-fpga "$RUN" --design "$DESIGN" --catalog "$catalog" \
+    --coverage "$COVERAGE" --reference "$MERLIN_HISTORICAL_TIMING_REFERENCE" \
+    --libraries "$controls" --out "$RUN/hardware"
+python -m merlin.oot historical-series --catalog "$catalog" --figure-data "$FIGURE_DATA" \
+    --coverage "$COVERAGE" --reference out/historical/no-reference/historical-reference.json \
+    --reference out/historical/exo/historical-reference.json --libraries "$controls" \
+    --firesim "$RUN/hardware" --out "$RUN/figures"
+```
+
+These commands review the exact binaries and read existing hardware receipts.
+They submit no jobs. An empty FireSim series means hardware measurements are
+pending. A failed or untimed case prevents a full-panel speedup. Keep those cases
+in the denominator when reporting coverage.

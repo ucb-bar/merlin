@@ -475,6 +475,10 @@ def _run(args) -> int:
         raise
     result = execution.verdict(report, baseline, require_full_timing=args.require_full_timing,
                                require_candidate_timing=args.require_candidate_timing)
+    if "metrics" in result:
+        from merlin.oot.grading.measurement import FIRST_PROTOCOL
+
+        result["metrics"]["invocation_protocol"] = FIRST_PROTOCOL
     if args.min_speedup is not None:
         result = min_speedup(result, args.min_speedup, baseline is not None)
     if args.verdict:
@@ -556,7 +560,7 @@ def _historical_series(args) -> int:
 
     try:
         historical_series.compare(args.catalog, args.figure_data, args.out, coverage=args.coverage, firesim=args.firesim,
-                              libraries=args.libraries, firesim_libraries=args.firesim_libraries)
+                              libraries=args.libraries, references=args.reference)
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -577,16 +581,33 @@ def _historical_libraries(args) -> int:
     return 0
 
 
-def _historical_firesim(args) -> int:
-    from merlin.oot.grading.historical_series import replay_firesim
+def _grade_session(args) -> int:
+    from merlin.oot.grading import session
 
     try:
-        failures = replay_firesim(args.coverage, args.libraries, args.out, cases=args.case, plan=args.plan)
-    except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
+        private = paths.env(session.ENV)
+        if not private:
+            raise ValueError(f"missing private evaluator directory ${session.ENV}")
+        result = session.grade(_repo(args), Path(private), out=args.out, timeout_s=args.timeout,
+                               link_only=args.link_only)
+    except (OSError, ValueError, KeyError, execution.ToolsMissing, grading_versions.VersionError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    print(args.out / ("plan.json" if args.plan else "status.json"))
-    return 1 if failures else 0
+    print(json.dumps(result, indent=None if args.verdict else 2))
+    return 0 if args.verdict or result["passed"] else 1
+
+
+def _frozen_fpga(args) -> int:
+    from merlin.oot.grading.frozen import evaluate
+
+    try:
+        report = evaluate(args.out, run=args.run, design=args.design, coverage=args.coverage,
+                          catalog=args.catalog, reference=args.reference, libraries=args.libraries, execute=args.execute)
+    except (OSError, ValueError, KeyError, execution.ToolsMissing, versions.VersionError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"{report['commit'][:12]}  FPGA measurements {report['timed']}/{report['total']}  {args.out / 'status.json'}")
+    return int(args.execute and not report["complete"])
 
 
 def _grade_images(args) -> int:
@@ -1352,13 +1373,14 @@ def register(commands) -> None:
     historical.add_argument("--historical-reference-env", help="environment variable naming a historical timing receipt")
     fixed.add_argument("--verdict", action="store_true")
     fixed.set_defaults(func=_grade_panel)
-    figures = commands.add_parser("historical-series", help="export historical series data with a frozen compiler")
+    figures = commands.add_parser("historical-series", help="export historical figure data with a frozen compiler")
     figures.add_argument("--catalog", type=Path, required=True, help="the frozen historical cases.json")
     figures.add_argument("--figure-data", type=Path, required=True, help="the archived series notes directory")
     figures.add_argument("--coverage", type=Path, help="historical-coverage.json from the frozen compiler")
-    figures.add_argument("--firesim", type=Path, help="case directories with optional FireSim elf-replay.json receipts")
-    figures.add_argument("--firesim-libraries", type=Path, help="case directories with FireSim results for the original kernel library")
+    figures.add_argument("--firesim", type=Path, help="frozen-fpga directory with its reviewed plan and raw measurement logs")
     figures.add_argument("--libraries", type=Path, help="pinned same-engine libraries.json from historical-libraries")
+    figures.add_argument("--reference", action="append", default=[], type=Path,
+                         help="compare all cases with a pinned historical-reference.json, repeat for each compiler")
     figures.add_argument("--out", type=Path, required=True)
     figures.set_defaults(func=_historical_series)
     libraries = commands.add_parser("historical-libraries", help="replay the original libraries on Annotated Spike")
@@ -1370,13 +1392,24 @@ def register(commands) -> None:
     libraries.add_argument("--timeout", type=float, default=900)
     libraries.add_argument("--out", type=Path, required=True)
     libraries.set_defaults(func=_historical_libraries)
-    hardware = commands.add_parser("historical-firesim", help="run the recorded compiler's ELFs and the matching original-library ELFs on FireSim")
-    hardware.add_argument("--coverage", type=Path, required=True, help="historical-coverage.json from frozen grading")
-    hardware.add_argument("--libraries", type=Path, required=True, help="libraries.json with the hashes of the original-library ELFs")
-    hardware.add_argument("--case", action="append", required=True, help="historical case ID, repeatable")
-    hardware.add_argument("--plan", action="store_true", help="verify ELF hashes and write the plan without FPGA execution")
-    hardware.add_argument("--out", type=Path, required=True)
-    hardware.set_defaults(func=_historical_firesim)
+    session = commands.add_parser("grade-session", help="check one complete session in the frozen evaluator")
+    session.add_argument("repo", type=Path, nargs="?")
+    session.add_argument("--out", type=Path)
+    session.add_argument("--timeout", type=float, default=18000)
+    session.add_argument("--link-only", action="store_true",
+                         help="stage the self-checking ELF for FPGA, without awarding a numerical pass")
+    session.add_argument("--verdict", action="store_true")
+    session.set_defaults(func=_grade_session)
+    frozen = commands.add_parser("frozen-fpga", help="verify a promoted compiler and plan its final FireSim measurements")
+    frozen.add_argument("run", type=Path, help="finished repeat containing stages.json, oot.git and final/")
+    frozen.add_argument("--design", required=True, type=Path, help="frozen design directory containing spec/ and sims/")
+    frozen.add_argument("--coverage", type=Path, help="complete historical-coverage.json from this compiler")
+    frozen.add_argument("--catalog", type=Path, help="pinned cases.json")
+    frozen.add_argument("--reference", type=Path, help="matched historical reference with archived FPGA cycles")
+    frozen.add_argument("--libraries", type=Path, help="add both matching stock controls from historical-libraries")
+    frozen.add_argument("--out", type=Path, required=True)
+    frozen.add_argument("--execute", action="store_true", help="submit pending jobs for a previously verified plan")
+    frozen.set_defaults(func=_frozen_fpga)
     images = commands.add_parser("grade-images", help="compile device images and check them on reference cases kept from the compiler author")
     images.add_argument("repo", type=Path, nargs="?")
     images.add_argument("--design", type=Path, required=True)

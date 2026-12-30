@@ -1,6 +1,7 @@
 """Run two compiled projections and one strided host phase in a recurrent session ELF."""
 import json
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ from merlin.verification.reference import evaluate
 
 @pytest.mark.parametrize("mode", ["host", "host-cli", "oot", "compiled", "rotated"])
 @pytest.mark.parametrize("sequenced", [False, True])
-def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
+def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced, monkeypatch):
     repository = os.environ.get("MERLIN_RUNTIME_SESSION_OOT")
     if mode == "oot" and not repository:
         pytest.skip("set MERLIN_RUNTIME_SESSION_OOT to a compiler repository that compiles tests/fixtures/frontend/session-int8")
@@ -98,8 +99,47 @@ def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
         args[-1] = want
     want, = evaluate(head.module, [want])
     np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6)
+    if mode == "oot" and options["engine"] == "spike-timing":
+        from merlin.oot.grading import session
+
+        private = tmp_path / "evaluator"
+        shutil.copytree(bundle, private / "bundle")
+        arrays = {"seed": seed, "expected": want}
+        ports = [dict(phase="step", port=1, array="seed", sequence=False)]
+        counts = dict(encode=1, step=step_count, head=1)
+        if sequenced:
+            counts["encode"] = 2
+            arrays["sequence"] = options["input_sequences"][("encode", 0)]
+            ports.append(dict(phase="encode", port=0, array="sequence", sequence=True))
+        np.savez(private / "oracle.npz", **arrays)
+        declaration = dict(schema=session.SCHEMA, name="recurrent", repeats=counts,
+                           bundle_sha256=sha256_file(bundle / "bundle.json"),
+                           oracle_sha256=sha256_file(private / "oracle.npz"), inputs=ports, results=["expected"])
+        (private / "session.json").write_text(json.dumps(declaration))
+        monkeypatch.setenv("MERLIN_FINAL", "1")
+        monkeypatch.setenv("MERLIN_FROZEN_EVALUATION", "1")
+        graded = session.grade(Path(repository), private, out=tmp_path / "grade", timeout_s=90)
+        assert graded["passed"], graded["checks"]
+        assert graded["metrics"]["session"]["declaration"] == declaration
+        assert graded["metrics"]["session"]["elf_sha256"] == sha256_file(tmp_path / "grade/session.elf")
     if mode in ("compiled", "rotated"):
         assert (output / "phase-0/phase.o").is_file()
+        if mode == "compiled":
+            # Replay the same objects with the comparison inside the ELF.
+            # A deliberately wrong oracle must affect the engine verdict.
+            for name, golden in (("correct", want), ("wrong", -want - 1)):
+                directory = tmp_path / name
+                checked = link_compiled_session(
+                    bundle, phases, directory, tools=tools, repeats=options["repeats"], inputs=options["inputs"],
+                    input_sequences=options.get("input_sequences"), goldens=[golden],
+                    argument_layout="far" if sequenced else "near",
+                )
+                result = Outcome("session", "session", {}, False)
+                with choice.engine.hold(label="checked session test"):
+                    choice.engine.execute(tools, [Job(checked.elf, directory, "gemmini", result)], 30)
+                assert result.passed == (name == "correct"), result.detail
+                if not result.passed:
+                    assert "first mismatch:" in (directory / f"{choice.engine.name}.log").read_text()
         return
     np.testing.assert_array_equal(np.load(output / "outputs.npz")["result0"], got)
     receipt = json.loads((output / "session.json").read_text())

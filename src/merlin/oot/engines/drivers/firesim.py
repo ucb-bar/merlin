@@ -250,6 +250,31 @@ class Slot:
 
     url: str
     program: str
+    script: str
+
+
+def uploads_from(output: str) -> dict[str, str]:
+    """Recover a unique remote object for each local input to the wrapper."""
+    uploads = {}
+    for row in _values(output, ">> upload "):
+        local, arrow, remote = row.partition(" -> ")
+        root, bucket, file = remote.partition("/firesim-elfs/")
+        if arrow and bucket and root.startswith("s3://") and file:
+            name = file.split()[0]
+            if local in uploads or name in uploads.values():
+                raise EngineUnavailable("ambiguous FireSim ELF upload")
+            uploads[local] = name
+    return uploads
+
+
+def slot_program(text: str, slot: str) -> str | None:
+    """Read the boot argument in a doubly quoted simulator command."""
+    if text.count("+prog0=") != 1:
+        return None
+    argument = _word(text, "+prog0=")
+    if argument and argument.startswith(f"{slot}-"):
+        return argument[len(slot) + 1:].rstrip("\"']")
+    return None
 
 
 def _slot_script(key: str) -> bool:
@@ -269,11 +294,10 @@ def locate(s3, prefix: str, files: list[str], keys: list[str]) -> dict[str, Slot
             if len(runs_seen) == 3 or len(found) == len(files):
                 break
             runs_seen.append(run_dir)
-        for arg in s3.read(script).split():  # the command is quoted twice, so its words are not the shell's
-            if arg.startswith("+prog0=elf-run"):
-                slot, dash, file = arg.removeprefix("+prog0=elf-run").partition("-")
-                if dash and slot.isdecimal() and file in files and file not in found:
-                    found[file] = Slot(script.rsplit("/", 1)[0] + "/", file)
+        text = s3.read(script)
+        file = slot_program(text, script.rsplit("/", 2)[1])
+        if file in files and file not in found:
+            found[file] = Slot(script.rsplit("/", 1)[0] + "/", file, text)
     return found
 
 
@@ -360,12 +384,7 @@ class FireSim(Engine):
             raise FpgaBusy(f"the F2 is busy ({self.wrapper} exit {run.returncode}): {tail}; check with fpga-status")
         if run.returncode != 0:
             raise EngineUnavailable(f"{self.wrapper} exit {run.returncode}: {tail}")
-        uploads = {}
-        for row in _values(run.stdout, ">> upload "):
-            local, arrow, remote = row.partition(" -> ")
-            root, bucket, file = remote.partition("/firesim-elfs/")
-            if arrow and bucket and root.startswith("s3://") and file:
-                uploads[local] = file.split()[0]
+        uploads = uploads_from(run.stdout)
         files = {id(j): uploads.get(str(j.elf.resolve())) for j in jobs}
         if not all(files.values()):
             raise EngineUnavailable(f"{self.wrapper} printed no upload for some ELFs: {tail}")
@@ -386,6 +405,11 @@ class FireSim(Engine):
             header = (f"# {' '.join(argv)}\n# job {name}, SSM command {command}, run {status}, "
                       f"{run.seconds:.0f}s end to end\n# uartlog {slot.url}uartlog\n")  # fmt: skip
             (job.dest / f"{self.name}.log").write_text(header + uartlog)
+            (job.dest / f"{self.name}.hardware").write_text(summary)
+            (job.dest / f"{self.name}.slot").write_text(slot.script)
+            (job.dest / f"{self.name}.uploads").write_text(
+                "".join(f">> upload {line}\n" for line in _values(run.stdout, ">> upload "))
+            )
             outcome = job.outcome
             outcome.passed, outcome.cycles, outcome.detail = interpret(uartlog, watchdog=fired, limit=limit)
             found = reported(uartlog, summary)

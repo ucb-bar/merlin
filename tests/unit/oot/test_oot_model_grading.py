@@ -81,69 +81,61 @@ def test_historical_coverage_includes_failed_and_untimed_cases():
     assert report["cases"][1]["candidate"]["detail"] == "unsupported result"
 
 
-def test_historical_series_bind_hardware_results_to_the_frozen_elf(tmp_path):
-    dest = tmp_path / "G01"
-    dest.mkdir()
-    receipt = dest / "elf-replay.json"
-    measurement.write(receipt, {"elf_sha256": "frozen", "runs": [{
-        "fidelity": "fpga-sim", "passed": True, "timed_cycles": 20,
-        "profile": {"pinned": True, "agfi": historical_series.REFERENCE_AGFI, "hw_config": historical_series.REFERENCE_HW_CONFIG},
-    }]})
-    candidates = {"G01": {"elf_sha256": "frozen"}}
-    rows, digests = historical_series._firesim_receipts(tmp_path, candidates)
-    assert rows["G01"]["cycles"] == 20 and digests["G01"] == sha256_file(receipt)
-    with raises(ValueError, contains="differs from the frozen candidate ELF"):
-        historical_series._firesim_receipts(tmp_path, {"G01": {"elf_sha256": "different"}})
-    saved = json.loads(receipt.read_text())
-    saved["runs"][0]["profile"].pop("agfi")
-    measurement.write(receipt, saved)
-    with raises(ValueError, contains="did not identify the reference hardware"):
-        historical_series._firesim_receipts(tmp_path, candidates)
+def test_incomplete_library_comparison_reports_coverage_without_a_speedup():
+    rows = [{"case": case} for case in ("a", "b", "a")]
+    assert historical_series._paired({"a": 4}, rows) == {"paired": 1, "total": 2, "speedup": None}
+    assert historical_series._paired({"a": 4, "b": 1}, rows)["speedup"] == 2
 
 
-def test_historical_firesim_replays_both_exact_elfs_and_reuses_receipts(tmp_path, monkeypatch):
-    from merlin.runtime import elf
-    from merlin.runtime.toolchain import Tools
+def test_figure_points_refuse_stale_or_unearned_cycles(tmp_path):
+    point = dict(status="timed", passed=True, cycles=20, elf_sha256="a" * 64)
+    manifest = dict(sha256="b" * 64, identity={"programs": [{"name": "x"}]})
+    path = tmp_path / "receipts/candidate/0000.json"
+    path.parent.mkdir(parents=True)
+    measurement.write(path, dict(side="candidate", case="x", measurement_sha256=manifest["sha256"],
+                                 outcome=dict(program="x", cycles=21, sha256=point["elf_sha256"])))
+    with raises(ValueError, contains="timing does not match"):
+        historical_series._checked_points(tmp_path, manifest, {"x": point})
+    point["status"] = "untimed"
+    with raises(ValueError, contains="unscored candidate"):
+        historical_series._checked_points(tmp_path, manifest, {"x": point})
+    point["cycles"] = None
+    historical_series._checked_points(tmp_path, manifest, {"x": point})
 
-    candidate = tmp_path / "frozen.elf"
-    candidate.write_bytes(b"candidate")
-    control = tmp_path / "gemmini-fsm" / "G01" / "forward.elf"
-    control.parent.mkdir(parents=True)
-    control.write_bytes(b"control")
-    candidate_row = {"passed": True, "elf_sha256": sha256_file(candidate)}
-    control_row = {"passed": True, "elf_sha256": sha256_file(control)}
-    catalog = {"catalog_sha256": historical_cases.CATALOG_SHA256}
-    protocol = {"protocol": measurement.WARM_PROTOCOL}
-    coverage, libraries, output = (tmp_path / name for name in ("historical-coverage.json", "libraries.json", "hardware"))
-    measurement.write(coverage, catalog | {"schema": "merlin.historical_replay", "measurement_sha256": "historical",
-                                           "cases": [{"case": "G01", "candidate": candidate_row}]})
-    measurement.write(tmp_path / measurement.INDEX, {"sha256": "historical", "identity": protocol})
-    measurement.write(libraries, catalog | protocol | {"schema": "merlin.historical_library_replay",
-                                                        "systems": {"gemmini-fsm": {"G01": control_row}}})
-    measurement.write(tmp_path / "receipts" / "candidate" / "0000.json", {
-        "measurement_sha256": "historical", "case": "G01", "outcome": {"elf": str(candidate)},
-    })
 
-    calls = []
+def test_reference_rejects_failed_output_even_with_positive_cycles(tmp_path):
+    catalog = tmp_path / "cases.json"
+    measurement.write(catalog, dict(cases=[dict(case_id="x", family="sweep")]))
+    engine = {"pinned": True}
+    ref = tmp_path / "historical-reference.json"
+    row = dict(family="sweep", cycles=123, elf_sha256="a" * 64, passed=False)
+    measurement.write(ref, dict(schema=historical_cases.REFERENCE_SCHEMA, catalog_sha256=sha256_file(catalog),
+                                engine=engine, protocol=measurement.WARM_PROTOCOL, cases={"x": row}))
+    with raises(ValueError, contains="invalid case"):
+        historical_cases.timed_reference(ref, catalog, engine)
 
-    def replay(path, target, engines, out, *, sha256, tools):
-        assert target == "gemmini" and engines == ("firesim",)
-        calls.append((path, sha256))
-        measurement.write(out / "elf-replay.json", {"elf_sha256": sha256, "runs": [{
-            "fidelity": "fpga-sim", "passed": True, "timed_cycles": 200,
-            "profile": {"pinned": True, "agfi": historical_series.REFERENCE_AGFI, "hw_config": historical_series.REFERENCE_HW_CONFIG},
-        }]})
 
-    monkeypatch.setattr(Tools, "find", lambda: None)
-    monkeypatch.setattr(elf, "replay_elf", replay)
-    assert historical_series.replay_firesim(coverage, libraries, output, cases=["G01"], plan=True) == {}
-    assert not calls and (output / "plan.json").is_file()
-    assert historical_series.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
-    assert historical_series.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
-    assert calls == [(candidate, candidate_row["elf_sha256"]), (control, control_row["elf_sha256"])]
-    control.write_bytes(b"changed")
-    with raises(ValueError, contains="exact passing frozen ELF is unavailable"):
-        historical_series.replay_firesim(coverage, libraries, output, cases=["G01"])
+def test_historical_series_require_a_matching_plan_and_reject_an_unbound_elf(tmp_path):
+    coverage = tmp_path / "historical-coverage.json"
+    measurement.write(coverage, {"cases": [{"case": "G01", "candidate": {"elf_sha256": "candidate"}}]})
+    measurement.write(tmp_path / "measurement.json", {"identity": {"candidate": "tree"}})
+    plan = dict(schema="merlin.frozen_fpga.v1", target=historical_series.ARCHIVE["target"],
+                compiler_sha256="tree", coverage_sha256=sha256_file(coverage),
+                hardware=dict(name="firesim", driver="firesim", remote=dict(
+                    agfi=historical_series.REFERENCE_AGFI, hw_config=historical_series.REFERENCE_HW_CONFIG)),
+                cases=[dict(name="historical/G01", tier="historical", elf_sha256="candidate",
+                            protocol=measurement.WARM_PROTOCOL)])
+    manifest = tmp_path / "plan.json"
+    measurement.write(manifest, plan)
+    assert historical_series._firesim_receipts(tmp_path, coverage, None) == ({}, {}, {})
+    plan["cases"][0]["elf_sha256"] = "different"
+    measurement.write(manifest, plan)
+    with raises(ValueError, contains="unpaired"):
+        historical_series._firesim_receipts(tmp_path, coverage, None)
+    plan["hardware"]["remote"].pop("agfi")
+    measurement.write(manifest, plan)
+    with raises(ValueError, contains="reference hardware"):
+        historical_series._firesim_receipts(tmp_path, coverage, None)
 
 
 def test_historical_library_adapter_preserves_the_archived_argument_order():
@@ -245,6 +237,29 @@ def test_backend_form_hint_respects_the_selected_unit_and_hides_private_data(tmp
     assert not panel.missing_forms(tmp_path, manifest)
     search.write_text("malformed")
     assert not panel.missing_forms(tmp_path, manifest)
+
+
+def test_simulation_timeout_includes_service_but_excludes_queue_time(monkeypatch):
+    from contextlib import contextmanager
+
+    clock = SimpleNamespace(now=0)
+    monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    @contextmanager
+    def hold():
+        clock.now += 36
+        yield
+
+    def execute(_tools, jobs, timeout):
+        clock.now += timeout
+        jobs[0].outcome.detail = "timeout"
+
+    engine = SimpleNamespace(hold=hold, execute=execute)
+    job = SimpleNamespace(outcome=base.Outcome("x", "example", {}, False, seconds=18.93))
+    with engine.hold():
+        execution.execute_job(engine, None, job, 900)
+    assert job.outcome.seconds == 918.93
+    assert not job.outcome.passed and job.outcome.cycles is None
 
 
 def test_dense_receipt_reuses_only_the_same_elf_and_engine(tmp_path):
@@ -755,3 +770,17 @@ def test_only_a_bound_window_can_explain_a_phase_mac_shortfall(monkeypatch):
         assert not result["passed"]
     with pytest.raises(ValueError, match="dimensions disagree"):
         window_evidence.selected_windows({"sites": [site | {"shape": [2, 3, 3, 2]}]})
+
+
+def test_reference_reports_only_complete_matched_families_and_separates_hardware():
+    cases = {"a": {"family": "dense"}, "b": {"family": "dense"}, "c": {"family": "other"}}
+    ref = {"cases": {k: dict(cycles=100, firesim_cycles=90) for k in cases}}
+    measured = {"a": dict(passed=True, status="timed", cycles=102),
+                "b": dict(passed=True, status="timed", cycles=103),
+                "c": dict(passed=False, status="failed", cycles=1)}
+    model = historical_series._paired_panel(cases, ref, measured, hardware=False)
+    assert model["all"] == dict(paired=2, total=3, speedup=None, within_2pct=1, missing=["c"], regressions=["b"])
+    assert model["families"]["dense"]["speedup"] == execution.geomean([100 / 102, 100 / 103])
+    assert historical_series._paired_panel(cases, ref, {}, hardware=True)["all"]["paired"] == 0
+    hw = historical_series._paired_panel(cases, ref, measured, hardware=True)
+    assert hw["all"]["regressions"] == ["a", "b"]
