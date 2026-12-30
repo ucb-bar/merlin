@@ -74,6 +74,6 @@ For fusion and dispatch tuning, start with the legal alternatives in the compile
 
 1. **Correct.** Run sampled programs, fixed PyTorch cases and a small whole phase on Spike. Offload probes skip Gemmini commands to check that the device computed the result. Command checks verify fences and output stores.
 2. **Fast.** Preserve correctness and timing coverage while tuning the dense and convolution panels on Annotated Spike. Compare estimated cycles against the compiler that entered the stage. Use shape, layout, storage and dependence information to express each change as a compiler rule. Account for padding, stride, tails, accumulator residence, and the cost of packing or materializing windows. Check any fused bias, activation, requantization or pooling against each source operation's arithmetic and access rules.
-3. **Whole model.** Compile and execute complete ResNet-50 int8 phases, including host operations and every live result. Use the brief's objective to tune representative work. The frozen compiler is evaluated on a separate model capture and the paper cases.
+3. **Whole model.** Compile and execute complete ResNet-50 int8 phases, including host operations and every live result. Use the brief's objective to tune representative work. The frozen compiler is evaluated on a separate model capture and the original cases.
 
-Final checks run after the compiler is frozen. They include fresh cases, the original paper inputs, held-out model phases and RTL. The separate FPGA configuration adds a final FireSim check.
+Final checks run after the compiler is frozen. They include fresh cases, the original inputs, held-out model phases and RTL. The separate FPGA configuration adds a final FireSim check.
