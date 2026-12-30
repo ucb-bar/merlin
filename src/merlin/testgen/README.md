@@ -1,51 +1,56 @@
 # Test generation
 
-Start with the evidence you want to produce. Each entry point takes a loaded Merlin design or a captured program. The design CLI writes portable artifacts so an agent, a developer, and CI can replay the same case.
+This package derives tests from a design: operands with exact expected results, PyTorch modules that are captured and placed, and proof capsules for an OOT compiler. Each entry point takes a loaded design or a captured program and writes files that a person, an agent and CI can replay.
 
-Follow [fusion and dispatch discovery, numerical recipe selection, and OOT capture](../../../docs/fusion-dispatch-quantization.md) from a PyTorch test through workload placement.
+## Entry points
 
-| Input and question | Python entry point | CLI and output |
-| --- | --- | --- |
-| Which shared PyTorch modules survive capture, numerical checks and placement? | [Module suite](modules/suite.py) | `merlin design module-tests` reports unsupported recipes, refusals and checked dispatches separately. |
-| What values should a declared exact-integer matrix case produce? | [matmul.generate_matmul](matmul/generate.py), [seeded case drawing](matmul/cases.py) | `merlin design generate` writes operands, expected results and MLIR. |
-| Which installed PyTorch overloads satisfy the design's contraction and readout obligations? | [support.generate_support](support/generate.py), [registry screen](support/registry.py) | `merlin design support` writes the registry inventory, PyTorch exports, model2MLIR programs, candidate reports and replay tests. |
-| Which regions of a supplied program can dispatch, and which have execution witnesses? | [support.dispatch](support/dispatch.py), [support.coverage](support/coverage.py) | `merlin design dispatch` and `merlin design coverage` enumerate placement choices and join observed executions to regions. |
-| What should be sampled from an application? | [workload capture](../compiler/quantization/workload.py), [site selection](workload/sections.py), [family profiles](workload/families.py) | `merlin design workload` creates a frontend input. `capture` captures an app-defined workload. `family-profile` counts witnessed geometries in supplied captures. |
-| How do I prepare the same operator and workload corpus for a study? | [Corpus builder](workload/corpus.py) | `merlin design corpus` takes a trusted workload selection manifest, a development capture, and any additional declared captures. It writes verified PyTorch bundles, section coverage, and checked interfaces. |
-| How do I check selected panels of a real contraction? | [Contraction-case builder](workload/contraction_case.py) | `merlin design contraction-case` takes a capture, source site, mapping, and panel offsets. It writes the encoded tensors, independent CPU goldens, and the lowered interface. |
-| How does quantization affect the captured program? | [quantization.dataflow](quantization/dataflow.py), [quantization.search](quantization/search.py), [calibrated exits](quantization/calibrated_exit.py) | `merlin design quant-dataflow` reads a captured graph. `quant-search` checks candidate observer profiles and records their results. |
-| Which equivalent tile or readout programs can we exhibit? | [eqsat.generate](eqsat/experiment.py), [row-packing experiment](eqsat/rows.py) | `merlin design eqsat` writes the e-graph, alternatives, and proof artifacts for the chosen rule. |
-| How do I publish the applicable tests together? | [capsules.write_capsules](capsules/generate.py), [proof writer](capsules/proofs.py) | `merlin design capsules` writes the suite under the OOT repository's `tests/capsules/`. |
-
-## Run a small test
-
-From the repository root, generate inputs and an exact integer reference in `test.json`.
+From the repository root, write the operands and the exact integer result of one declared case to `test.json`:
 
 ```sh
 merlin design generate examples/designs/gemmini/spec --case three_panels --out out/scratch/merlin-matrix-case
 ```
 
-With PyTorch and [model2MLIR](../../../README.md#install-and-try-it) installed, check a module through capture, numerical comparison and dispatch placement. This stops before device compilation and execution.
+With PyTorch and [model2MLIR](../../../README.md#install-and-try-it) installed, take one module through capture, numerical comparison and placement. This stops before the device compiler:
 
 ```sh
 merlin design module-tests examples/designs/gemmini/spec \
   --module matmul_edges --seed 11 --require-dispatch --out out/scratch/matmul-edges
 ```
 
-The operator screen exercises a bounded domain. A support report records its shapes, dtypes, positive and negative obligations, and accepted registry calls. Capsule production combines those witnesses with the applicable numerical checks and supplied application phases. The discovery and proof rules live in [the compiler](../compiler/discovery/). Downstream graders use the published cases and workload frequencies. Historical OOT suites can use their original Python import paths through the static re-exports in [_compat](_compat). See the [capsule and replay walkthrough](../../../docs/derivation-capsules.md) for the full frontend and proof-tool setup.
+Publish all tests that apply to a design in an OOT repository, under `tests/capsules/` ([Generate tests with proofs](../../../docs/04-derive-tests-and-proofs/generate-tests-with-proofs.md)):
 
-Use [package_cases](workload/pytorch_corpus.py) to save a PyTorch case, a checked CPU golden, and its lowered `merlin_iface` together. A case supplies its export directory, concrete inputs, and independently computed expected arrays. To capture and replay a whole phase's live section boundaries, run `python -m merlin.testgen.workload.section_replay phase BUNDLE --design SPEC --program PHASE --out DIR` in the PyTorch frontend environment. The command checks both the PyTorch section graph and the connected interfaces. [Experiment prep](../../../examples/tutorials/02-experiment-prep.ipynb) shows how to supply example cases.
+```sh
+merlin design capsules --help
+```
 
-To build the CPU section witnesses once and lower them for several targets, run
-`python -m merlin.testgen.workload.applications BUNDLE --target SPEC_A OUT_A --target SPEC_B OUT_B` in the same frontend environment. Capture with `m2m capture --keep-exports` or supply an existing export with `--export PROGRAM FILE`. Use `--element bf16` when a capture declares BF16. Each target gets the verified PyTorch witnesses, its own lowering, and an index of the live section signatures. The [Python API](workload/applications.py) also accepts an in-memory PyTorch application and concrete inputs.
+## Commands and their code
 
-Use [captured_contraction](workload/contraction_tiles.py) when a test starts at a contraction inside a saved phase. Select it by FQN, region, or prepared operation index. Then select the source intervals for the tile and pass a backend encoder and an independent CPU golden to `capture_contraction_case`. For shared weights, Merlin checks the encoded bytes before binding the calls to one RHS argument. The Atlas MXU1 example uses its OOT provider to export the sequence of seeded tile calls across K. [Application-derived tile examples](../../../examples/tutorials/02b-dispatch-and-native-validation.ipynb#2-application-derived-tiles)
+Each row is a `merlin design` command. `--help` lists its options.
 
-### Does a broken operator change the answer?
+| Command | Question it answers | Code |
+|---|---|---|
+| `module-tests` | Which PyTorch modules survive capture, numerical checks and placement? | [modules/suite.py](modules/suite.py) |
+| `generate` | What should a declared integer matrix case produce? | [matmul/generate.py](matmul/generate.py), [matmul/cases.py](matmul/cases.py) |
+| `support` | Which PyTorch overloads meet the obligations of the design? | [support/generate.py](support/generate.py), [support/registry.py](support/registry.py) |
+| `dispatch`, `coverage` | Which regions of a program can become dispatches, and which were seen to execute? | [support/dispatch.py](support/dispatch.py), [support/coverage.py](support/coverage.py) |
+| `workload`, `capture`, `family-profile` | What should be sampled from an application? | [workload capture](../compiler/quantization/workload.py), [workload/sections.py](workload/sections.py), [workload/families.py](workload/families.py) |
+| `corpus` | How do I prepare one set of operators and workloads for a study? | [workload/corpus.py](workload/corpus.py) |
+| `contraction-case` | How do I check chosen panels of a product from a real model? | [workload/contraction_case.py](workload/contraction_case.py) |
+| `quant-dataflow`, `quant-search` | How does quantization change the captured program? | [quantization/dataflow.py](quantization/dataflow.py), [quantization/search.py](quantization/search.py), [quantization/calibrated_exit.py](quantization/calibrated_exit.py) |
+| `eqsat` | Which equivalent tile or readout programs exist? | [eqsat/experiment.py](eqsat/experiment.py), [eqsat/rows.py](eqsat/rows.py) |
+| `capsules` | How do I publish the tests together? | [capsules/generate.py](capsules/generate.py), [capsules/proofs.py](capsules/proofs.py) |
 
-Two checks build on [Graham Anderson’s module tests](https://github.com/ucb-bar/merlin/tree/14cb00f0ffd083767647e1cb046378f805a85137).
+The rules that find and prove regions live in [the compiler](../compiler/discovery/). [Package tests from an application](../../../docs/04-derive-tests-and-proofs/package-tests-from-an-application.md) covers tests cut out of a captured model, and [Quantization and its effect on fusion](../../../docs/05-lower-a-program/quantization-and-its-effect-on-fusion.md) follows a PyTorch test from capture to placement.
 
-* [Connected probes](https://github.com/ucb-bar/merlin/commit/c632b589237bd80f78a3983ba1dc2529284af31b) zero each computation separately in FX and require a change in the final tensor under exact comparison. Each probe draws from its own seed and fails after 16 unsuccessful draws. This checks sensitivity to zeroing, not arbitrary faults.
-* [Local output error](https://github.com/ucb-bar/merlin/commit/7bd429faba77cd0b8ee582b750da973beae73d42) supplements the whole-output tolerance in pre-OOT source qualification. For a design with product tiles, use the minimum declared height and width across mappings. The last window overlaps its neighbor at a short edge. The report saves the largest local error so cached captures can be rescored. Bound recipes still require exact results.
+## Does a broken operator change the answer?
 
-Run `python -m pytest -q tests/unit/test_testgen_qualification.py` with PyTorch and model2MLIR installed.
+A test that passes although an operator is broken checks nothing. Two checks in [qualification/](qualification/) guard against that:
+
+- [Connected probes](qualification/probes.py) zero each computation of a module separately and require that the final tensor changes under exact comparison. Each probe draws its inputs from its own seed and fails after 16 draws without a change. This shows sensitivity to zeroing, not to arbitrary faults.
+- [Local output error](qualification/panel.py) adds a per-tile error to the tolerance on the whole output. For a design with product tiles, the tile is the smallest declared height and width over all mappings. The last tile overlaps the one before it, so a short edge cannot dominate. The report keeps the largest local error, so a saved capture can be scored again. Recipes with a declared bound must still match exactly.
+
+```sh
+python -m pytest -q tests/unit/testgen/test_testgen_qualification.py
+```
+
+The tests need PyTorch and model2MLIR.

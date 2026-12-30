@@ -164,13 +164,13 @@ def _site(node: Node, values: dict[str, Expression]) -> tuple[Expression, ...]:
                 raise ValueError("expected default zeros_like options")
             args.clear()
             emit("zeros_like", x.name)
-        case "aten.maximum.default":
-            emit("maximum", x.name, args.pop("other").name)
+        case "aten.maximum.default" | "aten.minimum.default":
+            emit(source.split(".")[1], x.name, args.pop("other").name)
         case "aten.relu.default":
             emit("relu", x.name)
-        case "aten.add.Tensor" | "aten.mul.Tensor" | "aten.add.Scalar" | "aten.mul.Scalar":
+        case "aten.add.Tensor" | "aten.sub.Tensor" | "aten.mul.Tensor" | "aten.add.Scalar" | "aten.mul.Scalar":
             if args.pop("alpha", 1) != 1:
-                raise ValueError("scaled addition")
+                raise ValueError("scaled addition or subtraction")
             other, op = args.pop("other"), source.split(".")[1]
             if isinstance(other, Node):
                 emit(op, x.name, other.name)

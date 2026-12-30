@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/semantic/rules.py
 """Generate typed computational instruction rules from a selected descriptor.
 
 The selector has no target-name or opcode cases. A descriptor declares its
@@ -24,8 +23,6 @@ from merlin.compiler.semantic.instruction import (
 )
 from merlin.compiler.semantic.model import IndexMap, KernelRequest, SemanticNode, TensorType
 from merlin.compiler.semantic.view_descriptors import ConcatViewDescriptor, ViewDescriptor
-
-# ---- rules -------------------------------------------------------------------------------------
 
 
 def _digest(value: object) -> str:

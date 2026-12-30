@@ -51,7 +51,7 @@ def _cost(groups):
             unit = allocation["unit_bytes"][bank]
             reserved[bank] = max(reserved[bank], unit * (p["offset"] + p["extent"]))
             if p["site"] in boundary:
-                traffic += unit * p["extent"]
+                traffic += p.get("active_bytes", unit * p["extent"])
     return {"dispatches": len(groups), "boundary_bytes": traffic, "reserved_bytes": dict(reserved)}
 
 
@@ -61,7 +61,7 @@ def _dominates(left, right):
             and all(size <= right["reserved_bytes"].get(bank, 0) for bank, size in left["reserved_bytes"].items()))
 
 
-def _options(report, design, bindings):
+def _options(report, design, bindings, vector_mode):
     yield from reversed(report["fusion_candidates"])
     flow = design.software.get("dataflow") or {}
     for match in report["matches"]:
@@ -70,16 +70,16 @@ def _options(report, design, bindings):
                 site = match["site"]
                 yield {"sites": [site], "terms": [match["term"]], "engines": [engine],
                        "mappings": [match["mapping"]], "inputs": match["inputs"], "outputs": [site],
-                       "allocation": allocation(design, [match], bindings, [site])}
+                       "allocation": allocation(design, [match], [engine], bindings, [site], vector_mode)}
 
 
-def extract(report, design, equations, preserve, bindings, budget, deadline):
+def extract(report, design, equations, preserve, bindings, budget, deadline, vector_mode):
     """Work backwards from live outputs so rewrites may bypass unused source nodes."""
     flow = design.software.get("dataflow")
     sites = {eq.output.tensor.name: i for i, eq in enumerate(equations)}
     used = {tensor.name for eq in equations for tensor in eq.inputs}
     roots = (sites.keys() - used) | preserve.intersection(sites)
-    rejected = Counter()
+    rejected = Counter(report.get("handoff_refusals", {}))
     choices = defaultdict(list)
     frontier = []
     checks = covers = 0
@@ -87,7 +87,7 @@ def extract(report, design, equations, preserve, bindings, budget, deadline):
     if not flow and report["matches"]:
         rejected["missing_dataflow"] = len(report["matches"])
     remaining = budget.checks - report["checks"] - report.get("dispatch_checks", 0)
-    for group in _options(report, design, bindings):
+    for group in _options(report, design, bindings, vector_mode):
         if monotonic() >= deadline or checks >= remaining:
             limit = "milliseconds" if monotonic() >= deadline else "checks"
             break
@@ -95,6 +95,8 @@ def extract(report, design, equations, preserve, bindings, budget, deadline):
         status = group["allocation"]["status"]
         if status != "checked":
             rejected[status] += 1
+            if status == "unverified_registers":
+                report.setdefault("register_diagnostics", {}).setdefault(group["mappings"][0], group["allocation"]["reason"])
         else:
             for output in group["outputs"]:
                 choices[output].append(group)

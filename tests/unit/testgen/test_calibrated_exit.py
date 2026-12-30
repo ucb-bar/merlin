@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from merlin.testgen.calibrated_exit import _grid
+from merlin.testgen.quantization.calibrated_exit import _grid
 
 
 def test_scalar_command_requires_uniform_positive_steps_and_exact_integer_bias():

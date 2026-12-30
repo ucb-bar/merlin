@@ -12,7 +12,7 @@ from merlin.testgen.qualification import panel
 from merlin.verification import reference
 from merlin.verification.numerical import FloatPolicy
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 CAPTURE = ROOT / "tests/fixtures/frontend/fp32"
 
 

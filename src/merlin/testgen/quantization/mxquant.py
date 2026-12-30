@@ -1,6 +1,6 @@
 """Pin the independent MXQuant implementation for operand and reduction checks.
 
-Adapted from mxquant_source.py at 98abac5f0ee5 (Apache-2.0).
+Adapted from upstream mxquant_source.py (Apache-2.0). See NOTICE for source and revision.
 """
 
 from contextlib import contextmanager

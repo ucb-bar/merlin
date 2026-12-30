@@ -4,9 +4,19 @@ from collections import Counter
 
 from merlin.contracts.isa.encoding import decode, decode_payload
 from merlin.contracts.isa.host import HostMachine
-from merlin.contracts.isa.policy import ForbiddenInstruction, form_restrictions, require_form
+from merlin.contracts.isa.policy import (
+    ForbiddenInstruction,
+    form_restrictions,
+    require_form,
+)
 from merlin.tools.cca import riscv
 from merlin.verification.command_stream import Abstained, Machine, Refuted
+
+from .masks import qualify_masks
+from .registers import qualify_registers
+from .vectors import qualify_vectors
+from .warp_fences import qualify_fences
+from .warp_memory import qualify_accesses
 
 
 def _scalar(profile, rule, samples):
@@ -85,6 +95,11 @@ def evaluate(design, forms, words, controllers, guards, target=None, programs=No
         pc_unit="word" if stream.get("redirect_offset_unit") == "instruction_word" else "byte")
     checks = list(negatives(design, words, guards))
     restricted = {row["form"] for row in checks if row["kind"] == "admission"}
+    registers = qualify_registers(design)
+    vectors = qualify_vectors(design)
+    masks = qualify_masks(design)
+    accesses = qualify_accesses(design)
+    fences = qualify_fences(design)
     rows, totals = {}, {}
     for key, entry in forms.items():
         encoding = words[key]
@@ -107,6 +122,8 @@ def evaluate(design, forms, words, controllers, guards, target=None, programs=No
             setting = entry["effects"] == ["config"] or (action and action["action"] in ("configure", "wait"))
             if storage.get("unmodeled_registers"):
                 row["missing_register_bindings"] = storage["unmodeled_registers"]
+                if storage.get("missing_storage_facts"):
+                    row["missing_storage_facts"] = storage["missing_storage_facts"]
             if storage.get("unmodeled_registers") or storage.get("unbounded"):
                 placement = "partial"
             elif storage.get("local_reads") is not None:
@@ -130,7 +147,41 @@ def evaluate(design, forms, words, controllers, guards, target=None, programs=No
                 status.update(dataflow="declared", numerics="not_applicable")
                 if issue["kind"] in ("issue_gap", "clear_flag"):
                     status["storage"] = "not_applicable"
+                if issue["kind"] in ("counter_access", "queue_vacancy", "translation_flush"):
+                    status["storage"] = "control_state"
+                    if issue["kind"] != "translation_flush":
+                        row["observation"] = "requires_live_state"
                 row["issue_effect"] = issue
+            if key in masks or key in fences:
+                control = fences[key] if key in fences else masks[key]
+                row["fence_evidence" if key in fences else "mask_evidence"] = control
+                if control["status"] == "checked_cpu":
+                    status.update(dataflow="interpreted", numerics="not_applicable",
+                                  storage="interpreter", controller="interpreted")
+                else:
+                    status["controller"] = "blocked"
+            if key in vectors:
+                row["vector_evidence"] = vectors[key]
+                if vectors[key]["status"] == "checked_cpu":
+                    config = "vector_transfer" in entry or entry["vector_operation"]["kind"] == "set_length"
+                    status.update(dataflow="interpreted", numerics="not_applicable" if config else "interpreter",
+                                  storage="interpreter", controller="interpreted")
+                elif vectors[key]["status"] == "partial":
+                    status.update(dataflow="partial", numerics="partial", storage="partial", controller="partial")
+                else:
+                    status["dataflow"] = "blocked"
+            if key in accesses:
+                row["lane_transfer"] = accesses[key]
+                if accesses[key]["status"] == "checked_cpu":
+                    status.update(dataflow="interpreted", numerics="not_applicable", storage="interpreter")
+                else:
+                    status["dataflow"] = "blocked"
+            if key in registers:
+                row["register_evidence"] = registers[key]
+                if registers[key]["status"] == "checked_cpu":
+                    status.update(dataflow="interpreted", numerics="interpreter", storage="interpreter")
+                else:
+                    status["dataflow"] = "blocked"
             if entry["scalar"]:
                 try:
                     row["scalar_steps"] = _scalar(profile, entry["scalar"], encoding["samples"])
@@ -140,13 +191,32 @@ def evaluate(design, forms, words, controllers, guards, target=None, programs=No
                     status["dataflow"] = "blocked"
             if action and action["action"] == "launch":
                 status["expansion"] = "declared" if storage.get("loop_equations") else "unresolved"
+                if expansion := entry.get("expansion"):
+                    stages = expansion["stages"]
+                    row["child_equations"] = {cmd: stage["status"] for cmd, stage in stages.items()}
+                    status["child_equations"] = ("linked" if all(s["status"] == "linked" for s in stages.values())
+                                                  else "partial")
+                    # A known child product still leaves launch-specific fields and rounding unresolved.
+                    products = {op for cmd in expansion["product_order"] for op in stages[cmd]["operations"]}
+                    if status["numerics"] == "unresolved" and products - {"config"}:
+                        status["numerics"] = "partial"
+            if modes := entry.get("reduction_modes"):
+                row["reduction_modes"] = modes
+                if (all(c["products"] for c in modes["cases"]) and modes["scope"] == "product_and_readout"
+                        and status.get("child_equations") == "linked"):
+                    status["numerics"] = "conditional"
             if programs:
                 cases = [{"case": c["case"], "operation": c["operation"], "prediction": c["prediction"],
-                          "device": c["device"]} for c in programs["cases"] if c["form"] == key]
+                          "device": c["device"], **({"omission": c["omission"]} if "omission" in c else {})}
+                         for c in programs["cases"] if c["form"] == key]
                 if cases:
                     row["programs"] = cases
                     predictions = {c["prediction"] for c in cases}
                     status["prediction"] = next(iter(predictions)) if len(predictions) == 1 else "partial"
+                    if "omissions" in programs:
+                        omissions = {c["omission"] for c in cases}
+                        status["omission"] = ("failed" if "failed" in omissions else
+                                              next(iter(omissions)) if len(omissions) == 1 else "partial")
                     devices = {c["device"] for c in cases}
                     status["execution"] = ("failed" if "failed" in devices else
                                            next(iter(devices)) if len(devices) == 1 else "partial")

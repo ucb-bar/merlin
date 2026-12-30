@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/semantic/instruction.py
 """Validated target instruction signatures, numerical premises and constraints."""
 
 from __future__ import annotations
@@ -10,8 +9,6 @@ from math import prod
 from typing import Any
 
 from merlin.compiler.semantic.model import IndexMap, KernelRequest, SemanticNode, TensorType
-
-# ---- instruction -------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -211,8 +208,17 @@ class InstructionDescriptor:
                 raise ValueError("multi-result instruction needs a fixed, complete pure result signature")
         elif self.bundle_result_index != 0 or self.bundle_result_count != 1:
             raise ValueError("single-result instruction cannot declare a bundle result")
-        if not self.ranks or any(rank <= 0 for rank in self.ranks) or self.extent <= 0:
-            raise ValueError("instruction ranks and extent must be positive")
+        if not self.ranks or any(type(rank) is not int or rank < 0 for rank in self.ranks) or self.extent <= 0:
+            raise ValueError("instruction ranks must be nonnegative and extent must be positive")
+        # A full reduction writes one element. Its map has no result
+        # dimensions, but the input iteration domain is still nonempty.
+        if 0 in self.ranks and (
+            self.shape_contract != "bounded" or not self.input_storages
+            or not self.index_maps or self.index_maps[-1].coefficients
+            or tuple(len(m.coefficients) for m in self.index_maps[:-1]) != self.input_ranks
+            or len({m.loop_rank for m in self.index_maps}) != 1
+        ):
+            raise ValueError("a scalar result requires bounded ports and a rank-zero output map")
         if len({key for key, _ in self.required_attrs}) != len(self.required_attrs):
             raise ValueError("duplicate required attribute")
         parameter_names = [bound.name for bound in self.parameter_attrs]

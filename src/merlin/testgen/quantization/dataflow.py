@@ -33,7 +33,7 @@ def infer_policy(design, mapping, workload, settings, *, calibration_count=None)
     if app and list(programs) != [
         app.get("capture_phases", {}).get(p, p) for p in app["phases"]
     ]:
-        raise ValueError("exported program roster differs from app.py")
+        raise ValueError("the exported programs are not the phases app.py lists, in the same order")
     kinds = {
         key: [row for p in programs.values() for row in p["sites"][key]]
         for key in ("shared_grid_add", "integer_global_mean", "narrow_before_max_pool")

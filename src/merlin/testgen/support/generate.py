@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from xdsl.utils.exceptions import VerifyException
 
+from merlin.common.digest import sha256_file
 from merlin.compiler.discovery.space import analyze_dispatch
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.contracts.numerics.readout import (
@@ -120,6 +121,10 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
     from merlin.verification.numerical import compare
 
     def agrees(actual, wanted):
+        if row.get("source") in {"mixed_product", "mixed_window"}:
+            return _exact(actual, wanted) and all(
+                a.tobytes() == b.tobytes() for a, b in zip(actual, wanted, strict=True)
+            )
         if float_policy is None:
             return _exact(actual, wanted)
         return len(actual) == len(wanted) and all(compare(a, b, float_policy)["ok"]
@@ -140,7 +145,7 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
         row["golden_source"] = "design_reference" if expected is not None else "pytorch_eager"
         stage = "export"
         exported = torch.export.export(model, args)
-        if expected is None or "window" in row or row.get("source") == "indexed":
+        if expected is None or "window" in row or row.get("source") in {"indexed", "mixed_product", "mixed_window"}:
             with torch.no_grad():
                 replayed = exported.module()(*args)
             replayed = replayed if isinstance(replayed, tuple) else (replayed,)
@@ -151,7 +156,7 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
         converted = convert(exported, args)
         converted.module.verify()
         row["sites"] = converted.original_aten_sites
-        if "window" in row:
+        if "window" in row or "patches" in row:
             # Dispatch sites name model2MLIR regions, not the Python or FX operation.
             sources = {s["site"] for s in row["sites"] if s["overload"] == row["overload"]}
             row["source_regions"] = sorted({
@@ -245,6 +250,7 @@ def capture_operator(root, design, row, model, args, arrays, index, *, expected=
         arguments=len(args),
         outputs=len(wanted),
         mlir_sha256=hashlib.sha256(converted.mlir_text.encode()).hexdigest(),
+        artifacts={path.name: sha256_file(path) for path in sorted(folder.iterdir()) if path.is_file()},
         groups=[{"parameters": g["parameters"], "sites": g["original_sites"], "exit": g["exit"]}
                 for g in report.get("grouped_products", ()) if g["mapping"] == mapping],
         regions=[
@@ -291,6 +297,7 @@ def _windows(root, design, mapping, raw, inventory, rows, backend):
     import torch
 
     from .registry import window_calls
+    from .signed_planes import sample_window
 
     probes = {}
     for op, window, call in window_calls(inventory):
@@ -306,7 +313,16 @@ def _windows(root, design, mapping, raw, inventory, rows, backend):
         probes[op] = len(rows)
         if not derivation["signed_dot"] or raw is None:
             reason = "unproved_bounded_signed_dot" if not derivation["signed_dot"] else "no_raw_readout_binding"
-            rows.append(dict(row, status="unproved", reason=reason))
+            try:
+                arrays, expected, row["signed_planes"] = sample_window(design, mapping, window, call.bias)
+            except ValueError as error:
+                rows.append(dict(row, status="unproved", reason=reason, decomposition_refusal=str(error)))
+                continue
+            row["direct_refusal"] = reason
+            args = tuple(torch.from_numpy(a.copy()) for a in arrays)
+            case = capture_operator(root, design, row, call, args, arrays, len(rows), backend=backend,
+                                    expected=lambda expected=expected: expected)
+            rows.append(case)
             continue
         rng = np.random.default_rng(42)
         arrays = [rng.integers(-3, 4, size=shape, dtype=np.int8) for shape in shapes]
@@ -409,6 +425,96 @@ def _region_matches(row, form, exit_name):
             continue
         return True
     return False
+
+
+def _mixed_product(root, design, outcome, seed, index, form, lanes):
+    """Compare a real source operator against the same tile used by the packed oracle."""
+    import torch
+
+    from merlin.contracts.dialects.virtual import (
+        evaluate_virtual_tile,
+        virtual_tile_signatures,
+    )
+    from merlin.contracts.numerics.identity import product_contract
+
+    from .mixed import product_sample
+
+    class RoundOnce(torch.nn.Module):
+        def forward(self, *args):
+            result = torch.mm(*args) if len(args) == 2 else torch.addmm(*args)
+            return result, result.to(torch.bfloat16).float()
+
+    name = outcome["mapping"]
+    sig = virtual_tile_signatures(design)[name]
+    row = {
+        "mapping": name, "source": "mixed_product", "form": form,
+        "overload": "aten.addmm.default" if sig.seeded else "aten.mm.default",
+        "semantics_sha256": outcome["semantics_sha256"], "device_executed": False,
+    }
+    try:
+        sample = product_sample(design, sig, product_contract(design, name, sig), seed, form=form)
+        source = sample.source()
+        if sample.expected.tobytes() != evaluate_virtual_tile(design, name, *sample.packed):
+            return dict(row, status="virtual_tile_mismatch")
+    except ValueError as error:
+        return dict(row, status="source_refused", reason=str(error))
+    row["source_dtype"] = str(source.accumulator.dtype)
+    args = tuple(map(torch.from_numpy, source.inputs))
+    case = capture_operator(root, design, row, RoundOnce(), args, source.inputs, index,
+                            expected=lambda: (source.accumulator, source.rounded))
+    if case["status"] == "checked":
+        folder = root / case["directory"]
+        for i, data in enumerate(sample.packed):
+            path = folder / f"operand-{i}.bin"
+            path.write_bytes(data)
+            case["artifacts"][path.name] = sha256_file(path)
+        case["tile_comparison"] = source.comparison
+        if sig.seeded:
+            from merlin.testgen.qualification.application import register_program
+            from merlin.verification.command_stream import Abstained, Refuted
+
+            from .lanes import register_handoffs
+
+            lhs, rhs, initial = sample.packed
+            try:
+                case["register_probe"] = register_program(
+                    design, name, [(lhs, rhs)], sample.expected.tobytes(), folder, initial=initial,
+                )
+            except (ValueError, Abstained, Refuted) as error:
+                case["probe_refusal"] = str(error)
+            else:
+                case["register_handoffs"] = register_handoffs(design, name, sample, folder, lanes)
+    return case
+
+
+def _mixed_window(root, design, rows, product_index):
+    """Exercise the same packed tile through a different source layout and operator."""
+    import torch
+
+    from .mixed import SourceProduct
+
+    class Window(torch.nn.Module):
+        def __init__(self, stride):
+            super().__init__()
+            self.stride = tuple(stride)
+
+        def forward(self, image, filters, *residual):
+            result = torch.nn.functional.conv2d(image, filters, stride=self.stride)
+            if residual:
+                result = result + residual[0]
+            return result, result.to(torch.bfloat16).float()
+
+    product = rows[product_index]
+    with np.load(root / product["directory"] / "tensors.npz", allow_pickle=False) as tensors:
+        inputs = tuple(tensors[f"arg{i}"] for i in range(product["arguments"]))
+        tile = SourceProduct(inputs, tensors["out0"], tensors["out1"], product["tile_comparison"])
+    window, layout = tile.windows()
+    row = {"source": "mixed_window", "mapping": product["mapping"], "form": "nonoverlapping",
+           "product_case": product_index, "patches": layout, "semantics_sha256": product["semantics_sha256"],
+           "overload": "aten.conv2d.default", "device_executed": False, "tile_comparison": window.comparison}
+    args = tuple(map(torch.from_numpy, window.inputs))
+    return capture_operator(root, design, row, Window(layout["stride"]), args, window.inputs, len(rows),
+                            expected=lambda: (window.accumulator, window.rounded))
 
 
 def _mapping(root, design, name, inventory, operators, rows, backend):
@@ -566,9 +672,21 @@ def _index(report):
             "`derivation` for the scalar equations, reduction bounds, and any scaled readout identity."
         ),
         "",
+        ("Run `python -m pytest tests/test_support.py` here to check saved file hashes and exported outputs. "
+        "Set `MERLIN_DESIGN_SPEC` to the original spec directory to replay the MLIR, placement interfaces, "
+        "indexed equations and matching checks with Merlin installed."),
+        "",
+    ]
+    if "register_chains" in report:
+        lines.extend([
+            ("[Register handoffs](register_chains.json) compare decoded CPU updates with indexed equations. "
+            "A scalable register group needs a selected instance. Run `merlin design system SPEC --qualify` "
+            "on a system that selects its register geometry."), "",
+        ])
+    lines.extend([
         "| Mapping | Overload | Batch | Widen inputs | Sample evidence |",
         "| --- | --- | --- | --- | --- |",
-    ]
+    ])
     for row in report["cases"]:
         if row.get("source") not in {"registry", "operator_family"}:
             continue
@@ -594,6 +712,8 @@ def _index(report):
         for row in windows:
             geometry = " × ".join(map(str, row["window"]["per_group_mkn"]))
             proof = "proved" if row["window"]["signed_dot"] else "unproved"
+            if witness := row.get("signed_planes"):
+                proof = f"{witness['tiles']} sampled digit tiles, host recombination"
             schedules = [d.get("schedule", "product") for d in row.get("window_dispatches", ())]
             outcome = row["status"] if row["status"] != "unproved" else row["reason"]
             if row.get("interface_exact") and not row["dispatches"]:
@@ -640,10 +760,41 @@ def _index(report):
         for row in indexed:
             link = f" [Evidence]({row['directory']}/math.json)" if "directory" in row else ""
             lines.append(f"- {row['mapping']} · {row['overload']} · {row['status']}{link}")
+    if "fused_equations" in report:
+        lines += ["", "## Single-rounding equations", "",
+                  "These CPU checks use explicit MLIR or selected runtime rounding states. FX lowering is unverified.", ""]
+        for row in report["fused_equations"]:
+            lines.append(f"- {row['mapping']} · {row['policy']} · {row['status']}")
     if "mixed_equivalence" in report:
         lines += ["", "## Mixed precision", "",
                   ("[Sampled product comparisons](mixed.json) include independent CPU arithmetic and "
-                  "a rounding control. The samples do not qualify device execution.")]
+                  "a rounding control. The samples do not qualify device execution."), "",
+                  ("The source test rounds the exact product to BF16 once. Differences rule out that "
+                  "substitution for these inputs. Agreement on one sample cannot establish legality."), "",
+                  ("The disjoint convolution windows reuse the same operands. They test indexing "
+                   "and layout and count as the same arithmetic sample."), "",
+                  "| Mapping | Form | Source | Different BF16 words | Outcome |",
+                  "| --- | --- | --- | --- | --- |"]
+        for case in report["cases"]:
+            if case.get("source") not in ("mixed_product", "mixed_window"):
+                continue
+            comparison = case.get("tile_comparison")
+            result = comparison["verdict"] if comparison else case["status"]
+            count = f"{comparison['mismatches']}/{comparison['words']}" if comparison else "—"
+            op = case["overload"]
+            if "directory" in case:
+                op = f"[{op}]({case['directory']}/program.py)"
+            lines.append(f"| {case['mapping']} | {case['form']} | {op} | {count} | {result} |")
+    transfers = [(c, h) for c in report["cases"] for h in c.get("register_handoffs", [])]
+    if transfers:
+        lines += ["", "## Register handoffs", "",
+                  ("Each control omits the consumer and retains the physical product. "
+                   "Predictions require separate device execution."), ""]
+        for case, item in transfers:
+            label = f"{case['mapping']} → {item['consumer']} ({case['form']})"
+            if "directory" in item:
+                label = f"[{label}]({case['directory']}/{item['directory']}/commands.json)"
+            lines.append(f"- {label} · {item['status']} · {item['changed_words']} changed words")
     if "lane_equivalence" in report:
         lines += ["", "## BF16 arithmetic", "",
                   ("[Lane evidence](lanes.json) includes exhaustive unary comparisons and sampled pair and row probes. "
@@ -653,6 +804,14 @@ def _index(report):
             "",
             "[Coverage of supplied workload captures](workload-coverage.json)",
         ]
+    native = report.get("fused_equations", []) + report.get("stateful_equations", [])
+    if native:
+        lines += ["", "## Direct equation probes", "",
+                  "These probes bypass FX capture and do not establish device placement.", "",
+                  "| Mapping | Instruction | Evidence | Files |", "| --- | --- | --- | --- |"]
+        for probe in native:
+            files = " · ".join(f"[{name}]({probe['directory']}/{name})" for name in probe.get("artifacts", {}))
+            lines.append(f"| {probe['mapping']} | {probe['instruction']} | {probe['status']} | {files} |")
     return "\n".join(lines) + "\n"
 
 
@@ -700,18 +859,74 @@ def generate_support(design, out, bundles=(), *, repository=None):
             "mappings": mappings,
             "cases": rows,
         }
+        from ..qualification.masks import qualify_masks
+        from ..qualification.register_chains import qualify_chains
+        from ..qualification.registers import qualify_registers
+        from ..qualification.vectors import qualify_vectors
+        from ..qualification.warp_fences import qualify_fences
+        from ..qualification.warp_memory import qualify_accesses
+        from ..qualification.warp_visibility import qualify_visibility
+        from .fused import generate_fused
         from .lanes import qualify_lanes
         from .mixed import qualify_mixed
+        from .writeback import generate_updates
 
+        if masks := qualify_masks(design):
+            _write(root / "warp_control.json", masks)
+            report["warp_control"] = "warp_control.json"
+        if accesses := qualify_accesses(design):
+            _write(root / "warp_memory.json", accesses)
+            report["warp_memory"] = "warp_memory.json"
+        if fences := qualify_fences(design):
+            _write(root / "warp_fences.json", fences)
+            report["warp_fences"] = "warp_fences.json"
+            if visibility := qualify_visibility(design, fences):
+                _write(root / "warp_visibility.json", visibility)
+                report["warp_visibility"] = "warp_visibility.json"
+        if chains := qualify_chains(design, {}):
+            _write(root / "register_chains.json", chains)
+            report["register_chains"] = "register_chains.json"
+        if registers := qualify_registers(design):
+            _write(root / "lane_registers.json", registers)
+            report["lane_registers"] = "lane_registers.json"
+        if vectors := qualify_vectors(design):
+            _write(root / "vector_registers.json", vectors)
+            report["vector_registers"] = "vector_registers.json"
+        if updates := generate_updates(root, design):
+            report["stateful_equations"] = updates
+        if fused := generate_fused(root, design):
+            report["fused_equations"] = fused
+        for group in ("fused_equations", "stateful_equations"):
+            for row in report.get(group, ()):
+                if "directory" in row:
+                    folder = root / row["directory"]
+                    row["artifacts"] = {p.name: sha256_file(p) for p in sorted(folder.iterdir()) if p.is_file()}
+        lanes = qualify_lanes(design)
         mixed = qualify_mixed(design)
         if mixed["rows"]:
             _write(root / "mixed.json", mixed)
             report["mixed_equivalence"] = "mixed.json"
-            outcomes = {row["mapping"]: row["status"] for row in mixed["rows"]}
+            outcomes = {row["mapping"]: row for row in mixed["rows"]}
             for mapping in mappings:
-                if mapping["mapping"] in outcomes:
-                    mapping["virtual_tile"] = outcomes[mapping["mapping"]]
-        lanes = qualify_lanes(design)
+                if tile := outcomes.get(mapping["mapping"]):
+                    mapping["virtual_tile"] = tile["status"]
+                    if tile["status"] == "sampled":
+                        forms = ["round_once"]
+                        if tile["seeded"] and min(tile["logical_shapes"][0]) >= 3:
+                            forms.append("cancellation")
+                        mapping["status"] = "source_only"
+                        mapping["source_cases"] = {}
+                        for form in forms:
+                            case = _mixed_product(root, design, tile, mixed["seed"], len(rows), form, lanes)
+                            mapping["source_cases"][form] = len(rows)
+                            if case["status"] != "checked":
+                                mapping["status"] = "source_unchecked"
+                            rows.append(case)
+            for mapping in mappings:
+                index = mapping.get("source_cases", {}).get("round_once")
+                if index is not None and rows[index]["status"] == "checked":
+                    mapping["mixed_window_case"] = len(rows)
+                    rows.append(_mixed_window(root, design, rows, index))
         if lanes["rows"]:
             _write(root / "lanes.json", lanes)
             report["lane_equivalence"] = "lanes.json"

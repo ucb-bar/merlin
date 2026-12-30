@@ -72,7 +72,44 @@ def reconcile(samples, ports, events, credits, *, prefix=()):
     if (current is None or any(current[6:]) or any(current[i] for i in (1, 3, 5)) or returned
             or issued != len(events) or len(credits) + bypassed != issued):
         raise ValueError("missing issues, completions or final drain")
-    return dict(issues=issued, passthrough=bypassed, completions=len(credits), queues=dict(counts), overlapping_queue_ticks=simultaneous,
+    identities = {}
+    if all("operands" in event for event in events):
+        words = [(event["command"], event.get("form"), event["operands"]) for event in events]
+        identities = dict(
+            issue_order_sha256=canonical_sha256(words),
+            passthrough_sha256=canonical_sha256(words[:bypassed]),
+            queue_payload_sha256={
+                port: canonical_sha256([word for word, item in zip(words, order, strict=True) if item[1] == port])
+                for port in ports
+            },
+        )
+    return dict(**identities, issues=issued, passthrough=bypassed, completions=len(credits), queues=dict(counts), overlapping_queue_ticks=simultaneous,
                 output_blocked_ticks=blocked, interleaving_sha256=canonical_sha256(order),
                 routes=[dict(command=k, form=f, port=p) for (k, f), p in routes.items()],
                 scope="observed issue and queue balance under modeled service", timing="unmeasured")
+
+
+
+def compare_service(left, right):
+    """Compare accepted operands in each physical queue. Tick order may depend on arbitration."""
+    identity = ("design_sha256", "input_sha256", "source_sha256", "module")
+    if any(not left.get(key) or left[key] != right.get(key) for key in identity):
+        raise ValueError("service runs differ in controller, source, design or input words")
+    if not left.get("service") or not right.get("service") or left["service"] == right["service"]:
+        raise ValueError("expected distinct modeled service conditions")
+    first, second = left.get("queues"), right.get("queues")
+    for queues in (first, second):
+        if not queues or not queues.get("queue_payload_sha256") or not queues.get("issue_order_sha256"):
+            raise ValueError("service comparison requires observed queue and operand identities")
+    if (first["passthrough_sha256"] != second["passthrough_sha256"]
+            or first["passthrough"] != second["passthrough"]):
+        raise ValueError("controller passthrough changed under service")
+    hashes = first["queue_payload_sha256"], second["queue_payload_sha256"]
+    changed = [key for key in sorted(hashes[0].keys() | hashes[1].keys())
+               if hashes[0].get(key) != hashes[1].get(key)]
+    if changed or first["queues"] != second["queues"]:
+        raise ValueError(f"controller changed the accepted payload sequence on queues {changed}")
+    return dict(scope="observed per-queue operand sequences under two service conditions",
+                status="matched", queues=first["queues"], timing="unmeasured",
+                order_changed=first["issue_order_sha256"] != second["issue_order_sha256"],
+                conditions=[left["service"], right["service"]])

@@ -1,7 +1,11 @@
 """Check unused bit positions and controller transitions on encoded, non-executing examples."""
 
-from merlin.contracts.isa.encoding import ReservedBitsError, decode, decode_payload, encode, unnamed
-from merlin.contracts.isa.transitions import Controllers
+from itertools import product
+from math import prod
+
+from merlin.contracts.isa.encoding import ReservedBitsError, decode, decode_payload, encode, encode_payload, unnamed
+from merlin.contracts.isa.fields import OperandField
+from merlin.contracts.isa.transitions import Controllers, NoProgress
 
 
 def _bits(mask):
@@ -60,11 +64,13 @@ def padding(isa, words):
 
 class _Trace:
     def __init__(self, isa, words):
+        self.isa = isa
         self.machine = Controllers(isa)
         self.words = words
         self.events = []
+        self.launch_fields = {}
 
-    def send(self, command, *, high=False, channel=None, scalar_value=None):
+    def packet(self, command, *, high=False, channel=None, overrides=None):
         mode = self.machine.modes[command]
         key = command
         if mode.get("payloads"):
@@ -77,15 +83,27 @@ class _Trace:
         fields = decode(self.machine.modes.values(), word)[1]
         raw = sample.get("registers")
         if raw is not None:
+            if overrides:
+                form, payload = decode_payload(mode, raw)
+                for register in payload.values():
+                    for name in register.keys() & overrides.keys():
+                        register[name] = overrides[name]
+                raw = encode_payload(mode, form, payload)
             for index, reg in enumerate(mode.get("register_operands", ()), 1):
                 active = reg["field"] in raw
                 fields[reg["field"]] = index if active else 0
                 if reg.get("enable"):
                     fields[reg["enable"]["field"]] = int(active)
+        elif overrides:
+            fields.update(overrides)
         if channel is not None:
             field, number = channel
             fields[field] = number
-        word = encode(self.machine.modes.values(), command, fields)
+        return encode(self.machine.modes.values(), command, fields), fields, raw
+
+    def send(self, command, *, high=False, channel=None, scalar_value=None):
+        mode = self.machine.modes[command]
+        word, fields, raw = self.packet(command, high=high, channel=channel, overrides=self.launch_fields.get(command))
         scalar = {}
         if scalar_value is not None:
             scalar = {fields[r["field"]]: scalar_value for r in mode.get("register_operands", ())}
@@ -94,6 +112,85 @@ class _Trace:
         self.events.append({"step": step, "command": command, "word": word, "registers": raw,
                             "scalar": [[k, v] for k, v in scalar.items()], "transition": result})
         return result
+
+
+def _progress(trace, name):
+    """Exercise every referenced combination before choosing a runnable slot probe."""
+    domains = trace.machine.domains[name]
+    if (any(r.stop > r.start + 4096 * r.step for r in domains.values())
+            or prod(map(len, domains.values())) > 4096):
+        raise TimeoutError("launch progress exceeds the finite probe budget")
+    cases = []
+    probe = Controllers(trace.isa)
+    cursor = 0
+    for i, values in enumerate(product(*domains.values())):
+        inputs = dict(zip(domains, values, strict=True))
+        word, _, raw = trace.packet(name, overrides=inputs)
+        decoded, fields, _, _ = probe.resolve(word, registers=raw)
+        if decoded != name or any(fields[k] != v for k, v in inputs.items()):
+            raise ValueError("progress operands did not survive encoding")
+        try:
+            snapshot = probe.issue(i, name, fields)
+        except NoProgress:
+            if probe.cursor.get(name, 0) != cursor:
+                raise ValueError("a refused launch rotated its slot") from None
+            accepted = False
+        else:
+            if snapshot["slot"] != cursor:
+                raise ValueError("launch entered an unexpected slot")
+            cursor = (cursor + 1) % probe.rules[name]["slots"]
+            trace.launch_fields.setdefault(name, inputs)
+            accepted = True
+        cases.append({"fields": inputs, "word": word, "registers": raw, "can_start": accepted})
+    if name not in trace.launch_fields:
+        raise ValueError("no progress input allows the controller to start")
+    return {"when": probe.progress[name].text, "cases": cases, "scope": "launch_fields_only"}
+
+
+def _rotation(trace, name, rule):
+    """Vary only the encoded operands that can affect a stage or launch progress."""
+    partition = trace.machine.partition[name]
+    domains = dict(trace.machine.domains.get(name, {}))
+    used = set().union(*(expr.names for expr in partition.advance.values()))
+    for key in sorted(used - domains.keys()):
+        prefix, _, field = key.rpartition(".")
+        spec = trace.machine.layouts[prefix or name][field]
+        domains[key] = OperandField(**spec).domain(xlen=trace.isa.get("xlen", spec["width"]))
+
+    # Preserve all progress inputs. Large coordinates and addresses get finite
+    # representatives without taking len() of a 64-bit range.
+    sampled = []
+    for key, domain in domains.items():
+        if key in trace.machine.domains.get(name, {}):
+            continue
+        if domain.stop > domain.start + 4 * domain.step:
+            sampled.append(key)
+            domains[key] = (domain[0], domain[1], domain[-1])
+    if prod(map(len, domains.values())) > 4096:
+        raise TimeoutError("rotation inputs exceed the finite probe budget")
+
+    bases = []
+    for values in product(*domains.values()):
+        inputs = dict(zip(domains, values, strict=True))
+        trial = _Trace(trace.isa, trace.words)
+        for key, value in inputs.items():
+            prefix, _, field = key.rpartition(".")
+            trial.launch_fields.setdefault(prefix or name, {})[field] = value
+        for command in rule["configured_by"]:
+            trial.send(command)
+        try:
+            first = trial.send(name)
+        except NoProgress:
+            continue
+        actual = {**first["values"], **first["arguments"]}
+        if any(actual.get(k) != v for k, v in inputs.items()):
+            raise ValueError("rotation operands did not survive encoding")
+        for command in rule["configured_by"]:
+            trial.send(command)
+        following = trial.send(name)["rotation"]
+        bases.append({"fields": inputs, "advance": first["rotation"]["advance"],
+                      "next_base_rows": following["base_rows"]})
+    return {"scope": "two accepted launches from reset", "sampled_fields": sampled, "cases": bases}
 
 
 def _launch(trace, name, rule):
@@ -168,6 +265,10 @@ def controllers(isa, words):
                 if missing := set(trace.machine.machines[name].edges) - enabled:
                     raise ValueError(f"unreachable commands {sorted(missing)}")
             else:
+                if "progress" in rule:
+                    row["progress"] = _progress(trace, name)
+                if "rotation" in rule:
+                    row["rotation"] = _rotation(trace, name, rule)
                 (_launch if rule["kind"] == "launch" else _wait)(trace, name, rule)
         except (ValueError, TimeoutError) as error:
             row.update(status="blocked", reason=str(error))

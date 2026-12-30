@@ -1,4 +1,4 @@
-"""Historical OOT suite imports and generated files survive package reorganization."""
+"""Package-level testgen imports and generated files."""
 
 import json
 from importlib import import_module
@@ -10,31 +10,23 @@ from merlin.cli import main
 from merlin.contracts import load_design
 from merlin.testgen import generate_matmul
 
-SPEC = Path(__file__).resolve().parents[2] / "examples/designs/gemmini/spec"
+SPEC = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec"
 
 
 @pytest.mark.parametrize(
-    ("original", "current", "name"),
+    ("package", "current", "name"),
     [
         ("merlin.testgen", "matmul.generate", "generate_matmul"),
         ("merlin.testgen.capsules", "capsules.generate", "write_capsules"),
-        ("merlin.testgen.capsule_proofs", "capsules.proofs", "write_program_evidence"),
-        ("merlin.testgen.dispatch", "support.dispatch", "placement_space"),
         ("merlin.testgen.eqsat", "eqsat.experiment", "generate"),
-        ("merlin.testgen.family_profile", "workload.families", "grading_profile"),
-        ("merlin.testgen.float_quant", "quantization.floating", "replay"),
-        ("merlin.testgen.calibrated_thresholds", "quantization.thresholds", "replay_thresholds"),
-        ("merlin.testgen.quant_search", "quantization.search", "compare_profiles"),
-        ("merlin.testgen.study", "workload.capture", "capture_workload"),
         ("merlin.testgen.support", "support.generate", "satisfies"),
         ("merlin.testgen.workload", "workload.materialize", "write_workload"),
         ("merlin.testgen.workload", "workload.materialize", "MODEL"),
         ("merlin.testgen.workload", "workload.materialize", "LINEAR"),
-        ("merlin.testgen.workload_panel", "workload.panel", "workload_panel"),
     ],
 )
-def test_oot_imports(original, current, name):
-    assert getattr(import_module(original), name) is getattr(import_module(f"merlin.testgen.{current}"), name)
+def test_packages_export_their_entry_points(package, current, name):
+    assert getattr(import_module(package), name) is getattr(import_module(f"merlin.testgen.{current}"), name)
 
 
 def test_cli_generates_declared_case(tmp_path):

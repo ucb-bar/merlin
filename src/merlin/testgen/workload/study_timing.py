@@ -212,6 +212,18 @@ def _shared_witness_shapes(tile, capacity):
         yield "capacity_tail", (m - 1, k, n), capacity + 2, 2
 
 
+def _raw_shared_shapes(contract, *, development):
+    """Cross a second row tile and a second column tile on separate raw products."""
+    if "raw" not in contract["readouts"]:
+        return ()
+    m, k, n = contract["tile_mkn"]
+    if development:
+        # A partial last row and a partial second column exercise both tails.
+        return ((m + 1, k + 1, n), (1, k, n + 1))
+    return ((2 * m, 2 * k, n), (2 * m - 1, 2 * k + 1, max(1, n - 1)),
+            (m, max(1, k - 1), 2 * n))
+
+
 def _witness_weight_boundary(options, tile, operand_rows):
     """Keep the application reduction and cross the full-RHS residency limit."""
     row_tile, channel_tile, filter_tile = tile
@@ -228,8 +240,22 @@ def _witness_weight_boundary(options, tile, operand_rows):
                       "weight": [filters, channels, *options["weight"][-2:]]}
 
 
-def emit_performance(design, report, destination, *, development=False):
+def _timing_inputs(seed_name, shapes, bounds, *, bias=0, repeated_rows=()):
+    """Paired probes draw the same operands before any constraints are applied."""
     import numpy as np
+    import torch
+
+    rng = np.random.default_rng(int(canonical_sha256([seed_name, shapes])[:16], 16))
+    inputs = tuple(torch.from_numpy(rng.integers(*bounds, endpoint=True, size=shape, dtype=np.int8))
+                   for shape in shapes)
+    for index in repeated_rows:
+        inputs[index][1:] = inputs[index][:1].clone()
+    if bias:
+        inputs += (torch.from_numpy(rng.integers(-512, 512, size=(bias,), dtype=np.int32)),)
+    return inputs
+
+
+def emit_performance(design, report, destination, *, development=False):
     import torch
 
     from merlin.testgen.workload.pytorch_corpus import package_cases
@@ -243,6 +269,10 @@ def emit_performance(design, report, destination, *, development=False):
             outputs = tuple((_int_mm(x, weight).float() * self.scale).round().clamp(*self.bounds).to(torch.int8)
                             for x in activations)
             return outputs[0] if len(outputs) == 1 else outputs
+
+    class RawPair(torch.nn.Module):
+        def forward(self, weight, left, right):
+            return _int_mm(left, weight), _int_mm(right, weight)
 
     def _conv2d(options, x, weight, bias=None):
         return torch.nn.functional.conv2d(x.int(), weight.int(), bias, **options)
@@ -258,12 +288,9 @@ def emit_performance(design, report, destination, *, development=False):
     minimum_groups = {}
     cases = []
 
-    def capture(family, name, model, shapes, operand_bounds, *, bias=0, module=None):
-        rng = np.random.default_rng(int(canonical_sha256([name, shapes])[:16], 16))
-        inputs = tuple(torch.from_numpy(rng.integers(*operand_bounds, endpoint=True, size=shape, dtype=np.int8))
-                       for shape in shapes)
-        if bias:
-            inputs += (torch.from_numpy(rng.integers(-512, 512, size=(bias,), dtype=np.int32)),)
+    def capture(family, name, model, shapes, operand_bounds, *, bias=0, module=None,
+                repeated_rows=(), paired_with=None):
+        inputs = _timing_inputs(paired_with or name, shapes, operand_bounds, bias=bias, repeated_rows=repeated_rows)
         with torch.no_grad():
             outputs = [value.numpy() for value in torch.utils._pytree.tree_leaves(model(*inputs))]
         if module is not None:
@@ -295,8 +322,8 @@ def emit_performance(design, report, destination, *, development=False):
         capture("convolution", name, deployed(sums, scale), shapes, operand_bounds, bias=bias, module=layer)
 
     bounds = {}
-    tiles = {row["mapping"]: tuple(row["tile_mkn"]) for row in report["functional_mapping_contracts"]
-             if "tile_mkn" in row}
+    contracts = {row["mapping"]: row for row in report["functional_mapping_contracts"] if "tile_mkn" in row}
+    tiles = {name: tuple(row["tile_mkn"]) for name, row in contracts.items()}
     seen_shapes = Counter()
     for mapping, (m, k, n) in dense:
         if development and seen_shapes[mapping] >= 2:
@@ -318,6 +345,11 @@ def emit_performance(design, report, destination, *, development=False):
         capacity = design.memory(storage)["bytes"] // design.tile_storage(mapping)["bytes"][storage]
         tile_m, tile_n, tile_k = spec["tile"]
         if (m, n, k) == (tile_m, tile_n, tile_k):
+            for height, depth, width in _raw_shared_shapes(contracts[mapping], development=development):
+                if bounded_signed_dot(design, mapping, depth):
+                    case = f"shared_{mapping}_{height}x{depth}x{width}_raw"
+                    capture("shared-projection", case, RawPair(),
+                            [(depth, width), (height, depth), (height, depth)], bounds[mapping])
             if development:
                 shapes = _shared_witness_shapes((tile_m, tile_k, tile_n), capacity)
             else:

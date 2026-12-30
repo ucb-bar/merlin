@@ -5,7 +5,7 @@ from merlin.testgen.workload.study_geometry import attention_candidates, landmar
 from merlin.testgen.workload.study_operators import attention_products, compact_geometry, convolution_options
 from merlin.testgen.workload.study_panel import _cover, _shapes
 from merlin.testgen.workload.study_precision import choose_schedules, dense_holdout
-from merlin.testgen.workload.study_timing import _shared_witness_shapes, _witness_weight_boundary
+from merlin.testgen.workload.study_timing import _raw_shared_shapes, _shared_witness_shapes, _witness_weight_boundary
 
 
 def test_dense_holdout_avoids_visible_geometry_on_every_axis():
@@ -13,7 +13,7 @@ def test_dense_holdout_avoids_visible_geometry_on_every_axis():
 
     from merlin.contracts import load_design
 
-    design = load_design(Path(__file__).parents[2] / "examples/designs/gemmini/spec")
+    design = load_design(Path(__file__).parents[3] / "examples/designs/gemmini/spec")
     mapping = next(iter(design.software["mappings"]))
     m, n, k = design.software["mappings"][mapping]["tile"]
     tile = (m, k, n)
@@ -52,6 +52,17 @@ def test_shared_witnesses_vary_reduction_depth_and_output_capacity_separately():
         ("capacity_tail", (15, 16, 16), 66, 2),
     ]
     assert list(_shared_witness_shapes((2, 4, 8), 2)) == [("reduction_tail", (2, 9, 8), 2, 1)]
+
+
+def test_raw_shared_products_cross_row_and_column_boundaries_independently():
+    contract = {"tile_mkn": (3, 5, 7), "readouts": {"scaled": {}}}
+    assert not _raw_shared_shapes(contract, development=False)
+    contract["readouts"]["raw"] = {}
+    visible = _raw_shared_shapes(contract, development=True)
+    measured = _raw_shared_shapes(contract, development=False)
+    assert visible == ((4, 6, 7), (1, 5, 8))
+    assert measured == ((6, 10, 7), (5, 11, 6), (3, 4, 14))
+    assert set(visible).isdisjoint(measured)
 
 
 def test_convolution_witness_keeps_application_reduction_and_crosses_rhs_capacity():
@@ -180,3 +191,22 @@ def test_decomposed_attention_requires_a_softmax_dependency():
     chain, = attention_chains([score, normalize, mix], sites)
     assert chain["mkn"] == [2, 16, 64] and chain["value_width"] == 32
     assert not attention_chains([score, node("relu.default", ["score"], "prob"), mix], sites)
+
+
+@pytest.mark.parametrize(("tile", "capacity", "width"), [
+    ((8, 8, 8), 32 * 1024, 32),
+    ((16, 32, 8), 128 * 1024, 64),
+])
+def test_dense_stripes_cross_activation_residency(tile, capacity, width):
+    from merlin.testgen.workload.study_geometry import stripe_probes
+
+    cases = stripe_probes(tile, capacity, width)
+    rows, depth, columns = zip(*cases, strict=True)
+    assert rows == (1, tile[0], tile[0] + 1)
+    assert len(set(columns)) == len(set(depth)) == 1
+    for _, k, n in cases:
+        assert k % tile[1] == n % tile[2] == 0
+        assert k * (width + 2 * tile[0]) <= capacity < k * (n + tile[0])
+    assert stripe_probes(tile, capacity // 2, width)[0][1] == depth[0] // 2
+    assert not stripe_probes(tile, capacity, tile[2] - 1)
+    assert not stripe_probes(tile, width * width, width)

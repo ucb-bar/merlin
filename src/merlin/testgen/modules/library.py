@@ -2,7 +2,7 @@
 Register a module with @example and give one shape per input. The constructor
 can ask for width, hidden or tokens. A sweep varies m, k and n independently.
 
-Adapted from Graham Anderson, feat/compiler-from-spec at 14cb00f0ff.
+Adapted from ucb-bar/merlin at 14cb00f0ff (branch feat/compiler-from-spec).
 """
 
 from __future__ import annotations

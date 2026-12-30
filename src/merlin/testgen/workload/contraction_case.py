@@ -14,8 +14,15 @@ from merlin.compiler.interface.tiles import reference_recipe
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import is_anchored, virtual_tile_signatures
 from merlin.testgen.quantization.floating import capture
-from merlin.testgen.workload.contraction_tiles import capture_contraction_case, captured_contraction
-from merlin.testgen.workload.tile_references import reference_module, reference_source, register_tile
+from merlin.testgen.workload.contraction_tiles import (
+    capture_contraction_case,
+    captured_contraction,
+)
+from merlin.testgen.workload.tile_references import (
+    reference_module,
+    reference_source,
+    register_tile,
+)
 
 
 def _transposed_fp8_quantize(design, mapping, directory, left, right):
@@ -29,7 +36,7 @@ def _transposed_fp8_quantize(design, mapping, directory, left, right):
 
 
 def build(design, section_bundle, out, *, program, mapping, rows=None, column=0, reduction=0,
-          fqn=None, region=None, operation=None, mxq=None, batch_index=None):
+          fqn=None, region=None, operation=None, mxq=None, batch_index=None, full_reduction=False):
     """Publish one verified shared-weight tile program using live source tensor panels."""
     import torch
 
@@ -37,6 +44,16 @@ def build(design, section_bundle, out, *, program, mapping, rows=None, column=0,
     if out.exists():
         raise FileExistsError(out)
     signature = virtual_tile_signatures(design).get(mapping)
+    if full_reduction:
+        from merlin.testgen.workload.reduction_case import build_reduction
+
+        if signature is None or not is_anchored(design, mapping) or not signature.seeded:
+            raise ValueError("complete K capture requires an admitted anchored tile with seed input")
+        if reduction:
+            raise ValueError("a complete reduction starts at K=0")
+        source = captured_contraction(section_bundle, program, fqn=fqn, region=region, operation=operation,
+                                      batch_index=batch_index)
+        return build_reduction(design, mapping, signature, source, out, rows=rows, column=column)
     if signature is None or is_anchored(design, mapping) or signature.packed_format:
         raise ValueError(f"{design.name}.{mapping} does not expose an unanchored matrix tile")
     formats = signature.element, signature.result, signature.transposed
@@ -166,6 +183,7 @@ def configure(parser):
     parser.add_argument("--row", type=int, action="append", help="activation row offset (repeat for each panel)")
     parser.add_argument("--column", type=int, default=0, help="shared weight column offset")
     parser.add_argument("--reduction", type=int, default=0, help="first reduction lane")
+    parser.add_argument("--full-reduction", action="store_true", help="retain every seeded K update per output tile")
     parser.add_argument("--fqn")
     parser.add_argument("--region")
     parser.add_argument("--op-index", type=int)
@@ -183,7 +201,7 @@ def _run(args):
     report = build(
         load_design(args.design), args.section_bundle, args.out, program=args.program, mapping=args.mapping,
         rows=args.row, column=args.column, reduction=args.reduction, fqn=args.fqn, region=args.region,
-        operation=args.op_index, mxq=args.mxq, batch_index=args.batch_index,
+        operation=args.op_index, mxq=args.mxq, batch_index=args.batch_index, full_reduction=args.full_reduction,
     )
     print(json.dumps(report, indent=2))
 

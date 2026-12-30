@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/semantic/search/allocation.py
 """Native finite-domain allocation with an independent witness checker.
 
 Z3 solves Merlin's generated placement formula. The checker below evaluates
@@ -10,16 +9,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from itertools import chain
-from typing import TYPE_CHECKING
 
 from merlin.compiler.semantic.allocation_types import (
     AllocationResult,
     CandidateGraph,
     Reservation,
     StorageBank,
-    Value,
 )
-from merlin.compiler.semantic.rules import AddressConstraint
 from merlin.compiler.semantic.search.allocation_schedule import (
     _defer_boundary_copies,
     _direct_view_alias,
@@ -33,93 +29,6 @@ from merlin.compiler.semantic.search.allocation_schedule import (
     live_ranges,
     topological_orders,
 )
-
-# ---- allocate ----------------------------------------------------------------------------------
-
-if TYPE_CHECKING:
-    from merlin.compiler.semantic.search.extraction import Candidate, Choice
-
-if TYPE_CHECKING:
-    from merlin.compiler.semantic.rules import RuleProgram
-
-
-def lower_candidate(candidate: Candidate, program: RuleProgram) -> CandidateGraph:
-    if not candidate.bundles_complete():
-        raise ValueError("multi-result instruction selection omitted or changed a projection")
-    values: list[Value] = []
-    ids: dict[tuple, int] = {}
-    leaders: dict[tuple, Choice] = {}
-
-    def collect(choice: Choice) -> None:
-        instance = choice.physical_instance()
-        if instance is not None and choice.bundle_result_index == 0:
-            leaders[instance] = choice
-        for child in choice.children:
-            collect(child)
-
-    for output in candidate.outputs:
-        collect(output)
-
-    def visit(choice: Choice) -> int:
-        key = choice.key()
-        if key in ids:
-            return ids[key]
-        instance = choice.physical_instance()
-        owner = None
-        if instance is not None and choice.bundle_result_index != 0:
-            owner = visit(leaders[instance])
-        children = tuple(visit(child) for child in choice.children)
-        metadata = program.symbols[choice.symbol]
-        kind = "projection" if owner is not None else metadata["kind"]
-        extent = (
-            metadata["descriptor"]["extent"]
-            if kind in {"instruction", "projection", "view"}
-            else (metadata.get("extent"))
-        )
-        if type(extent) is not int or extent <= 0:
-            raise ValueError("selected value has no positive physical extent")
-        if kind in {"instruction", "projection"}:
-            validity = tuple(AddressConstraint(**row) for row in metadata["descriptor"]["validity"])
-        elif kind == "view":
-            descriptor = metadata["descriptor"]
-            if descriptor.get("kind") == "concat":
-                prefix = 0
-                conditions = [AddressConstraint("eq_offset", "out", "in0", 0)]
-                for index, source_extent in enumerate(descriptor["source_extents"]):
-                    if index:
-                        conditions.append(AddressConstraint("eq_offset", f"in{index}", "out", prefix))
-                    prefix += source_extent
-                validity = tuple(conditions)
-            else:
-                validity = (AddressConstraint("eq_offset", "out", "in0", descriptor.get("physical_offset", 0)),)
-        else:
-            validity = ()
-        value_id = len(values)
-        ids[key] = value_id
-        values.append(
-            Value(
-                id=value_id,
-                symbol=choice.symbol,
-                storage=choice.storage,
-                extent=extent,
-                children=children,
-                source_node=metadata.get("source_node"),
-                kind=kind,
-                validity=validity,
-                input_read_offsets=tuple(metadata["descriptor"]["input_read_offsets"]) if kind == "instruction" else (),
-                completion_offset=int(metadata["descriptor"]["completion_offset"]) if kind == "instruction" else 0,
-                in_place_inputs=tuple(metadata["descriptor"]["in_place_inputs"]) if kind == "instruction" else (),
-                preserve_input=metadata.get("preserve_input", True),
-                instruction_instance=instance,
-                projection_of=owner,
-                value_preserving_copy=kind == "instruction"
-                and metadata["descriptor"].get("value_preserving_copy", False),
-            )
-        )
-        return value_id
-
-    outputs = tuple(visit(choice) for choice in candidate.outputs)
-    return CandidateGraph(tuple(values), outputs)
 
 
 def _address_unit_problem(graph: CandidateGraph, bank_map: dict[str, StorageBank]) -> str:

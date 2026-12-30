@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from merlin.testgen.calibrated_thresholds import check_thresholds
+from merlin.testgen.quantization.thresholds import check_thresholds
 
 
 def test_all_codes_and_actual_framework_counterexample():

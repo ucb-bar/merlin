@@ -37,7 +37,7 @@ class Admission:
         def supports(region):
             if forms.supports_region(self.compiler, region):
                 return True
-            form = "dispatch_tile" if region.get("kind") == "bound_tile" else forms.region_form(region)
+            form = forms.required_form(region)
             if (forms.DIRECT_CONVOLUTION in region.get("parameters", {})
                     and forms.DIRECT_CONVOLUTION not in self.compiler.dispatch_schedules):
                 row.setdefault("excluded_schedules", {})[region["mapping"]] = [forms.DIRECT_CONVOLUTION]
@@ -105,8 +105,9 @@ def decisions(rows, checked, requests, *, design, out, backend=None, bound=False
             elif bound and backend and mapping not in backend.compiler.tile_mappings:
                 reason = "bound tile excluded by compiler tile_mappings"
             elif (backend and mapping in design.software.get("elementwise_mappings", {})
-                  and "dispatch_elementwise" not in backend.compiler.accepts):
-                reason = "compiler excludes dispatch_elementwise"
+                  and ("dispatch_elementwise" not in backend.compiler.accepts
+                       or not forms.accepts_mapping(backend.compiler, "dispatch_elementwise", mapping))):
+                reason = f"compiler excludes dispatch_elementwise for {mapping}"
             elif schedule and backend and schedule not in backend.compiler.dispatch_schedules:
                 reason = f"compiler excludes {schedule}"
             elif (form or schedule) and len(matches) < required:

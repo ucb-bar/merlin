@@ -1,4 +1,4 @@
-"""Join the pinned framework inventory to admitted IR and bounded dispatch candidates."""
+"""Report which PyTorch operator sites of captured models fall in a region the compiler can send to the accelerator."""
 
 import hashlib
 import json

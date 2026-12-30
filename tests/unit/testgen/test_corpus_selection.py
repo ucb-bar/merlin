@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from merlin.contracts.structure import component_specs
 from merlin.common.paths import repo_root
 from merlin.contracts import load_design
 from merlin.testgen.workload import corpus, corpus_cases
@@ -15,7 +16,7 @@ DESIGNS = repo_root() / "examples/designs"
 def test_selected_designs_derive_the_full_tutorial_cohort():
     parser = ArgumentParser()
     corpus.configure(parser)
-    first, *others = sorted(DESIGNS.glob("*/spec"))
+    first, *others = component_specs(DESIGNS)
     extra = [arg for path in others for arg in ("--include", str(path))]
     args = parser.parse_args(["output", "parent", "--design", str(first), *extra])
     development, designs, cases = corpus._selection(args.design, args.include)

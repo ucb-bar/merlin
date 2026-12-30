@@ -172,7 +172,7 @@ def test_calibrated_exit(case):
     from merlin.verification.reference import evaluate
 
     folder = ROOT / case["directory"]
-    from merlin.testgen.calibrated_thresholds import replay_thresholds
+    from merlin.testgen.quantization.thresholds import replay_thresholds
 
     assert sha256_file(folder / "thresholds.json") == case["origin"]["thresholds_sha256"]
     assert replay_thresholds(folder)["status"] == "equal_on_all_column_intervals"

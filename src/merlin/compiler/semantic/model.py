@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/semantic/model.py
 """Immutable source semantics and the engine-neutral kernel boundary.
 
 Only JSON scalar attributes are admitted. In particular, a contract cannot
@@ -15,7 +14,6 @@ from typing import Any
 
 from merlin.contracts.index_map import IndexMap as IndexMap  # noqa: PLC0414  (public re-export)
 
-# ---- model -------------------------------------------------------------------------------------
 
 JsonScalar = str | int | float | bool | None
 
@@ -207,7 +205,7 @@ class ConstantBinding:
 def _immutable_identity_value(value: object) -> bool:
     """Check containers before memoizing an otherwise frozen source value.
 
-    Constructors historically accept some lists despite tuple annotations.
+    Constructors accept some lists despite tuple annotations.
     Such callers retain fresh hashing; cached identities must never conceal
     a mutation through a list, an attribute pair or an affine coefficient row.
     """

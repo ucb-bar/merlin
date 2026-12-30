@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from math import prod
 from time import monotonic
 from typing import Any
 
-from merlin.contracts.indexed import Equation
+from merlin.contracts.indexed import Equation, Operation
 from merlin.contracts.kernels import Kernel, identity
 
 from .egraph import IndexedGraph
@@ -27,6 +28,30 @@ class Budget:
 
 class _Limit(Exception):
     pass
+
+
+def _reduction_order(eq: Equation) -> tuple[int, ...]:
+    """Return interchangeable reduction dimensions in the input's coordinate system."""
+    value = eq.value
+    if (not isinstance(value, Operation) or len(value.reductions) < 2
+            or eq.numerical_policy != "exact" or eq.input_policies != ("exact",)):
+        return ()
+    source, = eq.inputs
+    result = eq.output.tensor
+    if eq.op in ("min", "max"):
+        if source.dtype != result.dtype or source.dtype not in ("int8", "int32"):
+            return ()
+    elif eq.op == "sum":
+        # Bound every partial sum, independent of the input order.
+        terms = prod(a.extent for a in value.reductions)
+        if (source.dtype, result.dtype) != ("int8", "int32") or terms * 128 >= 2**31:
+            return ()
+    else:
+        return ()
+    axes = value.arguments[0].projection()
+    if axes is None or len(set(axes)) != len(axes):
+        return ()
+    return tuple(axes.index(a) for a in value.reductions)
 
 
 def _compose(read: IndexMap, domain: IndexMap) -> IndexMap:
@@ -80,6 +105,26 @@ class _Search:
             raise ValueError(f"{out.id}: expected fresh SSA result")
         self.sources[out.id] = self.insert(out, source=True)
 
+    def reduction_orders(self, eq: Equation, kernels: tuple[Kernel, ...]) -> None:
+        """Try only orders requested by the machine. Never permute result axes."""
+        order = _reduction_order(eq)
+        if not order or not isinstance(eq.value, Operation):
+            return
+        axes = dict(zip(order, eq.value.reductions, strict=True))
+        tried = {order}
+        for kernel in kernels:
+            self.check()
+            target = kernel.equation
+            if target.op != eq.op:
+                continue
+            requested = _reduction_order(target)
+            if requested in tried or set(requested) != axes.keys():
+                continue
+            tried.add(requested)
+            value = replace(eq.value, reductions=tuple(axes[i] for i in requested))
+            variant = replace(eq, value=value).node()
+            self.graph.union(self.sources[variant.id], self.insert(variant), "exact_integer_reduction_order")
+
     def absorb_product(self, i: int, reduction: SemanticNode, product: SemanticNode) -> None:
         """An exact widening multiply can feed the same ordered sum directly."""
         operands = [self.terms[self.sources[x]] for x in product.inputs]
@@ -129,7 +174,7 @@ class _Search:
 
 def saturate(equations: tuple[Equation, ...], kernels: tuple[Kernel, ...],
              budget: Budget = Budget(), *, include_graph: bool = False) -> dict[str, Any]:
-    """Return alternatives with proof edges. No rule changes rounding or reduction order."""
+    """Return alternatives with proof edges. No rule changes rounding."""
     search = _Search(budget)
     graph = search.graph
     matches: list[dict[str, Any]] = []
@@ -138,6 +183,8 @@ def saturate(equations: tuple[Equation, ...], kernels: tuple[Kernel, ...],
     try:
         for eq in equations:
             search.source(eq)
+        for eq in equations:
+            search.reduction_orders(eq, kernels)
         for rounds in range(1, budget.iterations + 1):
             if not search.step():
                 break

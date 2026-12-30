@@ -1,4 +1,3 @@
-# Adapted from merlin@929897ec4 and the tuning profile in 5aea0193e.
 """Invocation-scoped code generation choices and measured variant selection."""
 
 from __future__ import annotations

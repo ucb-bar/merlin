@@ -33,6 +33,7 @@ move mapping.
 from __future__ import annotations
 
 import random
+from math import prod
 from typing import Any
 
 FEATURES = ("batched", "shared", "bias", "relu", "scale", "scales")
@@ -104,13 +105,69 @@ def region_form(region: dict[str, Any]) -> str:
     return form_name(features)
 
 
+def required_form(region):
+    """Name the backend capability needed by a discovered mapping."""
+    return "dispatch_tile" if region.get("kind") == "bound_tile" else region_form(region)
+
+
+def host_gaps(search, *, cover):
+    """Group host sites that lack an admitted device route for this cover."""
+    rows = search["alternatives"]
+    selected = set(search[cover])
+    blocked = [row for row in search["refusals"] if row["code"] == "backend_capability"]
+    host = {site for row in rows if row["unit"] == "host" and row["id"] in selected for site in row["sites"]}
+    admitted = {site for row in rows if row["unit"] != "host" for site in row["sites"]}
+    groups = {}
+    for row in blocked:
+        params = row["parameters"]
+        form = required_form(row)
+        pointwise = params.get("elementwise", {})
+        operation = pointwise.get("operation")
+        shape = pointwise.get("shape")
+        schedule = DIRECT_CONVOLUTION if DIRECT_CONVOLUTION in params else None
+        key = row["unit"], row["mapping"], form, operation, schedule, pointwise.get("relu", False)
+        for site in row["sites"]:
+            if site in host and site not in admitted:
+                # Rejected variants can overlap. Only report static work when
+                # every site has one unambiguous output domain.
+                groups.setdefault(key, {}).setdefault(site, set()).add(tuple(shape) if shape else ())
+    gaps = []
+    for (unit, mapping, form, operation, schedule, relu), sites in groups.items():
+        gap = dict(unit=unit, mapping=mapping, form=form, sites=len(sites), example=min(sites))
+        if all(len(shapes) == 1 for shapes in sites.values()):
+            domains = {site: next(iter(shapes)) for site, shapes in sites.items()}
+            if all(s and all(type(n) is int and n > 0 for n in s) for s in domains.values()):
+                gap["static_output_elements"] = sum(prod(s) for s in domains.values())
+                gap["example"] = min(domains, key=lambda site: (-prod(domains[site]), site))
+                gap["example_shape"] = list(domains[gap["example"]])
+        if operation:
+            gap["operation"] = operation
+        if schedule:
+            gap["schedule"] = schedule
+        if relu:
+            gap["relu"] = True
+        gaps.append(gap)
+    return sorted(gaps, key=lambda gap: -gap["sites"])
+
+
+def accepts_mapping(manifest, form, mapping):
+    """Use the same mapping contract for discovery and the materialized call."""
+    if form == "dispatch_tile":
+        return mapping in manifest.tile_mappings
+    if form == "dispatch_elementwise":
+        mappings = getattr(manifest, "elementwise_mappings", ())
+        return not mappings or mapping in mappings
+    return True
+
+
 def supports_region(manifest, region):
-    if region.get("kind") == "bound_tile":
-        return "dispatch_tile" in manifest.accepts and region["mapping"] in manifest.tile_mappings
+    form = required_form(region)
+    if not accepts_form(manifest.accepts, form) or not accepts_mapping(manifest, form, region.get("mapping")):
+        return False
+    if form == "dispatch_tile":
+        return True
     params = region["parameters"]
-    return accepts_form(manifest.accepts, region_form(region)) and (
-        DIRECT_CONVOLUTION not in params or DIRECT_CONVOLUTION in manifest.dispatch_schedules
-    )
+    return DIRECT_CONVOLUTION not in params or DIRECT_CONVOLUTION in manifest.dispatch_schedules
 
 
 def is_form(name: str) -> bool:

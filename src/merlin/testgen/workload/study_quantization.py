@@ -312,7 +312,7 @@ def _packed_probes(design, mapping, signature, destination, *, mxq):
 
     from merlin.compiler.interface.tiles import reference_recipe
     from merlin.compiler.quantization.torchao import FloatingTileQuantization
-    from merlin.testgen.workload.contraction_tiles import export_tile_case, shared_rhs_inputs
+    from merlin.testgen.workload.contraction_tiles import check_exported_product, export_tile_case, shared_rhs_inputs
     from merlin.testgen.workload.pytorch_corpus import package_cases
     from merlin.testgen.workload.tile_references import reference_module, reference_source, register_tile
 
@@ -330,6 +330,7 @@ def _packed_probes(design, mapping, signature, destination, *, mxq):
         evaluate = cpu.mx_packed_tile(signature.lane_precision, kind, depth=k, shape=(m, n)) if signature.packed_format else cpu.mx_fp8_tile(signature.lane_precision)
         adapter = FloatingTileQuantization(design, mapping)
         operand_bytes = 0
+        exports = {}
         cases = []
         shapes = _logical_shapes(signature)
         for shape in shapes:
@@ -351,9 +352,12 @@ def _packed_probes(design, mapping, signature, destination, *, mxq):
             for actual, expected in zip(adapter.encode(*args), tensors, strict=True):
                 torch.testing.assert_close(actual, expected, rtol=0, atol=0)
                 operand_bytes += expected.nbytes
+            folder = destination / "authored" / name
+            _export_authored(_matmul(), args, adapter.quantizer(), folder)
+            exports[name] = check_exported_product(folder / "program.pt2", identity, args, tensors, words)
+            # A host codebook fit remains explicit in FX. Its MLIR bundle starts
+            # at the checked physical operands. Direct encoders also lower in full.
             if adapter.encoding is None:
-                folder = destination / "authored" / name
-                _export_authored(_matmul(), args, adapter.quantizer(), folder)
                 authored.append((name, folder, args, [words]))
         binding = design.software["mappings"][mapping]
         stages = {stage["role"] for stage in binding["stages"]}
@@ -371,6 +375,7 @@ def _packed_probes(design, mapping, signature, destination, *, mxq):
                                reference_source=reference_source(kind))
         row = {"status": "cpu_iface_checked", "path": mapping, "bundle": f"{mapping}/bundle",
                "logical_shapes_mkn": shapes, "programs": result["programs"],
+               "torchao_exports": {"cases": exports, "mlir_input": "logical" if authored else "packed"},
                "operand_check": {"bytes": operand_bytes, "reference": REVISION,
                                  "shapes": len(shapes), "stage": "eager"}}
         if authored:
