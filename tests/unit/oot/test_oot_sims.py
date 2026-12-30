@@ -245,6 +245,19 @@ def test_a_level_file_is_checked(tmp_path):
         declarations.levels(sims)
 
 
+def test_repin_preserves_the_experiment_suite(tmp_path, monkeypatch):
+    sims, binary, _, _ = _setup(tmp_path, monkeypatch)
+    _level(sims, "cycle-approx", _option("estimate"))
+    path = sims / "cycle-approx.json"
+    original = json.loads(path.read_text())
+    original["evaluation"] = {"suite": "image-panels", "inputs": {"MERLIN_IMAGE_PANEL": None}}
+    path.write_text(json.dumps(original))
+    binary.write_bytes(b"simulator v2")
+    updated = declarations.repin(_engine(sims, "estimate"), None)
+    original["options"][0]["binaries"]["sim"]["sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+    assert updated == original
+
+
 def test_the_listing_and_repin(tmp_path, monkeypatch, capsys):
     sims, binary, checkout, _ = _setup(tmp_path, monkeypatch)
     source = declarations.option(sims, "fake-a").sources
