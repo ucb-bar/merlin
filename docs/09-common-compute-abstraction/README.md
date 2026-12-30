@@ -37,11 +37,21 @@ The next test in the file puts a host write or an unknown effect between the two
 
 CCA contains no knowledge of a particular accelerator. Commands that read a program take `--target`, the spec directory of a [design](../01-describe-a-design/README.md), and `--facts`, the RTL facts written by `merlin circt extract`. Everything CCA knows about a device comes from these two.
 
-A design pins its expert programs in `kernels/<collection>.json`, as in [examples/designs/gemmini/kernels](../../examples/designs/gemmini/kernels/). The sources live outside Merlin, and this verifies your checkout against the pins:
+A design pins its expert sources in `kernels/<collection>.json`. To inspect
+[MX-Gemmini programs](../../examples/designs/mx_gemmini/kernels/compiler-dev.json)
+from the benchmark checkout, run
 
 ```sh
-merlin cca experts COLLECTION --checkout DIR --out OUT
+merlin cca experts examples/designs/mx_gemmini/kernels/compiler-dev.json \
+  --checkout "$MERLIN_BENCHMARKS/targets/mx-gemmini/upstream/npu-exploration" --out "$out/mx-sources"
 ```
+
+Merlin reads the pinned Git commit, even if you have edited the working tree.
+A collection selects filenames with `pattern` or `patterns`. Set `recursive`
+to preserve matching subdirectories. The export includes file hashes, a
+verified license and any declared notice. It gives you sources to inspect.
+Building and [profiling](../10-run-programs/run-one-binary-on-several-simulators.md)
+a program are separate steps.
 
 [Tutorial 07](../../examples/tutorials/07-cca.ipynb) walks through a lift. Once you have findings, a [calibrated estimate](decide-when-to-measure-a-rewrite.md) says which of them deserve a timed trial.
 

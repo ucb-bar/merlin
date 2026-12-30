@@ -2,9 +2,9 @@
 
 import hashlib
 import io
+import json
 import tarfile
 import urllib.request
-import json
 from pathlib import Path
 
 from merlin.infra.artifacts import file_sha256, write_json
@@ -31,7 +31,11 @@ def fetch_sources(pins, out):
                 member, = (m for path, m in members.items() if len(path) == 1 and path[0].startswith("LICENSE"))
             else:
                 member = members[(Path(pins["source_directory"]) / name).parts]
-            data = archive.extractfile(member).read()
+            stream = archive.extractfile(member)
+            if stream is None:
+                raise ValueError(f"{name}: expected a regular file in the source archive")
+            with stream:
+                data = stream.read()
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError(f"{name}: digest differs")
             out.mkdir(parents=True, exist_ok=True)
@@ -133,40 +137,55 @@ def export_sources(collection, checkout, out):
             or any(c not in "0123456789abcdef" for c in revision)):
         raise ValueError("expected an exact source revision")
     directory = Path(pins["source_directory"])
-    pattern = pins["pattern"]
+    recursive = pins.get("recursive", False)
+    if type(recursive) is not bool or ("pattern" in pins) == ("patterns" in pins):
+        raise ValueError("declare one pattern or a list of patterns and an optional recursive flag")
+    patterns = pins.get("patterns", [pins.get("pattern")])
     if (directory.is_absolute() or ".." in directory.parts or not directory.parts
-            or Path(pattern).name != pattern or pattern.startswith(".")):
+            or not isinstance(patterns, list) or not patterns
+            or any(not isinstance(p, str) or not p or p.startswith(".") or Path(p).name != p for p in patterns)):
         raise ValueError("expected a repository-relative directory and a local file pattern")
 
     def git(*args):
         return subprocess.check_output(["git", "-C", checkout, *args])
 
-    listing = git("ls-tree", "-z", revision + ":" + directory.as_posix()).split(b"\0")
+    listing = git("ls-tree", "-rz" if recursive else "-z", revision + ":" + directory.as_posix()).split(b"\0")
     records = {}
     for entry in filter(None, listing):
         meta, name = entry.decode().split("\t", 1)
-        if not Path(name).match(pattern):
+        if not any(Path(name).match(pattern) for pattern in patterns):
             continue
         mode, kind, oid = meta.split()
-        if mode not in ("100644", "100755") or kind != "blob" or not Path(name).stem.isidentifier():
+        if (mode not in ("100644", "100755") or kind != "blob" or ".." in Path(name).parts
+                or (not recursive and not Path(name).stem.isidentifier())):
             raise ValueError(f"expected a named regular kernel: {name}")
         records[name] = oid
     if not records:
         raise ValueError("no kernels match the declared source pattern")
-    license_data = git("show", revision + ":" + pins["license_file"])
-    if hashlib.sha256(license_data).hexdigest() != pins["license_sha256"]:
-        raise ValueError("the pinned license differs")
+    notices = {}
+    for key in ("license", "notice"):
+        if key == "notice" and not any(k in pins for k in ("notice_file", "notice_sha256")):
+            continue
+        name = pins.get(key + "_file")
+        if not name or Path(name).is_absolute() or ".." in Path(name).parts:
+            raise ValueError(f"expected a repository-relative {key} path")
+        data = git("show", revision + ":" + name)
+        if hashlib.sha256(data).hexdigest() != pins.get(key + "_sha256"):
+            raise ValueError(f"the pinned {key} differs")
+        notices[key.upper()] = data
     files = {}
     out.mkdir(parents=True, exist_ok=True)
     for name, oid in sorted(records.items()):
         path = _file(out, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
         data = git("cat-file", "blob", oid)
         with path.open("xb") as stream:
             stream.write(data)
         files[name] = hashlib.sha256(data).hexdigest()
-    with (out / "LICENSE").open("xb") as stream:
-        stream.write(license_data)
-    return write_json(out / "provenance.json", dict(collection=pins, files=files))
+    for name, data in notices.items():
+        with (out / name).open("xb") as stream:
+            stream.write(data)
+    return write_json(out / "provenance.json", {"collection": pins, "files": files})
 
 
 def register(commands):

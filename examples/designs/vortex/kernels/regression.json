@@ -1,0 +1,31 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/vortexgpgpu/vortex",
+  "revision": "8fe341a36ec1b58c81cd0f256fe91bde43282093",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "source_directory": "tests/regression",
+  "recursive": true,
+  "patterns": [
+    "*kernel.cpp",
+    "*common.h",
+    "*.S",
+    "flash_attn*.h",
+    "fpcvt.h",
+    "float4.h",
+    "geometry.h",
+    "render.h",
+    "testcases.h",
+    "mx.h",
+    "sparse.h"
+  ],
+  "build": {
+    "compiler": "Vortex LLVM",
+    "toolchain": {
+      "repository": "https://github.com/vortexgpgpu/vortex-toolchain-prebuilt",
+      "revision": "71ef312d76af61cfa0ef7a00851b2393a48c40a7"
+    }
+  },
+  "availability": "SimX reference revision. The device sources include the local headers used by flash attention, ray casting and matrix kernels. Build each test with the matching host and SDK."
+}

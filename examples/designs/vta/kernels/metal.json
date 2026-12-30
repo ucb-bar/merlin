@@ -1,0 +1,17 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/apache/tvm-vta",
+  "revision": "d4a15f627d5cc9762a82270d1be60a136e6af9c2",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+  "notice_file": "NOTICE",
+  "notice_sha256": "4d4d849dd2f6c9a9de0985badad34b4b462551dd2c7923e928097055b659c2d0",
+  "source_directory": "tests/hardware",
+  "recursive": true,
+  "patterns": [
+    "*.cc",
+    "*.h"
+  ],
+  "availability": "Packet construction and direct ALU and GEMM tests. The metal_test Makefile targets PYNQ hardware and requires its driver."
+}

@@ -1,0 +1,33 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/vortexgpgpu/vortex",
+  "revision": "2e1427813ed263cd945c7b245ca159377741296d",
+  "license": "NOASSERTION",
+  "license_file": "LICENSE",
+  "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "source_directory": "tests/vulkan",
+  "recursive": true,
+  "patterns": [
+    "*.comp",
+    "*.vert",
+    "*.frag",
+    "*.geom",
+    "*.mesh",
+    "*.task",
+    "*.tesc",
+    "*.tese",
+    "*.rgen",
+    "*.rint",
+    "*.rahit",
+    "*.rcall",
+    "*.rchit",
+    "*.rmiss",
+    "*.glsl",
+    "*.spvasm",
+    "*.c",
+    "*.cpp",
+    "*.h",
+    "Makefile"
+  ],
+  "availability": "Vulkan shaders, host tests and build selectors. Some variants share shaders, and transfer tests can run without a shader. Preserve the MIT notices on the Vulkan files alongside the root license."
+}

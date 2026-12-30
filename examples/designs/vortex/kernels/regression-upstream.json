@@ -1,0 +1,24 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/vortexgpgpu/vortex",
+  "revision": "2e1427813ed263cd945c7b245ca159377741296d",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "source_directory": "tests/regression",
+  "recursive": true,
+  "patterns": [
+    "*kernel.cpp",
+    "*common.h",
+    "*.S",
+    "flash_attn*.h",
+    "fpcvt.h",
+    "float4.h",
+    "geometry.h",
+    "render.h",
+    "testcases.h",
+    "mx.h",
+    "sparse.h"
+  ],
+  "availability": "The newer suite adds register-window and register-pressure cases. Use this revision for source comparison. The SimX runs use the separate regression collection."
+}

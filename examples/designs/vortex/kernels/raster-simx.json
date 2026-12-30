@@ -1,0 +1,15 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/vortexgpgpu/vortex",
+  "revision": "8fe341a36ec1b58c81cd0f256fe91bde43282093",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "source_directory": "tests/graphics/gfx_raster",
+  "recursive": true,
+  "patterns": [
+    "kernel.cpp",
+    "common.h"
+  ],
+  "availability": "The SimX revision uses an earlier raster kernel and argument layout. The graphics collection contains the newer implementation."
+}
