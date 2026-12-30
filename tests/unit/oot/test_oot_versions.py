@@ -95,3 +95,44 @@ def test_quantization_recipes_are_found_in_bundles(tmp_path):
     (bundle / "bundle.json").write_text('{"quantization": {"recipe": {"path": "recipe.json"}}}')
     (found,) = provenance.quantization_records([bundle])
     assert found["schema"] == "m2m.quant_recipe" and found["sha256"]
+
+
+def test_knob_integration_preserves_independent_choices_and_refuses_conflicts(tmp_path):
+    import json
+
+    from merlin.oot.repository import hooks, knob_merge
+
+    history = tmp_path / "history.git"
+    versions.init(history)
+    root = _tree(tmp_path, "compiler")
+    config = root / hooks.KNOBS
+    config.parent.mkdir(parents=True)
+
+    def setting(name, default=1):
+        return dict(name=name, type="int", default=default, values=[1, 2], facts=["row capacity"])
+
+    def document(*knobs, **values):
+        return json.dumps(dict(schema=hooks.KNOBS_SCHEMA, knobs=knobs, values=values))
+
+    def save(text):
+        config.write_text(text)
+        return versions.commit(history, root, "snapshot")
+
+    depth = setting("depth")
+    base = document(depth)
+    lead = document(depth, setting("rows"), rows=2)
+    peer = document(setting("columns"), depth, columns=1)
+    seed, first, second = map(save, (base, lead, peer))
+    combined, reason = versions.combine(history, seed, first, second)
+    assert not reason
+    result = json.loads(versions.git(history, "show", f"{combined}:{hooks.KNOBS}"))
+    assert result["values"] == {"rows": 2, "columns": 1}
+    assert result["knobs"] == [depth, setting("rows"), setting("columns")]
+    changed = document(depth, depth=2)
+    for other in [document(), document(setting("depth", 2)), document(depth, depth=1),
+                  document(depth, depth=3), document(depth, depth=True), document(depth, depth),
+                  document(depth, missing=1), base.replace('"values": {}', '"values": {}, "values": {}')]:
+        assert knob_merge.merge(base, changed, other) is None
+    assert versions.combine(history, seed, save(changed), save(document())) == (
+        None, "overlapping edits in " + hooks.KNOBS
+    )

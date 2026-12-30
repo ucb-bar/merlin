@@ -13,7 +13,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-from merlin.oot.repository import image_receipt
+from merlin.oot.repository import image_receipt, pass_registry
 from merlin.oot.repository.forms import DIRECT_CONVOLUTION, accepts_form, parse_form
 from merlin.oot.repository.manifest import (
     DEVICE_IMAGE,
@@ -101,6 +101,17 @@ def manifest_for(
     return raw
 
 
+def legal_tile_mappings(design, *, exclude_hw_ctrl=None):
+    """Typed mappings permitted by the selected instruction policy."""
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+    from merlin.contracts.isa.policy import forbidden, instruction_uses, restrictions
+
+    blocked = (set(forbidden(design)) if exclude_hw_ctrl is None else
+               {r.instruction for r in restrictions(design, exclude_hw_ctrl=exclude_hw_ctrl)})
+    return sorted(name for name in virtual_tile_signatures(design)
+                  if blocked.isdisjoint(instruction_uses(design, name)))
+
+
 def create(
     dest: Path,
     *,
@@ -118,6 +129,7 @@ def create(
     host_compilation: str | None = None,
     outlined_dispatches: bool = False,
     tile_mappings: tuple[str, ...] | None = None,
+    exclude_hw_ctrl: bool | None = None,
     split_pipeline: bool = False,
     output: str = OUTPUT,
     output_tile_only: bool = False,
@@ -202,12 +214,7 @@ def create(
     if outlined_dispatches:
         raw["outlined_dispatches"] = True
     if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
-        from merlin.contracts.dialects.virtual import virtual_tile_signatures
-        from merlin.contracts.isa.policy import forbidden, instruction_uses
-
-        prohibited = forbidden(spec)
-        mappings = sorted(name for name in virtual_tile_signatures(spec)
-                          if not prohibited.keys() & instruction_uses(spec, name).keys())
+        mappings = legal_tile_mappings(spec, exclude_hw_ctrl=exclude_hw_ctrl)
         if tile_mappings is not None:
             if (not tile_mappings or len(set(tile_mappings)) != len(tile_mappings)
                     or not set(tile_mappings) <= set(mappings)):
@@ -559,6 +566,15 @@ runs after `input_to_tile` and before `tile_to_isa`. Passes at the same level ru
 in list order. For xDSL, supply a `module` in `passes/` that exposes `run(text)`,
 a `transform` filename in `passes/` with an upstream MLIR named sequence, or
 `library` with the id of a library entry over program text, which needs no file here.
+An xDSL pass can also register in its own package. Put `run(text)` or
+`run_with_context(text, context)` in `passes/<module>/__init__.py`. Place
+`{"name": "my-pass", "after": "isa", "order": 10}` in the adjacent `pass.json`
+using a level from this compiler. These passes follow the explicit list at each
+level, sorted by order then module. Register a pass only once.
+For an alternative xDSL conversion, add `rules/<name>.py` under that conversion.
+Its `try_convert(text, context)` returns the entire next IR or `None` to decline.
+Rules run in module name order until one accepts. If all decline, the original
+conversion runs. Never drop unmatched operations or suppress compiler errors.
 For C++, register the pass in the driver's optimizer. The compile receipt
 records the executed pass and conversion names in order.
 
@@ -743,6 +759,7 @@ Use ``--through tile`` to produce only the checked virtual tile stage.
 """
 
 import argparse
+import copy
 import importlib
 import json
 import sys
@@ -760,7 +777,10 @@ def plan(root: Path) -> list:
     pipeline = manifest["target_pipeline"] if staged else manifest["global_opt"]["pipeline"]
     namespace = "dialect.transforms.passes" if staged else "global_opt.passes"
     passes = []
-    for entry in json.loads((root / pipeline).read_text())["passes"]:
+    import _passes
+
+    rows = json.loads((root / pipeline).read_text())["passes"]
+    for entry in _passes.entries(root / pipeline, rows) if staged else rows:
         execution = {"level": entry.get("after")}
         if "transform" in entry:
             execution["sequence_path"] = (root / pipeline).parent / "passes" / entry["transform"]
@@ -770,7 +790,8 @@ def plan(root: Path) -> list:
     for entry in manifest["conversions"]:
         if base and entry["to"] == "llvm":
             steps.extend(plan(root / base["path"]))
-        steps.append(("conversion", package, entry))
+        rules = list(_passes.conversion_rules(root / entry["path"]))
+        steps.append(("conversion", package, entry | {"rules": rules}))
         if staged:
             steps.extend(step for step in passes if step[2]["after"] == entry["to"])
     return steps
@@ -794,6 +815,7 @@ def main() -> int:
     text = source.decode("utf-8")
     (args.out / "ir").mkdir(parents=True, exist_ok=True)
     passes, stages, pass_ir, left_out, unchanged = [], [], {}, {}, {}
+    selected_rules = {}
     shared = {row["level"] for row in manifest["dialects"] if row["name"] == "merlin_commands"}
     if args.through == "commands" and (manifest.get("extends") or "commands" not in shared):
         parser.error("--through commands requires a shared command stage")
@@ -806,6 +828,7 @@ def main() -> int:
         if args.through or saved.get("through") != "commands" or "commands" not in shared:
             parser.error("expected a stopped command compilation")
         stages, passes = saved["stages"], saved["passes"]
+        selected_rules = saved.get("conversion_rules", {})
         start = len(passes)
         checkpoint = (args.out / stages[-1]["ir"]).resolve()
         if not checkpoint.is_relative_to(args.out.resolve()) or not 0 < start < len(steps):
@@ -847,8 +870,19 @@ def main() -> int:
             level = entry["level"]
         else:
             module = importlib.import_module(f"{package}.conversion.{Path(entry['path']).name}")
-            convert_with_context = getattr(module, "convert_with_context", None)
-            text = module.convert(text) if convert_with_context is None else convert_with_context(text, context)
+            for rule in entry["rules"]:
+                alternative = importlib.import_module(f"{module.__name__}.rules.{rule}")
+                result = alternative.try_convert(text, copy.deepcopy(context))
+                if result is None:
+                    continue
+                if not isinstance(result, str) or not result.strip():
+                    raise ValueError(f"{rule}.try_convert must return nonempty IR or None")
+                text = result
+                selected_rules[str(index)] = f"{entry['path']}/rules/{rule}.py"
+                break
+            else:
+                convert_with_context = getattr(module, "convert_with_context", None)
+                text = module.convert(text) if convert_with_context is None else convert_with_context(text, context)
             passes.append(entry["pass"])
             level = entry["to"]
         if level is None or (index < len(steps) and steps[index][0] == "pass"
@@ -866,6 +900,8 @@ def main() -> int:
                      "give Merlin --design, or lower the program again")
     record = {"schema": "merlin.oot.compile", "stages": stages, "passes": passes,
               "knobs": context.get("knobs", {})}
+    if selected_rules:
+        record["conversion_rules"] = selected_rules
     if pass_ir:
         record["pass_ir"] = pass_ir
     if left_out:
@@ -948,6 +984,7 @@ def _xdsl(target: str, manifest) -> dict[str, str]:
     files = {
         "tools/_repo.py": REPO_HELPER.format(pkg=pkg),
         "tools/compile.py": XDSL_DRIVER,
+        "tools/_passes.py": Path(pass_registry.__file__).read_text(),
         "global-opt/__init__.py": '"""Global optimization above the dialect levels."""\n',
         "dialect/transforms/__init__.py": '"""Target dialect transformations."""\n',
         "dialect/transforms/passes/__init__.py": '"""Target passes: Python run(text) or named MLIR Transform sequences."""\n',
