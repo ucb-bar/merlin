@@ -513,7 +513,12 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
 
 
 def _config_checks(config, experiments, parallel: int) -> list[Check]:
-    from merlin.agent.architect import hidden_paths, input_problem, resolve_grant
+    from merlin.agent.architect import (
+        allow_problem,
+        hidden_paths,
+        input_problem,
+        resolve_grant,
+    )
 
     checks = [Check("config", "ok", f"{config.name}: loop {config.loop}")]
     try:
@@ -560,6 +565,9 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
                 checks.append(Check("runtime confirmation", "ok" if valid else "fail", f"{name} · {rtl.engine.fidelity}"))
             except (OSError, ValueError, ToolsMissing) as exc:
                 checks.append(Check("runtime confirmation", "fail", str(exc)))
+    if c.runner == "claude":
+        problem = allow_problem(config)
+        checks.append(Check("what a Claude author may read", "fail" if problem else "ok", problem or "MERLIN_AGENT_ALLOW"))
     deny = hidden_paths(config)
     for name, path in config.inputs.items():
         problem = input_problem(path, deny, config.codex.runner)

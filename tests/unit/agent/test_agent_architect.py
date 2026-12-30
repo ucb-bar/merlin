@@ -511,10 +511,14 @@ def test_the_functional_experiment_starts_with_the_derived_operator_tests(tmp_pa
 
 
 @pytest.mark.parametrize("runner", ["exec", "claude"])
-def test_the_author_is_not_given_the_run_directory(tmp_path, functional, runner):
+def test_the_author_is_not_given_the_run_directory(tmp_path, functional, runner, monkeypatch):
     config, _ = functional
     config = dataclasses.replace(config, codex=dataclasses.replace(config.codex, runner=runner, cli_version=None))
     config.run_dir.mkdir()
+    if runner == "claude":
+        with raises(RunError, contains="set MERLIN_AGENT_ALLOW"):
+            Architect(config)
+        monkeypatch.setenv("MERLIN_AGENT_ALLOW", os.pathsep.join(map(str, [tmp_path, *config.inputs.values()])))
     author = Architect(config)._sessions(RunState("functional"))["author"].runner.settings
     run = config.run_dir.resolve()
     assert author.read == (run / "prompts", *config.inputs.values())

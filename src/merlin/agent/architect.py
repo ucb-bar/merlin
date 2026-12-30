@@ -301,6 +301,18 @@ def answer_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     return _outermost(paths, config.workspace.resolve())
 
 
+def _allowed() -> list[Path]:
+    return [Path(p) for p in os.environ.get("MERLIN_AGENT_ALLOW", "").split(os.pathsep) if p]
+
+
+def allow_problem(config: RunConfig) -> str | None:
+    """Why the author could read files that nobody meant to show it. Codex reads only what the run grants."""
+    if config.codex.runner != "claude" or _allowed():
+        return None
+    return ("set MERLIN_AGENT_ALLOW to the folders that a Claude Code author may read, "
+            "because it reads everything else on this machine without it")
+
+
 def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, ...]:
     """Everything the sandbox hides from the agent, beyond what the runner hides itself.
 
@@ -309,7 +321,7 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
     The audit does not look for those others: an ordinary command names ``/tmp`` or ``~/.bashrc``.
     """
     paths = [*answer_paths(config, extra), cache.root()]
-    if listed := [Path(p) for p in os.environ.get("MERLIN_AGENT_ALLOW", "").split(os.pathsep) if p]:
+    if listed := _allowed():
         paths += unlisted([*listed, config.run_dir, config.workspace, Path(sys.prefix), Path(sys.base_prefix)])
     return _outermost(paths, config.workspace.resolve())
 
@@ -457,7 +469,8 @@ class Architect:
         self.config = config
         self.loop: Loop = _loop(config.loop)
         self.grant = resolve_grant(config)
-        problems = [p for p in map(unavailable, self.grant.tools) if p] + tool_input_problems(config, self.grant)
+        problems = [p for p in (*map(unavailable, self.grant.tools), allow_problem(config)) if p]
+        problems += tool_input_problems(config, self.grant)
         if problems:
             raise RunError("; ".join(problems))
         if config.team_slot:
