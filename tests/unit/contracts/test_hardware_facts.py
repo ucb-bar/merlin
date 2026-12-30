@@ -431,6 +431,18 @@ def test_alias_cannot_double_allocatable_memory():
         hardware_facts.derive(design, _factset(_storage()))
 
 
+@pytest.mark.parametrize("target", ["rvv", "vortex", "muon"])
+def test_logical_register_views_do_not_become_independent_physical_stores(target):
+    from merlin.compiler.schedule import from_design
+
+    design = _design(target)
+    assert design.software["memories"]
+    machine = from_design(design)
+    assert not machine.memories
+    assert any(row.quantity == "register.capacity" for row in machine.unknowns)
+    assert not hardware_facts.derive(design).facts.get("memories")
+
+
 def test_managed_storage_cannot_duplicate_a_local_store_or_isa_bank():
     design = _design("mx_gemmini")
     managed = design.software["storage_resources"]

@@ -82,3 +82,36 @@ def test_requirements_outside_the_vocabulary_are_errors():
     assert traits.present <= TRAITS
     with raises(ValueError, contains="unknown trait"):
         traits.satisfies({"gemmini"})
+
+
+@pytest.mark.parametrize("target,kind,expected,refused", [
+    ("rvv", "vector", {"compute/vector", "compute/scalable-vector"}, {"compute/simt"}),
+    ("muon", "simt", {"compute/simt"}, {"compute/scalable-vector"}),
+    ("vortex", "simt", {"compute/simt"}, {"compute/vector"}),
+    ("atlas", "systolic", {"compute/vector"}, {"compute/scalable-vector"}),
+    ("vta", "unknown", {"communication/dma"}, {"compute/systolic", "compute/vector"}),
+])
+def test_guidance_and_machine_follow_typed_execution(target, kind, expected, refused):
+    from merlin.compiler.schedule import from_design
+    from merlin.library import select
+
+    design = load_design(DESIGNS / target / "spec")
+    selected = {guide.id for guide in select(derive(design))}
+    assert expected <= selected and refused.isdisjoint(selected)
+    assert from_design(design).units[0].kind == kind
+
+
+def test_explicit_matrix_organization_overrides_stage_heuristics():
+    from merlin.compiler.schedule import from_design
+
+    design = load_design(DESIGNS / "gemmini/spec")
+    design.software["dataflow"]["families"]["array"] = {
+        "family": "matrix", "organization": "outer_product", "stationary": "out",
+    }
+    design.software["programming"]["hazard_policy"] = "no_hardware_interlock"
+    traits = derive(design)
+    assert {"outer_product", "output_stationary"} <= traits.present
+    assert not {"systolic", "hardware_hazards", "weight_stationary"} & traits.present
+    machine = from_design(design)
+    assert machine.units[0].kind == "spatial"
+    assert machine.hazard_resolution is machine.array_edge is None
