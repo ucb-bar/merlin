@@ -1,6 +1,6 @@
 # Declare sizes, memories and ports
 
-After this page you can write `config.py`: the sizes of a build, its memories, its command port and its RTL names.
+After this page you can write **`config.py`**: the sizes of a build, its memories, its command port and its RTL names.
 
 The snippets come from the bundled Gemmini design, [`config.py`](../../examples/designs/gemmini/spec/config.py). A `...` marks omitted text.
 

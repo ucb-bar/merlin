@@ -8,7 +8,7 @@ eventually emits may still lose cycles. Measure these questions separately.
 `merlin cca screen-panel` checks the exact transformation and checker
 against both command streams. See [collecting matched panels](decide-when-to-measure-a-rewrite.md).
 Its `assessment` groups pre-emission policies by measurement source.
-The RTL section also evaluates the decision to take every modeled
+The **RTL** section also evaluates the decision to take every modeled
 improvement. A lower modeled cycle count is a prediction for that policy.
 
 | Field | Question |
@@ -52,7 +52,7 @@ The [integration test](../../tests/integration/tools/cca/test_frozen_forecast.py
 uses `MERLIN_TEST_PREDICTIONS=$PANEL` and
 `MERLIN_TEST_CYCLE_REPLAYS=$TRIALS:$CONTROLS`.
 
-The two grades have the same seed, input capture, layout, host program,
+The two grades have the same seed, input capture, layout, **host program**,
 harness, counter window and initial memory policy per workload. Every
 command stream matches its ELF. The timings come from the pinned
 cycle-accurate simulator. The reader refuses a missing member or a
@@ -114,7 +114,7 @@ still has to establish when the digest was recorded.
 ## A paired check across three row counts
 
 The Gemmini test used signed PyTorch integer products, capture seed
-29122026, grader seed 0 and the same cold-call harness for all arms.
+29122026, **grader** seed 0 and the same cold-call harness for all arms.
 The nine shapes were disjoint from 100 prior comparison shapes. The
 baseline applied `dense.reuse_operands` and `dense.reuse_array`. The
 second arm added `dense.widen_loads` and the third also applied
@@ -160,7 +160,7 @@ from the nine-shape study.
 
 ## Account for read requests before emission
 
-A wider load can transfer more bytes even when it covers the same elements.
+A wider load can **transfer** more bytes even when it covers the same elements.
 A mover may opt into naturally aligned requests with
 `read_packets=GreedyReads.from_dma(bus)`. For each permitted size $s$ at address
 $a$ with $r$ bytes remaining, the useful payload is

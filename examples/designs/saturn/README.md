@@ -1,6 +1,6 @@
 # Saturn
 
-Two instances of the [RVV](../rvv/README.md) design. The directory holds only [`spec/sys.py`](spec/sys.py) and inherits the six files of its parent.
+Two instances of the [RVV](../rvv/README.md) design. The directory holds only [`spec/sys.py`](spec/sys.py) and inherits the **six files** of its parent.
 
 | System | Vector registers | Datapath | Status |
 |---|---|---|---|

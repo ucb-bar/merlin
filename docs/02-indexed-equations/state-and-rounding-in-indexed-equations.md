@@ -4,7 +4,7 @@ After this page you can describe an instruction that rounds once across two oper
 
 ## One rounding
 
-A fused multiply-add computes `x*y + c` and rounds once. Rounding the product first can give a different answer: for `x = 1 + 2^-23`, `y = 1 - 2^-23` and `c = -1`, the fused result is `-2^-46` and the two-step result is zero. From the bundled Muon design, [`nums.py`](../../examples/designs/muon/spec/nums.py):
+A fused **multiply-add** computes `x*y + c` and rounds once. Rounding the product first can give a different answer: for `x = 1 + 2^-23`, `y = 1 - 2^-23` and `c = -1`, the fused result is `-2^-46` and the two-step result is zero. From the bundled Muon design, [`nums.py`](../../examples/designs/muon/spec/nums.py):
 
 ```python
     t = Axis("thread", cfg.threads)

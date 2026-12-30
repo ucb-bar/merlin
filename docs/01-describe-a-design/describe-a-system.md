@@ -3,7 +3,7 @@
 A system binds engines to cores, names shared hardware and identifies the
 backend for each role. A child can keep the parent's instruction catalog
 and specialize only its geometry. The first selection needs an explicit
-active length, element width and register width. A component with multiple
+active length, element width and **register width**. A component with multiple
 scalable engines also needs the engine name.
 
 [Saturn](../../examples/designs/saturn/spec/sys.py) selects one active slice

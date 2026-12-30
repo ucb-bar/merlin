@@ -1,6 +1,6 @@
 # Variables of the tutorial notebooks
 
-The notebooks under [examples/tutorials](../../examples/tutorials) run without any setting. A few variables point a notebook at something optional: a recorded run to display, a checkout to compare with, a longer variant of a step. After this page you know which notebook reads which variable.
+The [two CPU exercises](../../examples/tutorials/README.md#run-in-google-colab) need no **path overrides**. Several local tutorials require a previous run, an external checkout or a toolchain. Use the [notebook guide](../../examples/tutorials/README.md) to check those prerequisites and the table below to point Merlin to your files.
 
 ## Set a variable for a notebook
 

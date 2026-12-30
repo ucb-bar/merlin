@@ -1,6 +1,6 @@
 # Lint and inspect a design
 
-If you changed a store instruction, how can you tell whether Merlin sees the write? Start in the repository root with the [Gemmini example](../../examples/designs/gemmini/spec/).
+If you changed a **store instruction**, how can you tell whether Merlin sees the write? Start in the repository root with the [Gemmini example](../../examples/designs/gemmini/spec/).
 
 ```sh
 python -m pip install -e '.[spec]'

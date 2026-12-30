@@ -1,6 +1,6 @@
 # Add a hardware counter trace
 
-Modeled activity says what a timing model expects. After this page you can attach a trace from an RTL simulation or a board to the [activity export](export-the-activity-of-a-grade.md), so that claims about real lanes and ports rest on a measurement.
+Modeled activity says what a **timing model** expects. After this page you can attach a trace from an RTL simulation or a board to the [activity export](export-the-activity-of-a-grade.md), so that claims about real lanes and ports rest on a measurement.
 
 ## Attach a trace
 
@@ -8,7 +8,7 @@ Modeled activity says what a timing model expects. After this page you can attac
 merlin agent activity "$VERDICT" --out out/scratch/activity --counter-trace trace.jsonl
 ```
 
-The trace must belong to a program of the verdict: its `elf_sha256` and `scope_sha256` have to match one row of `programs.csv`. The result goes to `independent_traces` in `summary.json`.
+The trace must belong to a program of the **verdict**: its `elf_sha256` and `scope_sha256` have to match one row of `programs.csv`. The result goes to `independent_traces` in `summary.json`.
 
 ## The format
 

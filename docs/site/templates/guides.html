@@ -1,0 +1,81 @@
+{% extends "main.html" %}
+{% block content %}
+{{ super() }}
+<script>
+(() => {
+  const start = document.getElementById("browse-by-task");
+  const end = document.getElementById("glossary");
+  if (!start || !end) return;
+  const filter = document.createElement("div");
+  filter.className = "guide-filter";
+  filter.innerHTML = '<label for="guide-query">Filter guides by title</label>' +
+    '<input id="guide-query" type="search" placeholder="e.g. dispatch, memory, RTL">' +
+    '<span role="status"></span>';
+  start.nextElementSibling.after(filter);
+  const input = filter.querySelector("input");
+  const status = filter.querySelector("span");
+  const sections = [];
+  let section;
+  let chapter;
+  // Use the same headings and links as the Markdown index, including deep links.
+  for (let node = filter.nextElementSibling; node && node !== end;) {
+    const next = node.nextElementSibling;
+    if (node.matches("h2")) {
+      section = { heading: node, chapters: [] };
+      sections.push(section);
+      chapter = null;
+    } else if (section && node.matches("h3")) {
+      const details = document.createElement("details");
+      details.className = "guide-list";
+      details.append(document.createElement("summary"));
+      node.after(details);
+      chapter = { heading: node, details };
+      section.chapters.push(chapter);
+    } else if (chapter) {
+      chapter.details.append(node);
+    }
+    node = next;
+  }
+
+  function update() {
+    const query = input.value.trim().toLowerCase();
+    const matches = node => node.textContent.toLowerCase().includes(query);
+    let count = 0;
+    let found = false;
+    for (const section of sections) {
+      for (const { heading, details } of section.chapters) {
+        const all = matches(heading) || matches(section.heading);
+        let visible = 0;
+        for (const item of details.querySelectorAll("li")) {
+          item.hidden = !all && !matches(item);
+          if (!item.hidden) visible++;
+        }
+        for (const label of details.querySelectorAll("p")) {
+          const list = label.nextElementSibling;
+          label.hidden = list?.matches("ul") && !list.querySelector("li:not([hidden])");
+        }
+        details.firstChild.textContent = visible === 1 ? "1 guide" : visible + " guides";
+        details.open = !!query && visible > 0;
+        details.hidden = !visible;
+        heading.hidden = !all && !visible;
+        found ||= !heading.hidden;
+        count += visible;
+      }
+      section.heading.hidden = section.chapters.every(c => c.heading.hidden);
+    }
+    status.textContent = found && !count ? "Matching chapter below" : count ? count + (count === 1 ? " guide" : " guides") :
+      "No matching guides. Try another term or use site search.";
+  }
+  input.addEventListener("input", update);
+  window.addEventListener("hashchange", () => {
+    const target = document.getElementById(location.hash.slice(1));
+    if (target?.hidden) {
+      input.value = "";
+      update();
+      target.scrollIntoView();
+    }
+  });
+  update();
+})();
+</script>
+{% endblock %}

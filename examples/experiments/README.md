@@ -1,6 +1,6 @@
 # Compiler experiments
 
-Choose one YAML and one design. Each entry in `configurations` runs once per repeat. Use `with` and `without` to change agent tools. Check the compiler profile and feedback separately. Removing the library tool alone leaves the optimized profile’s source files accessible. [Which tools does each author get?](../../docs/11-run-experiments/README.md)
+Choose one YAML and one design. Each entry in `configurations` runs once per repeat. Use `with` and `without` to change agent tools. Check the **compiler profile** and feedback separately. Removing the library tool alone leaves the optimized profile’s source files accessible. [Which tools does each author get?](../../docs/11-run-experiments/README.md)
 
 ## Compare compiler levels
 
@@ -13,7 +13,7 @@ The experiment levels EL1 to EL4 are [defined in the experiments guide](../../do
 | EL3 · RTL facts, replay, scheduling and transformations | [Pilot](pilots/el3-optimizer.yaml) | [Full](full/el3-optimizer.yaml) |
 | EL4 · EL3 plus expert analysis | [Pilot](pilots/el4-experts.yaml) | [Full](full/el4-experts.yaml) |
 
-`cpu_budget: 15` in each file gives an author 15 CPUs. Compare the same repeat across levels before starting the next repeat. The four levels share a grader and score performance as a share of hardware peak. The pilots run each configuration once for quick feedback. Use the full runs to measure repeatability.
+`cpu_budget: 15` in each file gives an author 15 CPUs. Compare the same repeat across levels before starting the next repeat. The four levels share a **grader** and score performance as a share of hardware peak. The pilots run each configuration once for quick feedback. Use the full runs to measure repeatability.
 
 ## Focused pilots
 

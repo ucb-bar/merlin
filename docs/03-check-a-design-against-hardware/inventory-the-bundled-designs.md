@@ -20,7 +20,7 @@ $ jq -c '.gemmini.component.evidence_counts' "$OUT/inventory.json"
 {"equations":11,"issue_effect":2,"numerical_candidates":3,"partial_update":1,"reduction_modes":2,"transition":14}
 ```
 
-Read `availability` first: a disabled form has an encoding and nothing more. `evidence` names the kinds of statement the design makes about the form. The counts overlap, so never add them into a coverage percentage. `--qualify` also replays each case predicate through the encoder and decoder. None of this certifies device execution.
+Read `availability` first: a disabled form has an encoding and nothing more. `evidence` names the kinds of statement the design makes about the form. The counts overlap, so never add them into a coverage percentage. **`--qualify`** also replays each case predicate through the encoder and decoder. None of this certifies device execution.
 
 ## Designs and systems
 

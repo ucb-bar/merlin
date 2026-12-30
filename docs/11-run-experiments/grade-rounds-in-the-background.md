@@ -1,6 +1,6 @@
 # Grade rounds in the background
 
-By default an author waits for the grade of a round before it starts the next one. After this page you can let the author continue while a snapshot is graded, and bound how far it runs ahead.
+By default an author waits for the **grade of a round** before it starts the next one. After this page you can let the author continue while a snapshot is graded, and bound how far it runs ahead.
 
 ## The settings
 

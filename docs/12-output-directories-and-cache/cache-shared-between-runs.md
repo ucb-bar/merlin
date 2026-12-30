@@ -24,11 +24,11 @@ A result is reused only when everything it depends on is unchanged. A capture de
 
 A compiler that takes the placed program, a final grading tier and a run with `--keep` always run again. `MERLIN_OOT_FRESH=1` forces a fresh execution everywhere.
 
-Two edits of a compiler can produce the same executable. With `MERLIN_EXECUTION_RECEIPTS` set to a directory, a development grader reuses the execution of an identical self-checking ELF. Compilation, admission and the checks after execution still run on every snapshot. A timeout is remembered as well: for an hour the same executable is not tried again, and it earns no score. A changed executable runs at once ([execution_receipts.py](../../src/merlin/oot/grading/execution_receipts.py)).
+Two edits of a compiler can produce the same executable. With `MERLIN_EXECUTION_RECEIPTS` set to a directory, a development **grader** reuses the execution of an identical self-checking ELF. Compilation, admission and the checks after execution still run on every snapshot. A timeout is remembered as well: for an hour the same executable is not tried again, and it earns no score. A changed executable runs at once ([execution_receipts.py](../../src/merlin/oot/grading/execution_receipts.py)).
 
 ## Before an experiment starts
 
-The [disk guard](../../src/merlin/common/disk.py) checks the filesystem that will hold the output. Set these values in the environment or in `.env`.
+The [disk guard](../../src/merlin/common/disk.py) checks the filesystem that will hold the output. Set these values in the environment or in **`.env`**.
 
 | Setting | Default | Effect |
 |---|---:|---|

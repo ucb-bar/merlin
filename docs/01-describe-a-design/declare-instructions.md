@@ -3,7 +3,7 @@
 Write each instruction where a reader can see its operands and effect together.
 Use a lane equation for a register operation and a body for a command that
 moves data, changes state or depends on earlier configuration. Keep the
-architectural mnemonic at the declaration. Put bit positions in `isa_encoding.py`.
+architectural mnemonic at the declaration. Put bit positions in **`isa_encoding.py`**.
 
 ## A command
 
@@ -18,7 +18,7 @@ def MVOUT(host: Annotated[Host, last.store], source: Local) -> None:
     host[:] = source
 ```
 
-The two compute commands share a multiply. Only the first reads a new
+The two compute commands share a **multiply**. Only the first reads a new
 weight tile. The retained state and stride are visible at the point of use.
 
 ```python
@@ -50,7 +50,7 @@ sums[:] = block_dot(a.tile(), mesh, scales=scales)
 
 ## Several commands, one behavior
 
-The three Gemmini loads use the same transfer rule with different configuration banks.
+The three Gemmini loads use the same **transfer** rule with different configuration banks.
 
 ```python
         @command.variants(

@@ -6,19 +6,22 @@ With a plan you select optional passes and choose among the alternatives that pl
 
 Every program passes through eight fixed phases ([pipeline](../../src/merlin/compiler/pipeline/__init__.py)). Two of them read the plan: the transform phase runs the passes you name, and placement follows your preferences. Without a plan, Merlin runs no optional pass and takes the largest legal region for each site.
 
-```json
+From the repository root, save this plan and lower the same INT8 model as in [Lower a program](README.md).
+
+```sh
+mkdir -p out
+cat > out/placement-plan.json <<'JSON'
 {"schema": "merlin.plan",
  "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}}],
  "placement": {"units": ["gemmini"], "prefer": "largest",
                "sites": {"matmul_0": "host"}}}
+JSON
+merlin lower tests/fixtures/frontend/int8 \
+  --design examples/designs/gemmini/spec \
+  --plan out/placement-plan.json --check each --out out/placed-host
 ```
 
-This plan runs one layout pass and keeps the first site of the [lowering example](README.md) on the host:
-
-```console
-$ merlin lower tests/fixtures/frontend/int8 --design "$spec" --plan plan.json --out out/placed-host
-forward: {'host': 1, 'gemmini': 2} sites; dispatches {'gemmini': 2}; host ops 128; bit-exact
-```
+The layout pass runs before placement. Open `out/placed-host/forward/placement.json` and find `matmul_0`. Its `placed` field should now say `host`. Check that the summary still ends in **`bit-exact`**.
 
 ## Find the names
 
@@ -26,6 +29,6 @@ forward: {'host': 1, 'gemmini': 2} sites; dispatches {'gemmini': 2}; host ops 12
 
 ## Avoid three mistakes
 
-The cleanup rewrites `scalar.cse` and `scalar.licm` always run, and a plan that names them is invalid. A variant number in `sites` belongs to one bundle and one design, so keep such numbers out of plans you mean to reuse. And when a pass would hide a matrix product from placement, the transform phase declines it: `lowering.json` records the pass as `declined` with the reason. Folding a transpose into the index maps of a product is one such case. Kept explicit, the transpose costs one copy of each element. A product that placement cannot recognize costs every multiply-add on the host.
+The cleanup rewrites `scalar.cse` and `scalar.licm` always run, and a plan that names them is invalid. A variant number in `sites` belongs to one bundle and one design, so keep such numbers out of plans you mean to reuse. And when a pass would hide a **matrix product** from placement, the transform phase declines it: `lowering.json` records the pass as `declined` with the reason. Folding a transpose into the index maps of a product is one such case. Kept explicit, the transpose costs one copy of each element. A product that placement cannot recognize costs every multiply-add on the host.
 
 Next: [Conversion of regions into dispatches](conversion-of-regions-into-dispatches.md)

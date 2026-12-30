@@ -1,6 +1,6 @@
 # Reuse simulations within a run
 
-A development run can share verified work across authors while each proposed compiler still runs on its inputs.
+A development run can share **verified work** across authors while each proposed compiler still runs on its inputs.
 
 ## The setting
 
@@ -10,11 +10,11 @@ stages:
     reuse_executions: true
 ```
 
-With this key a stage stores a receipt for each development simulation under `execution-receipts/` in the run directory.
+With this key a stage stores a receipt for each development simulation under `execution-receipts/` in the **run directory**.
 
 ## What counts as the same
 
-A receipt is reused when the executable, its inputs, the case, the measured scope, the settings of the engine, the timing model and the timeout are all equal. Reuse also needs an engine that:
+A receipt is reused when the executable, its inputs, the case, the measured scope, the settings of the engine, the **timing model** and the timeout are all equal. Reuse also needs an engine that:
 
 - uses the `annotated-spike` driver (`spike-timing` for Gemmini),
 - runs one job per launch, and

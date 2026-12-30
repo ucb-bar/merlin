@@ -3,7 +3,7 @@
 ## A tile equation
 
 [Atlas](../../examples/designs/atlas/spec/isa.py) uses a pair of registers for
-a BF16 tile and one for a packed tile. Both conversions read a retained scale.
+a BF16 tile and one for a packed tile. Both conversions read a **retained scale**.
 
 ```python
 VFP8PACK   = packed_dst.write(lanes("fp8_pack", src, scale), "Scale and pack BF16 to FP8.")

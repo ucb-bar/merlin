@@ -4,7 +4,7 @@ The library holds reusable compiler parts: optimization guidance in `lib/prompts
 
 ## Ask what a design admits
 
-Each part states the hardware traits it requires. A trait is one property of a design, such as a scratchpad or explicit DMA, and Merlin derives it from the [design](../01-describe-a-design/README.md), never from its name:
+Each part states the hardware traits it requires. A trait is one property of a design, such as a **scratchpad** or explicit DMA, and Merlin derives it from the [design](../01-describe-a-design/README.md), never from its name:
 
 ```console
 $ merlin lib transforms examples/designs/gemmini/spec
@@ -37,7 +37,7 @@ The [catalog](../../lib/transformations/catalog.json) binds each pass id to a fu
 
 `requires` lists traits and `needs` the facts of the design that the pass reads, so the pass holds no hardware number of its own. `contract` says when the pass is legal and what it should change. The checkers of some entries are proved in Lean for every input: [Lean proofs](../../src/merlin/verification/proofs/README.md) lists the theorems and what they assume.
 
-A compiler author in a study is offered only the entries with a `transfer` test, which runs the pass unchanged on more than one design. `merlin.library.offered()` returns them.
+A compiler author in a study is offered only the entries with a **`transfer`** test, which runs the pass unchanged on more than one design. `merlin.library.offered()` returns them.
 
 ## Scheduling and pass selection
 

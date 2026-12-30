@@ -1,0 +1,51 @@
+[project]
+site_name = "Merlin"
+site_description = "Build, verify and evaluate compilers for machine learning accelerators with Merlin from UC Berkeley."
+site_url = "https://ucb-bar.github.io/merlin/"
+repo_url = "https://github.com/ucb-bar/merlin"
+repo_name = "ucb-bar/merlin"
+edit_uri = "edit/main/"
+copyright = "UC Berkeley Architecture Research · UCB-BAR"
+extra_css = ["merlin.css"]
+# build.py fills in nav from the chapter reading lists.
+
+[project.theme]
+variant = "modern"
+custom_dir = "templates"
+font = false
+logo = "docs/assets/merlin_transparent.png"
+favicon = "docs/assets/merlin_transparent.png"
+features = [
+  "navigation.tabs",
+  "navigation.tabs.sticky",
+  "navigation.indexes",
+  "navigation.path",
+  "navigation.footer",
+  "navigation.top",
+  "content.code.copy",
+  "content.action.edit",
+  "search.highlight",
+  "toc.follow",
+]
+
+[project.theme.icon]
+repo = "fontawesome/brands/github"
+edit = "lucide/pencil"
+
+[[project.theme.palette]]
+scheme = "default"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+tables = {}
+attr_list = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.superfences = {}

@@ -1,6 +1,6 @@
 # External references of the bundled designs
 
-After this page you can give the optional comparison tests the outside sources they need, and say what each comparison covers.
+After this page you can give the optional **comparison tests** the outside sources they need, and say what each comparison covers.
 
 Four bundled designs are compared with code Merlin did not write. Each test builds its reference from a local checkout at the revision pinned in the design's `provenance/sources.json`: [VTA](../../examples/designs/vta/provenance/sources.json), [Vortex](../../examples/designs/vortex/provenance/sources.json), [Muon](../../examples/designs/muon/provenance/sources.json) and [Radiance](../../examples/designs/radiance/provenance/sources.json).
 
@@ -22,7 +22,7 @@ python -m pytest -q -rs tests/integration/contracts/test_native_streams.py \
   tests/unit/contracts/test_collective_handoffs.py
 ```
 
-A test whose variable is missing is skipped, and `-rs` names it. The C++ reference needs `g++`, the two RTL comparisons `verilator` and `make`, the integer tests `rustc`, `llvm-mc` and the linker, and the issuer test `llvm-objcopy`.
+A test whose variable is missing is skipped, and `-rs` names it. The C++ reference needs `g++`, the two **RTL** comparisons `verilator` and `make`, the integer tests `rustc`, `llvm-mc` and the linker, and the issuer test `llvm-objcopy`.
 
 ## What each reference covers
 

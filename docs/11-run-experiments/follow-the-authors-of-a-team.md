@@ -1,6 +1,6 @@
 # Follow the authors of a team
 
-A team run has a lead, specialists and a merge queue, each with its own records. After this page you can see who worked on what, when it started and what was accepted.
+A team run has a lead, specialists and a **merge queue**, each with its own records. After this page you can see who worked on what, when it started and what was accepted.
 
 ## Where each author writes
 
@@ -11,7 +11,7 @@ A team run has a lead, specialists and a merge queue, each with its own records.
 <run>/stages/<stage>/gen-<g>/recovery/repair/    the repair of the remaining failures
 ```
 
-Every author directory is a run directory of its own, with `rounds/NNN/` holding the brief, the turn, the snapshot and the verdict of each round ([Read the records of a run](read-the-records-of-a-run.md)).
+Every author directory is a run directory of its own, with `rounds/NNN/` holding the brief, the turn, the snapshot and the **verdict** of each round ([Read the records of a run](read-the-records-of-a-run.md)).
 
 ## What `stages.json` says
 

@@ -14,7 +14,7 @@ All three continue the same compiler commit and share one token allowance, which
 
 ## Run them
 
-Set `SEED_RUN` to a run directory that contains `oot.git`, `COMMIT` to the full id of the compiler commit and `INPUTS` to an array of `--input NAME=PATH` arguments. Run the pilots one after the other on the same CPUs:
+Set `SEED_RUN` to a **run directory** that contains `oot.git`, `COMMIT` to the full id of the compiler commit and `INPUTS` to an array of `--input NAME=PATH` arguments. Run the pilots one after the other on the same CPUs:
 
 ```bash
 configs=examples/experiments/pilots

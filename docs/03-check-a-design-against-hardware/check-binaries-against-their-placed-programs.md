@@ -2,7 +2,7 @@
 
 Two archived Gemmini runs use the same ResNet-50 input, weights, quantized
 interface and assignment of work. Both lowering summaries label every
-convolution as scaled. Only one binary applies those scales.
+**convolution** as scaled. Only one binary applies those scales.
 
 ## Replay the dispatch boundary
 

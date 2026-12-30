@@ -28,7 +28,7 @@ domain = ctrl.Matmul(v.I, v.J, v.K, tile=v.DIM, stationary="rhs", offset_limit=O
 resident = domain.resident(LOCAL.backing, left_base=v.A_spad, right_end=v.B_spad_end)
 ```
 
-The two addresses come from the same setup command.
+The two addresses come from the same **setup command**.
 
 ```python
 **self.resident.bind(loop.local.a, loop.local.b),

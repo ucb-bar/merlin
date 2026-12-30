@@ -1,6 +1,6 @@
 # Carry state between program calls
 
-A phase that runs several times usually reads its own previous result, such as the hidden state of a decoder. After this page you can declare such an edge, avoid the copy it costs and control where large constants are placed.
+A phase that runs several times usually reads its own previous result, such as the **hidden state** of a decoder. After this page you can declare such an edge, avoid the copy it costs and control where large constants are placed.
 
 ## Declare the edge
 

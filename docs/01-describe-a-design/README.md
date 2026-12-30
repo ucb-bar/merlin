@@ -2,9 +2,13 @@
 
 Pick an instruction you know. For Gemmini’s `MVOUT`, you might want to know which rows it reads, whether it scales the values, or when the host can use them. Each question takes you to a different part of the design.
 
+[![The six design files feed validation, which supplies the target dialect, tests, scheduling and CCA.](../assets/figures/design.svg)](../assets/figures/design.svg)
+
+*Follow a hardware fact from its source file through validation to the compiler tools that use it.*
+
 ## The six files
 
-A component has six core files under `spec/`. Here is how to follow a store through [Gemmini](../../examples/designs/gemmini/README.md).
+A component has six core files under **`spec/`**. Here is how to follow a store through [Gemmini](../../examples/designs/gemmini/README.md).
 
 | File | What to look for |
 | --- | --- |

@@ -1,17 +1,15 @@
 # Merlin documentation
 
-Merlin builds and evaluates compilers for accelerators. You give it a description of the hardware, called a design, and a captured PyTorch program. It finds the parts of the program the hardware can compute, hands them to an OOT compiler for that hardware, and checks the result against independent references.
+## Start here
 
-```text
-design ──► dialect and tests ─────────┐
-                                      ▼
-PyTorch ──► MLIR ──► placement ──► OOT compiler ───► executable
-                          │           ▲                    │
-                          └─ schedule ┘                    ▼
-expert binary ──► CCA ──► proposed rule             outputs and trace
-```
+- **First run.** [Run Merlin in a browser or with one terminal command](get-started.md). Check the output and trace one placement decision.
+- **Concepts.** [How Merlin turns a model into device calls](how-merlin-works.md) explains the compiler boundary. Look up individual terms in the [glossary](#glossary).
+- **Hands-on tutorials.** [Try two CPU notebooks in Colab](../examples/tutorials/README.md#run-in-google-colab) or [choose a local tutorial](../examples/tutorials/README.md#choose-a-local-tutorial) by its required inputs.
+- **Reference.** Browse [bundled designs](../examples/designs/README.md), [output directories](12-output-directories-and-cache/README.md), [environment variables](13-environment-variables/README.md) and [compiler tests](../tests/README.md).
 
-The [repository README](../README.md) covers installation and a first run. Each page below answers one question. Read a group top to bottom, or jump in. The first part is for whoever describes hardware, the second for whoever writes and runs a compiler.
+## Browse by task
+
+Choose a chapter for an overview or follow an individual guide.
 
 ## Designs and checks
 
@@ -29,11 +27,21 @@ Writing each file:
 - [Design declarations by hardware fact](01-describe-a-design/design-declarations-by-hardware-fact.md): which page states which hardware fact
 - [Declare sizes, memories and ports](01-describe-a-design/declare-sizes-memories-and-ports.md): `config.py`
 - [Declare instruction encodings](01-describe-a-design/declare-instruction-encodings.md): `isa_encoding.py`
+- [Extend an instruction layout](01-describe-a-design/extend-an-instruction-layout.md)
+- [Reuse vector encodings](01-describe-a-design/reuse-vector-encodings.md)
 - [Declare instructions](01-describe-a-design/declare-instructions.md): `isa.py`
+- [Declare vector instructions](01-describe-a-design/declare-vector-instructions.md)
+- [Declare tile instructions](01-describe-a-design/declare-tile-instructions.md)
 - [Declare a sequencer](01-describe-a-design/declare-a-sequencer.md): `isa.py` and `sw.py`
+- [Follow matrix panels through a launch](01-describe-a-design/follow-matrix-panels.md)
+- [Bind scale and codebook transfers](01-describe-a-design/bind-scale-transfers.md)
 - [Declare arithmetic](01-describe-a-design/declare-arithmetic.md): `nums.py`
+- [Declare mixed precision](01-describe-a-design/declare-mixed-precision.md)
+- [Share lookup tables between designs](01-describe-a-design/share-lookup-tables.md)
 - [Declare elementwise mappings](01-describe-a-design/declare-elementwise-mappings.md): `nums.py` and `sw.py`
 - [Declare storage, transfers and timing](01-describe-a-design/declare-storage-transfers-and-timing.md): `sw.py`
+- [Choose a software interface](01-describe-a-design/choose-a-software-interface.md)
+- [Bind an array to its instructions](01-describe-a-design/bind-an-array-to-its-instructions.md)
 - [Declare engines and paths](01-describe-a-design/declare-engines-and-paths.md): `dataflow()` in `sw.py`
 - [Declare vector lanes and thread groups](01-describe-a-design/declare-vector-lanes-and-thread-groups.md): `dataflow()` in `sw.py`
 - [Declare lane arithmetic and mask updates](01-describe-a-design/declare-lane-arithmetic-and-mask-updates.md): `isa.py`
@@ -132,6 +140,8 @@ Writing each file:
 - [Complete device calls asynchronously](10-run-programs/complete-device-calls-asynchronously.md)
 - [Run one binary on several simulators](10-run-programs/run-one-binary-on-several-simulators.md)
 
+## Experiments
+
 ### 11 · [Run experiments](11-run-experiments/README.md)
 
 Set up a study:
@@ -164,6 +174,10 @@ After a run:
 - [Add a hardware counter trace](11-run-experiments/add-a-hardware-counter-trace.md)
 - [Read the results of a study](11-run-experiments/read-the-results-of-a-study.md)
 
+## Reference
+
+[Command reference](commands.md) · [Compiler tests](../tests/README.md)
+
 ### 12 · [Output directories and cache](12-output-directories-and-cache/README.md)
 
 - [Cache shared between runs](12-output-directories-and-cache/cache-shared-between-runs.md)
@@ -185,6 +199,19 @@ After a run:
 ### [Vector figures](figures/README.md)
 
 ## Glossary
+
+The guides use bold terms to connect an idea to the code that implements it. On the documentation site, the same ideas also have a consistent highlight color. For example, `--design` tells Merlin which hardware to model, while `--check each` asks it to verify each transformation.
+
+| Concept | What to look for | Site highlight |
+| --- | --- | --- |
+| **Data movement** | Which bytes move between the host and the device? | Blue |
+| **Storage and reuse** | Which values stay on the device for the next operation? | Sage |
+| **Computation** | Which operation transforms the inputs? | Gold |
+| **Host work and scheduling** | Who starts a command, and what must finish first? | Gray |
+| **Hardware details** | Which instructions, memories and limits does the design declare? | Violet |
+| **Checks** | What evidence shows the program produced the expected output? | Rose |
+
+### Terms
 
 | Term | Meaning |
 |---|---|

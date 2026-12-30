@@ -1,6 +1,6 @@
 # Model of device storage and instructions
 
-The machine is Merlin's model of how much storage a device has and which instructions reach it. After this page you can print it and check it against the RTL.
+The machine is Merlin's model of how much storage a device has and which instructions reach it. After this page you can print it and **check it against the RTL**.
 
 ## Print the declared view
 
@@ -12,7 +12,7 @@ $ merlin design inspect examples/designs/gemmini/spec
                              "banks": 2, "row_bytes": 64, "rows": 1024, ...}}
 ```
 
-These numbers come from the design alone. `rtl_fact` names the RTL memory each one claims to describe.
+These numbers come from the design alone. `rtl_fact` names the **RTL** memory each one claims to describe.
 
 ## Check it against the RTL
 

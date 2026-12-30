@@ -1,7 +1,7 @@
 # Bind an array to its instructions
 
 A mapping binds a numerical equation to instructions and storage.
-The array supplies the tile dimensions, stationary operand and arithmetic.
+The array supplies the **tile dimensions**, stationary operand and arithmetic.
 The row port supplies the instruction steps and readouts.
 
 When migrating a spec, pass a product to `PreloadedRows.mapping` and

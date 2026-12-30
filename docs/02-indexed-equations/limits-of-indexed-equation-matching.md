@@ -8,7 +8,7 @@ Merlin reads the program twice. One reader recognizes selected ATen operators in
 
 ## Rewrites
 
-The search keeps equivalent forms of an expression in one class, as [equality saturation](../04-derive-tests-and-proofs/find-equivalent-forms-by-equality-saturation.md) explains. It removes an identity, swaps the operands of an integer product or sum, collapses a repeated ReLU and composes an exact widened byte product into the reduction that consumes it. A product that wraps at byte width is not composed.
+The search keeps **equivalent forms** of an expression in one class, as [equality saturation](../04-derive-tests-and-proofs/find-equivalent-forms-by-equality-saturation.md) explains. It removes an identity, swaps the operands of an integer product or sum, collapses a repeated ReLU and composes an exact widened byte product into the reduction that consumes it. A product that wraps at byte width is not composed.
 
 It also tries the reduction orders the machine asks for, because for exact integers the order of axes does not change the sum. [`test_indexed_eqsat.py`](../../tests/unit/compiler/test_indexed_eqsat.py) checks that the merge is recorded:
 

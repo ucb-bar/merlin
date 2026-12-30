@@ -1,6 +1,6 @@
 # Declare instruction encodings
 
-Keep the register layout and selectors in `isa_encoding.py`. Put the effects in `isa.py`.
+Keep the **register layout** and selectors in `isa_encoding.py`. Put the effects in `isa.py`.
 
 ## Commands
 
@@ -75,7 +75,7 @@ load = SourceRegisters.selected(
 With `padding = Padding()`, unnamed bits are reserved as zero. Gemmini and
 MX-Gemmini also accept an absent local address in either mesh operand.
 The exception belongs to the mesh layout. It follows `compute` and
-`preload` through extensions and leaves transfer descriptors unchanged.
+`preload` through extensions and leaves **transfer** descriptors unchanged.
 
 ```python
 base = TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)

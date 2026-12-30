@@ -25,7 +25,7 @@ pytest runs with the repository root on its path.
 ## Suites
 
 The [workflow](../.github/workflows/compiler.yml) separates feedback on a change from
-expensive qualification. There is no local commit hook. Documentation-only PRs skip it.
+expensive qualification. There is no local commit hook. Documentation-only PRs skip compiler **verification**. The [documentation workflow](../.github/workflows/pages.yml) builds the site and runs the CPU examples separately.
 
 | Command | When it runs | Scope |
 | --- | --- | --- |

@@ -1,6 +1,6 @@
 # Read the records of a run
 
-A run directory holds more than its results. After this page you can find out what an author consumed, when a grade became available, and whether a number is complete.
+A **run directory** holds more than its results. After this page you can find out what an author consumed, when a grade became available, and whether a number is complete.
 
 ## The files
 

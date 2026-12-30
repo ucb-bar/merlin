@@ -1,6 +1,6 @@
 # Bundled designs
 
-Open a design’s name for a tour of the hardware, or go straight to its `spec/` directory to read the declarations.
+Open a design’s name for a tour of the hardware, or go straight to its **`spec/`** directory to read the declarations.
 
 ## Accelerators
 

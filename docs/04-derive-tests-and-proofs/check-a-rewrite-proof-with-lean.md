@@ -1,6 +1,6 @@
 # Check a rewrite proof with Lean
 
-After this page you can have Lean check the proof behind a rewrite.
+After this page you can have Lean check the **proof** behind a rewrite.
 
 Each rule of [equality saturation](find-equivalent-forms-by-equality-saturation.md) writes `Certificate.lean`. Its status is `emitted` until the Lean kernel has checked it, then `kernel_checked`.
 
@@ -21,7 +21,7 @@ theorem roundEven_mono {x y : Int} (h : x ≤ y) : roundEven x ≤ roundEven y :
 
 From monotonic rounding and bounds that rounding leaves fixed, the six orders follow. A fractional bound breaks the second premise: at a lower bound of 1.5, zero becomes 2 when clamped first and 1 when rounded first.
 
-The row certificate quantifies over the accumulator step, so it holds for per-step rounding too. The convolution certificate decodes the packed reduction index into channel, kernel row and kernel column.
+The row certificate quantifies over the accumulator step, so it holds for per-step rounding too. The **convolution** certificate decodes the packed reduction index into channel, kernel row and kernel column.
 
 The Python matcher and the projection of a program into Lean remain trusted.
 

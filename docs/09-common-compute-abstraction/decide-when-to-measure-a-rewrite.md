@@ -4,7 +4,7 @@
 
 ## Collect two panels
 
-A panel is the result of `merlin cca screen-panel` over a set of shapes, graded before and after one transformation. With `--facts` it also keeps the command costs the model learns from:
+A panel is the result of `merlin cca screen-panel` over a set of shapes, graded before and after one transformation. With **`--facts`** it also keeps the command costs the model learns from:
 
 ```sh
 merlin cca screen-panel --before "$BEFORE" --after "$AFTER" --target "$SPEC" \
@@ -26,7 +26,7 @@ It includes all neighbors tied at the fifth distance. File order cannot
 decide which tied labels enter the estimate. The uncertainty margin is
 the largest absolute leave-one-out error on the training set.
 
-Choose the parity band before examining validation results. The default
+Choose the parity band before examining **validation** results. The default
 is 100 basis points, so a speedup of 1.01× still counts as parity.
 The threshold in log units is the sum of the margin and the log of 1.01.
 For example, when the margin corresponds to a factor of 1.03, a trial needs

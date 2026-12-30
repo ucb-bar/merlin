@@ -1,6 +1,6 @@
 # Check floating-point equations
 
-After this page you can read the reports on BF16 lane operations and mixed-format products, and tell a proof from a sample.
+After this page you can read the reports on BF16 **lane operations** and mixed-format products, and tell a proof from a sample.
 
 Integer equations can be checked exactly. Floating ones mostly cannot. The first line of [`lane_probes.py`](../../src/merlin/testgen/support/lane_probes.py) states the rule the reports follow:
 

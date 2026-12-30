@@ -1,6 +1,6 @@
 # Kodiak
 
-[Saturn](../saturn/README.md) with an outer-product unit (OPU) on two cores. The directory holds only [`spec/sys.py`](spec/sys.py).
+[Saturn](../saturn/README.md) with an **outer-product unit** (OPU) on two cores. The directory holds only [`spec/sys.py`](spec/sys.py).
 
 | Core | Vector | Matrix unit |
 |---|---|---|

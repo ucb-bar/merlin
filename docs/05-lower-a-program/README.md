@@ -4,15 +4,19 @@
 
 ## Run it
 
-The bundle [tests/fixtures/frontend/int8](../../tests/fixtures/frontend/int8/bundle.json) holds one program, `forward`: a convolution followed by two matrix products, quantized to INT8.
+The bundle [tests/fixtures/frontend/int8](../../tests/fixtures/frontend/int8/bundle.json) holds one program, `forward`: a **convolution** followed by two matrix products, quantized to INT8.
 
-```console
-$ spec=examples/designs/gemmini/spec
-$ merlin lower tests/fixtures/frontend/int8 --design "$spec" --check each --stages --out out/placed
-forward: {'gemmini': 3} sites; dispatches {'gemmini': 3}; host ops 82; bit-exact
+From the repository root, after [installing Merlin](../get-started.md#install-merlin), run the following commands. You can also [try the placement notebook](../../examples/tutorials/README.md#run-in-google-colab).
+
+```sh
+spec=examples/designs/gemmini/spec
+merlin lower tests/fixtures/frontend/int8 --design "$spec" \
+  --check each --stages --out out/placed
 ```
 
-A site is an operation where placement decides who computes it. All three went to the unit of the Gemmini example design, each as its own dispatch, and 82 operations stay on the host.
+**`--design`** selects the hardware description that determines which placements are legal. **`--check each`** asks Merlin to compare intermediate programs and the final placement with the original on the supplied inputs. Look for `bit-exact` in the summary.
+
+A **site** is an operation where Merlin decides who computes it. Here the convolution and both matrix products each become a separate Gemmini dispatch. The host runs the surrounding operations.
 
 ## Read the placed program
 

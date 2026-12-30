@@ -11,7 +11,7 @@ spec="$out/filter-vector/spec"
 merlin design match "$spec" "$out/block.pt2" --out "$out/matches.json" --egraph "$out/egraph.mlir"
 ```
 
-`block.pt2` is a convolution followed by ReLU that returns both results. The summary shows what each machine found in it:
+`block.pt2` is a **convolution** followed by ReLU that returns both results. The summary shows what each machine found in it:
 
 ```sh
 $ jq -c 'map_values(.matches.block)' "$out/summary.json"

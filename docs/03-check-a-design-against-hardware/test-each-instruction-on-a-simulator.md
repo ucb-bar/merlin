@@ -9,7 +9,7 @@ python -m merlin.testgen.qualification.suite "$SPEC" --facts "$OUT/facts" \
   --commands --engine "$ENGINE" --check-omissions --out "$OUT/probes"
 ```
 
-Without `--engine` the suite only predicts. It lists open obligations in `obligations.json` and exits nonzero while any remain. Where a form uses registers the design does not bind, the entry names them under `missing_register_bindings`, with the RTL facts to look for under `missing_storage_facts`.
+Without **`--engine`** the suite only predicts. It lists open obligations in `obligations.json` and exits nonzero while any remain. Where a form uses registers the design does not bind, the entry names them under `missing_register_bindings`, with the RTL facts to look for under `missing_storage_facts`.
 
 ## What counts as observed
 

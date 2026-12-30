@@ -18,7 +18,7 @@ load W → A × W → Y           ┌→ A × W → Y
 load W → B × W → Z           └→ B × W → Z
 ```
 
-Both `Y` and `Z` must survive, and the executed commands must show fewer loads of `W`. A compiler can save loads and still lose cycles, for example by waiting after every partial sum, so count the cycles of the whole program too.
+Both `Y` and `Z` must survive, and the executed commands must show fewer loads of `W`. A compiler can save loads and still lose cycles, for example by waiting after every **partial sum**, so count the cycles of the whole program too.
 
 The first question needs two checks: a numerical replay on your inputs, and a rebuilt schedule, which catches reordered effects and swapped results of equal shape.
 
@@ -31,11 +31,13 @@ The first question needs two checks: a numerical replay on your inputs, and a re
 | [Commands](optimize-the-commands-of-one-dispatch.md) | Every load, product, store and [wait](check-the-waits-of-a-schedule.md) of one dispatch | `merlin schedule commands`, `products` |
 | Execution | The commands issued and the cycles | [Replay](../10-run-programs/run-one-binary-on-several-simulators.md) |
 
-[figures/scheduling.tex](../figures/scheduling.tex) draws the flow for one dispatch.
+[![The device compiler emits code for a checked dispatch. The linker joins it to the host program before execution.](../assets/figures/scheduling.svg)](../assets/figures/scheduling.svg)
+
+*Follow the dispatch down the left side. The host keeps its call sites and buffer arguments until link time.*
 
 ## Evidence to require
 
-For one region, test shapes around storage and transfer boundaries and pair the cycles. For a connected group, check every live result and time the complete group. A rule that prefers one schedule for a class of shapes needs paired trials on at least two shapes that differ in a physical extent ([frozen preferences](turn-measurements-into-a-compiler-rule.md)). Whatever the scope, bind the executable, the engine pin, the input and the counter window to the same result.
+For one region, test shapes around storage and **transfer** boundaries and pair the cycles. For a connected group, check every live result and time the complete group. A rule that prefers one schedule for a class of shapes needs paired trials on at least two shapes that differ in a physical extent ([frozen preferences](turn-measurements-into-a-compiler-rule.md)). Whatever the scope, bind the executable, the engine pin, the input and the counter window to the same result.
 
 ## Pages in reading order
 

@@ -1,6 +1,6 @@
 # Variables for study inputs
 
-A study names its inputs by variable: the models an author develops against, the held-out models, the test panels and the reference timings. After this page you can read which inputs a study needs and bind them.
+A study names its inputs by variable: the models an author develops against, the **held-out models**, the test panels and the reference timings. After this page you can read which inputs a study needs and bind them.
 
 ## How a study declares and receives inputs
 
@@ -17,7 +17,7 @@ preparation:
 
 A file name after a variable is the file expected inside the directory you give; `null` takes the path as it is; `false` drops an input that the study inherits. [Write and launch a study](../11-run-experiments/write-and-launch-a-study.md) covers the rest of the file.
 
-`merlin agent prepare` binds each variable, from `--input` first, then the environment, then the root `.env`:
+`merlin agent prepare` binds each variable, from `--input` first, then the environment, then the root **`.env`**:
 
 ```console
 $ merlin agent prepare examples/experiments/pilots/el3-optimizer.yaml --design gemmini

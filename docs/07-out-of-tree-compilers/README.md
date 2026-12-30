@@ -1,6 +1,6 @@
 # Out-of-tree (OOT) compilers
 
-An out-of-tree (OOT) repository holds the compiler for one design: its dialects, the conversions between them, its passes and a manifest that tells Merlin how to call it. After this page you can create one and find your way around.
+An **out-of-tree (OOT) repository** holds the compiler for one design: its dialects, the conversions between them, its passes and a manifest that tells Merlin how to call it. After this page you can create one and find your way around.
 
 ## Create a starter
 
@@ -43,7 +43,7 @@ Merlin runs one command of the manifest on a [placed program](../05-lower-a-prog
 
 ## Prepared artifacts
 
-Before a study, Merlin adds the evidence an author may use: the design and RTL facts, legal dispatch candidates under `experiment/dispatch/`, and tests with reference outputs under `tests/`. `PREPARED.md` is the index of all of it. Keep any existing compiler for the same design outside the preparation, authoring and grading of a fresh experiment. [Notebook 02](../../examples/tutorials/02-experiment-prep.ipynb) runs the preparation.
+Before a study, Merlin adds the evidence an author may use: the design and **RTL** facts, legal dispatch candidates under `experiment/dispatch/`, and tests with reference outputs under `tests/`. `PREPARED.md` is the index of all of it. Keep any existing compiler for the same design outside the preparation, authoring and grading of a fresh experiment. [Notebook 02](../../examples/tutorials/02-experiment-prep.ipynb) runs the preparation.
 
 ## Pages in reading order
 

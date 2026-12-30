@@ -11,13 +11,13 @@ The manifest gives the command under `compiler.compile`. The starter's is:
              "compile": ["{python}", "tools/compile.py", "{input}", "--out", "{out}", "--context", "{context}"]}
 ```
 
-Merlin fills in the placeholders. `{input}` is the [placed program](../05-lower-a-program/README.md). `{context}` is a file Merlin writes for every compile with the quantization recipe, the knob values and the available dispatches.
+Merlin fills in the placeholders. `{input}` is the [placed program](../05-lower-a-program/README.md). `{context}` is a file Merlin writes for every compile with the **quantization** recipe, the knob values and the available dispatches.
 
 `accepts` in the manifest lists the dispatch forms your compiler lowers, such as `dispatch` for a bare product or `dispatch_bias_relu_scale` for one that absorbs the whole quantized epilogue. Merlin hands the compiler no other form ([forms.py](../../src/merlin/oot/repository/forms.py)).
 
 ## The receipt
 
-The compiler writes the IR of each level and a receipt, `compile.json`. This one comes from the [transfer example](../08-compiler-optimizations/count-the-transfers-of-a-dispatch.md), shortened:
+The compiler writes the IR of each level and a receipt, **`compile.json`**. This one comes from the [transfer example](../08-compiler-optimizations/count-the-transfers-of-a-dispatch.md), shortened:
 
 ```json
 {"schema": "merlin.oot.compile",

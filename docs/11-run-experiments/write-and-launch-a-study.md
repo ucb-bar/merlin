@@ -1,6 +1,6 @@
 # Write and launch a study
 
-A study is a YAML file that lists the configurations to compare, the budget and the inputs. After this page you can read one, preview it and launch it.
+A study is a YAML file that lists the configurations to compare, the **budget** and the inputs. After this page you can read one, preview it and launch it.
 
 ## Read a study file
 
@@ -46,6 +46,6 @@ prep=$(merlin agent prepare "$study" --design gemmini --input NAME=PATH)
 merlin agent study "$study" --design gemmini --prepared-inputs "$prep" --plan
 ```
 
-`--plan` checks the study and lists its runs without starting an agent. Remove it to launch. After authoring has stopped, `--evaluate-frozen` grades the promoted revisions on the held-out inputs. The [study guide](../../examples/experiments/README.md) lists all study files. [Configure the grading tiers](configure-the-grading-tiers.md) and [Triage a failed grade](triage-a-failed-grade.md) cover grading and recovery.
+`--plan` checks the study and lists its runs without starting an agent. Remove it to launch. After authoring has stopped, `--evaluate-frozen` grades the promoted revisions on the **held-out inputs**. The [study guide](../../examples/experiments/README.md) lists all study files. [Configure the grading tiers](configure-the-grading-tiers.md) and [Triage a failed grade](triage-a-failed-grade.md) cover grading and recovery.
 
 Next: [Choose a compiler profile](choose-a-compiler-profile.md)

@@ -46,6 +46,6 @@ A runner receives one request per trial ([experiment.py](../../src/merlin/compil
 
 ## What to keep with a result
 
-Keep the runner, the ELF, the engine and its fidelity with every cycle count, and whether the first or the warm call was measured. Without `--dispatch-invocation`, the built-in runner measures the warm call on `cycle-approx` engines and the first call on the others.
+Keep the runner, the ELF, the engine and its fidelity with every cycle count, and whether the first or the warm call was measured. Without `--dispatch-invocation`, the built-in runner measures the warm call on `cycle-approx` engines and the **first call** on the others.
 
 Next: [Measure dispatch candidates](measure-dispatch-candidates.md)

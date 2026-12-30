@@ -4,7 +4,7 @@ A design declares its simulators in `sims/`, and each declaration names the vari
 
 ## Bind the simulators of a design
 
-Each bundled design lists its own variables, with a comment per variable, in a template: [gemmini](../../examples/designs/gemmini/.env.example), [atlas](../../examples/designs/atlas/.env.example), [mx_gemmini](../../examples/designs/mx_gemmini/.env.example). Copy it to `.env` in the same folder and fill it in, or let Merlin search:
+Each bundled design lists its own variables, with a comment per variable, in a template: [gemmini](../../examples/designs/gemmini/.env.example), [atlas](../../examples/designs/atlas/.env.example), [mx_gemmini](../../examples/designs/mx_gemmini/.env.example). Copy it to **`.env`** in the same folder and fill it in, or let Merlin search:
 
 ```console
 $ merlin oot sims --setup --dry-run --design examples/designs/gemmini

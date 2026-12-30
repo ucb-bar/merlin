@@ -18,7 +18,7 @@ accepted S ── apply A ──► S+A ────── grade A ────�
 
 A deferred change gets another merge attempt when the pending chain settles. A failed merge consumes no simulator slot. In fixed allocation, proposals start from the accepted tree and need a new grade whenever that tree advances.
 
-Adaptive grading gives an unmeasured family a first attempt, then considers repairs and measured savings per grader second. Savings use the accepted compiler's application frequencies. Comparisons require the same cases, engine build, workload digest and invocation protocol. Waiting increases priority and repeated rebases reduce it.
+**Adaptive grading** gives an unmeasured family a first attempt, then considers repairs and measured savings per grader second. Savings use the accepted compiler's application frequencies. Comparisons require the same cases, engine build, workload digest and invocation protocol. Waiting increases priority and repeated rebases reduce it.
 
 If a later revision descends from an earlier one, matches its scores and improves at least one case without slowing another, Merlin tries it first. The earlier revision remains available until the newer one lands.
 

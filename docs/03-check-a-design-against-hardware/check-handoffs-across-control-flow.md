@@ -43,7 +43,7 @@ The checker follows branches, switches and nested `scf.if` and `scf.for` regions
 | A loop repeats a whole exchange | Accepted |
 | A loop leaves work outstanding, or control can skip a step | Refused |
 
-Control flow the checker does not understand is refused too, and so are handoff operations no path reaches.
+**Control flow** the checker does not understand is refused too, and so are handoff operations no path reaches.
 
 ## What a pass leaves open
 

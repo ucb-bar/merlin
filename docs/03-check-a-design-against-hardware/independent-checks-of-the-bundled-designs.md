@@ -12,7 +12,7 @@ config.py + isa_encoding.py       widths, storage and wire fields
       independent reference or trace
 ```
 
-Each layer is checked against the one above. Outside evidence enters at the last line: a simulator, an RTL fragment or a reference model.
+Each layer is checked against the one above. Outside evidence enters at the last line: a simulator, an **RTL** fragment or a reference model.
 
 ```sh
 python -m pytest -q -rs tests/integration/contracts

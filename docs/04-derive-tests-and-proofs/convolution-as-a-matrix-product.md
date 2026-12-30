@@ -1,6 +1,6 @@
 # Convolution as a matrix product
 
-After this page you can see how a convolution is checked against a design that only multiplies matrices.
+After this page you can see how a **convolution** is checked against a design that only multiplies matrices.
 
 A convolution is a matrix product over patches. For output position `o` and filter tap `t`, the input coordinate on each spatial axis is `o * stride + t * dilation - padding`, and positions outside the input read zero. One patch per output position gives:
 

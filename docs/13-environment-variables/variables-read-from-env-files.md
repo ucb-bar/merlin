@@ -1,6 +1,6 @@
 # Variables read from .env files
 
-Merlin never loads a `.env` file into the process environment. Each lookup decides for itself whether it also reads the file. After this page you know which variables you can keep in a `.env` file and which you must export.
+Merlin never loads a **`.env`** file into the process environment. Each lookup decides for itself whether it also reads the file. After this page you know which variables you can keep in a `.env` file and which you must export.
 
 ## The lookup order
 

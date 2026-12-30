@@ -6,7 +6,7 @@ The device has one instruction, `PUBLISH`, which writes a span of bytes to the h
 
 ## The six files
 
-Read them in order. Each fact appears once: the transfer in `sw.py` reads the fields `base` and `size` that `isa_encoding.py` declared, and writes `size + 1` host bytes from `base`.
+Read them in order. Each fact appears once: the **transfer** in `sw.py` reads the fields `base` and `size` that `isa_encoding.py` declared, and writes `size + 1` host bytes from `base`.
 
 ### config.py
 

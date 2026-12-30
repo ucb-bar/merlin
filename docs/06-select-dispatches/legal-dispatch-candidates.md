@@ -12,7 +12,7 @@ packed window × filter → INT32 sum → bias → scale and narrow
 possible device exits       raw     biased         scaled
 ```
 
-A later exit saves host work. It is legal only when the device rounds and saturates exactly as the program does.
+A later exit saves **host work**. It is legal only when the device rounds and saturates exactly as the program does.
 
 ## Read a refusal
 
@@ -27,7 +27,7 @@ The `scaled` exit of the product at operation 55 is refused because its consumer
 
 ## What is proved
 
-For a bias, ReLU or scaled exit, Merlin proves the range of the partial sums, the observable uses and exact rounded saturation. For a retained operand it proves a legal insertion point and sufficient storage. A direct convolution needs a verified image window and an OOT compiler that declares `direct_convolution`. A stack of rows or columns needs shared weights or a shared input, and costs packing on the host, so time the packing too.
+For a bias, ReLU or scaled exit, Merlin proves the range of the **partial sums**, the observable uses and exact rounded saturation. For a retained operand it proves a legal insertion point and sufficient storage. A direct convolution needs a verified image window and an OOT compiler that declares `direct_convolution`. A stack of rows or columns needs shared weights or a shared input, and costs packing on the host, so time the packing too.
 
 A dataflow edge between two dispatches does not keep the value on the device. That needs a proof of storage and completion ([connected groups](../08-compiler-optimizations/optimize-across-dispatches.md)).
 

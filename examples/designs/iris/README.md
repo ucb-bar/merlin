@@ -1,6 +1,6 @@
 # Iris
 
-[Saturn](../saturn/README.md) with a matrix extension (VME) on two harts. The directory holds only [`spec/sys.py`](spec/sys.py).
+[Saturn](../saturn/README.md) with a **matrix extension** (VME) on two harts. The directory holds only [`spec/sys.py`](spec/sys.py).
 
 | Hart | Vector | Matrix unit |
 |---|---|---|

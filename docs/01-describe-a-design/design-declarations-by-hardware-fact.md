@@ -1,6 +1,6 @@
 # Design declarations by hardware fact
 
-Suppose the RTL calls a load `LOAD_CMD` and the programmer calls it `MVIN`. Where do both names belong? In Gemmini’s [encoding](../../examples/designs/gemmini/spec/isa_encoding.py), one line ties the two together.
+Suppose the **RTL** calls a load `LOAD_CMD` and the programmer calls it `MVIN`. Where do both names belong? In Gemmini’s [encoding](../../examples/designs/gemmini/spec/isa_encoding.py), one line ties the two together.
 
 ```python
 MVIN = Command(2, load, rtl="LOAD_CMD")

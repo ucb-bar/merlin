@@ -7,7 +7,7 @@ merlin runtime run-elf "$ELF" --target gemmini --engine spike-timing \
   --engine gsim --sha256 "$DIGEST" --out "$RUN/replay"
 ```
 
-`elf-replay.json` records the build identities, correctness and the cycles of each timed engine.
+`elf-replay.json` records the build identities, **correctness** and the cycles of each timed engine.
 
 `merlin runtime trace-grouped-elf` records the commands a grouped call issues and gives no timing. `merlin runtime run-flat` replays a flat program, an image with a load map in place of ELF headers, and checks function only.
 
@@ -39,7 +39,7 @@ SimX estimates with RTLsim on the same kernel image. SimX also identifies
 hot PCs.
 
 VTA FSIM counts operations and bytes. Its timer measures host time. LPN
-estimates cycles from FSIM's instruction trace. TSIM reads the Chisel RTL
+estimates cycles from FSIM's instruction trace. TSIM reads the Chisel **RTL**
 cycle counter. Compare the two on matching timing traces. The Xilinx
 implementation still needs its own timing measurements.
 

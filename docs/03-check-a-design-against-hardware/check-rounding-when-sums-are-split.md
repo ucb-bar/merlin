@@ -2,7 +2,7 @@
 
 A 32-column operand panel does not imply a single rounding step. When
 two adjacent groups share a scale but each updates the accumulator, let
-`p` and `q` be their rounded, scaled partial sums. Let `b` round to BF16.
+`p` and `q` be their rounded, scaled **partial sums**. Let `b` round to BF16.
 
 ```text
 declared continuation   b(b(previous + p) + q)
@@ -72,7 +72,7 @@ moves a single update to the front of each test panel. It keeps the
 original scales and zeroes all remaining codes. A separate pass removes
 that padding and compares both operands and the scales with the source
 in update order. This check assumes zero encodes zero. An index into a
-lookup table would need a different proof.
+lookup table would need a different **proof**.
 
 The generated K=512 case had 171 wrong words when adding 16 returned
 BF16 tiles. Isolating each of 32 updates gave zero wrong words against
@@ -92,7 +92,7 @@ columns exercise all the reduction panels, including the last scale group.
 The archive comes from the authored OOT schedule family. A compiler from
 an agent experiment would need its own export and provenance. The full
 projection uses the upstream test issuer. The two retained compiler objects
-each implement only a pair of output tiles sharing one weight tile.
+each implement only a pair of output tiles sharing one **weight tile**.
 
 | Execution | Scope | Observation |
 |---|---|---|

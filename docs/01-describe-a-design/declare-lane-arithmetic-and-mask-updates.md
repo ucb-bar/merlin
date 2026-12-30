@@ -14,7 +14,7 @@ The bundled Muon and Vortex designs declare their integer arithmetic with one ca
         self.lane_arithmetic(enc, multiply=enc.multiply)
 ```
 
-`lane_arithmetic` applies the RV32 integer equations to each active thread, even in a wider instruction word. Each operation becomes one scalar expression bound to the register or immediate fields of its instruction. An encoding that does not follow RV32 binds an operation directly:
+`lane_arithmetic` applies the RV32 integer equations to each **active thread**, even in a wider instruction word. Each operation becomes one scalar expression bound to the register or immediate fields of its instruction. An encoding that does not follow RV32 binds an operation directly:
 
 ```python
 self.issue.lanes(name, LaneEquation(WordOp.SUB, "z", "x", "y", bits=8))

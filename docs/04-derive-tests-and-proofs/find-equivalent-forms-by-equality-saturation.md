@@ -1,6 +1,6 @@
 # Find equivalent forms by equality saturation
 
-After this page you can run one of Merlin's rewrite rules on a design and read the equivalent forms it found.
+After this page you can run one of Merlin's **rewrite rules** on a design and read the equivalent forms it found.
 
 Equality saturation keeps every equivalent form of an expression in one class instead of replacing one with another. It adds forms until nothing changes or a budget runs out, and only then picks one.
 

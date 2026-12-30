@@ -1,6 +1,6 @@
 # Configure the host code build
 
-An [OOT compiler](../07-out-of-tree-compilers/README.md) tells Merlin how to build host code for its platform in one file, `runtime/host.json`. After this page you can write that file and point Merlin at a toolchain of your own.
+An [OOT compiler](../07-out-of-tree-compilers/README.md) tells Merlin how to build **host code** for its platform in one file, `runtime/host.json`. After this page you can write that file and point Merlin at a toolchain of your own.
 
 ## Options
 
@@ -40,6 +40,6 @@ A file with a toolchain must also set `target_triple` and three keys beside `too
 
 ## Exponentials
 
-The host compiler evaluates an FP32 exponential in FP64 and rounds the result back to FP32 ([host_math.py](../../src/merlin/runtime/host_math.py)). Evaluated in FP32, the result can fall on the other side of a halfway point and move a later quantization by one code.
+The host compiler evaluates an FP32 exponential in FP64 and rounds the result back to FP32 ([host_math.py](../../src/merlin/runtime/host_math.py)). Evaluated in FP32, the result can fall on the other side of a halfway point and move a later **quantization** by one code.
 
 Next: [Generate a static C driver](generate-a-static-c-driver.md)

@@ -1,7 +1,7 @@
 # Declare arithmetic
 
 Use `nums.py` to state where a value rounds or wraps. For an instruction
-that produces a whole tensor, write an [indexed equation](../02-indexed-equations/README.md).
+that produces a **whole tensor**, write an [indexed equation](../02-indexed-equations/README.md).
 
 ## Integer steps
 

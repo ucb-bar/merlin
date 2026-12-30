@@ -1,6 +1,6 @@
 # Variables set for child processes
 
-Merlin starts other programs: grader tiers, the tool server of an agent, the compiler under test, simulators. It tells them what to do through the variables on this page. You do not set them. After this page you can read them in a log and use them in a grader of your own.
+Merlin starts other programs: **grader** tiers, the tool server of an agent, the compiler under test, simulators. It tells them what to do through the variables on this page. You do not set them. After this page you can read them in a log and use them in a grader of your own.
 
 ## What a grader tier receives
 

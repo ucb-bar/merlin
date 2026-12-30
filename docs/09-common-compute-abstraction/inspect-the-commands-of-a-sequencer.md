@@ -1,6 +1,6 @@
 # Inspect the commands of a sequencer
 
-A hardware loop is a controller inside the device that expands one host command into many device instructions. A lift sees only the one command. After this page you can replay the controller's RTL to see the rest.
+A hardware loop is a controller inside the device that expands one host command into many **device instructions**. A lift sees only the one command. After this page you can replay the controller's RTL to see the rest.
 
 ## Replay the controller
 
@@ -15,7 +15,7 @@ Merlin simulates the controller module alone and records every instruction it em
 
 ## Check the order
 
-Compare what the controller issued with what the design says a matrix product needs:
+Compare what the controller issued with what the design says a **matrix product** needs:
 
 ```sh
 python -m merlin.testgen.qualification.controller_order "$SPEC" --facts "$FACTS" \

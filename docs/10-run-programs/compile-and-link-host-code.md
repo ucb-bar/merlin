@@ -1,6 +1,6 @@
 # Compile and link host code
 
-Host code is everything in a program that does not run on the accelerator. After this page you can compile it and link it with device code.
+**Host code** is everything in a program that does not run on the accelerator. After this page you can compile it and link it with device code.
 
 ## Compile and link
 

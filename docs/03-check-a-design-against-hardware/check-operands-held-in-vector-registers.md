@@ -1,6 +1,6 @@
 # Check operands held in vector registers
 
-After this page you can tell when a later write can change an operand a multiply still needs, and run the two tests that compare this with a simulator and with RTL.
+After this page you can tell when a later write can change an operand a **multiply** still needs, and run the two tests that compare this with a simulator and with RTL.
 
 Some matrix units take their operands from vector registers instead of a memory of their own. One multiply then reads each register group over several accepted issues, and the hardware protects a group against writes only while it advertises a pending read. If it stops advertising too early, a younger load can replace the value.
 
@@ -61,6 +61,6 @@ export MERLIN_RISCV_GCC=riscv64-unknown-elf-gcc
 python -m pytest -q -rs tests/integration/contracts/test_matrix_kernel.py
 ```
 
-You need a Spike build with commit logging and an RV64GCV toolchain. The pinned revisions are in the design's [source list](../../examples/designs/kodiak/provenance/sources.json). The test rebuilds the ABI from those sources, so it does not reproduce the deployed header, RTL or cycle counts. Spike has no overlapping writers, so it cannot show the exposure above.
+You need a Spike build with commit logging and an RV64GCV toolchain. The pinned revisions are in the design's [source list](../../examples/designs/kodiak/provenance/sources.json). The test rebuilds the ABI from those sources, so it does not reproduce the deployed header, **RTL** or cycle counts. Spike has no overlapping writers, so it cannot show the exposure above.
 
 Next: [Derive tests and proofs](../04-derive-tests-and-proofs/README.md)

@@ -1,6 +1,6 @@
 # Choose a compiler profile
 
-A compiler profile sets how much of Merlin an author can read and call while it writes the OOT compiler. After this page you can pick the profile for a comparison and say what each one hides.
+A **compiler profile** sets how much of Merlin an author can read and call while it writes the OOT compiler. After this page you can pick the profile for a comparison and say what each one hides.
 
 ## The profiles
 

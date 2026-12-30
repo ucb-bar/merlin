@@ -17,7 +17,7 @@ class Arithmetic:
 ```
 
 The left operand of subtraction is `vs2`. The arithmetic table shares one `bypass=vm`
-across integer, reduction, floating, multiply and extension layouts. Merlin checks the
+across integer, reduction, floating, **multiply** and extension layouts. Merlin checks the
 destination and source order against the word layout. Every selector needs
 an equation.
 

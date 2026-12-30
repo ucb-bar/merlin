@@ -27,6 +27,6 @@ def application() -> Application:
     return Capture.unqualified("rvv", "Only integer vector slices have framework probes.")
 ```
 
-While the checkpoint, dataset or acceptance criteria are open, use `unqualified_model` or one of the shared presets `Capture.resnet50()`, `Capture.tiny_llama()` and `Capture.smolvla()`. A capture exercises the compiler. It cannot establish model quality.
+While the checkpoint, dataset or **acceptance criteria** are open, use `unqualified_model` or one of the shared presets `Capture.resnet50()`, `Capture.tiny_llama()` and `Capture.smolvla()`. A capture exercises the compiler. It cannot establish model quality.
 
 Next: [Describe a system](describe-a-system.md)

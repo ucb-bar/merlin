@@ -2,6 +2,10 @@
 
 Merlin runs an AI coding agent as the author of an [OOT compiler](../07-out-of-tree-compilers/README.md) and grades what it builds. An experiment compares authors that receive different amounts of help. After this page you know the four amounts and can set up a fair comparison.
 
+[![Authors repair and recheck a compiler against public tests before a frozen revision goes to held-out evaluation.](../assets/figures/agent-workflow.svg)](../assets/figures/agent-workflow.svg)
+
+*The author can act on public diagnostics. Held-out tests evaluate the frozen compiler after the repair loop ends.*
+
 ## Experiment levels
 
 An experiment level, EL1 to EL4, is a set of Merlin tools the author may call. Each level adds tools to the one below it (output shortened):
@@ -14,7 +18,7 @@ EL3  Merlin optimizer         design, frontend, oot, circt, development, lower, 
 EL4  Expert analysis          design, frontend, oot, circt, development, lower, schedule, transformations, cca
 ```
 
-At EL1 the author has its own shell, the specification, the public tests, MLIR and LLVM. EL2 adds a generated compiler framework. EL3 adds what an optimizer needs: RTL facts, replay of development cases, lowering, schedule checks and the transformation library. EL4 adds [CCA](../09-common-compute-abstraction/README.md), which compares the author's output with a program written by an expert.
+At EL1 the author has its own shell, the specification, the **public tests**, MLIR and LLVM. EL2 adds a generated compiler framework. EL3 adds what an optimizer needs: RTL facts, replay of development cases, lowering, schedule checks and the transformation library. EL4 adds [CCA](../09-common-compute-abstraction/README.md), which compares the author's output with a program written by an expert.
 
 Every author gets correctness feedback and modeled cycles. No author sees the reference outputs or the held-out programs.
 

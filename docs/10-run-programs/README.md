@@ -23,7 +23,7 @@ gemmini      functional      0  spike                  no         absent
 gemmini      cycle-approx    0  spike-timing           no         absent
 ```
 
-Each row that says `no` is followed by the variable to set. Commands take `--fidelity LEVEL`, which picks the first usable engine of that level, or `--engine NAME`. Modeled cycles are cheap, so use them to rank candidates, and confirm a ranking that matters on a cycle-accurate engine.
+Each row that says `no` is followed by the variable to set. Commands take `--fidelity LEVEL`, which picks the first usable engine of that level, or `--engine NAME`. **Modeled cycles** are cheap, so use them to rank candidates, and confirm a ranking that matters on a cycle-accurate engine.
 
 ## First and warm calls
 
@@ -36,7 +36,7 @@ for mode in first warm; do
 done
 ```
 
-Compare cycles only between measurements of the same mode. A verdict records it under `metrics.invocation_protocol`, and Merlin refuses a qualified baseline that was measured in the other mode.
+Compare cycles only between measurements of the same mode. A **verdict** records it under `metrics.invocation_protocol`, and Merlin refuses a qualified baseline that was measured in the other mode.
 
 ## Beyond a plain run
 

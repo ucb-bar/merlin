@@ -1,6 +1,6 @@
 # RVV
 
-The RISC-V vector instructions that the Saturn, Kodiak and Iris systems share. It is a complete design, six files, that leaves the width of the vector registers open.
+The RISC-V **vector instructions** that the Saturn, Kodiak and Iris systems share. It is a complete design, six files, that leaves the width of the vector registers open.
 
 ```text
 rvv/spec/                  scalable instructions, arithmetic and an active register slice
