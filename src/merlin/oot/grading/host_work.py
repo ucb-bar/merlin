@@ -4,7 +4,8 @@ A compiler can issue the accelerator's commands and still compute on the host: o
 commands still breaks them. The functional Spike log shows the difference. A value is program data when it comes from
 an input, an output or writable memory, or is computed from such a value. Host instructions that compute on program
 data, and host accesses that move it, are counted against the elements the program returns. Addresses, loop counters
-and command operands are not program data, so issuing commands is free.
+and command operands are not program data, so issuing commands is free. A stack slot that no longer holds what the host
+stored there was written by the accelerator, so it holds program data.
 """
 
 import json
@@ -92,12 +93,15 @@ def count(lines, entry, constants, data) -> HostWork:
             constant = within(address, constants) and not within(address, data)
             if not on_stack and not constant:
                 data_bytes += SIZES[access[2]]
+            slot = range(address, address + SIZES[access[2]])
             if access[1].endswith("s"):
                 if on_stack:
-                    spilled.update(dict.fromkeys(range(address, address + SIZES[access[2]]), operands[0] in tainted))
+                    stored = int(record.effects[-1], 16).to_bytes(8, "little")
+                    spilled.update((byte, (value, operands[0] in tainted)) for byte, value in zip(slot, stored))
                 continue
             if on_stack:
-                held = [spilled[byte] for byte in range(address, address + SIZES[access[2]]) if byte in spilled]
+                loaded = int(record.effects[record.effects.index("mem") - 1], 16).to_bytes(16, "little")
+                held = [spilled[byte][1] or spilled[byte][0] != value for byte, value in zip(slot, loaded) if byte in spilled]
                 carries = any(held) if held else address < top
             else:
                 carries = not constant

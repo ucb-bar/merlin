@@ -33,8 +33,8 @@ def work(*steps):
     return count(log(*steps), ENTRY, [(INPUT, TABLE + 0x100)], [(INPUT, INPUT + 0x100)])
 
 
-def load(register, address, op="lw"):
-    return f"{op}      {register}, 0(a0)", f"x15 0x0000000000000001 mem {address:#018x}"
+def load(register, address, op="lw", value=1):
+    return f"{op}      {register}, 0(a0)", f"x15 {value:#018x} mem {address:#018x}"
 
 
 def store(register, address, op="sw"):
@@ -72,7 +72,18 @@ def test_each_half_of_a_stack_slot_holds_what_was_stored_there(source, counted):
     steps = [("c.addi  sp, -16", f"x2 {STACK - 16:#018x}"), load("a5", TABLE, "ld"), store("a5", slot, "sd")]
     if source == INPUT:
         steps += load("a5", INPUT), store("a5", slot + 4)
-    assert work(*steps, load("a5", slot + 4), ("c.addw  a5, a4", "x15 0x0")).arithmetic == counted
+    held = int(source == INPUT)
+    assert work(*steps, load("a5", slot + 4, value=held), ("c.addw  a5, a4", "x15 0x0")).arithmetic == counted
+
+
+@pytest.mark.parametrize("value,counted", [(0, 0), (7, 2), (-7 & 0xFFFFFFFFFFFFFFFF, 2)])
+def test_what_the_accelerator_wrote_over_a_stored_constant_is_data(value, counted):
+    slot = STACK - 8
+    assert work(
+        ("c.addi  sp, -16", f"x2 {STACK - 16:#018x}"), ("c.li    a5, 0", "x15 0x0"),
+        ("sw      a5, 0(a1)", f"mem {slot:#018x} 0x00000000"), ("custom3 a5, a0", ""), load("a5", slot, value=value),
+        ("mulw    a5, a5, a4", "x15 0x2"), ("addw    a5, a5, a4", "x15 0x2"),
+    ).arithmetic == counted
 
 
 def test_a_pointer_that_the_caller_passes_on_its_stack_is_not_data():
