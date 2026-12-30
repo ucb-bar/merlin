@@ -101,6 +101,10 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
         holds = {
             "VLOAD": {"destination": self.links.cycles["VLOAD"]},
             "VSTORE": {"source": self.links.cycles["VSTORE"]},
+            # VectorFSM.scala:195–207,473–481. A write-only fill occupies both
+            # registers for one issue cycle and one beat per row of each register.
+            "VLI_ALL": {"destination": beats + 1},
+            "VLI_ROW": {"destination": beats + 1},
             "VRELU": {"source": beats, "destination": beats + 2},
         }
         for name in ("VADD_BF16", "VSUB_BF16", "VMUL_BF16"):
