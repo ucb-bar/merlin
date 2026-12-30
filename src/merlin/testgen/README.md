@@ -33,6 +33,13 @@ Each curve changes one dimension about a single tile. The K curve crosses the ca
 `sweep.json` records useful and padded MACs, storage, and omitted points. Storage estimates describe residency.
 Measure traffic from execution. Some shapes recur in development, so report these curves separately from unseen grids.
 
+For the small development set use `--emit-timing-witnesses` in place of `--emit-dense-sweep`.
+Where a matrix readout feeds an exact BF16 rectifier, the probe returns the rectified tile.
+If the design also supports the return path and a BF16 seed, the same probe adds a second
+product with different activations and the same weight. It uses the rectified tile as its
+accumulator seed and returns both values. This tests a dependency across three dispatches.
+It does not establish that a feed-forward layer, with its scaling and bias, stays on device.
+
 ## Run a small test
 
 From the repository root, generate inputs and an exact integer reference in `test.json`.

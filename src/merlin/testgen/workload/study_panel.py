@@ -17,7 +17,8 @@ from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_boun
 from merlin.oot.grading.qualify import sites
 from merlin.testgen.workload.applications import declared_capture
 from merlin.testgen.workload.study_geometry import (
-    AXES, dense_probes, fits_probe, landmarks, operand_obligation, rectifier, seeded_probes, shape_probes, tile_grid,
+    AXES, dense_probes, fits_probe, landmarks, operand_obligation, rectifier, returns_seed, seeded_probes,
+    shape_probes, tile_grid,
 )
 from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
 from merlin.testgen.workload.study_report import fx_modules
@@ -366,6 +367,12 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
             continue
         consumer = rectifier(design, mapping, signature)
         for row in _seeded_cases(mapping, signature, probes, precision, phases, oversized, consumer=consumer):
+            if row.get("consumer") and returns_seed(design, mapping, consumer):
+                row["family"] = "matrix-vector-matrix"
+                row["cost"] *= 2
+                m, k, n = row["shape_mkn"]
+                row["padded_storage_bytes"] = _storage((2 * m, k, n), (m, k, n), result_bytes=2)
+                row["covers"].add(f"{mapping}:seed:{consumer}:witness")
             key = f"{row['mapping']}:{'x'.join(map(str, row['shape_mkn']))}"
             candidates[key] = row
             panels[key] = {"cases": [key], "covers": {item.rsplit(":", 1)[0] for item in row["covers"]},

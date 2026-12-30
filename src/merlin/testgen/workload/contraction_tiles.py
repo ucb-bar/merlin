@@ -72,7 +72,7 @@ def captured_contraction(bundle: Bundle | str | Path, program, **selector):
     return CapturedContraction(*source_operands(admitted, program, **selector))
 
 
-def export_tile_case(name, folder, identity, inputs, goldens, *, calls, depth=1, epilogue=None):
+def export_tile_case(name, folder, identity, inputs, goldens, *, calls, depth=1):
     """Export explicit tile calls using ordinal pairs into the physical input tuple.
 
     Shared RHS uses calls such as ((0, 2), (1, 2)); a single tile uses ((0, 1),).
@@ -93,7 +93,7 @@ def export_tile_case(name, folder, identity, inputs, goldens, *, calls, depth=1,
                 result = tile(operands[left], operands[right], *identity)
                 for i in range(1, depth):
                     result = tile(operands[left + i], operands[right + i], *identity, result)
-                return result if epilogue is None else epilogue(result)
+                return result
 
             outputs = tuple(product(left, right) for left, right in calls)
             return outputs[0] if len(outputs) == 1 else outputs

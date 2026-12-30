@@ -9,7 +9,7 @@ from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.interface.tiles import RECIPE_SET, reference_recipe
 from merlin.contracts.dialects.virtual import is_anchored, virtual_tile_signatures
 from merlin.testgen.workload.contraction_tiles import export_tile_case
-from merlin.testgen.workload.study_geometry import fits_probe, rectifier, seeded_probes, tile_grid
+from merlin.testgen.workload.study_geometry import fits_probe, rectifier, returns_seed, seeded_probes, tile_grid
 from merlin.testgen.workload.study_quantization import _logical_inputs
 from merlin.testgen.workload.tile_references import anchored_fp8_tile, ordered_fp8_tile, reference_source, register_tile
 
@@ -52,10 +52,37 @@ def _rectify(value):
     return torch.relu(value.view(torch.int16)).view(torch.bfloat16)
 
 
-def _build(design, cases, root, seed, consumers):
+def _handoff(design, name, folder, identity, mapping, consumer, lhs, rhs, outputs):
+    """Keep the intermediate observable even when the next product consumes it as a seed."""
     import numpy as np
+    import torch
+    from m2m.contract_tile import tile
 
     from merlin.contracts.numerics.elementwise import unary_words
+
+    class Handoff(torch.nn.Module):
+        def forward(self, left, weight, next_left=None):
+            hidden = _rectify(tile(left, weight, *identity))
+            if next_left is None:
+                return hidden
+            return hidden, tile(next_left, weight, *identity, hidden)
+
+    rule = design.software["elementwise_mappings"][consumer]["semantics"]
+    words = unary_words(design.numerics, design.numerics["elementwise"][rule])
+    hidden = np.frombuffer(words, dtype="<u2")[outputs[0]]
+    first, *rest = lhs.split(len(hidden))
+    operands, goldens = (first, rhs, *rest), [hidden]
+    if rest:
+        second, = rest
+        evaluate = anchored_fp8_tile if is_anchored(design, mapping) else ordered_fp8_tile
+        result = evaluate(second, rhs, torch.from_numpy(hidden).view(torch.bfloat16))
+        goldens.append(result.view(torch.uint16).numpy())
+    folder.mkdir(parents=True)
+    torch.export.save(torch.export.export(Handoff().eval(), operands), folder / "program.pt2")
+    return name, folder, operands, goldens
+
+
+def _build(design, cases, root, seed, consumers):
     from merlin.testgen.workload.pytorch_corpus import package_cases
 
     signatures = virtual_tile_signatures(design)
@@ -76,18 +103,20 @@ def _build(design, cases, root, seed, consumers):
     for key, (mapping, shape) in cases.items():
         signature = signatures[mapping]
         m, n, k = signature.mnk
-        lhs, rhs, outputs = _product(design, mapping, signature, shape, [seed, key])
-        if key in consumers:
-            rule = design.software["elementwise_mappings"][consumers[key]]["semantics"]
-            words = unary_words(design.numerics, design.numerics["elementwise"][rule])
-            outputs = [np.frombuffer(words, dtype="<u2")[block] for block in outputs]
+        name = "perf_" + key.replace(":", "_")
+        folder = root / "sources" / name
+        consumer = consumers.get(key)
+        continued = consumer and returns_seed(design, mapping, consumer)
+        lhs, rhs, outputs = _product(design, mapping, signature, (2 * m, k, n) if continued else shape, [seed, key])
+        if consumer:
+            exports.append(_handoff(design, name, folder, identities[mapping], mapping, consumer, lhs, rhs, outputs))
+            continue
         # Bind each source window once. Sharing is by position, never by comparing values.
         left, right = windows(lhs, m, k), windows(rhs, n, k)
         depth = lhs.shape[1] // k
         calls = [(i, len(left) + j) for i in range(0, len(left), depth) for j in range(0, len(right), depth)]
-        name = "perf_" + key.replace(":", "_")
-        exports.append(export_tile_case(name, root / "sources" / name, identities[mapping], left + right, outputs,
-                                        calls=calls, depth=depth, epilogue=_rectify if key in consumers else None))
+        exports.append(export_tile_case(name, folder, identities[mapping], left + right, outputs,
+                                        calls=calls, depth=depth))
     recipe = recipes[0] if len(recipes) == 1 else {"schema": RECIPE_SET, "contracts": recipes}
     reference = references[0] if len(references) == 1 else {"contracts": references}
     return package_cases(design, root, exports, tile_recipe=recipe, cpu_reference=reference,
@@ -118,7 +147,8 @@ def emit_tiles(design, cases, destination, *, seed, consumers=None):
         if key in consumers and (shape != (m, k, n) or not consumers[key]
                                  or consumers[key] != rectifier(design, mapping, signatures[mapping])):
             raise ValueError(f"{key}: no compatible full-tile handoff")
-        counts["perf_" + key.replace(":", "_")] = prod(grid) + int(key in consumers)
+        extra = 1 + int(returns_seed(design, mapping, consumers[key])) if key in consumers else 0
+        counts["perf_" + key.replace(":", "_")] = prod(grid) + extra
     identity = {"design_sha256": design.sha256, "cases": cases, "consumers": consumers, "seed": seed,
                 **software_identity()}
 
@@ -145,9 +175,16 @@ def emit_tiles(design, cases, destination, *, seed, consumers=None):
 
         name = "perf_" + key.replace(":", "_")
         module = ir.parse((root / "lowered" / name / "interface.mlir").read_text())
-        product, lane = dispatches(module)
+        product, lane, *rest = dispatches(module)
         if (not product.is_tile or not lane.is_elementwise or product.mapping != cases[key][0]
                 or lane.mapping != consumer or tuple(lane.call.operands) != tuple(product.call.results)):
             raise ValueError(f"{name}: the selected consumer must read the matrix result directly")
+        if rest:
+            final, = rest
+            if (not final.is_tile or final.mapping != product.mapping or len(final.call.operands) != 3
+                    or final.call.operands[0] is product.call.operands[0]
+                    or final.call.operands[1] is not product.call.operands[1]
+                    or final.call.operands[2] is not lane.call.results[0]):
+                raise ValueError(f"{name}: expected a shared weight and the vector result as seed")
     cache.materialize(root, destination)
     return receipt | {"cache_key": entry.name, "probe_seed": seed}

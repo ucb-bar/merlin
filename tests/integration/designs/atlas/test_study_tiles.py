@@ -61,6 +61,8 @@ def test_matrix_consumer_needs_a_route_and_exact_word_semantics(tmp_path, monkey
     flow = design.software["dataflow"]
     flow["engines"]["vpu"].remove("relu")
     flow["engines"]["vpu"].append("rectify")
+    # Restrict one matrix engine to a one-way route.
+    flow["edges"].remove(["vpu", "tree"])
     report = _report(design)
     selected = [key for key, row in report["performance_candidates"].items() if row.get("consumer") == "rectify"]
     assert len(selected) == 2
@@ -68,9 +70,17 @@ def test_matrix_consumer_needs_a_route_and_exact_word_semantics(tmp_path, monkey
     receipt = emit_kernels(design, report, tmp_path / "mixed")
     for row in receipt["programs"]:
         module = ir.parse((tmp_path / "mixed/lowered" / row["name"] / "interface.mlir").read_text())
-        product, lane = dispatches(module)
+        product, lane, *rest = dispatches(module)
         assert product.is_tile and lane.mapping == "rectify" and lane.call.arguments[0] is product.call.results[0]
         assert row["final_check"] and not row["interface"]["host_ops"]
+        data = load_program(tmp_path / "mixed/bundle", row["name"], io_only=True)
+        if product.mapping in flow["engines"]["tree"]:
+            assert not rest and len(data.goldens) == 1
+        else:
+            final, = rest
+            assert final.call.arguments[1] is product.call.arguments[1]
+            assert final.call.arguments[2] is lane.call.results[0]
+            assert len(data.arguments) == 3 and len(data.goldens) == 2
 
     first, second = virtual_tile_signatures(design).items()
     flow["edges"] = [pair for pair in flow["edges"] if first[0] not in flow["engines"][pair[0]]]

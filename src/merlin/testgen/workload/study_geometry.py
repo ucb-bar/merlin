@@ -90,6 +90,13 @@ def connected_lanes(design, mapping):
             yield name, lane, rule
 
 
+def returns_seed(design, mapping, consumer):
+    """A full-tile consumer can supply a continuation on a declared return path."""
+    from merlin.contracts.dataflow import handoffs
+
+    return bool(handoffs(design.software["dataflow"], {consumer}, {mapping}))
+
+
 def rectifier(design, mapping, signature):
     """Find a connected BF16 lane equivalent to clamping signed words at zero."""
     import numpy as np
