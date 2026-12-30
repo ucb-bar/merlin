@@ -15,6 +15,7 @@ output of each kind. Where that does not fit, :func:`each` follows every number.
 
 import subprocess
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -158,6 +159,12 @@ def program(graph, pairs, functions=None, far=False):
     place = {node: i for i, node in enumerate(needed)}
     show = lambda a: f"#{place[a.at]}" if isinstance(a, Term) else str(a)  # noqa: E731
     uses, found = functions.cut(graph, outputs, far) if functions else ({}, [])
+    # A nonlinear summary is opaque to Lean. The same formula tried on
+    # different domains gets different IDs. Keep unmatched formulas visible
+    # so the judge can instead compare their arithmetic after normalization.
+    matches = Counter(name for _, _, _, _, name in found)
+    shared = {i for i, (_, _, _, seen, name) in enumerate(found)
+              if seen.line is not None or matches[name] > 1}
     for text, low, high, seen, name in found:
         same = f"{seen.line[0]} {seen.line[1]}" if seen.line else f"fn {name}"
         yield f"fn {low} {high} {seen.least} {seen.most} {same}"
@@ -165,7 +172,7 @@ def program(graph, pairs, functions=None, far=False):
         yield "end"
     for node in needed:
         op, args = graph.nodes[node]
-        if node in uses:
+        if node in uses and uses[node][0] in shared:
             function, leaf, body = uses[node]
             yield " ".join(map(str, ("use", function, place[leaf], *(place[n] for n in body))))
         yield f"input {args[0]} {node}" if op == "input" else " ".join([op, *map(show, args)])

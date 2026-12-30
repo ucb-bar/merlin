@@ -415,11 +415,15 @@ def bitwise (o : Bits) (a b : Val) : M Val := do
       if isMask b then return (← mul b a).scale (-1) else
       if isFlag a && isFlag b then mul a b else atom (.bits o a.p b.p)
   | .or =>
-    if apart a b || apart b a then return a.add b else
     if isFlag a && isFlag b then return (a.add b).sub (← mul a b) else atom (.bits o a.p b.p)
   | .xor =>
     if b.lo = -1 ∧ b.hi = -1 then return (Val.const (-1)).sub a else
     if isFlag a && isFlag b then return (a.add b).sub ((← mul a b).scale 2) else atom (.bits o a.p b.p)
+
+/-- Packing the high lanes can set the sign bit. Keep the fields visible to
+    later shifts by wrapping the disjoint sum only after combining them. -/
+def wordOr (a b : Val) : M Val :=
+  if apart a b || apart b a then wrap 64 (a.add b) else bitwise .or a b
 
 def ordered (f : String) (args : List Poly) : List Poly := match args with
   | [a, b] => if f ∈ ["add", "mul", "min", "max", "eq"] ∧ hash b < hash a then [b, a] else [a, b]
@@ -444,7 +448,7 @@ def step (vals : Array Val) : Op → M Val
   | .eq a b => equal (a.val vals) (b.val vals)
   | .ite c a b => choose (c.val vals) (a.val vals) (b.val vals)
   | .and a b => bitwise .and (a.val vals) (b.val vals)
-  | .or a b => bitwise .or (a.val vals) (b.val vals)
+  | .or a b => wordOr (a.val vals) (b.val vals)
   | .xor a b => bitwise .xor (a.val vals) (b.val vals)
   | .call n f args => atom (.call n f (ordered f (args.map fun a => (a.val vals).p)))
   | .test f args => atom (.test f (ordered f (args.map fun a => (a.val vals).p)))

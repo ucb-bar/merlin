@@ -27,6 +27,7 @@ RETURN, ROOM = -1, 1 << 20  # where a run ends; the most stack that a function m
 KEPT = (2, 3, 4, 8, 9, *range(18, 28))  # the registers that a function hands back as it found them
 KEPT_FLOATS = (8, 9, *range(18, 28))
 MSTATUS, UNITS = 0x300, 0x1E600  # the bits that switch on the float, vector and custom units
+FRM, RNE = 0x002, 0  # floating-point rounding mode and round-to-nearest, ties-to-even
 LIMIT, JOIN = 16_000_000, 400  # instructions to run, or to look at for the place where two sides meet
 ANSWERS, ROUNDS = 128, 16  # runs of a function, and of a loop whose end depends on the inputs
 SIZES = {"lb": 1, "lh": 2, "lw": 4, "ld": 8, "lbu": -1, "lhu": -2, "lwu": -4, "sb": 1, "sh": 2, "sw": 4, "sd": 8}
@@ -402,6 +403,11 @@ class Host:
         return to
 
     def do_csr(self, i, pc):
+        # The caller supplies RNE and no accepted instruction changes it.
+        # fsrmi 0 writes only frm. Its rs1 field is an immediate, not a GPR.
+        if i.name == "csrrwi" and i.imm == FRM and i.rs1 == RNE and self.machine.has("f"):
+            self.set(i.rd, RNE)
+            return
         value = self.x[i.rs1]
         if (i.name, i.imm) != ("csrrs", MSTATUS) or type(value) is not int or value & ALL & ~UNITS:
             raise Abstained("uses a control register")
