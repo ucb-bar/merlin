@@ -262,8 +262,8 @@ def test_timeout_keeps_partial_output_and_preserves_observer_report(fake, tmp_pa
     engine = _engine()
     engine.run_one(tools, job, 2)
 
-    assert not job.outcome.passed and job.outcome.cycles is None
-    assert job.outcome.detail == "spike-timing: timed out after 2s"
+    assert job.outcome.passed is None and job.outcome.cycles is None
+    assert "not measured: spike-timing reached the 2s time limit" in job.outcome.detail
     assert job.outcome.profile["timing_complete"] is False and job.outcome.profile["report"] is None
     receipt = json.loads(Path(job.outcome.profile["timeout_receipt"]).read_text())
     assert (receipt["status"], receipt["timeout_s"]) == ("timed_out", 2)

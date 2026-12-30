@@ -59,7 +59,7 @@ def test_a_wrong_epilogue_fails(tmp_path):
     report = execution.run(repo, fidelity="cycle-approx", count=1, seed=2, families=("residual",), max_dim=12,
                            out=tmp_path / "out", timeout_s=300)  # fmt: skip
     (result,) = report.results
-    assert not result.passed and "wrong" in result.detail, result.detail
+    assert not result.passed and "failed output checks" in result.detail, result.detail
 
 
 def test_the_gemmini_fixture_refuses_the_model_families(tmp_path):

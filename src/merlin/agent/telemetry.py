@@ -393,7 +393,7 @@ def summarize(root: Path, *, session_home: Path | None = None, state_file: str =
                     "tool_calls": row.get("tool_calls", {}),
                     "checks": len(checks),
                     "untested": sum((c.get("detail") or "").startswith("not run:") for c in checks),
-                    "correct": sum(c["passed"] for c in checks),
+                    "correct": sum(c["passed"] is True for c in checks),
                     "pending": row.get("pending", False),
                     "grade_s": row.get("grade_s"),
                     "queued_s": row.get("queued_s"),

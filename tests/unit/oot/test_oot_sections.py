@@ -229,3 +229,17 @@ def test_cli_lists_and_writes(bundle, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "4 sections, 3 unique signatures" in out and "capture ok" in out
     assert (tmp_path / "w" / "bundle" / "bundle.json").is_file()
+
+
+def test_a_section_that_was_not_measured_is_not_a_pass(bundle, tmp_path, monkeypatch):
+    repo, sims, seen = _fake_engine(monkeypatch, tmp_path, lambda n: 100)
+    build = execution._build
+
+    def build_one(*args, **kwargs):
+        outcome, job = build(*args, **kwargs)
+        outcome.passed = None if len(seen) == 3 else True
+        return outcome, job
+
+    monkeypatch.setattr(execution, "_build", build_one)
+    result = sections.grade(repo, bundle, out=tmp_path / "graded", sims=sims, jobs=1)
+    assert not result["passed"] and result["counts"] == {"passed": 2, "failed": 0, "not_measured": 1}

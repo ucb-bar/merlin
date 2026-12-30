@@ -36,6 +36,7 @@ The names Merlin reads are `MERLIN_MLIR_OPT`, `MERLIN_MLIR_TRANSLATE`, `MERLIN_O
 | `MERLIN_LAKE` | The `lake` executable. Default: `lake` on `PATH`. |
 | `MERLIN_Z3` | A `z3` executable. A generated proof suite then also checks its finite arithmetic step with it. |
 | `CODEX_HOME` | The Codex configuration folder (default `~/.codex`). Merlin hides the credentials and transcripts in it from a compiler author. |
+| `CLAUDE_CONFIG_DIR` | The Claude Code configuration folder (default `~/.claude`). Merlin hides the credentials and transcripts in it from a compiler author. |
 
 An [OOT compiler](../10-run-programs/configure-the-host-code-build.md#your-own-toolchain) can bring its own toolchain in place of Chipyard's.
 

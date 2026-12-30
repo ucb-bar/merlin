@@ -24,7 +24,8 @@ for every live waiter ahead of it as well, so lower priority numbers are served 
 lowered to the class ``$MERLIN_CPU_PRIORITY_FILE`` names when that file names a lower one. The file is
 read at every request, so whoever owns it can demote (or restore) a running process's future
 requests: an agent run lowers an older snapshot's background grade when a newer one arrives. Waiters
-poll (in-process releases wake them at once).
+poll (in-process releases wake them at once). Only the first waiter of a process reads the queue, because no
+other one there can be served before it.
 
 Nested requests reuse the held slot. A thread that holds a slot and asks for another one runs the
 inner block inside the outer slot without waiting (waiting there could deadlock: every slot held by
@@ -125,7 +126,9 @@ def directory() -> Path | None:
 # ---- one gate: N flock'd slot files and a queue of waiter files ------------------------------------
 
 _wake = threading.Condition()  # releases in this process wake its waiters before the next poll
+_waiting: dict[Path, set[tuple]] = {}  # this process's queued keys by gate, guarded by _wake
 _seq = itertools.count()
+os.register_at_fork(after_in_child=_waiting.clear)  # a forked child has none of these waiters
 
 
 def _try_lock(path: Path) -> int | None:
@@ -231,13 +234,17 @@ class _Gate:
         key, entry = _key(mine), None
         try:
             while True:
-                queue = self.queue()
-                if entry is None:
+                with _wake:
+                    first = all(key <= other for other in _waiting.get(self.root, ()))
+                queue = self.queue() if first else ()
+                if not first:
+                    ahead = self.size
+                elif entry is None:
                     # A newcomer must join the same ordering as queued workers.
                     ahead = sum(n for k, n, _ in queue if k < key)
                 else:
                     ahead = sum(n for _, n, _ in itertools.takewhile(lambda row: row[2] != mine, queue))
-                if ahead + cpus <= self.free():
+                if first and ahead + cpus <= self.free():
                     fds = self.take(cpus, note)
                     if fds is not None:
                         return fds
@@ -245,6 +252,8 @@ class _Gate:
                     raise TimeoutError(f"no {cpus} CPU slot(s) free in {self.root} within {timeout}s")
                 if entry is None:  # queue, then look again: a slot may have been freed meanwhile
                     entry = self.enqueue(mine)
+                    with _wake:
+                        _waiting.setdefault(self.root, set()).add(key)
                     continue
                 with _wake:
                     _wake.wait(POLL_S if ahead < self.size else DEEP_POLL_S)
@@ -252,6 +261,9 @@ class _Gate:
             if entry is not None:
                 entry[0].unlink(missing_ok=True)
                 os.close(entry[1])
+                with _wake:
+                    _waiting[self.root].discard(key)
+                    _wake.notify_all()
 
     def holders(self) -> list[dict]:
         """One row per hold: who (pid), at what priority, for what, and how many slots."""

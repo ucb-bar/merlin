@@ -7,7 +7,8 @@ from pathlib import Path
 
 from xdsl.dialects.arith import ConstantOp
 from xdsl.dialects.builtin import (
-    ArrayAttr, BoolAttr, CompileTimeFixedBitwidthType, DictionaryAttr, IndexType, ModuleOp, NoneAttr, i8,
+    ArrayAttr, BoolAttr, CompileTimeFixedBitwidthType, DictionaryAttr, IndexType, ModuleOp, NoneAttr,
+    TensorType, i8,
 )
 from xdsl.dialects.func import FuncOp, ReturnOp
 from xdsl.dialects.memref import AllocOp, LoadOp, MemRefType, ViewOp
@@ -17,7 +18,7 @@ from xdsl.rewriter import InsertPoint, Rewriter
 from merlin.common.paths import env as config_env
 from merlin.compiler.discovery import discover
 from merlin.compiler.frontend.ir import parse_stage, print_generic
-from merlin.infra.mlir import tensor_to_llvm
+from merlin.infra.mlir import separate_results, tensor_to_llvm
 from merlin.infra.processes import run
 
 from .artifact import assemble_llvm, llvm_tool
@@ -157,7 +158,11 @@ def phase_placement(program, contract, forms):
 
 def compile_host(source, directory, count, timeout, *, profile=HostProfile(), stack_limit=None,
                  entry="forward", destination=None, abi="merlin.c"):
-    """Compile standard MLIR, with the bare-pointer buffer ABI when count is given. Record that ABI by its name."""
+    """Compile standard MLIR, with the bare-pointer buffer ABI when count is given. Record that ABI by its name.
+
+    A program with a result whose size is known only at run time exports MLIR's C wrapper instead. The wrapper takes
+    one pointer to the result descriptors, then one pointer to each argument descriptor.
+    """
     from merlin.compiler.global_opt.host_contraction import HostContractions, block_host_contractions
     from merlin.compiler.global_opt.host_permute import block_host_permutes
     from merlin.compiler.global_opt.host_views import fold_repeated_reads
@@ -166,7 +171,12 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
     from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
     module = parse_stage(source.read_text(), timeout=timeout)
+    signature = next((op.function_type for op in module.ops if isinstance(op, FuncOp) and op.sym_name.data == entry), None)
+    sized = count is not None and signature is not None and any(
+        extent < 0 for kind in signature.outputs if isinstance(kind, TensorType) for extent in kind.get_shape())
     recurrences = lower_tensor_recurrences(module, entry_symbol=entry) if count is not None else 0
+    if sized:
+        entry, count, abi = f"_mlir_ciface_{entry}", 1 + len(signature.inputs), "mlir.ciface"
     rewritten_math = widen_strict_exp(module) + clamp_before_rounding(module)
     contractions = HostContractions()
     blocked = folded = 0
@@ -176,9 +186,11 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
             if changes := fold_repeated_reads(func):
                 folded += changes
                 eliminate_dead(func)
-    if rewritten_math or blocked or folded or recurrences:
+    separated = separate_results(module)
+    if rewritten_math or blocked or folded or recurrences or separated:
         module.verify()
-        rewritten = directory / ("host-rewritten.mlir" if blocked or folded or recurrences else "widened-math.mlir")
+        restructured = blocked or folded or recurrences or separated
+        rewritten = directory / ("host-rewritten.mlir" if restructured else "widened-math.mlir")
         if rewritten == source:
             rewritten = directory / "host-math.mlir"
         rewritten.write_text(ir_text(module))
@@ -188,7 +200,7 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
         source, permutes = block_host_permutes(module, source, directory, profile.data_cache, timeout=timeout)
     llvm = directory / "host.llvm.mlir"
     pipeline = tensor_to_llvm(bare_pointers=True, expand_bf16=profile.expand_bf16, stack_limit=stack_limit,
-                              join_in_place=profile.join_in_place)
+                              join_in_place=profile.join_in_place, sized_results=sized)
     run([llvm_tool("mlir-opt"), source, f"--pass-pipeline={pipeline}", "-o", llvm], timeout=timeout,
         log=directory / "mlir-opt.log")
     if profile.expand_bf16:

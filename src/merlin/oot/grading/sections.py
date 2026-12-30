@@ -445,6 +445,7 @@ def grade(repo: Path, bundle: Path, *, granularity: str = "auto", program: str |
         if o.occurrence == 1:
             by_group[o.group.name] = cycles.get(o.name)
     estimate = compose(found, by_group) if mode == "separate" else _apportion(found, cycles)
+    counted = execution.tally(checks)
     passed = bool(checks) and all(c["passed"] for c in checks) and found.capture.get("ok", False)
     if not found.capture.get("ok", False):
         checks.insert(0, {"name": "capture", "passed": False, "detail": json.dumps(_plain(found.capture))[:2000]})
@@ -452,13 +453,13 @@ def grade(repo: Path, bundle: Path, *, granularity: str = "auto", program: str |
     # else the share ``estimate.coverage.represented.work`` of it.
     extrapolated = sum(seconds.get(o.name, 0) * o.group.multiplicity for o in found.chosen
                        if o.occurrence == 1 and cycles.get(o.name))  # fmt: skip
-    correct = sum(c["passed"] for c in checks)
+    correct = sum(bool(c["passed"]) for c in checks)
     model = f"{found.workload}/{found.format}"
     summary = (f"{model}: {correct}/{len(checks)} {'unique sections' if mode == 'separate' else 'stitched phases'} "
                f"correct on {metrics.get('engine')}; composed estimate {estimate['cycles']} cycles "
-               f"over {estimate['coverage']['represented']['macs']} of the model's MACs")  # fmt: skip
+               f"over {estimate['coverage']['represented']['macs']} of the model's MACs{execution.unmeasured(checks)}")  # fmt: skip
     return {
-        "passed": passed, "summary": summary, "checks": checks, "artifacts": artifacts,
+        "passed": passed, "summary": summary, "checks": checks, **counted, "artifacts": artifacts,
         "metrics": {"cycles": estimate["cycles"], "estimate": estimate, "cycles_by_program": cycles,
                     "seconds_by_program": seconds, "seconds": round(sum(seconds.values()), 2),
                     "extrapolated_whole_model_seconds": round(extrapolated, 1) if mode == "separate" else None,
@@ -546,7 +547,7 @@ def _grade(args) -> int:
         print(json.dumps(_plain(result)) if args.verdict else json.dumps(_plain(result), indent=1))
         return 0 if args.verdict or result["passed"] else 1
     for check in result["checks"]:
-        print(f"{'ok  ' if check['passed'] else 'FAIL'} {check['name']}: {check.get('detail', '')[:160]}")
+        print(f"{'ok  ' if check['passed'] else 'none' if check['passed'] is None else 'FAIL'} {check['name']}: {check.get('detail', '')[:160]}")
     estimate = result["metrics"]["estimate"]
     print(f"\n{result['summary']}")
     print(f"glue: {json.dumps(estimate['glue'])}")
@@ -603,7 +604,7 @@ def register(commands) -> None:
     se.add_argument("--jobs", type=int, help=cli.JOBS_HELP)
     se.add_argument("--timeout", type=float, default=1800.0, help="grade: seconds per compile and per engine run")
     se.add_argument("--isa", help="spike --isa (e.g. rv64gcv for vector code)")
-    se.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
+    se.add_argument("--sandbox", action="store_true", help="compile under bubblewrap ($MERLIN_LOOP_DENY hidden)")
     se.add_argument("--keep", action="store_true", help="grade: keep every section's ELF and captured bytes")
     se.add_argument("--verdict", action="store_true", help="grade: print a grading verdict (JSON)")
     se.set_defaults(func=_sections)

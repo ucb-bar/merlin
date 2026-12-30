@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -62,6 +63,10 @@ class Runner(Protocol):
     cli_version: str | None
 
     def run_turn(self, request: TurnRequest) -> TurnOutcome: ...
+
+    def confined(self, argv: Sequence[str]) -> str:
+        """The output of ``argv``, run in the sandbox of the agent's shell commands. No model takes part."""
+        ...
 
     def close(self) -> None: ...
 

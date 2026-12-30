@@ -291,7 +291,7 @@ def run(text):
     assert result.passed, result.detail
     module.write_text("from merlin.compiler.target.systolic.dense.passes import widen_loads as run\n\n\n"
                       "def run_with_context(text, context):\n    return text\n")
-    assert "Permission denied" in compiled(module="mine").detail
+    assert "No module named" in compiled(module="mine").detail
 
 
 @pytest.mark.parametrize("entry, reason", [

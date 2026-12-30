@@ -44,3 +44,5 @@ at the requested fidelity. Spike checks instruction results, annotated Spike
 estimates cycles, and gsim and Verilator run elaborated RTL. Set the host paths
 in [the environment template](.env.example). See the [source revisions](provenance/sources.json)
 and [how to compare a kernel with expert code](../../../docs/09-common-compute-abstraction/compare-a-binary-with-expert-code.md).
+
+Apply [`libgemmini-rounding.patch`](sims/libgemmini-rounding.patch) in spike-timing's `examples/gemmini` before you run `build.py`. Without it, Spike rounds a scaled result just below a whole number up to the next one, for example 109 times 1/109 to 2, and calls a correct compiler wrong. The RTL returns 1. The digests in `functional.json` and `cycle-approx.json` are of builds without the patch, so repin after the build or pass `--unpinned`.

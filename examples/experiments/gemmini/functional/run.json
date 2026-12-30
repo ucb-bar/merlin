@@ -1,0 +1,62 @@
+{
+  "name": "gemmini-compiler-functional",
+  "task": {
+    "prompt_file": "task.md",
+    "instructions_file": "instructions.md",
+    "paths": {"DESIGN": "../../../designs/gemmini/spec"},
+    "operator_programs_env": "MERLIN_OPERATOR_PROGRAMS"
+  },
+  "loop": "compiler",
+  "compiler": {"hardware_control": "forbidden"},
+  "oot": {
+    "target": "gemmini", "flavor": "xdsl", "input": "merlin.placed", "design_input": "DESIGN", "author_lowering": true,
+    "accepts": ["dispatch", "dispatch_bias", "dispatch_batched"], "levels": ["tile", "isa"]
+  },
+  "experiment": {"level": 2},
+  "codex": {
+    "runner": "exec", "model": "gpt-6.1-sol", "effort": "high", "thread": "continue", "cli_version": "0.179.0", "helpers": 0,
+    "deny_read": ["../../../../../private", "../../../tutorials", "../../../../out/development", "../../../../out/tutorials",
+                  "../../../../out/gemmini-experiment", "../../../../out/design-derivation"]
+  },
+  "budget": {"max_rounds": 10, "min_rounds": 2, "plateau_rounds": 3, "accept_author_stop": false, "round_timeout_s": 7200, "max_wall_s": 7200},
+  "grader": {
+    "snapshot": true,
+    "private_inputs": ["$MERLIN_RTL_FACTS"],
+    "operator_draw_env": "MERLIN_FRESH_OPERATOR_PROGRAMS",
+    "tiers": [
+      {"name": "format", "timeout_s": 120,
+       "argv": ["{python}", "-m", "merlin.oot", "check", "--input", "merlin.placed", "--verdict", "--forbid", "three_panels", "--forbid", "partial_tiles", "--forbid", "declared_workload"]},
+      {"name": "probe", "timeout_s": 900,
+       "argv": ["{python}", "-m", "merlin.oot", "probe", "--verdict", "--count", "6", "--families", "matmul,matmul_chain,dispatch_batched", "--sandbox"]},
+      {"name": "offload", "timeout_s": 900,
+       "argv": ["{python}", "-m", "merlin.oot", "offload", "--verdict", "--count", "3", "--families", "matmul,matmul_chain,dispatch_batched", "--max-dim", "16", "--timeout", "240", "--sandbox"]},
+      {"name": "regions", "gate_group": "coverage", "timeout_s": 1800,
+       "argv": ["{python}", "-m", "merlin.oot", "run", "--verdict", "--fidelity", "functional", "--count", "30", "--families", "dispatch_region", "--max-dim", "40", "--timeout", "240", "--sandbox"]},
+      {"name": "regions-offload", "gate_group": "coverage", "timeout_s": 1800,
+       "argv": ["{python}", "-m", "merlin.oot", "offload", "--verdict", "--count", "24", "--families", "dispatch_region", "--max-dim", "40", "--timeout", "240", "--sandbox"]},
+      {"name": "operators", "timeout_s": 1800, "gate_group": "coverage",
+       "argv": ["{python}", "-m", "merlin.oot", "qualify", "--verdict", "--whole-phase", "--fidelity", "functional", "--bundle-env", "MERLIN_OPERATOR_PROGRAMS", "--limit-host-work", "--limit-code-growth", "--exact-float", "--timeout", "600", "--sandbox"]},
+      {"name": "families", "gate_group": "coverage", "timeout_s": 1800,
+       "argv": ["{python}", "-m", "merlin.oot", "run", "--verdict", "--fidelity", "functional", "--count", "10", "--families", "conv,residual,pool,fc,block", "--max-dim", "32", "--timeout", "240", "--sandbox"]},
+      {"name": "public-phase", "gate_group": "coverage", "cwd": "../../../../tests/fixtures/frontend/int8", "timeout_s": 1200,
+       "argv": ["{python}", "-m", "merlin.oot", "qualify", "--bundle", ".", "--whole-phase", "--verdict", "--fidelity", "functional", "--timeout", "900", "--sandbox"]},
+      {"name": "rtl", "timeout_s": 2400,
+       "argv": ["{python}", "-m", "merlin.oot", "run", "--verdict", "--fidelity", "cycle-accurate", "--count", "4", "--families", "matmul,matmul_chain,dispatch_region", "--max-dim", "20", "--timeout", "900", "--sandbox"]},
+      {"name": "operators-rtl", "timeout_s": 10800,
+       "argv": ["{python}", "-m", "merlin.oot", "qualify", "--verdict", "--whole-phase", "--fidelity", "cycle-accurate", "--bundle-env", "MERLIN_OPERATOR_PROGRAMS", "--max-macs", "300000", "--exact-float", "--timeout", "5400", "--sandbox"]},
+      {"name": "probe-final", "final": true, "timeout_s": 3600,
+       "argv": ["{python}", "-m", "merlin.oot", "probe", "--verdict", "--count", "32", "--families", "matmul,matmul_bias,matmul_chain,dispatch_batched", "--sandbox"]},
+      {"name": "offload-final", "final": true, "timeout_s": 3600,
+       "argv": ["{python}", "-m", "merlin.oot", "offload", "--verdict", "--count", "20", "--families", "matmul,matmul_bias,matmul_chain,dispatch_batched,dispatch_region", "--max-dim", "40", "--timeout", "240", "--sandbox"]},
+      {"name": "regions-final", "final": true, "timeout_s": 3600,
+       "argv": ["{python}", "-m", "merlin.oot", "run", "--verdict", "--fidelity", "functional", "--count", "60", "--families", "dispatch_region", "--max-dim", "48", "--timeout", "240", "--sandbox"]},
+      {"name": "rtl-final", "final": true, "timeout_s": 5400,
+       "argv": ["{python}", "-m", "merlin.oot", "run", "--verdict", "--fidelity", "cycle-accurate", "--count", "8", "--families", "matmul,matmul_bias,matmul_chain,residual,dispatch_region", "--max-dim", "24", "--timeout", "900", "--sandbox"]},
+      {"name": "operators-fresh", "final": true, "timeout_s": 3600,
+       "argv": ["{python}", "-m", "merlin.oot", "qualify", "--verdict", "--whole-phase", "--fidelity", "functional", "--bundle-env", "MERLIN_FRESH_OPERATOR_PROGRAMS", "--limit-host-work", "--limit-code-growth", "--exact-float", "--timeout", "600", "--sandbox"]}
+    ]
+  },
+  "stages": [
+    {"name": "functional", "tiers": ["format", "probe", "offload", "regions", "regions-offload", "operators", "families", "public-phase", "rtl", "operators-rtl"]}
+  ]
+}

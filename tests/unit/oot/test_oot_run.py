@@ -484,12 +484,12 @@ assert len(list(GemminiIsa.operations)) == 30
     subprocess.run([sys.executable, "-c", code], cwd=repo / "tools", check=True)
     phase_tiers = [t for t in config.tiers if "--whole-phase" in t.argv]
     assert {t.final for t in phase_tiers} == {True, False}
-    public = next(t for t in phase_tiers if not t.final)
+    public = next(t for t in phase_tiers if t.name == "public-phase")
     assert (public.cwd / public.argv[public.argv.index("--bundle") + 1] / "bundle.json").is_file()
     for tier in config.tiers:
         if "run" in tier.argv or "probe" in tier.argv:
             families = tier.argv[tier.argv.index("--families") + 1].split(",")
-            assert set(families) <= set(probe.PROGRAMS)
+            assert set(families) <= {*probe.PROGRAMS, *oot.accepts, "dispatch_region"}
             # A tier of product programs grades the connected case; the model's families are their own tiers.
             assert "matmul_chain" in families or not any(f.startswith("matmul") for f in families)
 
@@ -558,6 +558,26 @@ def test_the_costliest_programs_start_first_and_results_keep_their_order(monkeyp
     (staging / "outcome.json").write_text(json.dumps({"seconds": 4.0}))
     cache.publish("runs", cache.key(programs[2].name, {"x": 1}), staging, move=True)
     assert execution.expected_costs(programs) == [9.0, 1.0, 4.0]  # history for all: the seconds they took
+
+
+def test_forked_workers_run_at_once_and_only_their_results_come_back(monkeypatch):
+    import multiprocessing
+
+    monkeypatch.setattr(execution, "_can_fork", lambda: True)
+    here, meet = [], multiprocessing.get_context("fork").Barrier(2)
+
+    def work(item):
+        here.append(item)
+        meet.wait(20)  # passes only if two items run at once
+        if item == 9:
+            raise ValueError("nine")
+        return item * 10, os.getpid()
+
+    results = execution.ordered(work, [1, 5, 3, 4], 2, processes=True)
+    assert [value for value, _ in results] == [10, 50, 30, 40] and here == []
+    assert len({pid for _, pid in results} - {os.getpid()}) == 2
+    with pytest.raises(ValueError, match="nine"):
+        execution.ordered(work, [1, 9], 2, processes=True)
 
 
 def test_a_run_compiles_in_a_cpu_slot_and_simulates_under_the_engine_cap(tmp_path, monkeypatch):
@@ -717,3 +737,24 @@ def test_proof_follows_only_the_original_parameter_permutation(tmp_path):
     path.write_text(json.dumps(lowering))
     with pytest.raises(ValueError, match="do not match"):
         panel._proof_source(program, tmp_path)
+
+
+@pytest.mark.parametrize("name", ["abi.py", "rv64_libc.c", "memref_copy.c", "bf16.c", "errno.c"])
+def test_a_changed_harness_file_runs_every_program_again(tmp_path, monkeypatch, name):
+    from types import SimpleNamespace
+
+    monkeypatch.delenv(execution.FRESH_ENV, raising=False)
+    monkeypatch.delenv("MERLIN_FINAL", raising=False)
+    monkeypatch.delenv("MERLIN_FROZEN_EVALUATION", raising=False)
+    monkeypatch.setattr(execution.HostProfile, "load", lambda _: execution.HostProfile())
+    manifest = SimpleNamespace(compile=[], build=[], target="toy")
+    report = execution.RunReport("local", 0)
+    report.engine_build = {"pinned": True}
+
+    def identity():
+        return execution._identity(tmp_path, manifest, report, SimpleNamespace(), None, batch=1)
+
+    before, sha256 = identity(), execution.cache.sha256
+    assert before is not None and before == identity()
+    monkeypatch.setattr(execution.cache, "sha256", lambda path: "changed" if Path(path).name == name else sha256(path))
+    assert identity() != before

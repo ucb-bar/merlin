@@ -19,7 +19,7 @@ def _run(args):
     options = {"repeats": repeats, "design": args.design, "engine": args.engine,
                "fidelity": args.fidelity, "timeout_s": args.timeout, "argument_layout": args.argument_layout,
                "authored_elements": frozenset(args.element),
-               "rotate_feedback": args.rotate_feedback, "inputs": _session_arrays(args.input),
+               "rotate_feedback": args.rotate_feedback, "unpinned": args.unpinned, "inputs": _session_arrays(args.input),
                "input_sequences": _session_arrays(args.input_sequence)}
     if hasattr(args, "repo"):
         run_oot_session(args.repo, args.bundle, args.out, **options)
@@ -118,6 +118,8 @@ def _session_options(parser, *, design_required):
     select = parser.add_mutually_exclusive_group()
     select.add_argument("--engine")
     select.add_argument("--fidelity")
+    parser.add_argument("--unpinned", action="store_true",
+                        help="accept a simulator build that differs from the design's pinned one")
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--argument-layout", choices=("auto", "near", "far"), default="auto",
                         help="use the built-in RV64 near or far argument layout (auto selects for large images)")

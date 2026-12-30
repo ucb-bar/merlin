@@ -37,6 +37,10 @@ The fresh feedback pilot includes the cost of building the compiler. The frozen 
 
 Roofline feedback shows both the gap at current demand and the point where reducing one demand would shift the bottleneck. Required traffic can make that point unreachable. Compare elapsed cycles at fixed inputs and warmup even when the percentage of the roofline falls.
 
+## Generate a functionally correct compiler
+
+The [Gemmini functional run](gemmini/functional/README.md) derives its tests from the design and grades correctness and placement without timing. It is a run configuration for `merlin agent run`, not a study.
+
 ## Team experiments
 
 These four-hour development studies use a qualified baseline by default. Choose [one staged compiler](full/el3-no-cca.yaml), [early team tuning](full/el3-team-no-cca.yaml), [fixed](full/el3-fixed-allocation.yaml) or [adaptive](full/el3-adaptive-allocation.yaml) specialist assignments. [Incremental tools](full/el3-add-tools.yaml) tests scheduling, library access and CCA in sequence.

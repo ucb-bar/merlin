@@ -275,7 +275,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, count, see
 
     def decorate(index: int, result: dict) -> dict:
         """A version's run verdict as ``qualify`` prints it: the model, its sites, and what was skipped."""
-        lane = lanes[index]
+        lane, note = lanes[index], execution.unmeasured(result["checks"])
         if refusals[index]:
             result["checks"].append({"name": "quantization", "passed": False, "detail": "; ".join(refusals[index])})
             result["passed"] = False
@@ -286,9 +286,9 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, count, see
             result["passed"] = False
         result["metrics"] |= {"model": model, "bundle_sha256": digest, "sites_total": len(found),
                               "sites_eligible": eligible, "sites_chosen": len(chosen), "max_macs": max_macs}  # fmt: skip
-        correct = sum(r.passed for r in lane.report.results)
+        correct = result["counts"]["passed"]
         result["summary"] = (f"{model}: {correct}/{len(chosen)} contraction sites correct on {choice.engine.name} "
-                             f"(seed {seed}; {len(found)} sites, {eligible} eligible)")  # fmt: skip
+                             f"(seed {seed}; {len(found)} sites, {eligible} eligible){note}")  # fmt: skip
         if lane.report.build_error:
             result["summary"] = f"{model}: build failed"
         return result | {"skipped": skipped, "out": str(lane.out), "results": [asdict(r) for r in lane.report.results]}

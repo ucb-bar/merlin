@@ -104,8 +104,10 @@ def grade(repo, panel, sims, out, *, design, baseline=None, timeout=300):
                 result.passed, result.detail = False, "the timed program issued no accelerator commands"
         results[name] = asdict(result) | {"engine": choice.engine.name, "engine_build": choice.engine_build}
     checks = [{"name": name, "passed": row["passed"], "detail": row["detail"]} for name, row in results.items()]
-    count = sum(row["passed"] for row in checks)
-    verdict = {"passed": count == len(checks), "summary": f"{count}/{len(checks)} RV64 cases exact and timed",
+    found = run.tally(checks)
+    count = found["counts"]["passed"]
+    verdict = {"passed": count == len(checks), **found,
+               "summary": f"{count}/{len(checks)} RV64 cases exact and timed{run.unmeasured(checks)}",
                "checks": checks, "cases": results, "panel_sha256": sha256_file(panel),
                "metrics": {"cycles_by_program": {name: row["cycles"] if row["passed"] else None
                                                  for name, row in results.items()},

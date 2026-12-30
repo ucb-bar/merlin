@@ -1,5 +1,8 @@
 """Prompts live in files; each role is told about exactly the tools it is granted."""
 
+import shutil
+from pathlib import Path
+
 import pytest
 
 from merlin import library
@@ -7,6 +10,8 @@ from merlin.agent import prompts
 from merlin.agent.experiments import resolve
 from merlin.agent.nodes.tools import TOOLS, Transport
 from merlin.agent.subagents import AUTHOR, REVIEWER, ROLES
+
+EXPERIMENTS = Path(__file__).resolve().parents[3] / "examples/experiments/gemmini/functional"
 
 
 def test_every_role_and_every_merlin_tool_has_its_prompt_file():
@@ -62,6 +67,18 @@ def test_doctor_checks_the_local_mechanisms(tmp_path):
     assert "GRADE" in names["cpu allowance"].detail and "MERLIN_CPU_PRIORITY" in names["cpu allowance"].detail
 
 
+def test_an_input_that_the_author_cannot_read_in_full_is_a_problem(tmp_path):
+    from merlin.agent.architect import input_problem
+
+    spec = tmp_path / "design/spec"
+    spec.mkdir(parents=True)
+    assert input_problem(spec, (tmp_path / "other",), "exec") is None
+    assert "is hidden by" in input_problem(spec, (tmp_path / "design",), "exec")
+    assert "does not exist" in input_problem(tmp_path / "missing", (), "exec")
+    assert "which is hidden" in input_problem(tmp_path, (spec,), "claude")
+    assert input_problem(tmp_path, (spec,), "exec") is None
+
+
 def test_doctor_proves_the_helper_setting_and_the_cli_pin(tmp_path):
     import sys
 
@@ -86,3 +103,12 @@ def test_doctor_proves_the_helper_setting_and_the_cli_pin(tmp_path):
     assert doctor._cli_version(CodexSettings(command=command, cli_version="0.167.1")).status == "ok"
     assert doctor._cli_version(CodexSettings(command=command, cli_version="0.170.0")).status == "fail"
     assert doctor._cli_version(CodexSettings(command=command)).status == "info"
+
+
+@pytest.mark.parametrize("config,status", [("run-claude.json", "skip"), ("run.json", "fail")])
+def test_doctor_asks_for_the_codex_cli_only_if_the_run_uses_it(monkeypatch, config, status):
+    from merlin.agent import doctor
+
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *rest: None if name == "codex" else which(name, *rest))
+    assert {check.name: check for check in doctor.run(EXPERIMENTS / config)}["codex CLI"].status == status

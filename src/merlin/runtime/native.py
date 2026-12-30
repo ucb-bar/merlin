@@ -25,7 +25,7 @@ from merlin.oot.grading import forbidden
 from merlin.oot.repository import driver, hooks
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import PLACED_INPUTS, load
-from merlin.runtime.toolchain import Tools, host_link_inputs
+from merlin.runtime.toolchain import DEVICE_LIBRARIES, Tools, host_link_inputs
 
 from .abi import signature
 from .packing import fold_weight_concats
@@ -169,17 +169,20 @@ def _session_timing(out, outcome, elf_sha256):
 
 def run_host_session(bundle, out, *, design, repeats=None, inputs=None, engine=None, fidelity=None, timeout_s=600,
                      argument_layout="auto", input_sequences=None, rotate_feedback=False,
-                     authored_elements=frozenset()):
-    """Link a captured CPU session without an accelerator compiler."""
+                     authored_elements=frozenset(), sims=None, unpinned=False):
+    """Link a captured CPU session without an accelerator compiler, and run it without the accelerator.
+
+    A result whose size only the running program knows is returned at that size.
+    """
     return run_oot_session(None, bundle, out, design=design, repeats=repeats, inputs=inputs,
                            engine=engine, fidelity=fidelity, timeout_s=timeout_s, argument_layout=argument_layout,
                            input_sequences=input_sequences, rotate_feedback=rotate_feedback,
-                           authored_elements=authored_elements)
+                           authored_elements=authored_elements, sims=sims, unpinned=unpinned)
 
 
 def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None, engine=None, fidelity=None,
                     timeout_s=600.0, authored_elements=frozenset(), dialects=(), storage_type=None,
-                    argument_layout="auto", input_sequences=None, rotate_feedback=False):
+                    argument_layout="auto", input_sequences=None, rotate_feedback=False, sims=None, unpinned=False):
     """Compile, link and run one session on its declared engine; return the last phase's output arrays.
 
     `inputs[(phase_name, input_ordinal)]` supplies new external inputs, including initial recurrent
@@ -189,6 +192,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     directory must be fresh and retains the IR, compile records, ELF, engine output and result NPZ.
     `authored_elements`, `dialects` and `storage_type` carry the provider's authored IR contract.
     The built-in RV64 runtime can place large immutable arguments outside the code's direct address range.
+    `sims` and `unpinned` select the simulator as `merlin oot run` does.
     Set `rotate_feedback` to alternate disjoint buffers when recurrent input and output ports permit it.
     """
     repo = Path(repo).resolve() if repo is not None else None
@@ -227,9 +231,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     if tools.native is not None and argument_layout == "far":
         raise ValueError("far session arguments require the built-in RV64 linker and startup")
     target = manifest.target if manifest is not None else contract.name
-    choice = select(target, engine=engine, fidelity=fidelity, tools=tools,
+    choice = select(target, engine=engine, fidelity=fidelity, tools=tools, sims=sims, unpinned=unpinned,
                     design=design.parent if design is not None else None)
-    runner = choice.engine
     plan = resolve(repo) if manifest is not None else None
     policy = forbidden.load(target, design) if manifest is not None else None
     out.mkdir(parents=True, exist_ok=False)
@@ -252,7 +255,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         if manifest is not None and manifest.build and (report is None or any(
                 row["forms"] for row in report["programs"].values())):
             _run_driver(manifest.build, repo, {}, timeout_s, env)
-        prepared = prepare(admitted, elements=authored_elements, verify_tiles=verify_tiles, storage_type=storage_type)
+        prepared = prepare(admitted, elements=authored_elements, verify_tiles=verify_tiles, storage_type=storage_type,
+                           dynamic_sizes=manifest is None)
         for i, program in enumerate(prepared):
             phase = out / f"phase-{i}"
             compiled = phase / "compile"
@@ -339,7 +343,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
         else:
             link_inputs = host_profile.device_link_inputs
             if link_inputs is None:
-                link_inputs = ("-lgcc",) if tools.native is None else ()
+                link_inputs = DEVICE_LIBRARIES if tools.native is None else ()
         session = link_compiled_session(admitted, phases, out, tools=tools, repeats=repeats, inputs=inputs,
                                         input_sequences=input_sequences, storage_type=storage_type,
                                         argument_layout=argument_layout, link_inputs=link_inputs,
@@ -350,6 +354,7 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     if problem := forbidden.check_binary(elf, policy, timeout_s=timeout_s):
         raise ValueError(f"{forbidden.CODE}: {problem}")
     outcome = Outcome("session", "session", {}, False)
+    runner = choice.engine if manifest is not None else choice.engine.without_extension()
     with runner.hold(label="execute OOT graph"):
         runner.execute(tools, [Job(elf, out, target, outcome)], timeout_s)
     if not outcome.passed:

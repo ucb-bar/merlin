@@ -95,7 +95,7 @@ def execute(job, choice, tools, timeout_s, root, policy, *, priority=None):
                     event.update(
                         status="timeout_backoff", retry_at=data["at"] + RETRY_AFTER_S
                     )
-                    outcome.passed, outcome.cycles = False, None
+                    outcome.passed, outcome.cycles = None, None
                     outcome.detail = f"{engine.name}: identical ELF timed out after {timeout_s:g}s (retry pending)"
                     outcome.profile.update(
                         execution=event,

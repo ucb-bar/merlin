@@ -15,10 +15,11 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from merlin.agent.codex.confined import codex_confined
 from merlin.agent.codex.events import (
     AgentEvent,
     EventKind,
@@ -203,6 +204,9 @@ class CodexSdkRunner:
             add_helpers(outcome, codex_home(), self._helpers_since or started_at)
             self._helpers_since = time.time()
         return outcome
+
+    def confined(self, argv: Sequence[str]) -> str:
+        return codex_confined(self.settings, self.workspace, argv).stdout
 
     def close(self) -> None:
         self._codex.close()

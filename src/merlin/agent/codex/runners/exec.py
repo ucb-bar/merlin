@@ -18,9 +18,11 @@ import signal
 import subprocess
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 from merlin.agent.codex.accounting import metered_turns
+from merlin.agent.codex.confined import codex_confined
 from merlin.agent.codex.events import AgentEvent, EventKind, ItemKind, completed_items, count_tool_calls, from_exec_json
 from merlin.agent.codex.helpers import add_helpers
 from merlin.agent.codex.overrides import cli_flags, config_entries, toml_value
@@ -135,7 +137,7 @@ class CodexExecRunner:
                 proc.wait(timeout=request.timeout_s)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                _terminate(proc)
+                terminate(proc)
             reader.join(timeout=KILL_GRACE_S)
 
         for e in events:
@@ -198,11 +200,16 @@ class CodexExecRunner:
             add_helpers(outcome, codex_home(), started_at)
         return outcome
 
+    def confined(self, argv: Sequence[str]) -> str:
+        proc = codex_confined(self.settings, self.workspace, argv)
+        proc.check_returncode()
+        return proc.stdout
+
     def close(self) -> None:
         pass
 
 
-def _terminate(proc: subprocess.Popen) -> None:
+def terminate(proc: subprocess.Popen) -> None:
     """Stop codex and every command it spawned (they share its process group)."""
     for sig, wait in ((signal.SIGTERM, KILL_GRACE_S), (signal.SIGKILL, None)):
         try:

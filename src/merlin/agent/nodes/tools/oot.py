@@ -2,13 +2,17 @@
 
 The broker serves these actions through :func:`register`: ``check`` is ``merlin oot``'s
 own subcommand; ``probe``, ``offload`` and ``run`` are bounded for the agent. All compile under
-``codex sandbox`` (hiding the broker's ``--deny`` paths) and draw programs from the
+bubblewrap (hiding the broker's ``--deny`` paths) and draw programs from the
 agent's own seed space, so no call reproduces a grader's held-out programs; ``run``
 executes at most :data:`MAX_COUNT` small programs, on a cycle model or RTL simulator; ``fpga-sim`` is refused, since the
 machine's one FPGA serves final tiers only. Only the design's own declarations are used: the
 agent cannot point a run at another ``sims/`` directory. The variables that select held-out
 programs or the baseline are removed from their environment (:data:`HIDDEN_ENV`), and
 they never read them.
+
+``operators`` is not a sample: it runs the command of the run's own operator gate (``RunConfig.operator_gate``)
+on the public derived programs, or on some of them, so its verdict is the gate's. The run binds that command, which
+names the programs, so no argument of the agent's reaches another bundle.
 
 ``compare`` is its own tool, ``ablation``, that no level grants, so a run that lacks it keeps the tools it
 always had. It grades the compiler against a copy without one of its passes on the same programs
@@ -23,21 +27,26 @@ and its outputs go to the session's scratch directory (``$MERLIN_AGENT_SCRATCH``
 
 from __future__ import annotations
 
+import argparse
 import contextlib
+import io
 import json
 import os
 import tempfile
 from pathlib import Path
 
+from merlin.agent.codex.transcript import write_json
 from merlin.agent.nodes import cpu
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
 from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.common import cpu_pool
 from merlin.oot.grading.diagnostics import failure_graphs
 
-MAX_COUNT, MAX_DIM, TIMEOUT_S = 4, 32, 120.0
+MAX_COUNT, MAX_DIM, TIMEOUT_S = 8, 32, 120.0
 # oot_compare draws larger programs: on small ones a gain drowns in what the code's address costs.
-COMPARE_DIM = 96
+COMPARE_COUNT, COMPARE_DIM = 4, 96
+DETAIL_CHARS = 15_000  # of failure details in one reply, below the broker's cap on output
+LONGEST = 40  # programs whose cycles one reply names
 PUBLIC_SEED = 0
 # Agent seeds draw from [2^30, 2^31); evaluation seeds must lie below 2^30 (RunConfig.validate).
 SEED_SPACE = 2**30
@@ -110,20 +119,38 @@ TOOLS = (
                 background=True,
             ),
             Action(
+                "oot_operators",
+                "Grade the compiler on the derived operator programs with the grader's own operator check: the same "
+                "programs, options and limits, so the verdict is the grader's. Returns every failing case with the "
+                "grader's detail. It always runs as a background job on a snapshot of the repository as it is now and "
+                "returns a job id: keep working, and collect it with oot_result.",
+                ("operators",),
+                (
+                    Param("repo", "path", "repository root (default: the workspace)", positional=True),
+                    Param("cases", "str", "case names, comma-separated; failed: those that failed when they last ran "
+                          "here; all: every case", required=True),
+                    Param("gate", "path", "the operator check of this run", required=True),
+                ),
+                background=True,
+                detached=True,
+                requires_bound=("gate",),
+                workspace_repo=True,
+            ),
+            Action(
                 "oot_status",
-                "State of background oot_run jobs: queued (with position in the queue), running, or done; with "
+                "State of background oot jobs: queued (with position in the queue), running, or done; with "
                 "how many run at once and how busy the machine is. Without job, every job of this session.",
                 (),
-                (Param("job", "str", "a job id from oot_run(wait=false) (default: all jobs)"),),
+                (Param("job", "str", "a job id from oot_run(wait=false) or oot_operators (default: all jobs)"),),
                 job="status",
             ),
             Action(
                 "oot_result",
-                "The result of a background oot_run job, the same reply oot_run gives when it waits. If the job is "
-                "not done within wait_s seconds, returns its status instead; call again later.",
+                "The result of a background job of oot_run (the same reply it gives when it waits) or oot_operators. "
+                "If the job is not done within wait_s seconds, returns its status instead; call again later.",
                 (),
                 (
-                    Param("job", "str", "a job id from oot_run(wait=false)", required=True),
+                    Param("job", "str", "a job id from oot_run(wait=false) or oot_operators", required=True),
                     Param("wait_s", "int", f"seconds to wait for it to finish, at most {MAX_WAIT_S} (default 60; "
                           "0 only looks)"),
                 ),
@@ -153,7 +180,7 @@ TOOLS = (
                           "global transform of the plan", required=True),
                     Param("fidelity", "str", "cycle-approx or cycle-accurate (default cycle-approx)"),
                     Param("engine", "str", "one declared engine instead of a level"),
-                    Param("count", "int", f"number of programs, at most {MAX_COUNT} (default {MAX_COUNT})"),
+                    Param("count", "int", f"number of programs, at most {COMPARE_COUNT} (default {COMPARE_COUNT})"),
                     Param("seed", "int", f"which programs (default {PUBLIC_SEED}); the same seed draws the same ones"),
                     Param("families", "str", "program families, comma-separated (default: the manifest's)"),
                     Param("max_dim", "int", f"largest m, k or n, at most {COMPARE_DIM} (default {COMPARE_DIM})"),
@@ -181,10 +208,15 @@ def register(commands) -> None:
     compare.add_argument("--schedule-design", type=Path)
     for name in ("fidelity", "engine", "families", "isa"):
         compare.add_argument(f"--{name}")
-    for name, default in (("count", MAX_COUNT), ("seed", PUBLIC_SEED), ("max-dim", COMPARE_DIM)):
+    for name, default in (("count", COMPARE_COUNT), ("seed", PUBLIC_SEED), ("max-dim", COMPARE_DIM)):
         compare.add_argument(f"--{name}", type=int, default=default)
     compare.set_defaults(func=_compare)
     commands.choices["offload"].set_defaults(func=_offload, count=2, max_dim=16, seed=PUBLIC_SEED)
+    operators = commands.add_parser("operators")
+    operators.add_argument("repo", type=Path)
+    operators.add_argument("--cases", required=True)
+    operators.add_argument("--gate", type=Path, required=True)
+    operators.set_defaults(func=_operators)
 
 
 def agent_seed(seed: int | None) -> int:
@@ -248,6 +280,57 @@ def _offload(args) -> int:
         return 0 if passed else 1
 
 
+def _operators(args) -> int:
+    """Run the gate's command on the chosen cases; report, and remember beside the command, those that fail."""
+    from merlin.oot import cli
+
+    parser = argparse.ArgumentParser()
+    cli.register(parser.add_subparsers(required=True))
+    gate = parser.parse_args(json.loads(args.gate.read_text()))
+    programs = json.loads((gate.bundle / "bundle.json").read_text())["programs"]
+    known = [p["name"] for p in programs]
+    record = args.gate.with_name("operator-failures.json")
+
+    def failures() -> set[str]:
+        return set(json.loads(record.read_text())) if record.is_file() else set()
+
+    named = {"all": set(known), "failed": failures()}.get(args.cases)
+    chosen = {name.strip() for name in args.cases.split(",") if name.strip()} if named is None else named
+    if unknown := sorted(chosen - set(known)):
+        print(f"error: no operator program {', '.join(unknown)}; the names run from {known[0]} to {known[-1]}")
+        return 2
+    if not chosen:
+        print("error: no case failed when it last ran here; name cases, or ask for all")
+        return 2
+    output = io.StringIO()
+    with tempfile.TemporaryDirectory(dir=os.environ.get(SCRATCH_ENV) or None) as out:
+        gate.repo, gate.out, gate.verdict, gate.sandbox = [args.repo], Path(out), True, True
+        gate.program = None if args.cases == "all" else chosen
+        with _without(HIDDEN_ENV), contextlib.redirect_stdout(output):
+            if code := gate.func(gate):
+                return code
+    verdict = json.loads(output.getvalue())
+    passed = {c["name"] for c in verdict["checks"] if c["passed"]}
+    left = failures() - chosen | chosen - passed
+    write_json(record, sorted(left))
+    details, others, room = {}, [], DETAIL_CHARS
+    for check in verdict["checks"]:
+        if check["passed"]:
+            continue
+        room -= len(check["detail"])
+        if room > 0:
+            details[check["name"]] = check["detail"]
+        else:
+            others.append(check["name"])
+    slow = {p["name"] for p in programs if p.get("slow")}  # No hardware check runs these.
+    cycles = verdict.get("metrics", {}).get("cycles_by_program", {})
+    longest = dict(sorted(((n, c) for n, c in cycles.items() if n not in slow), key=lambda item: -item[1])[:LONGEST])
+    print(json.dumps({"passed": verdict["passed"], "summary": verdict["summary"], "failing": details,
+                      "failing_without_detail": ",".join(others), "failed_when_last_run": len(left),
+                      "most_cycles": longest}, indent=1))  # fmt: skip
+    return 0 if verdict["passed"] else 1
+
+
 @contextlib.contextmanager
 def _without(names: tuple[str, ...]):
     saved = {n: os.environ.pop(n) for n in names if n in os.environ}
@@ -296,11 +379,12 @@ def _run(args) -> int:
             {**({"diagnostics": failure_graphs(dest)} if not r.passed else {}), "program": r.program, "family": r.family, "shape": r.shape, "passed": r.passed, "detail": r.detail,
              "cycles": r.cycles, **{k: str(p) for k, p in files.items() if p.exists()}}
         )  # fmt: skip
-    correct = sum(r.passed for r in report.results)
-    summary = f"{correct}/{len(report.results)} programs correct on {report.engine} (seed {args.seed})"
+    summary = (f"{verdict['counts']['passed']}/{len(report.results)} programs correct on {report.engine} "
+               f"(seed {args.seed}){execution.unmeasured(verdict['checks'])}")  # fmt: skip
     if verdict["metrics"]["fidelity"] == "cycle-approx":
         summary += "; cycles are cycle-approx estimates, not measurements"
     print(json.dumps({"passed": verdict["passed"], "summary": summary, "build_error": report.build_error,
+                      "counts": verdict["counts"], "not_measured": verdict["not_measured"],
                       "metrics": verdict["metrics"], "out": str(out), "programs": programs}, indent=1))  # fmt: skip
     return 0 if verdict["passed"] else 1
 
@@ -316,8 +400,8 @@ def _compare(args) -> int:
     from merlin.oot.repository.hooks import without_pass
     from merlin.oot.repository.manifest import SHARED_COMMANDS, load
 
-    if not 1 <= args.count <= MAX_COUNT or not 1 <= args.max_dim <= COMPARE_DIM:
-        print(f"error: count must be 1..{MAX_COUNT} and max_dim 1..{COMPARE_DIM}")
+    if not 1 <= args.count <= COMPARE_COUNT or not 1 <= args.max_dim <= COMPARE_DIM:
+        print(f"error: count must be 1..{COMPARE_COUNT} and max_dim 1..{COMPARE_DIM}")
         return 2
     repo = _repo(args)
     if not _timing_request(args, repo):

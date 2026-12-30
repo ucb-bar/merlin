@@ -98,6 +98,7 @@ def test_compiler_subprocess_receives_configured_llvm(tmp_path, monkeypatch):
     assert tools.compile_env()["LLVM_BIN"] == str(llvm / "bin")
     settings["LLVM_BIN"] = str(tmp_path / "custom-bin")
     assert tools.compile_env()["LLVM_BIN"] == settings["LLVM_BIN"]
+    assert tools.compile_env()["PATH"].startswith(settings["LLVM_BIN"] + ":")
 
 
 def test_development_link_reuse_binds_embedded_inputs_and_rechecks_abi(tmp_path, monkeypatch):
@@ -115,7 +116,13 @@ def test_development_link_reuse_binds_embedded_inputs_and_rechecks_abi(tmp_path,
     monkeypatch.setenv(build_receipts.ENV, str(tmp_path / "private"))
     monkeypatch.setenv("MERLIN_PHASE_LOG", str(tmp_path / "phase-usage.jsonl"))
     out, record = returned_stage(tmp_path)
-    libraries = host_link_inputs(HostProfile())
+    libraries = list(host_link_inputs(HostProfile()))
+    for index, item in enumerate(libraries):
+        if not isinstance(item, str):
+            libraries[index] = tmp_path / item.name
+            libraries[index].write_text(item.read_text())
+    helper = libraries[0]
+    monkeypatch.setattr(link_receipts, "__file__", str(tmp_path / "link_receipts.py"))
     elf = tmp_path / "result.elf"
     harness, asm, data = (tmp_path / name for name in ("harness.c", "capture.S", "capture.bin"))
     harness.write_text("extern void forward(int *,int *); extern int x;\n"
@@ -136,8 +143,11 @@ def test_development_link_reuse_binds_embedded_inputs_and_rechecks_abi(tmp_path,
     (out / "final.mlir").write_text(MODULE.replace("constant(11", "constant(12"))
     assert compile_with(31) != original
     (out / "final.mlir").write_text(MODULE)
+    helper.write_text((text := helper.read_text()) + "int added(void) { return 1; }\n")
+    assert compile_with(31) != original
+    helper.write_text(text)
     monkeypatch.setenv("MERLIN_FINAL", "1")
     assert compile_with(31) == original
     totals = phase_totals(tmp_path)
-    assert totals["reuse"] == {"object": {"hits": 2, "misses": 2}, "link": {"hits": 1, "misses": 3}}
-    assert totals["link"]["count"] == 4
+    assert totals["reuse"] == {"object": {"hits": 3, "misses": 2}, "link": {"hits": 1, "misses": 4}}
+    assert totals["link"]["count"] == 5

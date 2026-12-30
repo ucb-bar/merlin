@@ -43,7 +43,7 @@ class RoundContext:
     round_dir: Path
     sessions: dict[str, Session]
     grader: Ladder
-    deny: tuple[Path, ...]
+    answers: tuple[Path, ...]
     sleep: Callable[[float], None]
     # Merlin tools the grant serves through the broker, by name, with their action names.
     merlin_tools: dict[str, tuple[str, ...]] = field(default_factory=dict)

@@ -5,20 +5,24 @@ import json
 import math
 import threading
 import time
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from m2m.ir.text import parse_module
 from tests.assertions import raises
 from oot_fixtures import make_compiler
 from test_oot_qualify import BUNDLE
 
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
-from merlin.oot import cli, engines
+from merlin.contracts import load_design, write_design
+from merlin.oot import cli, designs, engines
 from merlin.oot.engines import base
-from merlin.oot.grading import historical_cases, historical_series, measurement, panel, phase, qualify, versions
+from merlin.oot.grading import historical_cases, historical_series, host_work, measurement, panel, phase, qualify, versions
 from merlin.oot.grading.historical_libraries import _adapter
 from merlin.oot.grading import run as execution
 
@@ -339,7 +343,7 @@ SPEED = {"slow": 4, "fast": 1, "fast_copy": 1, "picky": 2, "broken": 1}
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     """Compilers named for their speed; ``fast_copy`` links the same ELFs as ``fast``. Nothing is compiled or run."""
-    state = {"built": [], "executed": [], "running": 0, "peak": 0, "building": 0, "most_built": 0}
+    state = {"built": [], "exact": [], "executed": [], "running": 0, "peak": 0, "building": 0, "most_built": 0}
     lock = threading.Lock()
 
     class Local(engines.Engine):
@@ -367,6 +371,7 @@ def fake(tmp_path, monkeypatch):
         with lock:
             state["building"] += 1
             state["most_built"] = max(state["most_built"], state["building"])
+            state["exact"].append(program.exact_float)
             state["built"].append((repo.name, program.name, kwargs["inputs"], kwargs["goldens"]))
         time.sleep(state.get("build_sleep", 0))
         with lock:
@@ -376,6 +381,7 @@ def fake(tmp_path, monkeypatch):
         # A phase's compiler-facing name is always "forward": its stored inputs tell the phases apart.
         name = program.name if program.shape else f"phase{len(kwargs['inputs'][0])}"
         outcome.sha256 = f"{repo.name.replace('_copy', '')}:{name}"
+        outcome.elf = str(dest / "p.elf")
         return outcome, engines.Job(dest / "p.elf", dest, "gemmini", outcome)
 
     monkeypatch.setitem(base._DRIVERS, Local.driver, Local)
@@ -431,6 +437,29 @@ def test_the_cli_takes_sites_all(tmp_path, fake, capsys):
     assert json.loads(capsys.readouterr().out)["metrics"]["sites_chosen"] == 3
     with pytest.raises(SystemExit):
         cli.main(["qualify", "--sites", "none"])
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_the_cli_compares_whole_phases_exactly_on_request(tmp_path, fake, phases, exact, capsys):
+    argv = ["qualify", str(fake["repos"]["fast"]), "--bundle", str(BUNDLE), "--fidelity", "functional",
+            "--sims", str(fake["sims"]), "--verdict", *["--exact-float"] * exact]  # fmt: skip
+    assert cli.main([*argv, "--whole-phase", "--out", str(tmp_path / "o")]) == 0
+    assert fake["exact"] == [exact] * len(phases)
+    assert ("float policy" in json.loads(capsys.readouterr().out)["oracle"]) is not exact
+
+
+def test_the_cli_applies_each_limit_on_request(tmp_path, fake, phases, capsys, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(phase, "grade", lambda *args, **options: seen.update(options) or SimpleNamespace(
+        reports=[SimpleNamespace(build_error=None)],
+        verdict_of=lambda *_: {"passed": True, "summary": "1/1", "checks": [{"name": "a", "passed": True}]}))
+    monkeypatch.setattr(phase.code_growth, "check", lambda *args, **options: [{"name": "code growth of matmul", "passed": False}])
+    argv = ["qualify", str(fake["repos"]["fast"]), "--bundle", str(BUNDLE), "--fidelity", "functional", "--sims", str(fake["sims"]),
+            "--verdict", "--whole-phase", "--limit-host-work"]
+    for growth in (False, True):
+        assert cli.main([*argv, *["--limit-code-growth"] * growth, "--out", str(tmp_path / str(growth))]) == 0
+        assert json.loads(capsys.readouterr().out)["passed"] is not growth
+        assert seen["limit_host_work"]
 
 
 # ---- a baseline -----------------------------------------------------------------------------------------
@@ -509,6 +538,63 @@ def test_phases_run_at_once_in_their_order_up_to_the_engine_concurrency(tmp_path
         phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / "o", sims=fake["sims"], tools=_tools())
 
 
+def test_one_phase_or_a_set_of_phases_is_chosen_by_name(tmp_path, fake, phases):
+    for out, program, names in (("one", phases[1], phases[1:2]), ("two", {phases[0], phases[2]}, [phases[0], phases[2]])):
+        report = phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / out, sims=fake["sims"],
+                                     tools=_tools(), program=program)
+        assert [check["name"] for check in report["checks"]] == names
+
+
+def test_only_the_chosen_phases_are_prepared(tmp_path, fake, phases, monkeypatch):
+    prepared, prepare = [], phase.prepare
+    monkeypatch.setattr(phase, "prepare", lambda bundle: prepared.append(len(bundle.programs)) or prepare(bundle))
+    for name in ("forward", "forward_b"):  # the bundle itself holds only the first
+        phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / name, sims=fake["sims"], tools=_tools(),
+                            program=name)
+    assert prepared == [1, 0]
+
+
+def test_a_work_limit_runs_every_smaller_phase_and_names_the_others(tmp_path, fake, phases, monkeypatch):
+    work = dict(zip(phases, (10, 30, 20), strict=True))
+    monkeypatch.setattr(phase, "_cost", lambda p: work[p.name])
+    limited = phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / "o", sims=fake["sims"], tools=_tools(),
+                                  max_work=20)
+    assert [check["name"] for check in limited["checks"]] == [phases[0], phases[2]] and limited["passed"]
+    assert limited["metrics"]["larger_phases"] == [phases[1]] and "; 1 larger phases not run" in limited["summary"]
+    with raises(ValueError, contains="no phase takes at most 1 "):
+        phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / "none", sims=fake["sims"], tools=_tools(),
+                            max_work=1)
+
+
+def test_the_work_of_a_phase_counts_the_loops_between_its_input_and_its_result():
+    module = parse_module("""
+      func.func @forward(%x: tensor<4xi8>) -> tensor<4xi8> {
+        %e = tensor.empty() : tensor<4x100xi8>
+        %w = linalg.broadcast ins(%x : tensor<4xi8>) outs(%e : tensor<4x100xi8>) dimensions = [1]
+        %o = tensor.empty() : tensor<4xi8>
+        %r = linalg.generic {indexing_maps = [affine_map<(i, j) -> (i, j)>, affine_map<(i, j) -> (i)>],
+                             iterator_types = ["parallel", "reduction"]}
+             ins(%w : tensor<4x100xi8>) outs(%o : tensor<4xi8>) {
+          ^bb0(%a: i8, %b: i8):
+            %m = arith.maxsi %a, %b : i8
+            linalg.yield %m : i8
+        } -> tensor<4xi8>
+        func.return %r : tensor<4xi8>
+      }""")
+    assert phase._cost(SimpleNamespace(name="forward", module=module)) == 400 + 400 + 4 + 4 + 1
+
+
+def test_a_work_limit_leaves_out_a_phase_that_the_bundle_marks_slow(tmp_path, fake, phases, monkeypatch):
+    prepared = phase.prepare(None)
+    prepared[1].program = replace(prepared[1].program, record=prepared[1].program.record | {"slow": True})
+    monkeypatch.setattr(phase, "prepare", lambda admitted: prepared)
+    monkeypatch.setattr(phase, "_cost", lambda _: 1)
+    for limit, left_out in ((None, None), (20, [phases[1]])):
+        report = phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / str(limit), sims=fake["sims"],
+                                     tools=_tools(), max_work=limit)
+        assert report["metrics"].get("larger_phases") == left_out and len(report["checks"]) == (2 if limit else 3)
+
+
 def test_a_whole_phase_baseline_measures_and_never_fails(tmp_path, fake, phases):
     result = phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / "o", sims=fake["sims"],
                                  tools=_tools(), baseline=fake["repos"]["slow"])  # fmt: skip
@@ -518,6 +604,60 @@ def test_a_whole_phase_baseline_measures_and_never_fails(tmp_path, fake, phases)
                                  tools=_tools(), baseline=fake["repos"]["broken"])  # fmt: skip
     assert broken["passed"] and set(broken["metrics"]["baseline_failed"]) == set(phases)
     assert broken["metrics"]["speedup"] is None
+
+
+@pytest.fixture
+def atlas(tmp_path, fake, phases, monkeypatch):
+    """Grade a compiler for Atlas on functional Spike under a design that states ``stated``."""
+    local = base._DRIVERS["model-grading-test"]
+    monkeypatch.setitem(base._DRIVERS, "spike", type("Spike", (local,), {"driver": "spike"}))
+    sims = tmp_path / "atlas-sims"
+    sims.mkdir()
+    (sims / "functional.json").write_text(json.dumps({
+        "schema": "merlin.oot.sims", "target": "atlas", "fidelity": "functional",
+        "options": [{"name": "local", "driver": "spike", "binaries": {}, "run": {}}],
+    }))
+    repo = fake["repos"]["fast"]
+    manifest = json.loads((repo / "merlin-oot.json").read_text())
+    (repo / "merlin-oot.json").write_text(json.dumps({**manifest, "target": "atlas"}))
+    spec = write_design(load_design(designs.root() / "atlas/spec"), tmp_path / "atlas/spec")
+    software = (spec / "sw.py").read_text()
+
+    def grade(out, stated=None):
+        limits = f"'host_work_limits': {stated}, " if stated else ""
+        (spec / "sw.py").write_text(software.replace("SOFTWARE = {", "SOFTWARE = {" + limits, 1))
+        return phase.qualify_phase(repo, BUNDLE, out=tmp_path / out, sims=sims, tools=_tools(), design=spec.parent,
+                                   fidelity="functional", limit_host_work=True)
+
+    return grade
+
+
+def test_a_designs_own_host_work_limits_decide_the_grade(atlas, monkeypatch):
+    monkeypatch.setattr(host_work, "measure", lambda *_, **__: host_work.HostWork(arithmetic=6))  # for two outputs
+    default = atlas("default")
+    assert not default["passed"] and "3.00 host arithmetic" in default["checks"][0]["detail"]
+    assert atlas("looser", "{'arithmetic_per_element': 4}")["passed"]
+    tighter = atlas("tighter", "{'arithmetic_per_element': 2}")
+    assert not tighter["passed"] and "(limit 2)" in tighter["checks"][0]["detail"]
+
+
+def test_only_a_program_that_the_graded_bundle_marks_has_no_limit(atlas, monkeypatch):
+    prepared = phase.prepare(None)
+    mapped, marked = prepared[0], prepared[1]
+    marked.program = replace(marked.program, record=marked.program.record | {"host_only": "region_refused:not_linear"})
+    monkeypatch.setattr(phase, "prepare", lambda admitted: [mapped, marked])
+    monkeypatch.setattr(host_work, "measure", lambda *_, **__: host_work.HostWork(arithmetic=6))
+    result = atlas("marked")
+    assert [check["passed"] for check in result["checks"]] == [False, True] and not result["passed"]
+    assert "the host does the work" in result["checks"][0]["detail"]
+    assert result["metrics"]["host_only"] == {"programs": 1, "reasons": {"region_refused:not_linear": 1}}
+    assert "no limit on host work for 1 programs" in result["summary"]
+
+
+def test_malformed_host_work_limits_are_refused_before_a_program_is_built(atlas, fake):
+    with raises(ValueError, contains="host_work_limits must state"):
+        atlas("typo", "{'arithmetic': 4}")
+    assert not fake["built"]
 
 
 # ---- several versions together --------------------------------------------------------------------------
@@ -784,3 +924,23 @@ def test_reference_reports_only_complete_matched_families_and_separates_hardware
     assert historical_series._paired_panel(cases, ref, {}, hardware=True)["all"]["paired"] == 0
     hw = historical_series._paired_panel(cases, ref, measured, hardware=True)
     assert hw["all"]["regressions"] == ["a", "b"]
+
+
+def test_a_whole_phase_on_functional_spike_must_obey_the_command_rules(atlas, monkeypatch):
+    monkeypatch.setattr(host_work, "measure", lambda *_, **__: host_work.HostWork())
+    monkeypatch.setattr(phase.command_rules, "declared", lambda *_: "rules")
+    monkeypatch.setattr(phase.command_rules, "measure", lambda *_, **__: "no fence")
+    result = atlas("rules")
+    assert not result["passed"] and all("unsafe on the hardware: no fence" in check["detail"] for check in result["checks"])
+
+
+def test_a_run_of_no_program_does_not_pass():
+    assert not execution.verdict(execution.RunReport("local", 0))["passed"]
+
+
+def test_a_sandboxed_compile_cannot_read_the_bundle_the_run_or_the_private_inputs(tmp_path, fake, phases, monkeypatch):
+    denied = []
+    monkeypatch.setattr(phase, "_jail", lambda paths: denied.extend(paths))
+    out, private = tmp_path / "o", tmp_path / "seeds"
+    phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=out, sims=fake["sims"], tools=_tools(), sandbox=True, private_inputs=(private,))
+    assert {Path(BUNDLE).resolve(), out.resolve(), private} <= set(denied)

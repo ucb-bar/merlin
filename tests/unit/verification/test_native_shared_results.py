@@ -6,6 +6,7 @@ allocation again for the second result, and ``mlir-opt`` segfaults.
 """
 
 import subprocess
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -14,6 +15,7 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.cse import eliminate_common
 from merlin.infra.toolchains import ToolNotFound, resolve
 from merlin.runtime.artifact import llvm_tool
+from merlin.runtime.host_calls import compile_host_graph
 from merlin.runtime.host_phase import HostProfile, compile_host
 from merlin.verification.native import compile_program, execute
 
@@ -50,6 +52,20 @@ PROGRAMS = {
     %flat = tensor.collapse_shape %row [[0, 1]] : tensor<1x4xf32> into tensor<4xf32>""", "%y, %flat"),
     # Two identical computations, which normalize's eliminate_common merges into `return %y, %y`.
     "merged-by-normalize": merged_by_normalize(forward(DOUBLE.format(v="y") + DOUBLE.format(v="z"), "%y, %z")),
+    "whole-slice": forward(DOUBLE.format(v="y") + """
+    %all = tensor.extract_slice %y[0] [4] [1] : tensor<4xf32> to tensor<4xf32>""", "%y, %all"),
+    "whole-insert": forward(DOUBLE.format(v="y") + """
+    %e = tensor.empty() : tensor<4xf32>
+    %all = tensor.insert_slice %y into %e[0] [4] [1] : tensor<4xf32> into tensor<4xf32>""", "%y, %all"),
+    # The host graph pipeline canonicalizes first, which folds this copy onto %y.
+    "copied-value": forward(DOUBLE.format(v="y") + """
+    %e = tensor.empty() : tensor<4xf32>
+    %copy = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>],
+                            iterator_types = ["parallel"]}
+        ins(%y : tensor<4xf32>) outs(%e : tensor<4xf32>) {
+    ^bb0(%in: f32, %out: f32):
+      linalg.yield %in : f32
+    } -> tensor<4xf32>""", "%y, %copy"),
 }
 
 
@@ -69,7 +85,8 @@ def test_native_execution_of_results_sharing_a_buffer(name, tmp_path):
 
 
 @pytest.mark.parametrize("name", PROGRAMS)
-def test_host_phase_execution_of_results_sharing_a_buffer(name, tmp_path):
+@pytest.mark.parametrize("route", ["host phase", "host graph"])
+def test_host_execution_of_results_sharing_a_buffer(name, route, tmp_path):
     """Compile through the host runtime and check both caller-owned outputs."""
     try:
         cc = resolve("cc").path
@@ -78,10 +95,15 @@ def test_host_phase_execution_of_results_sharing_a_buffer(name, tmp_path):
     except ToolNotFound as missing:
         pytest.skip(f"needs a host C compiler (cc on PATH) and the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {missing}")
 
-    source = tmp_path / "source.mlir"
-    source.write_text(PROGRAMS[name])
     triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
-    artifact = compile_host(source, tmp_path, 3, 30, profile=HostProfile(target_triple=triple))
+    profile = HostProfile(target_triple=triple)
+    if route == "host phase":
+        source = tmp_path / "source.mlir"
+        source.write_text(PROGRAMS[name])
+        artifact = compile_host(source, tmp_path, 3, 30, profile=profile)
+    else:
+        tools = SimpleNamespace(cc=cc, cflags=(), profile=profile)
+        artifact, _ = compile_host_graph(ir.parse(PROGRAMS[name]), tmp_path, tools, timeout=30)
     runner = tmp_path / "runner.c"
     runner.write_text("""\
 extern void forward(const float *, float *, float *);
@@ -97,5 +119,5 @@ int main(void) {
 }
 """)
     executable = tmp_path / "run"
-    subprocess.run([cc, runner, artifact, "-o", executable], check=True, capture_output=True)
+    subprocess.run([cc, "-no-pie", runner, artifact, "-o", executable], check=True, capture_output=True)
     subprocess.run([executable], check=True, capture_output=True, timeout=30)

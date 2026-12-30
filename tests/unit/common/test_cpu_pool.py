@@ -108,6 +108,32 @@ def test_waiters_in_other_processes_are_served_by_priority_then_arrival(tmp_path
     assert log.read_text().split() == ["0", "1", "1", "2", "3"]
 
 
+def test_threads_are_served_in_order_and_only_the_first_reads_the_queue(monkeypatch):
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
+    served, readers, queue = [], [], cpu_pool._Gate.queue
+    monkeypatch.setattr(cpu_pool._Gate, "queue", lambda gate: readers.append(threading.get_ident()) or queue(gate))
+
+    def one(index):
+        with cpu_pool.slot(priority=cpu_pool.CHECK if index % 2 else cpu_pool.GRADE):
+            served.append(index)
+
+    threads = [threading.Thread(target=one, args=(index,)) for index in range(12)]
+    with cpu_pool.slot():
+        for count, thread in enumerate(threads, 1):
+            thread.start()
+            _until(lambda: cpu_pool.status()["queued"] == count)
+        readers.clear()
+        time.sleep(4 * cpu_pool.DEEP_POLL_S)
+        assert set(readers) == {threads[0].ident}
+        child = os.fork()
+        if child == 0:
+            os._exit(bool(cpu_pool._waiting))
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+    for thread in threads:
+        thread.join(20)
+    assert served == [*range(0, 12, 2), *range(1, 12, 2)]
+
+
 def test_a_nested_request_reuses_the_held_slot_in_the_thread_its_workers_and_its_children(tmp_path, monkeypatch):
     monkeypatch.setenv(cpu_pool.CPUS_ENV, "1")
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)  # exercise the default in child_env

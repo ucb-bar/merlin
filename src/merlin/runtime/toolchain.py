@@ -35,13 +35,16 @@ CFLAGS = (
     "-Wl,--no-warn-rwx-segments",
 )  # fmt: skip
 
+# libm needs __errno, and libc would bring a heap with it.
+DEVICE_LIBRARIES = (Path(__file__).with_name("errno.c"), "-lm", "-lgcc")
+
 
 def host_link_inputs(profile, *, include_device=False):
     """Link platform-provided host services and any additional device dependencies."""
     support = [Path(__file__).with_name("memref_copy.c")]
     host = profile.link_inputs or ()
     if profile.toolchain is None and profile.link_inputs is None:
-        support.append(Path(__file__).with_name("rv64_libc.c"))
+        support += [Path(__file__).with_name(name) for name in ("rv64_libc.c", "bf16.c")]
         host = ("-lm", "-lc", "-lgcc")
     device = (profile.device_link_inputs or ()) if include_device else ()
     return (*support, *device, *host)
@@ -118,7 +121,7 @@ class Tools:
         return self.native.cflags if self.native is not None else CFLAGS
 
     def compile_env(self) -> dict[str, str]:
-        """Put the selected tools first on ``PATH`` and expose Merlin's LLVM unless overridden."""
+        """Put Merlin's LLVM, unless overridden, and the selected tools first on ``PATH``."""
         env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}"}
         if self.native is None:
             env["RISCV"] = str(self.bin.parent)
@@ -130,6 +133,8 @@ class Tools:
             llvm_bin = str(Path(mlir) / "bin")
         if llvm_bin:
             env["LLVM_BIN"] = llvm_bin
+            if self.native is None:  # Chipyard's tools include an older LLVM
+                env["PATH"] = f"{llvm_bin}{os.pathsep}{env['PATH']}"
         return env
 
     def child_env(self) -> dict[str, str]:
@@ -183,7 +188,7 @@ class Tools:
             scripts[:0] = ["-T", str(Path(__file__).with_name("rv64_session.ld"))]
         support = [Path(__file__).with_name("memref_copy.c")] if host else []
         if link_inputs is None:
-            link_inputs = ("-lgcc",) if self.native is None else ()
+            link_inputs = DEVICE_LIBRARIES if self.native is None else ()
         runtime = self.runtime()
         inputs = [*support, *runtime, *link_inputs]
         if self.native is None:
