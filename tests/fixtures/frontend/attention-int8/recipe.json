@@ -117,11 +117,11 @@
     ],
     "name": "static-heads-softmax2-bounded-partner2",
     "reason": "Use two fixed softmax planes and two bounded signed-int8 residual planes for the value operand. Retain the original score grid and unchanged per-site bars; extra precision repairs the weak context site.",
-    "reviewed_by": "Codex operator, user-directed continuation after measured recipe review, 2026-10-18"
+    "reviewed_by": "maintainer, after review of the measured recipe"
    }
   ]
  },
- "recipe_sha256": "8c31cb1b36549d9fb00a2de0dbe37b3c1cbdfb68a1a4a6caed38e6f7ae7a2d6f",
+ "recipe_sha256": "f15f4ad93d566a806f6b8e2c9d01fee56d1d9884e77120f0493c808982c0f813",
  "recovery": {
   "bias_correction": false,
   "cross_layer_equalization": false

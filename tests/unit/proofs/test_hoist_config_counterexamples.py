@@ -1,8 +1,7 @@
-"""The two kernels on which ``hoist_config`` used to break a working configuration.
+"""Two kernels on which a hoist that ignores nested setters and earlier uses breaks a working configuration.
 
-Both are refuted for the old primitive in ``merlin/compiler/schedule/commands/primitives.lean``: there
-``check_config`` accepts the input and rejects what the old primitive returned. The fixed primitive
-refuses both.
+``merlin/compiler/schedule/commands/primitives.lean`` refutes such a hoist on both: ``check_config``
+accepts the input and rejects the hoisted result. ``hoist_config`` refuses both.
 """
 
 from merlin.compiler.schedule.commands.verify import check_config
