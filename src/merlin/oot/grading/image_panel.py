@@ -68,7 +68,7 @@ def load_panel(path, *, schema=IMAGE_PANEL):
     return record, cases
 
 
-def _speedup(baseline, verdict, *, min_case_speedup=None):
+def _speedup(baseline, verdict, *, min_case_speedup=None, check_only=()):
     for field in ("panel_sha256", "runner_sha256", "checker_sha256"):
         if baseline.get(field) != verdict[field]:
             raise ValueError(f"image baseline differs in {field}")
@@ -78,18 +78,20 @@ def _speedup(baseline, verdict, *, min_case_speedup=None):
             or any(type(value) is not int or value <= 0 for value in times.values())
             or any(previous[key] != current[key] for key in ("interlocked", "timing_scope"))):
         raise ValueError("image baseline needs complete exact timing under the same model settings")
+    if not times.keys() - set(check_only):
+        raise ValueError("paired timing needs at least one scored case")
     if not verdict["passed"]:
         return
     cycles = current["cycles_by_program"]
     if not cycles or any(type(value) is not int or value <= 0 for value in cycles.values()):
         raise ValueError("image speedup needs positive cycle counts for every program")
-    ratios = {name: times[name] / value for name, value in cycles.items()}
+    ratios = {name: times[name] / value for name, value in cycles.items() if name not in check_only}
     current.update(baseline_cycles_by_program=times, speedup_by_program=ratios,
                    speedup=math.exp(math.fsum(map(math.log, ratios.values())) / len(ratios)))
     if min_case_speedup is not None:
         from merlin.oot.grading.panel import _case_floor
 
-        _case_floor(verdict, list(times), min_case_speedup)
+        _case_floor(verdict, list(ratios), min_case_speedup)
 
 
 def check_split(development, qualification, *, schema=IMAGE_PANEL):
@@ -126,7 +128,11 @@ def check_study_panels(environment):
         if baseline := environment.get(variable):
             pending = {name: {"passed": False, "summary": "pending", "cycles": None} for name in cases}
             verdict = result_record(path, adapter, runner, pending, interlocked=False)
-            _speedup(json.loads(Path(baseline).read_text()), verdict)
+            _speedup(json.loads(Path(baseline).read_text()), verdict, check_only=_check_only(record))
+
+
+def _check_only(record):
+    return {name for name, row in record.get("cases", {}).items() if row.get("check_only") is True}
 
 
 def timing_facts(design):
@@ -145,7 +151,8 @@ def _check_facts(record, directory):
         raise ValueError("MERLIN_RTL_FACTS must match the RTL facts used to prepare the image panel")
 
 
-def create_panel(design_path, runner, cases, destination, *, facts_sha256=None, programs=False, split_before=None):
+def create_panel(design_path, runner, cases, destination, *, facts_sha256=None, programs=False, split_before=None,
+                 check_panels=()):
     """Pin the lowering and any extra image cuts for fixed-placement program comparisons."""
     rows, cuts = [], dict(split_before or {})
     for name, interface, bundle, program in cases:
@@ -157,7 +164,18 @@ def create_panel(design_path, runner, cases, destination, *, facts_sha256=None, 
         rows.append((name, interface, bundle, program, options))
     if cuts:
         raise ValueError("image cuts require a selected program case")
-    write_panel(IMAGE_PANEL, design_path, rows, destination, runner_sha256=sha256_file(runner),
+    runner_sha256 = sha256_file(runner)
+    if check_panels:
+        design = load_design(design_path)
+        facts_sha256 = facts_sha256 or timing_facts(design)
+        for path in check_panels:
+            record, checked = load_panel(path)
+            if (record["design_sha256"] != design.sha256 or record["runner_sha256"] != runner_sha256
+                    or record.get("facts_sha256") != facts_sha256):
+                raise ValueError("correctness panel selects a different design, runner or RTL facts")
+            for name, case in checked.items():
+                rows.append((name, *case, {**record["cases"][name], "check_only": True}))
+    write_panel(IMAGE_PANEL, design_path, rows, destination, runner_sha256=runner_sha256,
                 **({"facts_sha256": facts_sha256} if facts_sha256 else {}))
 
 
@@ -323,7 +341,8 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
     if baseline is not None:
-        _speedup(json.loads(Path(baseline).read_text()), verdict, min_case_speedup=min_case_speedup)
+        _speedup(json.loads(Path(baseline).read_text()), verdict, min_case_speedup=min_case_speedup,
+                 check_only=_check_only(record))
     write_pretty_json(out / "verification.json", verdict)
     return verdict
 

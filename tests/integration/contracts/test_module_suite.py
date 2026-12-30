@@ -182,6 +182,18 @@ def test_program_panel_requires_complete_dispatch_and_pins_the_lowering(tmp_path
     pinned, same = load_panel(split)
     assert same == cases and pinned["cases"][name]["split_before"] == [1]
     assert pinned["cases"][name]["lowering_sha256"] == digest
+    mixed = tmp_path / "panels/development.json"
+    timed = [("timed", interface, bundle, program)]
+    create_panel(source, runner, timed, mixed, programs=True, check_panels=[split])
+    mixed_record, entries = load_panel(mixed)
+    assert entries == {name: cases[name], "timed": cases[name]}
+    assert "check_only" not in mixed_record["cases"]["timed"]
+    check = mixed_record["cases"][name]
+    assert check["check_only"] and check["lowering_sha256"] == digest and check["split_before"] == [1]
+    with pytest.raises(ValueError, match="duplicate"):
+        create_panel(source, runner, selected, tmp_path / "duplicate.json", check_panels=[split])
+    with pytest.raises(ValueError, match="different design, runner or RTL facts"):
+        create_panel(source, tmp_path / "facts.json", timed, tmp_path / "stale.json", check_panels=[split])
     with pytest.raises(ValueError, match="selected program"):
         create_panel(source, runner, selected, split, programs=True, split_before={"missing": [1]})
     data = load_program(bundle, program, io_only=True)

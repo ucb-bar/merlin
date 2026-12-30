@@ -60,6 +60,18 @@ def test_image_speedup_requires_paired_positive_timings_and_checks_each_program(
         with raises(ValueError, contains="positive cycle counts"):
             image_panel._speedup(baseline, result(a=25, b=bad))
 
+    guarded = result(a=50, b=5000)
+    image_panel._speedup(baseline, guarded, min_case_speedup=1, check_only={"b"})
+    assert guarded["passed"] and guarded["metrics"]["speedup"] == 2
+    assert guarded["metrics"]["speedup_by_program"] == {"a": 2}
+    assert guarded["metrics"]["cycles_by_program"]["b"] == 5000
+    rejected = result(a=50, b=None)
+    rejected["passed"] = False
+    image_panel._speedup(baseline, rejected, check_only={"b"})
+    assert not rejected["passed"] and "speedup" not in rejected["metrics"]
+    with raises(ValueError, contains="scored case"):
+        image_panel._speedup(baseline, result(a=25, b=30), check_only={"a", "b"})
+
 
 def test_qualified_timing_checks_complete_roster_and_elf_identity(tmp_path):
     catalog = tmp_path / "panel.json"
