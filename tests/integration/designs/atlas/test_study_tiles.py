@@ -90,6 +90,36 @@ def test_matrix_consumer_needs_a_route_and_exact_word_semantics(tmp_path, monkey
     assert rectifier(design, *second) is None
 
 
+def test_unit_scale_pack_checks_byte_order_and_rounding_under_renaming(tmp_path):
+    pytest.importorskip("m2m.api")
+    pytest.importorskip("torchao.float8.float8_utils")
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement.outlined import dispatches
+    from merlin.testgen.qualification.probes import packing_cases
+
+    design = load_design(SPEC)
+    for view in (design.software, design.numerics, design.isa, design.application, design.configuration):
+        view["target"] = "quartz"
+    lanes = design.software["elementwise_mappings"]
+    lanes["convert"] = lanes.pop("pack_fp8")
+    wiring = design.software["dataflow"]["engines"]["vpu"]
+    wiring[wiring.index("pack_fp8")] = "convert"
+    captures = []
+    for seed in (1, 2):
+        case, = packing_cases(design, tmp_path / f"pack{seed}", seed=seed)
+        _, interface, bundle, name = case
+        lane, = dispatches(ir.parse(interface.read_text()))
+        assert lane.mapping == "convert"
+        result, = load_program(bundle, name, io_only=True).goldens
+        assert result.shape == (lanes["convert"]["max_rows"], lanes["convert"]["columns"])
+        assert result.tobytes()[:8] == bytes([0, 0, 0x38, 0xba, 0x7e, 0xfe, 0, 8])
+        captures.append(result.tobytes())
+    assert captures[0] != captures[1]
+    lanes.pop("convert")
+    with pytest.raises(ValueError, match="no admitted"):
+        packing_cases(design, tmp_path / "missing", seed=0)
+
+
 def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeypatch):
     pytest.importorskip("m2m.api")
     pytest.importorskip("torchao.float8.float8_utils")

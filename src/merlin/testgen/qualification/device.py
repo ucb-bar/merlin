@@ -119,7 +119,7 @@ def grade_probes(spec, compiler, root, out):
     results = {}
     if len(excluded) < len(requests):
         panel = out / "image-panel.json"
-        runner = _runner()
+        runner = pinned_runner()
         pin_programs(spec, design, runner, [root], panel, exclude=excluded)
         verdict = image_panel.grade(compiler, panel, spec, os.environ["MERLIN_IMAGE_CHECKER"], runner, out / "execution")
         results = verdict["cases"]
@@ -163,7 +163,7 @@ def bound_cases(design, root):
             yield f"{name}-{key}", path, bundle, key
 
 
-def _runner():
+def pinned_runner():
     runner = Path(os.environ["MERLIN_IMAGE_RUNNER"])
     if sha256_file(runner) != os.environ["MERLIN_IMAGE_RUNNER_SHA256"]:
         raise ValueError("image runner differs from the selected build pin")
@@ -179,7 +179,7 @@ def grade_bound(spec, compiler, root, out, engine):
     if engine:
         rv64_panel.create_panel(spec, [(*case, engine) for case in cases], panel)
         return rv64_panel.grade(compiler, panel, spec.parent / "sims", out / "execution", design=spec)
-    runner = _runner()
+    runner = pinned_runner()
     image_panel.create_panel(spec, runner, cases, panel)
     return image_panel.grade(compiler, panel, spec, os.environ["MERLIN_IMAGE_CHECKER"], runner, out / "execution")
 

@@ -88,6 +88,16 @@ Prepare the held-out execution panel with a different input seed in a separate d
 Both options also accept panels from `module-tests`. Preflight rejects shared captures or identical inputs.
 The original coverage report still counts unplaced requests.
 
+For a declared BF16 to E4M3 lane with a byte scale, check the unit-scale conversion separately.
+
+```sh
+python -m merlin.testgen.qualification.probes "$SPEC" --packing --seed 11 --out "$OUT/pack"
+```
+
+Pass `$OUT/pack/image-panel.json` as another `--check-panel`. Use a fresh seed and directory for qualification.
+The exported TorchAO conversion must match the declared lane witness byte for byte, including rounding
+ties, saturation and lane order. This checks an explicit device interface. It adds no automatic ATen placement credit.
+
 The operator screen exercises a bounded domain. A support report records its shapes, dtypes, positive and negative obligations, and accepted registry calls. Capsule production combines those witnesses with the applicable numerical checks and supplied application phases. The discovery and proof rules live in [the compiler](../compiler/discovery/). Downstream graders use the published cases and workload frequencies. Historical OOT suites can use their original Python import paths through the static re-exports in [_compat](_compat). See the [capsule and replay walkthrough](../../../docs/derivation-capsules.md) for the full frontend and proof-tool setup.
 
 Publish all tests that apply to a design in an OOT repository, under `tests/capsules/` ([Generate tests with proofs](../../../docs/04-derive-tests-and-proofs/generate-tests-with-proofs.md)):

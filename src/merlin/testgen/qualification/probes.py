@@ -222,6 +222,57 @@ def generate(design, out, *, seed, repository=None, **options):
                    requests=requests, repository=repository)
 
 
+def packing_cases(design, out, *, seed):
+    """Pair a declared BF16 to E4M3 interface with an independent unit-scale TorchAO capture."""
+    import torch
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.interface.elementwise import witness
+    from merlin.compiler.quantization.anchored import _encode
+    from merlin.contracts.isa.policy import forbidden
+    from merlin.testgen.workload.pytorch_corpus import capture_cases
+    from merlin.verification import reference
+
+    class Pack(torch.nn.Module):
+        def forward(self, x):
+            return _encode(x, 0, 0)
+
+    rng = torch.Generator().manual_seed(seed)
+    # Include halfway cases, excursions past saturation and both sides of the normal boundary.
+    edges = torch.tensor([0., -0., 1.0625, -1.1875, 448., -512., 2**-7, 2**-6], dtype=torch.bfloat16)
+    exports, interfaces = [], {}
+    banned = forbidden(design)
+    for name, op in operations(design):
+        if (op.family != "elementwise" or not op.geometry or not op.instructions
+                or banned.keys() & set(op.instructions) or op.formats["lane"] != floating("bf16.raw", 16)):
+            continue
+        rule = design.numerics["elementwise"][op.semantics]
+        if (rule["rounding"] != "function"
+                or design.numerics["formats"][rule["output"]] != floating("fp8.e4m3.raw", 8)):
+            continue
+        args = design.numerics["functions"][rule["function"]]["arguments"]
+        if [list(arg[1:]) for arg in args] != [[16, False], [8, False]]:
+            continue
+        operation, = op.operations
+        text = witness(design, name, operation, op.geometry[0])
+        x = torch.randn(op.geometry, generator=rng).bfloat16()
+        count = min(len(edges), x.numel() // 2)
+        x.flatten()[:count] = edges[:count]
+        words = x.view(torch.uint16).numpy().view(reference.storage_dtype("bf16"))
+        expected, = reference.evaluate(ir.parse(text), [words])
+        key = f"unit_scale_{name}"
+        folder = out / key
+        folder.mkdir(parents=True)
+        torch.export.save(torch.export.export(Pack(), (x,)), folder / "program.pt2")
+        interfaces[key] = folder / "interface.mlir"
+        interfaces[key].write_text(text)
+        exports.append((key, folder, (x,), [expected.view("u1")]))
+    if not exports:
+        raise ValueError("no admitted BF16 to E4M3 packing lane with a byte scale")
+    bundle = capture_cases(out, exports)
+    return [(name, interface, bundle, name) for name, interface in interfaces.items()]
+
+
 def main():
     import argparse
 
@@ -238,12 +289,25 @@ def main():
     parser.add_argument("--reference", type=Path, help="pinned block quantization reference source for --bound")
     parser.add_argument("--oot", type=Path, help="OOT numerical contract for --bound")
     parser.add_argument("--compiler", type=Path, help="check declared OOT admission before crediting placement")
+    parser.add_argument("--packing", action="store_true", help="pin unit-scale TorchAO pack checks for image grading")
     parser.add_argument("--connected", action="store_true", help="include producer-consumer and boundary programs")
     parser.add_argument("--shapes-from", type=Path, help="draw additional dot geometries from a captured model")
     parser.add_argument("--max-macs", type=int, default=MAX_PROBE_MACS, help="per model-derived dot budget")
     parser.add_argument("--require-mapping", action="store_true", help="fail if any requested placement is missing")
     args = parser.parse_args()
     design = load_design(args.spec)
+    if args.packing:
+        from merlin.oot.grading import image_panel
+        from merlin.testgen.qualification.device import pinned_runner
+
+        if any((args.bound, args.codes, args.compiler, args.oot, args.reference, args.connected,
+                args.shapes_from, args.require_mapping)):
+            parser.error("--packing takes a seed and no placement or recipe options")
+        runner = pinned_runner()
+        cases = packing_cases(design, args.out, seed=args.seed or 0)
+        image_panel.create_panel(args.spec, runner, cases, args.out / "image-panel.json")
+        print(f"{len(cases)} checked unit-scale packing interfaces")
+        return 0
     if args.codes:
         from merlin.testgen.qualification.quantization import check_codes
 
