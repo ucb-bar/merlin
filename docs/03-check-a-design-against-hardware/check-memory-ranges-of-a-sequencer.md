@@ -20,18 +20,31 @@ were supplied, so both reads show 512 missing rows. The status stays
 
 ## Author the equations once
 
-A sequencer can attach a tuple of `RowUse` declarations. For example,
-the right operand of this [controller](../../examples/designs/mx_gemmini/spec/sw.py)
-uses an exclusive endpoint.
+The [matrix controller](../../examples/designs/mx_gemmini/spec/sw.py)
+uses one traversal for issue counts and local reads.
 
 ```python
-rhs = domain.rows("rhs")
-RowUse("rhs", "read", LOCAL.backing, Rows(v.B_spad_end - rhs.value), rhs,
-       requires=local_product)
+domain = ctrl.Matmul(v.I, v.J, v.K, tile=v.DIM, stationary="rhs", offset_limit=OFFSET_LIMIT)
+resident = domain.resident(LOCAL.backing, left_base=v.A_spad, right_end=v.B_spad_end)
 ```
 
-`domain.rows` projects the operand's axes and scales the tile count by
-its row width. A false `when` means an inactive port. An unknown guard,
+The two addresses come from the same setup command.
+
+```python
+**self.resident.bind(loop.local.a, loop.local.b),
+```
+
+Both reads share the direct product guard.
+
+```python
+*resident.reads(requires=local_product),
+```
+
+The left operand spans I and K and streams past each of J weight groups.
+The right operand spans K and J. It is loaded once and held across I.
+Its base is the exclusive end minus the projected row count. The result
+can have a different row count per tile. These declarations produce the
+same `RowUse` records as an explicit range. A false `when` means an inactive port. An unknown guard,
 an unproved `requires` or an unresolved address prevents a range claim.
 The checker preserves negative and oversized ranges before any hardware
 truncation. CCA records the same equations in the lifted loop's

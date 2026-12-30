@@ -1,54 +1,76 @@
 # Declare a sequencer
 
-Gemmini’s `LOOP_WS` launches a matrix product with a single instruction. Earlier commands set the tile counts, addresses and strides. The hardware sequencer reads those settings and issues the loads, products and stores.
+Setup commands write the loop registers. A launch tells the hardware to
+issue loads, products and stores using those registers.
 
-## The launch, in `isa.py`
+## The launch in `isa.py`
 
-Which base address will the next load use? These arguments to [Gemmini’s `sequencer`](../../examples/designs/gemmini/spec/isa.py) name the settings the launch samples.
-
-```python
-bounds=Matrix.LOOP_WS_CONFIG_BOUNDS,
-operands=Matrix.LOOP_WS_CONFIG_ADDRS_AB, results=Matrix.LOOP_WS_CONFIG_ADDRS_DC,
-input_strides=Matrix.LOOP_WS_CONFIG_STRIDES_AB, output_strides=Matrix.LOOP_WS_CONFIG_STRIDES_DC,
-```
-
-With `slots=2` the sequencer alternates between two configurations. The addresses, strides and bounds survive slot reuse. Whether launches can overlap depends on issue and completion rules. A launch that skips all five stages cannot make progress.
-
-The `full_c` bit selects which result leaves the accumulator.
+[Gemmini](../../examples/designs/gemmini/spec/isa.py) names the setup
+registers by role. Its two configuration slots rotate on launch. A loop
+that skips every stage cannot make progress.
 
 ```python
-self.issue.reductions(
-    "LOOP_WS", select=(own.full_c,),
-    cases={(0,): ProductMode(MATRIX, "scaled"), (1,): ProductMode(MATRIX, "raw")},
+matrix_loop = sequencer(
+    Matrix, launch=Matrix.LOOP_WS, slots=2,
+    progress=negate(all_skipped), rotation=accumulators,
+    bounds=Matrix.LOOP_WS_CONFIG_BOUNDS,
+    operands=Matrix.LOOP_WS_CONFIG_ADDRS_AB,
+    result=Matrix.LOOP_WS_CONFIG_ADDRS_DC,
+    operand_strides=Matrix.LOOP_WS_CONFIG_STRIDES_AB,
+    result_stride=Matrix.LOOP_WS_CONFIG_STRIDES_DC,
 )
 ```
 
-## The work, in `sw.py`
+The accumulator base advances separately for the seed, product and store.
+The `accumulators` declaration above the launch gives the three conditions.
 
-[Gemmini’s matrix loop](../../examples/designs/gemmini/spec/sw.py) reads each setting by the name above.
+A plain setting latches its payload. A returned field refers to the
+value in the selected slot at launch. [MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py)
+can program the tables before the scales or after them.
 
 ```python
-loop = self.isa.registers("LOOP_WS")
-bounds, ab, dc = loop.bounds, loop.operands, loop.results
-inputs, outputs = loop.input_strides, loop.output_strides
+loop = self.matrix
+scales = loop.setting(op.LOOP_WS_CONFIG_SCALES, port="bind_scales")
+loop.setting(op.LOOP_WS_CONFIG_SCALE_STRIDES, port="bind_scale_strides")
+luts = loop.setting(op.LOOP_WS_CONFIG_LUTS, port="bind_weight_codebooks")
+
+managed = scales.a != 0
+tables = any_of(luts.a != 0, luts.b != 0)
+loop.require(implies(tables, managed) if cfg.codebook_tables else negate(tables))
 ```
 
-For example, `ab.b_address` locates the first weight and `inputs.b_stride` gives the distance between rows of B. Moving B to another address leaves the product count unchanged. To work out which bytes the loop reads, the `TiledProduct` also needs the transfer geometry of each `Panel`. On B, `trim=False` means the port fetches complete row groups even when the final reduction tile has padding.
+A profile without tables rejects both addresses unless they are zero.
+On the default mesh either nonzero table address requires the A scale address. Supplying
+only B scales fails the check. The word layouts already set the address
+and pitch granularity with `step=SCALE_WORD_BYTES`. Keep that rule in
+the encoding. `require` applies to controller replay, command counts,
+DMA footprints and local rows. A refused replay retains the slot and
+its settings. The hardware asserts on a bad configuration. This check
+makes no claim about hardware recovery.
 
-[MX-Gemmini](../../examples/designs/mx_gemmini/spec/sw.py) also fetches scale planes. Its [ISA](../../examples/designs/mx_gemmini/spec/isa.py) names the scale setup port `bind_scales`. The sequencer reads that setting through `self.registers`. Each `Stage` groups related equations, command counts and transfers. A skipped product can still have input traffic, so each transfer needs its own condition.
+A launch can also constrain a setting only when a stage runs. This is
+the mixed A load on the 16-lane mesh. Its loader sees the low bits of
+the padding field.
 
-For other patterns, see Gemmini’s `Stencil` for convolution, a [staged sequencer](../../tests/unit/contracts/test_staged_sequence.py) and a [finite state machine](../../tests/unit/contracts/test_behavior.py).
+```python
+whole_rows = bounds.pad_i % cfg.dim == 0
+loop.require(implies(mixed_a, managed))
+loop.require(implies(all_of(mixed_a, negate(skip["A"])), all_of(whole_rows, negate(launch.transpose_a))))
+```
+
+Skipping all five stages prevents entry to the running state.
+`progress` describes that independent condition. A running launch
+still needs legal inputs and separate evidence of completion.
 
 ## Hardware control
 
-To compare hardware loops with software loops, a study can exclude the instructions tagged `hw_ctrl` through `compiler.hardware_control` in its [recipe](../../examples/experiments/README.md#hardware-control). Preview the excluded commands for Gemmini.
+The ISA tags the setup and launch instructions with `hw_ctrl`. Whether a compiler may use them is a choice of the study, `compiler.hardware_control` in the [experiment recipe](../../examples/experiments/README.md#hardware-control). Set the study variable to preview the restriction.
 
 ```sh
-$ SPEC=examples/designs/gemmini/spec
 $ MERLIN_EXCLUDE_HW_CTRL=1 merlin design inspect "$SPEC" --control | jq -c '.control.excluded_by_policy | keys[:3]'
 ["LOOP_CONV_WS","LOOP_CONV_WS_CONFIG_1","LOOP_CONV_WS_CONFIG_2"]
 ```
 
-Both studies use the same design and digest. An instruction that the design itself excludes through `compiler_use` stays unavailable in either study, as do reserved and disabled forms.
+The design and its digest are the same under both settings. A study passes the variable on to its broker and grading processes. It cannot lift a prohibition the design itself carries (`compiler_use` on an instruction), and reserved or disabled forms stay unavailable either way.
 
-Next → [Declare arithmetic](declare-arithmetic.md)
+Next → [Follow matrix panels through a launch](follow-matrix-panels.md)

@@ -1,59 +1,70 @@
 # Declare storage, transfers and timing
 
-Gemmini can issue a store before the host can read its result. To describe that gap, follow one tile from the array through local memory to the host.
-
-[Gemmini’s `sw.py`](../../examples/designs/gemmini/spec/sw.py) binds the selected build (`self.cfg`) to its instructions (`self.isa`). Its [`Architecture`](../../src/merlin/contracts/architecture.py) class places six methods after `name` and `unresolved`, with helpers at the end.
-
-| Method | Question it answers |
-| --- | --- |
-| `storage()` | How many elements fit in a physical row? |
-| `compute()` | Which instructions implement a product? |
-| `dataflow()` | [Which engine can use its result?](declare-engines-and-paths.md) |
-| `transfers()` | Which paths move rows between host and device? |
-| `execution()` | When can another operation use those rows? |
-| `interface()` | Which ports and commands carry the transfers? |
-
-Merlin derives the software target and command traffic from these declarations. A transfer-only design can return `None` from `dataflow()`.
+Choose the [architecture](../../src/merlin/contracts/architecture.py)
+that matches the software interface. Each method sees the same
+configuration and instruction catalog.
 
 ## Storage
 
-Gemmini gives its scratchpad and accumulator different element widths.
+Use `SystolicArchitecture` for an array with a scratchpad, a separate
+accumulator and symmetric DMA with greedy reads. The configuration
+provides both physical memories and the bus. Each format pairs the
+software view name with an arithmetic element or a raw container width
+in bits. Specify a bank mapping only when the hardware establishes it.
+
+[Gemmini](../../examples/designs/gemmini/spec/sw.py) reads signed elements
+and needs a mover wide enough for its widest local row.
 
 ```python
-spad = Memory.view("scratchpad", cfg.scratchpad, format="operand", bits=OPERAND_BITS,
-                   bank_mapping="contiguous_rows")
-sums = Memory.view("accumulator", cfg.accumulator, format="accumulator", bits=ACCUMULATOR_BITS)
+scratchpad_format = "operand", Element
+accumulator_format = "accumulator", Accumulator
+scratchpad_mapping = "contiguous_rows"
+dma_unordered = ("load", "store")
+whole_rows = True
 ```
 
-On the 16-wide build, a row of 8-bit operands occupies 16 bytes. A row of 32-bit sums occupies 64 bytes. Each view refers to the physical memory in [`config.py`](../../examples/designs/gemmini/spec/config.py). Capacity alone cannot tell you which bank holds a row. Leave `bank_mapping` open until you know the layout.
+[MX-Gemmini](../../examples/designs/mx_gemmini/spec/sw.py) interprets each
+byte according to the active format. It adds a managed scale store and
+keeps the DMA limit at the bus width.
 
-## Mappings
+```python
+scratchpad_format = "packed_byte", 8
+accumulator_format = "bf16", BF16
+# The reservation station compares local rows only. Overlapping host bytes require a fence.
+dma_unordered = ("load", "store")
+```
 
-A mapping ties an equation to the storage and instructions that implement it. Gemmini’s `matmul` mapping reads the scratchpad and writes the accumulator. A store can return the full accumulator value or a [scaled result](declare-arithmetic.md#reading-the-result). The [instruction](declare-instructions.md#a-command) selects which one reaches the host.
+The selected mesh also supplies the scale banks.
+
+```python
+@property
+def managed(self) -> tuple[tuple[str, BankedMemory], ...]:
+    return (("scale_memory", self.cfg.scale_memory),)
+```
 
 ## Transfers
 
-Consider a store of three 16-byte rows starting at address `0x1000` with a 64-byte host stride.
+For this array family, `dma_unordered` explicitly names the directions
+without a host ordering guarantee. The default `whole_rows=False` leaves
+the row limit at the DMA limit. Enabling it widens the row bound when
+necessary. Physical packet sizes still come from the bus. Other memory
+organizations can supply their own `transfers()` on `Architecture`.
 
-| Row | First byte | Last byte |
-| --- | --- | --- |
-| 0 | `0x1000` | `0x100f` |
-| 1 | `0x1040` | `0x104f` |
-| 2 | `0x1080` | `0x108f` |
-
-The store writes 48 bytes. Each 48-byte gap between rows stays untouched. A single continuous range would incorrectly report a conflict with a buffer in one of those gaps.
-
-For a direct transfer, [the one-transfer example](example-design-with-one-transfer.md#swpy) shows how to express addresses, byte counts and row counts. For a [sequencer](declare-a-sequencer.md), the loop bounds and stride settings also determine which requests occur.
+When an instruction itself touches host memory, describe the bytes with a typed `Transfer`, as [a design with one transfer](example-design-with-one-transfer.md#swpy) does. Addresses, byte counts and row counts are different types, so mixing them fails when the design loads.
 
 ## Completion and timing
 
-Gemmini’s `execution()` names the event that counts for each direction.
+`execution()` says when the effect of a command becomes visible and which resources it holds.
 
-| Declaration | What software can infer |
-| --- | --- |
-| `load=RowEvent.WRITTEN` | The load has written its local rows. |
-| `store=RowEvent.DISPATCHED` | The store has been dispatched. The final host write may still be pending. |
+```python
+def execution(self) -> Execution:
+    return Execution.reserved(
+        rows=self.rows.transfer(flush="FLUSH", repeat="pixel_repeats"), ingress="rocc_ready_valid",
+        load=RowEvent.WRITTEN, store=RowEvent.DISPATCHED, extensions=("zba", "zbb", "zbs"),
+        visibility="Bind the final host memory write and its visibility to the software completion event.",
+    )
+```
 
-Before a host program can rely on the 48 bytes above, the platform must establish [when the writes become visible](../03-check-a-design-against-hardware/check-when-written-data-becomes-readable.md). For an engine with a fixed latency, see how [Atlas](../../examples/designs/atlas/spec/sw.py) uses `IssueTiming`.
+A load counts once its rows are written, a store once it is dispatched. The `visibility` field records which guarantee still needs evidence. For a fixed latency use `IssueTiming`, as the bundled Atlas design does in its [`sw.py`](../../examples/designs/atlas/spec/sw.py).
 
-Next → [Declare engines and paths](declare-engines-and-paths.md)
+Next → [Choose a software interface](choose-a-software-interface.md)

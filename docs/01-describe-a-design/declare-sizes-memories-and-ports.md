@@ -20,6 +20,15 @@ CONFIG = GemminiConfig()
 
 `configuration(cfg)` at the end of the file exports the sizes as data, and `domains=` lists the builds that exist. The selected value must be one of them, and the encodings follow the selected build only.
 
+For a profile made up of positive counts, inherit `Dimensions`. Its
+`configuration` method exports the fields of the selected instance.
+[RVV](../../examples/designs/rvv/spec/config.py) uses this form.
+
+```python
+def configuration(cfg: RvvConfig) -> Configuration:
+    return cfg.configuration("rvv", xlen=64, unresolved=())
+```
+
 ## Physical memories
 
 Declare each memory once, with its name in the RTL. `sw.py` later gives it an element width.
@@ -28,7 +37,7 @@ Declare each memory once, with its name in the RTL. `sw.py` later gives it an el
     @property
     def scratchpad(self) -> BankedMemory:
         return BankedMemory.from_lanes(
-            self.scratchpad_bytes, self.scratchpad_banks, self.mesh_dim, OPERAND_BITS, rtl="storage.ScratchpadBank.mem"
+            self.scratchpad_bytes, self.scratchpad_banks, self.mesh_dim, Element.bits, rtl="storage.ScratchpadBank.mem"
         )
 ```
 
