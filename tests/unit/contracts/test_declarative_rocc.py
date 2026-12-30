@@ -3,12 +3,14 @@
 import pytest
 
 from merlin.contracts.hardware.configuration import DMA, BankedMemory
-from merlin.contracts.isa.encoding import decode_payload, encode_payload
+from merlin.contracts.isa.encoding import Padding, decode_payload, encode_payload
+from merlin.contracts.isa.fields import Bit, BitLayout, Bits
 from merlin.contracts.isa.operands import Operand, assume, last
 from merlin.contracts.isa.rocc import (
     Command,
     InstructionCatalog,
     SourceRegisters,
+    TileRegisters,
     bits,
     family,
     fields_only,
@@ -16,8 +18,52 @@ from merlin.contracts.isa.rocc import (
     whole,
     word,
 )
-from merlin.contracts.numerics.integer import SerialDot, equation
+from merlin.contracts.numerics.integer import Int, SerialDot, equation
 from merlin.contracts.programming import Memory, Mover
+
+
+def test_preloaded_tiles_can_fill_register_gaps():
+    class Slot(BitLayout):
+        slot = Bits(3, 0)
+
+    class Rectangle(Slot):
+        height = Bits(15, 12)
+
+    class Invalid(Slot):
+        active = Bit(3)
+
+    with pytest.raises(ValueError, match="overlapping"):
+        Invalid.fields()
+    rectangle = Rectangle.fields()
+    base = TileRegisters(host=whole("pointer"), move=rectangle, mesh=rectangle)
+    extended = base.preload.extend(rs2=(bits("plane", 7, 4),))
+    assert [f.name for f in extended.rs2] == ["destination_slot", "plane", "destination_height"]
+    assert len(base.preload.rs2) == 2
+    assert base.compute["a_slot"].width == base.move_out["source_slot"].width == 4
+    with pytest.raises(ValueError, match="overlapping"):
+        base.move_in.extend(rs2=(bits("stride", 12, 4),))
+
+
+def test_mesh_sentinel_follows_the_extended_layout_only():
+    slot = (bits("slot", 3, 0),)
+    base = TileRegisters(host=whole("pointer"), move=slot, mesh=slot, absent=0xFF)
+
+    class Layout:
+        rocc = word(0x0B, xlen=32)
+        COPY = Command(2, base.move_in, description="Transfer.")
+        KEEP = Command(3, base.preload.extend(rs1=(bits("page", 12),)), description="Keep.")
+
+    class Catalog(InstructionCatalog):
+        encoding = Layout
+        padding = Padding()
+        group = fields_only(Layout)
+
+    copy, keep = Catalog().build()
+    assert "all_ones" not in copy["payloads"][0]["registers"][1]["padding"]
+    assert [r["padding"]["all_ones"] for r in keep["payloads"][0]["registers"]] == [0xFF, 0xFF]
+    Layout.KEEP.registers = base.preload.extend(rs2=(bits("index", 7, 4),))
+    with pytest.raises(ValueError, match="sentinel"):
+        Catalog().build()
 
 
 def sampler(xlen):
@@ -90,6 +136,17 @@ def test_declarative_sampler(width):
     catalog["LEFT"].payloads.clear()
     assert fresh.build()[1] == left
 
+    family = InstructionCatalog().family(word(0x0B, xlen=width))
+    bind = family.instruction(catalog.encoding.Inputs)
+
+    @bind
+    def LEFT(sample: Operand):
+        "Select a level."
+        assume(sample.level <= 7)
+
+    with pytest.raises(ValueError, match="no command named"):
+        bind(lambda: None)
+
 
 def test_reject_wrong_word_layout_and_missing_decoding_information():
     sample = SourceRegisters(rs1=limit(whole("sample"), "sample", minimum=2))
@@ -138,6 +195,9 @@ def test_subbyte_memory_and_serial_recurrence():
     banks = BankedMemory.from_lanes(768, 2, 16, 6, rtl="samples")
     memory = Memory.from_banks("buffer", banks, lanes=16, format="i6")
     assert memory.row_bytes == 12 and memory.tiles(2, 32) == 16
+    assert Memory.view("buffer", banks, element=Int(6), format="i6") == memory
+    with pytest.raises(ValueError, match="once"):
+        Memory.view("buffer", banks, element=Int(6), bits=8, format="i6")
     with pytest.raises(ValueError, match="whole bytes"):
         BankedMemory.from_lanes(768, 2, 15, 6, rtl="samples")
     dma = DMA(max_bytes=8, address_bits=32, beat_bytes=4, aligned_to=2)
@@ -161,7 +221,7 @@ def test_rectangular_writes_follow_the_declared_geometry(lanes, bits_count):
     from merlin.contracts.isa.row_effects import _row_layout
 
     layout = SourceRegisters(rs2=(bits("height", bits_count - 1, 0), bits("length", 23, 16)))
-    source = dict(rows=["this", "height"], columns=["this", "length"])
+    source = {"rows": ["this", "height"], "columns": ["this", "length"]}
     valid, height, size = _row_layout(layout, source, width=lanes, prefix_format="byte", zero_is_period=True)
     env = {"height": 0, "length": 0, "element_bytes": 4, "bytes.byte": 1}
 
@@ -185,7 +245,7 @@ def test_rectangular_writes_follow_the_declared_geometry(lanes, bits_count):
 
 def test_whole_payload_setting_keeps_its_field_limits():
     class Ports:
-        STEP = Command(9, rs1=limit(whole("pitch"), "pitch", step=8))
+        STEP = Command.pair(9, "pitch", "length", step=8)
 
     catalog = InstructionCatalog()
     declare = catalog.family(word(0x0B, xlen=32))
@@ -193,6 +253,18 @@ def test_whole_payload_setting_keeps_its_field_limits():
     mode, = catalog.build()
     form, = mode["payloads"]
     assert form["cases"] == [{"op": "config", "when": [], "reads": [], "writes": []}]
-    assert encode_payload(mode, "step", {"rs1": {"pitch": 16}}) == {"rs1": 16}
+    assert encode_payload(mode, "step", {"rs1": {"pitch": 16}, "rs2": {"length": 24}}) == {"rs1": 16, "rs2": 24}
     with pytest.raises(ValueError):
-        encode_payload(mode, "step", {"rs1": {"pitch": 7}})
+        encode_payload(mode, "step", {"rs1": {"pitch": 7}, "rs2": {"length": 24}})
+
+
+def test_explicit_result_width_on_an_independent_port():
+    small = Int(5)
+
+    @equation(small, small)
+    def sum_pair(x: int, y: int) -> int:
+        return small(x + y)
+
+    assert sum_pair(15, 1) == -16
+    with pytest.raises(TypeError, match="result cast"):
+        equation(small)(lambda value: value)

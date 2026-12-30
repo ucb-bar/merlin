@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -266,6 +267,51 @@ def _citation(fact) -> str | None:
     return str(chosen[0]) if chosen else None
 
 
+def _checked_store(fact):
+    """Check physical slices before using a bank count or citing a storage word."""
+    v = fact.value
+    for field in ("width", "depth", "banks", "instances"):
+        if type(v.get(field)) is not int or v[field] < 1:
+            raise FactDisagreement(f"{fact.id}: invalid {field}")
+    slices = v.get("slices", 1)
+    if type(slices) is not int or slices <= 0 or v["width"] % slices:
+        raise FactDisagreement(f"{fact.id}: invalid word slices")
+    capacity = v["width"] * v["depth"]
+    if "total_bytes" in v and (type(v["total_bytes"]) is not int
+                              or v["total_bytes"] * 8 != capacity * v["banks"] * v["instances"]):
+        raise FactDisagreement(f"{fact.id}: inconsistent row and bank geometry or bank capacity")
+    if "bytes_per_bank" in v:
+        size = v["bytes_per_bank"]
+        if type(size) is not int or size * 8 != capacity:
+            raise FactDisagreement(f"{fact.id}: inconsistent bank capacity")
+    for item in fact.evidence:
+        if (not all(isinstance(x, str) and x.strip() for x in (item.module, item.ir))
+                or item.module != v.get("module", item.module)):
+            raise FactDisagreement(f"{fact.id}: missing or inconsistent storage evidence")
+
+    # The extractor records up to eight instance paths and the first word's
+    # constituent seq.firmem operations, followed by optional write ports.
+    if "paths" in v or "ports_per_bank" in v or any('"seq.firmem"(' in item.ir for item in fact.evidence):
+        if missing := {"paths", "slices", "total_bytes", "bytes_per_bank"} - v.keys():
+            raise FactDisagreement(f"{fact.id}: missing storage fields {sorted(missing)}")
+        paths = v["paths"]
+        if (not isinstance(paths, list) or len(paths) != min(8, v["instances"])
+                or not all(isinstance(s, str) and s.strip() for s in paths) or len(set(paths)) != len(paths)
+                or any(item.instance != paths[0] for item in fact.evidence)):
+            raise FactDisagreement(f"{fact.id}: inconsistent storage instance paths")
+        if fact.id != f"storage.{v.get('module')}.{v.get('memory')}":
+            raise FactDisagreement(f"{fact.id}: inconsistent storage identity")
+        parts = [item.ir for item in fact.evidence if '"seq.firmem"(' in item.ir]
+        shape = (v["depth"], v["width"] // slices)
+        if len(set(parts)) != slices or len(parts) != slices:
+            raise FactDisagreement(f"{fact.id}: missing or duplicate word slice evidence")
+        for part in parts:
+            match = re.search(r"-> !seq\.firmem<(\d+) x (\d+)[,>]", part)
+            if not match or tuple(map(int, match.groups())) != shape:
+                raise FactDisagreement(f"{fact.id}: storage shape differs from IR")
+    return fact
+
+
 def storage_fact(memory: dict, facts):
     """Never substitute a similarly sized store for an explicitly named memory."""
     if facts is None:
@@ -276,11 +322,11 @@ def storage_fact(memory: dict, facts):
             return None
         if len(matches) != 1 or matches[0].kind != "storage":
             raise FactDisagreement(f"{fact_id}: expected one RTL storage fact")
-        return matches[0]
+        return _checked_store(matches[0])
     stores = [f for f in facts.of_kind("storage")
-              if f.value.get("authored") and f.value["total_bytes"] == memory["bytes"]
+              if f.value.get("authored") and f.value.get("total_bytes") == memory["bytes"]
               and (memory["banks"] is None or f.value["banks"] * f.value["instances"] == memory["banks"])]
-    return stores[0] if len(stores) == 1 else None
+    return _checked_store(stores[0]) if len(stores) == 1 else None
 
 
 def register_views(software: dict) -> set[str]:
@@ -325,7 +371,11 @@ def _storage_resources(table: _Table, design, facts):
             raise FactDisagreement(f"{base}: missing required RTL storage fact {fact_id}") from None
         if fact.kind != "storage":
             raise FactDisagreement(f"{base}: RTL fact {fact_id} has kind {fact.kind!r}; expected storage")
-        value = fact.value
+        if sum(f.id == fact_id for f in facts.facts) != 1:
+            raise FactDisagreement(f"{base}: expected one RTL storage fact {fact_id}")
+        value = _checked_store(fact).value
+        if "total_bytes" not in value:
+            raise FactDisagreement(f"{fact.id}: missing total capacity")
         rtl = _citation(fact)
         if value["width"] % 8:
             raise FactDisagreement(f"{base}: RTL fact {fact_id} has non-byte storage words ({value['width']} bits)")
@@ -379,10 +429,12 @@ def _memories(table: _Table, design, facts):
         base = f"sw.memories.{name}"
         storage = storage_fact(memory, facts)
         rtl = _citation(storage) if storage else None
+        if storage and "total_bytes" not in storage.value:
+            raise FactDisagreement(f"{storage.id}: missing total capacity")
         width = storage.value["width"] if storage else None
         table.both(("memories", name, "bytes"), memory["bytes"], base + ".bytes",
                    storage.value["total_bytes"] if storage else None, storage and storage.id, rtl)
-        if storage:
+        if storage and width is not None:
             banks = storage.value["banks"] * storage.value["instances"]
             if width % 8 or banks * storage.value["depth"] * width != memory["bytes"] * 8:
                 raise FactDisagreement(f"memories/{name}: inconsistent row and bank geometry in {storage.id}")
@@ -468,6 +520,37 @@ def _runs(mask: int, width: int):
             offset += 1
 
 
+def command_patterns(fact) -> dict[str, tuple[int, int]]:
+    """Check each CIRCT equality and its optional contiguous slice value before using either."""
+    width = fact.value.get("field_width")
+    if type(width) is not int or width < 1:
+        raise FactDisagreement(f"{fact.id}: missing or invalid RTL selector width")
+    patterns = {}
+    for entry in fact.value.get("entries", ()):
+        if entry["compare"] != "==":
+            continue
+        text = entry["pattern"]
+        if not isinstance(text, str) or len(text) != width + 1 or not re.fullmatch(r"b[01?]+", text):
+            raise FactDisagreement(f"{fact.id}: invalid {width}-bit selector pattern")
+        mask = int(re.sub("[01]", "1", text[1:]).replace("?", "0"), 2)
+        match = int(text[1:].replace("?", "0"), 2)
+        if not mask or text in patterns:
+            raise FactDisagreement(f"{fact.id}: duplicate or unconstrained selector pattern {text}")
+        if entry.get("value") is not None:
+            runs = list(_runs(mask, width))
+            value = entry["value"]
+            if len(runs) != 1 or type(value) is not int or value != match >> runs[0][0]:
+                raise FactDisagreement(f"{fact.id}: selector value disagrees with {text}")
+        patterns[text] = mask, match
+    seen = set()
+    for row in fact.value.get("accepted", ()):
+        value = row["value"]
+        if type(value) is not int or value < 0 or value.bit_length() > width or value in seen:
+            raise FactDisagreement(f"{fact.id}: duplicate or invalid accepted selector {value}")
+        seen.add(value)
+    return patterns
+
+
 def _decoded_runs(design, facts):
     """``{(offset, width): (fact, accepted)}`` for each RTL decoded field that a spec bit run is.
 
@@ -482,10 +565,13 @@ def _decoded_runs(design, facts):
             runs.setdefault((start, width), set()).add(row["match"] >> start & ((1 << width) - 1))
     found = {}
     for fact in (facts.of_kind("command") if facts is not None else ()):
+        command_patterns(fact)
         accepted = {entry["value"]: entry for entry in fact.value.get("accepted") or ()}
         speaking = [run for run, values in runs.items()
                     if run[1] == fact.value["field_width"] and len(values) > 1 and values & set(accepted)]
         if len(speaking) == 1:
+            if speaking[0] in found:
+                raise FactDisagreement(f"{fact.id}: ambiguous command evidence for bits {speaking[0]}")
             found[speaking[0]] = (fact, accepted)
     return found
 
@@ -554,16 +640,16 @@ def _instructions(table: _Table, design, facts):
                 table.put((*path, "value"), value, Source(spec=base + ".match"))
         for payload in row.get("payloads") or ():
             for register in payload["registers"]:
-                path = ("instructions", name, "payloads", payload["name"], register["register"])
+                port = ("instructions", name, "payloads", payload["name"], register["register"])
                 spec = f"{base}.payloads[{payload['name']}].{register['register']}"
                 fact = registers.get(register["register"])
-                table.both((*path, "width"), register["width"], spec + ".width",
+                table.both((*port, "width"), register["width"], spec + ".width",
                            fact.value["field_width"] if fact else None, fact and fact.id,
                            _citation(fact) if fact else None)
                 for field in register["fields"]:
                     for key in ("offset", "width", "maximum"):
                         if key in field:
-                            table.put((*path, "fields", field["name"], key), field[key],
+                            table.put((*port, "fields", field["name"], key), field[key],
                                       Source(spec=f"{spec}.fields[{field['name']}].{key}"))
 
 

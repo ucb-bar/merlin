@@ -180,6 +180,11 @@ class Capture:
         """Fresh unqualified model captures. A measured application supplies its own Model instead."""
         return cls.resnet50(), cls.tiny_llama(), cls.smolvla()
 
+    @classmethod
+    def unqualified(cls, target: str, reason: str) -> Application:
+        """Request the standard model captures while keeping acceptance unresolved."""
+        return workloads(target, probes=cls.standard(), acceptance=pending_accuracy(), unresolved=(reason,))
+
     @staticmethod
     def observe(name: str, kind: str, phase: Phase, *, seed: int) -> Record:
         """Observe every declared output of a single qualification phase."""

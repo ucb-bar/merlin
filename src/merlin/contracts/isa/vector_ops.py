@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
 from ..hardware.families import read_family
 from ..hardware.lanes import ScalableVector
 from ..numerics.words import Extend, Saturating, WordOp
 from ..views import Record
 from .fields import OperandField
-from .lane_ops import RegisterPorts, register_layout
+from .lane_ops import PortEffect, RegisterPorts, register_layout
 from .vector_memory import TransferBinding
+
+if TYPE_CHECKING:
+    from .rv32 import RegisterOperand
 
 
 class FloatOp(StrEnum):
@@ -38,6 +41,80 @@ Operation: TypeAlias = WordOp | Saturating | Extend | Fold | FloatOp
 
 
 @dataclass(frozen=True)
+class LaneExpression:
+    """One hardware operation and its ordered register reads."""
+    operation: Operation
+    sources: tuple[RegisterOperand, ...]
+
+    def saturate(self, *, signed: bool) -> LaneExpression:
+        if not isinstance(self.operation, WordOp):
+            raise TypeError("saturation requires integer arithmetic")
+        return LaneExpression(Saturating(self.operation, signed), self.sources)
+
+
+@dataclass(frozen=True)
+class LaneWrite:
+    destination: RegisterOperand
+    value: LaneExpression
+
+    def bind(self, registers: tuple[RegisterOperand, ...]) -> Operation:
+        """MapLanes evaluates in read-port order. Reject any different equation."""
+        reads = tuple(port for port in registers if port.access == "read")
+        writes = tuple(port for port in registers if port.access == "write")
+        if writes != (self.destination,) or reads != self.value.sources or len(reads) + 1 != len(registers):
+            raise ValueError("lane equation disagrees with encoded destination or source order")
+        return self.value.operation
+
+
+@dataclass(frozen=True)
+class Lane:
+    """One active element of a register operand, at the current element width."""
+    port: RegisterOperand
+
+    def write(self, value: LaneExpression) -> LaneWrite:
+        return LaneWrite(self.port, value)
+
+    def apply(self, op: WordOp | FloatOp, other: Lane) -> LaneExpression:
+        return LaneExpression(op, (self.port, other.port))
+
+    def minimum(self, other: Lane, *, signed: bool) -> LaneExpression:
+        return self.apply(WordOp.MIN if signed else WordOp.MINU, other)
+
+    def maximum(self, other: Lane, *, signed: bool) -> LaneExpression:
+        return self.apply(WordOp.MAX if signed else WordOp.MAXU, other)
+
+    def shift_right(self, other: Lane, *, signed: bool) -> LaneExpression:
+        return self.apply(WordOp.SRA if signed else WordOp.SRL, other)
+
+    def fold(self, op: WordOp, *, seed: Lane) -> LaneExpression:
+        return LaneExpression(Fold(op), (self.port, seed.port))
+
+    def extend(self, factor: int, *, signed: bool) -> LaneExpression:
+        return LaneExpression(Extend(factor, signed), (self.port,))
+
+    def __add__(self, other: Lane) -> LaneExpression:
+        return self.apply(WordOp.ADD, other)
+
+    def __sub__(self, other: Lane) -> LaneExpression:
+        return self.apply(WordOp.SUB, other)
+
+    def __mul__(self, other: Lane) -> LaneExpression:
+        return self.apply(WordOp.MUL, other)
+
+    def __and__(self, other: Lane) -> LaneExpression:
+        return self.apply(WordOp.AND, other)
+
+    def __or__(self, other: Lane) -> LaneExpression:
+        return self.apply(WordOp.OR, other)
+
+    def __xor__(self, other: Lane) -> LaneExpression:
+        return self.apply(WordOp.XOR, other)
+
+    def __lshift__(self, other: Lane) -> LaneExpression:
+        return self.apply(WordOp.SLL, other)
+
+
+@dataclass(frozen=True)
 class SetLength:
     """The requested element count and type are register reads or inline fields.
 
@@ -59,6 +136,25 @@ class SetLength:
     @property
     def description(self) -> str:
         return "Set vector mode and active length, clear the restart index and return the selected length."
+
+
+def set_length(
+    destination: RegisterOperand,
+    request: RegisterOperand | OperandField,
+    mode: RegisterOperand | OperandField,
+) -> PortEffect:
+    """Write the selected length. Each input may be an immediate or a scalar register."""
+    from .rv32 import RegisterOperand
+
+    if not isinstance(destination, RegisterOperand) or destination.access != "write" or not destination.hardwired_zero:
+        raise ValueError("vector length needs a zero-aware scalar destination")
+    for source in (request, mode):
+        if isinstance(source, OperandField):
+            continue
+        if (not isinstance(source, RegisterOperand) or source.access != "read"
+                or source.register_file != destination.register_file or not source.hardwired_zero):
+            raise ValueError("expected an immediate or a read from the same scalar bank")
+    return PortEffect(SetLength(request.name, mode.name), (destination, request, mode))
 
 
 @dataclass(frozen=True)

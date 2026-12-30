@@ -92,6 +92,13 @@ E2M1 = BinaryFloat("e2m1", 2, 1, 1)
 STANDARD_FLOATS = {fmt.name: fmt for fmt in (E4M3, BF16, E3M2, E2M1, BinaryFloat("fp32.raw", 8, 23, 127))}
 
 
+def Float(*, e: int, m: int, name: str | None = None) -> BinaryFloat:
+    """A binary format with the conventional excess exponent bias."""
+    if type(e) is not int or not 1 <= e <= 63:
+        raise ValueError("invalid exponent width")
+    return BinaryFloat(f"e{e}m{m}" if name is None else name, e, m, (1 << (e - 1)) - 1)
+
+
 @dataclass(frozen=True)
 class ScalarArithmetic:
     format: BinaryFloat
@@ -104,6 +111,12 @@ class ScalarArithmetic:
         if len(set(self.operations)) != len(self.operations):
             raise ValueError("duplicate scalar operation")
 
+    def lanes(self, **operations: str) -> Record:
+        """Bind each immediate operation to a lane rule. The port supplies the format."""
+        if set(operations.values()) != set(self.operations) or len(operations) != len(self.operations):
+            raise ValueError("expected one lane rule per scalar operation")
+        return {name: {"operations": [op], "rounding": self.rounding} for name, op in operations.items()}
+
 
 def sequential_reduction(*, cadence: str) -> Record:
     """Expose the rounding boundary separately from traversal order."""
@@ -113,33 +126,67 @@ def sequential_reduction(*, cadence: str) -> Record:
 
 
 @dataclass(frozen=True)
-class Codebook:
-    """Fit centers per group or broadcast one fit across every physical group.
+class LUT:
+    """A dense, bit-indexed table. Each entry occupies exactly entry_bits bits."""
 
-    A group spans activation rows or weight columns. Each table is packed
-    independently, in ascending index order with the low bits first.
-    """
     entries: int
     entry_bits: int
+
+    def __post_init__(self) -> None:
+        if any(type(n) is not int or n < 1 for n in (self.entries, self.entry_bits)):
+            raise ValueError("LUT dimensions must be positive integers")
+        if self.entries < 2 or self.entries & (self.entries - 1):
+            raise ValueError("a dense LUT needs a power-of-two entry count")
+
+    @property
+    def index_bits(self) -> int:
+        return self.entries.bit_length() - 1
+
+    @property
+    def table_bytes(self) -> int:
+        size, tail = divmod(self.entries * self.entry_bits, 8)
+        if tail:
+            raise ValueError("packed LUT must occupy whole bytes")
+        return size
+
+    def codebook(self, *, group_size: int, activation_fit: str, weight_fit: str, max_iterations: int) -> Codebook:
+        """Fit a table to samples for each group or tensor."""
+        return Codebook(self.entries, self.entry_bits, group_size, activation_fit, weight_fit, max_iterations)
+
+    def references(self, *, sign_insensitive: tuple[str, ...] = (), **digests: str) -> Record:
+        """The unary reference ABI stores one little-endian BF16 word for every input word."""
+        if self != BF16_LUT:
+            raise ValueError("unary references require exhaustive BF16 input and output words")
+        if not set(sign_insensitive) <= digests.keys():
+            raise ValueError("unknown sign-insensitive BF16 table")
+        tables = {name: unary_reference(name, digest) for name, digest in digests.items()}
+        for name in sign_insensitive:
+            tables[name]["sign_insensitive"] = True
+        return tables
+
+
+BF16_LUT = LUT(1 << BF16.bits, BF16.bits)
+
+
+@dataclass(frozen=True)
+class Codebook(LUT):
+    """Fit centers across activation rows or weight columns. Pack low bits first."""
+
     group_size: int
     activation_fit: str
     weight_fit: str
     max_iterations: int
 
     def __post_init__(self) -> None:
-        sizes = self.entries, self.entry_bits, self.group_size, self.max_iterations
-        if any(type(n) is not int or n < 1 for n in sizes):
-            raise ValueError("codebook dimensions and iteration count must be positive integers")
-        if self.entries < 2 or self.entries & (self.entries - 1) or self.entries * self.entry_bits % 8:
-            raise ValueError("a codebook needs a power-of-two entry count and whole bytes")
+        super().__post_init__()
+        if self.entries * self.entry_bits % 8:
+            raise ValueError("a codebook needs whole bytes")
+        if any(type(n) is not int or n < 1 for n in (self.group_size, self.max_iterations)):
+            raise ValueError("codebook group size and iteration count must be positive integers")
         if self.group_size & (self.group_size - 1):
             raise ValueError("codebook group size must be a power of two")
         if any(scope not in ("group", "tensor") for scope in (self.activation_fit, self.weight_fit)):
             raise ValueError("codebook fit must be per group or per tensor")
-
-    @property
-    def table_bytes(self) -> int:
-        return self.entries * self.entry_bits // 8
 
     def storage(self, extent: int) -> int:
         if type(extent) is not int or extent < 1 or extent % self.group_size:
@@ -153,8 +200,8 @@ class Codebook:
     def from_record(cls, record: Record) -> Codebook:
         try:
             return cls(**record)
-        except TypeError as error:
-            raise ValueError("invalid codebook fields") from error
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"invalid codebook fields: {error}") from error
 
 
 def external_reduction(*, unsupported: str, policy: Record | None = None, operand: str = "operand", partial_sum: str = "partial_sum",
@@ -185,13 +232,3 @@ def lane_function(operation: str, function: str, output: str, *, input_format: s
 def unary_reference(operation: str, sha256: str, *, format: str = "result") -> Record:
     """Pin the exact output words independently of where an evaluator stores them."""
     return dict(lane(operation, format=format, rounding="table"), sha256=sha256)
-
-
-def bf16_tables(*, sign_insensitive: tuple[str, ...] = (), **digests: str) -> Record:
-    """Pin exhaustive little-endian BF16 output words in input-bit order."""
-    if not set(sign_insensitive) <= digests.keys():
-        raise ValueError("unknown sign-insensitive BF16 table")
-    tables = {name: unary_reference(name, digest) for name, digest in digests.items()}
-    for name in sign_insensitive:
-        tables[name]["sign_insensitive"] = True
-    return tables

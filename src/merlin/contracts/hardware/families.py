@@ -34,6 +34,51 @@ class Matrix:
         return Engine(name, tuple(mode.name for mode in modes), self)
 
 
+@dataclass(frozen=True)
+class MatrixProduct:
+    """One logical M, N, K tile and the arithmetic implemented by its engine."""
+
+    tile: tuple[int, int, int]
+    arithmetic: str
+    family: Matrix = Matrix()
+
+    def __post_init__(self) -> None:
+        if len(self.tile) != 3 or any(type(n) is not int or n < 1 for n in self.tile):
+            raise ValueError("expected positive M, N and K extents")
+        if not self.arithmetic:
+            raise ValueError("a matrix product needs a numerical contract")
+
+
+def SystolicArray(*, tile: int, arithmetic: str,
+                  stationary: Literal["lhs", "rhs", "out"] | None = None) -> MatrixProduct:
+    """A square tile with one reduction step per array column."""
+    return MatrixProduct((tile, tile, tile), arithmetic, Matrix("systolic", stationary))
+
+
+def InnerProductTree(*, tile: int, arithmetic: str) -> MatrixProduct:
+    return MatrixProduct((tile, tile, tile), arithmetic, Matrix("inner_product_tree"))
+
+
+@dataclass(frozen=True, kw_only=True)
+class BlockScaledArray:
+    """Packed operands expand M and N independently and reduce one scale block."""
+
+    tile: int
+    block: int
+    packing: tuple[int, int]
+
+    def __post_init__(self) -> None:
+        if len(self.packing) != 2 or any(type(n) is not int or n < 1 for n in (self.tile, self.block, *self.packing)):
+            raise ValueError("expected positive tile, block and packing factors")
+
+    def native(self, arithmetic: str) -> MatrixProduct:
+        return MatrixProduct((self.tile, self.tile, self.tile), arithmetic)
+
+    def packed(self, arithmetic: str) -> MatrixProduct:
+        rows, columns = self.packing
+        return MatrixProduct((rows * self.tile, columns * self.tile, self.block), arithmetic)
+
+
 LaneFamily: TypeAlias = Vector | ScalableVector | Warp
 Family: TypeAlias = LaneFamily | Matrix
 

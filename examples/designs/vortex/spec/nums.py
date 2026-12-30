@@ -1,16 +1,11 @@
 """Active threads execute independent low-word arithmetic."""
 
-from merlin.contracts.indexed import Axis, Equation, lane_arithmetic
 from merlin.contracts.numerics import numerical_contract
-from merlin.contracts.numerics.arithmetic import signed
+from merlin.contracts.numerics.integer import Int, ThreadMath
 from merlin.contracts.views import Numerics
 
-from .config import VortexConfig
-
-
-def arithmetic(cfg: VortexConfig) -> tuple[Equation, Equation, Equation]:
-    return lane_arithmetic(Axis("thread", cfg.threads), "int32", policy="wrap")
+WORDS = ThreadMath(word=Int(32))
 
 
 def numerics() -> Numerics:
-    return numerical_contract("vortex", formats={"int32": signed(32)}, unresolved=())
+    return numerical_contract("vortex", formats=WORDS.formats(), unresolved=())

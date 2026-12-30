@@ -22,7 +22,7 @@ Follow one value across the files. The 16-lane mesh reads a row of 16 signed byt
 | [config.py](spec/config.py) | `GemminiConfig`, queues, DMA and RTL ports | Row counts, bank depths, address widths and the configuration digest |
 | [nums.py](spec/nums.py) | Signed port widths, `@equation` arithmetic and readout modes | Executable scalar functions and the exported reduction contract |
 | [isa_encoding.py](spec/isa_encoding.py) | `GemminiEncoding` selects the fields of each register | Layouts for the selected geometry. `bits(name, high, low)` includes both ends |
-| [isa.py](spec/isa.py) | `GemminiISA` lists families in decode order. Decorated functions describe effects and preconditions | Instruction records and their binding to the RTL command stream |
+| [isa.py](spec/isa.py) | [Commands](../../../docs/01-describe-a-design/declare-instructions.md) and [sequencers](../../../docs/01-describe-a-design/declare-a-sequencer.md) in decode order | Instruction records and their binding to the RTL command stream |
 | [sw.py](spec/sw.py) | `GemminiSoftware` declares storage, compute, transfers and the interface | Each bound field must exist on its instruction form |
 | [app.py](spec/app.py) | `application()` groups each model's phases, repeated calls, calibration and metrics | Dependencies and output indices must refer to declared phases |
 

@@ -18,6 +18,15 @@ The application view is a request for coverage: models, their phases, the output
 
 `initializes` declares a recurrent dependency: the first phase supplies the state, and each decode step must produce the state for the next.
 
+For the standard probes, give the reason acceptance remains open.
+[RVV](../../examples/designs/rvv/spec/app.py) requests the common model
+captures with this declaration.
+
+```python
+def application() -> Application:
+    return Capture.unqualified("rvv", "Only integer vector slices have framework probes.")
+```
+
 While the checkpoint, dataset or acceptance criteria are open, use `unqualified_model` or one of the shared presets `Capture.resnet50()`, `Capture.tiny_llama()` and `Capture.smolvla()`. A capture exercises the compiler. It cannot establish model quality.
 
 Next: [Describe a system](describe-a-system.md)

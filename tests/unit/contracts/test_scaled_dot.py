@@ -4,13 +4,22 @@ from dataclasses import replace
 
 import pytest
 
-from merlin.contracts.numerics.blocks import BlockScale, PackedFormat, PackedLayout
-from merlin.contracts.numerics.declarations import BinaryFloat
+from merlin.contracts.numerics.blocks import (
+    E8M0,
+    BlockScale,
+    PackedFormat,
+    PackedLayout,
+)
+from merlin.contracts.numerics.declarations import BinaryFloat, Float
 from merlin.contracts.numerics.scaled import (
     BlockProduct,
+    LanePrecision,
     LaneSchedule,
     ScaledDot,
     Truncate,
+    first,
+    next_,
+    remaining,
 )
 
 
@@ -22,7 +31,17 @@ def test_unequal_lane_groups_and_unavailable_modes():
     product = BlockProduct("dot", source, Truncate(2, flush_below_exp=-8), "example_dot", "External reference")
     scales = BlockScale(elements=12, bias=127, minimum_absmax=2.0**-16, nonfinite_code=255)
     lanes = LaneSchedule((6,), ((2, 4, 3), (3, 5, 6)))
+    precision = LanePrecision(first(2, Float(e=4, m=3)), next_(3, Float(e=5, m=6)), remaining(result))
+    assert precision.schedule(6, accumulator=result) == lanes
+    with pytest.raises(ValueError, match="bias"):
+        LanePrecision(first(1, replace(byte, bias=0)), remaining(result))
+    assert E8M0(block=12, minimum_absmax=2.0**-16) == scales
+    with pytest.raises(ValueError, match="remaining"):
+        precision.schedule(6, accumulator=byte)
     arithmetic = ScaledDot(accumulator=result, scale=scales, direct=product, lanes=(lanes,))
+    assert replace(arithmetic, intermediate=byte).intermediate == byte
+    with pytest.raises(ValueError, match="bias"):
+        replace(arithmetic, intermediate=replace(byte, bias=0))
     contract = arithmetic.contract("test", 6, source, vector=result, lane_bits=16, extra_formats={}, zero_seed=(product,))
     assert contract["formats"]["operand"] == byte.record()
     assert contract["formats"]["fp16"] == result.record()

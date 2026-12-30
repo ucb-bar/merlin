@@ -41,8 +41,8 @@ VME = OuterAccumulator(
 
 def systems(parent: System) -> tuple[System, ...]:
     vector = parent.component("vector")
-    compute = vector.vector_mode("vector", register_bits=256, element_bits=8, active=8, dlen=128)
-    dma = vector.vector_mode("vector", register_bits=256, element_bits=8, active=8, dlen=256)
+    compute = vector.vector_mode(register_bits=256, dlen=128)
+    dma = compute.vector_mode(dlen=256)
     vme = Component.outer("matrix", compute, VME, unresolved=(
         "Verify encoding, type transitions and tile state against RTL. Floating-point formats remain open.",
     ))

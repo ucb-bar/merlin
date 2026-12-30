@@ -44,6 +44,11 @@ def register(subparsers):
     lint.add_argument("--python", action="store_true", help="also run Ruff and mypy (requires merlin[spec])")
     lint.add_argument("--effects", action="store_true", help="load a trusted bundled design and check controller and DMA equations")
     lint.set_defaults(func=_checked(_lint))
+    lift = subparsers.add_parser("lift", help="draft storage or dimension declarations from hardware inputs")
+    lift.add_argument("source", type=Path, help="CIRCT facts JSON or a JSON/TOML hardware profile")
+    lift.add_argument("fields", nargs="*", metavar="name=source", help="storage fact ID or dotted profile key")
+    lift.add_argument("--check", type=Path, metavar="SPEC", help="compare with a trusted bundled design")
+    lift.set_defaults(func=_checked(_lift))
     editor = subparsers.add_parser("editor", help="export field completions and a design workspace")
     editor.add_argument("spec", type=Path)
     editor.add_argument("output", type=Path)
@@ -640,6 +645,12 @@ def _system(args):
             print(text, file=output)
     else:
         print(text)
+
+
+def _lift(args):
+    from .lift import lift
+
+    print(lift(args.source, args.fields, check=args.check))
 
 
 def _lint(args):

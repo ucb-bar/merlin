@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from ..formulas import Formula, all_of, any_of, negate
+from ..hardware.families import MatrixProduct
 from ..programming import (
     PRODUCT_INDEXING,
     MatrixCapability,
@@ -18,7 +19,7 @@ from ..programming import (
 from ..views import Record
 from .access import WindowCopies
 from .operands import Registers
-from .projections import load_context
+from .projections import LoadPort
 from .rocc import Form, InstructionCatalog
 from .rocc_binding import Fields
 from .row_interface import BankedDMA, ProductPort
@@ -114,15 +115,16 @@ class PreloadedRows:
         self,
         name: str,
         *,
-        tile: tuple[int, int, int],
+        product: MatrixProduct,
         registers: Registers,
         operand: Memory,
         accumulator: Memory,
-        equation: str,
         result: Record,
         accumulate: str,
         readout: Step,
     ) -> MatrixCapability:
+        if product.family.stationary not in (None, "rhs"):
+            raise ValueError("a preloaded right operand cannot use a different stationary operand")
         lhs, rhs = self.product["reads"]
         (dest,) = self.product["writes"]
         if (
@@ -140,10 +142,11 @@ class PreloadedRows:
         operands = MatrixOperands(operand, RegisterFile(rhs["through"], registers), accumulator)
         return MatrixCapability(
             name,
-            tile,
+            product.tile,
             operands,
-            equation,
+            product.arithmetic,
             result,
+            family=product.family,
             retained=("rhs",),
             indexing=PRODUCT_INDEXING,
             load_weights=load,
@@ -275,20 +278,19 @@ class ScaledRows(PreloadedRows):
             raise ValueError("expected a single store context")
         return Fields(form.registers, scope=self._config_scope(form.name))[self._readout[3]]
 
+    def load_port(self, command: str) -> LoadPort:
+        """Use the same bank, pitch field and bounds as a direct load."""
+        config = self._form(self.config, self.load[1])
+        return LoadPort.resolve(self.isa, command, shared_pitch=(config, self._readout[3]))
+
+    def load_ports(self, *commands: str) -> tuple[LoadPort, ...]:
+        return tuple(self.load_port(command) for command in commands)
+
     def load_pitch(self, command: str) -> Formula:
-        return self.load_settings(command)[self._readout[3]]
+        return self.load_port(command).pitch
 
     def load_settings(self, command: str) -> Fields:
-        """A controller samples the same bank as the corresponding explicit load."""
-        config = self._form(self.config, self.load[1])
-        bank = config.behavior.get("bank")
-        if not bank:
-            raise ValueError("expected banked load contexts")
-        form, slot, field = load_context(self._form(command).behavior["cases"])
-        if form != config.name or field != self._readout[3]:
-            raise ValueError("expected the shared host pitch in a load context")
-        scope = f"{self._config_scope(config.name)}.{bank}{slot}"
-        return Fields(config.registers, scope=scope)
+        return self.load_port(command).fields
 
     def dma(
         self,

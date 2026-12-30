@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from math import prod
+from types import EllipsisType
 
 from merlin.common.digest import canonical_sha256
 
@@ -149,16 +150,35 @@ class Component:
         if any(not k.isidentifier() or type(v) is not int for k, v in self.parameters):
             raise ValueError("expected named integer parameters")
 
-    def vector_mode(self, engine: str, *, register_bits: int, element_bits: int, active: int,
-                    group: int | Fraction = 1, dlen: int | None = None) -> Component:
-        """Specialize an existing scalable engine without changing its instruction contract."""
-        family = dict(self.families).get(engine)
-        if family is None or not isinstance(family, ScalableVector):
+    def vector_mode(
+        self, engine: str | None = None, *, register_bits: int | None = None, element_bits: int | None = None,
+        active: int | None = None, group: int | Fraction | None = None, dlen: int | None | EllipsisType = ...,
+    ) -> Component:
+        """Inherit omitted dimensions from the selected engine. Explicit dlen=None leaves its datapath open."""
+        vectors = {k: f for k, f in self.families if isinstance(f, ScalableVector)}
+        if engine is None:
+            if len(vectors) != 1:
+                raise ValueError("expected one unambiguous scalable vector engine")
+            engine, = vectors
+        if engine not in vectors:
             raise ValueError(f"{engine}: expected a scalable vector engine")
+        modes = dict(self.modes)
+        prior = modes.get(engine)
+        if dlen is ...:
+            dlen = prior.dlen if prior else None
+        if prior:
+            register_bits = prior.register_bits if register_bits is None else register_bits
+            element_bits = prior.element_bits if element_bits is None else element_bits
+            active = prior.active if active is None else active
+            group = prior.group if group is None else group
+        if register_bits is None or element_bits is None or active is None:
+            raise ValueError("first vector selection needs register width, element width and active length")
         if type(active) is not int:
             raise ValueError("expected an integer active length")
-        mode = family.mode(register_bits=register_bits, element_bits=element_bits, group=group, active=active, dlen=dlen)
-        modes = {**dict(self.modes), engine: mode}
+        modes[engine] = vectors[engine].mode(
+            register_bits=register_bits, element_bits=element_bits, group=1 if group is None else group,
+            active=active, dlen=dlen,
+        )
         return replace(self, modes=tuple(modes.items()))
 
     def selected_signatures(self) -> set[str]:

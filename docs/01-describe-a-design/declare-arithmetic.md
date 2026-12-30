@@ -1,30 +1,41 @@
 # Declare arithmetic
 
-What happens when Gemmini adds one to 524,287? Inside the mesh the result wraps to −524,288. In the wider accumulator it becomes 524,288. To reproduce a result, Merlin needs to know where each operation runs and the width at that step.
+Use `nums.py` to state where a value rounds or wraps. For an instruction
+that produces a whole tensor, write an [indexed equation](../02-indexed-equations/README.md).
 
 ## Integer steps
 
-[Gemmini’s `nums.py`](../../examples/designs/gemmini/spec/nums.py) gives names to the three widths, then uses those names at the inputs and output of each equation.
+[Gemmini](../../examples/designs/gemmini/spec/nums.py) declares each signed
+format once. The decorator lists the input ports in argument order. The
+return expression shows where to wrap the result.
 
 ```python
-Element = Annotated[int, OPERAND_BITS]
-Partial = Annotated[int, PARTIAL_SUM_BITS]
-Accumulator = Annotated[int, ACCUMULATOR_BITS]
+Element     = Int(8)
+Partial     = Int(20)
+Accumulator = Int(32)
+
+class GemminiMath(SerialDot):
+    """The mesh wraps each MAC. The accumulator adds sign-extended partial sums."""
+
+    @equation(Element, Element, Partial)
+    def mac(a: int, b: int, previous: int) -> int:
+        return Partial(previous + a * b)
+
+    @staticmethod
+    def shifted_cell_output(value: int, shift: int, propagate: bool, previous_propagate: bool) -> int:
+        """Only a change of the propagate selector shifts a departing partial sum."""
+        departing = propagate != previous_propagate
+        shifted = shift_even(value, shift) if departing else value
+        return saturate(shifted, Partial.bits)
+
+    @equation(Accumulator, Accumulator)
+    def accumulator_add(lhs: int, rhs: int) -> int:
+        return Accumulator(lhs + rhs)
 ```
 
-```python
-@staticmethod
-@equation
-def mac(a: Element, b: Element, previous: Partial) -> Partial:
-    return previous + a * b
-
-@staticmethod
-@equation
-def accumulator_add(lhs: Accumulator, rhs: Accumulator) -> Accumulator:
-    return lhs + rhs
-```
-
-Each multiply-add takes two 8-bit operands and returns a 20-bit partial sum. The separate accumulator adds at 32 bits. For a whole tensor update, an [indexed equation](../02-indexed-equations/README.md) makes the input indices and reduction axes explicit.
+The partial sum is 20 bits wide, so `GemminiMath.mac(1, 1, 524287)` gives
+`-524288`. Adding two partial sums in the accumulator wraps at 32 bits.
+The reduction lists full, scaled, shifted and requantized exits separately.
 
 ## Reading the result
 
@@ -32,32 +43,26 @@ A full-width store preserves the accumulator value. On the narrow path, Gemmini 
 
 The [instruction](declare-instructions.md#a-command) selects the readout. `numerics()` exports the arithmetic behind each choice, including `raw` and `scaled`. Format and packing rules belong alongside those equations so that [transfer sizes](declare-storage-transfers-and-timing.md#transfers) agree with the stored values.
 
-## Floating formats and rounding
+## Active lanes
 
-[Atlas](../../examples/designs/atlas/spec/nums.py) uses the same input and accumulator formats on two engines. They share this declaration.
+[RVV](../../examples/designs/rvv/spec/nums.py) selects a width for the active
+strip. [Vortex](../../examples/designs/vortex/spec/nums.py) uses a fixed word
+on every active thread. Each declaration generates arithmetic equations
+and supplies the widths for the format table.
 
 ```python
-DOT = NarrowDot(operand=E4M3, accumulator=BF16, readout=FP32, max_code=0x7e, scale_bits=8,
-                pack_exponents=(-6, 7))
+class RvvMath(VectorMath):
+    elements = (Int(8), Int(16), Int(32), Int(64))
+    integer = Wrap(signed_minmax=True)
 ```
 
-| Engine | How it forms the sum |
-| --- | --- |
-| MXU0, `DOT.rounded_mac` | Each processing element rounds the running sum before passing it on. |
-| MXU1, `DOT.anchored_sum` | The tree aligns products to a common exponent and adds them as integers, with a rounded seed. |
-
-The same operands can therefore yield different answers. Even the input range matters. `max_code=0x7e` admits magnitudes through 448. The next code, `0x7f`, would multiply as 480 on MXU0.
-
-## Pinned lookup tables
-
-For a unary function such as the Atlas exponential, a [reference table](../../examples/designs/atlas/provenance/tables/) records one output word for each of the 65,536 BF16 inputs. `nums.py` names the digest of the raw words. `provenance/sources.json` identifies their source.
-
-With `DESIGN` set to the design directory and `TABLES` to the directory of measured tables, Merlin verifies the digests before packaging the data.
-
-```sh
-merlin design import-numerics "$DESIGN/spec" "$TABLES" --bundle "$DESIGN/provenance/tables"
+```python
+WORDS = ThreadMath(word=Int(32))
 ```
 
-See [reduction order](../03-check-a-design-against-hardware/check-rounding-when-sums-are-split.md) for a way to test the result of splitting a sum across calls.
+[Muon](../../examples/designs/muon/spec/nums.py) uses the same declaration
+as Vortex. `ThreadMath` wraps sums, differences and products at the word
+width. RVV additionally requests signed extrema. The warp supplies the
+number of active positions in each equation, independently of SIMD width.
 
-Next → [Declare elementwise mappings](declare-elementwise-mappings.md)
+Next → [Declare mixed precision](declare-mixed-precision.md)

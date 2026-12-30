@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 FUNCTIONS: dict[str, Callable[..., int]] = {
     "bits": lambda v, low, width: (v >> low) & ((1 << width) - 1),
     "sext": lambda v, width: (v & ((1 << width) - 1)) - ((v >> (width - 1) & 1) << width),
+    "popcount": int.bit_count,
     "min": min,
     "max": max,
 }
@@ -89,8 +90,8 @@ class Expr:
             and node.func.id in FUNCTIONS
             and not node.keywords
         ):
-            arity = {"bits": 3, "sext": 2}.get(node.func.id)
-            if len(node.args) < 2 or (arity is not None and len(node.args) != arity):
+            arity = {"bits": 3, "sext": 2, "popcount": 1}.get(node.func.id)
+            if (len(node.args) < 2 if arity is None else len(node.args) != arity):
                 raise EffectError(f"{self.text!r}: wrong argument count for {node.func.id}")
             for arg in node.args:
                 self._check(arg, names)
@@ -106,6 +107,15 @@ class Expr:
             self._check(node.args[1], names)
         else:
             raise EffectError(f"{self.text!r}: unsupported {type(node).__name__}")
+
+    def includes(self, condition: "Expr") -> bool:
+        """Check required conjuncts without assuming equivalence of distinct expressions."""
+        def terms(node: ast.expr) -> set[str]:
+            if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+                return set().union(*(terms(child) for child in node.values))
+            return {ast.dump(node)}
+
+        return terms(condition.tree) <= terms(self.tree)
 
     def __call__(self, env: Mapping[str, int | None]) -> int | None:
         return self._eval(self.tree, env)

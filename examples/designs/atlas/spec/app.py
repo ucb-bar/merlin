@@ -1,6 +1,14 @@
 """Numerical probes and model captures independent of the selected tile size."""
 
-from merlin.contracts.applications import Capture, Matmul, Phase, Tensor, attention, pending_accuracy, workloads
+from merlin.contracts.applications import (
+    Capture,
+    Matmul,
+    Phase,
+    Tensor,
+    attention,
+    pending_accuracy,
+    workloads,
+)
 from merlin.contracts.views import Application, Record
 
 

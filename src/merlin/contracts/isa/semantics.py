@@ -57,7 +57,7 @@ def describe(design: Design) -> Record:
                 controllers[edge["command"]] = {"owner": name, "action": "transition"}
             continue
         controllers[name] = {"owner": name, "action": rule["kind"]}
-        for key in ("progress", "rotation"):
+        for key in ("progress", "rotation", "requires"):
             if key in rule:
                 controllers[name][key] = rule[key]
         for source in rule.get("configured_by", rule.get("issues", ())):
@@ -119,6 +119,7 @@ def check_loop(command, loop, rule):
                  or rule["configured_by"] != list(loop.configured_by)
                  or rule["resets"] != dict(loop.resets)
                  or rule.get("rotation") != (loop.rotation.record() if loop.rotation else None)
+                 or rule.get("requires") != (loop.requires.text if loop.requires else None)
                  or rule.get("progress") != (loop.progress.text if loop.progress else None)):
         raise ValueError(f"{command}: physical loop and ISA controller disagree")
 
@@ -152,6 +153,7 @@ def _expansion(table, target, loop, emitted):
     return {"when": loop.unrolls_when.text if loop.unrolls_when else None,
             **({"rotation": loop.rotation.record()} if loop.rotation else {}),
             **({"progress": loop.progress.text} if loop.progress else {}),
+            **({"product_when": loop.product_when.text} if loop.product_when else {}),
             "product_order": list(loop.product_order), "stages": stages}
 
 

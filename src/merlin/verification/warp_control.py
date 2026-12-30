@@ -87,6 +87,8 @@ class WarpTrace:
             width = mode["width"] // 8
             bits = self.cpu.xlen
             result = before
+            if action.spawns:
+                raise ValueError("warp launch requires a block with observed initial occupancy")
             if action == WarpOp.PC_RELATIVE:
                 result = (pc + displacement(mode, fields)) % (1 << bits)
             elif action != WarpOp.ACTIVE:

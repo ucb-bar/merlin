@@ -133,6 +133,12 @@ def validate_modes(modes: Iterable[Record]) -> None:
         names.add(name)
         validate_fields(mode.get("operands", ()), width, fixed_mask=mask)
         _validate_padding(mode)
+        effects = {
+            "lane_operation", "lane_transfer", "lane_fence", "local_barrier", "mask_control",
+            "warp_operation", "vector_transfer", "vector_operation", "scalar", "payloads",
+        }
+        if len(effects.intersection(mode)) > 1:
+            raise ValueError(f"{name}: conflicting instruction effects")
         if "local_barrier" in mode:
             from .collective import LocalBarrier
 

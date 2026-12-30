@@ -486,13 +486,14 @@ def test_loop_ws_reads_the_scale_and_codebook_slices_its_loaders_fetch(mx, I, J,
     (0x20004, 0, 0, 2, "A scales"),
     (0x20000, 100, 260, 8, "A scales"),
     (0x20000, 104, 260, 8, "B scales"),
-    (0x20000, 0, 0, 512, "A scales"),
+    (0x20000, 0, 0, 512, "LOOP_WS_CONFIG_BOUNDS.k // 2 < 256"),
 ])
 def test_loop_scale_dma_rejects_misaligned_and_overflowing_requests(mx, address, pitch_a, pitch_b, k, failed):
     # Controller.scala:461-462 and LoopMatmul.scala:1933 assert on issue.
     cfg = _config(2, 2, k, **{"ADDRS_AB.a": 0x10000, "SCALES.a": address, "SCALES.b": 0x30000,
                               "SCALE_STRIDES.a_stride": pitch_a, "SCALE_STRIDES.b_stride": pitch_b})
-    flags = {**FLAGS, "skip_stages": 0b10110}
+    # Skip execution to isolate the eight-bit DMA row limit from the nine-bit execution bounds.
+    flags = {**FLAGS, "skip_stages": 0b11110}
     _, read, _ = _launch(mx, "LOOP_WS", cfg, flags, live())
     assert failed in read["unbounded"] and "does not hold" in read["unbounded"]
     # The same bad pitch is irrelevant when the loader does not issue.
@@ -700,9 +701,16 @@ def test_managed_setup_must_fit_destination_fields(mx):
 
 
 def test_codebook_half_checks_actual_packed_bytes(mx):
+    # LoopMatmul.scala:2021 checks both LUT addresses against the activation scale address.
+    for port in ("LUTS.a", "LUTS.b"):
+        cfg = _config(1, 1, 2, **{port: 0x70000, "SCALES.b": 0x80000})
+        written, read, counts = _launch(mx, "LOOP_WS", cfg, FLAGS, live())
+        assert counts["MX_LOAD_LUT"] is None
+        assert "unbounded" in read and "unbounded" in written
     # At six bits per entry, 32 tables fit exactly. The next table exceeds the physical half.
     for tiles in (32, 33):
-        cfg = _config(tiles, 1, 2, **{"LUTS.a": 0x70000})
+        cfg = _config(tiles, 1, 2, **{"ADDRS_AB.a": 0x10000, "LUTS.a": 0x70000,
+                                      "SCALES.a": 0x80000, "SCALES.b": 0x90000})
         _, read, _ = _launch(mx, "LOOP_WS", cfg, FLAGS, live(*MODES[5], scale=(0, 1, 1, 5)))
         if tiles == 32:
             assert [0x70000, 0x70000 + 384] in read["ranges"]

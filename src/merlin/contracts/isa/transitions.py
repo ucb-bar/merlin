@@ -22,6 +22,10 @@ class NoProgress(ValueError):
     """A decodable launch cannot make the transition to running."""
 
 
+class InvalidSettings(ValueError):
+    """The sampled configuration does not meet a launch requirement."""
+
+
 def launch(configured_by: list[str] | tuple[str, ...], *, slots: int, resets: Fields | None = None,
            progress: Formula | None = None, rotation: Rotation | None = None) -> Record:
     """A launch samples a slot. Before its next use only the named fields are reset."""
@@ -57,6 +61,18 @@ def _reads(form: Record) -> set[str]:
     return {f"{r[1]}.{r[2]}" for r in refs}
 
 
+def _requirement(rule: Record, name: str, layouts: Mapping[str, Record | None]) -> Expr:
+    scope = {f"{cmd}.{key}" for cmd in rule["configured_by"] for key in (layouts[cmd] or {})}
+    if set(layouts[name] or {}) & set(rule["configured_by"]):
+        raise ValueError(f"{name}: launch field shadows a setting")
+    scope.update(layouts[name] or {})
+    scope.update(rule["configured_by"])
+    guard = Expr(rule["requires"], scope)
+    if not guard.names:
+        raise ValueError("expected a launch requirement on sampled settings")
+    return guard
+
+
 def _partition(rule: Record, name: str, layouts: Mapping[str, Record | None]) -> Partitioning:
     scope = set(layouts[name] or {})
     scope.update(f"{cmd}.{key}" for cmd in rule["configured_by"] for key in (layouts[cmd] or {}))
@@ -83,7 +99,7 @@ def validate(isa: Record, memories: Record | None = None) -> None:
             taken.update(events)
             continue
         if kind == "launch":
-            if (set(rule) - {"progress", "rotation"} != {"kind", "configured_by", "slots", "resets"}
+            if (set(rule) - {"progress", "rotation", "requires"} != {"kind", "configured_by", "slots", "resets"}
                     or type(rule["slots"]) is not int or rule["slots"] <= 0):
                 raise ValueError(f"{command}: invalid launch controller")
             if "progress" in rule:
@@ -103,6 +119,8 @@ def validate(isa: Record, memories: Record | None = None) -> None:
             if not isinstance(name, str) or layouts.get(name) is None or name in taken:
                 raise ValueError(f"{command}: unknown, ambiguous or shared controller command {name}")
             taken.add(name)
+        if "requires" in rule:
+            _requirement(rule, command, layouts)
         if "rotation" in rule:
             partition = _partition(rule, command, layouts)
             if memories is not None:
@@ -160,6 +178,7 @@ class Controllers:
         self.machines: dict[str, Automaton] = {}
         self.partition: dict[str, Partitioning] = {}
         self.positions: dict[str, dict[str, int | None]] = {}
+        self.requirements: dict[str, Expr] = {}
         self.progress: dict[str, Expr] = {}
         self.domains: dict[str, dict[str, range]] = {}
         for name, rule in self.rules.items():
@@ -168,6 +187,8 @@ class Controllers:
                 self.owner.update(dict.fromkeys(machine.edges, name))
             elif rule["kind"] == "launch":
                 self.owner.update(dict.fromkeys(rule["configured_by"], name))
+                if "requires" in rule:
+                    self.requirements[name] = _requirement(rule, name, layouts)
                 if "rotation" in rule:
                     self.partition[name] = _partition(rule, name, layouts)
                     self.positions[name] = {}
@@ -261,12 +282,12 @@ class Controllers:
             return {"action": "issue", "channel": channel, **_snapshot(self.current, self.reads[command])}
         self.check_progress(command, fields)
         slot = self.cursor[owner]
-        if owner != command:
-            if fields.keys() != self.layouts[command].keys():
-                raise ValueError(f"{command}: incomplete configuration payload")
-            if any(type(v) is not int or not 0 <= v < 1 << self.layouts[command][k]["width"]
-                   for k, v in fields.items()):
-                raise ValueError(f"{command}: invalid configuration field")
+        if owner != command and fields.keys() != self.layouts[command].keys():
+            raise ValueError(f"{command}: incomplete configuration payload")
+        for key, value in fields.items():
+            layout = self.layouts[command].get(key)
+            if layout is None or not OperandField(**layout).accepts(value, xlen=layout["width"]):
+                raise ValueError(f"{command}: invalid configuration field {key}")
         if (owner, slot) not in self.banks:
             self.banks[owner, slot] = {k: (v, None) for k, v in rule["resets"].items()}
         bank = self.banks[owner, slot]
@@ -275,6 +296,8 @@ class Controllers:
             bank.update({f"{command}.{k}": (value, step) for k, value in fields.items()})
             return {"action": "configure", "slot": slot}
         snapshot = _snapshot(bank, [*rule["configured_by"], *bank])
+        if command in self.requirements and self.requirements[command]({**snapshot["values"], **fields}) != 1:
+            raise InvalidSettings(f"{command}: slot {slot} does not establish {self.requirements[command].text}")
         if command in self.partition:
             snapshot["rotation"] = self.partition[command].sample(
                 self.positions[command], {**snapshot["values"], **fields},

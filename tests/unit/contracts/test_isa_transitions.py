@@ -17,6 +17,7 @@ from merlin.contracts.isa.encoding import (
 from merlin.contracts.isa.rocc import Command, InstructionCatalog, bits, word
 from merlin.contracts.isa.transitions import (
     Controllers,
+    InvalidSettings,
     NoProgress,
     launch,
     validate,
@@ -81,6 +82,28 @@ def test_word_policy_and_unclassified_coverage():
     assert decode([mode], 65) == ("S", {"x": 0})
     with pytest.raises(ReservedBitsError):
         decode([mode], 129)
+
+
+def test_slot_requirements_follow_encoded_writes_and_reject_misalignment():
+    from merlin.oot.grading.command_checks import command_available
+
+    isa = engine()
+    isa["instructions"][0]["payloads"][0]["registers"][0]["fields"][0]["step"] = 2
+    isa["controllers"]["GO"]["requires"] = "SET and popcount(SET.size) <= 2 and id == 0"
+    trace = protocols.controllers(isa, dict(encodings(isa)))["GO"]
+    assert trace["status"] == "checked"
+    events = [{"op": "rocc", "pc": i, "insn": e["word"], "rs2": 0, **e["registers"]}
+              for i, e in enumerate(trace["events"])]
+    design = SimpleNamespace(isa=isa)
+    assert command_available(design, None, decoded(design, events)).status == "pass"
+    state = Controllers(isa)
+    state.issue(0, "SET", {"size": 2, "flag": 0})
+    with pytest.raises(InvalidSettings):
+        state.issue(1, "GO", {"id": 1})
+    assert state.issue(2, "GO", {"id": 0})["slot"] == 0
+    for value in (1, 14):
+        changed = [*events[:1], dict(events[1], rs1=value), *events[2:]]
+        assert command_available(design, None, decoded(design, changed)).status == "fail"
 
 
 def test_progress_is_checked_before_consuming_a_slot():

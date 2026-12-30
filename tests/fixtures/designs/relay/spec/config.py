@@ -1,8 +1,8 @@
 """A small register machine with two writable cells per thread."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
-from merlin.contracts.hardware.configuration import Dimensions, configuration_record
+from merlin.contracts.hardware.configuration import Dimensions
 from merlin.contracts.views import Configuration
 
 
@@ -17,4 +17,4 @@ CONFIG = RelayConfig()
 
 
 def configuration(cfg: RelayConfig) -> Configuration:
-    return configuration_record("relay", parameters=asdict(cfg), xlen=32, unresolved=())
+    return cfg.configuration("relay", xlen=32, unresolved=())

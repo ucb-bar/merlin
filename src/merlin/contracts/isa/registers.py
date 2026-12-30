@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ..formulas import Formula, all_of, bits, sext
+from ..hardware.families import MatrixProduct
 from ..programming import (
     IssueTiming,
     MatrixCapability,
@@ -37,10 +38,9 @@ class RegisterProducts:
         name: str,
         *,
         suffix: str,
-        equation: str,
+        product: MatrixProduct,
         result: Record,
         timing: IssueTiming,
-        tile: tuple[int, int, int],
     ) -> MatrixCapability:
         def file(bank: RegisterBankEncoding) -> RegisterFile:
             return RegisterFile(bank.register_file, bank.storage)
@@ -52,10 +52,11 @@ class RegisterProducts:
 
         return MatrixCapability(
             name,
-            tile,
+            product.tile,
             MatrixOperands(file(self.activation), weights, sums),
-            equation,
+            product.arithmetic,
             result,
+            family=product.family,
             load_weights=step(self.push),
             load_seed=step(self.seed) if self.seed else None,
             first_product=step(self.first),

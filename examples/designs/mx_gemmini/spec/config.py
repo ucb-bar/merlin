@@ -18,6 +18,8 @@ from merlin.contracts.isa.ports import HostPort
 from merlin.contracts.views import Configuration, Record
 
 MESHES = (4, 8, 16, 32)
+FP8_MESHES = (8, 16, 32)
+PACKED_MESHES = (4, 8, 16)
 PROJECTION = "fp8"
 MODEL = "tiny"
 
@@ -41,16 +43,19 @@ HOST = HostPort(
 IMAGE = BlockImage(
     namespace="mx_gemmini", model="spike-mx", revision_field="gemmini_revision",
     layout="requant_scale_layout", scale_axes=("column_group", "row"),
-    ordered_outputs=dict(output_tile_major_bf16="physical16", tile_major_fp8="tiled8",
-                         group_major_e8m0_scales="group_major8"),
+    ordered_outputs={
+        "output_tile_major_bf16": "physical16",
+        "tile_major_fp8": "tiled8",
+        "group_major_e8m0_scales": "group_major8",
+    },
     host_word_bytes=SCALE_DMA_BYTES, scale_word_bytes=SCALE_WORD_BYTES,
 )
-SCALE_MEMORY = BankedMemory(16 * KiB, banks=8, row_bytes=16, rtl="storage.ScalingFactorMem.subs")
 
 
 @dataclass(frozen=True)
 class MxGemminiConfig:
     dim: int = 16
+    dma = HOST_DMA
 
     def __post_init__(self) -> None:
         if type(self.dim) is not int or self.dim not in MESHES:
@@ -68,17 +73,25 @@ class MxGemminiConfig:
 
     @property
     def accumulator(self) -> SRAM:
-        return SRAM(64 * KiB, banks=None, row_bytes=ACCUMULATOR_LANE_BYTES * self.accumulator_entries,
-                    rtl="storage.AsymmetricTwoPortSyncMem.banks")
+        return SRAM(
+            64 * KiB, banks=None, row_bytes=ACCUMULATOR_LANE_BYTES * self.accumulator_entries,
+            rtl="storage.AsymmetricTwoPortSyncMem.banks",
+        )
 
     @property
     def row_bits(self) -> int:
-        return max(14, self.scratchpad.address_bits)
+        return max(self.scratchpad.address_bits, self.accumulator.address_bits)
+
+    @property
+    def scale_memory(self) -> BankedMemory:
+        # Four-byte lines split each of the eight banks into even and odd rows.
+        banks = 16 if self.dim < SCALE_WORD_BYTES else 8
+        return BankedMemory(16 * KiB, banks=banks, row_bytes=self.dim, rtl="storage.ScalingFactorMem.subs")
 
     @property
     def mixed_products(self) -> bool:
         """The largest mesh is specialized to E4M3."""
-        return self.dim != 32
+        return self.dim in PACKED_MESHES
 
     @property
     def codebook_tables(self) -> int:
@@ -99,13 +112,15 @@ class MxGemminiConfig:
 
     @property
     def windows(self) -> ProductWindows:
+        # LoopMatmul and ExecuteController share four quadrants of each result panel.
+        panels = ResultPanels(
+            rows=2 * self.dim, columns=2 * self.accumulator_entries, rows_per_word=2,
+            full_column_groups=self.dim < self.accumulator_entries,
+        )
         return ProductWindows(
             group=SCALE_BLOCK, alignment=IMAGE.scale_word_bytes, result="bf16", result_bytes=RESULT_BITS // 8,
             scale_elements_per_half=self.scale_elements_per_half, codebook_tables=self.codebook_tables,
-            # LoopMatmul and ExecuteController share four quadrants of each result panel.
-            panels=ResultPanels(rows=2 * self.dim, columns=2 * self.accumulator_entries, rows_per_word=2,
-                                full_column_groups=self.dim < self.accumulator_entries),
-            scale_count_bits=8,
+            panels=panels, scale_count_bits=8,
         )
 
 
@@ -117,13 +132,15 @@ def configuration(cfg: MxGemminiConfig) -> Configuration:
     from .nums import SELECTED
 
     native_projection = cfg.windows.projection(cfg.dim, SELECTED.elements_per_byte, multiple_of_eight=True)
-    geometry = Geometry(mesh_dim=cfg.dim, projection=PROJECTION, model=MODEL,
-                        scale_block=SCALE_BLOCK, row_address_bits=cfg.row_bits)
+    geometry = Geometry(
+        mesh_dim=cfg.dim, projection=PROJECTION, model=MODEL,
+        scale_block=SCALE_BLOCK, row_address_bits=cfg.row_bits,
+    )
     geometry.rows("scratchpad", cfg.scratchpad)
     geometry.rows("accumulator", cfg.accumulator)
     return geometry.export(
-        IMAGE.namespace, platform=dict(native_projection=native_projection), domains=dict(mesh_dim=MESHES),
-        xlen=XLEN, rocc_opcode=ROCC_OPCODE, dma=HOST_DMA,
+        IMAGE.namespace, platform={"native_projection": native_projection}, domains={"mesh_dim": MESHES},
+        xlen=XLEN, rocc_opcode=ROCC_OPCODE, dma=cfg.dma,
         vector_lanes=cfg.scratchpad.lanes(RESULT_BITS), bf16_results_per_row=cfg.accumulator.lanes(RESULT_BITS),
         codebook_tables=cfg.codebook_tables, codebooks_per_half=cfg.codebooks_per_half,
         mixed_products=cfg.mixed_products, significand_fragment_bits=cfg.significand_fragment_bits,
@@ -169,8 +186,9 @@ def select_vpu(cfg: MxGemminiConfig, profile: Record) -> Selection:
     if cfg.dim != 16 or not mesh or not resources.provides(vpu=True):
         raise ValueError("MX scalar compiler requires the DIM16 Rocket VPU geometry")
     scratchpad = cfg.scratchpad
-    storage = resources.provides(scratchpad_bytes=scratchpad.size, scratchpad_banks=scratchpad.banks,
-                                accumulator_bytes=cfg.accumulator.size)
+    storage = resources.provides(
+        scratchpad_bytes=scratchpad.size, scratchpad_banks=scratchpad.banks, accumulator_bytes=cfg.accumulator.size,
+    )
     if resources.resource_count("vpu_config", "units") < 1 or scratchpad.row_bytes != cfg.dim or not storage:
         raise ValueError("MX VPU profile and selected design disagree on storage or VPU resources")
     return selected
@@ -179,9 +197,11 @@ def select_vpu(cfg: MxGemminiConfig, profile: Record) -> Selection:
 UNRESOLVED = (
     "The source host profile specifies accumulator row capacity but not its bank partition.",
     "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
-    "Native projection uses separate scale and codebook windows per loop half. See "
-    "config.py for limits. The physical scale banks do not define the logical window mapping "
-    "or arbitration.",
+    (
+        "Native projection uses separate scale and codebook windows per loop half. See "
+        "config.py for limits. The physical scale banks do not define the logical window mapping "
+        "or arbitration."
+    ),
     "The DMA bound covers operand rows. Wider accumulator-type loads require an explicit row width.",
     "Bind the selected MX hardware implementation and memory visibility before claiming device execution.",
 )
@@ -189,11 +209,11 @@ UNRESOLVED = (
 # Keep the simulator's reported capacity separate from the physical array.
 MODEL_LIMITS = ModelLimit(IMAGE.model, "sims/functional.json#options/0/binaries/gemmini-params").record(
     accumulator_rows=512,
-    pins=dict(
-        spike="437f312a1be92e0876a671a95f6863c34040c59e244f2e8092f43041dd498eff",
-        params="ffbe72e15d45ff54c28618ed0eeb76f4a816aa6b2914120b93c4963894effc0b",
-        extension="f44dcf511bab2a4e2acd8822843e762cf4b05a654450cb74c182228396f23406",
-    ),
+    pins={
+        "spike": "437f312a1be92e0876a671a95f6863c34040c59e244f2e8092f43041dd498eff",
+        "params": "ffbe72e15d45ff54c28618ed0eeb76f4a816aa6b2914120b93c4963894effc0b",
+        "extension": "f44dcf511bab2a4e2acd8822843e762cf4b05a654450cb74c182228396f23406",
+    },
 )
 
 EFFECT_SOURCES = [
@@ -203,7 +223,7 @@ EFFECT_SOURCES = [
                      lines("Controller.scala", (470, 488)), lines("ScaleFactorMem.scala", (236, 250))),
     RTL_SOURCES.cite("opposite activation half for matmul, half zero for SPAD_REQUANT",
                      lines("MxRequantizer.scala", (647, 699))),
-    f"CIRCT: {SCALE_MEMORY.rtl} and {CONFIG.accumulator.rtl}",
+    f"CIRCT: {CONFIG.scale_memory.rtl} and {CONFIG.accumulator.rtl}",
     "spec/isa_encoding.py: VPU_OPS selectors 3 and 4",
     "spec/sw.py: MxGemminiSoftware.vector",
     f"CIRCT: {CONFIG.scratchpad.rtl}",

@@ -272,6 +272,8 @@ def test_mx_storage_precision_and_scale_policy_are_not_int8_gemmini():
 
 
 def test_mx_scale_addresses_and_disabled_features_are_preserved():
+    from merlin.contracts.isa.transitions import Controllers
+
     design = load_design(DESIGNS / "mx_gemmini" / "spec")
     modes = {m["id"]: m for m in design.isa["instructions"]}
     packed = encode_payload(modes["LOOP_WS_CONFIG_SCALES"], "loop_ws_config_scales",
@@ -279,7 +281,9 @@ def test_mx_scale_addresses_and_disabled_features_are_preserved():
     assert packed == {"rs1": 0x400000, "rs2": 0x500000}
     assert modes["MX_SCALE_FMT"]["payloads"][0]["availability"] == "disabled"
     assert modes["LOOP_WS_CONFIG_SPAD_C"]["payloads"][0]["availability"] == "reserved"
-    assert "Mixed-K execution" in modes["LOOP_WS_CONFIG_KMIX"]["payloads"][0]["requirement"]
+    # The launch samples both halves of the mask, even if B was configured before the mask.
+    guard = Controllers(design.isa).requirements["LOOP_WS"]
+    assert {"LOOP_WS_CONFIG_KMIX", "LOOP_WS_CONFIG_KMASK.low64", "LOOP_WS_CONFIG_KMASK.high64"} <= guard.names
 
 
 def test_mx_tile_payloads_encode_the_selected_rtl_fields():

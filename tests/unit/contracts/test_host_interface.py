@@ -15,6 +15,7 @@ from merlin.contracts.controllers import (
 )
 from merlin.contracts.formulas import Formula
 from merlin.contracts.isa.host_interface import table_conditions, table_fields
+from merlin.contracts.isa.operands import Value, update_only
 from merlin.contracts.isa.projections import LoadPort
 from merlin.contracts.isa.rocc import (
     Command,
@@ -50,8 +51,17 @@ def test_retained_configuration_rebinds_with_its_encoding() -> None:
     layout = limit(layout, "zero", maximum=0)
     layout = limit(layout, "even", minimum=1, step=2)
     bank = SourceRegisters.selected(packed(kind=1)[0], 0, rs1=layout, rs2=None)
-    ops.forms(Layout.SET).fields("mode", "Change output", bank)
-    state = Retained("SEL", "mode", bank, preserve_when="keep")
+
+    @ops.forms(Layout.SET)(bank)
+    def mode(keep: Value, stride: Value):
+        "Change output or update only the stride."
+        if keep:
+            update_only(stride)
+
+    state = Retained.from_catalog(isa, "SET", "mode")
+    assert state == Retained("SEL", "mode", bank, preserve_when="keep")
+    with pytest.raises(ValueError, match="retained setting"):
+        replace(state, preserve_when="mode").full_update(isa)
     interface = HostInterface(
         stages=ProductStages("START", "DOT", "AGAIN"),
         buffer=RowBuffer("local", "sram", Rows(32), Bytes(4)),

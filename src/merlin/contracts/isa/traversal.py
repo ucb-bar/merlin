@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from ..formulas import Formula, all_of, ceil_div, minimum, negate
 from ..iteration import Domain, Operand
@@ -12,6 +13,9 @@ from .effects import tiled_rows
 from .equations import Address, Bytes, Controller, LoopInputs, Scalar
 from .launch_rows import RowUse
 from .visits import VisitAxis
+
+if TYPE_CHECKING:
+    from .rocc import InstructionCatalog
 
 
 @dataclass(frozen=True)
@@ -131,6 +135,52 @@ class ProductStages:
         if len(set(self.order)) != 3 or not all(name.isidentifier() for name in self.order):
             raise ValueError("expected distinct setup, first-use and reuse commands")
 
+    @classmethod
+    def bind(cls, isa: InstructionCatalog, setup: str, first: str, reuse: str) -> ProductStages:
+        """Resolve the three ISA mnemonics to the names used by the controller."""
+        physical = {name: rtl for rtl, name in isa.aliases.items()}
+        names = {inst.name for inst in isa.instructions}
+        for name in (setup, first, reuse):
+            if name not in names:
+                raise ValueError(f"unknown product instruction {name}")
+        return cls(physical.get(setup, setup), physical.get(first, first), physical.get(reuse, reuse))
+
+    @classmethod
+    def resident(cls, isa: InstructionCatalog, setup: str) -> ProductStages:
+        """Identify the successor that fills a resident tile and the one that reads it."""
+        def behavior(name: str) -> Record:
+            forms = [form for form in isa[name].payloads if form.availability not in ("reserved", "disabled")]
+            if len(forms) != 1 or not forms[0].behavior.get("cases"):
+                raise ValueError(f"{name}: expected one available product form with equations")
+            return forms[0].behavior
+
+        config = behavior(setup)
+        if any(case["op"] != "config" for case in config["cases"]):
+            raise ValueError(f"{setup}: expected a product configuration")
+        successors = config.get("then", ())
+        if len(successors) != 2 or len(set(successors)) != 2:
+            raise ValueError(f"{setup}: expected two product successors")
+        fills: dict[str, str] = {}
+        reads: dict[str, set[str]] = {}
+        for name in successors:
+            cases = behavior(name)["cases"]
+            for case in cases:
+                inputs = [x for x in case["reads"] if isinstance(x, dict)]
+                paths = [x["through"] for x in inputs if x.get("through")]
+                if paths:
+                    if len(paths) != 1 or fills.setdefault(name, paths[0]) != paths[0]:
+                        raise ValueError(f"{name}: ambiguous resident tile update")
+                else:
+                    stores = {x["memory"] for x in inputs}
+                    reads[name] = reads.get(name, stores) & stores
+        if len(fills) != 1 or len(reads) != 1 or fills.keys() == reads.keys():
+            raise ValueError(f"{setup}: expected a unique fill and reuse pair")
+        (first, tile), = fills.items()
+        reuse, = reads
+        if tile not in reads[reuse]:
+            raise ValueError(f"{reuse}: product does not read the resident tile {tile}")
+        return cls.bind(isa, setup, first, reuse)
+
     @property
     def order(self) -> tuple[str, str, str]:
         return self.setup, self.first, self.reuse
@@ -165,6 +215,7 @@ class Launch:
     constants: Record = field(default_factory=dict)
     equations: tuple[Record, ...] = ()
     local_rows: tuple[RowUse, ...] = ()
+    product_when: Formula | None = None
 
     def expansion(self, rule: Record, stages: ProductStages) -> Record:
         if rule.get("kind") != "launch":
@@ -179,6 +230,8 @@ class Launch:
             axes=self.inputs.axes, values=values, when=self.when, counts=self.counts,
             overwrites={key: str(flag) for key, flag in self.overwrites.items()},
         )
+        if self.product_when is not None:
+            expansion["product_when"] = str(self.product_when)
         if self.local_rows:
             expansion["local_rows"] = [use.record() for use in self.local_rows]
         return expansion

@@ -28,8 +28,8 @@ import math
 from dataclasses import dataclass
 
 from merlin.contracts.isa.access import StridedBytes
+from merlin.contracts.isa.effect_expression import EffectError, Expr
 from merlin.contracts.isa.indexed import AccessMap
-from merlin.contracts.isa.effect_expression import EffectError as EffectError, Expr as Expr
 
 MAX_BYTES = 1 << 24  # a larger footprint is treated as unbounded
 MAX_RANGES = 1 << 16  # as is one of more separate byte ranges
@@ -255,6 +255,9 @@ def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: set[
             continue
         layout = layouts[name]
         own = {f["name"] for f in layout.fields} | set(layout.registers) | (local or {}).get(name, set()) | common
+        if command := getattr(layout, "spec", None):
+            rule = design.isa.get("controllers", {}).get(command, {})
+            own.update(rule.get("configured_by", ()))
         unknown = set(recipe) - _FOOTPRINT_KEYS
         if unknown or not recipe.get("regions"):
             raise EffectError(f"{name}: a footprint has regions, and may have {sorted(_FOOTPRINT_KEYS - {'regions'})}")
@@ -348,6 +351,8 @@ class LocalAddresses:
 
 def local_addresses(doc: dict, design, facts) -> LocalAddresses:
     """The declared local-row fields, with each spec memory checked against its RTL storage fact."""
+    from ..hardware.facts import FactDisagreement, storage_fact
+
     if design is None:
         raise EffectError("local_addresses needs a spec: memory geometry comes from it")
     memories = []
@@ -358,7 +363,13 @@ def local_addresses(doc: dict, design, facts) -> LocalAddresses:
         row_bytes = spec["address_unit"]["bytes"]
         rows = spec["bytes"] // row_bytes
         bits = design.numerics["formats"][spec["format"]]["bits"]
-        rtl = facts.get(fact_id).value
+        try:
+            store = storage_fact({"rtl_fact": fact_id}, facts)
+        except FactDisagreement as error:
+            raise EffectError(str(error)) from error
+        if store is None:
+            raise EffectError(f"missing local storage fact {fact_id}")
+        rtl = store.value
         arrays = rtl["instances"] * rtl["banks"]
         banks = spec["banks"] or arrays  # an undeclared partition is the RTL's: its arrays, one word a row
         mine = {"banks": banks, "rows per bank": rows // banks, "row bits": row_bytes * 8,
@@ -368,5 +379,7 @@ def local_addresses(doc: dict, design, facts) -> LocalAddresses:
         differ = [f"{k} {mine[k]} (spec) vs {theirs[k]} (RTL)" for k in mine if mine[k] != theirs[k]]
         if differ:
             raise EffectError(f"memory {name} and {fact_id} differ: " + "; ".join(differ))
+        if spec.get("rtl_fact", fact_id) != fact_id:
+            raise EffectError(f"memory {name} selects a different physical store")
         memories.append(LocalMemory(name, rows, banks, rows // banks, row_bytes, bits, fact_id))
     return LocalAddresses(doc["row"], doc["select"], doc.get("garbage"), tuple(memories))

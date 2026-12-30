@@ -2,13 +2,18 @@
 
 from dataclasses import dataclass
 
+from merlin.contracts.hardware.configuration import (
+    DMA,
+    RTL,
+    BankedMemory,
+    ControllerStream,
+    Queue,
+    configuration_record,
+)
 from merlin.contracts.isa.ports import HostPort
 from merlin.contracts.views import Configuration
-from merlin.contracts.hardware.configuration import (
-    DMA, RTL, BankedMemory, ControllerStream, Queue, configuration_record,
-)
 
-from .nums import ACCUMULATOR_BITS, OPERAND_BITS
+from .nums import Accumulator, Element
 
 TARGET = "gemmini"
 XLEN = 64
@@ -43,34 +48,34 @@ class GemminiConfig:
     @property
     def scratchpad(self) -> BankedMemory:
         return BankedMemory.from_lanes(
-            self.scratchpad_bytes, self.scratchpad_banks, self.mesh_dim, OPERAND_BITS, rtl="storage.ScratchpadBank.mem"
+            self.scratchpad_bytes, self.scratchpad_banks, self.mesh_dim, Element.bits, rtl="storage.ScratchpadBank.mem"
         )
 
     @property
     def accumulator(self) -> BankedMemory:
         return BankedMemory.from_lanes(
-            self.accumulator_bytes, self.accumulator_banks, self.mesh_dim, ACCUMULATOR_BITS, rtl="storage.TwoPortSyncMem.mem"
+            self.accumulator_bytes, self.accumulator_banks, self.mesh_dim, Accumulator.bits, rtl="storage.TwoPortSyncMem.mem"
         )
 
     def memories(self) -> dict[str, BankedMemory]:
-        return dict(scratchpad=self.scratchpad, accumulator=self.accumulator)
+        return {"scratchpad": self.scratchpad, "accumulator": self.accumulator}
 
 
 CONFIG = GemminiConfig()
 
 
 def configuration(cfg: GemminiConfig) -> Configuration:
-    queues = dict(
-        load=Queue(depth=8, reservations=8),
-        execute=Queue(depth=8, reservations=16),
-        store=Queue(depth=2, reservations=4),
-    )
+    queues = {
+        "load": Queue(depth=8, reservations=8),
+        "execute": Queue(depth=8, reservations=16),
+        "store": Queue(depth=2, reservations=4),
+    }
     # Two tag bits select the engine. The rest index its reservation station.
     slots = max(queue.reservations for queue in queues.values())
     return configuration_record(
         TARGET,
-        parameters=dict(mesh_dim=cfg.mesh_dim),
-        domains=dict(mesh_dim=MESH_SIZES),
+        parameters={"mesh_dim": cfg.mesh_dim},
+        domains={"mesh_dim": MESH_SIZES},
         memories=cfg.memories(),
         queues=queues,
         profile="gemmini-int8-local",

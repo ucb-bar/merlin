@@ -2,14 +2,18 @@
 
 from dataclasses import replace
 
-from merlin.contracts.applications import Capture, RotaryScaling, pending_accuracy, workloads
+from merlin.contracts.applications import (
+    Capture,
+    RotaryScaling,
+    pending_accuracy,
+    workloads,
+)
 from merlin.contracts.decoders import Context, DecoderLayer, RoutedExperts
 from merlin.contracts.numerics.blocks import PackedFormat
 from merlin.contracts.numerics.scaled import DecoderStudy
 from merlin.contracts.views import Application
 
 from .config import MODEL
-
 
 WINDOW = Context(tokens=64, past=2048, head_size=128)
 DECODERS = (

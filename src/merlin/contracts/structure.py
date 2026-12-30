@@ -3,6 +3,7 @@
 import ast
 from collections.abc import Mapping
 from functools import lru_cache
+from itertools import pairwise
 from pathlib import Path
 
 from .ownership import Declarations
@@ -17,22 +18,64 @@ ENTRY_POINTS = {
 }
 
 
-SECTIONS = ("storage", "compute", "dataflow", "transfers", "execution", "interface")
+REGISTER_SECTIONS = ("storage", "compute", "dataflow")
+IO_SECTIONS = ("transfers", "execution", "interface")
+SECTIONS = REGISTER_SECTIONS + IO_SECTIONS
 
 
 def _check_software(path: Path, tree: ast.Module, prefix: str) -> None:
     declarations = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name.endswith("Software")]
-    base = f"Architecture[{prefix}Config, {prefix}ISA]"
-    if (len(declarations) != 1 or declarations[0].name != prefix + "Software"
-            or [ast.unparse(b) for b in declarations[0].bases] != [base]):
-        raise ValueError(f"{path}: expected {prefix}Software({base})")
+    if len(declarations) != 1 or declarations[0].name != prefix + "Software":
+        raise ValueError(f"{path}: expected one {prefix}Software declaration")
     node = declarations[0]
-    if not any(isinstance(n, ast.ImportFrom) and n.module == "merlin.contracts.architecture"
-               and any(a.name == "Architecture" and not a.asname for a in n.names) for n in tree.body):
-        raise ValueError(f"{path}: import Architecture from merlin.contracts.architecture")
-    metadata = [_assignment(node, key) for key in ("name", "unresolved")]
-    if any(len(field) != 1 for field in metadata) or not metadata[0][0].lineno < metadata[1][0].lineno:
-        raise ValueError(f"{path}:{node.lineno}: declare name and unresolved before the architecture sections")
+    bases = [ast.unparse(b) for b in node.bases]
+    parameters = f"[{prefix}Config, {prefix}ISA]"
+    forms = {
+        "Architecture": SECTIONS,
+        "SystolicArchitecture": ("compute", "dataflow", "execution", "interface"),
+        "RegisterArchitecture": REGISTER_SECTIONS,
+        "PacketArchitecture": REGISTER_SECTIONS,
+        "LaneArchitecture": ("lanes",),
+    }
+    base = next((name for name in forms if bases == [name + parameters]), None)
+    if base is None:
+        raise ValueError(f"{path}: expected {prefix}Software(Architecture{parameters}) or a supported architecture family")
+    sections = forms[base]
+    direct = base in ("LaneArchitecture", "RegisterArchitecture")
+    imports = {
+        a.name for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "merlin.contracts.architecture"
+        for a in n.names if not a.asname
+    }
+    if base not in imports:
+        raise ValueError(f"{path}: import {base} from merlin.contracts.architecture")
+    keys: tuple[str, ...] = ("name", "unresolved", "port") if direct else ("name", "unresolved")
+    engine = _assignment(node, "engine")
+    if engine:
+        value = engine[0].value
+        if (direct or not isinstance(value, ast.Constant) or not isinstance(value.value, str)
+                or not value.value.isidentifier() or _assignment(node, "dataflow")
+                or any(isinstance(m, ast.FunctionDef) and m.name == "dataflow" for m in node.body)):
+            raise ValueError(f"{path}:{node.lineno}: use one named engine or a dataflow method")
+        keys = (*keys, "engine")
+        sections = tuple(name for name in sections if name != "dataflow")
+    if base == "SystolicArchitecture":
+        keys = (*keys, "scratchpad_format", "accumulator_format", "dma_unordered")
+    metadata = [_assignment(node, key) for key in keys]
+    if any(len(field) != 1 for field in metadata) or any(
+        a[0].lineno >= b[0].lineno for a, b in pairwise(metadata)
+    ):
+        raise ValueError(f"{path}:{node.lineno}: declare {', '.join(keys)} before the architecture sections")
+    if direct:
+        port = metadata[-1][0].value
+        if ("DirectPort" not in imports or not isinstance(port, ast.Call) or not isinstance(port.func, ast.Name)
+                or port.func.id != "DirectPort" or not any(k.arg == "registers" for k in port.keywords)):
+            raise ValueError(f"{path}:{node.lineno}: expected port = DirectPort(registers=...)")
+    if base != "Architecture":
+        for name in SECTIONS:
+            if name in sections:
+                continue
+            if _assignment(node, name) or any(isinstance(m, ast.FunctionDef) and m.name == name for m in node.body):
+                raise ValueError(f"{path}:{node.lineno}: {base} supplies {name}")
     for item in ast.walk(tree):
         if isinstance(item, ast.Call):
             constructor = (item.func.attr if isinstance(item.func, ast.Attribute)
@@ -42,16 +85,16 @@ def _check_software(path: Path, tree: ast.Module, prefix: str) -> None:
         if isinstance(item, ast.FunctionDef) and item.name in ("target", "traffic", "apply_profile"):
             raise ValueError(f"{path}: Merlin derives {item.name} from the architecture")
     methods = [m for m in node.body if isinstance(m, ast.FunctionDef)]
-    for name in SECTIONS:
+    for name in sections:
         matches = [m for m in methods if m.name == name]
         result = "Dataflow" if name == "dataflow" else name.title()
         if (len(matches) != 1 or matches[0].decorator_list or ast.unparse(matches[0].args) != "self"
                 or not matches[0].returns or ast.unparse(matches[0].returns) not in
                 ((result, "None") if name == "dataflow" else (result,))):
             raise ValueError(f"{path}:{node.lineno}: expected def {name}(self) -> {result}")
-    if (tuple(m.name for m in methods[:len(SECTIONS)]) != SECTIONS
-            or methods[0].lineno < metadata[1][0].lineno):
-        raise ValueError(f"{path}:{node.lineno}: declare {', '.join(SECTIONS)} in order before helpers")
+    if (tuple(m.name for m in methods[:len(sections)]) != sections
+            or methods[0].lineno < metadata[-1][0].lineno):
+        raise ValueError(f"{path}:{node.lineno}: declare {', '.join(sections)} in order before helpers")
 
 
 def _view(path: Path, source: bytes) -> ast.Module:
@@ -113,7 +156,13 @@ def _check_catalog(path: Path, tree: ast.Module) -> str:
         isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("fields_only", "sequencer")
         for node in ast.walk(catalog)
     )
-    if decorated or fields_only:
+    packet = imports[0].module == "merlin.contracts.isa.packets" and _assignment(catalog, "port")
+    if packet:
+        port = packet[0].value
+        if (len(packet) != 1 or not port or ast.unparse(port) != "encoding.port"
+                or len(_assignment(catalog, "pipeline")) != 1 or any(m.name == "__init__" for m in methods)):
+            raise ValueError(f"{path}: declare port = encoding.port and one packet pipeline")
+    elif decorated or fields_only:
         if any(len(m.args.args) != 2 or m.args.posonlyargs or m.args.kwonlyargs
                or m.args.vararg or m.args.kwarg for m in decorated):
             raise ValueError(f"{path}: each @family needs a registrar and a register layout")
@@ -121,10 +170,13 @@ def _check_catalog(path: Path, tree: ast.Module) -> str:
             raise ValueError(f"{path}: do not override initialization of decorated families")
     elif not (any(method.name == "__init__" for method in methods) and any(
         isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and node.func.attr in ("family", "sequencer") and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
+        and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
+        and (node.func.attr in ("family", "sequencer") or (
+            imports[0].module == "merlin.contracts.isa.rv32" and node.func.attr == "equations" and len(node.args) >= 2
+        ))
         for node in ast.walk(catalog)
     )):
-        raise ValueError(f"{path}: declare commands with @family or self.family()")
+        raise ValueError(f"{path}: declare a command family or bind an equation table to its encoding")
     selected = _assignment(catalog, "encoding")
     if selected:
         if len(selected) != 1 or not isinstance(selected[0].value, ast.Name) or selected[0].value.id != encoding:
@@ -237,18 +289,6 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
     Declarations(path).visit(tree)
 
 
-def _check_annotations(path: Path, tree: ast.Module) -> None:
-    for fn in ast.walk(tree):
-        if isinstance(fn, ast.AsyncFunctionDef):
-            raise ValueError(f"{path}:{fn.lineno}: asynchronous declarations are unsupported")
-        if not isinstance(fn, ast.FunctionDef):
-            continue
-        args = fn.args
-        params = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
-        if fn.returns is None or any(a and a.arg not in ("self", "cls") and a.annotation is None for a in params):
-            raise ValueError(f"{path}:{fn.lineno}: annotate all parameters and the return of {fn.name}")
-
-
 def system_inputs(path: Path, source: bytes, standalone: bool) -> tuple[str | None, tuple[str, ...]]:
     """Read inheritance and named component inputs from the same bytes the package loader will execute."""
     try:
@@ -286,7 +326,6 @@ def system_inputs(path: Path, source: bytes, standalone: bool) -> tuple[str | No
         raise ValueError(f"{path}: expected one literal PARENT package in a system-only spec")
     if parameter and args.args[0].arg != ("parent" if parent else "design"):
         raise ValueError(f"{path}:{fn.lineno}: name the systems parameter {'parent' if parent else 'design'}")
-    _check_annotations(path, tree)
     _check_declarations(path, tree)
     _check_view_types(path, tree, "")
     return parent, dependencies
@@ -350,7 +389,6 @@ def _check_views(root: Path, files: tuple[bytes, ...]) -> str:
     for file, tree in views.items():
         _check_view_types(root / file, tree, prefix)
         _check_declarations(root / file, tree)
-        _check_annotations(root / file, tree)
     for file, name in (("app.py", "application"), ("nums.py", "numerics")):
         last = views[file].body[-1]
         if not isinstance(last, ast.FunctionDef) or last.name != name:

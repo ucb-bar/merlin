@@ -1,12 +1,13 @@
 """A common active vector slice, independent of each enclosing chip's VLEN."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
-from merlin.contracts.hardware.configuration import Dimensions, configuration_record
+from merlin.contracts.hardware.configuration import Dimensions
 from merlin.contracts.hardware.lanes import ScalableVector
 from merlin.contracts.views import Configuration
 
-from .isa_encoding import RvvEncoding
+from .isa_encoding import VECTOR_REGISTERS, RvvEncoding
+from .nums import RvvMath
 
 
 @dataclass(frozen=True)
@@ -16,13 +17,14 @@ class RvvConfig(Dimensions):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if self.sew not in (8, 16, 32, 64):
-            raise ValueError("the indexed active slice requires an 8, 16, 32 or 64-bit integer probe")
+        widths = tuple(element.bits for element in RvvMath.elements)
+        if self.sew not in widths:
+            raise ValueError(f"the indexed active slice requires SEW in {widths}")
 
 
-RVV = ScalableVector(registers=32, control=RvvEncoding.vtype)
+RVV = ScalableVector(registers=VECTOR_REGISTERS, control=RvvEncoding.vtype)
 CONFIG = RvvConfig()
 
 
 def configuration(cfg: RvvConfig) -> Configuration:
-    return configuration_record("rvv", parameters=asdict(cfg), xlen=64, unresolved=())
+    return cfg.configuration("rvv", xlen=64, unresolved=())

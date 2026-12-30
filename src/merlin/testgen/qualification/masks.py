@@ -139,7 +139,7 @@ def qualify_cluster(system: System, design: Design) -> Record:
             "cases": cases, "memory_visibility_checked": False, "device_executed": False}
 
 
-def _flow(cpu: LaneRegisters, mode: Record) -> list[Record]:
+def _flow(design: Design, cpu: LaneRegisters, mode: Record) -> list[Record]:
     """Exercise unequal leaders, signed displacements and partial-lane writeback."""
     op = WarpOp.read(mode)
     fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
@@ -154,8 +154,22 @@ def _flow(cpu: LaneRegisters, mode: Record) -> list[Record]:
         args[key] = index
     width = cpu.warp.width
     size = mode["width"] // 8
+    cases: list[Record] = []
+    if op.spawns:
+        if cpu.warp.block is None:
+            raise ValueError("missing warp capacity")
+        word = encode(cpu.modes, mode["id"], args)
+        for count in sorted({1, cpu.warp.block.max_warps}):
+            block = WarpBlock(design, (1,))
+            for port, value in zip(ports, (count, 4 * size), strict=True):
+                key = port["register_file"], args[port["field"]]
+                block.warps[0].cpu.registers[key] = (value,) + (None,) * (width - 1)
+            start = block.spawn(word)
+            cases.append({"word": hex(word), "count": count, "entry": start.entry,
+                          "children": list(start.children), "masks": list(block.masks)})
+            block.finish()
+        return cases
     high = 1 << (cpu.xlen - 1)
-    cases = []
     for mask, offset, left, right in ((1, size, 0, 0), (1 << (width - 1), -size, high, 0),
                                        ((1 << width) - 1, size, 0, high)):
         cpu.registers.clear()
@@ -200,7 +214,7 @@ def qualify_masks(design: Design) -> dict[str, Record]:
             if mode.get("availability", "available") != "available":
                 raise ValueError("unavailable control")
             if "warp_operation" in mode:
-                row.update(status="checked_cpu", examples=_flow(cpu, mode))
+                row.update(status="checked_cpu", examples=_flow(design, cpu, mode))
                 continue
             if "local_barrier" in mode:
                 row.update(status="checked_cpu", barrier=_collective(design, cpu, mode))

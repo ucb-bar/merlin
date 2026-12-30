@@ -31,7 +31,7 @@ OPU = OuterAccumulator(
 
 
 def systems(parent: System) -> tuple[System, ...]:
-    vector = parent.component("vector").vector_mode("vector", register_bits=512, dlen=256, element_bits=8, active=8)
+    vector = parent.component("vector").vector_mode(dlen=256)
     opu = Component.outer("matrix", vector, OPU, unresolved=(
         "Only slot 1 and full rows. Check decode, column erratum and write arbitration on the deployed revision.",
     ))

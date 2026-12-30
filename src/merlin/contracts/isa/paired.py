@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from ..formulas import UNKNOWN, Formula, all_of, select
 from ..iteration import Operand
 from ..views import Record
-from .contraction import Panel
+from .contraction import Panel, PanelPort
 from .effects import footprint
 from .equations import Axis, BeatAxis, Bytes, Equations, PairedRows
 from .packing import PairAxis, TileWrite
@@ -183,7 +183,6 @@ class PanelFormat:
         if not name.isidentifier():
             raise ValueError("expected a named panel")
         stride, skip = Formula.symbol(f"{name}_stride"), Formula.symbol(f"skip_{name}")
-        panel = Panel(
-            name, base, stride, pitch, skip, self.element, transpose, trim, requires
-        )
+        port = PanelPort(name, base, stride, skip)
+        panel = port.via(pitch, self.element, transpose=transpose, trim=trim, requires=requires)
         return operand, panel, self.limit

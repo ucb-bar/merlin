@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 from merlin.common.digest import is_sha256
 from merlin.contracts.isa.policy import forbidden, refuse
 from merlin.contracts.numerics.arithmetic import floating, signed
+from merlin.contracts.numerics.declarations import BF16_LUT
 
 PREDICATES = {"add": "arith.addf", "multiply": "arith.mulf"}
 ROWS = frozenset({"row_sum_f32_tree_broadcast", "row_max_total_broadcast"})
@@ -58,13 +59,14 @@ def _reference_path(row):
     return Path(os.environ.get("MERLIN_NUMERICS_DIR") or out_dir() / "numerics") / digest
 
 
-_TABLE_BYTES = 2 << 16
+_TABLE_BYTES = BF16_LUT.table_bytes
 
 
 def _check_table(row, words):
     if len(words) != _TABLE_BYTES or sha256(words).hexdigest() != row["sha256"]:
         raise ValueError("unary table length or digest mismatch")
-    if row.get("sign_insensitive") and words[:1 << 16] != words[1 << 16:]:
+    half = _TABLE_BYTES // 2
+    if row.get("sign_insensitive") and words[:half] != words[half:]:
         raise ValueError("the sign bit changes a declared sign-insensitive table")
 
 

@@ -7,7 +7,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from inspect import Parameter, signature
+from typing import Any, Protocol, overload
 
+from ..indexed import Axis, Equation, lane_arithmetic, signed_extrema
 from ..views import Numerics, requirements
 from . import numerical_contract
 from .arithmetic import ScalarEvaluator, signed, signed_bounds
@@ -32,9 +34,110 @@ class _Term:
         raise ValueError("scalar equations require explicit comparison semantics")
 
 
-def equation(function: Callable[..., int]) -> ScalarEvaluator:
-    """Trace straight-line arithmetic on signed ports. All narrowing happens at the return."""
+@dataclass(frozen=True)
+class _Result:
+    value: _Term
+    bits: int
+
+
+@dataclass(frozen=True)
+class Int:
+    """A signed integer port. Casting the result fixes the wrap boundary."""
+    bits: int
+
+    def __post_init__(self) -> None:
+        signed(self.bits)
+
+    @overload
+    def __call__(self, value: int) -> int: ...
+
+    @overload
+    def __call__(self, value: _Term) -> _Result: ...
+
+    def __call__(self, value: int | _Term) -> int | _Result:
+        if isinstance(value, _Term):
+            return _Result(value, self.bits)
+        sign = 1 << (self.bits - 1)
+        return (value + sign) % (2 * sign) - sign
+
+
+@dataclass(frozen=True)
+class Wrap:
+    """Low bits of each independent sum, difference and product."""
+
+    signed_minmax: bool = False
+
+    def on(self, axis: Axis, element: Int) -> tuple[Equation, ...]:
+        dtype = f"int{element.bits}"
+        equations = lane_arithmetic(axis, dtype, policy="wrap")
+        return equations + signed_extrema(axis, dtype) if self.signed_minmax else equations
+
+
+class VectorMath:
+    """Each active element uses the selected width."""
+
+    elements: tuple[Int, ...]
+    integer: Wrap
+
+    @classmethod
+    def lanes(cls, vl: int, sew: int) -> tuple[Equation, ...]:
+        element = Int(sew)
+        if element not in cls.elements:
+            raise ValueError("unsupported vector element width")
+        return cls.integer.on(Axis("lane", vl), element)
+
+    @classmethod
+    def formats(cls) -> dict[str, dict]:
+        return {f"int{t.bits}": signed(t.bits) for t in cls.elements}
+
+
+@dataclass(frozen=True)
+class ThreadMath:
+    """Independent integer lanes. Each result wraps to the declared word by default."""
+
+    word: Int
+    integer: Wrap = Wrap()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.word, Int) or not isinstance(self.integer, Wrap):
+            raise TypeError("expected an integer thread word and wrapping policy")
+
+    def threads(self, count: int) -> tuple[Equation, ...]:
+        return self.integer.on(Axis("thread", count), self.word)
+
+    def formats(self) -> dict[str, dict]:
+        return {f"int{self.word.bits}": signed(self.word.bits)}
+
+
+class _EquationBody(Protocol):
+    """A named function whose argument names become ports in the contract."""
+    __name__: str
+
+    def __call__(self, *args: Any, **kwargs: Any) -> int: ...
+
+
+@overload
+def equation(function: Int, *inputs: Int) -> Callable[[_EquationBody], ScalarEvaluator]: ...
+
+
+@overload
+def equation(function: _EquationBody) -> ScalarEvaluator: ...
+
+
+def equation(function: _EquationBody | Int, *inputs: Int) -> ScalarEvaluator | Callable[[_EquationBody], ScalarEvaluator]:
+    """Declare signed ports explicitly or take their widths from annotations."""
+    if isinstance(function, Int):
+        formats = (function, *inputs)
+        return lambda body: _trace(body, formats)
+    if inputs:
+        raise TypeError("expected signed input formats")
+    return _trace(function, ())
+
+
+def _trace(function: _EquationBody, inputs: tuple[Int, ...]) -> ScalarEvaluator:
     ports = signature(function)
+    if inputs and (len(inputs) != len(ports.parameters) or not all(isinstance(f, Int) for f in inputs)):
+        raise ValueError("supply one signed format per argument")
 
     def width(annotation):
         from typing import Annotated, get_args, get_origin
@@ -49,12 +152,19 @@ def equation(function: Callable[..., int]) -> ScalarEvaluator:
         return annotation
 
     args = []
-    for p in ports.parameters.values():
+    for index, p in enumerate(ports.parameters.values()):
         if p.kind != Parameter.POSITIONAL_OR_KEYWORD or p.default is not Parameter.empty:
             raise ValueError("a scalar port requires a name and width, without a default")
-        args.append([p.name, width(p.annotation), True])
-    result = [width(ports.return_annotation), True]
-    value = function(*(_Term(["arg", name]) for name, _, _ in args))
+        bits = width(inputs[index].bits if inputs else p.annotation)
+        args.append([p.name, bits, True])
+    value: object = function(*(_Term(["arg", name]) for name, _, _ in args))
+    if inputs:
+        if not isinstance(value, _Result):
+            raise TypeError("explicit signed ports require a result cast")
+        result = [width(value.bits), True]
+        value = value.value
+    else:
+        result = [width(ports.return_annotation), True]
     if not isinstance(value, _Term):
         raise TypeError("a scalar equation must return an expression over its ports")
     record = dict(name=function.__name__, arguments=args, result=result, expression=value.node)

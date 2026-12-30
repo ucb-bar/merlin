@@ -2,10 +2,15 @@
 
 import torch
 
-from merlin.compiler.quantization import block
 from merlin.common.digest import canonical_sha256
 from merlin.compiler.interface.tiles import reference_recipe
-from merlin.contracts.dialects.virtual import is_anchored, virtual_tile_signatures
+from merlin.compiler.quantization import block
+from merlin.compiler.quantization.codebooks import PairedCodebooks
+from merlin.contracts.dialects.virtual import (
+    VirtualTileSignature,
+    is_anchored,
+    virtual_tile_signatures,
+)
 from merlin.contracts.numerics.recipes import floating_recipe
 
 
@@ -21,7 +26,7 @@ def pack_finite_fp8(value, profile):
 
 # Export keeps the host packer explicit and type-checked. Device tile lowering
 # starts at its two physical payloads, which can also be captured independently.
-_encoders = {}
+_encoders: dict[str, tuple[VirtualTileSignature, PairedCodebooks]] = {}
 
 
 @torch.library.custom_op("merlin_quantization::mx_operands", mutates_args=())
@@ -55,10 +60,8 @@ class FloatingTileQuantization(torch.nn.Module):
         if self.signature.lane_precision:
             if self.scale is None or self.scale["exponent_shift"] != 0:
                 raise ValueError("the selected MX operand encoder requires unshifted E8M0 scales")
-            if self.signature.packed_format and self.signature.packed_format != "fp4":
+            if self.signature.codebook is not None:
                 self.encoding = canonical_sha256({"tile": self.identity, "scale": self.scale})
-                from merlin.compiler.quantization.codebooks import PairedCodebooks
-
                 _encoders[self.encoding] = self.signature, PairedCodebooks(
                     design, mapping, self.signature, self.scale, block)
             else:

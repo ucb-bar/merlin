@@ -1,6 +1,5 @@
 """Dependency projection of hardware/xilinx/src/vta.cc. Token depth follows vta.h."""
 
-from merlin.contracts.hardware.channels import ChannelTrace, Handshake
 from merlin.contracts.isa.packets import InstructionCatalog
 from merlin.contracts.isa.pipeline import Pipeline, Route, TileDMA
 
@@ -9,35 +8,32 @@ from .isa_encoding import VtaEncoding
 
 
 class VtaISA(InstructionCatalog):
+    configuration = CONFIG
     encoding = VtaEncoding
-
-    def __init__(self) -> None:
-        self.family(self.encoding.port)
+    port = encoding.port
 
     pipeline = Pipeline(
         engines=("load", "compute", "store"),
         token_depth=CONFIG.stream_depth, queue_depth=CONFIG.stream_depth,
         waits=("pop_prev", "pop_next"), signals=("push_prev", "push_next"),
-        dma=TileDMA("sram", "dram", "columns", "rows", "stride", "little", ("top", "bottom", "left", "right")),
+        dma=TileDMA(
+            local="sram", external="dram", columns="columns", rows="rows", stride="stride",
+            byteorder="little", padding=("top", "bottom", "left", "right"),
+        ),
         routes=(
-            Route("LOAD", "load", "read", "input", ("memory", 2), "padded"),
-            Route("LOAD", "load", "read", "weight", ("memory", 1)),
-            Route("LOAD", "compute", "read", "microcode", ("memory", 0), "linear"),
-            Route("LOAD", "compute", "read", "acc", ("memory", 3), "padded"),
+            # LOAD of microcode or accumulator data goes through the compute queue.
+            Route("LOAD", "load",    "read", "input",     select=encoding.inputs, layout="padded"),
+            Route("LOAD", "load",    "read", "weight",    select=encoding.weights),
+            Route("LOAD", "compute", "read", "microcode", select=encoding.microcode, layout="linear"),
+            Route("LOAD", "compute", "read", "acc",       select=encoding.sums, layout="padded"),
+
             Route("GEMM", "compute", "execute"),
-            Route("ALU", "compute", "execute"),
+            Route("ALU",  "compute", "execute"),
+
             Route("STORE", "store", "write", "output"),
             Route("FINISH", "compute", "complete"),
         ),
     )
-
-    @classmethod
-    def trace(cls) -> ChannelTrace:
-        return cls.pipeline.trace()
-
-    @classmethod
-    def dependencies(cls, packet: bytes) -> Handshake:
-        return cls.pipeline.route(*cls.encoding.port.unpack(packet))[1]
 
 
 CATALOG = VtaISA()

@@ -33,12 +33,12 @@ def configuration(cfg: SpanConfig) -> Configuration:
 
 ```python
 from merlin.contracts.isa.fields import bits
-from merlin.contracts.isa.rv32 import Commands, RV32I
+from merlin.contracts.isa.rv32 import RV32I
 
 
 class SpanEncoding:
     form = RV32I.custom(0x0B, bits("base", 23, 7), bits("size", 30, 24), function=(31, 31))
-    transfers = Commands.by(form, "function", PUBLISH=1)
+    transfers = form.select(PUBLISH=1)
 ```
 
 ### isa.py

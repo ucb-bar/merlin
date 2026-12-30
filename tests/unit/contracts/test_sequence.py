@@ -8,9 +8,8 @@ from merlin.contracts.controllers import VisitAxis
 from merlin.contracts.formulas import Formula, Symbols, negate
 from merlin.contracts.isa.contraction import (
     ElementWidths,
-    Panel,
     PanelLoads,
-    TiledProduct,
+    PanelPort,
 )
 from merlin.contracts.isa.effect_expression import Expr
 from merlin.contracts.isa.effects import footprint
@@ -33,6 +32,7 @@ from merlin.contracts.isa.stencil import (
     Sampling,
     Stencil,
 )
+from merlin.contracts.isa.transitions import Controllers
 from merlin.contracts.isa.traversal import ProductStages, TileGrid
 from merlin.contracts.isa.visits import Visits
 from merlin.contracts.iteration import MATMUL
@@ -109,15 +109,20 @@ def test_launch_scope_and_decoder_names_are_checked():
 
 
 def test_product_counts_and_addresses_keep_different_guards():
-    port = Panel("X", v.src, v.pitch, v.local_pitch, v.skip, 2)
-    loop = TiledProduct(
+    source = PanelPort("X", v.src, v.pitch, v.skip)
+    port = source.via(v.local_pitch, 2)
+    with pytest.raises(TypeError, match="symbolic address spacing"):
+        source.via(v.local_pitch, 2, spacing=0)
+    weights = replace(port, name="Y", base=v.rhs)
+    output = replace(port, name="Z", base=v.dst)
+    with pytest.raises(ValueError, match="at most one seed"):
+        _ = port @ weights + output + output
+    loop = output.write(
+        port @ weights,
         tile=4,
         offset_bits=18,
         bounds={"a": v.A, "b": v.B, "c": v.C},
         padding=(v.end_a, v.end_b, v.end_c),
-        lhs=port,
-        rhs=replace(port, name="Y", base=v.rhs),
-        result=replace(port, name="Z", base=v.dst),
     )
     model = loop.stationary(
         "lhs",
@@ -240,8 +245,9 @@ def test_setup_roles_declared_at_the_instruction_follow_their_command():
 
     isa = InstructionCatalog(encoding=Layout())
     group = isa.sequencer(launch=Layout.GO, slots=1)
-    group(Layout.OFFSET, "Set shift", port="offset")
-    group.setting(Layout.SIZE, "Set size", port="size")
+    shift = group.setting(Layout.OFFSET, port="offset")
+    size = group.setting(Layout.SIZE, port="size")
+    group.require(shift.n < size.n)
     group(Layout.GO, "Launch")
 
     class Scan(Sequence):
@@ -264,7 +270,19 @@ def test_setup_roles_declared_at_the_instruction_follow_their_command():
         def writes(self):
             return footprint()
 
-    inputs = Scan(isa).expand().inputs
+    launch = Scan(isa).expand()
+    inputs = launch.inputs
+    for condition in (launch.when, launch.reads["requires"], launch.writes["requires"]):
+        guard = Expr(str(condition), {"SHIFT.n", "SIZE.n", "length"})
+        assert guard({"SHIFT.n": 1, "SIZE.n": 2, "length": 2})
+        assert not guard({"SHIFT.n": 2, "SIZE.n": 2, "length": 2})
+    state = Controllers({"controllers": isa.controllers, "instructions": isa.build()})
+    state.issue(0, "OFFSET", {"n": 2})
+    state.issue(1, "SIZE", {"n": 2})
+    with pytest.raises(ValueError, match="OFFSET.n < SIZE.n"):
+        state.issue(2, "GO", {})
+    state.issue(3, "SIZE", {"n": 3})
+    assert state.issue(4, "GO", {})["values"]["OFFSET.n"] == 2
     assert str(inputs.shape["length"]) == "SIZE.n"
     assert str(inputs.shape["start"]) == "SHIFT.n"
     assert group.settings("size", "offset") == {"size": isa["SIZE"], "offset": isa["OFFSET"]}

@@ -4,18 +4,45 @@ After this page you can say which hardware unit can hand a value to which withou
 
 An engine is the hardware unit that executes a group of mappings. A path says one engine can produce a value another reads directly, and one value passed that way is a handoff. Test generation uses paths to build connected probes, and [CCA](../09-common-compute-abstraction/README.md) to count the handoffs an expert binary performs.
 
-The bundled Atlas design has two matrix engines, and both write results its vector engine can read. From its [`sw.py`](../../examples/designs/atlas/spec/sw.py):
+[Atlas](../../examples/designs/atlas/spec/sw.py) binds the shape and arithmetic
+to each engine in `compute()`. The dataflow names both producers and
+their common consumer.
 
 ```python
-    def dataflow(self) -> Dataflow:
-        systolic, tree = self.engines.matrix
-        vpu = self.engines.vector.engine("vpu")
-        array = systolic.engine("systolic").on(Matrix("systolic"))
-        inner = tree.engine("tree").on(Matrix("inner_product_tree"))
-        return (array | inner).feeds(vpu)
+def compute(self) -> Compute:
+    cfg = self.cfg
+    mxu0 = SystolicArray(tile=cfg.tile, arithmetic=nums.SYSTOLIC)
+    mxu1 = InnerProductTree(tile=cfg.tile, arithmetic=nums.TREE)
+    systolic = ARRAY.unit(
+        self.isa, "mxu0_matmul", suffix="_MXU0", product=mxu0, result=RESULT, timing=systolic_timing(cfg),
+    )
+    tree = ARRAY.unit(
+        self.isa, "mxu1_matmul", suffix="_MXU1", product=mxu1, result=RESULT, timing=inner_product_timing(cfg),
+    )
+    return Compute((systolic, tree), self.vector())
+
+def dataflow(self) -> Dataflow:
+    systolic, tree = self.engines.matrix
+    mxu0 = systolic.engine("systolic")
+    mxu1 = tree.engine("tree")
+    vpu = self.engines.vector.engine("vpu")
+    return (mxu0 | mxu1).feeds(vpu)
 ```
 
-`|` groups alternative producers and `feeds` draws the edge. A design with a single engine returns `dataflow(engine)` with no edge.
+`|` groups alternative producers. `feeds` draws the edge.
+
+[RVV](../../examples/designs/rvv/spec/sw.py) allows a later instruction on
+the same unit to read a register result. It opts in with `feedback=True`.
+
+```python
+def lanes(self) -> Lanes:
+    cfg = self.cfg
+    words = RvvMath.lanes(vl=cfg.vl, sew=cfg.sew)
+    return Lanes("vector", RVV, bits=cfg.sew, words=words, feedback=True, prefix="vector_")
+```
+
+[VTA](../../examples/designs/vta/spec/sw.py) groups the indexed operations
+with `engine = "compute"`. Sharing a unit alone grants no handoff.
 
 A path is permission to look for a handoff. [`test_dataflow.py`](../../tests/unit/contracts/test_dataflow.py) shows what it grants:
 
@@ -24,6 +51,7 @@ A path is permission to look for a handoff. [`test_dataflow.py`](../../tests/uni
     y = Engine("b", ("wide",))
     z = Engine("c", ("multiply", "square"))
     flow = dataflow((x | y).feeds(z), parallel=((x, y),)).record()
+    assert flow["parallel"] == [["a", "b"]]
     assert handoffs(flow, {"wide"}, {"square"}) == [["b", "c"]]
     assert not handoffs(flow, {"square"}, {"wide"})
 ```

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from merlin.contracts.architecture import Compute
 from merlin.contracts.assembly import Assembly
 from merlin.contracts.io import load_design, write_design
 from merlin.contracts.structure import check_structure
@@ -17,6 +18,15 @@ def relay(tmp_path: Path):
     compiler_input = Assembly(config.__package__)
     compiler_input.check_equations()
     return load_design(write_design(compiler_input._design(), tmp_path / "snapshot"))
+
+
+def test_indexed_unit_preserves_equation_order_without_implying_a_handoff(relay):
+    flow = relay.software["dataflow"]
+    assert flow["engines"] == {"team": ["add", "sub", "mul", "minimum", "maximum"]}
+    assert flow["edges"] == []
+    assert flow["families"] == {"team": {"family": "simt", "threads": 5}}
+    with pytest.raises(ValueError, match="distinct mappings"):
+        Compute().indexed_engine("empty")
 
 
 def test_two_cells_allow_in_place_results_but_require_distinct_inputs(relay):

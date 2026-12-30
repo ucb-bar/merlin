@@ -13,7 +13,14 @@ from .isa.block_stream import (
     PlaneMirror,
     ResidentProduct,
 )
-from .isa.contraction import ElementWidths, Panel, PanelLoads, TiledProduct
+from .isa.contraction import (
+    ElementWidths,
+    MatrixLayout,
+    Panel,
+    PanelLoads,
+    PanelPort,
+    TiledProduct,
+)
 from .isa.effects import action, footprint, requires
 from .isa.equations import Axis, Bytes, Equations, LoopInputs, Rows, walk
 from .isa.host_interface import (
@@ -27,7 +34,7 @@ from .isa.host_interface import (
     TileLoad,
 )
 from .isa.launch_rows import RowUse
-from .isa.matrix import Matmul, PanelRead, ScalePlane
+from .isa.matrix import Matmul, PackedPanel, PanelRead, ScalePlane
 from .isa.packing import (
     DualReadout,
     InterleavedRows,
@@ -49,7 +56,6 @@ from .isa.traversal import ProductLoop, ProductStages, TileGrid
 from .isa.visits import VisitAxis
 
 __all__ = [
-    "WindowCopies",
     "Axis",
     "Bias",
     "BlockConversion",
@@ -70,17 +76,20 @@ __all__ = [
     "LocalAddress",
     "LoopInputs",
     "Matmul",
+    "MatrixLayout",
+    "PackedPanel",
     "PackedTable",
     "PairAxis",
     "PairedTiles",
     "Panel",
     "PanelFormat",
     "PanelLoads",
+    "PanelPort",
     "PanelRead",
     "PitchedPlane",
     "PlaneLayout",
-    "PlaneMirror",
     "PlaneLoad",
+    "PlaneMirror",
     "PoolWindow",
     "Pooling",
     "ProductLoop",
@@ -109,6 +118,7 @@ __all__ = [
     "TileLoad",
     "TiledProduct",
     "VisitAxis",
+    "WindowCopies",
     "action",
     "axis_fields",
     "footprint",
