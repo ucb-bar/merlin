@@ -151,7 +151,7 @@ def test_first_and_warm_capture_have_identical_timed_region(tmp_path):
     data = [np.arange(4, dtype=np.int8)]
     timed = []
     for warm in (False, True):
-        source, _ = phase.harness(tmp_path, params, data, data, warmup=warm, complete=True)
+        source, _ = phase.harness(tmp_path, params, data, data, warmup=warm)
         before, after = source.read_text().split("uint64_t start = cycle();")
         assert before.count("merlin_warm();") == int(warm)
         assert before.count("merlin_prepare();") == 1 + int(warm)

@@ -347,7 +347,7 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
         def one(item):
             index, block = item
             case = Program(block.name, block.text, {"macs": block.macs}, "block", design=design, bundle=admitted,
-                           warmup=protocol == measurement.WARM_PROTOCOL, complete=timed)
+                           warmup=protocol == measurement.WARM_PROTOCOL)
             reuse = None
             if receipts:
                 checks = {"kind": "residual-blocks", "catalog": roster_digest, "case": block.name,
@@ -385,6 +385,7 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
     result = execution.verdict(report, reference_report, gate=bool(cases), require_full_timing=fixed)
     if protocol:
         result["metrics"]["invocation_protocol"] = protocol
+        result["metrics"]["workload_sha256"] = block_roster_digest(admitted, (b.name for b in chosen))
     if baseline_receipt:
         result["metrics"]["qualified_baseline_sha256"] = sha256_file(Path(baseline_receipt))
     if reference_report is not None:

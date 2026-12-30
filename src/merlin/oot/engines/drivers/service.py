@@ -56,6 +56,9 @@ def envelope(row, rates=None):
         return None
 
     cycles = row["cycles"]
+    # For traffic this equals operational intensity times bandwidth.
+    # For compute it includes the useful fraction of padded operations.
+    ceilings = {k: row["useful_macs"] / cycles_needed for k, cycles_needed in demands.items()}
     need = max(demands.values())
     limit = max(demands, key=demands.get)
     compute = demands.get("compute")
@@ -63,7 +66,8 @@ def envelope(row, rates=None):
         "limit": limit,
         "near_limit": sorted(k for k, v in demands.items() if v >= 0.95 * need),
         "service_cycles": demands,
-        "macs_per_cycle": row["useful_macs"] / need,
+        "ceilings": ceilings,
+        "macs_per_cycle": ceilings[limit],
         "fraction": need / cycles,
         "outside_envelope": need > cycles,
         "memory_to_compute": (
@@ -98,10 +102,14 @@ def pressure(row):
 
 def host_pressure(row, service):
     """Compare a measured reservation to ideal service, without assuming serialization."""
+    if not _positive(row.get("cycles")):
+        return {}
     host = {
         name: unit["busy_unit_cycles"] / unit["capacity"]
         for name, unit in row.get("resources", {}).items()
-        if name.startswith("cpu.") and unit.get("capacity")
+        if name.startswith("cpu.") and _positive(unit.get("capacity"))
+        and _positive(unit.get("busy_unit_cycles"))
+        and unit["busy_unit_cycles"] <= row["cycles"] * unit["capacity"]
     }
     if not host:
         return {}
@@ -114,3 +122,14 @@ def host_pressure(row, service):
         "host_reservation_fraction": cycles / row["cycles"],
         "host_exceeds_service": cycles > max(demands.values()) if demands else None,
     }
+
+
+def reservation_summary(row):
+    """Keep host pressure and bounds on concurrent device work in the same timing window."""
+    values = host_pressure(row, row.get("service"))
+    device = (row.get("groups") or {}).get("accelerator") or {}
+    low, high = device.get("active_lower"), device.get("active_upper")
+    if (type(low) is int and type(high) is int and _positive(row.get("cycles"))
+            and 0 <= low <= high <= row["cycles"]):
+        values.update(device_active_lower=low, device_active_upper=high)
+    return values

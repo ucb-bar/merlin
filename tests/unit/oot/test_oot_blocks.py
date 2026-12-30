@@ -182,7 +182,7 @@ def test_paired_blocks_check_the_same_capture_on_both_sides(tmp_path, monkeypatc
     observed = {}
 
     def measure(repo, command, plan, case, *_, inputs, goldens, **__):
-        assert case.warmup and case.complete
+        assert case.warmup
         observed[repo.name] = (inputs, goldens[0])
         cycles = 50 if repo.name == "candidate" else 75
         return execution.Outcome("forward.block0", "block", {}, True, cycles=cycles)
@@ -206,7 +206,7 @@ def test_seeded_block_uses_the_same_timed_harness(tmp_path, monkeypatch):
     tools = SimpleNamespace(bin=tmp_path, compile_env=lambda: {})
 
     def measure(repo, command, plan, case, *_, inputs, goldens, **__):
-        assert case.warmup and case.complete
+        assert case.warmup
         expected, = reference.evaluate(reference.parse(case.text), inputs)
         assert len(goldens) == 1 and np.array_equal(goldens[0], expected)
         return execution.Outcome(case.name, "block", {}, True, cycles=50)

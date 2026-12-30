@@ -37,18 +37,23 @@ from pathlib import Path
 import merlin
 from merlin.common.cache import tree_digest
 from merlin.common.digest import canonical_sha256, sha256_file, sha256_text
-
 from merlin.contracts.isa import decode, decode_payload
 from merlin.contracts.isa.operands import commands as forms
 from merlin.contracts.isa.operands import tiles
 from merlin.contracts.isa.transitions import Controllers
+from merlin.infra import build_receipts, phase_usage
 from merlin.oot import designs
-from merlin.infra import phase_usage
 from merlin.oot.grading import execution_receipts, forbidden, measurement
 from merlin.oot.grading.forbidden import spec_dir
 from merlin.verification import binary, proofs, whole_program
 from merlin.verification.command_stream import (
-    HOST_STORE, Abstained, Machine, Refuted, Touch, Unset, check_limits,
+    HOST_STORE,
+    Abstained,
+    Machine,
+    Refuted,
+    Touch,
+    Unset,
+    check_limits,
 )
 
 BYTES = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "f16": 2, "bf16": 2, "f32": 4, "f64": 8}
@@ -381,9 +386,10 @@ def _receipt(design, source, elf, own) -> Path | None:
     compiler under test can write. ``own`` is what the check reads of the linker's map, which names folders as well.
     None when verdicts are not reused, as for final results."""
     root = os.environ.get(execution_receipts.ENV)
-    if not root or measurement.fresh() or not proofs.installed():
+    if not root or measurement.fresh() or not (lake := proofs.installed()):
         return None
-    key = canonical_sha256([sha256_text(source), sha256_file(elf), own, design.sha256, _checker()])
+    tool = build_receipts.tool(Path(lake)) if Path(lake).is_file() else str(lake)
+    key = canonical_sha256([sha256_text(source), sha256_file(elf), own, design.sha256, _checker(), tool])
     return Path(root) / "proofs" / f"{key}.json"
 
 
@@ -400,16 +406,21 @@ def _read_proof(path: Path) -> whole_program.Verdict | None:
     return None
 
 
+def _lookup(design, source, elf):
+    elf = elf.absolute()
+    own = binary.own_data(elf.with_suffix(".map").read_text(), elf.with_suffix(".o"))
+    receipt = _receipt(design, source, elf, own)
+    found = _read_proof(receipt) if receipt else None
+    return own, receipt, found
+
+
 def program_result(design, source, elf):
     """Whether the binary computes what its MLIR source says. Beside it are the object file that the compiler produced
     and the linker's map. A checker that fails has decided nothing. A verdict depends only on the source, the binary,
     the spec and the checker, so it is computed once for each of these (:func:`_receipt`)."""
     # A semantic abstention is a Verdict. Unexpected exceptions must reach
     # the grader so a broken proof installation never trains the author.
-    elf = elf.absolute()
-    own = binary.own_data(elf.with_suffix(".map").read_text(), elf.with_suffix(".o"))
-    receipt = _receipt(design, source, elf, own)
-    found = _read_proof(receipt) if receipt else None
+    own, receipt, found = _lookup(design, source, elf)
     reused = found is not None
     if found is None:
         found = whole_program.verify(source, elf.read_bytes(), design, own)
@@ -422,6 +433,13 @@ def program_result(design, source, elf):
 
 def program_result_apart(spec: Path, source: str, elf: Path, timeout_s: float) -> Check:
     """:func:`program_result` in a process of its own, so that the proofs of large programs run side by side."""
+    if os.environ.get(execution_receipts.ENV) and not measurement.fresh() and proofs.installed():
+        from merlin.contracts import load_design
+
+        _, _, proof = _lookup(load_design(spec), source, elf)
+        build_receipts.log("proof", proof is not None)
+        if proof is not None:
+            return Check("program_result", "error", "pass", proof.detail, evidence={"reused": True})
     with tempfile.NamedTemporaryFile("w", suffix=".mlir") as text:
         text.write(source)
         text.flush()

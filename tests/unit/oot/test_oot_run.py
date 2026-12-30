@@ -68,7 +68,9 @@ def test_the_harness_embeds_inputs_and_expected_outputs():
     expected = reference.evaluate(reference.parse(text), inputs)
     source = execution.harness("p", params, inputs, expected)
     assert execution.prototype(params) + ";" in source
-    assert "forward(lhs, rhs, bias, out);" in source and "rdcycle %0" in source
+    before, timed = source.split("uint64_t start = cycle();")
+    assert 'volatile("rdcycle %0" : "=r"(value) :: "memory")' in before
+    assert timed.index("forward(lhs, rhs, bias, out);") < timed.index("fence rw, rw") < timed.index("cycle() - start")
     assert f"out_expected[8] __attribute__((aligned(64))) = {{\n  {int(expected[0].ravel()[0])}," in source
     assert "0x5a5a5a5a" in source  # outputs start as a sentinel, not zeros
 
@@ -175,7 +177,11 @@ def test_a_verdict_names_what_is_wrong_apart_from_what_is_slow():
     report.results[0].profile["timeout_s"] = 600
     report.results[0].detail = "execution interrupted"
     report.results[1].detail = "3 output elements wrong; timed out after 600s"
-    assert execution.verdict(report, require_candidate_timing=True)["metrics"]["incorrect"] == ["wrong"]
+    verdict = execution.verdict(report, require_candidate_timing=True)
+    assert verdict["metrics"]["incorrect"] == ["wrong"]
+    assert verdict["metrics"]["timed_out"] == ["late"]
+    assert verdict["summary"].startswith("0/2 programs correct")
+    assert len(verdict["checks"]) == 3
 
 
 def test_complete_timing_requires_every_candidate_and_baseline_measurement():
@@ -186,6 +192,8 @@ def test_complete_timing_requires_every_candidate_and_baseline_measurement():
     assert not verdict["passed"]
     assert verdict["metrics"]["speedup"] is None
     assert verdict["checks"][-1]["name"] == "complete-timing"
+    assert verdict["summary"].startswith("2/2 programs correct")
+    assert verdict["metrics"]["missing_timing"] == ["valid"]
     assert verdict["metrics"]["incorrect"] == []
     assert "valid" in verdict["checks"][-1]["detail"]
     recovered = execution.verdict(candidate, baseline, require_candidate_timing=True)
@@ -678,3 +686,34 @@ def test_rtl_confirms_the_same_binary_and_never_supplies_the_model_score(tmp_pat
     elf.write_bytes(b"second")
     with pytest.raises(ValueError, match="ELF changed"):
         execution.confirm_runtime(result, choice, "target", None, 30)
+
+
+def test_proof_follows_only_the_original_parameter_permutation(tmp_path):
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.normalize import normalize
+    from merlin.oot.grading import panel
+
+    source = """module {
+      func.func @forward(%w: tensor<2x2xi8> {prov.arg_kind = "parameter", prov.arg_name = "weight"}) -> tensor<2x2xi8> {
+        %empty = tensor.empty() : tensor<2x2xi8>
+        %t = linalg.transpose ins(%w : tensor<2x2xi8>) outs(%empty : tensor<2x2xi8>) permutation = [1, 0]
+        return %t : tensor<2x2xi8>
+      }
+    }"""
+    captured = FrontendProgram.from_prepared_ir("forward", source)
+    program = probe.Program("forward", source, {}, captured=captured)
+    normalized = normalize(captured)
+    assert normalized.layouts[0].permutation == (1, 0)
+    (tmp_path / "input.interface.mlir").write_text(normalized.text)
+    lowering = {"normalized": normalized.record(), "interface": {"sha256": normalized.sha256}}
+    path = tmp_path / "input.lowering.json"
+    path.write_text(json.dumps(lowering))
+    proof = reference.parse(panel._proof_source(program, tmp_path))
+    weight = np.arange(4, dtype=np.int8).reshape(2, 2)
+    output, = reference.evaluate(proof, normalized.bind([weight]))
+    np.testing.assert_array_equal(output, weight.T)
+    # Same dimensions and dtype. Shape checks alone cannot catch this swap.
+    lowering["normalized"]["weight_layouts"][0]["permutation"] = [0, 1]
+    path.write_text(json.dumps(lowering))
+    with pytest.raises(ValueError, match="do not match"):
+        panel._proof_source(program, tmp_path)

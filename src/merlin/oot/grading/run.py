@@ -106,6 +106,7 @@ from merlin.oot.grading.probe import (
 )
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import PLACED_INPUTS, load
+from merlin.runtime import rv64_stack
 from merlin.runtime.abi import Param, prototype, signature
 from merlin.runtime.artifact import link_input
 from merlin.runtime.host_phase import HostProfile
@@ -217,7 +218,8 @@ def program_inputs(program: Program, params: list[Param], target: str, env, seed
     return inputs_for(params, seed, index)
 
 
-HARNESS = """/* merlin oot run: {name}. Calls forward() once, timed with rdcycle, and checks every output element. */
+COMPLETION = '  asm volatile ("fence rw, rw" ::: "memory");\n'
+HARNESS = """/* merlin oot run: {name}. Time one complete forward() call, then check every output. */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -228,28 +230,17 @@ HARNESS = """/* merlin oot run: {name}. Calls forward() once, timed with rdcycle
 // answers (a Spike extension with a timing model returns modelled time for rdcycle).
 static inline uint64_t cycle(void) {{
   uint64_t value;
-  __asm__ volatile("rdcycle %0" : "=r"(value));
+  __asm__ volatile("rdcycle %0" : "=r"(value) :: "memory");
   return value;
 }}
 
-// The default startup keeps thread-local data at the bottom of the 128 KiB stack. A guard word above that data
-// catches a forward() that overruns the stack yet still computes the right outputs. Other startups have no guard.
-extern char _tdata_begin[] __attribute__((weak)), _tbss_end[] __attribute__((weak));
-static inline volatile uint64_t *stack_guard(void) {{
-  static uint64_t unused;
-  uintptr_t base;
-  __asm__ volatile("mv %0, tp" : "=r"(base));
-  return _tbss_end ? (volatile uint64_t *)((base + (_tbss_end - _tdata_begin) + 7) & -8) : &unused;
-}}
-
+{stack_guard}
 int main(void) {{
-  *stack_guard() = 0x5a5a5a5a5a5a5a5a;
-  uint64_t start = cycle();
+{initialize_stack}{prepare}  uint64_t start = cycle();
   forward({call});
-  uint64_t cycles = cycle() - start;
+{completion}  uint64_t cycles = cycle() - start;
   __asm__ volatile("fence" ::: "memory");
-  if (*stack_guard() != 0x5a5a5a5a5a5a5a5a) return {overrun};
-  long bad = 0;
+{check_stack}  long bad = 0;
 {checks}  printf("{marker} cycles=%lu mismatches=%ld\\n", (unsigned long)cycles, bad);
   return bad != 0;
 }}
@@ -313,8 +304,8 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
         else:
             checks.append(CHECK.format(size=p.size, name=p.name, marker=MARKER))
     return HARNESS.format(
-        name=name, prototype=prototype(params), arrays="\n".join(arrays), call=", ".join(p.name for p in params),
-        checks="".join(checks), marker=MARKER, overrun=STACK_OVERRUN_EXIT,
+        name=name, prepare="", completion=COMPLETION, prototype=prototype(params), arrays="\n".join(arrays), call=", ".join(p.name for p in params),
+        checks="".join(checks), marker=MARKER, **rv64_stack.fields(STACK_OVERRUN_EXIT),
     )  # fmt: skip
 
 
@@ -584,8 +575,9 @@ def expected_costs(programs: list[Program]) -> list[float]:
 
 
 #: Files whose code decides what a program's harness checks and how it is built.
-_HARNESS_CODE = ("run.py", "probe.py", "phase.py", "../repository/driver.py",
+_HARNESS_CODE = ("run.py", "probe.py", "phase.py", "../repository/driver.py", "../../runtime/output_checks.py",
                  "../../runtime/abi.py", "../../runtime/artifact.py", "../../runtime/toolchain.py",
+                 "../../runtime/rv64_stack.py", "../../runtime/host_calls.py", "../../runtime/host_phase.py",
                  # program_inputs draws a bounded tile's operands with these
                  "../../contracts/dialects/virtual.py", "../../contracts/numerics/mx_block.py")
 
@@ -723,6 +715,15 @@ def baseline_repo(given: Path | None, from_env: bool) -> Path | None:
     return Path(value) if value else None
 
 
+def execute_job(engine: Engine, tools: Tools, job: Job, timeout_s: float) -> None:
+    """Charge simulation to the built program, excluding time queued for a CPU."""
+    start = time.monotonic()
+    try:
+        engine.execute(tools, [job], timeout_s)
+    finally:
+        job.outcome.seconds = round(job.outcome.seconds + (time.monotonic() - start), 2)
+
+
 def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools, engine: Engine,
          target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
          goldens: list[np.ndarray] | None = None, priority: int | None = None,
@@ -745,9 +746,7 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
             outcome.passed, outcome.cycles, outcome.detail = False, None, f"execution evidence: {exc}"
     elif job is not None:
         with engine.hold(priority=level, label=f"{engine.name} {program.name}"):
-            start = time.monotonic()
-            engine.execute(tools, [job], timeout_s)
-            outcome.seconds = round(outcome.seconds + time.monotonic() - start, 2)
+            execute_job(engine, tools, job, timeout_s)
     return outcome
 
 
@@ -774,18 +773,18 @@ def _build(repo, command, plan, program: Program, index: int, seed: int, dest: P
         return outcome, job
 
 
-def compiled_inputs(compiled, inputs, captured=None):
-    """Apply the compiler's public argument layout contract to original inputs."""
+def input_layouts(compiled, captured=None):
+    """Read and validate the layout and packing records shared by phase and session linking."""
     interface = compiled / "input.interface.mlir"
+    layouts, packs = [], []
     if interface.is_file():
         lowering = json.loads((compiled / "input.lowering.json").read_text())
-        layouts = [WeightLayout(row["argument"], row["name"], tuple(row["permutation"]),
-                                tuple(row["stored_shape"]), tuple(row["bound_shape"]))
-                   for row in lowering["normalized"]["weight_layouts"]]
-        inputs = bind_layouts(layouts, inputs)
+        layouts = [WeightLayout.from_record(row) for row in lowering["normalized"]["weight_layouts"]]
+        if len({layout.argument for layout in layouts}) != len(layouts):
+            raise ValueError("duplicate physical input layout")
         if binding := lowering.get("native_binding"):
             from merlin.common.digest import canonical_sha256
-            from merlin.runtime.packing import WeightPack, pack_arguments
+            from merlin.runtime.packing import WeightPack
 
             record = binding["weight_packs"]
             adapter = binding["adapter"]
@@ -794,14 +793,24 @@ def compiled_inputs(compiled, inputs, captured=None):
                     or adapter["placed_sha256"] != sha256_file(compiled / "input.placed.mlir")):
                 raise ValueError("native weight packing does not match the placed program")
             packs = [WeightPack(tuple(p["sources"]), p["axis"], tuple(p["shape"])) for p in record]
-            inputs = pack_arguments(captured, packs, inputs)
-    return inputs
+    return layouts, packs
+
+
+def compiled_inputs(compiled, inputs, captured=None):
+    """Apply the compiler's public argument layout contract to original inputs."""
+    from merlin.runtime.packing import pack_arguments
+
+    layouts, packs = input_layouts(compiled, captured)
+    if layouts:
+        inputs = bind_layouts(layouts, inputs)
+    return pack_arguments(captured, packs, inputs) if packs else inputs
 
 
 def _grading_artifact(directory, record, count, tools, repo):
     profile = getattr(tools, "profile", None) or HostProfile.load(repo)
     artifact = link_input(directory, record, parameter_count=count, target_triple=profile.target_triple,
-                          object_flags=profile.object_flags, compatible_triples=profile.compatible_triples)
+                          object_flags=profile.object_flags, compatible_triples=profile.compatible_triples,
+                          default_startup=tools.native is None)
     if "host_compilation" in record and load(repo).host_compilation == "merlin":
         from merlin.runtime.toolchain import host_link_inputs
 
@@ -863,9 +872,11 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         from merlin.oot.grading.phase import harness as phase_harness
 
         sources = phase_harness(dest, params, inputs, goldens, exact_float=program.exact_float,
-                                warmup=program.warmup, word_poison=program.word_poison, complete=program.complete)
+                                warmup=program.warmup, word_poison=program.word_poison)
     elf = dest / f"{program.name}.elf"
-    error = tools.link([*sources, artifact], elf, link_inputs=libraries)
+    from merlin.runtime import link_receipts
+
+    error = link_receipts.link(tools, sources, artifact, elf, libraries)
     if error:
         outcome.detail = f"link: {error}"
         return outcome, None
@@ -905,7 +916,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
     could not time. The speedup still uses only cases with a genuine estimate on both sides.
     """
     others = {r.program: r for r in baseline.results} if baseline else {}
-    incorrect = []
+    incorrect, timeouts = [], []
     checks, cycles, speedups, profiles, base_cycles, base_failed, untimed = [], {}, {}, {}, {}, {}, []
     for r in report.results:
         passed, detail = r.passed, r.detail
@@ -933,10 +944,14 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
             timeout = r.profile.get("timeout_s")
             timed_out = (not r.passed and r.cycles is None and type(timeout) in (int, float)
                          and math.isfinite(timeout) and timeout > 0)
+            if timed_out:
+                timeouts.append(r.program)
             if not timed_out or (gate and baseline is not None and (b is None or not b.passed)):
                 incorrect.append(r.program)
         if r.passed and (not r.cycles or (b is not None and b.passed and not b.cycles)):
             untimed.append(r.program)
+    # Build and timing requirements can fail the verdict but are not programs.
+    correct = sum(c["passed"] for c in checks)
     for name, failed in (("build", report.build_error), ("baseline build", gate and baseline and baseline.build_error)):
         if failed:
             incorrect.insert(0, name)
@@ -972,20 +987,23 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
         if baseline is not None:
             metrics["paired_timing_count"] = len(paired_timed)
         if missing:
+            metrics["missing_timing"] = missing
             metrics["speedup"] = None
             kind = "comparable" if paired_required else "candidate"
             reasons = dict.fromkeys(r.detail for r in report.results if r.passed and not r.cycles)
             checks.append({"name": "complete-timing", "passed": False, "detail": "; ".join(
-                [f"{len(missing)} programs lack {kind} timings: {', '.join(missing)}", *filter(None, reasons)])})
+                [f"{kind} timings missing for {len(missing)}: {', '.join(missing)}", *filter(None, reasons)])})
     artifacts = [{"path": r.elf, "sha256": r.sha256, "run": f"fpga-run-elf {r.elf} {r.program}"}
                  | ({"pruned": True} if r.pruned else {}) for r in report.results if r.elf]  # fmt: skip
     passed = bool(checks) and all(c["passed"] for c in checks)
     if not passed:  # what is wrong, as opposed to too slow to time
         metrics["incorrect"] = incorrect
-    correct = sum(c["passed"] for c in checks)
     # The summary says only what is correct: the agent's brief shows it at every feedback level, while
     # cycles and speedups (in metrics) reach the agent only at the performance level.
-    summary = f"{correct}/{len(checks)} programs correct on {report.engine} (seed {report.seed})"
+    summary = f"{correct}/{len(report.results)} programs correct on {report.engine} (seed {report.seed})"
+    if timeouts:
+        metrics["timed_out"] = timeouts
+        summary += f"; {len(timeouts)} timed out"
     if untimed:
         summary += f"; {len(untimed)} correct with no cycle estimate (not timed, not scored)"
     if report.engine_build is not None and not engine_build["pinned"]:

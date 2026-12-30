@@ -195,7 +195,7 @@ def test_grading_binds_executed_dispatch_to_saved_program_schedule(tmp_path, mon
     rows = [{"index": 0, "symbol": "device"}]
     (tmp_path / "dispatch-lowering.json").write_text(json.dumps(rows))
     monkeypatch.setattr(dispatch_trace, "replay", lambda *args, **kwargs: (("device", (), ()),))
-    monkeypatch.setattr(dispatch_commands, "verify", lambda *args: {"commands": 5})
+    monkeypatch.setattr(dispatch_commands, "verify", lambda *args, **kwargs: {"commands": 5})
     outcome = SimpleNamespace(sha256="a" * 64)
     evidence = panel._require_dispatch(outcome, tmp_path, rows, tools=None, spec=design, design=None,
                                        timeout=1, scope={})
@@ -265,6 +265,8 @@ def test_command_replay_attributes_tail_calls_to_the_dispatch_that_owns_them():
     assert arguments == [0x2000, 0, 0, 0, 0, 0, 0, 0, 0x3000]
     assert events == [(0x300, 0x5007b, 0x2000, 0), (0x304, None, 0, 0)]
     assert _calls(trace, 0x104, 0x108, {0x200: "wrapper"}, {"wrapper": 9}) == calls
+    with pytest.raises(ValueError, match="padding constant"):
+        _calls(trace, 0x100, 0x110, {0x200: "wrapper"}, {"wrapper": 9}, protected=((0x1000, 0x1010),))
 
 
 def test_runtime_command_evidence_refuses_reordered_and_repeated_symbols():
@@ -380,7 +382,13 @@ def test_sum_command_proof_checks_every_byte_and_refuses_racing_loads():
                          source_is_accumulator=1)]
         return dispatch_commands.verify(design, row, contracts[0], arguments, [*events, fence])
 
-    assert verify() == {"loads": 2, "stores": 1, "fences": 2} and verify(offset=-128)["loads"] == 3
+    summary = verify()
+    ports = summary.pop("transfers")
+    assert summary.pop("synchronization")["minimum_in_scope"] == 2
+    assert ports["input_0"] == ports["input_1"]
+    assert ports["input_0"]["unique_bytes"] == ports["output"]["bytes"] == 32
+    assert summary == {"loads": 2, "stores": 1, "fences": 2}
+    assert verify(offset=-128)["loads"] == 3
     assert verify(requested=True, relu=1)["stores"] == 1
     for change, message in ((dict(waits=False), "may still be running"),
                             (dict(requested=True), "readout activation"),
@@ -421,7 +429,15 @@ def test_pool_command_proof_checks_every_window_and_keeps_a_store_in_one_bank():
                         source_is_accumulator=1), (0, None, 0, 0)]
         return dispatch_commands.verify(design, row, contracts[0], arguments, events)
 
-    assert verify() == verify(base=512) == {"loads": 2, "stores": 1, "fences": 1}
+    summary = verify()
+    assert summary == verify(base=512)
+    ports = summary.pop("transfers")
+    assert summary.pop("synchronization")["minimum_in_scope"] == 1
+    assert ports["auxiliary"]["repeated_bytes"] == 64
+    assert ports["auxiliary"]["source_bytes_before_broadcast"] == 64
+    assert ports["input_0"]["unique_bytes"] == 64
+    assert ports["output"]["commands_by_bytes"] == {"32": 1}
+    assert summary == {"loads": 2, "stores": 1, "fences": 1}
     for change, message in ((dict(base=508), "past the 512 it waits for"), (dict(border=10), "does not hold its operands"),
                             (dict(image=0x110), "outside the admitted"), (dict(window=(1, 1)), "does not hold its operands"),
                             (dict(upper=1), "zero padding differs"), (dict(out_rows=1), "do not cover")):
@@ -589,3 +605,19 @@ def test_window_exports_the_same_product_abi_as_dense():
         changed = contract["projections"][0] | {field: value}
         with pytest.raises(ValueError, match="placed arithmetic"):
             _check_products(window, {"projections": [changed]})
+
+
+def test_padding_objects_require_initialized_zero_bytes_and_read_only_symbols(tmp_path):
+    import struct
+
+    from merlin.oot.grading.dispatch_trace import _zero_objects
+
+    # Minimal static RV64 image. The last 16 bytes are a zero-fill segment tail.
+    header = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01", 2, 243, 1,
+                         0x1000, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+    segment = struct.pack("<IIQQQQQQ", 1, 7, 120, 0x1000, 0x1000, 48, 64, 8)
+    elf = tmp_path / "test.elf"
+    elf.write_bytes(header + segment + bytes(16) + bytes([1]) + bytes(31))
+    listing = ("1000 10 r anonymous\n1010 10 r zero\n1020 10 D other\n1030 10 r uninitialized\n"
+               "1020 20 r overrun\n")
+    assert list(_zero_objects(elf, listing)) == [(0x1000, 0x1010)]

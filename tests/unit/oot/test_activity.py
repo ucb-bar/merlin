@@ -258,6 +258,11 @@ def test_service_times_and_pressure_are_independent(sample):
     assert row["service"]["memory_to_compute"] == 2
     assert row["service"]["fraction"] == 0.8
     assert row["streams"]["dma.read"]["macs_per_byte"] == 6.25
+    ceilings = row["service"]["ceilings"]
+    assert ceilings["dma.read"] == 6.25 * 4
+    assert ceilings["compute"] == row["shape_efficiency"] * row["roofline"]["peak_macs_per_cycle"]
+    assert row["service"]["macs_per_cycle"] == min(ceilings.values())
+    assert row["service"]["fraction"] == row["macs_per_cycle"] / min(ceilings.values())
     report["feature_counts"]["target.requested_read_bytes"] = 0
     assert analyze(report, model_path=model)["service"]["near_limit"] == [
         "compute",
@@ -398,3 +403,106 @@ def test_host_contraction_feedback_distinguishes_requested_and_applied_lanes(sam
     receipt["static_fp_contractions"]["max_width"] = 1
     path.write_text(json.dumps({"schema": "merlin.runtime.host-phase.v1", **receipt}))
     assert analyze(report, directory=tmp_path)["static_host_fp_contractions"]["blocked_sites"] == 0
+
+
+def test_issue_cost_excludes_custom_instructions_and_preserves_missing_data(sample):
+    model, report = sample
+    counts = report["feature_counts"]
+    for invalid in (None, True, -1, 0, 66):
+        counts["cpu.custom"] = invalid
+        assert "issue" not in analyze(report, model_path=model)
+    counts.update({"cpu.custom": 5, "cpu.divide": 0, "cpu.branch": 3})
+    row = analyze(report, model_path=model)
+    assert feedback(row)["issue"] == {
+        "custom_instructions": 5, "other_instructions": 60, "other_per_custom": 12,
+        "other_per_mac": 0.03, "instructions_per_mac": 65/2000, "divide": 0, "branch": 3,
+    }
+    assert "output_cost" not in row
+
+
+def test_inventory_tracks_stored_values_and_rejects_changed_device_stage(tmp_path):
+    from merlin.oot.engines.drivers.issue import device_sites
+
+    source = """module {
+      llvm.func @convert(%a: !llvm.ptr, %b: !llvm.ptr, %lo: i32, %hi: i32, %other: i8) {
+        %v = llvm.load %a : !llvm.ptr -> i32
+        %lower = llvm.intr.smax(%v, %lo) : (i32, i32) -> i32
+        %upper = llvm.intr.smin(%lower, %hi) : (i32, i32) -> i32
+        %byte = llvm.trunc %upper : i32 to i8
+        llvm.store %byte, %b : i8, !llvm.ptr
+        llvm.store %other, %b : i8, !llvm.ptr
+        llvm.return
+      }
+    }"""
+    path = tmp_path / "ir/device.mlir"
+    path.parent.mkdir()
+    path.write_text(source)
+    (tmp_path / "compile.json").write_text(json.dumps({"stages": [{"level": "llvm", "ir": "ir/device.mlir"}]}))
+    (tmp_path / "dispatch-lowering.json").write_text(json.dumps([{"device_ir_sha256": sha256_file(path)}]))
+    assert device_sites(tmp_path)["clipped_store_sites"] == 1
+    path.write_text(source.replace("store %byte", "store %other"))
+    with pytest.raises(ValueError, match="does not match"):
+        device_sites(tmp_path)
+
+
+def test_assembly_buffer_requires_writes_and_address_use_on_the_same_allocation():
+    from merlin.compiler.frontend.ir import parse_stage
+    from merlin.oot.engines.drivers.issue import inventory
+
+    source = """module {
+      llvm.func @send(%x: i8, %other: !llvm.ptr, %index: i64) {
+        %size = llvm.mlir.constant(96 : i32) : i32
+        %tmp = llvm.alloca %size x i8 : (i32) -> !llvm.ptr
+        %p = llvm.getelementptr %tmp[%index] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+        llvm.store %x, %p : i8, !llvm.ptr
+        %addr = llvm.ptrtoint %tmp : !llvm.ptr to i64
+        "llvm.inline_asm"(%addr) <{asm_string = "", constraints = "r", has_side_effects}> : (i64) -> ()
+        llvm.return
+      }
+    }"""
+    key = "largest_asm_buffer_bytes"
+    assert inventory(parse_stage(source))[key] == 96
+    for altered in (source.replace("store %x, %p", "store %x, %other"),
+                    source.replace("ptrtoint %tmp", "ptrtoint %other")):
+        sites = inventory(parse_stage(altered))
+        assert sites["stack_bytes"] == 96 and key not in sites
+
+
+def test_output_normalization_follows_only_lossless_layouts():
+    from merlin.compiler.frontend import ir
+    from merlin.oot.engines.drivers.issue import _complete_output
+
+    text = """builtin.module {
+      func.func private @device() -> tensor<6x4xi8>
+      func.func @forward() -> tensor<4x2x3xi8> {
+        %v = func.call @device() : () -> tensor<6x4xi8>
+        %x = tensor.expand_shape %v [[0, 1], [2]] output_shape [2, 3, 4]
+             : tensor<6x4xi8> into tensor<2x3x4xi8>
+        %d = tensor.empty() : tensor<4x2x3xi8>
+        %y = linalg.transpose ins(%x : tensor<2x3x4xi8>) outs(%d : tensor<4x2x3xi8>)
+             permutation = [2, 0, 1]
+        func.return %y : tensor<4x2x3xi8>
+      }
+    }"""
+    for source, expected in [(text, True), (text.replace("%d =", "%extra = arith.addi %v, %v : tensor<6x4xi8>\n %d ="), False)]:
+        block = ir.entry_function(ir.parse(source)).body.block
+        assert _complete_output(block, block.first_op) is expected
+
+
+def test_movement_counts_only_known_denominators(sample):
+    model, report = sample
+    counters = report["feature_counts"]
+    counters.update({"target.class.load": 4, "target.class.store": 0, "target.class.store_act1": 2,
+                     "target.fences": 3, "target.posted.modeled_target_fence_wait_cycles": 11,
+                     "target.posted.zero_row_requests": 5, "target.requested_read_bytes": 60,
+                     "target.requested_write_bytes": 256, "device.requested_read_bytes": 192,
+                     "target.posted.mshr_admission.device_read.wait_cycles": 34})
+    row = feedback(analyze(report, model_path=model))
+    assert row["unused_mac_slots"] == 2000
+    assert row["movement"] == {"loads": 4, "bytes_per_load": 15, "stores": 2, "bytes_per_store": 128,
+                               "read_admission_wait_cycles": 34, "device_read_per_requested_byte": 3.2,
+                               "fences": 3, "fence_wait_cycles": 11, "zero_rows": 5}
+    counters.update({"target.class.load": 0, "target.class.store": -1, "target.requested_read_bytes": 0})
+    values = analyze(report, model_path=model)["movement"]
+    assert "bytes_per_load" not in values and "bytes_per_store" not in values
+    assert "device_read_per_requested_byte" not in values

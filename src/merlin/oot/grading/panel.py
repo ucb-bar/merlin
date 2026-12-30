@@ -59,7 +59,7 @@ def _publish_case(primary, index, result):
     measurement.write(path, dict(tier=tier, digest=digest, program=result.program, completed_at=time.time()))
 
 
-def _publish_timing(primary, index, result):
+def _publish_timing(primary, index, result, protocol=None, occurrences=None):
     """A development hint. Only the complete tier verdict can admit a snapshot."""
     tier = os.getenv("MERLIN_PROGRESS_TIER")
     digest = os.getenv("MERLIN_SNAPSHOT_DIGEST")
@@ -71,8 +71,36 @@ def _publish_timing(primary, index, result):
             and result.profile.get("estimated_cycles") == result.cycles):
         return
     path = Path(directory) / "progress" / f"{sha256_text(tier)}-{index:04d}.json"
-    measurement.write(path, {"digest": digest, "tier": tier, "program": result.program,
-                             "engine": primary.engine.name, "cycles": result.cycles})
+    row = dict(digest=digest, tier=tier, program=result.program, engine=primary.engine.name,
+               cycles=result.cycles, completed_at=time.time(), protocol=protocol)
+    if occurrences:
+        row["occurrences"] = occurrences
+    if result.peak_cycles:
+        row["peak_percent"] = 100 * result.peak_cycles / result.cycles
+    # Never copy a raw trace, compiler path, input bytes or evaluator diagnostics to progress.
+    activity = result.profile.get("activity") or {}
+    if activity.get("cycles") == result.cycles:
+        from merlin.oot.engines.drivers.service import reservation_summary
+
+        row["activity"] = {key: activity[key] for key in (
+            "cycles", "useful_macs", "padded_macs", "service", "streams", "roofline", "intensity_macs_per_byte"
+        ) if key in activity}
+        for group, fields in (
+            ("issue", ("other_per_custom", "other_per_mac")),
+            ("output_cost", ("instructions_per_output", "write_ratio", "interior_positions", "positions_per_image",
+                             "full_window_bytes", "source_bytes")),
+            ("static_device", ("clipped_store_sites", "division_sites", "mutable_global_bytes", "stack_bytes",
+                               "largest_asm_buffer_bytes")),
+        ):
+            data = activity.get(group)
+            if isinstance(data, dict):
+                values = {key: value for key in fields if type(value := data.get(key)) in (int, float)
+                          and 0 <= value < math.inf}
+                if values:
+                    row["activity"][group] = values
+        if reservations := reservation_summary(activity):
+            row["activity"]["reservations"] = reservations
+    measurement.write(path, row)
 
 
 def qualified_baseline(path, *, panel_sha256, family, engine, protocol=measurement.WARM_PROTOCOL):
@@ -261,6 +289,38 @@ def missing_forms(compiled, manifest):
     return ". Check lowering and manifest accepts for rejected forms " + ", ".join(sorted(missing)[:4])
 
 
+def _proof_source(program, compiled):
+    """Bind the source to the same verified input ABI as execution, before any target lowering."""
+    from merlin.compiler.normalize import normalize
+    from merlin.compiler.normalize.weights import source_with_bound_inputs
+
+    interface = compiled / "input.interface.mlir"
+    if not interface.is_file():
+        return program.text
+    lowering = json.loads((compiled / "input.lowering.json").read_text())
+    if lowering.get("native_binding"):
+        raise ValueError("the proof does not follow native input packing")
+    layouts, _ = run.input_layouts(compiled)
+    if not layouts:
+        return program.text
+    if program.captured is None:
+        raise ValueError("input permutations require the original capture")
+    expected = normalize(program.captured).record()
+    normalized = lowering["normalized"]
+    if (normalized["prepared_sha256"] != expected["prepared_sha256"]
+            or canonical_sha256(normalized["weight_layouts"]) != canonical_sha256(expected["weight_layouts"])
+            or lowering["interface"]["sha256"] != sha256_file(interface)):
+        raise ValueError("input layouts do not match the captured program and interface")
+    source = source_with_bound_inputs(program.text, layouts)
+
+    def ports(text):
+        return [(p.element, p.shape, p.output) for p in run.signature(text)]
+
+    if ports(source) != ports(interface.read_text()):
+        raise ValueError("input layouts do not explain the compiled ABI")
+    return source
+
+
 def _dispatch_rows(compiled, requirement, expected_groups):
     path = compiled / "dispatch-lowering.json"
     rows = json.loads(path.read_text()) if path.is_file() else []
@@ -313,20 +373,23 @@ def _require_dispatch(outcome, compiled, rows, *, tools, spec, design, timeout, 
                     expected.append(symbol)
 
             evaluate(placed, arguments, observe_placed=observe)
+    # Permit only verified zero storage for an explicitly padded window.
+    padding = [] if any(any((c.get("window") or {}).get("padding", ())) for c in contracts.values()) else None
     bound = scope is not None
     if not bound:
         calls = dispatch_trace.capture(outcome, rows, tools, spec.name, design, timeout=timeout,
-                                       expected=expected, ordered=True, choice=choice)
+                                       expected=expected, ordered=True, choice=choice, padding=padding)
     else:
         calls = dispatch_trace.replay(outcome, scope, rows, tools, spec.name, design, timeout=timeout,
-                                      expected=expected, ordered=True, choice=choice)
+                                      expected=expected, ordered=True, choice=choice, padding=padding)
     observed, streams = [], []
     by_symbol = {row["symbol"]: row for row in rows}
     for occurrence, (symbol, arguments, events) in enumerate(calls):
         row = by_symbol[symbol]
         events = tuple(events)
         try:
-            summary = dispatch_commands.verify(spec, row, contracts[row["index"]], arguments, events)
+            summary = dispatch_commands.verify(spec, row, contracts[row["index"]], arguments, events,
+                                               padding=padding or ())
         except ValueError as exc:
             raise ValueError(f"{symbol}: {exc}") from exc
         observed.append({"index": row["index"], "symbol": symbol, "occurrence": occurrence, **summary})
@@ -436,8 +499,9 @@ def load_cases(panel, kind, *, dense=None, names=None, family=None, all_function
                 yield name, *capture(manifest, name, exact_float=True)
         return
 
-    if record["schema"] != "merlin.functional_gate.v1" or record["uncovered"] or not record["replay"]["ok"]:
-        raise ValueError("expected a passing functional gate with complete modeled coverage")
+    from merlin.testgen.workload.functional_gate import require_complete
+
+    require_complete(record)
     for name in functional_roster(record, all_functional):
         if names is not None and name not in names:
             continue
@@ -449,6 +513,19 @@ def load_cases(panel, kind, *, dense=None, names=None, family=None, all_function
             continue
         program = Program("forward", artifacts["mlir"].read_text(), {}, case["family"], exact_float=exact)
         yield name, program, partial(_fixture_io, artifacts["tensors"], case["inputs"], case["outputs"])
+
+
+def application_counts(record, programs):
+    """Only exact captured geometries have a per-program count. Omit site identities."""
+    counts = {}
+    for program in programs:
+        count = record.get("cases", {}).get(program, {}).get("application_occurrences")
+        if count is not None:
+            if type(count) is not int or count < 0:
+                raise ValueError("application occurrences must be a nonnegative integer")
+            if count:
+                counts[program] = count
+    return counts
 
 
 def functional_roster(record, all_functional):
@@ -487,7 +564,7 @@ def _execute_baseline(job, choice, tools, timeout_s, directory, identity, *, cac
         except (OSError, KeyError, TypeError, ValueError):
             pass
         with choice.engine.hold(label=f"baseline {outcome.program}"):
-            choice.engine.execute(tools, [job], timeout_s)
+            run.execute_job(choice.engine, tools, job, timeout_s)
         if _positive_cycles(outcome) and (not runtime_evidence or phase.executed_device_work(outcome)):
             record = {"sha256": fingerprint, "cycles": outcome.cycles}
             if runtime_evidence:
@@ -579,7 +656,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     family = "dense" if kind == "dense" and qualified else family
     if min_case_speedup is not None and (
         not math.isfinite(min_case_speedup) or min_case_speedup <= 0
-        or (baseline is None and baseline_receipt is None) or baseline_timing_domain
+        or (baseline is None and baseline_receipt is None and historical_reference is None) or baseline_timing_domain
     ):
         raise ValueError("a per-case speedup floor requires a positive finite value and complete paired timing")
     if require_dispatch and (primary.engine.driver != "annotated-spike" or fidelity != "cycle-approx"
@@ -647,6 +724,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         cases = list(load_cases(catalog, kind, dense=dense, names=names, family=family, all_functional=all_functional))
     if not cases or (names and set(names) != {row[0] for row in cases}):
         raise ValueError("no cases found or requested case is outside the fixed panel")
+    counts = application_counts(record, (row[0] for row in cases)) if kind == "dense" else {}
     if word_poison:
         if baseline_receipt or qualify_baseline or historical_reference:
             raise ValueError("word poison needs a live comparator using the same harness")
@@ -670,7 +748,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             raise ValueError("the shared projection baseline requires observed weight loads")
         private.append(baseline_receipt)
     if protocol == measurement.WARM_PROTOCOL or (kind == "dense" and fidelity == "cycle-approx"):
-        cases = [(name, replace(program, warmup=protocol == measurement.WARM_PROTOCOL, complete=True), load_io)
+        cases = [(name, replace(program, warmup=protocol == measurement.WARM_PROTOCOL), load_io)
                  for name, program, load_io in cases]
     if reuse_baseline and (kind not in {"dense", "performance"} or fidelity != "cycle-approx" or baseline is None):
         raise ValueError("--reuse-baseline needs a timed development panel and a baseline")
@@ -689,6 +767,9 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     private = set(private)
     jail = _jail(tuple(sorted(path for path in private if not private.intersection(path.parents))))
     descriptions = [program.describe() | {"name": name} for name, program, *_ in cases]
+    workload = canonical_sha256({"catalog": catalog_sha256, "programs": descriptions,
+                                 "word_poison": word_poison, "target": target,
+                                 "transfer_design": probe_spec.sha256 if transfer_probes_only else None})
     required_dispatch = {
         name for name, *_ in cases
         if kind != "functional" or record["full_cases"][name]["placement"] in {"device_only", "mixed"}
@@ -764,7 +845,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     session.update(side, index, name, "queued")
                     with primary.engine.hold(label=f"historical {name}"):
                         session.update(side, index, name, "simulating")
-                        primary.engine.execute(selected_tools, [job], timeout_s)
+                        run.execute_job(primary.engine, selected_tools, job, timeout_s)
             elif candidate == repo and (require_dispatch or precheck or (witness and not runtime_evidence)):
                 result, job = run._build(*compile_args, **options)
                 if job is not None:
@@ -785,7 +866,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                                               choice=primary, transfers=transfer_probes_only)
                         else:
                             with primary.engine.hold(label=f"{primary.engine.name} {name}"):
-                                primary.engine.execute(selected_tools, [job], timeout_s)
+                                run.execute_job(primary.engine, selected_tools, job, timeout_s)
                     except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                         result.passed, result.detail = False, f"dispatch command evidence: {exc}"
             else:
@@ -848,15 +929,15 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             if result.passed and prove and candidate == repo:
                 from merlin.oot.grading import command_checks, rtlchecks
 
-                made = dest / "compile"  # the proof reads the arguments as the source names them
-                lowering = json.loads((made / "input.lowering.json").read_text()) if (made / "input.interface.mlir").is_file() else {}
-                if lowering and (lowering["normalized"]["weight_layouts"] or lowering.get("native_binding")):
-                    elf = "the compiler asks for its arguments in another layout, which the proof does not follow"
+                try:
+                    proof_source = _proof_source(program, dest / "compile")
+                except (ValueError, KeyError, TypeError, OSError) as exc:
+                    elf = f"unverified input layout: {exc}"
                 else:
                     elf = rtlchecks.linked(candidate, target, program, index, 0, dest, tools=selected_tools, env=env)
                 with cpu_pool.slot(label=f"prove {name}"):
                     check = (command_checks.Check("program_result", "error", "not_run", elf) if isinstance(elf, str)
-                             else command_checks.program_result_apart(proved_by, program.text, elf, timeout_s))
+                             else command_checks.program_result_apart(proved_by, proof_source, elf, timeout_s))
                 verdict = {"pass": "proved", "fail": "wrong", "not_run": "undecided"}[check.status]
                 result.profile["program_result"] = {"status": verdict, "detail": check.message,
                                                     "reused": check.evidence.get("reused", False)}
@@ -893,6 +974,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     and (kind == "functional" or development_family or transfer_probes_only)
                     and not (baseline or qualified or paired or require_weight_reuse)):
                 _publish_case(primary, index, result)
+            if candidate == repo and kind in ("functional", "dense", "performance") and not qualify_baseline:
+                _publish_timing(primary, index, result, protocol, counts.get(name))
             if candidate == repo and kind == "functional":
                 if history and result.passed and not result.reused and measurement.genuine_cycles(result.seconds):
                     # Private, run-scoped scheduling hints are independent of execution reuse.
@@ -900,7 +983,6 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                         measurement.write(history / sha256_text(name), {"seconds": result.seconds})
                     except OSError:
                         pass
-                _publish_timing(primary, index, result)
                 if not result.passed:
                     from merlin.oot.grading.diagnostics import publish_failure
 
@@ -967,6 +1049,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
             replay["measurement_sha256"] = session.fingerprint
             measurement.write(out / "historical-coverage.json", replay)
             verdict = run.verdict(candidate, reference, gate=True)
+            verdict["metrics"]["invocation_protocol"] = measurement.WARM_PROTOCOL
+            verdict["metrics"]["workload_sha256"] = workload
             if min_case_speedup is not None:
                 _case_floor(verdict, [name for name, *_ in cases], min_case_speedup)
             verdict["metrics"]["paired_count"] = replay["paired"]
@@ -987,6 +1071,9 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     verdict = run.verdict(candidate, reference, gate=performance or paired_timing,
                           require_full_timing=(performance or qualified or paired_timing) and not baseline_timing_domain)
     verdict["metrics"]["invocation_protocol"] = protocol
+    verdict["metrics"]["workload_sha256"] = workload
+    if counts:
+        verdict["metrics"]["application_occurrences_by_program"] = counts
     if require_weight_reuse and witness:
         row, = candidate.results
         loads = row.profile.get("command_trace", {}).get("weight_loads")

@@ -16,7 +16,25 @@ from merlin.oot.grading.rtlchecks import CUSTOM, NM
 from merlin.verification.command_replay import CommandMismatch
 
 
-def _calls(lines, begin, end, entries, arities):
+def _zero_objects(elf, listing):
+    """Read initialized, named read-only objects from the bound RV64 executable."""
+    from merlin.runtime.program import flat_image
+
+    image, layout = flat_image(elf.read_bytes())
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) != 4 or fields[2] not in ("r", "R"):
+            continue
+        start, size = (int(part, 16) for part in fields[:2])
+        if not size or not any(s["address"] <= start and start + size <= s["address"] + s["bytes"]
+                               for s in layout["segments"]):
+            continue
+        offset = start - layout["base"]
+        if not any(memoryview(image)[offset:offset + size]):
+            yield start, start + size
+
+
+def _calls(lines, begin, end, entries, arities, *, protected=()):
     """Track RV64 call arguments and committed commands through out-of-line helpers."""
     regs = [0] * 32
     stack = {}
@@ -61,6 +79,15 @@ def _calls(lines, begin, end, entries, arities):
         for register, value in register_writes(effects):
             if 0 < register < len(regs):
                 regs[register] = value
+        # The linker may put read-only sections in a writable segment. Watch the
+        # whole replay, including initialization before the measured invocation.
+        if protected and "mem" in effects:
+            for i, token in enumerate(effects):
+                if token == "mem" and i + 2 < len(effects) and effects[i + 2].startswith("0x"):
+                    address = int(effects[i + 1], 16)
+                    length = max(8, (len(effects[i + 2]) - 2 + 1) // 2)
+                    if any(address < end_ and start < address + length for start, end_ in protected):
+                        raise ValueError("host write overlaps a read-only padding constant")
         if (write := memory_write(effects)) is not None:
             address, value = write
             if regs[2] <= address < regs[2] + stack_window:
@@ -68,7 +95,7 @@ def _calls(lines, begin, end, entries, arities):
     raise ValueError("the measured counter window did not complete in the functional replay")
 
 
-def capture(outcome, rows, tools, target, design, *, timeout, expected=None, ordered=False, choice=None):
+def capture(outcome, rows, tools, target, design, *, timeout, expected=None, ordered=False, choice=None, padding=None):
     """Check a completed timing window on its pinned engine without replacing the timing receipt."""
     timing = json.loads(Path(outcome.profile["report"]).read_text())
     scope = measurement.counter_scope(timing)
@@ -77,7 +104,7 @@ def capture(outcome, rows, tools, target, design, *, timeout, expected=None, ord
             or timing.get("functional_status") != "PASS" or not scope):
         raise ValueError("command replay requires a complete, digest-bound timing window")
     return replay(outcome, scope, rows, tools, target, design, timeout=timeout, expected=expected, ordered=ordered,
-                  choice=choice)
+                  choice=choice, padding=padding)
 
 
 def check_matrix_commands(outcome, command_ir, spec, tools, design, *, timeout, expected=None, choice=None,
@@ -136,25 +163,29 @@ def check_matrix_commands(outcome, command_ir, spec, tools, design, *, timeout, 
 
 
 def replay(outcome, scope, rows, tools, target, design, *, timeout, choice=None, isa=None, expected=None,
-           ordered=False):
+           ordered=False, padding=None):
     """Trace a digest-bound window. Ordered evidence can include repeated symbols."""
     elf = Path(outcome.elf).resolve(strict=True)
     if sha256_file(elf) != outcome.sha256 or scope.get("elf_sha256") != outcome.sha256:
         raise ValueError("command replay requires a counter window bound to the linked ELF")
     names = {row["symbol"]: len(row["inputs"]) + len(row["outputs"]) for row in rows}
-    listing = subprocess.run([tools.bin / NM, "--defined-only", elf], check=True, capture_output=True,
+    listing = subprocess.run([tools.bin / NM, "--defined-only", "--print-size", elf], check=True, capture_output=True,
                              text=True, timeout=timeout).stdout
     entries = {}
     for line in listing.splitlines():
         fields = line.split()
-        if len(fields) == 3 and fields[1] in ("T", "t") and fields[2] in names:
-            address, _, symbol = fields
+        if len(fields) in (3, 4) and fields[-2] in ("T", "t") and fields[-1] in names:
+            address, symbol = fields[0], fields[-1]
             entries[int(address, 16)] = symbol
     if set(entries.values()) != names.keys():
         raise ValueError("the executed ELF must define every checked device symbol at its own address")
+    protected = tuple(_zero_objects(elf, listing)) if padding is not None else ()
     calls = _run_trace(outcome, scope, tools, target, design, timeout,
-                       lambda lines: _calls(lines, scope["begin_pc"], scope["end_pc"], entries, names),
+                       lambda lines: _calls(lines, scope["begin_pc"], scope["end_pc"], entries, names,
+                                            protected=protected),
                        choice=choice, isa=isa)
+    if padding is not None:
+        padding.extend(protected)
     return _bind_invocations(calls, names, expected=expected, ordered=ordered)
 
 

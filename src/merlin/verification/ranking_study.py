@@ -32,14 +32,21 @@ def variants(repo, destination, omit):
         repo, full, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc")
     )
     pipeline = Path("dialect/transforms/pipeline.json")
+    from merlin.oot.repository.pass_registry import registrations
+
     original = json.loads((full / pipeline).read_text())
+    local = [(path.relative_to(full), row["name"]) for path, row in registrations(full / pipeline)]
     for name, removed in omit.items():
         passes = [p for p in original["passes"] if p["name"] != removed]
-        if len(passes) != len(original["passes"]) - 1:
+        registrations_to_remove = [path for path, label in local if label == removed]
+        if len(original["passes"]) - len(passes) + len(registrations_to_remove) != 1:
             raise ValueError(f"expected exactly one pass named {removed}")
         variant = destination / name
         shutil.copytree(full, variant)
-        write_pretty_json(variant / pipeline, dict(original, passes=passes))
+        if registrations_to_remove:
+            (variant / registrations_to_remove[0]).unlink()
+        else:
+            write_pretty_json(variant / pipeline, dict(original, passes=passes))
     return ["full", *omit]
 
 

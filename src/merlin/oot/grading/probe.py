@@ -93,7 +93,6 @@ class Program:
     mapping: str | None = None
     # Opt-in captured-output initialization before the timed call.
     word_poison: bool = False
-    complete: bool = False
 
     def describe(self) -> dict:
         """Family, shape and sha256 of the program text: enough to recognise the same draw again."""
