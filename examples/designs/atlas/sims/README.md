@@ -92,6 +92,13 @@ are outside that timer.
 
 ### Software issue rules
 
+A BF16 matrix readout writes a pair of matrix registers. A vector operation
+can read that pair and write a new pair, which either matrix engine can
+read as its BF16 accumulator seed. For example, the sequence
+`VMATPOP_BF16 → VRELU → VMATPUSH_ABF16 → VMATMUL_ACC` uses both directions
+of the declared route. A handoff requires a reaching write to the actual
+registers. Issue distances and resource conflicts still apply.
+
 `ScalarCore.scala:13–27,223–248,282–317` requires software to avoid hazards.
 A distance counts **issue to issue**. A scalar instruction occupies one
 cycle, `DELAY n` adds n more, and a channel wait can take additional cycles
