@@ -1,0 +1,12 @@
+# Two authors with disjoint assignments and equal total tokens.
+experiment: coordination
+start: frozen
+compiler:
+  hardware_control: forbidden
+authors: specialists
+configurations:
+  - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
+cpu_budget: 15
+authoring_seconds: 180
+repeats: 1
+output: {version: 3}

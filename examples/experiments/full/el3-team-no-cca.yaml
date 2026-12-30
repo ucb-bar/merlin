@@ -1,0 +1,11 @@
+# Tune verified families in parallel with no expert access.
+experiment: team
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
+cpu_budget: 15
+authoring_seconds: 14400
+repeats: 1
+output: {version: 3}

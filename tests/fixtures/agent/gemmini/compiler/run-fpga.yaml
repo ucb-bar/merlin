@@ -1,0 +1,24 @@
+extends: run.yaml
+grader:
+  tiers:
+    whole-phase-fpga:
+      cwd: .
+      timeout_s: 14400
+      final: true
+      exclusive: fpga
+      argv:
+      - '{python}'
+      - -m
+      - merlin.oot
+      - qualify
+      - --whole-phase
+      - --verdict
+      - --bundle-env
+      - MERLIN_DEVELOPMENT_BUNDLE
+      - --fidelity
+      - fpga-sim
+      - --max-cycles
+      - none
+      - --timeout
+      - '10800'
+      - --sandbox

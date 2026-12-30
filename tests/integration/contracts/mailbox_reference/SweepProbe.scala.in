@@ -1,0 +1,106 @@
+package probe
+
+import chisel3._
+import chisel3.util._
+import freechips.rocketchip.tilelink.ClientMetadata
+import freechips.rocketchip.rocket.constants.MemoryOpConstants
+
+// CacheFlushUnit uses the ordinary Rocket coherence transitions. Only its
+// surrounding address, writeback and metadata ports are substituted here.
+case class SweepConfig(
+  nSets: Int = 64, nWays: Int = 1,
+// include MemParallelism 59-59
+) { val nMSHRs = l0dMSHRs }
+
+class Sweep extends Module with MemoryOpConstants {
+  val cfg = SweepConfig()
+  val nSets = cfg.nSets
+  val nWays = cfg.nWays
+  val edge = new { val bundle = new { val sourceBits = 3 } }
+
+  class L1Metadata extends Bundle {
+    val coh = new ClientMetadata
+    val tag = UInt(16.W)
+  }
+  class L1MetaReadReq extends Bundle {
+    val idx = UInt(log2Ceil(nSets).W)
+    val tag = UInt(16.W)
+    val way_en = UInt(nWays.W)
+  }
+  class L1MetaWriteReq extends L1MetaReadReq {
+    val data = new L1Metadata
+  }
+  class WritebackReq(bundle: Any) extends L1MetaReadReq {
+    val param = UInt(3.W)
+    val voluntary = Bool()
+    val source = UInt(edge.bundle.sourceBits.W)
+  }
+// include MuonDCache 51-66 83-91 100-118 137-142 151-198
+
+class SweepProbe extends Module {
+  val start = IO(Input(Bool()))
+  val quiescent = IO(Input(Bool()))
+  val drain = IO(Input(UInt(5.W)))
+  val done = IO(Output(Bool()))
+  val busy = IO(Output(Bool()))
+  val node = new { val request = start; val response = done }
+  val f = new { val start = WireDefault(false.B); val busy = Wire(Bool()) }
+  val flush = Module(new Sweep)
+  val read = IO(Output(Bool()))
+  val index = IO(Output(UInt(6.W)))
+  val write = IO(Output(Bool()))
+  val cleared = IO(Output(UInt(6.W)))
+  val next = IO(Output(UInt(2.W)))
+  val sent = IO(Output(Bool()))
+  val source = IO(Output(UInt(3.W)))
+  val ready = IO(Input(UInt(3.W)))
+  val state = IO(Input(UInt(2.W)))
+  val ack = IO(Input(Bool()))
+  val id = IO(Input(UInt(3.W)))
+
+  // Retain the core request and completion path, omit the MMIO writer.
+// include TLNBDCache 281-282 284-288
+  val port = new {
+    val start = node.request
+    val done = node.response
+  }
+  def connect(node: port.type): Unit = {
+// include TLNBDCache 303-308
+  }
+  connect(port)
+  val fio = f
+  val flushing = Wire(Bool())
+  val mshrs = new { val io = new { val fence_rdy = !drain(0) } }
+  val io = new { val cpu = new { val store_pending = drain(1) } }
+  val s1_valid = drain(2)
+  val s2_valid = drain(3)
+  val releaseOutstanding = drain(4).asUInt
+// include MuonDCache 608-608 611-615 644-652
+
+  busy := f.busy
+  flush.io.meta_read.ready := ready(0)
+  flush.io.meta_write.ready := ready(1)
+  flush.io.wb_req.ready := ready(2)
+  flush.io.wb_resp_fire := ack
+  flush.io.wb_resp_source := id
+  read := flush.io.meta_read.fire
+  index := flush.io.meta_read.bits.idx
+  flush.io.meta_resp(0).coh.state := RegNext(state)
+  flush.io.meta_resp(0).tag := RegNext(index) +& 100.U
+  write := flush.io.meta_write.fire
+  cleared := flush.io.meta_write.bits.idx
+  next := flush.io.meta_write.bits.data.coh.state
+  sent := flush.io.wb_req.fire
+  source := flush.io.wb_req.bits.source
+  when (write) {
+    assert(flush.io.meta_write.bits.way_en === 1.U)
+    assert(flush.io.meta_write.bits.data.tag === cleared +& 100.U)
+  }
+  when (sent) {
+    assert(write && flush.io.wb_req.bits.idx === cleared && flush.io.wb_req.bits.voluntary)
+  }
+}
+object Emit extends App {
+  val fir = _root_.circt.stage.ChiselStage.emitCHIRRTL(new SweepProbe)
+  java.nio.file.Files.writeString(java.nio.file.Paths.get("SweepProbe.fir"), fir)
+}

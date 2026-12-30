@@ -1,0 +1,19 @@
+# Time to a 10% cycle reduction on one public matrix product.
+experiment: scheduling
+start: generated
+compiler:
+  hardware_control: forbidden
+development: [matmul:16x2048x2048]
+held_out:
+  - matmul:15x2048x2048
+  - matmul:17x2048x2048
+  - matmul:24x2048x2048
+  - matmul:16x2033x2048
+  - matmul:16x2048x2065
+configurations:
+  - {level: 2, feedback_level: performance}
+  - {level: 2, feedback_level: performance, with: [schedule]}
+cpu_budget: 15
+authoring_seconds: 1800
+repeats: 1
+output: {version: 3}

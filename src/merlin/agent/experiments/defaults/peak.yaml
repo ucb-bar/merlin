@@ -1,0 +1,39 @@
+extends: panel.yaml
+preparation:
+  files:
+    MERLIN_UNSEEN_BUNDLE: bundle.json
+    # No reference compilers: the score is the share of the hardware peak.
+    MERLIN_CONVOLUTION_TIMING_BASELINE: false
+    MERLIN_DENSE_TIMING_BASELINE: false
+    MERLIN_INT8_READOUT_TIMING_BASELINE: false
+    MERLIN_SHARED_PROJECTION_TIMING_BASELINE: false
+    MERLIN_MODEL_BLOCK_TIMING_BASELINE: false
+
+run:
+  grader:
+    tiers:  # scored against the hardware peak, so no reference compiler
+      dense-speed:  # a speed counts only for a binary proved to compute what its source says, for every input
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense, --fidelity, cycle-approx,
+               --runtime-evidence, --prove, --verdict]
+      convolution-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
+               --runtime-evidence, --family, convolution, --timeout, "600", --verdict]
+      int8-readout-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
+               --runtime-evidence, --family, int8-readout, --timeout, "600", --verdict]
+      shared-projection-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
+               --runtime-evidence, --family, shared-projection, --timeout, "600", --verdict]
+      model-development:
+        argv: ["{python}", -m, merlin.oot, qualify, --blocks, --bundle-env, MERLIN_DEVELOPMENT_BUNDLE, --runtime-evidence,
+               --sites, "4", --seed, "20261212", --fidelity, cycle-approx, --sandbox, --timeout, "900", --verdict]
+      layers-heldout:  # the final score on programs nobody tuned against: no other tier or study draws this seed
+        timeout_s: 7200
+        argv: ["{python}", -m, merlin.oot, run, --families, layer, --fidelity, cycle-approx, --count, "@layer_count", --seed, "20261226", --sandbox,
+               --timeout, "300", --verdict]
+        final: true
+      model-unseen:  # a whole network that no author, panel or other tier has: other blocks, weights and layer shapes
+        timeout_s: 21600
+        argv: ["{python}", -m, merlin.oot, qualify, --whole-phase, --bundle-env, MERLIN_UNSEEN_BUNDLE,
+               --runtime-evidence, --fidelity, cycle-approx, --sandbox, --timeout, "18000", --verdict]
+        final: true

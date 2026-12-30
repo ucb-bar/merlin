@@ -1,230 +1,215 @@
-# Documentation
+# Merlin documentation
 
-**AUTO-GENERATED index** by `build_tools/scripts/gen_docs_index.py` from each doc's front-matter.
-Do not edit by hand — run the generator (it's `--check`ed by `check_structure.py`).
+Merlin builds and evaluates compilers for accelerators. You give it a description of the hardware, called a design, and a captured PyTorch program. It finds the parts of the program the hardware can compute, hands them to an OOT compiler for that hardware, and checks the result against independent references.
 
-## Start here
+```text
+design ──► dialect and tests ─────────┐
+                                      ▼
+PyTorch ──► MLIR ──► placement ──► OOT compiler ───► executable
+                          │           ▲                    │
+                          └─ schedule ┘                    ▼
+expert binary ──► CCA ──► proposed rule             outputs and trace
+```
 
-- **New to the repo?** Read [Architecture](reference/architecture.md) then
-  [Repository structure](reference/repo_structure.md).
-- **Running something?** [Getting started](guides/getting_started.md) →
-  the [CLI reference](reference/cli.md) → the relevant guide below.
-- **Writing generated output?** See `CLAUDE.md` "Generated-output convention" and the
-  `artifact-layout` skill (one root only: `out/`, with three subdirs `out/runs/`, `out/artifacts/`,
-  `out/build/`).
-- **Point-in-time reports** (results, findings, status snapshots) do not live here — they live under `out/artifacts/`.
+The [repository README](../README.md) covers installation and a first run. Each page below answers one question. Read a group top to bottom, or jump in. The first part is for whoever describes hardware, the second for whoever writes and runs a compiler.
 
-Each entry shows **status** and **last-verified** date; `⚠` flags a doc whose `last_verified`
-predates the newest change to the code it documents (see `check_docs_freshness.py`).
+## Designs and checks
 
-## Reference
+### 01 · [Describe a design](01-describe-a-design/README.md)
 
-- [Architecture](reference/architecture.md) — `current`, verified 2026-10-05 · owner: core — see also: [repo_structure](reference/repo_structure.md), [core_dialects](reference/core_dialects.md), [lowering_pipeline](reference/lowering_pipeline.md)
-- [Borrowed pointwise lane packets](reference/borrowed_pointwise_packet.md) — `current`, verified 2026-10-07 · owner: compiler
-- [Bounded integer observation packet scheduling](reference/bounded_rne_packet_scheduling.md) — `current`, verified 2026-10-08 · owner: ir — see also: [lowering_pipeline](reference/lowering_pipeline.md)
-- [CLI reference](reference/cli.md) — `generated` · owner: tooling
-- [Closed row domains and private partition plans](reference/closed_row_domain.md) — `current`, verified 2026-10-07 · owner: core — see also: [architecture](reference/architecture.md), [lowering_pipeline](reference/lowering_pipeline.md)
-- [Compact whole-output evidence](reference/output_sha256.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Compiler feature selection](reference/compiler_feature_selection.md) — `current`, verified 2026-10-06 · owner: ir — see also: [lowering_pipeline](reference/lowering_pipeline.md)
-- [Conditional counted-copy static proof](reference/counted_copy_static_proof.md) — `current`, verified 2026-10-08 · owner: core — see also: [lowering_pipeline](reference/lowering_pipeline.md)
-- [Consumer-derived reconstruction norm requirements](reference/dot_norm_requirements.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Contracts](reference/contracts.md) — `current`, verified 2026-07-14 · owner: ir — see also: [core_dialects](reference/core_dialects.md)
-- [Core dialects](reference/core_dialects.md) — `current`, verified 2026-07-14 · owner: ir — see also: [dialects](reference/dialects.md), [contracts](reference/contracts.md), [lowering_pipeline](reference/lowering_pipeline.md)
-- [Debug companion PC attribution](reference/debug_pc_attribution.md) — `current`, verified 2026-10-08 · owner: core
-- [Dialects](reference/dialects.md) — `current`, verified 2026-07-14 · owner: ir — see also: [core_dialects](reference/core_dialects.md), [xdsl](reference/xdsl.md)
-- [DSE boundary-placement vocabulary](reference/dse_boundary_vocabulary.md) — `current`, verified 2026-09-23 · owner: dse — see also: [dse_guidance](guides/dse_guidance.md), [contracts](reference/contracts.md), [design_pressure](guides/design_pressure.md)
-- [Encoder row equality](reference/encoded_row_equality.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Exact bounded host rounding](reference/late_quant_rne.md) — `current`, verified 2026-10-06 · owner: core — see also: [architecture](reference/architecture.md), [lowering_pipeline](reference/lowering_pipeline.md)
-- [Exact finite bound conversion](reference/exact_bound_conversion.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Exact integer reconstruction in the source attention frontier](reference/source_frontier_integer_reconstruction.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Exact polynomial BF16 buckets](reference/polynomial_bf16_buckets.md) — `current`, verified 2026-10-08 · owner: core — see also: [lowering_pipeline](reference/lowering_pipeline.md)
-- [Execution memory admission](reference/execution_memory_admission.md) — `current`, verified 2026-10-07 · owner: core — see also: [architecture](reference/architecture.md), [runtime](reference/runtime.md)
-- [Experiment ABI](reference/experiment_abi.md) — `current`, verified 2026-07-14 · owner: targetgen — see also: [targetgen](guides/targetgen.md), [adding_a_target](guides/adding_a_target.md)
-- [Explicit approximate source roundoff](reference/approximate_source_roundoff.md) — `current`, verified 2026-10-07 · owner: core — see also: [independent_scalar_lanes](reference/independent_scalar_lanes.md), [prepared_operand_owners](reference/prepared_operand_owners.md)
-- [Four-cell prepared polynomial scheduling](reference/prepared_polynomial_batch.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Fused canonical encoder witness](reference/fused_encoded_witness.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Generated target repositories](reference/generated_target_repos.md) — `current`, verified 2026-07-07 · owner: targetgen — see also: [targetgen](guides/targetgen.md), [adding_a_target](guides/adding_a_target.md)
-- [Host and device compilation](reference/host_device_compilation.md) — `current`, verified 2026-10-06 · owner: runtime — see also: [runtime](reference/runtime.md), [zephyr](guides/zephyr.md), [adding_a_target](guides/adding_a_target.md), [experiment_abi](reference/experiment_abi.md)
-- [Independent scalar lane schedules](reference/independent_scalar_lanes.md) — `current`, verified 2026-10-07 · owner: core — see also: [prepared_operand_owners](reference/prepared_operand_owners.md)
-- [Independent source FMA batch permission](reference/source_fma_batch.md) — `draft`, verified 2026-10-06 · owner: compiler
-- [Lowering pipeline](reference/lowering_pipeline.md) — `current`, verified 2026-10-08 · owner: ir — see also: [core_dialects](reference/core_dialects.md), [llvm_integration](guides/llvm_integration.md)
-- [merlin/ layout — what goes where](reference/merlin_layout.md) — `current`, verified 2026-07-14 · owner: core — see also: [repo_structure](reference/repo_structure.md), [architecture](reference/architecture.md)
-- [Native full-value output readback](reference/native_output_readback.md) — `current`, verified 2026-10-08 · owner: targetgen — see also: [runtime](reference/runtime.md), [experiment_abi](reference/experiment_abi.md)
-- [Numerical provider evidence identity](reference/numeric_provider_identity.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Optional separable ordered-FMA radius](reference/separable_source_fma_radius.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Ordered FMA certificates](reference/ordered_fma_certificates.md) — `current`, verified 2026-10-06 · owner: core — see also: [agent_compiler_performance](design/agent_compiler_performance.md)
-- [Owned BF16 producer facts](reference/produced_bf16_row_facts.md) — `current`, verified 2026-10-07 · owner: core — see also: [fused_encoded_witness](reference/fused_encoded_witness.md), [prepared_probability_bins](reference/prepared_probability_bins.md), [ordered_fma_certificates](reference/ordered_fma_certificates.md)
-- [Package module index](reference/module_index.md) — `generated` · owner: tooling
-- [Plotting house style](reference/plot_style.md) — `current`, verified 2026-07-14 · owner: plotting
-- [Prepared model transformation](reference/prepared_model_transform.md) — `current`, verified 2026-10-07 · owner: compiler
-- [Prepared operand owners](reference/prepared_operand_owners.md) — `current`, verified 2026-10-07 · owner: core — see also: [prepared_polynomial_batch](reference/prepared_polynomial_batch.md)
-- [Prepared private endpoint DAG](reference/prepared_endpoint_dag.md) — `current`, verified 2026-10-07 · owner: compiler
-- [Prepared probability bins](reference/prepared_probability_bins.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Prepared word-space softmax interval domain](reference/word_softmax_domain.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Private softmax producer spans](reference/prepared_softmax_spans.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Quantized host optimizations](reference/quantized_host_optimizations.md) — `current`, verified 2026-10-06 · owner: core — see also: [architecture](reference/architecture.md), [lowering_pipeline](reference/lowering_pipeline.md)
-- [Reference: broadcast scaled integer finite guards](reference/scaled_integer_finite.md) — `draft`, verified 2026-10-07 · owner: core — see also: [source_expression_interval](reference/source_expression_interval.md), [architecture](reference/architecture.md), [agent_compiler_performance](design/agent_compiler_performance.md)
-- [Reference: source expression interval tables](reference/source_expression_interval.md) — `draft`, verified 2026-10-06 · owner: core — see also: [architecture](reference/architecture.md), [agent_compiler_performance](design/agent_compiler_performance.md)
-- [Repository map](reference/repo_map.md) — `generated` · owner: tooling
-- [Repository structure](reference/repo_structure.md) — `current`, verified 2026-10-07 · owner: core — see also: [architecture](reference/architecture.md), [getting_started](guides/getting_started.md), [storage](guides/storage.md)
-- [Retaining completed observation certificates](reference/certified_row_retention.md) — `current`, verified 2026-10-06 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [quantized_host_optimizations](reference/quantized_host_optimizations.md)
-- [Runtime](reference/runtime.md) — `current`, verified 2026-10-05 · owner: runtime — see also: [zephyr](guides/zephyr.md)
-- [RVV kernel-mining methodology](reference/rvv_kernel_mining_methodology.md) — `current`, verified 2026-07-19 · owner: kernels — see also: [kernel_mining](guides/kernel_mining.md), [dse](guides/dse.md)
-- [Scalar observations in tensor lanes](reference/source_scalar_carrier_lane_publication.md) — `current`, verified 2026-10-08 · owner: ir — see also: [lowering_pipeline](reference/lowering_pipeline.md)
-- [Scalar pointwise FMA and division loop scheduling](reference/scalar_pointwise_unroll.md) — `current`, verified 2026-10-06 · owner: llvmlower
-- [Scalar pointwise lane packets](reference/scalar_pointwise_packets.md) — `current`, verified 2026-10-06 · owner: llvmlower
-- [Schema reference](reference/schemas.md) — `generated` · owner: tooling
-- [Shared explicit tensor permutation proof](reference/shared_permutation.md) — `current`, verified 2026-10-06 · owner: core
-- [Shared host CPU arithmetic](reference/host_cpu_arithmetic.md) — `current`, verified 2026-10-08 · owner: runtime — see also: [architecture](reference/architecture.md), [source_fma_batch](reference/source_fma_batch.md), [ordered_fma_certificates](reference/ordered_fma_certificates.md)
-- [Source closure for guarded ordered floating contractions](reference/ordered_fma_groups.md) — `current`, verified 2026-10-06 · owner: llvmlower
-- [Source-rounded interval endpoints](reference/f32_interval_endpoints.md) — `draft`, verified 2026-10-05 · owner: core
-- [Typed broadcast reciprocal square root hoisting](reference/broadcast_math_hoist.md) — `current`, verified 2026-10-06 · owner: llvmlower
-- [Typed preprocessing correspondence](reference/preprocessing_correspondence.md) — `current`, verified 2026-10-08 · owner: ir — see also: [lowering_pipeline](reference/lowering_pipeline.md), [architecture](reference/architecture.md)
-- [xDSL prototyping plane](reference/xdsl.md) — `current`, verified 2026-07-14 · owner: ir — see also: [dialects](reference/dialects.md), [core_dialects](reference/core_dialects.md)
+A first design:
 
-## Guides
+- [Example design with one transfer](01-describe-a-design/example-design-with-one-transfer.md)
+- [Example design with one computation](01-describe-a-design/example-design-with-one-computation.md)
+- [Load and export a design](01-describe-a-design/load-and-export-a-design.md)
+- [Lint and inspect a design](01-describe-a-design/lint-and-inspect-a-design.md)
 
-- [Adding a target](guides/adding_a_target.md) — `current`, verified 2026-07-22 · owner: targetgen — see also: [getting_started](guides/getting_started.md), [targetgen](guides/targetgen.md), [generated_target_repos](reference/generated_target_repos.md)
-- [Building the pinned LLVM/MLIR toolchain (third_party/llvm-install)](guides/llvm_toolchain.md) — `current`, verified 2026-08-10 · owner: runtime — see also: [getting_started](guides/getting_started.md), [llvm_integration](guides/llvm_integration.md), [reproducibility](guides/reproducibility.md), [model2mlir](guides/model2mlir.md), [zephyr](guides/zephyr.md), [targetgen](guides/targetgen.md)
-- [Compilation strategies](guides/compilation_strategies.md) — `current`, verified 2026-07-07 · owner: dse — see also: [dse](guides/dse.md), [lowering_pipeline](reference/lowering_pipeline.md)
-- [Compile debugging — stop at a stage, dump its IR, trace a build, inspect one group](guides/compile_debugging.md) — `current`, verified 2026-10-08 · owner: compiler — see also: [optional_passes](guides/optional_passes.md), [model_lowering](guides/model_lowering.md), [whole_model_on_accelerator](guides/whole_model_on_accelerator.md)
-- [Compiling a whole model onto an accelerator](guides/whole_model_on_accelerator.md) — `current`, verified 2026-10-08 · owner: compiler — see also: [compilation_strategies](guides/compilation_strategies.md), [targetgen](guides/targetgen.md), [adding_a_target](guides/adding_a_target.md), [gemmini_experiment](guides/gemmini_experiment.md), [reproducing_whole_model_on_rtl](guides/reproducing_whole_model_on_rtl.md), [firesim](guides/firesim.md)
-- [Compiling Triton kernels with Merlin](guides/triton_kernels.md) — `draft`, verified 2026-09-21 · owner: ir — see also: [triton_frontend](design/triton_frontend.md), [lowering_pipeline](reference/lowering_pipeline.md), [target_resolution](guides/target_resolution.md)
-- [Defining and inspecting Phase 0 inputs](guides/phase0_specification.md) — `current`, verified 2026-10-09 · owner: targetgen — see also: [generating_capsules](guides/generating_capsules.md), [adding_a_target](guides/adding_a_target.md), [integrations](guides/integrations.md)
-- [Design pressure](guides/design_pressure.md) — `current`, verified 2026-07-22 · owner: design_pressure — see also: [getting_started](guides/getting_started.md), [dse](guides/dse.md), [dse_guidance](guides/dse_guidance.md)
-- [Design-space exploration](guides/dse.md) — `current`, verified 2026-07-22 · owner: dse — see also: [getting_started](guides/getting_started.md), [search](guides/search.md), [compilation_strategies](guides/compilation_strategies.md), [design_pressure](guides/design_pressure.md), [dse_guidance](guides/dse_guidance.md)
-- [Disk under out/ — why it grows and what is safe to reclaim](guides/storage.md) — `current`, verified 2026-10-07 · owner: infra — see also: [reproducibility](guides/reproducibility.md), [getting_started](guides/getting_started.md), [gemmini_experiment](guides/gemmini_experiment.md)
-- [DSE guidance](guides/dse_guidance.md) — `current`, verified 2026-07-22 · owner: dse — see also: [getting_started](guides/getting_started.md), [dse](guides/dse.md), [design_pressure](guides/design_pressure.md)
-- [Explicit operation and form coverage](guides/op_form_coverage.md) — `current`, verified 2026-10-07 · owner: targetgen — see also: [targetgen](guides/targetgen.md)
-- [Extending the compiler stack](guides/extending_the_stack.md) — `current`, verified 2026-10-06 · owner: compiler — see also: [phase0_specification](guides/phase0_specification.md), [model_lowering](guides/model_lowering.md), [model2mlir](guides/model2mlir.md), [triton_kernels](guides/triton_kernels.md), [target_resolution](guides/target_resolution.md), [llvm_integration](guides/llvm_integration.md), [simulator_selection](guides/simulator_selection.md)
-- [FireSim — whole-model cycle truth on the FPGA](guides/firesim.md) — `current`, verified 2026-09-29 · owner: runtime — see also: [zephyr](guides/zephyr.md), [tinyllama_int8_rvv_zephyr](guides/tinyllama_int8_rvv_zephyr.md), [getting_started](guides/getting_started.md), [reproducibility](guides/reproducibility.md), [reproducing_whole_model_on_rtl](guides/reproducing_whole_model_on_rtl.md), [whole_model_on_accelerator](guides/whole_model_on_accelerator.md)
-- [Gemmini target-dialect-generation experiment (case study)](guides/gemmini_experiment.md) — `superseded`, verified 2026-08-30 · owner: targetgen — see also: [getting_started](guides/getting_started.md), [reproducibility](guides/reproducibility.md), [targetgen](guides/targetgen.md), [adding_a_target](guides/adding_a_target.md), [target_publishing](design/target_publishing.md), [experiment_abi](reference/experiment_abi.md)
-- [Generate RVV paper figures](guides/paper-figures.md) — `current`, verified 2026-08-31 · owner: plotting
-- [Generated target repos](guides/generated_target_repos.md) — `current`, verified 2026-09-27 · owner: targetgen — see also: [targetgen](guides/targetgen.md), [adding_a_target](guides/adding_a_target.md), [reproducibility](guides/reproducibility.md), [target_resolution](guides/target_resolution.md)
-- [Generating capsules for a target](guides/generating_capsules.md) — `current`, verified 2026-10-08 · owner: targetgen — see also: [adding_a_target](guides/adding_a_target.md), [gemmini_experiment](guides/gemmini_experiment.md), [integrations](guides/integrations.md), [phase0_specification](guides/phase0_specification.md)
-- [Getting started — the setup and prerequisites reference](guides/getting_started.md) — `current`, verified 2026-09-29 · owner: core — see also: [reproducibility](guides/reproducibility.md), [architecture](reference/architecture.md), [repo_structure](reference/repo_structure.md), [integrations](guides/integrations.md), [model2mlir](guides/model2mlir.md), [rvv_e2e](guides/rvv_e2e.md), [beam_search](guides/beam_search.md), [gemmini_experiment](guides/gemmini_experiment.md), [zephyr](guides/zephyr.md), [dse](guides/dse.md), [dse_guidance](guides/dse_guidance.md), [targetgen](guides/targetgen.md), [adding_a_target](guides/adding_a_target.md)
-- [GSIM as the elaborated-RTL cert engine — where models live, how a target adopts one](guides/gsim_cert_engine.md) — `current`, verified 2026-09-04 · owner: targetgen — see also: [adding_a_target](guides/adding_a_target.md)
-- [Historical Gemmini OOT backend qualification](guides/gemmini_oot_package.md) — `superseded`, verified 2026-09-27 · owner: compiler — see also: [whole_model_on_accelerator](guides/whole_model_on_accelerator.md), [reproducing_whole_model_on_rtl](guides/reproducing_whole_model_on_rtl.md), [gemmini_experiment](guides/gemmini_experiment.md), [reproducibility](guides/reproducibility.md), [adding_a_target](guides/adding_a_target.md)
-- [Inspecting whole-model MLIR lowering](guides/model_lowering.md) — `current`, verified 2026-10-08 · owner: ir — see also: [llvm_toolchain](guides/llvm_toolchain.md), [llvm_integration](guides/llvm_integration.md), [triton_kernels](guides/triton_kernels.md)
-- [Integrations](guides/integrations.md) — `current`, verified 2026-10-08 · owner: kernels — see also: [kernel_mining](guides/kernel_mining.md), [architecture](reference/architecture.md), [repo_structure](reference/repo_structure.md)
-- [Justifying Phase 2 tests from Phase 0 evidence](guides/phase2_test_justification.md) — `current`, verified 2026-10-08 · owner: experiments — see also: [phase0_specification](guides/phase0_specification.md), [generating_capsules](guides/generating_capsules.md), [perf_phase2_wiring](design/perf_phase2_wiring.md)
-- [Kernel abstraction mining](guides/kernel_mining.md) — `current`, verified 2026-07-22 · owner: kernels — see also: [getting_started](guides/getting_started.md), [integrations](guides/integrations.md), [dse](guides/dse.md), [beam_search](guides/beam_search.md), [rvv_kernel_mining_methodology](reference/rvv_kernel_mining_methodology.md)
-- [LLVM integration](guides/llvm_integration.md) — `current`, verified 2026-07-14 · owner: runtime — see also: [lowering_pipeline](reference/lowering_pipeline.md), [llvm_toolchain](guides/llvm_toolchain.md)
-- [Materialize the frozen paper capture set](guides/paper-capture-workflow.md) — `current`, verified 2026-08-31 · owner: compiler-evaluation — see also: [rvv_e2e](guides/rvv_e2e.md), [rvv_kernel_mining_methodology](reference/rvv_kernel_mining_methodology.md)
-- [model2MLIR frontend](guides/model2mlir.md) — `current`, verified 2026-10-06 · owner: frontends — see also: [getting_started](guides/getting_started.md), [extending_the_stack](guides/extending_the_stack.md), [phase0_specification](guides/phase0_specification.md), [model_lowering](guides/model_lowering.md), [reproducibility](guides/reproducibility.md)
-- [MX Gemmini Phase 0 contract](guides/mx_gemmini_phase0.md) — `draft`, verified 2026-09-30 · owner: core — see also: [phase0_specification](guides/phase0_specification.md), [model2mlir](guides/model2mlir.md), [integrations](guides/integrations.md)
-- [Optional lowering passes — list, select, copy](guides/optional_passes.md) — `current`, verified 2026-10-08 · owner: compiler — see also: [model_lowering](guides/model_lowering.md), [whole_model_on_accelerator](guides/whole_model_on_accelerator.md), [extending_the_stack](guides/extending_the_stack.md)
-- [Provisioning Merlin's Gemmini gSIM on a Linux worker](guides/aws_gsim.md) — `current`, verified 2026-10-08 · owner: runtime — see also: [getting_started](guides/getting_started.md), [target_resolution](guides/target_resolution.md), [simulator_selection](guides/simulator_selection.md), [phase0_specification](guides/phase0_specification.md)
-- [Reproducibility & core workflows — the master guide](guides/reproducibility.md) — `current`, verified 2026-07-22 · owner: targetgen — see also: [getting_started](guides/getting_started.md), [adding_a_target](guides/adding_a_target.md), [targetgen](guides/targetgen.md), [kernel_mining](guides/kernel_mining.md), [beam_search](guides/beam_search.md), [dse](guides/dse.md), [dse_guidance](guides/dse_guidance.md), [design_pressure](guides/design_pressure.md), [model2mlir](guides/model2mlir.md), [rvv_e2e](guides/rvv_e2e.md), [zephyr](guides/zephyr.md), [gemmini_experiment](guides/gemmini_experiment.md), [integrations](guides/integrations.md), [llvm_integration](guides/llvm_integration.md)
-- [Reproducing the whole-model gemmini result](guides/reproducing_whole_model_on_rtl.md) — `current`, verified 2026-08-29 · owner: compiler — see also: [whole_model_on_accelerator](guides/whole_model_on_accelerator.md), [generated_target_repos](reference/generated_target_repos.md), [gemmini_experiment](guides/gemmini_experiment.md), [reproducibility](guides/reproducibility.md), [adding_a_target](guides/adding_a_target.md)
-- [Running capsule-bench experiments on AWS Bedrock](guides/bedrock_experiments.md) — `current`, verified 2026-09-04 · owner: capsule-bench — see also: [adding_a_target](guides/adding_a_target.md), [getting_started](guides/getting_started.md)
-- [Running the Gemmini recipe-select agent campaigns](guides/running_recipe_select_campaigns.md) — `current`, verified 2026-10-06 · owner: core — see also: [agent_uses_the_compiler_gemmini](design/agent_uses_the_compiler_gemmini.md)
-- [RVV beam search — reproducible expert-driven compiler improvement, gated on real K1 speedup](guides/beam_search.md) — `current`, verified 2026-07-22 · owner: rvvgen — see also: [getting_started](guides/getting_started.md), [reproducibility](guides/reproducibility.md), [kernel_mining](guides/kernel_mining.md), [rvv_e2e](guides/rvv_e2e.md), [adding_a_target](guides/adding_a_target.md), [dse_guidance](guides/dse_guidance.md)
-- [RVV end-to-end — lower a model through model2MLIR and run it on the Merlin runtime](guides/rvv_e2e.md) — `current`, verified 2026-07-22 · owner: runtime — see also: [model2mlir](guides/model2mlir.md), [reproducibility](guides/reproducibility.md), [getting_started](guides/getting_started.md), [kernel_mining](guides/kernel_mining.md), [tinyllama_int8_rvv_zephyr](guides/tinyllama_int8_rvv_zephyr.md)
-- [Search policy](guides/search.md) — `current`, verified 2026-07-07 · owner: dse — see also: [dse](guides/dse.md)
-- [Selecting a target definition package](guides/target_resolution.md) — `current`, verified 2026-10-08 · owner: targetgen — see also: [adding_a_target](guides/adding_a_target.md), [generated_target_repos](reference/generated_target_repos.md), [targetgen](guides/targetgen.md), [target_publishing](design/target_publishing.md)
-- [Selecting and checking a simulator](guides/simulator_selection.md) — `current`, verified 2026-10-08 · owner: runtime — see also: [phase0_specification](guides/phase0_specification.md), [target_resolution](guides/target_resolution.md), [reproducing_whole_model_on_rtl](guides/reproducing_whole_model_on_rtl.md)
-- [Target generation](guides/targetgen.md) — `current`, verified 2026-07-22 · owner: targetgen — see also: [getting_started](guides/getting_started.md), [adding_a_target](guides/adding_a_target.md), [experiment_abi](reference/experiment_abi.md), [generated_target_repos](reference/generated_target_repos.md)
-- [TinyLlama int8 on multicore RVV under Zephyr — end to end](guides/tinyllama_int8_rvv_zephyr.md) — `current`, verified 2026-09-29 · owner: runtime — see also: [getting_started](guides/getting_started.md), [rvv_e2e](guides/rvv_e2e.md), [zephyr](guides/zephyr.md), [model2mlir](guides/model2mlir.md), [reproducibility](guides/reproducibility.md), [compilation_strategies](guides/compilation_strategies.md), [vision_workloads_rvv_zephyr](guides/vision_workloads_rvv_zephyr.md)
-- [Tracking experiments — the dashboard and the watch view](guides/experiment_dashboard.md) — `current`, verified 2026-10-08 · owner: experiments — see also: [storage](guides/storage.md), [reproducibility](guides/reproducibility.md), [phase2_test_justification](guides/phase2_test_justification.md)
-- [Verify a compiler transformation](guides/verification.md) — `current`, verified 2026-10-07 · owner: verification — see also: [phase0_specification](guides/phase0_specification.md), [model_lowering](guides/model_lowering.md), [simulator_selection](guides/simulator_selection.md)
-- [Verify selected hardware properties](guides/hardware_verification.md) — `current`, verified 2026-10-05 · owner: verification — see also: [verification](guides/verification.md), [phase0_specification](guides/phase0_specification.md), [simulator_selection](guides/simulator_selection.md)
-- [Vision, audio and control workloads on Kodiak — multicore RVV under Zephyr](guides/vision_workloads_rvv_zephyr.md) — `current`, verified 2026-08-04 · owner: runtime — see also: [tinyllama_int8_rvv_zephyr](guides/tinyllama_int8_rvv_zephyr.md), [model2mlir](guides/model2mlir.md), [rvv_e2e](guides/rvv_e2e.md), [zephyr](guides/zephyr.md), [compilation_strategies](guides/compilation_strategies.md)
-- [Zephyr runtime backend](guides/zephyr.md) — `current`, verified 2026-09-29 · owner: runtime — see also: [getting_started](guides/getting_started.md), [reproducibility](guides/reproducibility.md), [runtime](reference/runtime.md), [tinyllama_int8_rvv_zephyr](guides/tinyllama_int8_rvv_zephyr.md)
+Writing each file:
 
-## Design notes
+- [Design declarations by hardware fact](01-describe-a-design/design-declarations-by-hardware-fact.md): which page states which hardware fact
+- [Declare sizes, memories and ports](01-describe-a-design/declare-sizes-memories-and-ports.md): `config.py`
+- [Declare instruction encodings](01-describe-a-design/declare-instruction-encodings.md): `isa_encoding.py`
+- [Declare instructions](01-describe-a-design/declare-instructions.md): `isa.py`
+- [Declare a sequencer](01-describe-a-design/declare-a-sequencer.md): `isa.py` and `sw.py`
+- [Declare arithmetic](01-describe-a-design/declare-arithmetic.md): `nums.py`
+- [Declare elementwise mappings](01-describe-a-design/declare-elementwise-mappings.md): `nums.py` and `sw.py`
+- [Declare storage, transfers and timing](01-describe-a-design/declare-storage-transfers-and-timing.md): `sw.py`
+- [Declare engines and paths](01-describe-a-design/declare-engines-and-paths.md): `dataflow()` in `sw.py`
+- [Declare vector lanes and thread groups](01-describe-a-design/declare-vector-lanes-and-thread-groups.md): `dataflow()` in `sw.py`
+- [Declare lane arithmetic and mask updates](01-describe-a-design/declare-lane-arithmetic-and-mask-updates.md): `isa.py`
+- [Declare applications](01-describe-a-design/declare-applications.md): `app.py`
+- [Describe a system](01-describe-a-design/describe-a-system.md): `sys.py`
+- [Check memory fit and schedule feasibility](01-describe-a-design/check-memory-fit-and-schedule-feasibility.md)
 
-- [Bounded independent graph topology coverage](design/component_graph_variants.md) — `current`, verified 2026-10-08 · owner: merlin-experiments — see also: [component_execution_budget](design/component_execution_budget.md), [component_integer_bounds](design/component_integer_bounds.md), [component_scale_generalization](design/component_scale_generalization.md)
-- [Capture execution attestation boundary](design/capture_execution_attestation.md) — `current`, verified 2026-10-06 · owner: targetgen — see also: [phase0_specification](guides/phase0_specification.md), [model2mlir](guides/model2mlir.md), [reproducibility](guides/reproducibility.md)
-- [Captured weight origin for integer contractions: an unlanded prototype](design/captured_weight_origin.md) — `draft`, verified 2026-10-08 · owner: targetgen — see also: [capture_execution_attestation](design/capture_execution_attestation.md), [quantized_affine_pair](design/quantized_affine_pair.md)
-- [Checked alignment for exact paired readouts](design/checked_pair_readout_alignment.md) — `current`, verified 2026-10-07 · owner: core — see also: [architecture](reference/architecture.md)
-- [Closed scalar observations from current fused source](design/current-source-observation.md) — `current`, verified 2026-10-07 · owner: core — see also: [lowering_pipeline](reference/lowering_pipeline.md), [architecture](reference/architecture.md), [source_expression_interval](reference/source_expression_interval.md)
-- [Compiler verification architecture](design/compiler_verification.md) — `current`, verified 2026-10-07 · owner: verification — see also: [verification](guides/verification.md), [lowering_pipeline](reference/lowering_pipeline.md), [capture_execution_attestation](design/capture_execution_attestation.md)
-- [Complete integer product families](design/integer-product-families.md) — `current`, verified 2026-10-07 · owner: compiler
-- [Component feedback transport and supervision](design/component_feedback_supervision.md) — `current`, verified 2026-10-08 · owner: experiments — see also: [component_independent_feedback](design/component_independent_feedback.md), [component_phase2_workflow](design/component_phase2_workflow.md)
-- [Component launch qualification](design/component_launch_qualification.md) — `current`, verified 2026-10-09 · owner: merlin-experiments
-- [Component-driven compiler convergence and experiment isolation](design/component_compiler_convergence.md) — `draft`, verified 2026-10-09 · owner: experiments — see also: [agentic_experiment_integrity](design/agentic_experiment_integrity.md), [capsule_phase_split](design/capsule_phase_split.md), [perf_phase2_wiring](design/perf_phase2_wiring.md), [phase0_specification](guides/phase0_specification.md)
-- [Component-only Phase 2 feedback and launch boundaries](design/component_phase2_workflow.md) — `current`, verified 2026-10-08 · owner: merlin-experiments — see also: [beam_cca_architecture](design/beam_cca_architecture.md)
-- [Design note: accumulator loads are ordered by issue, not by completion](design/accumulator_load_order.md) — `current`, verified 2026-10-07 · owner: verification — see also: [open_coded_nest_costs](design/open_coded_nest_costs.md), [capsule_phase_split](design/capsule_phase_split.md), [agentic_experiment_integrity](design/agentic_experiment_integrity.md)
-- [Design note: attributing the expert-kernel gap (instructions vs stalls)](design/expert_gap_attribution.md) — `current`, verified 2026-07-19 · owner: core — see also: [beam_search](guides/beam_search.md)
-- [Design note: auditing for runtime escapes in emitted compute regions](design/runtime_escape_audit.md) — `current`, verified 2026-07-19 · owner: core — see also: [expert_gap_attribution](design/expert_gap_attribution.md), [compiler_plane](design/compiler_plane.md)
-- [Design note: can the search beat ExecuTorch on its own? (int8, K1, from a frozen unoptimized seed)](design/autonomous_search_vs_executorch.md) — `current`, verified 2026-09-07 · owner: rvvgen — see also: [beam_cca_architecture](design/beam_cca_architecture.md), [codegen_vs_handc_wholemodel](design/codegen_vs_handc_wholemodel.md), [expert_gap_attribution](design/expert_gap_attribution.md)
-- [Design note: deriving the axes a conformance cell cannot express](design/derived_capsule_axes.md) — `current`, verified 2026-09-03 · owner: core
-- [Design note: integration adapters](design/integrations.md) — `current`, verified 2026-09-20 · owner: core — see also: [integrations](guides/integrations.md), [architecture](reference/architecture.md)
-- [Design note: memory mapping is an obligation set, not a heuristic](design/memory_mapping_obligations.md) — `current`, verified 2026-08-30 · owner: core — see also: [performance_levers_per_archetype](design/performance_levers_per_archetype.md), [performance_budget_unit](design/performance_budget_unit.md)
-- [Design note: teaching a compiler to fit real models, and measuring an agent against a code writer](design/agent_uses_the_compiler_gemmini.md) — `superseded`, verified 2026-09-03 · owner: core — see also: [target_publishing](design/target_publishing.md), [performance_levers_per_archetype](design/performance_levers_per_archetype.md)
-- [Design note: the future MLIR/C++ compiler plane](design/compiler_plane.md) — `current`, verified 2026-09-21 · owner: core — see also: [architecture](reference/architecture.md)
-- [Design note: the perf corpus cannot express the optimizations that matter](design/perf_corpus_scope_gap.md) — `superseded`, verified 2026-10-08 · owner: core — see also: [phase2_test_justification](guides/phase2_test_justification.md), [performance_levers_per_archetype](design/performance_levers_per_archetype.md), [performance_budget_unit](design/performance_budget_unit.md), [expert_gap_attribution](design/expert_gap_attribution.md)
-- [Design note: the performance lever is a property of the archetype, not of the compiler](design/performance_levers_per_archetype.md) — `current`, verified 2026-08-30 · owner: core — see also: [performance_budget_unit](design/performance_budget_unit.md), [expert_gap_attribution](design/expert_gap_attribution.md)
-- [Design note: the reorder emitter a command-driven target needs](design/command_stream_reorder_emitter.md) — `draft`, verified 2026-08-31 · owner: core — see also: [performance_levers_per_archetype](design/performance_levers_per_archetype.md), [memory_mapping_obligations](design/memory_mapping_obligations.md)
-- [Design note: the static memory arena and the path we actually measure](design/static_arena_wiring.md) — `current`, verified 2026-09-04 · owner: core — see also: [runtime_escape_audit](design/runtime_escape_audit.md), [compiler_plane](design/compiler_plane.md)
-- [Design note: VL-agnostic (scalable) RVV codegen — dropping the VLEN pin](design/vl_agnostic_codegen.md) — `current`, verified 2026-07-19 · owner: core — see also: [expert_gap_attribution](design/expert_gap_attribution.md)
-- [Design note: what a performance query actually costs, and what is scarce](design/performance_budget_unit.md) — `current`, verified 2026-08-29 · owner: core — see also: [expert_gap_attribution](design/expert_gap_attribution.md)
-- [Design note: what open-coding the mesh stream costs, and which lever pays where](design/open_coded_nest_costs.md) — `current`, verified 2026-10-07 · owner: compiler — see also: [agent_compiler_performance](design/agent_compiler_performance.md), [accumulator_load_order](design/accumulator_load_order.md), [performance_levers_per_archetype](design/performance_levers_per_archetype.md), [macro_scheduling](design/macro_scheduling.md)
-- [Design note: where the whole-model codegen-vs-hand-C gap lives (it is the emitted matmul)](design/codegen_vs_handc_wholemodel.md) — `current`, verified 2026-09-03 · owner: core — see also: [expert_gap_attribution](design/expert_gap_attribution.md)
-- [Design note: whole-model per-op profiler and where model time actually goes](design/whole_model_op_profile.md) — `current`, verified 2026-07-19 · owner: core — see also: [expert_gap_attribution](design/expert_gap_attribution.md), [runtime_escape_audit](design/runtime_escape_audit.md)
-- [Design note: whole-model transpose-b fusion (fuse_transpose_b)](design/transpose_fusion.md) — `current`, verified 2026-07-19 · owner: core — see also: [whole_model_op_profile](design/whole_model_op_profile.md), [expert_gap_attribution](design/expert_gap_attribution.md), [compiler_plane](design/compiler_plane.md)
-- [Design: a target's kernel anatomy, and the slot that was missing](design/target_kernel_anatomy.md) — `draft`, verified 2026-08-11 · owner: targetgen — see also: [lowering_pipeline](reference/lowering_pipeline.md), [triton_frontend](design/triton_frontend.md)
-- [Design: compiler abstractions and tools for performance convergence](design/agent_compiler_performance.md) — `draft`, verified 2026-10-07 · owner: core — see also: [architecture](reference/architecture.md), [perf_phase2_wiring](design/perf_phase2_wiring.md), [capsule_phase_split](design/capsule_phase_split.md), [performance_budget_unit](design/performance_budget_unit.md)
-- [Design: deriving the corpus from the spec, the RTL facts and the workloads](design/derived_corpus_sources.md) — `current`, verified 2026-09-05 · owner: core — see also: [capsule_phase_split](design/capsule_phase_split.md), [perf_corpus_scope_gap](design/perf_corpus_scope_gap.md), [derived_capsule_axes](design/derived_capsule_axes.md)
-- [Design: exact quantized affine pair certificates](design/quantized_affine_pair.md) — `draft`, verified 2026-10-08 · owner: core — see also: [agent_compiler_performance](design/agent_compiler_performance.md)
-- [Design: how a capsule corpus is generated](design/capsule_generation.md) — `superseded`, verified 2026-09-07 · owner: core — see also: [derived_corpus_sources](design/derived_corpus_sources.md), [derived_capsule_axes](design/derived_capsule_axes.md), [capsule_phase_split](design/capsule_phase_split.md)
-- [Design: rules for citable agentic-compiler experiments](design/agentic_experiment_integrity.md) — `current`, verified 2026-10-08 · owner: core — see also: [capsule_generation](design/capsule_generation.md), [capsule_phase_split](design/capsule_phase_split.md), [radiance_staged_evaluation](design/radiance_staged_evaluation.md)
-- [Design: subsystem boundaries and the schemas between them](design/parallel_workstreams.md) — `current`, verified 2026-08-23 · owner: core — see also: [architecture](reference/architecture.md), [kernel_mining](guides/kernel_mining.md), [dse](guides/dse.md), [targetgen](guides/targetgen.md)
-- [Design: the CCA beam — two CCAs, cross-framework analysis, and autonomous whole-model improvement](design/beam_cca_architecture.md) — `current`, verified 2026-07-20 · owner: rvvgen — see also: [beam_search](guides/beam_search.md), [expert_gap_attribution](design/expert_gap_attribution.md), [whole_model_op_profile](design/whole_model_op_profile.md), [transpose_fusion](design/transpose_fusion.md), [kernel_mining](guides/kernel_mining.md)
-- [Design: the RTL-derived compiler tooling — what it extracts, how it is used, and its honest value](design/rtl_derived_compiler_tooling.md) — `draft`, verified 2026-08-13 · owner: targetgen — see also: [compiler_plane](design/compiler_plane.md), [dialect_test_bar](design/dialect_test_bar.md), [expert_gap_attribution](design/expert_gap_attribution.md)
-- [Design: Triton as a target-independent kernel frontend](design/triton_frontend.md) — `draft`, verified 2026-08-10 · owner: ir — see also: [lowering_pipeline](reference/lowering_pipeline.md), [core_dialects](reference/core_dialects.md), [target_resolution](guides/target_resolution.md)
-- [Design: which phase a capsule can serve, derived for every target](design/capsule_phase_split.md) — `current`, verified 2026-09-05 · owner: core — see also: [perf_corpus_scope_gap](design/perf_corpus_scope_gap.md), [derived_capsule_axes](design/derived_capsule_axes.md), [perf_phase2_wiring](design/perf_phase2_wiring.md), [dialect_test_bar](design/dialect_test_bar.md)
-- [Design: wiring phase 2 — what the performance search can measure, ask, and refuse](design/perf_phase2_wiring.md) — `current`, verified 2026-09-08 · owner: gemmini-perf-bench — see also: [compiler_plane](design/compiler_plane.md), [expert_gap_attribution](design/expert_gap_attribution.md), [command_stream_reorder_emitter](design/command_stream_reorder_emitter.md)
-- [Exact BF16 integer observations](design/bf16-integer-observer.md) — `current`, verified 2026-10-07 · owner: compiler
-- [Exact integer radix reconstruction before binary64 conversion](design/exact-integer-radix-reconstruction.md) — `current`, verified 2026-10-06 · owner: compiler
-- [Exact integer source bounds for independent component DAGs](design/component_integer_bounds.md) — `current`, verified 2026-10-08 · owner: merlin-experiments
-- [Exact zero metadata for encoded integer panels](design/encoded-integer-zero-metadata.md) — `current`, verified 2026-10-06 · owner: compiler
-- [Explicit effects for closed-mask model lowering](design/model-mask-effects.md) — `current`, verified 2026-10-07 · owner: core — see also: [lowering_pipeline](reference/lowering_pipeline.md), [architecture](reference/architecture.md)
-- [Finite point observations at the BF16 quantization frontier](design/frontier-point-observations.md) — `current`, verified 2026-10-07 · owner: compiler
-- [Fresh compiler origin and Phase 2 lineage](design/fresh_compiler_origin.md) — `current`, verified 2026-10-08 · owner: merlin-experiments — see also: [component_compiler_convergence](design/component_compiler_convergence.md), [component_phase2_workflow](design/component_phase2_workflow.md), [component_final_evaluation](design/component_final_evaluation.md)
-- [Generalization from bounded Phase 1 execution to large compiler inputs](design/component_scale_generalization.md) — `draft`, verified 2026-10-08 · owner: merlin-experiments — see also: [component_compiler_convergence](design/component_compiler_convergence.md), [fresh_compiler_origin](design/fresh_compiler_origin.md), [component_phase2_workflow](design/component_phase2_workflow.md), [component_final_evaluation](design/component_final_evaluation.md)
-- [Host integer primitive source witnesses: what the shift and mask probe proved](design/host_primitive_source_witnesses.md) — `current`, verified 2026-10-08 · owner: core — see also: [agent_compiler_performance](design/agent_compiler_performance.md)
-- [Independent compiler tests and calibrated performance feedback](design/independent_performance_feedback.md) — `draft`, verified 2026-10-09 · owner: merlin-experiments — see also: [component_compiler_convergence](design/component_compiler_convergence.md), [component_phase2_workflow](design/component_phase2_workflow.md), [beam_cca_architecture](design/beam_cca_architecture.md)
-- [Independent component feedback authority](design/component_independent_feedback.md) — `current`, verified 2026-10-09 · owner: experiments — see also: [component_phase2_workflow](design/component_phase2_workflow.md), [component_final_evaluation](design/component_final_evaluation.md)
-- [Independent linked instruction policy](design/independent_instruction_policy.md) — `current`, verified 2026-10-08 · owner: merlin-experiments — see also: [fresh_compiler_origin](design/fresh_compiler_origin.md), [component_compiler_convergence](design/component_compiler_convergence.md)
-- [Independent RTL intake for fresh compiler authoring](design/independent_rtl_intake.md) — `current`, verified 2026-10-08 · owner: merlin-experiments
-- [Independent source-only coverage rosters](design/component_compile_sources.md) — `current`, verified 2026-10-08 · owner: experiments — see also: [component_scale_generalization](design/component_scale_generalization.md), [component_execution_budget](design/component_execution_budget.md), [component_graph_variants](design/component_graph_variants.md)
-- [Macro scheduling: a stream-level plan over compute groups](design/macro_scheduling.md) — `draft`, verified 2026-09-17 · owner: core — see also: [static_arena_wiring](design/static_arena_wiring.md), [command_stream_reorder_emitter](design/command_stream_reorder_emitter.md), [compiler_plane](design/compiler_plane.md)
-- [Mandatory original source-only compiler evaluation](design/component_compile_qualification.md) — `current`, verified 2026-10-09 · owner: merlin-experiments — see also: [component_compile_sources](design/component_compile_sources.md), [component_scale_generalization](design/component_scale_generalization.md), [fresh_compiler_origin](design/fresh_compiler_origin.md), [component_launch_qualification](design/component_launch_qualification.md), [counted_copy_static_proof](reference/counted_copy_static_proof.md)
-- [Protected component campaign final evaluation](design/component_final_evaluation.md) — `current`, verified 2026-10-09 · owner: merlin-experiments — see also: [component_compiler_convergence](design/component_compiler_convergence.md), [component_phase2_workflow](design/component_phase2_workflow.md)
-- [Radiance search, GSIM certification, and kernel-library comparison](design/radiance_staged_evaluation.md) — `current`, verified 2026-09-08 · owner: targetgen
-- [Shared compiler authoring plan and launch-specific tool guidance](design/compiler_authoring_prompts.md) — `current`, verified 2026-10-08 · owner: merlin-experiments — see also: [component_scale_generalization](design/component_scale_generalization.md), [fresh_compiler_origin](design/fresh_compiler_origin.md), [component_phase2_workflow](design/component_phase2_workflow.md)
-- [Source-attention bound strategies that were tried and not kept](design/source_attention_bound_strategies.md) — `current`, verified 2026-10-08 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [exact-integer-radix-reconstruction](design/exact-integer-radix-reconstruction.md), [prepared_operand_owners](reference/prepared_operand_owners.md), [agent_compiler_performance](design/agent_compiler_performance.md)
-- [Source-derived small execution admission](design/component_execution_budget.md) — `current`, verified 2026-10-08 · owner: merlin-experiments
-- [Source-numerics probe findings: whole-model gates, accumulation order and host compile](design/source_numerics_probe_findings.md) — `current`, verified 2026-10-08 · owner: core — see also: [ordered_fma_certificates](reference/ordered_fma_certificates.md), [optional_passes](guides/optional_passes.md), [source_attention_bound_strategies](design/source_attention_bound_strategies.md)
-- [Target publishing — preserved payloads and scoped evidence](design/target_publishing.md) — `current`, verified 2026-09-29 · owner: core — see also: [repo_structure](reference/repo_structure.md), [integrations](guides/integrations.md), [architecture](reference/architecture.md)
-- [The cross-target dialect test bar](design/dialect_test_bar.md) — `current`, verified 2026-07-25 · owner: core — see also: [compiler_plane](design/compiler_plane.md), [target_publishing](design/target_publishing.md)
+### 02 · [Indexed equations](02-indexed-equations/README.md)
 
-## By area
+- [State and rounding in indexed equations](02-indexed-equations/state-and-rounding-in-indexed-equations.md)
+- [Match a program against indexed equations](02-indexed-equations/match-a-program-against-indexed-equations.md)
+- [Choose among instruction matches](02-indexed-equations/choose-among-instruction-matches.md)
+- [Limits of indexed equation matching](02-indexed-equations/limits-of-indexed-equation-matching.md)
+- [Check floating-point equations](02-indexed-equations/check-floating-point-equations.md)
 
-- **capsule-bench** — [Running capsule-bench experiments on AWS Bedrock](guides/bedrock_experiments.md)
-- **compiler** — [Borrowed pointwise lane packets](reference/borrowed_pointwise_packet.md), [Compile debugging — stop at a stage, dump its IR, trace a build, inspect one group](guides/compile_debugging.md), [Compiling a whole model onto an accelerator](guides/whole_model_on_accelerator.md), [Complete integer product families](design/integer-product-families.md), [Design note: what open-coding the mesh stream costs, and which lever pays where](design/open_coded_nest_costs.md), [Exact BF16 integer observations](design/bf16-integer-observer.md), [Exact integer radix reconstruction before binary64 conversion](design/exact-integer-radix-reconstruction.md), [Exact zero metadata for encoded integer panels](design/encoded-integer-zero-metadata.md), [Extending the compiler stack](guides/extending_the_stack.md), [Finite point observations at the BF16 quantization frontier](design/frontier-point-observations.md), [Historical Gemmini OOT backend qualification](guides/gemmini_oot_package.md), [Independent source FMA batch permission](reference/source_fma_batch.md), [Optional lowering passes — list, select, copy](guides/optional_passes.md), [Prepared model transformation](reference/prepared_model_transform.md), [Prepared private endpoint DAG](reference/prepared_endpoint_dag.md), [Reproducing the whole-model gemmini result](guides/reproducing_whole_model_on_rtl.md)
-- **compiler-evaluation** — [Materialize the frozen paper capture set](guides/paper-capture-workflow.md)
-- **core** — [Architecture](reference/architecture.md), [Checked alignment for exact paired readouts](design/checked_pair_readout_alignment.md), [Closed row domains and private partition plans](reference/closed_row_domain.md), [Closed scalar observations from current fused source](design/current-source-observation.md), [Compact whole-output evidence](reference/output_sha256.md), [Conditional counted-copy static proof](reference/counted_copy_static_proof.md), [Consumer-derived reconstruction norm requirements](reference/dot_norm_requirements.md), [Debug companion PC attribution](reference/debug_pc_attribution.md), [Design note: attributing the expert-kernel gap (instructions vs stalls)](design/expert_gap_attribution.md), [Design note: auditing for runtime escapes in emitted compute regions](design/runtime_escape_audit.md), [Design note: deriving the axes a conformance cell cannot express](design/derived_capsule_axes.md), [Design note: integration adapters](design/integrations.md), [Design note: memory mapping is an obligation set, not a heuristic](design/memory_mapping_obligations.md), [Design note: teaching a compiler to fit real models, and measuring an agent against a code writer](design/agent_uses_the_compiler_gemmini.md), [Design note: the future MLIR/C++ compiler plane](design/compiler_plane.md), [Design note: the perf corpus cannot express the optimizations that matter](design/perf_corpus_scope_gap.md), [Design note: the performance lever is a property of the archetype, not of the compiler](design/performance_levers_per_archetype.md), [Design note: the reorder emitter a command-driven target needs](design/command_stream_reorder_emitter.md), [Design note: the static memory arena and the path we actually measure](design/static_arena_wiring.md), [Design note: VL-agnostic (scalable) RVV codegen — dropping the VLEN pin](design/vl_agnostic_codegen.md), [Design note: what a performance query actually costs, and what is scarce](design/performance_budget_unit.md), [Design note: where the whole-model codegen-vs-hand-C gap lives (it is the emitted matmul)](design/codegen_vs_handc_wholemodel.md), [Design note: whole-model per-op profiler and where model time actually goes](design/whole_model_op_profile.md), [Design note: whole-model transpose-b fusion (fuse_transpose_b)](design/transpose_fusion.md), [Design: compiler abstractions and tools for performance convergence](design/agent_compiler_performance.md), [Design: deriving the corpus from the spec, the RTL facts and the workloads](design/derived_corpus_sources.md), [Design: exact quantized affine pair certificates](design/quantized_affine_pair.md), [Design: how a capsule corpus is generated](design/capsule_generation.md), [Design: rules for citable agentic-compiler experiments](design/agentic_experiment_integrity.md), [Design: subsystem boundaries and the schemas between them](design/parallel_workstreams.md), [Design: which phase a capsule can serve, derived for every target](design/capsule_phase_split.md), [Encoder row equality](reference/encoded_row_equality.md), [Exact bounded host rounding](reference/late_quant_rne.md), [Exact finite bound conversion](reference/exact_bound_conversion.md), [Exact integer reconstruction in the source attention frontier](reference/source_frontier_integer_reconstruction.md), [Exact polynomial BF16 buckets](reference/polynomial_bf16_buckets.md), [Execution memory admission](reference/execution_memory_admission.md), [Explicit approximate source roundoff](reference/approximate_source_roundoff.md), [Explicit effects for closed-mask model lowering](design/model-mask-effects.md), [Four-cell prepared polynomial scheduling](reference/prepared_polynomial_batch.md), [Fused canonical encoder witness](reference/fused_encoded_witness.md), [Getting started — the setup and prerequisites reference](guides/getting_started.md), [Host integer primitive source witnesses: what the shift and mask probe proved](design/host_primitive_source_witnesses.md), [Independent scalar lane schedules](reference/independent_scalar_lanes.md), [Macro scheduling: a stream-level plan over compute groups](design/macro_scheduling.md), [merlin/ layout — what goes where](reference/merlin_layout.md), [MX Gemmini Phase 0 contract](guides/mx_gemmini_phase0.md), [Numerical provider evidence identity](reference/numeric_provider_identity.md), [Optional separable ordered-FMA radius](reference/separable_source_fma_radius.md), [Ordered FMA certificates](reference/ordered_fma_certificates.md), [Owned BF16 producer facts](reference/produced_bf16_row_facts.md), [Prepared operand owners](reference/prepared_operand_owners.md), [Prepared probability bins](reference/prepared_probability_bins.md), [Prepared word-space softmax interval domain](reference/word_softmax_domain.md), [Private softmax producer spans](reference/prepared_softmax_spans.md), [Quantized host optimizations](reference/quantized_host_optimizations.md), [Reference: broadcast scaled integer finite guards](reference/scaled_integer_finite.md), [Reference: source expression interval tables](reference/source_expression_interval.md), [Repository structure](reference/repo_structure.md), [Retaining completed observation certificates](reference/certified_row_retention.md), [Running the Gemmini recipe-select agent campaigns](guides/running_recipe_select_campaigns.md), [Shared explicit tensor permutation proof](reference/shared_permutation.md), [Source-attention bound strategies that were tried and not kept](design/source_attention_bound_strategies.md), [Source-numerics probe findings: whole-model gates, accumulation order and host compile](design/source_numerics_probe_findings.md), [Source-rounded interval endpoints](reference/f32_interval_endpoints.md), [Target publishing — preserved payloads and scoped evidence](design/target_publishing.md), [The cross-target dialect test bar](design/dialect_test_bar.md)
-- **design_pressure** — [Design pressure](guides/design_pressure.md)
-- **dse** — [Compilation strategies](guides/compilation_strategies.md), [Design-space exploration](guides/dse.md), [DSE boundary-placement vocabulary](reference/dse_boundary_vocabulary.md), [DSE guidance](guides/dse_guidance.md), [Search policy](guides/search.md)
-- **experiments** — [Component feedback transport and supervision](design/component_feedback_supervision.md), [Component-driven compiler convergence and experiment isolation](design/component_compiler_convergence.md), [Independent component feedback authority](design/component_independent_feedback.md), [Independent source-only coverage rosters](design/component_compile_sources.md), [Justifying Phase 2 tests from Phase 0 evidence](guides/phase2_test_justification.md), [Tracking experiments — the dashboard and the watch view](guides/experiment_dashboard.md)
-- **frontends** — [model2MLIR frontend](guides/model2mlir.md)
-- **gemmini-perf-bench** — [Design: wiring phase 2 — what the performance search can measure, ask, and refuse](design/perf_phase2_wiring.md)
-- **infra** — [Disk under out/ — why it grows and what is safe to reclaim](guides/storage.md)
-- **ir** — [Bounded integer observation packet scheduling](reference/bounded_rne_packet_scheduling.md), [Compiler feature selection](reference/compiler_feature_selection.md), [Compiling Triton kernels with Merlin](guides/triton_kernels.md), [Contracts](reference/contracts.md), [Core dialects](reference/core_dialects.md), [Design: Triton as a target-independent kernel frontend](design/triton_frontend.md), [Dialects](reference/dialects.md), [Inspecting whole-model MLIR lowering](guides/model_lowering.md), [Lowering pipeline](reference/lowering_pipeline.md), [Scalar observations in tensor lanes](reference/source_scalar_carrier_lane_publication.md), [Typed preprocessing correspondence](reference/preprocessing_correspondence.md), [xDSL prototyping plane](reference/xdsl.md)
-- **kernels** — [Integrations](guides/integrations.md), [Kernel abstraction mining](guides/kernel_mining.md), [RVV kernel-mining methodology](reference/rvv_kernel_mining_methodology.md)
-- **llvmlower** — [Scalar pointwise FMA and division loop scheduling](reference/scalar_pointwise_unroll.md), [Scalar pointwise lane packets](reference/scalar_pointwise_packets.md), [Source closure for guarded ordered floating contractions](reference/ordered_fma_groups.md), [Typed broadcast reciprocal square root hoisting](reference/broadcast_math_hoist.md)
-- **merlin-experiments** — [Bounded independent graph topology coverage](design/component_graph_variants.md), [Component launch qualification](design/component_launch_qualification.md), [Component-only Phase 2 feedback and launch boundaries](design/component_phase2_workflow.md), [Exact integer source bounds for independent component DAGs](design/component_integer_bounds.md), [Fresh compiler origin and Phase 2 lineage](design/fresh_compiler_origin.md), [Generalization from bounded Phase 1 execution to large compiler inputs](design/component_scale_generalization.md), [Independent compiler tests and calibrated performance feedback](design/independent_performance_feedback.md), [Independent linked instruction policy](design/independent_instruction_policy.md), [Independent RTL intake for fresh compiler authoring](design/independent_rtl_intake.md), [Mandatory original source-only compiler evaluation](design/component_compile_qualification.md), [Protected component campaign final evaluation](design/component_final_evaluation.md), [Shared compiler authoring plan and launch-specific tool guidance](design/compiler_authoring_prompts.md), [Source-derived small execution admission](design/component_execution_budget.md)
-- **plotting** — [Generate RVV paper figures](guides/paper-figures.md), [Plotting house style](reference/plot_style.md)
-- **runtime** — [Building the pinned LLVM/MLIR toolchain (third_party/llvm-install)](guides/llvm_toolchain.md), [FireSim — whole-model cycle truth on the FPGA](guides/firesim.md), [Host and device compilation](reference/host_device_compilation.md), [LLVM integration](guides/llvm_integration.md), [Provisioning Merlin's Gemmini gSIM on a Linux worker](guides/aws_gsim.md), [Runtime](reference/runtime.md), [RVV end-to-end — lower a model through model2MLIR and run it on the Merlin runtime](guides/rvv_e2e.md), [Selecting and checking a simulator](guides/simulator_selection.md), [Shared host CPU arithmetic](reference/host_cpu_arithmetic.md), [TinyLlama int8 on multicore RVV under Zephyr — end to end](guides/tinyllama_int8_rvv_zephyr.md), [Vision, audio and control workloads on Kodiak — multicore RVV under Zephyr](guides/vision_workloads_rvv_zephyr.md), [Zephyr runtime backend](guides/zephyr.md)
-- **rvvgen** — [Design note: can the search beat ExecuTorch on its own? (int8, K1, from a frozen unoptimized seed)](design/autonomous_search_vs_executorch.md), [Design: the CCA beam — two CCAs, cross-framework analysis, and autonomous whole-model improvement](design/beam_cca_architecture.md), [RVV beam search — reproducible expert-driven compiler improvement, gated on real K1 speedup](guides/beam_search.md)
-- **targetgen** — [Adding a target](guides/adding_a_target.md), [Capture execution attestation boundary](design/capture_execution_attestation.md), [Captured weight origin for integer contractions: an unlanded prototype](design/captured_weight_origin.md), [Defining and inspecting Phase 0 inputs](guides/phase0_specification.md), [Design: a target's kernel anatomy, and the slot that was missing](design/target_kernel_anatomy.md), [Design: the RTL-derived compiler tooling — what it extracts, how it is used, and its honest value](design/rtl_derived_compiler_tooling.md), [Experiment ABI](reference/experiment_abi.md), [Explicit operation and form coverage](guides/op_form_coverage.md), [Gemmini target-dialect-generation experiment (case study)](guides/gemmini_experiment.md), [Generated target repos](guides/generated_target_repos.md), [Generated target repositories](reference/generated_target_repos.md), [Generating capsules for a target](guides/generating_capsules.md), [GSIM as the elaborated-RTL cert engine — where models live, how a target adopts one](guides/gsim_cert_engine.md), [Native full-value output readback](reference/native_output_readback.md), [Radiance search, GSIM certification, and kernel-library comparison](design/radiance_staged_evaluation.md), [Reproducibility & core workflows — the master guide](guides/reproducibility.md), [Selecting a target definition package](guides/target_resolution.md), [Target generation](guides/targetgen.md)
-- **tooling** — [CLI reference](reference/cli.md), [Package module index](reference/module_index.md), [Repository map](reference/repo_map.md), [Schema reference](reference/schemas.md)
-- **verification** — [Compiler verification architecture](design/compiler_verification.md), [Design note: accumulator loads are ordered by issue, not by completion](design/accumulator_load_order.md), [Verify a compiler transformation](guides/verification.md), [Verify selected hardware properties](guides/hardware_verification.md)
+### 03 · [Check a design against hardware](03-check-a-design-against-hardware/README.md)
 
-## Uncategorized (needs front-matter or relocation to artifacts/)
+- [Compare a design with elaborated RTL](03-check-a-design-against-hardware/compare-a-design-with-elaborated-rtl.md)
+- [Test each instruction on a simulator](03-check-a-design-against-hardware/test-each-instruction-on-a-simulator.md)
+- [Inventory the bundled designs](03-check-a-design-against-hardware/inventory-the-bundled-designs.md)
+- [Independent checks of the bundled designs](03-check-a-design-against-hardware/independent-checks-of-the-bundled-designs.md)
+- [External references of the bundled designs](03-check-a-design-against-hardware/external-references-of-the-bundled-designs.md)
+- [Check consecutive starts of a sequencer](03-check-a-design-against-hardware/check-consecutive-starts-of-a-sequencer.md)
+- [Check the timing of memory loads](03-check-a-design-against-hardware/check-the-timing-of-memory-loads.md)
+- [Check a design with whole models](03-check-a-design-against-hardware/check-a-design-with-whole-models.md)
+- [Check binaries against their placed programs](03-check-a-design-against-hardware/check-binaries-against-their-placed-programs.md)
+- [Check rounding when sums are split](03-check-a-design-against-hardware/check-rounding-when-sums-are-split.md)
+- [Check commands against a system](03-check-a-design-against-hardware/check-commands-against-a-system.md)
+- [Check handoffs across control flow](03-check-a-design-against-hardware/check-handoffs-across-control-flow.md)
+- [Check when written data becomes readable](03-check-a-design-against-hardware/check-when-written-data-becomes-readable.md)
+- [Check memory shared between hardware threads](03-check-a-design-against-hardware/check-memory-shared-between-hardware-threads.md)
+- [Check loads into memory in use](03-check-a-design-against-hardware/check-loads-into-memory-in-use.md)
+- [Check memory ranges of a sequencer](03-check-a-design-against-hardware/check-memory-ranges-of-a-sequencer.md)
+- [Check operands held in vector registers](03-check-a-design-against-hardware/check-operands-held-in-vector-registers.md)
 
-- [reference/llvm_loop_organization.md](reference/llvm_loop_organization.md)
-- [reference/prepared_softmax_interval.md](reference/prepared_softmax_interval.md)
+### 04 · [Derive tests and proofs](04-derive-tests-and-proofs/README.md)
+
+- [Convolution as a matrix product](04-derive-tests-and-proofs/convolution-as-a-matrix-product.md)
+- [Generate tests with proofs](04-derive-tests-and-proofs/generate-tests-with-proofs.md)
+- [Package tests from an application](04-derive-tests-and-proofs/package-tests-from-an-application.md)
+- [Scope of the generated proofs](04-derive-tests-and-proofs/scope-of-the-generated-proofs.md)
+- [Equivalence of regions and mappings](04-derive-tests-and-proofs/equivalence-of-regions-and-mappings.md)
+- [Output rounding order and product grouping](04-derive-tests-and-proofs/output-rounding-order-and-product-grouping.md)
+- [Find equivalent forms by equality saturation](04-derive-tests-and-proofs/find-equivalent-forms-by-equality-saturation.md)
+- [Check a rewrite proof with Lean](04-derive-tests-and-proofs/check-a-rewrite-proof-with-lean.md)
+
+## Compiler, library and running
+
+### 05 · [Lower a program](05-lower-a-program/README.md)
+
+- [Steer lowering with a plan](05-lower-a-program/steer-lowering-with-a-plan.md)
+- [Conversion of regions into dispatches](05-lower-a-program/conversion-of-regions-into-dispatches.md)
+- [Check a placed program](05-lower-a-program/check-a-placed-program.md)
+- [Quantization and its effect on fusion](05-lower-a-program/quantization-and-its-effect-on-fusion.md)
+
+### 06 · [Select dispatches](06-select-dispatches/README.md)
+
+- [Legal dispatch candidates](06-select-dispatches/legal-dispatch-candidates.md)
+- [Order of the dispatch search](06-select-dispatches/order-of-the-dispatch-search.md)
+- [Measure dispatch candidates](06-select-dispatches/measure-dispatch-candidates.md)
+- [Keep an operand on the device](06-select-dispatches/keep-an-operand-on-the-device.md)
+
+### 07 · [Out-of-tree (OOT) compilers](07-out-of-tree-compilers/README.md)
+
+- [OOT compiler inputs and outputs](07-out-of-tree-compilers/oot-compiler-inputs-and-outputs.md)
+- [Add an OOT compiler pass](07-out-of-tree-compilers/add-an-oot-compiler-pass.md)
+- [Extend another OOT compiler](07-out-of-tree-compilers/extend-another-oot-compiler.md)
+- [Check and run an OOT compiler](07-out-of-tree-compilers/check-and-run-an-oot-compiler.md)
+
+### 08 · [Compiler optimizations](08-compiler-optimizations/README.md)
+
+- [Count the transfers of a dispatch](08-compiler-optimizations/count-the-transfers-of-a-dispatch.md)
+- [Optimize across dispatches](08-compiler-optimizations/optimize-across-dispatches.md)
+- [Optimize the commands of one dispatch](08-compiler-optimizations/optimize-the-commands-of-one-dispatch.md)
+- [Check the waits of a schedule](08-compiler-optimizations/check-the-waits-of-a-schedule.md)
+- [Turn measurements into a compiler rule](08-compiler-optimizations/turn-measurements-into-a-compiler-rule.md)
+- [Library of reusable compiler parts](08-compiler-optimizations/library-of-reusable-compiler-parts.md)
+- [Model of device storage and instructions](08-compiler-optimizations/model-of-device-storage-and-instructions.md)
+
+### 09 · [Common compute abstraction (CCA)](09-common-compute-abstraction/README.md)
+
+- [Inspect a schedule before code generation](09-common-compute-abstraction/inspect-a-schedule-before-code-generation.md)
+- [Compare a binary with expert code](09-common-compute-abstraction/compare-a-binary-with-expert-code.md)
+- [Inspect the commands of a sequencer](09-common-compute-abstraction/inspect-the-commands-of-a-sequencer.md)
+- [Close a gap to expert code](09-common-compute-abstraction/close-a-gap-to-expert-code.md)
+- [Decide when to measure a rewrite](09-common-compute-abstraction/decide-when-to-measure-a-rewrite.md)
+- [Measure whether a schedule change pays](09-common-compute-abstraction/measure-whether-a-schedule-change-pays.md)
+
+### 10 · [Run programs](10-run-programs/README.md)
+
+- [Run the phases of a bundle](10-run-programs/run-the-phases-of-a-bundle.md)
+- [Carry state between program calls](10-run-programs/carry-state-between-program-calls.md)
+- [Compile and link host code](10-run-programs/compile-and-link-host-code.md)
+- [Configure the host code build](10-run-programs/configure-the-host-code-build.md)
+- [Generate a static C driver](10-run-programs/generate-a-static-c-driver.md)
+- [Complete device calls asynchronously](10-run-programs/complete-device-calls-asynchronously.md)
+- [Run one binary on several simulators](10-run-programs/run-one-binary-on-several-simulators.md)
+
+### 11 · [Run experiments](11-run-experiments/README.md)
+
+Set up a study:
+
+- [Write and launch a study](11-run-experiments/write-and-launch-a-study.md)
+- [Choose a compiler profile](11-run-experiments/choose-a-compiler-profile.md)
+- [Configure the grading tiers](11-run-experiments/configure-the-grading-tiers.md)
+- [Grade rounds in the background](11-run-experiments/grade-rounds-in-the-background.md)
+- [Bound rounds, time and cost](11-run-experiments/bound-rounds-time-and-cost.md)
+- [Run a compiler through stages](11-run-experiments/run-a-compiler-through-stages.md)
+
+Work in a team:
+
+- [Derive a team from a design](11-run-experiments/derive-a-team-from-a-design.md)
+- [Start tuning before all checks pass](11-run-experiments/start-tuning-before-all-checks-pass.md)
+- [Merge parallel compiler changes](11-run-experiments/merge-parallel-compiler-changes.md)
+- [Reuse simulations within a run](11-run-experiments/reuse-simulations-within-a-run.md)
+- [Check transfer sizes before scoring](11-run-experiments/check-transfer-sizes-before-scoring.md)
+- [Compare coordination strategies](11-run-experiments/compare-coordination-strategies.md)
+
+After a run:
+
+- [Triage a failed grade](11-run-experiments/triage-a-failed-grade.md)
+- [Read the records of a run](11-run-experiments/read-the-records-of-a-run.md)
+- [Follow the authors of a team](11-run-experiments/follow-the-authors-of-a-team.md)
+- [Summarize CPU and subprocess time](11-run-experiments/summarize-cpu-and-subprocess-time.md)
+- [Export the activity of a grade](11-run-experiments/export-the-activity-of-a-grade.md)
+- [Utilization and service limit formulas](11-run-experiments/utilization-and-service-limit-formulas.md)
+- [Calibrate service rates from measurements](11-run-experiments/calibrate-service-rates-from-measurements.md)
+- [Add a hardware counter trace](11-run-experiments/add-a-hardware-counter-trace.md)
+- [Read the results of a study](11-run-experiments/read-the-results-of-a-study.md)
+
+### 12 · [Output directories and cache](12-output-directories-and-cache/README.md)
+
+- [Cache shared between runs](12-output-directories-and-cache/cache-shared-between-runs.md)
+- [CPU slots shared between runs](12-output-directories-and-cache/cpu-slots-shared-between-runs.md)
+
+### 13 · [Environment variables](13-environment-variables/README.md)
+
+- [Variables read from .env files](13-environment-variables/variables-read-from-env-files.md)
+- [Variables for output and checkout setup](13-environment-variables/variables-for-output-and-checkout-setup.md)
+- [Variables for tools and toolchains](13-environment-variables/variables-for-tools-and-toolchains.md)
+- [Variables for simulators](13-environment-variables/variables-for-simulators.md)
+- [Variables for caches and parallel runs](13-environment-variables/variables-for-caches-and-parallel-runs.md)
+- [Variables for study inputs](13-environment-variables/variables-for-study-inputs.md)
+- [Variables set for child processes](13-environment-variables/variables-set-for-child-processes.md)
+- [Variables of the tutorial notebooks](13-environment-variables/variables-of-the-tutorial-notebooks.md)
+- [Variables for undistributed test inputs](13-environment-variables/variables-for-undistributed-test-inputs.md)
+- [Variables internal to the test suite](13-environment-variables/variables-internal-to-the-test-suite.md)
+
+### [Vector figures](figures/README.md)
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| Design | Merlin's description of one accelerator, in six files |
+| Spec directory | The `spec/` directory that holds those files |
+| Bundled design | A design under `examples/designs/`, the only kind Merlin executes |
+| View | One of five validated records built from the six files |
+| Snapshot | A data-only copy of the views |
+| System | Instances of designs bound to cores and compilers |
+| Mapping | A named equation bound to instructions and storage |
+| Indexed equation | The tensor values one instruction produces |
+| Engine | In a design, the hardware unit that executes a group of mappings. In the running pages, one simulator build |
+| Path | Permission for one engine to read what another wrote |
+| Handoff | One value passed along a path, bypassing the host |
+| Sequencer | A hardware state machine that issues commands itself. The API and the CCA pages say controller or hardware loop |
+| Region | A part of a program that matches a mapping, a candidate until selected |
+| Dispatch | A region selected to run on the device |
+| Bundle | A captured model as model2MLIR exports it, one program per phase |
+| Placed program | Standard MLIR in which the work for an accelerator sits in separate functions |
+| Schedule | The order of host steps and dispatches in a program, and of the loads, products, stores and waits inside each dispatch |
+| Finding | A difference in uses and transfers that CCA reports between two programs |
+| Witness | A concrete input with its expected output |
+| Probe | A generated program that exercises one command |
+| Capsule | A program with its inputs, results, regions and proofs |
+| OOT compiler | The compiler for one design, kept in its own out-of-tree repository |
+| Compiler author | Whoever writes the OOT compiler, person or AI agent |
+| Study | A YAML file that lists the configurations an experiment compares, its budget and its inputs |
+| Experiment level | EL1 to EL4, the set of Merlin tools a compiler author may call |

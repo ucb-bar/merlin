@@ -1,0 +1,94 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "gemmini",
+  "fidelity": "cycle-approx",
+  "evaluation": {
+    "suite": "compiler-panels",
+    "rtl": "gsim"
+  },
+  "about": "A timing model applied to the executed instructions: a fast estimate, not a measurement. The model is calibrated against gsim (RTL); the option's build names the calibration it uses. Some code gets no estimate: loop FSMs (tiled_matmul_auto), output-stationary dataflow, the cold-write epoch and typed masked writes; such a program is still judged correct or wrong by its output. Confirm a gain smaller than the model's error at cycle-accurate.",
+  "options": [
+    {
+      "name": "spike-timing",
+      "driver": "annotated-spike",
+      "about": "A Spike fork with a timing model: it observes every executed instruction, and each Gemmini command through a provider library, against a resource and price model, and estimates the cycles between the harness's two cycle-counter reads around forward().",
+      "sources": [
+        {
+          "name": "spike-timing",
+          "repo": "https://github.com/copparihollmann/riscv-isa-sim-gemmini.git",
+          "commit": "3180120cae239e89ad61e6a30402178e7e146ce5",
+          "note": "copparihollmann/riscv-isa-sim-gemmini is a public fork of riscv-software-src/riscv-isa-sim. It adds a timing model that prices every executed instruction and each Gemmini command, and a libgemmini that decodes local addresses as the RTL does."
+        },
+        {
+          "name": "merlin-timing",
+          "repo": "https://github.com/ucb-bar/merlin.git",
+          "commit": "a3fb7905d8610a094711f4b21e3a1b3a147e671e",
+          "path": "packages/merlin-timing"
+        },
+        {
+          "name": "libgemmini",
+          "repo": "https://github.com/ucb-bar/libgemmini.git",
+          "commit": "ea8f7ed7afd68e001fb06ddccad9a023c990961d"
+        }
+      ],
+      "build": {
+        "spike": "examples/gemmini/build.py (timing/build.py, then libgemmini.so and the provider against this fork's headers) after configure --with-boost=<Ubuntu 22.04 libboost 1.74 packages> CXXFLAGS='-O2 -g0'; g++ 11.4.0",
+        "feature_engine_sha256": "9daa021ee59f6bf594a4dd03bf20311760e548a64124ea171c6cf9ce6e84548b",
+        "provider": "examples/gemmini/timing/export_source_service.py (merlin-timing provider_bundle) then build_provider.py: c++ -std=c++17 -O2",
+        "provider_manifest_sha256": "98548ecc28b7e954f5df16a71edb2b4a20efb6e15e65a122b02a25821dfc3656",
+        "functional_extension": "the fork's vendored libgemmini (upstream ea8f7ed7 plus the RTL LocalAddr decode of local addresses), built by examples/gemmini/build.py; the provider decodes addresses with the same rules",
+        "model": "phase1-public positive-pitch-v92-provisional (label engine gsim, GemminiGsimFireSimAlignedConfig, fire_aligned_30mhz device facts), calibrated by make_model.py request=10: caches start cold under +loadmem, DRAM served on separate 8-byte read and write channels with a 10-cycle request latency (the one fitted number), Rocket's MulDiv early-out multiplier and its slow byte and halfword load bypass; then rebound to this build (domain.feature_engine_sha256 and libraries)",
+        "model_base_sha256": "8ee1d8d392f4a713022781c3494d33376da11205a03ae49d3c1574db9b198306",
+        "scope": "counter_pc_pair: the harness's two csrr mcycle around forward(), scope_sha256 82dae761bda30488a6760c9ae51764069a6ed9e60544661e90f883477d273525",
+        "engine_qualification": "not_established",
+        "model_calibration": "Use examples/gemmini/timing/models/phase1-public/model.json as --base-model. It was calibrated from base.json with examples/gemmini/make_model.py request=10 on the prim, resident and cpu lineages with refbackend held out."
+      },
+      "binaries": {
+        "spike": {
+          "env": "MERLIN_EXT_SPIKE_TIMING",
+          "path": "spike",
+          "sha256": "77ccdb0212c05496172ae34079fefa0f8295246296a05881eefb0e62c6ea8ad4"
+        },
+        "extension": {
+          "env": "MERLIN_EXT_SPIKE_TIMING",
+          "path": "libgemmini.so",
+          "sha256": "1c285672022b4995be5c87330e7ee2eec3e83eeb576bd9baf5069416d8680587"
+        },
+        "provider": {
+          "env": "MERLIN_EXT_SPIKE_TIMING",
+          "path": "libtiming_provider.so",
+          "sha256": "98c9ee3da90df462a44a842a0045a1269000c10c1967e018d690d16a4f0f82b0"
+        },
+        "model": {
+          "env": "MERLIN_EXT_SPIKE_TIMING",
+          "path": "model.json",
+          "sha256": "758da756a17be12e7d3fe642c15798c1a24c6417248604fea1e818976b6f0ce0"
+        }
+      },
+      "run": {
+        "extension": "gemmini",
+        "memory": "-m0x80000000:0x400000000",
+        "scope": {
+          "function": "main",
+          "callee": "forward"
+        },
+        "units": {
+          "issue": [
+            "cpu.",
+            "accelerator.issue."
+          ],
+          "movement": [
+            "accelerator.controller.load",
+            "accelerator.controller.store",
+            "memory."
+          ],
+          "compute": [
+            "accelerator.controller.execute"
+          ]
+        },
+        "placement_cycles": 65
+      },
+      "remote": null
+    }
+  ]
+}

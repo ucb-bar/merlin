@@ -1,0 +1,11 @@
+# Use upstream MLIR and LLVM with no Merlin broker tools.
+experiment: levels
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 1, feedback_level: performance}
+cpu_budget: 15
+authoring_seconds: 14400
+repeats: 3
+output: {version: 3}

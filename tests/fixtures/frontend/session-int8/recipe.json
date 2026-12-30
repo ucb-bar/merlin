@@ -1,0 +1,33 @@
+{
+ "accumulator_dtype": "int32",
+ "activation": {
+  "block": null,
+  "dtype": "int8",
+  "granularity": "tensor",
+  "mode": "static",
+  "observer": "histogram",
+  "quant_max": 127,
+  "quant_min": -128,
+  "symmetric": true
+ },
+ "bias_domain": "accumulator",
+ "families": [
+  "contraction"
+ ],
+ "framework_capture_policy": {
+  "calibration_count": 8,
+  "observer_epsilon": 0.000244140625
+ },
+ "schema": "quant_recipe",
+ "status": "derived",
+ "weight": {
+  "block": null,
+  "dtype": "int8",
+  "granularity": "channel",
+  "mode": "static",
+  "observer": "minmax",
+  "quant_max": 127,
+  "quant_min": -127,
+  "symmetric": true
+ }
+}

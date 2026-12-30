@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import functools
 import os
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 
@@ -29,15 +31,8 @@ def checkout_root() -> Path | None:
     """Find this implementation's source project, never an enclosing wheel-install host."""
     module = Path(__file__).resolve()
     for parent in module.parents:
-        source_files = (
-            parent / "src/merlin/common/paths.py",
-            parent / "merlin/python/merlin/common/paths.py",
-        )
-        if (
-            (parent / "pyproject.toml").is_file()
-            and (parent / "build_tools" / "package_resources.json").is_file()
-            and any(source.resolve() == module for source in source_files)
-        ):
+        source_files = (parent / "src/merlin/common/paths.py",)
+        if (parent / "pyproject.toml").is_file() and any(source.resolve() == module for source in source_files):
             return parent
     return None
 
@@ -61,173 +56,98 @@ def module_source_path(module: str) -> Path:
     return Path(spec.origin)
 
 
-def python_import_roots() -> tuple[Path, ...]:
-    """Core and optional checkout source roots for isolated child interpreters.
-
-    A child using another Python environment does not inherit editable installs.
-    Deduplicate compatibility symlinks and retain canonical core precedence.
-    """
-    roots = [python_source_dir()]
-    checkout = checkout_root()
-    if checkout is not None:
-        from merlin.common.access import PYTHON_SOURCE_ROOTS
-
-        for source in PYTHON_SOURCE_ROOTS:
-            package = checkout / source.path
-            if package.is_dir():
-                parent = package.resolve().parent
-                if parent not in roots:
-                    roots.append(parent)
-    return tuple(roots)
-
-
-def compat_lib_dir() -> Path:
-    """Shared compatibility libraries supplied to compiler builds and agent sandboxes."""
-    return repo_root() / ".compat_lib"
-
-
-def runs_root(target: str, suite: str) -> Path:
-    """Canonical suite run root: out/runs/<target>/<suite>, honoring MERLIN_OUT_ROOT."""
-    return runs_dir() / target / suite
-
-
-def phase_suite(phase: int | str) -> str:
-    """The run suite of a phase: ``phase0``, ``phase1`` or ``phase2`` (the suite IS the phase)."""
-    name = str(phase)
-    if name not in ("0", "1", "2"):
-        raise ValueError(f"phase must be 0, 1 or 2, got {phase!r}")
-    return f"phase{name}"
-
-
-def phase_runs_root(target: str, phase: int | str) -> Path:
-    """Canonical phase run root: out/runs/<target>/phase<N>, honoring MERLIN_OUT_ROOT."""
-    return runs_root(target, phase_suite(phase))
-
-
-def merlin_dir() -> Path:
-    """Return ``<repo>/merlin``."""
-    return repo_root() / "merlin"
-
-
-def resolve_grant(rel: str, *, root: Path | None = None) -> Path:
-    """Resolve a bundle-convention grant path string to an absolute host path.
-
-    Grant paths in target descriptors / bundle manifests are repo-root-relative by convention, with
-    one documented shorthand: a leading ``experiments/...`` (and other in-``merlin/`` trees) "resolves
-    under ``merlin/``" — i.e. the ``merlin/`` prefix may be elided. This resolver honors that: it prefers
-    ``<repo>/<rel>`` when that exists, else falls back to ``<repo>/merlin/<rel>`` when THAT exists, else
-    returns ``<repo>/<rel>`` (the caller's existence check then treats it as missing). Keeps the sandbox
-    binder (``bwrap``) and the workspace assembler in lockstep so a granted path is never silently
-    dropped by one but honored by the other.
-    Pass ``root`` to resolve within an explicitly selected or frozen input owner,
-    without switching to an ambient checkout.
-    """
-    owner = root if root is not None else repo_root()
-    direct = owner / rel
-    if direct.exists():
-        return direct
-    under_merlin = owner / "merlin" / rel
-    if under_merlin.exists():
-        return under_merlin
-    return direct
+def _package_dir() -> Path:
+    """Resource owner selected by the implementation or an explicit project root."""
+    selected = os.environ.get("MERLIN_REPO_ROOT")
+    return Path(selected) / "src/merlin" if selected else Path(__file__).resolve().parents[1]
 
 
 def data_path(*parts: str) -> Path:
-    """Resolve bundled read-only package data (``schemas/``, ``prompts/``, …).
+    """Resolve read-only resources identically in editable and installed packages.
 
-    Prefers the canonical tree belonging to this implementation's checkout or an explicit
-    ``MERLIN_REPO_ROOT``. Installed code otherwise reads its bundled ``merlin/_data`` tree,
-    even when the caller's CWD or writable work directory contains another ``merlin`` tree.
-    Output/work roots do not select read-only compiler resources. Per-class env overrides
-    (e.g. ``MERLIN_SCHEMAS_DIR``) are applied by the wrappers below, not here.
+    The implementation's package owns data. Writable work/output directories and
+    the caller's CWD never select compiler resources. Optional experiment inputs
+    remain unbundled and use their separately named project helpers.
     """
     rel = Path(*parts)
-    source_owner = bool(os.environ.get("MERLIN_REPO_ROOT")) or checkout_root() is not None
-    cand = merlin_dir() / rel if source_owner else python_source_dir() / "merlin" / "_data" / rel
-    if source_owner and cand.exists():
-        return cand
-    try:
-        import importlib.resources as _ir
-
-        base = _ir.files("merlin").joinpath("_data", *rel.parts)
-        # normally-installed (unzipped) wheel -> a real filesystem path
-        return Path(str(base))
-    except (ModuleNotFoundError, FileNotFoundError, TypeError, NotADirectoryError):
-        return cand  # Selected owner path; callers report unavailable resources.
+    if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+        raise ValueError(f"resource path must be package-relative: {rel}")
+    kind, *tail = rel.parts
+    if kind == "runtime":
+        return _package_dir().joinpath("runtime", "native", *tail)
+    if kind in {"contract", "contracts"}:
+        if tail[:1] == ["capsules"]:
+            return capsules_dir().joinpath(*tail[1:])
+        return _package_dir().joinpath("resources", "contracts", *tail)
+    if kind == "targets":
+        return targets_dir().joinpath(*tail)
+    if kind == "experiments":
+        return repo_root().joinpath("experiments", "studies", *tail)
+    return _package_dir().joinpath("resources", kind, *tail)
 
 
 def schemas_dir() -> Path:
-    """Return the schemas dir (``<repo>/merlin/schemas`` in-repo, bundled ``_data/schemas`` in a
-    wheel). Honors ``MERLIN_SCHEMAS_DIR``."""
-    env = os.environ.get("MERLIN_SCHEMAS_DIR")
-    if env:
-        return Path(env)
-    return data_path("schemas")
+    """Reviewed schemas, honoring ``MERLIN_SCHEMAS_DIR``."""
+    return Path(os.environ["MERLIN_SCHEMAS_DIR"]) if os.environ.get("MERLIN_SCHEMAS_DIR") else data_path("schemas")
 
 
 def contract_dir() -> Path:
-    """Return the contract dir (``<repo>/merlin/contract`` in-repo, bundled ``_data/contract`` in a
-    wheel). Honors ``MERLIN_CONTRACT_DIR``.
-
-    Every reader of a contract file resolves through this, never through ``merlin_dir()``: a frozen
-    source snapshot installs the package as a wheel, where ``merlin_dir()/contract`` does not exist
-    and only ``MERLIN_CONTRACT_DIR`` names the contract the run was sealed against."""
-    env = os.environ.get("MERLIN_CONTRACT_DIR")
-    if env:
-        return Path(env)
-    return data_path("contract")
+    """Reviewed shared contracts, honoring the selected frozen ``MERLIN_CONTRACT_DIR``."""
+    return Path(os.environ["MERLIN_CONTRACT_DIR"]) if os.environ.get("MERLIN_CONTRACT_DIR") else data_path("contract")
 
 
 def prompts_dir() -> Path:
-    """Return the agent-prompt dir (``<repo>/merlin/prompts`` in-repo, bundled ``_data/prompts`` in a
-    wheel). Honors ``MERLIN_PROMPTS_DIR``."""
-    env = os.environ.get("MERLIN_PROMPTS_DIR")
-    if env:
-        return Path(env)
-    return data_path("prompts")
+    """Agent prompt resources, honoring ``MERLIN_PROMPTS_DIR``."""
+    return Path(os.environ["MERLIN_PROMPTS_DIR"]) if os.environ.get("MERLIN_PROMPTS_DIR") else data_path("prompts")
 
 
 def bench_dir() -> Path:
-    """Return the benchmarks corpus ROOT (``<repo>/merlin/benchmarks`` in-repo). Honors
-    ``MERLIN_BENCH_DIR`` (which is the benchmarks *root*, not a subdir). In an installed wheel this
-    resolves to the bundled ``_data/benchmarks`` — the LIGHT specs only (workload region YAMLs,
-    accuracy/cycle/dispatch tables, region maps); the heavy ``recaptures*`` capture corpora are NOT
-    bundled, so point ``MERLIN_BENCH_DIR`` at a checkout to reach them from a wheel."""
-    env = os.environ.get("MERLIN_BENCH_DIR")
-    if env:
-        return Path(env)
-    return data_path("benchmarks")
+    """Public benchmark specifications; ``MERLIN_BENCH_DIR`` selects an explicit owner."""
+    return Path(os.environ["MERLIN_BENCH_DIR"]) if os.environ.get("MERLIN_BENCH_DIR") else data_path("benchmarks")
+
+
+def study_inputs_dir() -> Path:
+    """Unbundled benchmark captures and programs, honoring ``MERLIN_BENCH_DIR``.
+
+    A wheel needs an explicit project root or benchmark override to access study
+    inputs. Public benchmark specifications continue to come from :func:`bench_dir`.
+    """
+    override = os.environ.get("MERLIN_BENCH_DIR")
+    if override:
+        return Path(override)
+    owner = os.environ.get("MERLIN_REPO_ROOT") or checkout_root()
+    if owner is None:
+        raise FileNotFoundError("benchmark study inputs require MERLIN_BENCH_DIR or MERLIN_REPO_ROOT")
+    return Path(owner) / "examples/workloads/benchmarks"
+
+
+def capsules_dir() -> Path:
+    """Unbundled historical corpus inputs belonging to an explicitly selected project."""
+    owner = os.environ.get("MERLIN_REPO_ROOT") or checkout_root()
+    return Path(owner) / "experiments/corpora" if owner else _package_dir() / "resources/corpora"
 
 
 def targets_dir() -> Path:
-    """Return the optional target-input directory.
-
-    A checkout may retain legacy ``merlin/targets`` inputs, but the installed core does not
-    bundle target contracts or facts. Set ``MERLIN_TARGETS_DIR`` to a selected out-of-tree
-    target's directory when a caller needs those authored inputs.
-    """
-    env = os.environ.get("MERLIN_TARGETS_DIR")
-    if env:
-        return Path(env)
-    return data_path("targets")
+    """Optional target inputs, never bundled; honor ``MERLIN_TARGETS_DIR``."""
+    override = os.environ.get("MERLIN_TARGETS_DIR")
+    if override:
+        return Path(override)
+    owner = os.environ.get("MERLIN_REPO_ROOT") or checkout_root()
+    return Path(owner) / "experiments/inputs/target-inputs" if owner else _package_dir() / "resources/targets"
 
 
 def runtime_dir() -> Path:
-    """Return the C runtime substrate dir (``<repo>/merlin/runtime`` in-repo, bundled
-    ``_data/runtime`` in a wheel) — the ``c/``, ``abi/``, ``baremetal/`` sources the whole-model
-    compile paths read at use time. Honors ``MERLIN_RUNTIME_DIR``. Compiling them still needs an
-    external toolchain (the ``[board]`` extra / ``MERLIN_*`` tools); bundling only makes the sources
-    resolve so the failure is the actionable 'toolchain unavailable', not 'source not found'."""
-    env = os.environ.get("MERLIN_RUNTIME_DIR")
-    if env:
-        return Path(env)
-    return data_path("runtime")
+    """Native runtime sources, honoring ``MERLIN_RUNTIME_DIR``; external tools compile them."""
+    return Path(os.environ["MERLIN_RUNTIME_DIR"]) if os.environ.get("MERLIN_RUNTIME_DIR") else data_path("runtime")
 
 
-# --- Generated-output roots. All generated products live under a single top-level ``out/`` with
-#     three subdirs (runs/ artifacts/ build/). These helpers are the SINGLE source of truth for the
-#     root names — callers must never hard-code the literal strings. Honors ``MERLIN_OUT_ROOT`` for
-#     relocated/installed checkouts (mirrors ``MERLIN_REPO_ROOT``). ---
+# --- Generated-output roots. All generated products live under a single top-level ``out/``
+#     (docs/12-output-directories-and-cache/README.md): ``cached/`` the shared store (merlin.common.cache), ``models/`` captured
+#     model bundles, ``tools/`` derived tool outputs (circt facts, cca banks), ``experiments/`` one
+#     folder per experiment with its runs, ``build/``, ``artifacts/``, ``archive/``
+#     and ``scratch/``. These helpers are the SINGLE source of truth for the area names; callers never
+#     hard-code the literal strings. Honors ``MERLIN_OUT_ROOT`` for relocated/installed checkouts
+#     (mirrors ``MERLIN_REPO_ROOT``). ---
 #: The single generated-output root name. Callers never spell it; they call the helpers below.
 _OUT_ROOT_NAME = "out"
 
@@ -270,13 +190,86 @@ def tracked_out_dir() -> Path:
     return repo_root() / _OUT_ROOT_NAME
 
 
-def runs_dir() -> Path:
-    """Return ``<repo>/out/runs`` (aet-managed experiment runs)."""
-    return out_dir() / "runs"
+def models_dir() -> Path:
+    """``<out>/models``: captured model bundles, ``<workload>/<format>/`` (``bundle/``, ``inspect/``, ``native/``)."""
+    return out_dir() / "models"
+
+
+def model_dir(workload: str, fmt: str) -> Path:
+    """``<out>/models/<workload>/<format>``: ``bundle/`` the captured m2m bundle, ``inspect/`` what
+    ``merlin frontend inspect`` wrote, ``native/`` host-CPU builds of ``merlin verify --native``."""
+    return models_dir() / _component(workload, "workload") / _component(fmt, "format")
+
+
+def tools_dir() -> Path:
+    """``<out>/tools``: derived tool outputs reused across experiments, ``<tool>/<design>/`` (circt facts, cca)."""
+    return out_dir() / "tools"
+
+
+def experiments_dir() -> Path:
+    """``<out>/experiments``: one folder per experiment, ``<design>/<name>/``."""
+    return out_dir() / "experiments"
+
+
+def archive_dir() -> Path:
+    """``<out>/archive``: packed cold experiments and runs, with ``INDEX.tsv`` (``merlin out archive``)."""
+    return out_dir() / "archive"
+
+
+def scratch_dir() -> Path:
+    """``<out>/scratch``: ephemeral output; ``merlin out gc`` removes entries older than a few days."""
+    return out_dir() / "scratch"
+
+
+def _component(text: str, what: str) -> str:
+    """One path component of the layout: a non-empty name without separators, never ``.`` or ``..``."""
+    text = str(text)
+    if not text or text in (".", "..") or "/" in text or "\\" in text or "\0" in text:
+        raise ValueError(f"{what} must be a plain name, got {text!r}")
+    return text
+
+
+def experiment_dir(design: str, name: str) -> Path:
+    """``<out>/experiments/<design>/<name>``, using the selected design and study name."""
+    return experiments_dir() / _component(design, "design") / _component(name, "experiment name")
+
+
+def run_id(label: str | None = None, *, now: float | None = None) -> str:
+    """A run id: the UTC time (``20261130T142233Z``) plus ``-<label>``, sanitized; ids sort by start time."""
+    import time
+
+    from merlin.common.text import portable_name
+
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+    slug = portable_name(str(label or "")).strip("-.")[:48]
+    return f"{stamp}-{slug}" if slug else stamp
+
+
+def run_dir(design: str, name: str, label: str | None = None, *, create: bool = True) -> Path:
+    """A new, unique ``<experiment>/runs/<run id>`` (:func:`run_id`); created unless ``create`` is false.
+
+    Two launches in the same second get ``-2``, ``-3``, ... (``mkdir`` decides, so concurrent callers never
+    share a directory). Without ``create`` the path is only a proposal (nothing is written).
+    """
+    runs = experiment_dir(design, name) / "runs"
+    base = run_id(label)
+    for k in range(1, 1000):
+        candidate = runs / (base if k == 1 else f"{base}-{k}")
+        if not create:
+            if not candidate.exists():
+                return candidate
+            continue
+        runs.mkdir(parents=True, exist_ok=True)
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            continue
+        return candidate
+    raise FileExistsError(f"no free run id for {base} in {runs}")
 
 
 def artifacts_dir() -> Path:
-    """Return ``<repo>/out/artifacts`` (versioned products, measurements, caches, recaptures)."""
+    """Return ``<repo>/out/artifacts`` (products, measurements, caches, recaptures)."""
     return out_dir() / "artifacts"
 
 
@@ -290,10 +283,9 @@ def tracked_build_dir() -> Path:
 
     :func:`build_dir` is right for anything a run BUILDS. It is wrong for a tool a run merely USES:
     a simulator binary is a machine asset, installed once, not a per-run artifact. Resolving one
-    through the redirectable root means a run whose ``project_root`` is a per-invocation temp
-    directory looks for it under that temp directory, where it can never be — measured: 0 of 2295
-    such roots on this host held an engine home, so an elaborated-RTL cert silently took the slow
-    engine every time, and installing the fast one could not change that.
+    through the redirectable root means a run whose ``MERLIN_OUT_ROOT`` is a per-invocation temp
+    directory looks for it under that temp directory, where it can never be, and silently takes a
+    slower engine instead.
 
     Use :func:`build_dir` for build output. Use this to FIND an installed tool.
     """
@@ -309,7 +301,12 @@ def tracked_build_dir() -> Path:
 @functools.lru_cache(maxsize=1)
 def _dotenv() -> dict[str, str]:
     """Parse ``<repo>/.env`` (``KEY=VALUE`` lines, ``#`` comments) into a dict. Cached."""
-    return read_dotenv(repo_root() / ".env")
+    try:
+        return read_dotenv(repo_root() / ".env")
+    except PermissionError:
+        # Compiler sandboxes deliberately deny access to checkout secrets.
+        # Explicit environment values remain available to the sandbox.
+        return {}
 
 
 def read_dotenv(p: Path) -> dict[str, str]:
@@ -328,11 +325,53 @@ def read_dotenv(p: Path) -> dict[str, str]:
 def env(key: str, default: str | None = None) -> str | None:
     """Resolve a machine-specific environment var, honoring the gitignored ``.env`` as a real config
     source (not only ``ext_path``). Precedence: the process environment WINS, then ``<repo>/.env``,
-    then ``default``. This mirrors how ``llvmlower.toolchain`` already resolves the m2m/clang vars — now
-    shared so the spike / Zephyr / board guards honor ``.env`` too, instead of only reading
-    ``os.environ`` (the reason those capabilities looked unavailable unless the caller exported the vars
-    by hand). Per-process and read-only: it NEVER mutates ``os.environ`` (safe on a shared host)."""
+    then ``default``. Every tool lookup goes through here, so a tool configured in ``.env`` is found
+    without exporting the variable by hand.
+    Per-process and read-only: it NEVER mutates ``os.environ`` (safe on a shared host)."""
     return os.environ.get(key) or _dotenv().get(key) or default
+
+
+_TOOL_PATHS = (
+    "RISCV", "LLVM_BIN", "MERLIN_MLIR_INSTALL", "MERLIN_CLANG_INSTALL",
+    "MERLIN_MLIR_OPT", "MERLIN_MLIR_TRANSLATE", "MERLIN_LLC", "MERLIN_CLANG",
+    "MERLIN_LLVM_OBJDUMP", "MERLIN_OBJDUMP",
+)
+
+
+def readable_roots(environment: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+    """Runtime dependencies for a confined command, subject to the experiment's exclusions.
+
+    A launcher can run above a nested source snapshot. Its working directory,
+    Python search path and grader settings can all name directories where future
+    evaluations will appear. Only grant the interpreter, modules and toolchain.
+    """
+    root = repo_root()
+    settings = {**read_dotenv(root / ".env"), **(os.environ if environment is None else environment)}
+    paths = [root / "src", root / "lib/transformations", Path(sys.prefix), Path(sys.base_prefix), Path(sys.executable)]
+    paths.extend(Path(settings[key]) for key in _TOOL_PATHS if settings.get(key))
+    return tuple(dict.fromkeys(path for path in paths if path.is_absolute() and path.exists()))
+
+
+def mlir_dir() -> Path | None:
+    """MLIR's CMake package: ``MLIR_DIR``, else ``$MERLIN_MLIR_INSTALL/lib/cmake/mlir``.
+
+    ``third_party/build-llvm.sh`` builds that install from the ``third_party/llvm-project`` submodule.
+    """
+    install = env("MERLIN_MLIR_INSTALL")
+    for candidate in (env("MLIR_DIR"), install and str(Path(install) / "lib" / "cmake" / "mlir")):
+        if candidate and Path(candidate).is_dir():
+            return Path(candidate)
+    return None
+
+
+def model2mlir_dir() -> Path | None:
+    """The model2MLIR checkout: ``MERLIN_M2M_DIR``, else the ``third_party/model2MLIR`` submodule once initialized."""
+    root = repo_root()
+    explicit = env("MERLIN_M2M_DIR")
+    if explicit:
+        return root / explicit
+    submodule = root / "third_party" / "model2MLIR"
+    return submodule if (submodule / ".git").exists() else None
 
 
 def target_env_name(target: str, what: str) -> str:
@@ -341,7 +380,7 @@ def target_env_name(target: str, what: str) -> str:
     One spelling for every per-target override (a target's Verilator binary is
     ``MERLIN_<TARGET>_VERILATOR``, its VCS simv ``MERLIN_<TARGET>_SIMV``), DERIVED from the target name
     so a newly registered target gets its variable with no edit to shared code. It is the same convention
-    ``build_tools/scripts/check_repro_env.py`` and the sandbox toolchain already spell inline.
+    ``build_tools/checks/check_repro_env.py`` and the sandbox toolchain already spell inline.
     """
     if not target or not what:
         raise ValueError(f"target_env_name needs a target and a suffix, got {target!r}, {what!r}")
@@ -375,8 +414,8 @@ def ext_path(name: str) -> Path:
 def is_external_path_unset(exc: BaseException | None) -> bool:
     """Whether ``exc`` is, or was explicitly raised FROM, an unconfigured external checkout.
 
-    The lookup's error used to escape from deep inside an extractor, crashing readers documented to
-    report "unavailable" -- only on a host without the checkout. Only explicit ``raise ... from`` causes
+    Readers documented to report "unavailable" use this to tell a missing checkout from a defect.
+    Only explicit ``raise ... from`` causes
     are followed: a declaration naming a checkout this host lacks wraps the lookup that way, whereas an
     error a defect raises merely *while* handling one is implicit context and is not absence.
     """
@@ -387,3 +426,8 @@ def is_external_path_unset(exc: BaseException | None) -> bool:
             return True
         exc = exc.__cause__
     return False
+
+
+def reports_root(*parts: str) -> Path:
+    """Generated reports under out/artifacts, honoring the selected output root."""
+    return artifacts_dir().joinpath(*parts)

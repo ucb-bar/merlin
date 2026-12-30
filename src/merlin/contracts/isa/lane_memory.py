@@ -1,0 +1,304 @@
+"""Natural-alignment transfers. A single instruction can reach different spaces in different lanes."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Literal
+
+from ..formulas import Formula, all_of, negate
+from ..views import Record
+from .effect_expression import Expr
+from .effects import footprint, serialized
+from .equations import Address, Bytes, Transfer
+from .fields import OperandField
+from .lane_ops import register_layout
+
+
+@dataclass(frozen=True)
+class Interleave:
+    """Transpose adjacent buffers into rows of words with an optional XOR skew per group."""
+
+    buffers: int
+    buffer_bytes: int
+    word_bytes: int
+    skew: int = 0
+
+    def __post_init__(self) -> None:
+        for size in (self.buffers, self.buffer_bytes, self.word_bytes):
+            if type(size) is not int or size < 1 or size & (size - 1):
+                raise ValueError("interleave requires power-of-two geometry")
+        if self.buffer_bytes < self.word_bytes or type(self.skew) is not int or self.skew < 0:
+            raise ValueError("invalid interleave word or skew")
+
+    @property
+    def group(self) -> int:
+        return self.buffers * self.buffer_bytes
+
+    def map(self, address: Formula) -> Formula:
+        group = address // self.group
+        column = address // self.buffer_bytes % self.buffers
+        row = address % self.buffer_bytes // self.word_bytes
+        row = row ^ (group * self.skew % (self.buffer_bytes // self.word_bytes))
+        return group * self.group + (row * self.buffers + column) * self.word_bytes + address % self.word_bytes
+
+
+@dataclass(frozen=True)
+class Window:
+    """Half-open byte range. Addresses outside the windows use the default space."""
+
+    name: str
+    start: int
+    stop: int
+    layout: Interleave | None = None
+    volatile: bool = False
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.name, str) or not self.name.isidentifier() or type(self.volatile) is not bool
+                or type(self.start) is not int or type(self.stop) is not int or not 0 <= self.start < self.stop):
+            raise ValueError("invalid lane address window")
+        if self.layout is not None and (not isinstance(self.layout, Interleave)
+                                        or self.start % self.layout.group or self.stop % self.layout.group):
+            raise ValueError("interleave must cover complete groups")
+
+
+class NoMemoryOrder(ValueError):
+    """The word is decodable but does not order memory in the selected space."""
+
+
+@dataclass(frozen=True)
+class FenceMask:
+    """Field equations for a cache request issued through the ordered memory path."""
+
+    space: str
+    release: str
+    acquire: str
+
+    def expressions(self, fields: set[str]) -> tuple[Expr, Expr]:
+        if not isinstance(self.space, str) or not self.space.isidentifier():
+            raise ValueError("expected a named address space")
+        if not isinstance(self.release, str) or not isinstance(self.acquire, str):
+            raise TypeError("expected cache order expressions")
+        return Expr(self.release, fields), Expr(self.acquire, fields)
+
+
+@dataclass(frozen=True)
+class LaneFence:
+    """Queue drains and ordered cache operations have distinct completion evidence."""
+
+    drains: tuple[str, ...]
+    flush: tuple[str, ...] = ()
+    invalidate_fetch: bool = False
+    coalesce: bool = False
+    acquire: tuple[str, ...] = ()
+    selector: FenceMask | None = None
+
+    def __post_init__(self) -> None:
+        for spaces in (self.drains, self.flush, self.acquire):
+            if (not isinstance(spaces, tuple) or any(not isinstance(k, str) or not k.isidentifier() for k in spaces)
+                    or len(set(spaces)) != len(spaces)):
+                raise ValueError("expected distinct named address spaces")
+        if self.selector is not None:
+            if (not isinstance(self.selector, FenceMask) or self.drains or self.flush or self.acquire
+                    or self.coalesce or self.invalidate_fetch):
+                raise ValueError("a field-selected cache request cannot impose fixed fence effects")
+        elif not (self.drains or self.flush or self.acquire):
+            raise ValueError("expected a drain or cache request")
+        if self.drains and not set(self.flush + self.acquire) <= set(self.drains):
+            raise ValueError("cache requests must address drained spaces")
+        if (type(self.invalidate_fetch) is not bool or type(self.coalesce) is not bool
+                or self.coalesce and not (self.flush or self.acquire or self.invalidate_fetch)):
+            raise ValueError("invalid cache maintenance policy")
+
+    @classmethod
+    def ordered(cls, space: str, *, release: Formula, acquire: Formula) -> LaneFence:
+        """Select the release and acquire effects from decoded immediate fields."""
+        if not isinstance(release, Formula) or not isinstance(acquire, Formula):
+            raise TypeError("cache ordering requires field equations")
+        return cls((), selector=FenceMask(space, str(release), str(acquire)))
+
+    def resolve(self, fields: dict[str, int]) -> LaneFence:
+        if not self.selector:
+            if fields:
+                raise ValueError("fixed fence cannot take operands")
+            return self
+        release, acquire = (expr(fields) for expr in self.selector.expressions(set(fields)))
+        if release not in (0, 1) or acquire not in (0, 1):
+            raise ValueError("indeterminate cache ordering")
+        if not (release or acquire):
+            raise NoMemoryOrder("no memory ordering selected")
+        scope = (self.selector.space,)
+        return LaneFence((), flush=scope if release else (), acquire=scope if acquire else ())
+
+    @property
+    def spaces(self) -> set[str]:
+        if self.selector:
+            return {self.selector.space}
+        return set(self.drains + self.flush + self.acquire)
+
+    @property
+    def description(self) -> str:
+        if self.selector:
+            return f"Order {self.selector.space} accesses according to the release and acquire fields."
+        text = f"Drain {', '.join(self.drains)} accesses on this core." if self.drains else "Order prior accesses."
+        if self.flush:
+            text += f" Flush {', '.join(self.flush)}."
+        if self.acquire:
+            text += f" Acquire {', '.join(self.acquire)}."
+        return text + (" Invalidate instruction fetch." if self.invalidate_fetch else "")
+
+    def record(self) -> Record:
+        return {"drains": list(self.drains), "flush": list(self.flush),
+                **({"acquire": list(self.acquire)} if self.acquire else {}),
+                **({"selector": asdict(self.selector)} if self.selector else {}),
+                **({"invalidate_fetch": True} if self.invalidate_fetch else {}),
+                **({"coalesce": True} if self.coalesce else {})}
+
+    @classmethod
+    def read(cls, mode: Record) -> LaneFence:
+        try:
+            row = mode["lane_fence"]
+            result = cls(tuple(row["drains"]), tuple(row["flush"]),
+                         invalidate_fetch=row.get("invalidate_fetch", False), coalesce=row.get("coalesce", False),
+                         acquire=tuple(row.get("acquire", ())),
+                         selector=FenceMask(**row["selector"]) if "selector" in row else None)
+            if result.selector:
+                result.selector.expressions({f["name"] for f in mode["operands"]})
+            if (result.record() != row or bool(mode.get("operands")) != bool(result.selector)
+                    or mode.get("register_operands")
+                    or any(k in mode for k in ("payloads", "lane_operation", "mask_control", "vector_operation",
+                                                "vector_transfer", "lane_transfer", "local_barrier", "scalar"))):
+                raise ValueError("expected a fixed or immediate-selected memory fence")
+            return result
+        except (TypeError, KeyError, ValueError) as error:
+            raise ValueError(f"{mode['id']}: invalid lane fence ({error})") from error
+
+
+@dataclass(frozen=True)
+class LaneSpace:
+    """Base register plus signed byte displacement, wrapping at the register width."""
+
+    name: str
+    base: str
+    bits: int
+    windows: tuple[Window, ...] = ()
+    byteorder: Literal["little", "big"] = "little"
+
+    def __post_init__(self) -> None:
+        if (any(not isinstance(s, str) or not s.isidentifier() for s in (self.name, self.base))
+                or self.byteorder not in ("little", "big") or type(self.bits) is not int or self.bits not in (32, 64)):
+            raise ValueError("invalid lane address or byte order")
+        high = 0
+        for w in self.windows:
+            if not isinstance(w, Window) or w.start < high or w.stop > 1 << self.bits:
+                raise ValueError("expected ordered disjoint windows in the address space")
+            high = w.stop
+
+    def load(self, size: int, *, signed: bool = False) -> LaneTransfer:
+        return LaneTransfer(self, size, "load", signed)
+
+    def store(self, size: int) -> LaneTransfer:
+        return LaneTransfer(self, size, "store", False)
+
+
+@dataclass(frozen=True)
+class LaneTransfer:
+    space: LaneSpace
+    size: int
+    direction: Literal["load", "store"]
+    signed: bool
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.space, LaneSpace) or type(self.size) is not int or self.size not in (1, 2, 4, 8)
+                or self.size * 8 > self.space.bits or self.direction not in ("load", "store")
+                or type(self.signed) is not bool or self.signed and self.direction == "store"):
+            raise ValueError("invalid lane access width or extension")
+        for w in self.space.windows:
+            if w.start % self.size or w.stop % self.size or w.layout and w.layout.word_bytes < self.size:
+                raise ValueError("a lane transfer could straddle windows or interleaved words")
+
+    @property
+    def description(self) -> str:
+        kind = "signed " if self.signed else ""
+        return f"Per active lane, {self.direction} a {kind}{self.size * 8}-bit value."
+
+    def record(self) -> Record:
+        row = asdict(self)
+        row["space"]["windows"] = list(row["space"]["windows"])
+        return row
+
+    @classmethod
+    def read(cls, record: Record) -> LaneTransfer:
+        raw = dict(record["space"])
+        windows = []
+        for entry in raw.pop("windows"):
+            parts = dict(entry)
+            layout = parts.pop("layout")
+            windows.append(Window(**parts, layout=None if layout is None else Interleave(**layout)))
+        result = cls(LaneSpace(**raw, windows=tuple(windows)), record["size"], record["direction"], record["signed"])
+        if result.record() != record:
+            raise ValueError("noncanonical access")
+        return result
+
+
+@dataclass(frozen=True)
+class AccessBinding:
+    rule: LaneTransfer
+    data: str
+    bank: str
+    zero: bool
+    displacement: tuple[OperandField, ...]
+
+    @classmethod
+    def read(cls, mode: Record) -> AccessBinding:
+        try:
+            rule = LaneTransfer.read(mode["lane_transfer"])
+            fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
+            ports = mode["register_operands"]
+            bank, zero = register_layout(ports, fields)
+            base = rule.space.base
+            data, = (p["field"] for p in ports if p["field"] != base)
+            direction = "read" if rule.direction == "store" else "write"
+            if (len(ports) != 2 or {p["field"]: p["access"] for p in ports} != {base: "read", data: direction}
+                    or any(k in mode for k in ("payloads", "lane_operation", "vector_operation", "vector_transfer",
+                                               "scalar", "mask_control"))):
+                raise ValueError("expected a base and one data port")
+            domain, = mode["operand_domains"]
+            parts = tuple(fields[key] for key in domain["fields"])
+            width = sum(f.bit_width for f in parts)
+            names = [base, data, *domain["fields"]]
+            if (len(names) != len(fields) or set(names) != fields.keys() or not 1 <= width <= rule.space.bits
+                    or domain["signed"] is not True or type(domain["step"]) is not int or domain["step"] != 1
+                    or (domain["minimum"], domain["maximum"]) != (-(1 << (width - 1)), (1 << (width - 1)) - 1)):
+                raise ValueError("expected a signed byte displacement")
+            return cls(rule, data, bank, zero, parts)
+        except (TypeError, IndexError, KeyError, ValueError) as error:
+            raise ValueError(f"{mode['id']}: invalid lane transfer ({error})") from error
+
+    def footprint(self) -> Record:
+        """Project one active lane into the same byte equations used for traced command effects."""
+        space = self.rule.space
+        width = 0
+        raw = Formula.constant(0)
+        for part in self.displacement:
+            raw = raw | (Formula.symbol(part.name) << width)
+            width += part.bit_width
+        sign = 1 << (width - 1)
+        linear = (Formula.symbol(space.base) + ((raw ^ sign) - sign)) & ((1 << space.bits) - 1)
+        name = "lane_address"
+        while name in (space.base, self.data, *(p.name for p in self.displacement)):
+            name += "_"
+        addr = Formula.symbol(name)
+        size = Bytes(self.rule.size)
+        regions: list[Record] = []
+        outside = Formula.constant(1)
+        safe = addr % self.rule.size == 0
+        for w in space.windows:
+            inside = all_of(addr >= w.start, addr < w.stop)
+            outside = all_of(outside, negate(inside))
+            if w.volatile:
+                safe = all_of(safe, negate(inside))
+                continue
+            mapped = w.layout.map(addr) if w.layout else addr
+            regions.append(Transfer(w.name, Address(mapped), size).record(when=inside))
+        regions.append(Transfer(space.name, Address(addr), size).record(when=outside))
+        return serialized(footprint(*regions, values={name: linear}, requires=safe))

@@ -1,0 +1,16 @@
+# Evaluator-only comparison after authoring has finished.
+preparation:
+  files:
+    MERLIN_HISTORICAL_FIXTURES: cases.json
+    MERLIN_HISTORICAL_TIMING_REFERENCE: null
+    MERLIN_HISTORICAL_CAPTURES: summary.json
+
+run:
+  grader:
+    tiers:
+      historical:
+        timeout_s: 7200
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, historical, --fidelity, cycle-approx,
+               --runtime-evidence, --paired, --historical-reference-env, MERLIN_HISTORICAL_TIMING_REFERENCE,
+               --timeout, "3600", --verdict]
+        final: true

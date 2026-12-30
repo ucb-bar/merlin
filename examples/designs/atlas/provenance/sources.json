@@ -1,0 +1,63 @@
+{
+  "status": "Standalone Atlas compiler declarations for the selected build.",
+  "hardware": {
+    "repository": "https://github.com/ucb-bar/atlas-npu",
+    "revision": "0079c0541111197741a231c002e3843fa6f545b2"
+  },
+  "notices": [
+    "LICENSE",
+    "licenses/hardfloat.txt",
+    "licenses/RocketChip-SiFive.txt"
+  ],
+  "public_format": "merlin.design",
+  "unary_readback": {
+    "generator": "tests/integration/contracts/test_native_command_probes.py::test_exhaustive_unary_readback",
+    "format": "gzip of little-endian BF16 outputs in unsigned input-word order. Filenames pin the uncompressed SHA-256 recorded in spec/nums.py.",
+    "runner": "penguin-perfmodel npu-model-rs with RTL numerics, interlocked, observed build from 2bfb6b41e91940bfbea4ce596a665b2ccf669636",
+    "runner_sha256": "112c18b178b6a1b6b1247ab7732c7ad70df02f19551ff849fd157af8b4f4b95d",
+    "cross_check": "All ten readbacks agree with npu_model@337e9f249f938a1dff007ddf8a763e5cd4b3aa2b RTL fixtures (tests/rtl/provenance.json SHA-256 982eb886c6c0d5a45682943a0eecd3727f1da630be1c883f624b421e6beb9ed7). The functional model itself uses tables."
+  },
+  "sources": {
+    "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12.",
+    "stream": "atlas-mlir@4ecd6947, lib/AtlasStream.cpp, lib/AtlasEncoding.cpp, lib/AtlasOps.cpp and test/test_dialect.py. Ordinary state chains, redirect delay slots, aligned MREG groups and scalar CSR access.",
+    "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping. atlas-torchao@eea3fae, src/scripts/rtl/data/l1b_tight_sa.{meta,tiles}.json supplies the stored SystolicArrayTop chain in tests/fixtures/atlas/mxu0-rtl-chain.json.",
+    "vector_unary": "Portable ISA bindings for AtlasMath.elementwise ReLU and AtlasMath.vpu_pack. Runtime checks use the authored equations and the independent RTL-derived pack lane oracle.",
+    "bank_qualification": {
+      "index_sha256": "ecb930eeeabb34ab3aad31b138a46118fea2deb2da581e2a34b63a21bc6b2b0f",
+      "issue_model": "penguin-perfmodel@2bfb6b41e91940bfbea4ce596a665b2ccf669636, src/hardware/{vmem,lsu,dma,scoreboard}.rs",
+      "issue_model_sha256": "112c18b178b6a1b6b1247ab7732c7ad70df02f19551ff849fd157af8b4f4b95d",
+      "chip_config": "EE290SimConfig",
+      "simulator_sha256": "8975ed805953a55c1b0696487a88c38509c037ebb8fee4fb929b0504d5e37175"
+    },
+    "memory_banks": {
+      "scope": "Isolated VMEM bank grants and SRAM readback for EE290SimConfig.",
+      "sha256": {
+        "Vmem.sv": "0affe1ce003be2d7e2f22862857fa0592113eb976faee7ee3f35ae4d156c9d21",
+        "banks_0.sv": "2218e3ce5a59991e2e3cd3a08c5232c58f52fcd42c7a71194011667de746d4d1",
+        "banks_1.sv": "0c16c7ff23cdcc574394638442e101ea8e75583d8ca3462f06808a43e5c92416",
+        "banks_2.sv": "625f8dab1ff1c825240facf4403b26b268370062356415bd32daf1470f3a7b28",
+        "banks_3.sv": "8d5e18e39fed604f5c6aa9c2b46e3788baa49d61c928db461bc1e01dd4478f71",
+        "banks_4.sv": "dd05545873179c4035ef4a8484d51db79f84e75fc0f1a3c6628d7a83739379ac",
+        "banks_5.sv": "d1db84abacd479d32af8164b033690898b69e018731cb0c03d3bb25acc7f3c9a",
+        "chipyard.harness.TestHarness.EE290SimConfig.top.mems.v": "b84135f120548b12715dc36f22388650328e9deb129fb1e1589e4817386712df"
+      }
+    },
+    "ee290_rtl": {
+      "configuration": "chipyard.harness.TestHarness.EE290SimConfig",
+      "scope": "Isolated SystemVerilog sequencer, control and scalar logic. Testbench responses are synthetic.",
+      "sha256": {
+        "BF16ScaleToE4M3.sv": "aef4ae8a00d1f9c888ea7c9ce5fbd441ad66d855ac310d455a59a2deacbc90ed",
+        "BranchUnit.sv": "230a1254830944053e58adf5fac2c0ddba995a04e3a4bd3dcd3404c9004e82b2",
+        "FP8Pack.sv": "c26a0578acb4233ed4354afdad3517c3a02acd1b1ca831c0c61ae352a44d15bd",
+        "InnerProductTreesSequencer.sv": "b345306bd8b9901c37eafd4108f8f24d6f5e1601a126e1a3b1206e42f235e573",
+        "PcControl.sv": "81eb41159331bf968b2f89f78eac11abcb6ed32aa38b58b6d03de579c63c15bb",
+        "ScalarALU.sv": "c7efd3704f5517c9e2da8d4b9fcf23cebcd4ee8f98e48fea806508167672698c",
+        "ScalarCore.sv": "c9edd71924e30544a744996cc0bd922d3806174415b623b2fd961f95fe4ddaaa",
+        "ScalarDecoder.sv": "ab758a7363969c96fff5317232191f77ed08ffc9c6fb0a45a9048dc3ba15e9c0",
+        "ScalarRegFile.sv": "0791a55c782a32eb0b89fe56101e264b0ce482f0537655b491af01889ecd7f9d",
+        "ScalingFactorRegFile.sv": "a3e4adf72f5c92517363bf0f3927932a72564e3c7da70e95081075452708c1e6",
+        "VectorFSM.sv": "c4b060ad21dd1f572668828d0792449d8b7245d4a4b9eeaa92cc64eb90052ef1"
+      }
+    }
+  }
+}

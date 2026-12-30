@@ -1,0 +1,118 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "atlas",
+  "fidelity": "fpga-sim",
+  "about": "Atlas on FireSim: the Penguin26 configuration with its bring-up host first, then the EE290SimConfigFast SoC, which has no image.",
+  "options": [
+    {
+      "name": "firesim-atlas-tl100",
+      "driver": "firesim",
+      "about": "Penguin26 and its UART-TSI bringup host connected by 32-bit serial TileLink.",
+      "sources": [
+        {
+          "name": "bringup-chipyard",
+          "repo": "https://github.com/ucb-ee194-tapeout/bringup-chipyard.git",
+          "commit": "245f2a9d203be685176cc01e26e28029c5593202"
+        },
+        {
+          "name": "firesim",
+          "repo": "https://github.com/firesim/firesim.git",
+          "commit": "da2a1cbcebbb96e21c551ebef513fd95a9d73403"
+        }
+      ],
+      "build": {
+        "target_config": "FireSimTetheredPenguin26TL100Config",
+        "platform_config": "FRFCFS16GBQuadRank_BaseF2Config",
+        "deploy_quintuplet": "f2-firesim-FireSim-FireSimTetheredPenguin26TL100Config-FRFCFS16GBQuadRank_BaseF2Config",
+        "afi": {"env": "MERLIN_EXT_ATLAS_TL100_AFI"},
+        "instance_type": "f2.6xlarge",
+        "guest_chip_mhz": 500,
+        "serial_tl_mhz": 100,
+        "fpga_frequency_mhz": 30,
+        "modeled_bringup_dram_bytes": 17179869184,
+        "driver_tar": "run/driver-bundle.tar.gz",
+        "pmu": {
+          "base": 266240,
+          "count": 228,
+          "bits": 64
+        },
+        "bundle_sha256": {
+          "run/driver-bundle.tar.gz": "a24e33360a4c41bdce59103823decf2243b185ddac28033ccc30cf3f0a546676",
+          "afi/AGFI_INFO": "288fda1b1813d8f6e0fee89f648847f81cba7e514231e4242746fa628dbf9c1d",
+          "sw/pmu_check-src/tile_pmu_platform.h": "bf51cb39e7b67f38fd939335e82885ce225b3a9ff6f15383459f576e23f5c918",
+          "sw/pmu_check-src/tile_pmu.h": "ebac0922ff3cd18b3853c4f39835bf9f7a09fe9f463ee5a5d566ff9ae39a345c",
+          "sw/pmu_check-src/pmu_mmio.h": "915334b60198a7dc0a50a113c5b11971686971e4dea51e3e4e34841650ce2e6c",
+          "sw/workloads/p26-chip-pmu-check/pmu_check.elf": "5086a4429964fd10ca90dc8cd92c15d28207461c2830538c487fad12579decaf",
+          "sw/workloads/p26-chip-hello_world.json": "1574336218c16aacb45cc5f284a59fa732d4f1df68e55689976266c0d2985918",
+          "sw/workloads/p26-chip-pop-nan/pop-nan-chip.elf": "b1a6df82ad1626553a1936abe2a797effa845b425e79f525843e4cea37b51be2",
+          "sw/workloads/p26-chip-pmu-check.json": "9b819174e590075c71ace501f128602ceaf9e422247b115073038672b13fb8bc",
+          "sw/workloads/p26-chip-hello_world/hello_world.elf": "f0209ed123eaaa5dc8b5b405c61cc6e663504404bea135caa8f63d55bf9b74dc",
+          "sw/workloads/p26-chip-pop-nan.json": "b90ac5f3289ac56287b6d471e28d4bdbd9d6cd913bc4c3418bbb4a97d32f6e82"
+        },
+        "guest_dram": {
+          "base": 2147483648,
+          "capacity_bytes": 17179869184,
+          "evidence": "TL100 Golden Gate elaboration, build-rpmu-tethered-tl100.log: bring-up AXI memory [0x80000000, 0x480000000) and FASED MainMemory_1 16 GiB allocation."
+        }
+      },
+      "binaries": {},
+      "run": {
+        "wrapper": {"env": "MERLIN_EXT_ATLAS_TL100_WRAPPER"},
+        "region": "us-east-1",
+        "batch": 1,
+        "max_cycles": 2000000000,
+        "require_reported_identity": true,
+        "fesvr_step_size": 128
+      },
+      "remote": {
+        "hw_config": "penguin26_rpmu_tethered_tl100_frfcfs_f2",
+        "agfi": {"env": "MERLIN_EXT_ATLAS_TL100_AGFI"},
+        "host_mhz": 30.0
+      }
+    },
+    {
+      "name": "firesim-atlas",
+      "driver": "firesim",
+      "about": "FireSim on an AWS F2 FPGA, through the host's launch command, which owns launch and teardown. The target is bringup-chipyard's EE290SimConfigFast (EE290SimConfig without the Tacit trace path, which has no FireSim bridge) with FireSim's default bridges and tweaks.",
+      "unavailable": "no FPGA image has been built for the recipe in this option's build",
+      "sources": [
+        {
+          "name": "bringup-chipyard",
+          "repo": "https://github.com/ucb-ee194-tapeout/bringup-chipyard.git",
+          "commit": "245f2a9d203be685176cc01e26e28029c5593202"
+        },
+        {
+          "name": "atlas-npu",
+          "repo": "https://github.com/ucb-bar/atlas-npu.git",
+          "commit": "eee27e2113e832ea9678500b1f33fb89fc29d569",
+          "env": "MERLIN_EXT_ATLAS_CHIPYARD",
+          "path": "generators/atlas-npu"
+        },
+        {
+          "name": "firesim",
+          "repo": "https://github.com/firesim/firesim.git",
+          "commit": "da2a1cbcebbb96e21c551ebef513fd95a9d73403"
+        }
+      ],
+      "build": {
+        "hw_config": "firesim_atlas_ee290_shuttle_saturn_no_nic_l2_llc4mb_ddr3",
+        "platform": "f2",
+        "target_project": "firesim",
+        "design": "FireSim",
+        "target_config": "WithDefaultFireSimBridges_WithFireSimConfigTweaks_chipyard.EE290SimConfigFast",
+        "platform_config": "WithAutoILA_FRFCFS16GBQuadRankLLC4MB_BaseF2Config",
+        "fpga_frequency_mhz": 60,
+        "build_strategy": "TIMING",
+        "bit_builder_recipe": "bit-builder-recipes/f2.yaml"
+      },
+      "binaries": {},
+      "run": {
+        "region": "us-west-2",
+        "results": {"env": "MERLIN_EXT_FIRESIM_RESULTS"},
+        "batch": 3,
+        "max_cycles": 2000000000
+      },
+      "remote": null
+    }
+  ]
+}

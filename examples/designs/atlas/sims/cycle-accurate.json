@@ -1,0 +1,118 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "atlas",
+  "fidelity": "cycle-accurate",
+  "about": "The Atlas SoC RTL, cycle by cycle. verilator-atlas first: the full EE290SimConfig SoC (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu main. atlas-arc next: an arcilator model of AtlasCore alone, declared without a driver.",
+  "options": [
+    {
+      "name": "verilator-atlas",
+      "driver": "verilator",
+      "about": "The Verilator simulation of bringup-chipyard's EE290SimConfig test harness: one Shuttle core with the Saturn vector unit and the Atlas tile (atlas-npu main), the configuration atlas-npu's baremetal tests run on. Memory is SimDRAM's mm_magic (no +dramsim).",
+      "sources": [
+        {
+          "name": "bringup-chipyard",
+          "repo": "https://github.com/ucb-ee194-tapeout/bringup-chipyard.git",
+          "commit": "245f2a9d203be685176cc01e26e28029c5593202"
+        },
+        {
+          "name": "atlas-npu",
+          "repo": "https://github.com/ucb-bar/atlas-npu.git",
+          "commit": "eee27e2113e832ea9678500b1f33fb89fc29d569",
+          "env": "MERLIN_EXT_ATLAS_CHIPYARD",
+          "path": "generators/atlas-npu"
+        },
+        {
+          "name": "sp26-fp-units",
+          "repo": "https://github.com/ucb-ee194-tapeout/sp26-fp-units.git",
+          "commit": "9a0cc09c41ab918a3548580185f39cca8d559e0d"
+        },
+        {
+          "name": "fpEX",
+          "repo": "https://github.com/Sh-Anand/fpEX.git",
+          "commit": "ab0cf6f5b0690538f9ebb1d6af46f7caf97837d4",
+          "note": "Sh-Anand/fpEX is a public repository in its author's account. atlas-npu pins it as its dependencies/fpex submodule."
+        }
+      ],
+      "build": {
+        "config": "EE290SimConfig",
+        "harness": "chipyard.harness.TestHarness",
+        "atlas_npu": "bringup-chipyard pins atlas-npu 0079c054; this build checks out atlas-npu main eee27e2 in generators/atlas-npu (src/ and chipyard/ are identical between the two)",
+        "firrtl_sha256": "18038908020e027cf29b4972df20fabd8035ec67e36541205fdb65f3035d18da",
+        "verilator": "5.022",
+        "firtool": "1.75.0",
+        "toolchain": "chipyard-1.14.0 conda env, read-only",
+        "recipe": "make -C sims/verilator CONFIG=EE290SimConfig",
+        "memory_model": "mm_magic"
+      },
+      "binaries": {
+        "simulator": {
+          "env": "MERLIN_ATLAS_VERILATOR",
+          "path": "",
+          "or": [
+            {
+              "env": "MERLIN_EXT_ATLAS_CHIPYARD",
+              "path": "sims/verilator/simulator-chipyard.harness-EE290SimConfig"
+            }
+          ],
+          "sha256": "8975ed805953a55c1b0696487a88c38509c037ebb8fee4fb929b0504d5e37175"
+        }
+      },
+      "run": {
+        "concurrency": 4,
+        "cpus": 1,
+        "args": [
+          "+permissive",
+          "+max-cycles=200000000",
+          "+loadmem={elf}",
+          "+permissive-off",
+          "{elf}"
+        ]
+      },
+      "remote": null
+    },
+    {
+      "name": "atlas-arc",
+      "driver": null,
+      "about": "A circt-arc (arcilator) model of AtlasCore: libatlas_model.so with its AtlasCore_model.h. The option's build names the elaboration and the tool versions.",
+      "sources": [
+        {
+          "name": "atlas-npu",
+          "repo": "https://github.com/ucb-bar/atlas-npu.git",
+          "commit": "0079c0541111197741a231c002e3843fa6f545b2"
+        },
+        {
+          "name": "sp26-fp-units",
+          "repo": "https://github.com/ucb-ee194-tapeout/sp26-fp-units.git",
+          "commit": "9a0cc09c41ab918a3548580185f39cca8d559e0d"
+        },
+        {
+          "name": "fpEX",
+          "repo": "https://github.com/Sh-Anand/fpEX.git",
+          "commit": "ab0cf6f5b0690538f9ebb1d6af46f7caf97837d4",
+          "note": "Sh-Anand/fpEX is a public repository in its author's account. atlas-npu pins it as its dependencies/fpex submodule."
+        }
+      ],
+      "build": {
+        "elaboration": "fresh elaboration 5a0e200a (not the pinned gold dialect d0b4135a)",
+        "chisel": "6.7.0",
+        "firtool": "1.75",
+        "circt": "267e183e0 (circt-verilog -DSYNTHESIS, arcilator)",
+        "recipe": "$MERLIN_EXT_ATLAS_ARC/build_arc.sh; see its README.md"
+      },
+      "binaries": {
+        "model": {
+          "env": "MERLIN_EXT_ATLAS_ARC",
+          "path": "mlc-overlay/runs/circt-arc/atlas/native_run/libatlas_model.so",
+          "sha256": "49e61c0822ce35fdeadcaff082b7b2f7e9fdbab1364792498580e95d841c77c5"
+        },
+        "header": {
+          "env": "MERLIN_EXT_ATLAS_ARC",
+          "path": "mlc-overlay/runs/circt-arc/atlas/native_run/AtlasCore_model.h",
+          "sha256": "c4d9da7917994f658e559f74b99130a95046730f9b231065230af186461a2f0a"
+        }
+      },
+      "run": {},
+      "remote": null
+    }
+  ]
+}

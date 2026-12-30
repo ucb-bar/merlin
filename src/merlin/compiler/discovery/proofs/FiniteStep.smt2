@@ -1,0 +1,28 @@
+(set-logic QF_FPBV)
+(define-fun high () (_ BitVec 4) #xf)
+(declare-const acc (_ FloatingPoint 8 8))
+(declare-const a (_ BitVec 8))
+(declare-const b (_ BitVec 8))
+(define-fun exponent ((x (_ BitVec 8))) (_ BitVec 4) ((_ extract 6 3) x))
+(define-fun admitted ((x (_ BitVec 8))) Bool
+  (or (= ((_ extract 6 0) x) #b0000000)
+      (and (bvuge (exponent x) #x1) (bvule (exponent x) high)
+           (not (= ((_ extract 6 0) x) #b1111111)))))
+; Rebase finite E4M3FN normals from bias 7 to 127, preserving both zero signs.
+(define-fun decode ((x (_ BitVec 8))) Float32
+  (fp ((_ extract 7 7) x)
+      (ite (= (exponent x) #x0) #x00 (bvadd #x78 ((_ zero_extend 4) (exponent x))))
+      (concat ((_ extract 2 0) x) (_ bv0 20))))
+(assert (and (not (fp.isNaN acc)) (not (fp.isInfinite acc)) (admitted a) (admitted b)))
+(define-fun lhs () Float32 (decode a))
+(define-fun rhs () Float32 (decode b))
+(define-fun product () Float32 (fp.mul RNE lhs rhs))
+(define-fun raw () (_ FloatingPoint 8 8) ((_ to_fp 8 8) RNE product))
+(define-fun host () (_ FloatingPoint 8 8) ((_ to_fp 8 8) RNE (fp.add RNE ((_ to_fp 8 24) RNE acc) product)))
+(define-fun tile () (_ FloatingPoint 8 8) (fp.add RNE acc raw))
+; A positive-zero seed is preserved whenever the exact result is zero.
+(assert (or (not (= product ((_ to_fp 8 24) RNE raw)))
+            (not (= host tile))
+            (fp.isInfinite tile)
+            (and (not (= acc (_ -zero 8 8))) (= tile (_ -zero 8 8)))))
+(check-sat)

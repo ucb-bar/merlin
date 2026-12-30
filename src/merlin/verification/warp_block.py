@@ -1,0 +1,235 @@
+"""Observed warp issue order and fixed-participant blocking barriers."""
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from merlin.contracts.hardware.components import System
+from merlin.contracts.hardware.divergence import Rendezvous
+from merlin.contracts.isa.collective import LocalBarrier
+from merlin.contracts.isa.encoding import decode, encode
+from merlin.contracts.isa.lane_memory import LaneFence
+from merlin.contracts.isa.policy import require_form
+from merlin.contracts.model import Design
+
+from .lane_registers import LaneRegisters, LaneUpdate
+from .visibility import PrivateView, Visibility
+from .warp_control import ControlStep, WarpTrace
+from .warp_fences import Fence, FenceQueue
+from .warp_memory import Access, WarpMemory
+
+
+@dataclass(frozen=True)
+class Arrival:
+    index: int
+    generation: int
+    pending: tuple[str, ...]
+    waiting: frozenset[int]
+    released: frozenset[int]
+
+
+class WarpBlock:
+    """One barrier namespace. Specify the participants of each collective at launch.
+
+    Only whole, reconverged launch masks qualify. A held arrival must retry
+    the same instruction. Ready signals are observed inputs to the drain rule.
+    A uniform cluster launch numbers warps in core-major order and shares
+    one counter and generation for each physical context and slot.
+    """
+
+    def __init__(self, design: Design, masks: Sequence[int], *, cluster: System | None = None,
+                 visibility: Visibility | None = None):
+        self._memory = WarpMemory(design)
+        limits = self._memory.warp.block
+        if limits is None:
+            raise ValueError("undeclared block limits")
+        self.cores: tuple[str, ...] = ("core",)
+        self._collective: str | None = None
+        if cluster is not None:
+            if not cluster.fabric or not cluster.fabric.collective:
+                raise ValueError("missing cluster collective profile")
+            issuer = cluster.component(cluster.fabric.issuer)
+            self._collective = cluster.fabric.collective.instruction
+            if not issuer.implements(design):
+                raise ValueError("wrong cluster issuer")
+            self.cores = tuple(core.name for core in cluster.cores if issuer in core.components)
+            if not self.cores or limits.barrier_scope != "cluster":
+                raise ValueError("expected cluster-scoped barrier counters")
+        self.warps_per_core, tail = divmod(len(masks), len(self.cores))
+        if tail:
+            raise ValueError("expected a uniform warp count on each core")
+        limits.check(self.warps_per_core)
+        self.limits = limits
+        self.masks = tuple(masks)
+        if not all(masks):
+            raise ValueError("expected nonempty launch masks")
+        self.warps = tuple(WarpTrace(LaneRegisters(design), m) for m in masks)
+        self._slots: dict[tuple[int, int], Rendezvous] = {}
+        self._history: dict[tuple[int, int], int] = {}
+        self._sources: dict[tuple[int, int], str] = {}
+        self._held: dict[int, tuple[int, int, int]] = {}
+        self._barriers = {m["id"]: (LocalBarrier.read(m), m) for m in self._memory.modes if "local_barrier" in m}
+        self._fences = {m["id"]: LaneFence.read(m) for m in self._memory.modes
+                        if "lane_fence" in m and m.get("availability", "available") == "available"}
+        self.views: tuple[PrivateView, ...] = ()
+        if visibility:
+            spaces = {binding.rule.space for binding in self._memory.bindings.values()}
+            names = {s.name for s in spaces} | {w.name for s in spaces for w in s.windows if not w.volatile}
+            if not visibility.spaces <= names:
+                raise ValueError("undeclared private memory space")
+            self._memory.data = visibility.data
+            self.views = tuple(PrivateView(visibility) for _ in self.cores)
+        self.fences = tuple(FenceQueue(core, view=self.views[core] if self.views else None)
+                            for core in range(len(self.cores)))
+
+    @property
+    def data(self) -> dict[tuple[str, int], int]:
+        return self._memory.data
+
+    def bind(self, context: int, slot: int, participants: tuple[int, ...]) -> None:
+        if type(context) is not int or not 0 <= context < self.limits.max_warps:
+            raise ValueError("invalid context")
+        if self._collective and context >= self._barriers[self._collective][0].contexts:
+            raise ValueError("context aliases another cluster barrier")
+        state = self.limits.barrier(self.warps_per_core, slot, participants, cores=len(self.cores))
+        if (context, slot) in self._slots:
+            raise ValueError("retire the existing context before reusing its slots")
+        if any(other != context and not state.participants.isdisjoint(group.participants)
+               for (other, _), group in self._slots.items()):
+            raise ValueError("warp already bound to another context")
+        state.phase = self._history.get((context, slot), 0)
+        self._slots[context, slot] = state
+
+    def retire(self, context: int) -> None:
+        keys = [key for key in self._slots if key[0] == context]
+        if type(context) is not int or not keys or any(c == context for c, _, _ in self._held.values()):
+            raise ValueError("missing context or outstanding arrival")
+        for key in keys:
+            self._slots[key].finish()
+        for key in keys:
+            self._history[key] = self._slots.pop(key).phase
+            self._sources.pop(key, None)
+
+    @property
+    def waiting(self) -> frozenset[int]:
+        blocked = frozenset(w for state in self._slots.values() for w in state.waiting)
+        return blocked.union(*(q.blocked for q in self.fences))
+
+    def _running(self, wid: int) -> WarpTrace:
+        if type(wid) is not int or not 0 <= wid < len(self.warps):
+            raise ValueError("unknown warp")
+        if any(wid in barrier.waiting for barrier in self._slots.values()):
+            raise ValueError("warp is waiting at a barrier")
+        if wid in self.fences[wid // self.warps_per_core].blocked:
+            raise ValueError("warp has an outstanding fence")
+        return self.warps[wid]
+
+    def _check(self, wid: int, context: int, slot: int) -> Rendezvous:
+        warp = self._running(wid)
+        warp.finish()
+        if warp.active != self.masks[wid]:
+            raise ValueError("partial launch mask cannot establish full participation")
+        if type(context) is not int or type(slot) is not int:
+            raise ValueError("expected integer context and slot")
+        state = self._slots.get((context, slot))
+        if state is None or wid not in state.participants:
+            raise ValueError("unbound barrier or unexpected warp")
+        return state
+
+    def arrive(self, wid: int, context: int, slot: int, generation: int) -> Arrival:
+        """Observe a completed runtime arrival, separate from an encoded synchronization instruction."""
+        if wid in self._held:
+            raise ValueError("outstanding encoded barrier")
+        state = self._check(wid, context, slot)
+        return self._advance(wid, context, slot, state, generation, "runtime")
+
+    def _advance(self, wid: int, context: int, slot: int, state: Rendezvous, generation: int, source: str) -> Arrival:
+        if self._sources.get((context, slot), source) != source:
+            raise ValueError("cannot mix runtime and encoded arrivals at a bound slot")
+        released = state.arrive(wid, generation)
+        self._sources[context, slot] = source
+        return Arrival(context * self.limits.barrier_ids + slot, state.phase, (), frozenset(state.waiting),
+                       state.participants if released else frozenset())
+
+    def barrier(self, wid: int, word: int, *, ready: Mapping[str, bool], generation: int | None = None) -> Arrival:
+        warp = self._running(wid)
+        cpu = warp.cpu
+        name, fields = decode(cpu.modes, word)
+        require_form(cpu.rules, name)
+        encode(cpu.modes, name, fields)
+        if name not in self._barriers:
+            raise ValueError("expected an available local blocking barrier")
+        if self._collective and name != self._collective:
+            raise ValueError("expected the selected cluster barrier instruction")
+        rule, mode = self._barriers[name]
+        if mode.get("availability", "available") != "available":
+            raise ValueError("unavailable barrier")
+        if ready.keys() != set(rule.drains) or any(type(v) is not bool for v in ready.values()):
+            raise ValueError("incomplete or unknown barrier drain inputs")
+        lane = cpu.warp.leader_index(warp.active)
+
+        def read(field: str) -> int:
+            port, = (p for p in mode["register_operands"] if p["field"] == field)
+            if not fields[field] and port["hardwired_zero"]:
+                return 0
+            values = cpu.registers.get((port["register_file"], fields[field]), ())
+            value = values[lane] if len(values) == cpu.warp.width else None
+            if type(value) is not int or not 0 <= value < (1 << cpu.xlen):
+                raise ValueError(f"missing leader value for {field}")
+            return value
+
+        context, slot = rule.indices(read(rule.selector), self.limits, cpu.xlen)
+        state = self._check(wid, context, slot)
+        if generation is not None and (type(generation) is not int or generation != state.phase):
+            raise ValueError("unexpected barrier phase")
+        if read(rule.count) != len(state.participants):
+            raise ValueError("arrival count differs from launch participants")
+        request = (context, slot, word)
+        if self._held.get(wid, request) != request:
+            raise ValueError("changed outstanding arrival")
+        pending = tuple(key for key in rule.drains if not ready[key])
+        if self._sources.get((context, slot), "encoded") != "encoded":
+            raise ValueError("cannot mix runtime and encoded arrivals at a bound slot")
+        if pending:
+            self._sources[context, slot] = "encoded"
+            self._held[wid] = request
+            return Arrival(context * self.limits.barrier_ids + slot, state.phase, pending,
+                           frozenset(state.waiting), frozenset())
+        self._held.pop(wid, None)
+        return self._advance(wid, context, slot, state, state.phase, "encoded")
+
+    def issue(self, wid: int, word: int, pc: int) -> LaneUpdate | ControlStep | tuple[Access, ...] | Fence:
+        warp = self._running(wid)
+        if type(pc) is not int or not 0 <= pc < 1 << warp.cpu.xlen:
+            raise ValueError("expected a byte address")
+        if wid in self._held:
+            raise ValueError("barrier still draining")
+        name, fields = decode(warp.cpu.modes, word)
+        if name in self._fences:
+            require_form(warp.cpu.rules, name)
+            if word != encode(warp.cpu.modes, name, fields) or not warp.active:
+                raise ValueError("expected a canonical fence from an active warp")
+            request = Fence(wid, pc, name, self._fences[name].resolve(fields))
+            self.fences[wid // self.warps_per_core].accept(request)
+            return request
+        if name in self._memory.bindings:
+            if self.views:
+                view = self.views[wid // self.warps_per_core]
+                return self._memory.transfer(warp.cpu, warp.active, word, view=view)
+            if len(self.cores) > 1:
+                raise ValueError("cross-core transfers require explicit visibility evidence")
+            return self._memory.step(warp, word)
+        if name in self._barriers:
+            raise ValueError("barrier requires observed drain inputs")
+        return warp.issue(word, pc)
+
+    def finish(self) -> None:
+        if self._held:
+            raise ValueError("unfinished barrier drain")
+        for view in self.views:
+            view.finish()
+        for queue in self.fences:
+            queue.finish()
+        for state in self._slots.values():
+            state.finish()
+        for warp in self.warps:
+            warp.finish()

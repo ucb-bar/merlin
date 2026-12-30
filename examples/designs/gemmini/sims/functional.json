@@ -1,0 +1,65 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "gemmini",
+  "fidelity": "functional",
+  "about": "The ISA's semantics only: every output checked, no timing. The cycle count is Spike's instruction-retirement count, not a measurement. Gemmini commands execute at once, so a race the RTL can lose (such as returning before the final fence) still passes here.",
+  "options": [
+    {
+      "name": "spike",
+      "driver": "spike",
+      "about": "Spike from the chipyard toolchain, with Gemmini's functional model (libgemmini.so) from the spike-timing install loaded as an extension when it is installed. That libgemmini is upstream ea8f7ed7 with one change: it decodes local addresses as the RTL's LocalAddr does (rows from the data field only; an address is the no-op only when its accumulator, accumulate, read-full and garbage bits and every data bit are set), so it accepts the address forms the RTL accepts, such as 0xE0007FFF. Cycles are not a timing measurement.",
+      "sources": [
+        {
+          "name": "chipyard",
+          "repo": "https://github.com/ucb-bar/chipyard.git",
+          "commit": "0acc1e1de2d3284bcd4d876956932a013ffe1949",
+          "env": "MERLIN_EXT_CHIPYARD"
+        },
+        {
+          "name": "riscv-isa-sim",
+          "repo": "https://github.com/riscv-software-src/riscv-isa-sim.git",
+          "commit": "9c190a07c6838f6392bafa4ad83acea462c7f759",
+          "env": "MERLIN_EXT_CHIPYARD",
+          "path": "toolchains/riscv-tools/riscv-isa-sim"
+        },
+        {
+          "name": "gemmini",
+          "repo": "https://github.com/ucb-bar/gemmini.git",
+          "commit": "8c3f9923a44a2fe2c7930587be297d6d4f8c09ca",
+          "env": "MERLIN_EXT_CHIPYARD",
+          "path": "generators/gemmini"
+        },
+        {
+          "name": "spike-timing",
+          "repo": "https://github.com/copparihollmann/riscv-isa-sim-gemmini.git",
+          "commit": "3180120cae239e89ad61e6a30402178e7e146ce5",
+          "path": "examples/gemmini/libgemmini",
+          "note": "copparihollmann/riscv-isa-sim-gemmini is a public fork of riscv-software-src/riscv-isa-sim. It adds a timing model that prices every executed instruction and each Gemmini command, and a libgemmini that decodes local addresses as the RTL does."
+        }
+      ],
+      "build": {
+        "installed_by": "chipyard build-setup (riscv-tools in .conda-env)",
+        "extension": "libgemmini.so built by spike-timing's examples/gemmini/build.py from its vendored libgemmini (ucb-bar/libgemmini ea8f7ed7 plus the RTL local-address decode)"
+      },
+      "binaries": {
+        "spike": {
+          "env": "MERLIN_EXT_CHIPYARD",
+          "path": ".conda-env/riscv-tools/bin/spike",
+          "sha256": "437f312a1be92e0876a671a95f6863c34040c59e244f2e8092f43041dd498eff"
+        },
+        "extension": {
+          "env": "MERLIN_EXT_SPIKE_TIMING",
+          "path": "libgemmini.so",
+          "optional": true,
+          "sha256": "1c285672022b4995be5c87330e7ee2eec3e83eeb576bd9baf5069416d8680587"
+        }
+      },
+      "run": {
+        "extension": "gemmini",
+        "isa": "rv64imafdcb_zicsr_zifencei_zihpm_zfh_zba_zbb_zbs_zicntr",
+        "memory": "-m0x80000000:0x400000000"
+      },
+      "remote": null
+    }
+  ]
+}

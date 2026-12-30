@@ -1,0 +1,11 @@
+# Add the generated dialect, placed IR, frontend and host runtime.
+experiment: levels
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 2, run: framework, feedback_level: performance}
+cpu_budget: 15
+authoring_seconds: 1800
+repeats: 1
+output: {version: 3}

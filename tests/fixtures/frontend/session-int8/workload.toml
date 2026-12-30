@@ -1,0 +1,11 @@
+schema = "m2m.workload"
+name = "tiny_session"
+description = "Two bound programs and one without contractions, for session capture tests"
+entry = "model:build"
+seed = 5
+
+[params]
+width = 8
+
+[environment]
+cpu_capability = "default"

@@ -1,0 +1,278 @@
+"""Parse linalg-on-tensors MLIR (model2MLIR output) and inventory its matmuls.
+
+xDSL's linalg parser rejects the parenthesized multi-result form
+``} -> (tensor<...>, tensor<...>)`` that MLIR prints for a multi-result ``linalg.generic``;
+:func:`strip_paren_results` normalizes it before parsing. A section file from model2MLIR
+may reference a value it does not define, so parse the whole program, not its sections.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+
+def strip_paren_results(text: str) -> str:
+    """Drop the parentheses from a multi-result ``linalg`` region terminator.
+
+    MLIR prints a multi-result ``linalg.generic`` as::
+
+        } -> (tensor<1x32xf32>, tensor<1x32xi64>)
+
+    and the linalg custom syntax of the pinned xDSL rejects the parenthesized form
+    (``Expected '->'``). So the
+    parens are removed BEFORE the parse; this repair is what makes the module parseable at
+    all, which is why it is textual.
+
+    Scanned structurally: a ``}``, optional whitespace, ``->``, optional whitespace, then a
+    parenthesized group holding no further parentheses. Anything else is left verbatim —
+    in particular a nested-paren type list is NOT something this normalizer understands, so
+    it reaches the parser unchanged and fails there loudly instead of being mangled here.
+    """
+    out: list[str] = []
+    i = 0
+    while True:
+        brace = text.find("}", i)
+        if brace < 0:
+            out.append(text[i:])
+            return "".join(out)
+        k = brace + 1
+        while k < len(text) and text[k].isspace():
+            k += 1
+        if text[k : k + 2] == "->":
+            k += 2
+            while k < len(text) and text[k].isspace():
+                k += 1
+        else:
+            k = -1
+        if k < 0 or k >= len(text) or text[k] != "(":
+            out.append(text[i : brace + 1])  # not a `} -> (...)` terminator
+            i = brace + 1
+            continue
+        close = k + 1
+        while close < len(text) and text[close] not in "()":
+            close += 1
+        if close >= len(text) or text[close] != ")" or close == k + 1:
+            out.append(text[i : brace + 1])  # unbalanced / nested / empty — leave alone
+            i = brace + 1
+            continue
+        out.append(text[i:k])  # `} -> ` verbatim, whitespace included
+        out.append(text[k + 1 : close])  # the result-type list, parens dropped
+        i = close + 1
+
+
+def layout_to_buffer_type():
+    """The explicit ranked/unranked tensor-to-buffer type relation.
+
+    MLIR permits memref layouts here: shape and element type must match the
+    tensor, while access and aliasing remain independent bufferization promises.
+    xDSL's inverse tensor constraint currently infers an identity memref layout.
+    This owned definition retains type verification without that inference.
+    """
+    return next(op for op in layout_bufferization_dialect().operations if op.name == "bufferization.to_buffer")
+
+
+@cache
+def layout_bufferization_dialect():
+    """Return upstream bufferization with one layout-capable checked operation."""
+    from xdsl.dialects import bufferization, builtin
+    from xdsl.ir import Dialect
+    from xdsl.irdl import (
+        IRDLOperation,
+        irdl_op_definition,
+        operand_def,
+        opt_prop_def,
+        result_def,
+    )
+    from xdsl.utils.exceptions import VerifyException
+
+    @irdl_op_definition
+    class LayoutToBufferOp(IRDLOperation):
+        name = "bufferization.to_buffer"
+        tensor = operand_def(builtin.TensorType | builtin.UnrankedTensorType)
+        memref = result_def(builtin.MemRefType | builtin.UnrankedMemRefType)
+        read_only = opt_prop_def(builtin.UnitAttr)
+        assembly_format = "$tensor (`read_only` $read_only^)? `:` attr-dict type($tensor) `to` type($memref)"
+
+        def verify_(self):
+            source, result = self.tensor.type, self.memref.type
+            if (
+                isinstance(source, builtin.TensorType) != isinstance(result, builtin.MemRefType)
+                or source.element_type != result.element_type
+            ):
+                raise VerifyException("to_buffer requires matching tensor/buffer rank and element type")
+            if isinstance(source, builtin.TensorType) and source.get_shape() != result.get_shape():
+                raise VerifyException("to_buffer requires identical tensor/buffer shapes")
+            if (
+                isinstance(result, builtin.MemRefType)
+                and isinstance(result.layout, builtin.StridedLayoutAttr)
+                and len(result.layout.strides) != len(result.get_shape())
+            ):
+                raise VerifyException("to_buffer strided layout must retain every ranked dimension")
+
+    return Dialect(
+        "bufferization",
+        [LayoutToBufferOp if op is bufferization.ToBufferOp else op for op in bufferization.Bufferization.operations],
+        list(bufferization.Bufferization.attributes),
+    )
+
+
+def make_context():
+    """A permissive context for tensor sources and prepared bufferized writers."""
+    from xdsl.context import Context
+    from xdsl.dialects.arith import Arith
+    from xdsl.dialects.builtin import Builtin
+    from xdsl.dialects.cf import Cf
+    from xdsl.dialects.func import Func
+    from xdsl.dialects.math import Math
+    from xdsl.dialects.memref import MemRef
+    from xdsl.dialects.scf import Scf
+    from xdsl.dialects.tensor import Tensor
+
+    from merlin.compiler.dialects.xdsl_context import linalg_dialect
+
+    ctx = Context(allow_unregistered=True)
+    for d in (Builtin, Func, Arith, linalg_dialect(), Tensor, Scf, Math, Cf, MemRef, layout_bufferization_dialect()):
+        ctx.load_dialect(d)
+    return ctx
+
+
+def parse_mlir_text(text: str, ctx=None):
+    """Parse linalg-on-tensors MLIR text into an xDSL module.
+
+    ``ctx`` lets a caller supply a context that loads extra dialects; it defaults to the
+    permissive :func:`make_context`.
+    """
+    from merlin.compiler.ir.xdsl_io import DenseFloatParser
+
+    text = strip_paren_results(text)
+    return DenseFloatParser(ctx or make_context(), text).parse_module()
+
+
+def parse_mlir_file(path: str | Path, ctx=None, *, source_text: str | None = None):
+    """Parse an MLIR file, in whichever form it was printed.
+
+    ``source_text`` optionally supplies an already captured snapshot of the file; the path
+    then only names it in diagnostics.
+
+    xDSL parses the operations it implements in custom form and everything else in MLIR's
+    generic form, so a file that the MLIR tools printed in custom form can fail a direct parse.
+    Only then is the text reprinted in generic form and parsed again: a file that parses
+    directly takes one path, with no extra subprocess. A failure of the second attempt is
+    raised, never turned into an empty module.
+    """
+    from xdsl.utils.exceptions import ParseError
+
+    text = Path(path).read_text(encoding="utf-8") if source_text is None else source_text
+    try:
+        return parse_mlir_text(text, ctx=ctx)
+    except ParseError:
+        from merlin.compiler.frontend.ir import generic_form
+
+        return parse_mlir_text(generic_form(text), ctx=ctx)
+
+
+def load_manifest(path: str | Path) -> dict[int, dict[str, Any]]:
+    """safetensors manifest: func-arg index -> {weight, kind, dtype, shape}."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    return {int(k): v for k, v in raw.items()}
+
+
+@dataclass
+class MatmulRecord:
+    """One matmul-family op found in the module."""
+
+    kind: str  # e.g. "linalg.matmul"
+    m: int | None
+    k: int | None
+    n: int | None
+    lhs_shape: tuple[int, ...]
+    rhs_shape: tuple[int, ...]
+    dtype: str
+    weight_arg_index: int | None  # func-arg index the RHS traces back to (if any)
+    weight_name: str | None  # resolved via the safetensors manifest
+    prov: dict[str, str] = field(default_factory=dict)
+
+
+def _shape(t) -> tuple[int, ...]:
+    from xdsl.dialects.builtin import TensorType
+
+    return tuple(t.get_shape()) if isinstance(t, TensorType) else ()
+
+
+def _dtype(t) -> str:
+    from xdsl.dialects.builtin import TensorType
+
+    return str(t.element_type) if isinstance(t, TensorType) else str(t)
+
+
+def _prov(op) -> dict[str, str]:
+    from xdsl.dialects.builtin import StringAttr
+
+    out = {}
+    for table in (op.attributes, getattr(op, "properties", {}) or {}):
+        for key, val in table.items():
+            if key.startswith("prov.") and isinstance(val, StringAttr):
+                out[key] = val.data
+    return out
+
+
+def _trace_to_func_arg(value, func_args) -> int | None:
+    """Follow simple view/layout chains (transpose, reshape, cast) to a func arg."""
+    from xdsl.ir import BlockArgument
+
+    seen = 0
+    while seen < 32:
+        seen += 1
+        if isinstance(value, BlockArgument):
+            return func_args.index(value) if value in func_args else None
+        owner = value.owner
+        name = getattr(owner, "name", "")
+        if name in ("tensor.expand_shape", "tensor.collapse_shape", "tensor.cast"):
+            value = owner.operands[0]
+        elif name == "linalg.transpose":
+            value = owner.inputs[0]
+        else:
+            return None
+    return None
+
+
+def matmul_inventory(module, manifest: dict[int, dict[str, Any]] | None = None) -> list[MatmulRecord]:
+    """All linalg matmul-family ops, with weights resolved through the manifest."""
+    fns = [op for op in module.walk() if op.name == "func.func"]
+    if not fns:
+        return []
+    func_args = list(fns[0].body.blocks[0].args)
+
+    records: list[MatmulRecord] = []
+    for op in module.walk():
+        if op.name not in ("linalg.matmul", "linalg.batch_matmul", "linalg.quantized_matmul"):
+            continue
+        lhs, rhs = op.inputs[0], op.inputs[1]
+        ls, rs = _shape(lhs.type), _shape(rhs.type)
+        m = k = n = None
+        if len(ls) == 2 and len(rs) == 2:
+            m, k = ls
+            _, n = rs
+        idx = _trace_to_func_arg(rhs, func_args)
+        name = None
+        if idx is not None and manifest and idx in manifest:
+            name = manifest[idx].get("weight")
+        records.append(
+            MatmulRecord(
+                kind=op.name,
+                m=m,
+                k=k,
+                n=n,
+                lhs_shape=ls,
+                rhs_shape=rs,
+                dtype=_dtype(rhs.type),
+                weight_arg_index=idx,
+                weight_name=name,
+                prov=_prov(op),
+            )
+        )
+    return records

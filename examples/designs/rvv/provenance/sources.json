@@ -1,0 +1,24 @@
+{
+  "public_format": "merlin.design",
+  "status": "Integer vector operation and configuration probes with ELEN 64. Reserved encodings do not confer compiler permission.",
+  "sources": {
+    "spike-timing": {
+      "url": "https://github.com/copparihollmann/riscv-isa-sim-gemmini",
+      "revision": "3180120cae239e89ad61e6a30402178e7e146ce5",
+      "sha256": {
+        "riscv/vector_unit.cc": "8623f9f248d8c2b87983e044d562b4c29f64221879c69d197deb9fd6cddcc41b",
+        "riscv/decode_macros.h": "f268a306506773f408b734f06898ec7fc2267b820aefe9bfb5780292d8ff970a",
+        "riscv/v_ext_macros.h": "cfeaaf1709f0be162cdd20c1b608aa30198c6c139216b4f8bb2f518b64675d37",
+        "riscv/insns/vsetvl.h": "c06a90d9111809f5f59861e5825c67aeecd3a3206f546a54672b5ccae1535a7a",
+        "riscv/insns/vsetvli.h": "6e13458c34e6538aeb630258c5eb8d33c62d29d967f4959f059c35cb5eab2f08",
+        "riscv/insns/vsetivli.h": "7acb08a3ae8dbdfd829673aed66835a016511dafd9efc7166cc40b9a499e7666",
+        "riscv/insns/vadd_vv.h": "b152a098e0774b29a965c7e66bdfb411563288d29a463ac26996bca6c3db9d9c",
+        "riscv/insns/vsext_vf4.h": "70606df6ba13181483f9fb5207592b49784808de07b3fa824b47da5e70850f02"
+      }
+    }
+  },
+  "witness_executable": {
+    "variable": "MERLIN_TEST_VECTOR_SPIKE",
+    "sha256": "38d64c2d1be50125556c02e0a1bb582eca7cbfaf0274cbb1973b4d351fffbaf0"
+  }
+}

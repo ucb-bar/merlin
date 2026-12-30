@@ -1,0 +1,94 @@
+{
+  "status": "Standalone Gemmini compiler declarations.",
+  "notices": [
+    "LICENSE"
+  ],
+  "public_format": "merlin.design",
+  "sources": {
+    "read_selection": {
+      "url": "https://github.com/ucb-bar/gemmini",
+      "revision": "8c3f9923a44a2fe2c7930587be297d6d4f8c09ca",
+      "sha256": {
+        "src/main/scala/gemmini/Util.scala": "e57a938f1d6a417d558ac7018ec34ce48e0cf0678c6dfd4ddca6c51fefbce20b",
+        "src/main/scala/gemmini/DMA.scala": "db6d9d61f8794f6d60508c5844a2b287ffab0cd795a662b84b970dd9615e5dc1",
+        "src/main/scala/gemmini/Scratchpad.scala": "e4d3a12c700fe9edaf5c2ce2f283ec5233a98bd103fb04054160e8097cb89a4f",
+        "src/main/scala/gemmini/Configs.scala": "178c21ac741c89c08158efa71fb34da35d27b75bd50bde5116a5e19178f8391b",
+        "src/main/scala/gemmini/GemminiConfigs.scala": "7294a082a1df4ae7aa7d81adc5bde75b7d5118683c083f6a4b998c9ce64d102e"
+      }
+    },
+    "accumulator_scale_and_relu": "gemmini-refactored@9c6dfe8d, src/gemmini/conversion/from_interface.py; gemmini-rocc-tests/include/gemmini_params.h ACC_SCALE",
+    "evaluation": {
+      "url": "https://github.com/ucb-bar/merlin",
+      "revision": "e7df771e8d21a51d4a21a6eeaa50c1baa17a0006",
+      "manifest": "examples/gemmini/numerics/MANIFEST.json",
+      "selection": "examples/gemmini/numerics/sources.yaml",
+      "recipes": "examples/gemmini/protocol/recipes",
+      "selection_note": "Historical context only. The YAML at this revision differs from the sources_sha256 recorded in the evaluation manifest."
+    },
+    "status": "Executable accumulator exits and workload bindings extend the original shared description.",
+    "controller_rtl": {
+      "url": "https://github.com/ucb-bar/gemmini",
+      "revision": "8c3f9923a44a2fe2c7930587be297d6d4f8c09ca",
+      "configuration": "GemminiRocketConfig",
+      "sha256": {
+        "Arbiter2_TLBundleAWithInfo.sv": "62dbd81d9da0963249dd846de46c3508e0319d376ca5fd98599a23d0a241520c",
+        "Arbiter5_RoCCCommand.sv": "a6a156013ee057c6b31d3d5cd201aea0e96558b9bf874b8c3a86ef3cd423eddb",
+        "BeatMerger.sv": "6a7bccd79aba212b7501286075156de4ae05fd7738571cd8c508c064fb5654b4",
+        "DMACommandTracker.sv": "25b4b2dfdddfdfc68535db855609d34a9e95bd0a5cf77a057379aeb4b3f7697d",
+        "INToRecFN_i8_e8_s24.sv": "4eee215686ac58d1ce827e83271519ae8d752ad6c850efe029d44510faa42794",
+        "LoadController.sv": "5a050b894e50507f3ea0035417812d63591152f0024e78e3f41241fe95de947d",
+        "LoopConv.sv": "f45c756b9638ab93f394dbb2ead98a718bfb6c6659579dbfef1f5df3225fcba6",
+        "LoopConvExecute.sv": "2134afcf2acb97126e7d507ea214890d2513a5f4ed180b158cf8e3e9dea2919a",
+        "LoopConvLdBias.sv": "54f6844d0056e79159e9c78eec7163d7d1ee5a2d2ddedadcd82af3bb09e9ae75",
+        "LoopConvLdInput.sv": "71b78f952c078215056446cee08b77df7f8cadf326e6f6b80a650cb28cb9d925",
+        "LoopConvLdWeight.sv": "e223c13e303d303ab7e613895395a7c9e5f96abdf5a84851386610ce51813408",
+        "LoopConvSt.sv": "ab76808b8035cbdce87fd30c432d9ca585a1a2721c51be309ea5066c6c22e437",
+        "LoopMatmul.sv": "6cf9f254ae577d91ba6145348a303dc9c3e0dad0331258f0a087f7500e5ee90f",
+        "LoopMatmulExecute.sv": "22c127b6d9439193885b8546e642d81e829ad32ab08e14ff5ac77472900bdf7a",
+        "LoopMatmulLdA.sv": "a033851a2c96da720431429ead011dadaac65fabe6da7143734f24eb30690484",
+        "LoopMatmulLdB.sv": "53df9a754ff65b0c4293633aa187c6c05480c7c3cc87b75ed689929656d0b550",
+        "LoopMatmulLdD.sv": "d126cb55a0bc0d3cad9d8b0efc566e85c33fca5897bd758b188e33cd8fbdb479",
+        "LoopMatmulStC.sv": "c8503089367c73a21d1576b7051acf3417eccfe75ed8c28b2410c9eca197db93",
+        "LoopMatmulStCSpad.sv": "cf2df11e1627f5f1ce5f248f3af6469ba6eb3eae9a01497d012b2905e55b8aa2",
+        "MulAddRecFNToRaw_postMul_e8_s24.sv": "a6f86e56fd5f2f3435a1be82cbc92fdbc40fd590f29fcd1038200cb90625e791",
+        "MulAddRecFNToRaw_preMul_e8_s24.sv": "6e80025804359d4da10530c9c0de2ea6794d6034c5558c7bd88dfb0b2e38d53a",
+        "MulAddRecFN_e8_s24.sv": "7cf0a86987e98c13c6fd161bdb6f3aafde4de7f08bf60fa20b0cdc5444007635",
+        "Pipeline_2.sv": "6b77006b7a47f53ea9cf8761e65103de96a401542e0793610afa05ca4c6215d1",
+        "Pipeline_3.sv": "91d7d4cf433ef99b216759c39926310cba6e67e1e0e2da602c30b19b23e8c1a5",
+        "Pipeline_4.sv": "a20ed2f11176cad63d31f7fbf241f40c61edc7eb442d92e811b971b31c2fc3c7",
+        "Pipeline_5.sv": "2e7298ef0463d984649e0b419e633b56af4ade90f7c696bda00f4ef6650ba2fc",
+        "Pipeline_6.sv": "b05ebb3786b8ca94880fdab369021009dbafbb7a0f881ad00879928bf85219d4",
+        "PixelRepeater.sv": "5ac4341cc0d6e4246fe5c1444698c269438eda38b78ead055dd3306a16e91402",
+        "PixelRepeater_1.sv": "6be010bd5f6e59718b090ec7d116b8c70e36874737f3fe9ef8d5d833c5907bac",
+        "Queue1_TLBundleAWithInfo.sv": "7a47b3679104e4d88f4f0f17d5646c1fc6ab469534e9d6ad8048a5ec22a94fc5",
+        "Queue2_GemminiCmd.sv": "a0808aa052546e9c179d16e90c17490a0bdedd75e44a22ff78b54c44ecf0f410",
+        "Queue8_GemminiCmd.sv": "a42acf77401ebbb4917f7c0bdb55a6f5a0c0f12be290b74b660e63fb5535e390",
+        "RRArbiter.sv": "9b9033334e0fdbd47068d255ef7b7ab74c131e6ac8338b6e8fe1c5403b15f71c",
+        "RecFNToIN_e8_s24_i8.sv": "5c5bfe94357e5dc9f1040fa289525c204166ca630f5a5084bf97719bd0805add",
+        "RoundAnyRawFNToRecFN_ie4_is8_oe8_os24.sv": "37ad60952a63a505629dbc6f560835e2e0107c1bba22b0b343e35ad36f8a3316",
+        "RoundAnyRawFNToRecFN_ie8_is26_oe8_os24.sv": "d62d15fd318667956aa3e16987c72148f2a16e32164126d4f59cd81974aab4b6",
+        "RoundRawFNToRecFN_e8_s24.sv": "ec0b1499263fac9e29f773a1a8c2c242999632fe8af42ab296029f3774a18d94",
+        "ScalePipe.sv": "49993846dce865f1d77cca9e3a5d09bc4dad572dd186c28740456cb8913ff76a",
+        "StreamReader.sv": "44cf4e6289f86ff247e079bb01a6b9897856b1277bbca30f16ff50311e2656b5",
+        "StreamReaderCore.sv": "e462b745433d377aac0b6f046975cc472d16a1b94a28fe41b52624a6ab0e744e",
+        "VectorScalarMultiplier.sv": "b3026c28d7abfae5044eed6058363dc2728c8a20411a87f7b0fa96f2928b036f",
+        "WeightedArbiter.sv": "aa7ac5794d64462a6f3d641c67731444feed1f067c169e29edd3e6134ce911e8",
+        "XactTracker.sv": "1f9d8d35d66f10ac995c08d0014161d3dc18cf65de75b1a83ba602b7b979a61c",
+        "ZeroWriter.sv": "bca68cf285cb2bfb8099b79719485c694e637f6d807be6b6370a5ab134635fea",
+        "ram_2x274.sv": "ccffe254e249ecd382922768ee054a37d1fca343c3acedc3eb0165301867033b",
+        "ram_8x246.sv": "dbd315306b2f23f7b453a3e9a9c035018958ef27b352bfebdb1f2a74f743140a"
+      },
+      "corpus_sha256": "778abab80e26e6f3bf57ca0164003fb50fbb34da9334f32c0e69cff619b40901"
+    },
+    "libgemmini": {
+      "url": "https://github.com/copparihollmann/riscv-isa-sim-gemmini",
+      "revision": "3180120cae239e89ad61e6a30402178e7e146ce5",
+      "path": "examples/gemmini/libgemmini",
+      "sha256": {
+        "gemmini.cc": "f416bbbecd3ca7aa39aa6f5c0f84308ed7a3d41efaaf969afb6eea21f1a26065",
+        "gemmini.h": "e13cde296d0faa650fe558351021628f3e4461525fa85b86bf81d44e66625590",
+        "gemmini_params.h": "3758ae967af3a179497660970201093a7fb624be00173990ce33d3f5c38da924"
+      }
+    }
+  }
+}

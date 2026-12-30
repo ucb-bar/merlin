@@ -1,0 +1,1 @@
+Paths you pass to Merlin tools resolve against your workspace. Inputs may come from anywhere you can read; outputs (`out`, `json`) must stay inside the workspace. A path the run hides is refused with "this path is not readable in this run".

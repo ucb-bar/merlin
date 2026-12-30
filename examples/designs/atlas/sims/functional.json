@@ -1,0 +1,29 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "atlas",
+  "fidelity": "functional",
+  "about": "Atlas's instruction semantics only: correctness, no timing. Declared, not runnable as an option: merlin oot grade-images runs checked native images in Penguin through the backend's image adapter.",
+  "options": [
+    {
+      "name": "penguin-functional",
+      "driver": null,
+      "about": "penguin-perfmodel (binary npu-model-rs) built with --features rtl-numerics and NPU_CONFIG=atlas. It runs a raw program.bin with DRAM preloads and readback (--dram, --dump-dram).",
+      "sources": [
+        {
+          "name": "penguin-perfmodel",
+          "repo": "https://github.com/ucb-ee194-tapeout/penguin-perfmodel.git",
+          "commit": "6184baa9c659e76b5cc6c053dfd2dac0b04f77b9",
+          "env": "MERLIN_EXT_PENGUIN_PERFMODEL"
+        }
+      ],
+      "build": {
+        "cargo_features": "rtl-numerics",
+        "profile": "release",
+        "npu_config": "atlas"
+      },
+      "binaries": {},
+      "run": {},
+      "remote": null
+    }
+  ]
+}

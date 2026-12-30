@@ -1,0 +1,40 @@
+{
+  "public_format": "merlin.design",
+  "status": "EE290SimConfig has 256-bit vector registers and a 128-bit datapath. The 512-bit comparison profile has no execution receipt.",
+  "sources": {
+    "chipyard": {
+      "url": "https://github.com/ucb-bar/chipyard",
+      "revision": "245f2a9d203be685176cc01e26e28029c5593202",
+      "sha256": {
+        "generators/chipyard/src/main/scala/config/AtlasConfigs.scala": "02c329e522090f259373d2a8090897774e7a84f1fa6e83e50f7c3b8c28670643"
+      }
+    },
+    "saturn": {
+      "url": "https://github.com/ucb-bar/saturn-vectors",
+      "revision": "de04946ac1ce878c79a4d6e74e493c5f440908e2",
+      "sha256": {
+        "src/main/scala/exu/int/IntegerPipe.scala": "4f8c24673fac6b181f145f00f4c0f3f339d57837377d303a52ebe9da659a344e",
+        "src/main/scala/frontend/EarlyDecode.scala": "1b4b2472067a29e30d0a3dcf7a7f1cf14745967b72c0103608caf07cd72863e5",
+        "src/main/scala/frontend/PipelinedFaultCheck.scala": "06aac9539f97b05081ae89774fece1710972f0d4d9582728299c9afeacff6ba3"
+      }
+    },
+    "shuttle": {
+      "url": "https://github.com/ucb-bar/shuttle",
+      "revision": "a535c02dafa2cb33110873ea79265eae43931570",
+      "sha256": {
+        "src/main/scala/exu/Core.scala": "011a996b25465e6ec3ea7442dd625cafb04fc3f49c4f7dd81f43a4de32c3a997"
+      }
+    },
+    "rocket-chip": {
+      "url": "https://github.com/chipsalliance/rocket-chip",
+      "revision": "d4796e78d26acd169e07e55bc96a44b51a954818",
+      "sha256": {
+        "src/main/scala/rocket/CSR.scala": "10fbf32035cf5eece8c802f16b189afbec824287cddc8b8f1218c1d8209ed61f"
+      }
+    }
+  },
+  "witness_executable": {
+    "variable": "MERLIN_TEST_VECTOR_SIM",
+    "sha256": "8975ed805953a55c1b0696487a88c38509c037ebb8fee4fb929b0504d5e37175"
+  }
+}

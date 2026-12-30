@@ -1,0 +1,247 @@
+package gemmini
+import chisel3._
+import chisel3.util._
+import GemminiISA._
+import LocalAddr._
+import Util._
+
+// Only the fields used by the two issue engines survive at this cut.
+class RoCCCommand extends Bundle {
+  val inst = new Bundle { val funct = UInt(7.W) }
+  val rs1 = UInt(64.W)
+  val rs2 = UInt(64.W)
+}
+class Parameters
+object Util {
+// include Util 38-45
+}
+
+// include LoopMatmul 335-512 769-987 998-1097
+
+class Panels extends Module {
+  implicit val p: Parameters = new Parameters
+  val start = IO(Input(Bool()))
+  val bounds = IO(Input(UInt(64.W)))
+  val first = IO(Input(UInt(64.W)))
+  val endRow = IO(Input(UInt(64.W)))
+  val flags = IO(Input(UInt(64.W)))
+  val control = IO(Input(UInt(64.W)))
+  val quad = IO(Input(Bool()))
+  val expanded = IO(Input(Bool()))
+  val accept = IO(Input(Bool()))
+  val holdEx = IO(Input(Bool()))
+  val ldA = IO(Input(UInt(16.W)))
+  val ldB = IO(Input(UInt(16.W)))
+  val ldJ = IO(Input(UInt(16.W)))
+  val waitingB = IO(Input(Bool()))
+  val busy = IO(Output(Bool()))
+  val overlap = IO(Output(Bool()))
+  val span = IO(Output(UInt(32.W)))
+  val execute = IO(Output(Bool()))
+  val storing = IO(Output(Bool()))
+  val i = IO(Output(UInt(16.W)))
+  val j = IO(Output(UInt(16.W)))
+  val k = IO(Output(UInt(16.W)))
+  val op = IO(Output(UInt(7.W)))
+  val rs1 = IO(Output(UInt(64.W)))
+  val rs2 = IO(Output(UInt(64.W)))
+  val eligible = IO(Output(Bool()))
+  val complete = IO(Output(Bool()))
+  val io = new {
+    val output_mx_format = 3.U
+    val activation_mx_format = Mux(quad, 2.U, 0.U)
+    val mx_multi_elem = quad
+    val mx_multi_elem_act = quad
+  }
+  val block_size = 16
+  val iterator_bitwidth = 16
+  val concurrent_loops = 2
+  val paths = Seq(8192,16384).map { max_addr =>
+    val max_acc_addr = max_addr / 32
+    val local = new LocalAddr(4,max_addr / 4,max_acc_addr / 256,256)
+    val ex = Module(new LoopMatmulExecute(block_size, 64, iterator_bitwidth, max_addr, max_acc_addr, concurrent_loops,
+      new PreloadRs(6,7,local), new PreloadRs(6,7,local), new ComputeRs(6,7,local), new ComputeRs(6,7,local)))
+    val stC_spad = Module(new LoopMatmulStCSpad(block_size, iterator_bitwidth, max_addr, max_acc_addr, 8, 64, 1,
+      concurrent_loops, 2, new MvoutSpadRs1(32,local), new MvoutRs2(6,7,local)))
+    val loop_being_configured = WireInit(0.U.asTypeOf(new LoopMatmulState(16,64,max_addr,max_acc_addr)))
+    val is_resadd = WireDefault(false.B)
+    def request(a:UInt,b:UInt) = {
+      val row = Wire(Valid(new Bundle {val cmd = new RoCCCommand}))
+      row.valid := true.B
+      row.bits.cmd := 0.U.asTypeOf(new RoCCCommand)
+      row.bits.cmd.rs1 := a
+      row.bits.cmd.rs2 := b
+      row
+    }
+    locally {
+      val cmd = request(0.U,bounds)
+// include LoopMatmul 1289-1298
+    }
+    locally {
+      val cmd = request(first,endRow)
+// include LoopMatmul 1324-1325
+    }
+    locally {
+      val cmd = request(flags,control)
+// include LoopMatmul 1340-1367
+    }
+    val loop_requesting_ex = loop_being_configured
+    val loop_requesting_st = loop_being_configured
+    val ex_c_addr_start = 0.U
+    val st_c_addr_start = 0.U
+    val loop_requesting_st_id = 0.U
+    val loop_requesting_ex_id = 0.U
+// include LoopMatmul 1573-1591 1647-1662 1667-1680
+    ex.io.req.valid := start
+    stC_spad.io.req.valid := RegNext(start && !loop_requesting_st.st_started, false.B)
+    ex.io.lda_completed := true.B
+    ex.io.ldb_completed := !waitingB
+    ex.io.ldd_completed := true.B
+    ex.io.ld_ka := ldA
+    ex.io.ld_kb := ldB
+    ex.io.ld_i := 0.U
+    ex.io.ld_j := ldJ
+    ex.io.rob_overloaded := holdEx
+    stC_spad.io.rob_overloaded := false.B
+// include LoopMatmul 1258-1261
+    // The four other producers are idle. Preserve the priority of the real port.
+// include LoopMatmul 1197-1197 1200-1200 1203-1204
+    for (n <- Seq(0,1,3,4)) {
+      arb.io.in(n).valid := false.B
+      arb.io.in(n).bits := DontCare
+    }
+    unrolled_cmd.ready := accept
+    val cmd = unrolled_cmd.bits
+    (ex.io,stC_spad.io,st_c_span,st_c_overlaps_a || st_c_overlaps_b,cmd)
+  }
+  def choose(fn:Int => UInt):UInt = Mux(expanded,fn(1),fn(0))
+  busy := choose(n => !paths(n)._1.idle || !paths(n)._2.idle)
+  overlap := choose(n => paths(n)._4)
+  span := choose(n => paths(n)._3)
+  execute := choose(n => paths(n)._1.cmd.valid)
+  eligible := choose(n => paths(n)._2.cmd.valid)
+  storing := eligible && !execute
+  complete := choose(n => paths(n)._1.idle)
+  i := choose(n => paths(n)._1.i)
+  j := choose(n => paths(n)._1.j)
+  k := choose(n => paths(n)._1.k)
+  op := choose(n => paths(n)._5.inst.funct)
+  rs1 := choose(n => paths(n)._5.rs1)
+  rs2 := choose(n => paths(n)._5.rs2)
+}
+// Replay the accepted stores one source row at a time. Elide payload data.
+class ScratchpadMemWriteRequest(local: LocalAddr, acc: Int, scale: Int) extends Bundle {
+  val laddr = local.cloneType
+  val mx_multi_elem = Bool()
+  val mx_multi_elem_act = Bool()
+  val dest = Bool()
+  val output_mx_type = UInt(2.W)
+  val max_j = UInt(16.W)
+  val vaddr = UInt(64.W)
+  val half_pitch = UInt(64.W)
+  val chunk_id = UInt(3.W)
+  val len = UInt(16.W)
+  val store_en = Bool()
+}
+// include Scratchpad 69-117
+
+class StoreRows extends Module {
+  implicit val p: Parameters = new Parameters
+  val a = IO(Input(UInt(64.W)))
+  val b = IO(Input(UInt(64.W)))
+  val row_counter = IO(Input(UInt(6.W)))
+  val quad = IO(Input(Bool()))
+  val first = IO(Output(UInt(64.W)))
+  val last = IO(Output(Bool()))
+  val chunk = IO(Output(UInt(3.W)))
+  val local_addr_t = new LocalAddr(4,2048,1,256)
+  val mvout_rows_bits = 6
+  val mvout_cols_bits = 7
+  val cmd = Wire(Valid(new Bundle {val cmd = new RoCCCommand}))
+  cmd.valid := true.B
+  cmd.bits.cmd.rs1 := a
+  cmd.bits.cmd.rs2 := b
+  cmd.bits.cmd.inst.funct := STORE_SPAD_CMD
+  object config {val use_mx_scaling=true}
+  val mx_stride = 0.U
+  val stride = 0.U
+// include StoreController 96-100 151-154
+  val unit = Module(new WriteReqExpander(local_addr_t,64,32))
+  val io = new { val dma = new {val req = unit.io.in} }
+// include StoreController 219-219
+  unit.io.in.bits.vaddr := current_dst_spad_addr
+  unit.io.in.bits.max_j := 0.U
+  unit.io.in.bits.mx_multi_elem := quad
+  unit.io.in.bits.mx_multi_elem_act := quad
+  unit.io.in.bits.dest := dst_is_spad
+  unit.io.in.bits.output_mx_type := 3.U
+  unit.io.in.bits.laddr := mvout_rs2.local_addr
+  unit.io.in.bits.len := mvout_rs2.num_cols
+  unit.io.in.bits.chunk_id := mvout_rs2.mx_chunk_id
+  unit.io.in.bits.store_en := true.B
+  unit.io.in.valid := true.B
+  unit.io.out.ready := true.B
+  first := unit.io.out.bits.vaddr
+  last := unit.io.in.ready
+  chunk := unit.io.out.bits.chunk_id
+  assert(unit.io.out.valid && unit.io.out.bits.store_en && dst_stride_abs)
+}
+
+// Allocate a compute against one older store. No pooling, transpose,
+// configuration commands or additional pending entries in this cut.
+class OrderedPair extends Module {
+  val earlier = IO(Input(new RoCCCommand))
+  val later = IO(Input(new RoCCCommand))
+  val depends = IO(Output(Bool()))
+  val lo = IO(Output(UInt(16.W)))
+  val hi = IO(Output(UInt(16.W)))
+  val wraps = IO(Output(Bool()))
+  val local_addr_t = new LocalAddr(4,2048,1,256)
+  val sp_banks = 4
+  val block_cols = 16
+  val block_rows = 16
+  val mvout_cols_bits = 7
+  val mvout_rows_bits = 6
+  val use_mx_scaling = true
+  val pooling_is_enabled = false.B
+  val a_transpose = false.B
+  val a_stride = 1.U
+  val st_block_stride = 16.U
+  val UDValid = Valid
+// include ReservationStation 92-111
+  class Entry extends Bundle {
+    val opa = Valid(new OpT)
+    val opb = Valid(new OpT)
+    val opa_is_dst = Bool()
+    val is_config = Bool()
+    val deps_st = Vec(1,Bool())
+  }
+  def allocate(cmd: RoCCCommand):Entry = {
+    val new_entry = WireInit(0.U.asTypeOf(new Entry))
+// include ReservationStation 237-238 244-286
+    }.otherwise {
+// include ReservationStation 299-313
+    when (funct === STORE_SPAD_CMD) {
+// include ReservationStation 324-340
+    }
+    new_entry
+  }
+  val prior = Wire(Valid(new Entry))
+  prior.valid := true.B
+  prior.bits := allocate(earlier)
+  val entries_st = Seq(prior)
+  val new_entry = allocate(later)
+// include ReservationStation 423-423 443-453
+  depends := new_entry.deps_st(0)
+  lo := prior.bits.opa.bits.start.full_sp_addr()
+  hi := prior.bits.opa.bits.end.full_sp_addr()
+  wraps := prior.bits.opa.bits.wraps_around
+}
+
+object Emit extends App {
+  for ((name,gen) <- Seq("Panels" -> (() => new Panels), "StoreRows" -> (() => new StoreRows),
+                        "OrderedPair" -> (() => new OrderedPair))) {
+    val fir = _root_.circt.stage.ChiselStage.emitCHIRRTL(gen())
+    java.nio.file.Files.writeString(java.nio.file.Paths.get(name + ".fir"), fir)
+  }
+}

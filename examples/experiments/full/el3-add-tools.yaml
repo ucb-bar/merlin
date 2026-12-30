@@ -1,0 +1,14 @@
+# Add one tool at a time under the same team policy.
+experiment: team
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 2, with: [circt, development, lower], feedback: [diagnosis], feedback_level: profile}
+  - {level: 2, with: [circt, development, lower, schedule], feedback: [diagnosis], feedback_level: profile}
+  - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
+  - {level: 4, run: optimized, feedback: [library], feedback_level: profile}
+cpu_budget: 15
+authoring_seconds: 14400
+repeats: 1
+output: {version: 3}

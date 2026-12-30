@@ -1,0 +1,63 @@
+# Exercise a fresh agent, isolated tools, submission, snapshot and unseen replay.
+extends: team.yaml
+grading_drain_seconds: 240
+preparation:
+  files:
+    MERLIN_DENSE_TIMING_BASELINE: false
+    MERLIN_MODEL_BLOCK_TIMING_BASELINE: false
+    MERLIN_CONVOLUTION_TIMING_BASELINE: false
+    MERLIN_INT8_READOUT_TIMING_BASELINE: false
+    MERLIN_SHARED_PROJECTION_TIMING_BASELINE: false
+    MERLIN_STUDY_TIMING_PANEL: false
+    MERLIN_FUNCTIONAL_PANEL: false
+    MERLIN_BIASED_CONVOLUTION_PANEL: false
+run:
+  codex: {helpers: 0}
+  oot: {accepts: [dispatch]}
+  budget: {round_timeout_s: 600, max_rounds: 4}
+  grader:
+    private_inputs:
+      - $MERLIN_RTL_FACTS
+      - $MERLIN_PERFORMANCE_PANEL
+      - $MERLIN_DENSE_PANEL_BUNDLE
+      - $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
+      - $MERLIN_DEVELOPMENT_WITNESS_CATALOG
+      - $MERLIN_DEVELOPMENT_TIMING_WITNESSES
+      - $MERLIN_PUBLIC_STUDY_TESTS
+      - $MERLIN_PUBLIC_FRONTEND_BUNDLE
+      - $MERLIN_DEVELOPMENT_BUNDLE
+      - $MERLIN_QUALIFY_BUNDLE
+    tiers:
+      - name: small-rtl
+        timeout_s: 240
+        argv: ["{python}", -m, merlin.oot, run, --families, dispatch, --count, "1",
+               --max-dim, "16", --fidelity, cycle-approx, --confirm-engine, "@rtl",
+               --sandbox, --timeout, "90", --verdict]
+      - name: command-proof
+        timeout_s: 300
+        argv: ["{python}", -m, merlin.oot, rtl-checks, --families, dispatch, --count, "1",
+               --max-dim, "16", --sandbox, --gate,
+               "fence_before_return,output_store_coverage,decode_clean,command_available,set_before_use,local_address_bounds,forbidden_instructions,transfer_limits,program_result,pass_results",
+               --verdict]
+      - name: unseen-offload
+        final: true
+        timeout_s: 240
+        argv: ["{python}", -m, merlin.oot, offload, --families, dispatch, --count, "3",
+               --max-dim, "35", --sandbox, --verdict]
+      - name: unseen-proof
+        final: true
+        timeout_s: 300
+        argv: ["{python}", -m, merlin.oot, rtl-checks, --families, dispatch, --count, "3",
+               --max-dim, "35", --sandbox, --gate,
+               "fence_before_return,output_store_coverage,decode_clean,command_available,set_before_use,local_address_bounds,forbidden_instructions,transfer_limits,program_result",
+               --verdict]
+      - name: unseen
+        final: true
+        timeout_s: 240
+        argv: ["{python}", -m, merlin.oot, run, --families, dispatch, --count, "3",
+               --max-dim, "35", --fidelity, cycle-approx, --sandbox, --timeout, "90", --verdict]
+  stages:
+    - name: functional
+      tiers: [small-rtl, command-proof]
+      repair: false
+      reuse_executions: true

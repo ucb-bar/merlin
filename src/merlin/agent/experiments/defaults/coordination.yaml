@@ -1,0 +1,37 @@
+# Run each coordination study with --continue-from RUN COMMIT on the same qualified compiler.
+extends: team-peak.yaml
+# Compare each revision to the same measured seed. No external compiler is needed.
+preparation:
+  files:
+    MERLIN_CONVOLUTION_TIMING_BASELINE: false
+    MERLIN_DENSE_TIMING_BASELINE: false
+    MERLIN_INT8_READOUT_TIMING_BASELINE: false
+    MERLIN_SHARED_PROJECTION_TIMING_BASELINE: false
+    MERLIN_MODEL_BLOCK_TIMING_BASELINE: false
+grading_drain_seconds: 300
+qualify_seed_before_authoring: true
+sample_seconds: 5
+run:
+  codex: {helpers: 0}
+  budget: {max_total_tokens: 2000000, round_timeout_s: 150}
+  grader:
+    tiers:
+      dense-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense, --fidelity, cycle-approx,
+               --runtime-evidence, --verdict]
+      int8-readout-speed:
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --fidelity, cycle-approx,
+               --runtime-evidence, --family, int8-readout, --verdict]
+  stages:
+    - name: performance
+      tiers: [functional-panel, offload, rtl-checks, layer-forms, small-rtl, transfer-boundaries, biased-convolution, dense-speed, int8-readout-speed]
+      team: true
+      assign_cases: true
+      grade_seed: true
+      reuse_executions: true
+      keep_verified_improvements: true
+      repair: false
+      integration: false
+      integration_lanes: 2
+      experiment: {feedback_level: profile}
+      objective: {metric: peak_percent, min_gain: 0.02}

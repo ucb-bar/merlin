@@ -1,0 +1,59 @@
+{
+  "public_format": "merlin.design",
+  "status": "Standalone SIMT core, fixed-format instruction subset and callback ABI. Device execution unverified.",
+  "sources": {
+    "merlin": {
+      "url": "https://github.com/ucb-bar/merlin",
+      "revision": "e7df771e8d21a51d4a21a6eeaa50c1baa17a0006",
+      "sha256": {
+        "merlin/tests/targetgen/test_fixed_format_link.py": "25948a1fd41951829d3d8ab02a3415099c6a5d218a2544bae20658780fd458fd",
+        "src/merlin/targetgen/isa_transcode.py": "4b916f321da548401a2027f19da468d3002b736a8de13d56ac102fe2578e4a38",
+        "examples/radiance/phase1/contracts/hwbringup_radiance_v0/example_kernel/gemm_tile.S": "d773f827e72644394fbf845b1bbe37f208756fe22de3a9bf37c99843c4c3f068",
+        "examples/radiance/phase1/contracts/hwbringup_radiance_v0/isa_include/isa_definition.py": "2b358ebb9a1699ec8e905410409d4f0f27ca14a650b8c4bd0a5a5b6e19d58461"
+      }
+    },
+    "muon-mlir": {
+      "url": "https://github.com/ucb-bar/muon-mlir",
+      "revision": "e728be76b553b27d816f6ce2999cce1adc8125f8",
+      "sha256": {
+        "profiles/radiance-muon-one-core.json": "7daa251d86a979ee88109e359b3d2738ccea8fe9fbdae529029ba3358a06814c",
+        "include/Muon/MuonOps.td": "dfc478fb5ba62b34d53afb9a33e2c57c6e1a00f265890ec8a517aa1ea7a68697",
+        "lib/MuonOps.cpp": "3249467d1cf2323368363b14f03850cb1dc2ac790586a797ed305fa27e4e5b47",
+        "runtime/muon_mlir_runtime.cpp": "d350ac02d2408758b64865c694614a58a967a09639ac6248a6d40fb9ad9a9e93",
+        "tests/host_runtime.c": "89e2e2357739c6044e44a4e0d297c5795f8a8c7250038a00f6567e3628cc1fb8"
+      }
+    },
+    "radiance": {
+      "url": "https://github.com/ucb-bar/radiance",
+      "revision": "ff8562622c7aa3491816e10a74e10be69a9c58bc",
+      "sha256": {
+        "chipyard/RadianceConfigs.scala": "1a1c854b8789959f03dd107a2c50f3d04e97eb2342e9c68c3569f74a216fab78",
+        "src/main/scala/radiance/muon/Decode.scala": "ca0af8726250346668dd72c647b894213407f041c3e2bdfbcee6736748fe82d0",
+        "src/main/scala/radiance/muon/MuonCore.scala": "52b65c3744206379322bb53a3f876e40d72706048623dfa762f4e26d66dff007",
+        "src/main/scala/radiance/muon/WarpScheduler.scala": "ce2ab802ca605516f57a4f99fe258b9f7daf2f6daac745bbf87e7ad918d88093",
+        "src/main/scala/radiance/muon/backend/int/IntPipe.scala": "f5bea51da54dd3cbee8e551f4119f114c6306609733eda589f95021147b1dd72",
+        "src/main/scala/radiance/muon/backend/int/SFUPipe.scala": "a45da6ebdb8149f0fcf0f9e7e00bee2d816a398a0feabab90558e7a064b5bfa8",
+        "src/main/scala/radiance/subsystem/Configs.scala": "4d0194bc84cbbb01d3b2f2bb487229c78c1bcfc694a8a989b0fbfa7c4d5ba3d7"
+      }
+    },
+    "cyclotron": {
+      "url": "https://github.com/hansungk/cyclotron",
+      "revision": "9b774a53a882df4a655c04b5aa662ae8a01d5f47",
+      "sha256": {
+        "src/muon/decode.rs": "23a6beaec09289f944d89206e5310a8d2dbf851e56636ce498fa92ca21e345ec",
+        "src/muon/execute.rs": "22b3e4784c61900d0066f797a8c3caa0dfa33890b6a8aecef17b784d833a8ad4",
+        "src/muon/scheduler.rs": "d58941dce188462b657003fe46023c897b0843ad2ee9f66a127ac3b0facbacde",
+        "src/utils.rs": "bf0d1a0b6815f9d3c76a16f5fa328d22a9eb2ed8ce700be991e7ceb2a5540638",
+        "src/base/mem.rs": "1fae09b4e0934b81ab93bb4c30a13649a8a9692b224741aa5c5e5fb8d72d3562",
+        "src/sim/flat_mem.rs": "9f0d436c13eb6d907f980b5a51d66a30678ee4e1912ad2f2c29d334c4cfc2d70",
+        "src/sim/trace.rs": "58bbf4b91f05f40cf1a5da454bf3b40fc6797fb396a96068c15c630acc5baa94",
+        "src/muon/warp.rs": "f60ddd0bebb3effcd8e44d23a033129960cb08671d29a8d96b23293e836448e3",
+        "src/neutrino/counters.rs": "392339872af6d26bd725dffba5a0ea01e45f42d6cb203ce60e6c0d88945a4a4d",
+        "src/neutrino/scoreboard.rs": "68be100357f5681b3387c3b797f8edbca758f59effb53ef7ca846535b7fdcf80",
+        "src/neutrino/neutrino.rs": "2966a1a6e8b3fb7f17685e2a1d9fb3c02eb1511281e7fc57b91b77b43e2ce306",
+        "src/neutrino/config.rs": "5de4d36075a7e8d7c6ad1321bfa22706f2eec0f1e805156de5381a7eb91125e7",
+        "src/muon/config.rs": "8436974eebee057bed9adc0e3bc2226cf649427ea3fbabddaa271c0ec795a1c0"
+      }
+    }
+  }
+}

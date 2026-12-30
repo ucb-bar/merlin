@@ -1,0 +1,105 @@
+package gemmini
+import chisel3._
+import chisel3.util._
+
+case class MuonCoreParams(
+// include MuonCore 17-17 21-22 27-27
+)
+// include WarpScheduler 391-481
+
+
+class WarpScheduler extends Module {
+  implicit val m: MuonCoreParams = MuonCoreParams()
+// include MuonCore 139-139 141-141 146-151
+
+  val split = IO(Input(Bool()))
+  val invertFlag = IO(Input(Bool()))
+  val pop = IO(Input(Bool()))
+  val wid = IO(Input(UInt(3.W)))
+  val pc = IO(Input(pcT))
+  val mask = IO(Input(tmaskT))
+  val rs1Mask = IO(Input(tmaskT))
+  val depth = IO(Output(UInt(4.W)))
+  val resumePC = IO(Output(Valid(pcT)))
+  val resumeMask = IO(Output(Valid(tmaskT)))
+  val after = IO(Output(tmaskT))
+  val ipdomStack = new IPDOMStack(this)
+  val IsSplit = 0
+  val Rs2 = 1
+  object inst {
+    def b(x:Int):Bool = split
+    def apply(x:Int):UInt = invertFlag.asUInt
+  }
+  val uop = Wire(new Bundle { val tmask=tmaskT; val pc=pcT })
+  uop.tmask := mask
+  uop.pc := pc
+  val writeback = Wire(Valid(new Bundle{val ipdomPush = Valid(ipdomStackEntryT); val setTmask=Valid(tmaskT)}))
+  writeback.valid := true.B
+  writeback.bits.setTmask.valid := false.B
+  writeback.bits.setTmask.bits := mask
+// include backend/int/SFUPipe 200-201 226-240
+
+  val commit = writeback.bits
+  val canUnstall = true.B
+// include WarpScheduler 192-196
+
+  when(pop){ipdomStack.pop(wid)}
+  depth := ipdomStack.wptr(wid)
+  resumePC := ipdomStack.newPC(wid)
+  resumeMask := ipdomStack.newMask(wid)
+  after := Mux(commit.setTmask.valid,commit.setTmask.bits,mask)
+}
+// include LoopMatmul 998-1097
+
+class Receiver extends Module {
+  val rawAddr = IO(Input(UInt(32.W)))
+  val rawB = IO(Input(UInt(64.W)))
+  val rawK = IO(Input(UInt(16.W)))
+  val rawJ = IO(Input(UInt(16.W)))
+  val probe = IO(Input(UInt(16.W)))
+  val r = IO(Output(Vec(2,new Bundle{
+    val mv = UInt(16.W)
+    val bank = UInt(2.W)
+    val offset = UInt(16.W)
+    val end = UInt(16.W)
+    val exFirst = UInt(16.W)
+    val low = UInt(16.W)
+    val high = UInt(16.W)
+    val hit = Bool()
+  })))
+  for(n <- 0 until 2){
+    val max_addr = Seq(8192,16384)(n)
+    val max_acc_addr = Seq(256,512)(n)
+    val concurrent_loops = 2
+    val block_size = 16
+    val acc_banks = Seq(1,2)(n)
+    val local = rawAddr.asTypeOf(new LocalAddr(4,max_addr/4,acc_banks,max_acc_addr/acc_banks))
+    val loop_being_configured = WireInit(0.U.asTypeOf(new LoopMatmulState(16,64,max_addr,max_acc_addr)))
+    loop_being_configured.max_k := rawK
+    loop_being_configured.max_j := rawJ
+    loop_being_configured.spad_only := true.B
+    val cmd = Wire(Valid(new Bundle{val cmd = new Bundle {val rs2=UInt(64.W)}}))
+    cmd.valid := true.B
+    cmd.bits.cmd.rs2 := rawB
+// include LoopMatmul 1325-1325 1386-1386 1391-1396
+
+    val req = loop_being_configured
+// include LoopMatmul 390-390
+
+    val bb = b_rows(req)
+    r(n).mv := local.full_sp_addr()
+    r(n).bank := local.sp_bank()
+    r(n).offset := local.sp_row()
+    r(n).end := req.b_addr_end
+    r(n).exFirst := LocalAddr.cast_to_sp_addr(local,b_addr_start).full_sp_addr()
+    r(n).low := bb._1
+    r(n).high := bb._2
+    r(n).hit := rows_overlap(bb,(probe,probe+&1.U))
+  }
+}
+object Emit extends App {
+  for((name,gen)<-Seq("WarpScheduler" -> (()=>new WarpScheduler), "Receiver" -> (()=>new Receiver))){
+    val fir = _root_.circt.stage.ChiselStage.emitCHIRRTL(gen())
+    java.nio.file.Files.writeString(java.nio.file.Paths.get(name+".fir"), fir)
+  }
+}
