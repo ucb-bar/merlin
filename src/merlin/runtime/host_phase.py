@@ -21,7 +21,7 @@ from merlin.infra.mlir import tensor_to_llvm
 from merlin.infra.processes import run
 
 from .artifact import assemble_llvm, llvm_tool
-from .host_math import clamp_before_rounding, move_bf16_as_integers, widen_strict_exp
+from .host_math import clamp_before_rounding, expand_float_casts, move_bf16_as_integers, widen_strict_exp
 from .static import HOST_TEMPORARY_ALIGNMENT
 from .toolchain import NativeToolchain
 
@@ -167,7 +167,7 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
 
     module = parse_stage(source.read_text(), timeout=timeout)
     recurrences = lower_tensor_recurrences(module, entry_symbol=entry) if count is not None else 0
-    rewritten_math = widen_strict_exp(module) + clamp_before_rounding(module)
+    rewritten_math = widen_strict_exp(module) + clamp_before_rounding(module) + expand_float_casts(module)
     contractions = HostContractions()
     blocked = folded = 0
     for func in module.ops:

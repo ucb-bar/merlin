@@ -110,14 +110,19 @@ def _prepared_panels(environment, *, development, qualification):
         (image_panel.IMAGE_PANEL, "MERLIN_IMAGE_PANEL", "MERLIN_IMAGE_QUALIFICATION_PANEL", image_panel),
         (image_panel.RV64_PANEL, "MERLIN_RV64_PANEL", "MERLIN_RV64_QUALIFICATION_PANEL", rv64_panel),
     )
+    qualified = set()
     for schema, public, held, verifier in groups:
         if {public, held} <= environment.keys():
             for panel, bundle in ((public, development), (held, qualification)):
                 _, cases = image_panel.load_panel(environment[panel], schema=schema)
-                if Path(environment[bundle]) not in {path for _, path, _ in cases.values()}:
+                programs = {name for _, path, name in cases.values() if path == Path(environment[bundle])}
+                if not programs:
                     raise ValueError(f"{panel} does not use the declared {bundle} capture")
+                if panel == held:
+                    qualified.update(programs)
             with patch.dict(os.environ, environment):
                 verifier.check_study_panels(environment)
+    return qualified
 
 
 def publish_dispatch_catalogs(study, supplied, destination):
@@ -182,7 +187,15 @@ def _check_public_catalogs(environment, configs):
             oot = run.get("oot", {})
             if "development" not in run.get("task", {}).get("tool_inputs", {}) or not oot.get("author_lowering"):
                 continue
-            if (set(oot.get("accepts", ())) != set(record.get("scaffold_accepts", ()))
+            accepts = oot.get("accepts", ())
+            if "tile" in oot.get("levels", ()) and oot.get("design_input"):
+                from merlin.contracts import load_design
+                from merlin.oot.grading.input import design_path
+                from merlin.oot.repository.scaffold import tile_profile
+
+                design = load_design(design_path(oot["target"]))
+                _, accepts, _ = tile_profile(design, accepts)
+            if (set(accepts) != set(record.get("scaffold_accepts", ()))
                     or set(oot.get("dispatch_schedules", ())) != set(record.get("scaffold_schedules", ()))):
                 raise ValueError(f"{key} must match the initial dispatch forms and schedules of {config.name}")
 
@@ -220,8 +233,8 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
     distinct = None
     if bundles:
         training, held = bundles
-        _prepared_panels(environment, development=training, qualification=held)
-        distinct = _distinct_inputs(phase_inputs, bundles)
+        qualified = _prepared_panels(environment, development=training, qualification=held)
+        distinct = _distinct_inputs(phase_inputs, bundles, qualified=qualified)
     from merlin.agent.workflow import pin
 
     workflows = {}
@@ -298,9 +311,10 @@ def _panel_digest(variable, path, development_bundle, *, target=None):
     return digest
 
 
-def _distinct_inputs(phase_inputs, names=BUNDLE_VARIABLES):
+def _distinct_inputs(phase_inputs, names=BUNDLE_VARIABLES, *, qualified=frozenset()):
+    """Keep every paired phase. Extra private shapes must appear in a verified panel."""
     training, held = map(phase_inputs.get, names)
-    return bool(training and held and training.keys() == held.keys()
+    return bool(training and held and training.keys() <= held.keys() and held.keys() - training.keys() <= qualified
                 and all(training.values()) and all(held.values())
                 and set(map(tuple, training.values())).isdisjoint(map(tuple, held.values())))
 

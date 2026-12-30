@@ -32,9 +32,11 @@ def launch(configured_by: list[str] | tuple[str, ...], *, slots: int, resets: Fi
             **({"rotation": rotation.record()} if rotation is not None else {})}
 
 
-def wait(issues: list[str] | tuple[str, ...], *, channel: str, initial: Fields | None = None) -> Record:
+def wait(issues: list[str] | tuple[str, ...], *, channel: str, initial: Fields | None = None,
+         ring_slots: int | None = None) -> Record:
     """A wait completes all earlier issues on its channel. Setting reads come from ISA operands."""
-    return {"kind": "wait", "issues": list(issues), "channel": channel, "initial": dict(initial or {})}
+    return {"kind": "wait", "issues": list(issues), "channel": channel, "initial": dict(initial or {}),
+            **({"ring_slots": ring_slots} if ring_slots is not None else {})}
 
 
 def _layouts(isa: Record) -> dict[str, Record | None]:
@@ -92,7 +94,9 @@ def validate(isa: Record, memories: Record | None = None) -> None:
                     raise ValueError(f"{command}: expected progress to depend on launch fields")
             inputs, defaults = rule["configured_by"], rule["resets"]
         elif kind == "wait":
-            if set(rule) != {"kind", "issues", "channel", "initial"} or not isinstance(rule["channel"], str):
+            if (set(rule) - {"ring_slots"} != {"kind", "issues", "channel", "initial"}
+                    or not isinstance(rule["channel"], str) or type(rule.get("ring_slots", 1)) is not int
+                    or rule.get("ring_slots", 1) < 1):
                 raise ValueError(f"{command}: invalid channel controller")
             inputs, defaults = rule["issues"], rule["initial"]
         else:

@@ -4,6 +4,8 @@ from itertools import combinations
 from math import prod
 
 AXES = ("m", "k", "n")
+MAX_PROBE_MACS = 16_777_216
+MAX_TILE_CALLS = 512  # Each step becomes a separate call in an unrolled PyTorch export.
 
 
 def stripe_probes(tile, capacity, width):
@@ -47,6 +49,92 @@ def dense_probes(design, mapping):
     shapes.extend(stripe_probes((m, k, n), capacity, width))
     legal = {length for length in {s[1] for s in shapes} if bounded_signed_dot(design, mapping, length)}
     return {f"{mapping}:{'x'.join(map(str, shape))}": shape for shape in shapes if shape[1] in legal}
+
+
+def tile_grid(shape, tile):
+    """Count physical tiles on each axis of an M, K, N problem."""
+    return tuple((x + t - 1) // t for x, t in zip(shape, tile, strict=True))
+
+
+def fits_probe(grid, tile):
+    return prod(grid) <= MAX_TILE_CALLS and prod(grid) * prod(tile) <= MAX_PROBE_MACS
+
+
+def seeded_probes(design, mapping, signature):
+    """Probe reuse across an output grid and the first K step past operand capacity."""
+    if not signature or not signature.seeded_fp8 or not design.tile_storage(mapping)["fits"]:
+        return {}
+    m, n, k = signature.mnk
+    spec = design.software["mappings"][mapping]
+    lhs, out = spec["operand_storage"], spec["result_storage"]
+    operands = design.memory(lhs)["bytes"]
+    results = design.memory(out)["bytes"]
+    if lhs == out:
+        # Reserve a live BF16 result when operands and results share a store.
+        operands -= 2 * m * n
+        results -= (m + n) * k
+    pairs = operands // ((m + n) * k)
+    capacity = results // (2 * m * n)
+    # Cross the storage boundary first with a pair of K strips, then with
+    # just the activations while the output grid exceeds the result store.
+    rows = min(2, capacity) * m
+    depth = (operands // (rows * k) + 1) * k
+    return {
+        "shared_rhs": (2 * m, k, n),
+        "reduction_tail": (2 * m - 1, 2 * k + 1, max(1, n - 1)),
+        "operand_pressure": (m, (pairs + 1) * k, n),
+        "shared_lhs_pressure": (rows, depth, (capacity + 1) * n),
+    }
+
+
+def connected_lanes(design, mapping):
+    """Full-tile consumers of a matrix readout on an admitted hardware path."""
+    from merlin.contracts.dataflow import handoffs
+    from merlin.contracts.isa.policy import forbidden, instruction_uses
+
+    flow = design.software.get("dataflow")
+    product = design.software["mappings"][mapping]
+    readout = product.get("result", {}).get("readout", {}).get("dtype")
+    if not flow or not readout:
+        return
+    banned = forbidden(design)
+    if banned.keys() & instruction_uses(design, mapping).keys():
+        return
+    rows, columns, _ = product["tile"]
+    for name, lane in sorted(design.software.get("elementwise_mappings", {}).items()):
+        if (not handoffs(flow, {mapping}, {name}) or lane.get("columns") != columns
+                or lane.get("max_rows") != rows or banned.keys() & instruction_uses(design, name).keys()):
+            continue
+        rule = design.numerics["elementwise"][lane["semantics"]]
+        if design.numerics["formats"][rule["format"]].get("name") == readout:
+            yield name, lane, rule
+
+
+def returns_seed(design, mapping, consumer):
+    """A full-tile consumer can supply a continuation on a declared return path."""
+    from merlin.contracts.dataflow import handoffs
+
+    return bool(handoffs(design.software["dataflow"], {consumer}, {mapping}))
+
+
+def rectifier(design, mapping, signature):
+    """Find a connected BF16 lane equivalent to clamping signed words at zero."""
+    import numpy as np
+
+    from merlin.contracts.numerics.elementwise import unary_words
+
+    if signature.result != "bf16":
+        return None
+    for name, _, rule in connected_lanes(design, mapping):
+        if rule["rounding"] != "function":
+            continue
+        try:
+            words = unary_words(design.numerics, rule)
+        except ValueError:
+            continue
+        if words == np.arange(1 << 16, dtype="<u2").view("<i2").clip(min=0).tobytes():
+            return name
+    return None
 
 
 def readout_name(mapping, shape):
@@ -110,7 +198,7 @@ def physical_shape_cases(variants, signature):
     lhs, rhs, result = signature.shapes
     for row in variants:
         m, k, n = row["mkn"]
-        panels = [(extent + step - 1) // step for extent, step in ((m, tm), (k, tk), (n, tn))]
+        panels = list(tile_grid((m, k, n), (tm, tk, tn)))
         yield row | {"panels_mkn": panels, "padding_mkn": [p * t - a for p, t, a in
                     zip(panels, (tm, tk, tn), (m, k, n), strict=True)],
                      "physical_lhs": lhs, "physical_rhs": rhs, "physical_result": result,

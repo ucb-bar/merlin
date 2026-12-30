@@ -13,6 +13,7 @@ from pathlib import Path
 
 from merlin.common.digest import canonical_sha256, sha256_bytes, sha256_file
 from merlin.contracts import isa, load_design
+from merlin.contracts.isa.setting_effects import schedule
 from merlin.tools.cca import riscv
 from merlin.tools.cca.images import load_image
 
@@ -100,30 +101,46 @@ def _oot(root, binary, design, compile_input, abi):
     if record["device_image"]["format"] != "raw-le32" or sha256_bytes(image.code) != binary:
         raise ValueError("image differs from the OOT compile receipt")
     source = _bytes(root, "input.mlir") if compile_input is None else Path(compile_input).read_bytes()
-    entry = device_image._verified_entry(source, design)
-    device_image._check_source(image, source, entry)
+    entry, mappings = device_image._verified_entry(source, design)
+    device_image._check_source(image, source, entry, mappings)
     stage, = (row["ir"] for row in record["stages"] if row["level"] == "isa")
     routine = entry.sym_name.data
-    buffers = {}
-    if image.abi.get("schema") != abi["namespace"] + ".oot.tile-abi.v1":
-        raise ValueError("expected the physical tile ABI")
-    for side, types in [("inputs", entry.function_type.inputs), ("outputs", entry.function_type.outputs)]:
-        for index, (port, tensor) in enumerate(zip(image.abi[side], types, strict=True)):
-            layouts = abi["layouts"]
-            dtype, layout, width = layouts[str(tensor.get_element_type())]
-            size = prod(tensor.get_shape()) * width
-            address = port["address"]
-            if ((port["dtype"], port["layout"], port["bytes"], port["index"]) != (dtype, layout, size, index)
-                    or type(address) is not int or address < 0 or address + size > 1 << 64):
-                raise ValueError(f"{side} port {index} differs from the placed ABI")
-            buffers[f"{side}[{index}]"] = {"address": address, "bytes": size, "layout": layout, "dtype": dtype}
-    _disjoint(buffers)
+    buffers = _ports(image.abi, entry.function_type, abi)
     return _bytes(root, stage), None, buffers, {
         "compile_record_sha256": image.compile_sha256, "placed_sha256": record["input_sha256"],
         "abi_sha256": record["device_image"]["abi_sha256"], "routine": routine,
         "dispatch": {"function": routine, "mapping": record.get("mapping", record.get("mappings"))},
         "declared_passes": record["passes"],
     }
+
+
+def _ports(ports, signature, abi):
+    buffers = {}
+    if ports.get("schema") != abi["namespace"] + ".oot.tile-abi.v1":
+        raise ValueError("expected the physical tile ABI")
+    declared = abi.get("abi", {}).get("ports", {})
+    for side, types in [("inputs", signature.inputs), ("outputs", signature.outputs)]:
+        for index, (port, tensor) in enumerate(zip(ports[side], types, strict=True)):
+            element = str(tensor.get_element_type())
+            if declared:
+                spec = declared.get(str(tensor))
+                if spec is None and tensor.get_shape() == (abi["tile"],) * 2:
+                    spec = declared.get(element)
+                if spec is None:
+                    raise ValueError(f"no image layout for {tensor}")
+                dtype, layout, size = spec["dtype"], spec["layout"], spec["bytes"]
+                logical = spec.get("logical_bytes", size)
+            else:
+                dtype, layout, width = abi["layouts"][element]
+                logical = size = prod(tensor.get_shape()) * width
+            address = port["address"]
+            if ((port["dtype"], port["layout"], port["bytes"], port["index"]) != (dtype, layout, size, index)
+                    or port.get("logical_bytes", size) != logical
+                    or type(address) is not int or address < 0 or address + size > 1 << 64):
+                raise ValueError(f"{side} port {index} differs from the placed ABI")
+            buffers[f"{side}[{index}]"] = {"address": address, "bytes": size, "layout": layout, "dtype": dtype}
+    _disjoint(buffers)
+    return buffers
 
 
 def _emit(emitter, option, module):
@@ -223,29 +240,46 @@ def _load_timing(design, words, rows):
     }}
 
 
-def _dma_schedule(events, buffers, abi):
-    """Bind each transfer to a host interval, a physical VMEM range and its channel wait."""
+def _dma_schedule(events, buffers, abi, controller):
+    """Check channel retirement and local hazards. Bind host intervals when buffers are known."""
     transfers, pending, logical = [], {}, []
+    ring = controller.get("ring_slots")
+    field = controller["channel"]
     for event in events:
         name, pc = event["name"], event["pc"]
         if name == abi["wait"]:
-            channel = event["fields"]["channel"]
-            if channel not in pending:
-                raise ValueError(f"unmatched DMA wait at word {pc}")
-            pending.pop(channel)["wait"] = event["seq"]
+            channel = event["fields"][field]
+            if channel in pending:
+                pending.pop(channel)["wait"] = event["seq"]
+            continue
+        for side in ("local_reads", "local_writes"):
+            for access in event["effects"].get(side, ()):
+                if access["memory"] != abi["local"]:
+                    continue
+                start, end = access["rows"]
+                for channel, transfer in pending.items():
+                    if side == "local_reads" and transfer["direction"] == "write":
+                        continue
+                    lo, hi = transfer["local_rows"]
+                    if start < hi and lo < end:
+                        raise ValueError(f"word {pc} uses local rows before DMA wait on channel {channel}")
         if name not in (abi["load"], abi["store"]):
             continue
         read = name == abi["load"]
-        channel = event["fields"]["channel"]
+        channel = event["fields"][field]
+        if ring and len(transfers) >= ring and "wait" not in transfers[-ring]:
+            raise ValueError(f"word {pc} reuses a DMA command slot before its channel wait")
         access = event.get("reads") if read else event["effects"].get("host_writes")
         if (not access or len(access.get("ranges", [])) != 1 or access.get("relative_to") or channel in pending):
             raise ValueError(f"unresolved or overlapping DMA at word {pc}")
         lo, hi = access["ranges"][0]
-        matches = [k for k, v in buffers.items() if v["address"] <= lo < hi <= v["address"] + v["bytes"]]
-        if len(matches) != 1:
-            raise ValueError(f"DMA at word {pc} escapes the declared buffers")
-        tensor, = matches
-        address = buffers[tensor]["address"]
+        tensor, address = None, 0
+        if buffers is not None:
+            matches = [k for k, v in buffers.items() if v["address"] <= lo < hi <= v["address"] + v["bytes"]]
+            if len(matches) != 1:
+                raise ValueError(f"DMA at word {pc} escapes the declared buffers")
+            tensor, = matches
+            address = buffers[tensor]["address"]
         interval = (name, tensor, lo - address, hi - address)
         local, = event["effects"]["local_writes" if read else "local_reads"]
         if local["memory"] != abi["local"] or (local["rows"][1] - local["rows"][0]) * local["columns"] != hi - lo:
@@ -260,8 +294,8 @@ def _dma_schedule(events, buffers, abi):
                        "multiset_sha256": canonical_sha256(sorted(logical)), "order_sha256": canonical_sha256(logical)}
 
 
-def bind(lifted, target, directory, *, emitter, compile_input=None):
-    """Validate the timed physical schedule, then join dynamic commands by word PC."""
+def _check_issue(lifted, target, design, *, interlocked=False):
+    """Check the minimum issue distances for the executed path, without credit for memory stalls."""
     program, status = lifted["program"], lifted["status"]
     if (program["kind"] != "words" or program["entry"] != 0 or program.get("buffers") or program["registers"]
             or status["reason"] != "ecall" or status["truncated"] or status["assumptions"]
@@ -271,9 +305,138 @@ def bind(lifted, target, directory, *, emitter, compile_input=None):
             or target.machine.pc_unit != "word" or target.machine.delay_slots != 1 or not target.machine.reset_zero):
         raise ValueError("expected a spec and RTL binding with reset and one delay slot")
     abi = target.spec["word_image"]
-    design = load_design(Path(target.spec["path"]))
     if design.sha256 != target.spec["sha256"]:
         raise ValueError("design changed after the lift")
+    timing = design.software.get("timing", {})
+    if timing.get("register_holds"):
+        events = lifted["events"]
+        # Lifted fields contain resolved addresses. Issue rules need physical register numbers.
+        decoded = {site["pc"]: isa.decode(design.isa["instructions"], int(site["word"], 16))
+                   for site in lifted["sites"]}
+        commands = (decoded[e["pc"]] for e in events)
+        for _ in schedule(design.isa, commands, interlocked=interlocked, timing=timing, steps=(e["step"] for e in events)):
+            pass
+    return abi, design.isa["controllers"][abi["wait"]]
+
+
+def _check_mappings(software, mappings, issued):
+    """Require evidence on the executed path. A setup or a readout alone cannot prove a product."""
+    products = {
+        name: {s["instruction"] for s in mapping["stages"] if s["role"] in ("compute", "first_product", "next_product")}
+        for name, mapping in software["mappings"].items()
+    }
+    selected = set(mappings)
+    allowed = {op for key in selected for op in products.get(key, ())}
+    unexpected = issued.intersection(set().union(*products.values())) - allowed
+    if unexpected:
+        raise ValueError(f"image issued unselected products {sorted(unexpected)}")
+    for key in selected:
+        if key in products:
+            present = bool(products[key] & issued)
+        elif key in software.get("elementwise_mappings", {}):
+            present = software["elementwise_mappings"][key]["instruction"]["id"] in issued
+        else:
+            moves = software["move_mappings"][key]["instructions"]
+            present = bool(moves) and issued.issuperset(moves)
+        if not present:
+            raise ValueError(f"no executed instruction for placed mapping {key}")
+
+
+def _output_commands(events, transfers, abi, outputs):
+    """Propagate reaching commands through local rows, retained weights and DMA.
+
+    Dependencies are conservative within a command. A later write replaces the previous
+    producer, including a second store to the same output. Simulation still checks each byte.
+    """
+    local, slots, host = {}, {}, {}
+    dma = {row["event"]: row for row in transfers}
+    width = None
+
+    def rows(regions):
+        return ((r["memory"], i) for r in regions for i in range(*r["rows"]))
+
+    for event in events:
+        name, effect = event["name"], event["effects"]
+        for write in event.get("host_writes_since_previous", ()):
+            if "range" not in write:
+                raise ValueError("cannot attribute an unresolved host write")
+            start, end = write["range"]
+            if any(start < p["address"] + p["bytes"] and p["address"] < end for p in outputs):
+                raise ValueError("a scalar store overlaps a device output")
+        if transfer := dma.get(event["seq"]):
+            lo, hi = transfer["bytes"]
+            start, end = transfer["local_rows"]
+            width = width or (hi - lo) // (end - start)
+            if lo % width or hi - lo != (end - start) * width:
+                raise ValueError("expected aligned DMA rows of uniform width")
+            for offset, row in enumerate(range(start, end)):
+                key, address = (abi["local"], row), lo + offset * width
+                if transfer["direction"] == "read":
+                    local[key] = host.get(address, frozenset())
+                else:
+                    host[address] = local.get(key, frozenset())
+            continue
+        reads = (local.get(key, ()) for key in rows(effect["local_reads"]))
+        commands = frozenset((name,)).union(*reads)
+        if name in abi["weight_reads"]:
+            key = abi["weight_reads"][name], event["fields"][abi["slot"]]
+            if key not in slots:
+                raise ValueError(f"no reaching weight write for {name}")
+            commands |= slots[key]
+        if name in abi["weight_writes"]:
+            slots[abi["weight_writes"][name], event["fields"][abi["slot"]]] = commands
+        for key in rows(effect["local_writes"]):
+            local[key] = commands
+
+    for index, port in enumerate(outputs):
+        start, size = port["address"], port["bytes"]
+        if not width or start % width or size % width or size <= 0:
+            raise ValueError(f"invalid DMA output extent at port {index}")
+        for address in range(start, start + size, width):
+            if address not in host:
+                raise ValueError(f"output {index} has unwritten rows")
+            yield index, host[address]
+
+
+def _required_mappings(schedule):
+    """Collect the placed producers feeding each returned tensor."""
+    sources = {}
+    for step in schedule["steps"]:
+        inputs = set().union(*(sources.get(value, ()) for value in step["inputs"]))
+        if step.get("mapping"):
+            inputs.add(step["mapping"])
+        for value in step["outputs"]:
+            sources[value] = inputs
+    return [sources.get(value, set()) for value in schedule["returns"]]
+
+
+def check_image(program, target, design, *, mappings=(), interlocked=False, ports=None, signature=None,
+                program_schedule=None):
+    """Check a bounded raw image before simulation, without a compiler-supplied timing proof."""
+    from .lifting import lift
+
+    lifted = lift(program, target, budget=100_000, max_events=100_000)
+    abi, controller = _check_issue(lifted, target, design, interlocked=interlocked)
+    transfers, _ = _dma_schedule(lifted["events"], None, abi, controller)
+    if mappings:
+        issued = {target.layouts[event["name"]].spec for event in lifted["events"]}
+        _check_mappings(design.software, mappings, issued)
+    if program_schedule is not None:
+        _ports(ports, signature, abi)
+        required = _required_mappings(program_schedule)
+        outputs = ports["outputs"]
+        if not outputs or len(required) != len(outputs):
+            raise ValueError("image output ports differ from the placed schedule")
+        for index, commands in set(_output_commands(lifted["events"], transfers, abi, outputs)):
+            visible = {target.layouts[name].spec for name in commands}
+            _check_mappings(design.software, required[index], visible)
+
+
+def bind(lifted, target, directory, *, emitter, compile_input=None):
+    """Validate the timed physical schedule, then join dynamic commands by word PC."""
+    design = load_design(Path(target.spec["path"]))
+    abi, controller = _check_issue(lifted, target, design)
+    program = lifted["program"]
     root = Path(directory).resolve(strict=True)
     binary = program["sha256"]
     if (root / "compile.json").exists():
@@ -293,7 +456,7 @@ def bind(lifted, target, directory, *, emitter, compile_input=None):
         raise ValueError("emitter changed or the published physical program differs from its re-emission")
     rows = _verify_map(word_map, physical, image.words, target, design)
     sites = {site["pc"]: int(site["word"], 16) for site in lifted["sites"]}
-    transfers, dma = _dma_schedule(lifted["events"], buffers, abi)
+    transfers, dma = _dma_schedule(lifted["events"], buffers, abi, controller)
     tensors = {row["event"]: [row["tensor"]] for row in transfers}
     occurrences = []
     for event in lifted["events"]:

@@ -102,6 +102,8 @@ def test_equal_tiles_of_another_design_share_a_definition_and_an_image_slice(tar
     text = lower_prepared(prepared, [design], {"schema": "merlin.plan", "placement": {"shared_tiles": True}}, tile_recipe=recipe).text
     placed = PlacedProgram(text, design)
     assert len(placed.dispatches) == 2 and len({row.function for row in placed.dispatches}) == 1
+    assert list(placed.adjacent_images()) == [(0, 1)]
+    assert list(placed.adjacent_images(split_before=[1])) == [(0,), (1,)]
 
     graph, slices, hosts = placed.image_graph({(0,): "first", (1,): "second"})
     calls = [op for op in ir.entry_function(ir.parse(graph)).body.block.ops if isinstance(op, func.CallOp)]
@@ -112,6 +114,27 @@ def test_equal_tiles_of_another_design_share_a_definition_and_an_image_slice(tar
         image = ir.parse(text)
         assert outlined.verify(image, [design])["dispatches"] == {design.name: count}
         assert len({row.function for row in outlined.dispatches(image)}) == 1
+
+
+def test_native_and_typed_images_use_the_same_cuts_and_ports(program):
+    design, source = program
+    placed = PlacedProgram(source, design)
+    selection = placed.adjacent_images()
+    assert list(selection) == [(0, 1), (2,)]
+    graph, slices, hosts = placed.image_graph(selection)
+    module, native = placed.native_images(selection)
+    assert slices == native
+    assert len(hosts) == 1 and not module.attributes
+    assert any(op.name == "arith.addf" for op in module.walk())
+    calls = [op for op in ir.entry_function(module).body.block.ops if isinstance(op, func.CallOp)]
+    assert [op.callee.root_reference.data for op in calls] == list(selection.values())
+    for call, text in zip(calls, slices.values(), strict=True):
+        function = ir.entry_function(ir.parse(text)).function_type
+        assert [arg.type.get_shape() for arg in call.operands] == [
+            typ.get_shape() for typ in (*function.inputs, *function.outputs)
+        ]
+    with raises(ValueError, contains="adjacent calls"):
+        placed.native_images({(0, 1, 2): "too_far"})
 
 
 def test_a_later_host_span_reads_an_earlier_host_span_across_an_image():
@@ -453,3 +476,44 @@ def test_assembly_check_rejects_what_the_runtime_linker_accepts(linked, mutation
     link_image_calls(path, design=design, bind=lambda *_: lambda *_: [b""], bind_host=lambda *_: lambda *_: [b""])
     with raises(ValueError, contains=message):
         verify_image_graph(source, SELECTION, path, design=design)
+
+
+def test_program_panel_checks_intermediate_images_and_the_connected_golden(program, tmp_path):
+    import ml_dtypes
+    import numpy as np
+
+    from merlin.oot.grading.image_panel import _program
+
+    design, text = program
+    inputs = np.ones((32, 32), dtype=ml_dtypes.bfloat16)
+    outputs = inputs + inputs
+    values = []
+
+    def simulate(source, folder, recipe, arguments, goldens):
+        values.append(arguments[0])
+        src, _ = compile_slice(folder, "compiled", source, design, folder.name.encode())
+        (folder / "input.mlir").write_bytes(src.read_bytes())
+        return {"passed": True, "memory_exact": True, "timing_scope": "device", "cycles": 19}
+
+    row = _program(text, design, tmp_path, {}, [inputs], [outputs], simulate)
+    assert row["dispatches"] == 3 and len(row["images"]) == 2 and row["host_regions"] == 1
+    assert row["cycles"] == 38 and row["timing_scope"] == "device"
+    assert len(values) == 2 and np.array_equal(values[0], inputs) and np.array_equal(values[1], outputs)
+
+    (tmp_path / "split").mkdir()
+    split = _program(text, design, tmp_path / "split", {}, [inputs], [outputs], simulate, split_before=[1])
+    assert split["dispatches"] == 3 and len(split["images"]) == 3 and split["host_regions"] == 1
+    assert split["cycles"] == 57
+    for cuts in ([0], [3], [1, 1], [True], [[1]]):
+        with pytest.raises(ValueError, match="image cuts"):
+            PlacedProgram(text, design).adjacent_images(split_before=cuts)
+
+    def wrong(*args):
+        return {"passed": False, "summary": "unexpected value"}
+
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "wrong").mkdir()
+    with pytest.raises(ValueError, match="unexpected value"):
+        _program(text, design, tmp_path / "bad", {}, [inputs], [outputs], wrong)
+    with pytest.raises(ValueError, match="quantized PyTorch capture"):
+        _program(text, design, tmp_path / "wrong", {}, [inputs], [inputs], simulate)

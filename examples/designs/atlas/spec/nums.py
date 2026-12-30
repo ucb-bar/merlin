@@ -77,7 +77,16 @@ class AtlasMath:
         the anchor is seven bits above the largest nonzero exponent. Restore
         the scale only after the last readout.
         """
-        return DOT.anchored_sum(instruction_k=self.tile, wrap_bits=32, version=47)
+        policy = DOT.anchored_sum(instruction_k=self.tile, wrap_bits=32, version=47)
+        # These are source quantizers. Every K continuation sees the same two scales.
+        panel = {"weight": "panel", "weight_rule": "never_clip"}
+        policy["scale"]["recipes"] = {
+            "tile_static": {**panel, "activation": "static", "activation_rule": "reference",
+                            "attention": {"qkv": "reference", "probability": -8}},
+            "tile_dynamic": {**panel, "activation": "block", "activation_rule": "never_clip",
+                             "attention": {"qkv": "never_clip", "probability": "never_clip"}},
+        }
+        return policy
 
     @property
     def policy(self) -> Record:

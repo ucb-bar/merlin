@@ -16,7 +16,10 @@ from merlin.contracts.isa.policy import instruction_uses
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.oot.grading.qualify import sites
 from merlin.testgen.workload.applications import declared_capture
-from merlin.testgen.workload.study_geometry import AXES, dense_probes, operand_obligation, shape_probes
+from merlin.testgen.workload.study_geometry import (
+    AXES, dense_probes, fits_probe, landmarks, operand_obligation, rectifier, returns_seed, seeded_probes,
+    shape_probes, tile_grid,
+)
 from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
 from merlin.testgen.workload.study_report import fx_modules
 
@@ -56,9 +59,111 @@ def _shapes(anchor, tile, scratchpad, accumulator):
             yield tuple(shape), f"{label}:{side}"
 
 
-def _storage(shape, tile):
+def _storage(shape, tile, *, result_bytes=4):
     m, k, n = (((x + step - 1) // step) * step for x, step in zip(shape, tile, strict=True))
-    return {"single_operands": k * (m + n), "double_operands": 2 * k * (m + n), "accumulator": 4 * m * n}
+    return {"single_operands": k * (m + n), "double_operands": 2 * k * (m + n), "accumulator": result_bytes * m * n}
+
+
+def dense_sweep(design, report):
+    """Vary one axis at a time after selection. The center tile belongs to all three curves."""
+    if report["design_sha256"] != design.sha256:
+        raise ValueError("a sweep requires the study panel's exact design")
+    signatures = virtual_tile_signatures(design)
+    cases, omitted = {}, {}
+    for contract in report["functional_mapping_contracts"]:
+        name = contract["mapping"]
+        seeded = seeded_probes(design, name, signatures.get(name))
+        if not seeded and "tile_mkn" not in contract:
+            continue
+        tile = tuple(contract["logical_tile_mkn"] if seeded else contract["tile_mkn"])
+        m, k, n = tile
+        spec = design.software["mappings"][name]
+        rule = design.numerics["reductions"][spec["reduction"]]
+        result_bytes = design.numerics["formats"][rule["accumulator"]]["bits"] // 8
+        # Both dense exporters store one byte per operand. Keep one output live in a shared store.
+        space = design.memory(spec["operand_storage"])["bytes"]
+        if spec["operand_storage"] == spec["result_storage"]:
+            space -= result_bytes * m * n
+        limit = space // ((m + n) * k) * k
+        for i, axis in enumerate(AXES):
+            extents = set(landmarks(tile[i]))
+            if axis == "k" and limit >= k:
+                extents.update(1 << bit for bit in range(limit.bit_length() + 1))
+                extents.update((limit - 1, limit, limit + 1))
+            for extent in sorted(extents - {0}):
+                shape = (*tile[:i], extent, *tile[i + 1:])
+                grid = tile_grid(shape, tile)
+                key = f"{name}:{'x'.join(map(str, shape))}"
+                if seeded and not fits_probe(grid, tile):
+                    omitted[key] = "too many unrolled tiles or operations"
+                    continue
+                if not seeded and not bounded_signed_dot(design, name, shape[1]):
+                    omitted[key] = "no signed dot-product bound"
+                    continue
+                row = cases.setdefault(key, {
+                    "mapping": name, "shape_mkn": shape, "axes": [], "operand_limit_k": limit,
+                    "useful_macs": prod(shape), "padded_macs": prod(grid) * prod(tile),
+                    "padded_storage_bytes": _storage(shape, tile, result_bytes=result_bytes),
+                    **({"grid_mkn": grid} if seeded else {}),
+                })
+                row["axes"].append(axis)
+    if not cases:
+        raise ValueError("no supported dense sweep for this study")
+    return {"source_panel_sha256": canonical_sha256(report), "design_sha256": design.sha256, "omitted": omitted,
+            "performance_candidates": cases, "performance_cover": {"selected_cases": list(cases)}}
+
+
+def _seeded_cases(mapping, signature, probes, precision, phases, omitted, *, consumer=None):
+    """Keep one representative per grid and logical K, with the sites each window covers."""
+    m, n, k = signature.mnk
+    tile = m, k, n
+    grids = {}
+
+    def offer(shape, label, family):
+        grid = tile_grid(shape, tile)
+        obligation = f"{mapping}:{label}:witness"
+        if not fits_probe(grid, tile):
+            key = f"{mapping}:{'x'.join(map(str, shape))}"
+            omitted.setdefault(key, set()).add(obligation)
+            return None
+        case = grids.setdefault((grid, shape[1]), {
+            "mapping": mapping, "shape_mkn": shape, "grid_mkn": grid, "family": family, "cost": prod(shape),
+            "padded_storage_bytes": _storage(shape, tile, result_bytes=2), "anchors": set(), "covers": set(),
+        })
+        case["covers"].add(obligation)
+        return case
+
+    for label, shape in probes.items():
+        offer(shape, label, "shared-projection" if label.startswith("shared_") else "reduction")
+
+    if consumer and (case := offer(tile, f"handoff:{consumer}", "matrix-vector")):
+        case["consumer"] = consumer
+
+    # Rank before cropping. These are source-shaped probes, not application tensors.
+    sources = defaultdict(lambda: defaultdict(set))
+    for row in precision:
+        if row["mapping"] == mapping:
+            for origin in row["origins"]:
+                phase = origin["application"], origin["phase"]
+                sources[phase][tuple(row["mkn"])].update(origin["sites"])
+    for phase, shapes in sorted(sources.items()):
+        # Once a pair of K strips exceeds the store, keep a single output
+        # tile and preserve the full reduction, even on a narrow decode.
+        for anchor in sorted(shapes, key=lambda s: (-prod(s) * len(shapes[s]), s)):
+            rows, depth, cols = anchor
+            width = 1 if depth > probes["operand_pressure"][1] - k else 2
+            shape = min(rows, width * m), depth, min(cols, width * n)
+            case = offer(shape, "window:" + ":".join(phase), "application-window")
+            if case is None:
+                continue
+            case["anchors"].add(anchor)
+            sites = case.setdefault("application_sites", [])
+            sites.extend({"application": phase[0], "program": phases[phase]["program"],
+                          "site": name, "shape_mkn": anchor} for name in sorted(shapes[anchor]))
+            count = len(shapes[anchor]) * phases[phase]["invocations"]
+            case["application_occurrences"] = case.get("application_occurrences", 0) + count
+            break
+    yield from grids.values()
 
 
 def _cover(candidates, obligations):
@@ -253,14 +358,34 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
                 case["covers"].add(label + ":witness")
             panels[label] = {"cases": list(probes), "covers": {label}, "cost": sum(map(prod, probes.values()))}
 
+    precision = precision_matrix(design, captures, functional, virtual=virtual)
+    oversized = {}
+    phases = {(app["application"], row["phase"]): row for app in captures for row in app["phases"]}
+    for mapping, signature in virtual.items():
+        probes = seeded_probes(design, mapping, signature)
+        if not probes:
+            continue
+        consumer = rectifier(design, mapping, signature)
+        for row in _seeded_cases(mapping, signature, probes, precision, phases, oversized, consumer=consumer):
+            if row.get("consumer") and returns_seed(design, mapping, consumer):
+                row["family"] = "matrix-vector-matrix"
+                row["cost"] *= 2
+                m, k, n = row["shape_mkn"]
+                row["padded_storage_bytes"] = _storage((2 * m, k, n), (m, k, n), result_bytes=2)
+                row["covers"].add(f"{mapping}:seed:{consumer}:witness")
+            key = f"{row['mapping']}:{'x'.join(map(str, row['shape_mkn']))}"
+            candidates[key] = row
+            panels[key] = {"cases": [key], "covers": {item.rsplit(":", 1)[0] for item in row["covers"]},
+                           "cost": row["cost"]}
+
     # The report is a design-capacity screen. Actual schedule legality and measured
     # crossovers require candidate schedules and matching execution receipts.
     labels = {item for row in candidates.values() for item in row["covers"]}
     labels.update(item for items in omitted_shapes.values() for item in items)
     obligations = {label.rsplit(":", 1)[0] if not label.endswith(":application") else label for label in labels}
+    obligations.update(item.rsplit(":", 1)[0] for group in oversized.values() for item in group)
     cover = _cover(panels, obligations)
     cover["selected_cases"] = sorted({case for key in cover["selected"] for case in panels[key]["cases"]})
-    precision = precision_matrix(design, captures, functional, virtual=virtual)
     dense_mappings = {row["mapping"] for row in candidates.values()}
     precision_shapes = defaultdict(set)
     for row in precision:
@@ -280,6 +405,7 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
         },
         "application_precision_candidates": precision, "candidate_shape_split": shape_cohorts(captures),
         "excluded_arithmetic_shapes": {key: sorted(items) for key, items in sorted(omitted_shapes.items())},
+        **({"over_budget_shapes": {key: sorted(items) for key, items in oversized.items()}} if oversized else {}),
         "performance_obligations": sorted(obligations),
         "performance_panels": {key: {**row, "covers": sorted(row["covers"])} for key, row in sorted(panels.items())},
         "performance_candidates": {key: {**row, "covers": sorted(row["covers"]), "anchors": sorted(row["anchors"])}
@@ -292,15 +418,19 @@ def configure(parser):
     parser.add_argument("--facts", type=Path, required=True)
     parser.add_argument("--commands", type=Path)
     parser.add_argument("--rtl-config", type=Path, help="explicit JSON override for the CIRCT declaration in config.py")
-    parser.add_argument("--bundle", type=Path, action="append", required=True)
+    parser.add_argument("--bundle", type=Path, action="append", default=[], help="add workload shapes to synthetic probes")
     parser.add_argument("--element", action="append", default=[], help="additional admitted authored MLIR element type")
     parser.add_argument("--out", type=Path, required=True, help="JSON output for the derived case roster")
     parser.add_argument("--emit-kernels", type=Path, help="fresh output directory for runnable selected dense witnesses")
-    parser.add_argument("--emit-performance", type=Path, help="fresh output for INT8 readout, shared-weight and convolution timing")
+    parser.add_argument("--emit-performance", type=Path, help="fresh output for qualification timing probes")
     parser.add_argument("--emit-timing-witnesses", type=Path, help="fresh output for small public timing replays")
+    parser.add_argument("--image-runner", type=Path, help="pin each checked timing bundle for grade-images")
+    parser.add_argument("--check-panel", type=Path, action="append", default=[],
+                        help="require these prepared image cases in development without scoring their cycles")
     parser.add_argument("--emit-biased-windows", type=Path, help="fresh output for checked biased convolution probes")
     parser.add_argument("--biased-window-seed", type=int, default=1, help="input seed for biased convolution probes")
     parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
+    parser.add_argument("--emit-dense-sweep", type=Path, help="one-axis curves for a frozen compiler, separate from selection")
     parser.add_argument("--emit-operators", type=Path, help="fresh output directory for captured operator option witnesses")
     parser.add_argument("--emit-attention", type=Path, help="fresh output directory for coupled attention shape witnesses")
     parser.add_argument("--emit-quantization", type=Path, help="fresh directory for checked numerical policy probes")
@@ -322,14 +452,32 @@ def configure(parser):
     parser.add_argument("--aten-support", type=Path, help="join an existing operator witness report to the registry table")
 
 
-def emit_kernels(design, report, destination):
+def _selected(report):
+    return {key: report["performance_candidates"][key] for key in report["performance_cover"]["selected_cases"]}
+
+
+def _emit_selected(design, report, destination, seed, rows):
     """Export the selected dense probes and cache their checked interfaces."""
-    selected = report["performance_cover"]["selected_cases"]
-    rows = report["performance_candidates"]
-    cases = {key: (rows[key]["mapping"], tuple(rows[key]["shape_mkn"])) for key in selected}
-    receipt = emit_dense_cases(design, cases, destination)
+    cases = {key: (row["mapping"], tuple(row["shape_mkn"])) for key, row in rows.items()}
+    if report["design_sha256"] != design.sha256:
+        raise ValueError("dense probes require the study panel's exact design")
+    tiled = [key for key, row in rows.items() if "grid_mkn" in row]
+    if tiled and len(tiled) != len(rows):
+        raise ValueError("signed and seeded tile cases require separate bundles")
+    if tiled:
+        from merlin.testgen.workload.study_tiles import emit_tiles
+
+        consumers = {key: row["consumer"] for key, row in rows.items() if "consumer" in row}
+        receipt = emit_tiles(design, cases, destination, seed=seed, consumers=consumers)
+    else:
+        receipt = emit_dense_cases(design, cases, destination, seed=seed)
     receipt["study_panel_sha256"] = canonical_sha256(report)
     write_pretty_json(destination / "package.json", receipt)
+    return receipt
+
+
+def emit_kernels(design, report, destination, *, seed=None):
+    receipt = _emit_selected(design, report, destination, seed, _selected(report))
     write_dense_panel(design, report, destination)
     return receipt
 
@@ -411,6 +559,11 @@ def emit_dense_cases(design, cases, destination, *, seed=None):
 def run(args):
     from merlin.contracts import load_design
 
+    if args.check_panel and not (args.image_runner and args.emit_timing_witnesses):
+        raise ValueError("--check-panel needs --image-runner and --emit-timing-witnesses")
+    if args.image_runner and not (args.emit_kernels or args.emit_timing_witnesses or args.emit_performance
+                                  or args.emit_dense_holdout or args.emit_dense_sweep):
+        raise ValueError("--image-runner requires a timing or dense panel")
     if args.emit_fusion and not args.oot:
         raise ValueError("--emit-fusion requires --oot")
     if args.discovery_only and (not args.emit_fusion or args.replay_budget or args.timing_budget):
@@ -433,13 +586,26 @@ def run(args):
                   rtl_config=rtl, elements=frozenset(args.element))
     write_pretty_json(args.out, report, mkdir=True)
     print(f"{len(report['performance_cover']['selected_cases'])} selected cases in {args.out}")
-    if (args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses
-            or args.emit_biased_windows):
+    if (args.emit_kernels or args.emit_dense_holdout or args.emit_dense_sweep or args.emit_performance
+            or args.emit_timing_witnesses or args.emit_biased_windows):
         import torch
 
         torch.set_num_threads(1)
+
+    def pin_images(folder, *, check_panels=()):
+        if args.image_runner:
+            from merlin.oot.grading.image_panel import create_panel
+
+            programs = load_bundle(folder / "bundle").programs
+            cases = [(p.name, folder / "lowered" / p.name / "interface.mlir", folder / "bundle", p.name)
+                     for p in programs]
+            timed = design.software.get("timing", {}).get("register_holds")
+            create_panel(args.spec, args.image_runner, cases, folder / "image-panel.json",
+                         facts_sha256=report["facts_sha256"] if timed else None, check_panels=check_panels)
+
     if args.emit_kernels:
         receipt = emit_kernels(design, report, args.emit_kernels)
+        pin_images(args.emit_kernels)
         print(f"{len(receipt['programs'])} checked PyTorch dense probes in {args.emit_kernels}")
     for destination, development in ((args.emit_performance, False), (args.emit_timing_witnesses, True)):
         if not destination:
@@ -447,17 +613,28 @@ def run(args):
         from merlin.testgen.workload.study_timing import emit_performance
 
         timing = emit_performance(design, report, destination, development=development)
+        pin_images(destination, check_panels=args.check_panel if development else ())
         print(f"{sum(map(len, timing['families'].values()))} checked PyTorch timing probes in {destination}")
     if args.emit_biased_windows:
         from merlin.testgen.workload.study_timing import emit_biased_windows
 
         windows = emit_biased_windows(design, report, args.emit_biased_windows, seed=args.biased_window_seed)
         print(f"{len(windows['selected'])} checked biased windows in {args.emit_biased_windows}")
+    if args.emit_dense_sweep:
+        from merlin.oot.grading.probe import eval_seed
+
+        sweep = dense_sweep(design, report)
+        sweep["seed"] = ["sweep", eval_seed(None)]
+        receipt = emit_kernels(design, sweep, args.emit_dense_sweep, seed=sweep["seed"])
+        pin_images(args.emit_dense_sweep)
+        write_pretty_json(args.emit_dense_sweep / "sweep.json", sweep)
+        print(f"{len(receipt['programs'])} checked PyTorch sweep probes in {args.emit_dense_sweep}")
     if args.emit_dense_holdout:
         from merlin.testgen.workload.study_precision import dense_holdout
 
         holdout = dense_holdout(design, report)
         receipt = emit_kernels(design, holdout, args.emit_dense_holdout)
+        pin_images(args.emit_dense_holdout)
         write_pretty_json(args.emit_dense_holdout / "holdout.json", holdout)
         print(f"{len(receipt['programs'])} checked PyTorch dense holdout probes in {args.emit_dense_holdout}")
     if args.emit_operators:
@@ -492,7 +669,8 @@ def run(args):
             runner = (DispatchRunner(args.timing_runner, budget=args.timing_budget) if args.timing_runner else
                       DispatchRunner.rv64(repository=args.oot, engine=args.timing_engine, budget=args.timing_budget,
                                           invocation=args.timing_invocation))
-        emit_fusion(design, report, args.oot, args.emit_fusion, bundles=quantization_bundles,
+        public = [folder / "bundle" for folder in (args.emit_kernels, args.emit_timing_witnesses) if folder]
+        emit_fusion(design, report, args.oot, args.emit_fusion, bundles=quantization_bundles + public,
                     elements=frozenset(args.element), limit=args.dispatch_limit, replay_budget=args.replay_budget,
                     runner=runner, verify_cpu=not args.discovery_only)
     if args.report_dir:

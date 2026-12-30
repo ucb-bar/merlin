@@ -192,11 +192,11 @@ def _choices(args):
         report["source_connections"] = len(paths)
         reductions = search.get("host_reductions", ())
         report["host_reductions"] = len(reductions)
-        if args.program and not args.site:
-            report["reductions_to_check"] = reductions[routes_page]
+        # Summaries can span many programs. Fetch concrete edges by program, just like connections.
         if args.program or args.site:
             report["connections_to_check"] = paths[routes_page]
-        if not args.site:
+        if args.program and not args.site:
+            report["reductions_to_check"] = reductions[routes_page]
             report["tile_residency"] = edges[routes_page]
             report["has_next_page"] = max(len(edges), len(gaps)) > routes_page.stop
         if args.site:
@@ -249,7 +249,8 @@ def _choices(args):
                 report["baseline_component"] = component["options"][component["baseline"]]
                 if len(search["baseline"]) <= 64:
                     report["baseline"] = search["baseline"]
-        report["has_next_page"] |= len(paths) > routes_page.stop
+        if args.program or args.site:
+            report["has_next_page"] |= len(paths) > routes_page.stop
         if args.program and not args.site:
             report["has_next_page"] |= len(reductions) > routes_page.stop
         result[program] = report

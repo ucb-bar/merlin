@@ -186,7 +186,7 @@
       "call": "merlin.compiler.target.common.contraction.slots:rotate_slots",
       "checker": "merlin.compiler.lower.checks:check_schedules",
       "proof": "checked",
-      "test": "tests/unit/compiler/target/test_contraction_slots.py::test_rotation_is_shorter_and_still_correct[mxu0_matmul-shape0-482]",
+      "test": "tests/unit/compiler/target/test_contraction_slots.py::test_rotation_is_shorter_and_still_correct[streaming-two-tile-rows]",
       "relieves": ["waiting", "movement"],
       "when": "Use it on the commands level of a unit that keeps weights and sums in numbered slots and needs explicit waits, when a product spans more than one tile.",
       "effect": "Loads and fills the next tile while the current one computes, using every weight slot and accumulator in turn. It times each order the slots allow with the design's own cycle counts, keeps the shortest and rewrites the waits."

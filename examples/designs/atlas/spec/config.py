@@ -7,7 +7,7 @@ from typing import ClassVar
 from merlin.contracts.formulas import Symbols
 from merlin.contracts.hardware.configuration import RTL, Domain
 from merlin.contracts.hardware.geometry import Geometry, PhysicalStorage
-from merlin.contracts.hardware.images import ImageLayout, WordImage
+from merlin.contracts.hardware.images import ImageLayout, TileFrame, WordImage
 from merlin.contracts.hardware.storage import BankedMemory, KiB
 from merlin.contracts.isa.ports import WordPort
 from merlin.contracts.isa.rv32 import XLEN
@@ -106,6 +106,18 @@ class AtlasConfig:
 
 
 CONFIG = AtlasConfig()
+
+
+def tile_frame(cfg: AtlasConfig, mapping_fields: Record) -> TileFrame:
+    return TileFrame(
+        base=0x90000000, size=cfg.frame_bytes, guard=cfg.frame_guard_bytes, window=cfg.vmem_bank_bytes,
+        register_bytes=cfg.tile * cfg.vmem.row_bytes, result_registers=REGISTERS_PER_BF16_ROW,
+        shaped_ports={
+            ("bf16", (cfg.tile,)): ImageLayout("bf16", "bf16_row", 2),
+            ("i32", (1, 1)): ImageLayout("i32", "row_major", 4, transfer_bytes=PLATFORM.system_bytes),
+        },
+        mapping_fields=mapping_fields,
+    )
 
 
 def configuration(cfg: AtlasConfig) -> Configuration:

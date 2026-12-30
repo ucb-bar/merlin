@@ -338,7 +338,7 @@ def _dispatch_benchmark(runner, bundle, prepared, normalized, text, kinds, refer
         nonlocal reference
         trial = ir.parse(text, dialects=prepared.dialects)
         outline(ir.entry_function(trial), candidate.regions, kinds, structured=structured,
-                module=trial if outlined else None, trace_origins=trace_origins)
+                module=trial if outlined else None, trace_origins=trace_origins, designs=designs)
         if outlined:
             from merlin.compiler.placement.outlined import materialize_tiles, stamp as stamp_outlined
 
@@ -580,7 +580,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         _refuse_forbidden(placement, designs)
         lap("place")
         outline(function, placement.regions, kinds, structured=structured, module=module if outlined else None,
-                trace_origins=trace_origins)
+                trace_origins=trace_origins, designs=designs)
         if keep_stages and outlined:
             stages["outlined"] = ir.print_generic(module)
         conditional = []

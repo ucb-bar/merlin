@@ -370,6 +370,11 @@ def test_program_tool_lists_all_tile_residency_edges(tmp_path, capsys):
     catalog = tmp_path / "catalog.json"
     catalog.write_text(json.dumps({"programs": {"forward": entry}}))
 
+    assert _choices(SimpleNamespace(program=None, site=None, catalog=catalog)) == 0
+    summary = json.loads(capsys.readouterr().out)["forward"]
+    assert summary["tile_residency_count"] == len(edges)
+    assert "tile_residency" not in summary
+
     seen = []
     for page in range(len(edges)):
         assert _choices(SimpleNamespace(program="forward", site=None, catalog=catalog, page=page)) == 0

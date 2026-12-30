@@ -40,27 +40,77 @@ def _workload(folder, name, profile, seed, sweep, files):
     (folder / "workload.toml").write_text(
         'schema = "m2m.workload"\nname = "module_tests"\nentry = "model:build"\n'
         f'seed = {seed}\n\n[params]\nnames = {json.dumps([name])}\nmkn = {json.dumps(profile["mkn"])}\n'
-        f'sweep = {json.dumps(sweep)}\nfiles = {json.dumps(files)}\n\n[params.formats]\n'
-        f'operand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\n'
+        f'sweep = {json.dumps(sweep)}\nfiles = {json.dumps(files)}\n'
     )
 
 
 def _failure(row):
     if "refusal" in row:
         return row["refusal"]
-    if not row["rewrite"]["ok"]:
+    if not row.get("rewrite", {"ok": True})["ok"]:
         return "rewrite check failed"
     if not row["interface_check"]["ok"]:
         return "final interface check failed"
     return "source output outside tolerance"
 
 
+def _products(design, mapping, workload, folder, signature, recipe, calibration_seed):
+    """Use the same model-level quantizer as a prepared OOT. Keep unrelated modules on their source path."""
+    import torch
+    from m2m.workload import load_workload
+
+    from merlin.compiler.interface.tiles import reference_recipe
+    from merlin.compiler.quantization.torchao import is_product, module_quantizer
+    from merlin.contracts.dialects.virtual import is_anchored
+    from merlin.testgen.qualification.panel import compare_output
+    from merlin.testgen.workload.pytorch_corpus import capture_cases
+    from merlin.testgen.workload.study_quantization import _export_authored
+    from merlin.testgen.workload.tile_references import reference_source
+    from merlin.verification.numerical import FloatPolicy
+
+    cases, comparisons = [], {}
+    source = load_workload(workload)
+    samples = None
+    for program in source.build():
+        model = torch.export.export(program.module, program.inputs)
+        if not any(is_product(node) for node in model.graph.nodes):
+            if cases:
+                raise ValueError("a module sweep must use the same quantization contract throughout")
+            return None, {}
+        if samples is None:
+            # Keep the exported parameters. Only the calibration inputs come from a separate draw.
+            samples = {p.name: p.inputs for p in source.build(seed=calibration_seed)}
+        quantizer = module_quantizer(design, mapping, model, samples[program.name], variant=recipe)
+        directory = folder / "sources" / program.name
+        graph = _export_authored(model, program.inputs, quantizer, directory)
+        with torch.no_grad():
+            expected = torch.utils._pytree.tree_leaves(program.module(*program.inputs))
+            values = [value.numpy() for value in torch.utils._pytree.tree_leaves(graph(*program.inputs))]
+        # Quantization error is separate from checking the compiler against the quantized graph.
+        comparisons[program.name] = []
+        for value, original in zip(values, expected, strict=True):
+            metrics = compare_output(value, original.numpy(), FloatPolicy(), signature.mnk[:2])
+            if "error" in metrics:
+                raise ValueError(f"quantization changed an output: {metrics['error']}")
+            if not torch.isfinite(original).all() or not torch.isfinite(torch.from_numpy(value)).all():
+                raise ValueError("non-finite source or quantized module output")
+            fields = ("exact", "max_abs", "rel_l2", "cosine", "tile", "tile_rel_l2")
+            comparisons[program.name].append({k: metrics[k] for k in fields if k in metrics})
+        cases.append((program.name, directory, program.inputs, values))
+    kind = "anchored_fp8_bf16" if is_anchored(design, mapping) else "ordered_fp8_bf16"
+    reference = {"kind": kind, "unit": design.name, "mapping": mapping, "output_shape": signature.mnk[:2]}
+    bundle = capture_cases(folder, cases, tile_recipe=reference_recipe(design, mapping),
+                           cpu_reference=reference, reference_source=reference_source(kind))
+    return bundle, comparisons
+
+
 def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, files=(), compiler=None,
-                tolerance=0.0):
+                recipe=None, tolerance=0.0):
     """One refusal cannot remove the results of another module."""
     import torch
     from m2m.capture import capture
 
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
     from merlin.testgen.qualification.panel import qualify
 
     from .library import registry
@@ -74,6 +124,16 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
     if mapping not in available:
         raise ValueError(f"no usable module profile for {mapping!r}, available={sorted(available)}, reasons={missing}")
     profile = available[mapping]
+    signature = virtual_tile_signatures(design).get(mapping)
+    products = signature and signature.seeded_fp8 and design.tile_storage(mapping)["fits"]
+    calibration_seed = (seed + 1) % (1 << 32)
+    if recipe is not None:
+        from merlin.compiler.quantization.anchored import scaling
+        from merlin.contracts.dialects.virtual import is_anchored
+
+        if not products or not is_anchored(design, mapping):
+            raise ValueError("a scaling recipe requires a calibrated product")
+        scaling(design, mapping, recipe=recipe)
     files = [str(Path(f).resolve(strict=True)) for f in files]
     examples = registry(files)
     names = list(names or sorted(examples))
@@ -87,7 +147,7 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         "schema": "merlin.module_tests.v1", "design_sha256": design.sha256, "seed": seed,
         "source_profile": profile, "profile_mapping": mapping, "available_profiles": available, "tolerance": tolerance,
         "unavailable": missing, "sweep": sweep, "modules": rows, "device_execution": "unmeasured",
-        "scope": "source storage formats and pre-OOT placement only; no block scale simulation",
+        "scope": "PyTorch source and pre-OOT placement, including bound products where supported",
         "requested": names, "torch": str(torch.__version__),
         "library_sha256": {name: sha256_file(Path(__file__).with_name(name))
                            for name in ("library.py", "formats.py", "sizes.py")},
@@ -100,13 +160,25 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         _workload(workload, name, profile, seed, sweep, files)
         stage = "capture"
         try:
-            bundle = capture(workload, format="as_authored", out=folder / "bundle", keep_exports=True, emit_fx=True)
+            bundle, comparisons = None, {}
+            if products:
+                bundle, comparisons = _products(design, mapping, workload, folder, signature, recipe or "tensor",
+                                                calibration_seed)
+            if bundle is None:
+                with (workload / "workload.toml").open("a") as config:
+                    config.write(f'\n[params.formats]\noperand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\n')
+                bundle = capture(workload, format="as_authored", out=folder / "bundle", keep_exports=True, emit_fx=True)
             stage = "qualification"
             checked = qualify(design, bundle, folder / stage, elements={"bf16", "f8E4M3FN"},
                               repository=compiler, tolerance=tolerance)
             rows[name] = {key: checked[key] for key in (
                 "programs", "checked", "exact_outputs", "checked_with_dispatch", "checked_placements",
                 "without_checked_dispatch", "refused")}
+            rows[name]["source"] = "torchao" if comparisons else "storage"
+            if comparisons:
+                rows[name]["fp32_comparison"] = comparisons
+                rows[name]["calibration_seed"] = calibration_seed
+                rows[name]["recipe"] = recipe or "tensor"
             programs = json.loads((folder / stage / "programs.json").read_text())
             rows[name]["failures"] = {
                 program: _failure(row)
@@ -122,3 +194,14 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         }
         write_pretty_json(out / "report.json", report)
     return report
+
+
+def pin_images(spec, out, runner, report):
+    """Bind the entire selected suite. Never silently drop an unsupported or inexact case."""
+    from merlin.contracts import load_design
+    from merlin.testgen.qualification.device import pin_programs
+
+    design = load_design(spec)
+    if report["design_sha256"] != design.sha256 or not report["complete"]:
+        raise ValueError("expected a complete module suite for the selected design")
+    pin_programs(spec, design, runner, [out / name for name in report["requested"]], out / "image-panel.json")

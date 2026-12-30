@@ -21,18 +21,21 @@ def capture(design, mapping, lhs, rhs, directory, *, full_reduction, row=0, colu
 
     model = CalibratedMatmul(design, mapping, lhs, rhs)
     m, n, k = model.m, model.n, model.step
+    if lhs.shape[0] < m or rhs.shape[1] < n:
+        raise ValueError("expected a complete output tile")
     if not full_reduction and (lhs.shape != (m, k) or rhs.shape != (k, n)):
         raise ValueError("single-instruction capture requires two exact panels")
     if not 0 <= row <= lhs.shape[0] - m or not 0 <= column <= rhs.shape[1] - n:
         raise ValueError("the calibrated operands must cover the requested output tile")
     maximum = design.reduction_policy(mapping)["encoding"]["finite_max"]
-    if tuple(exponent(np.asarray(x), maximum) for x in (lhs, rhs)) != model.exponents:
+    exponents = model.activation, model.weights[0]
+    if tuple(exponent(np.asarray(x), maximum) for x in (lhs, rhs)) != exponents:
         raise ValueError("calibrated scales differ from the complete operand peaks")
     logical = (torch.as_tensor(lhs[row:row + m]).contiguous(),
                torch.as_tensor(rhs[:, column:column + n]).contiguous())
     a, b = model.pack(*logical)
     packing = [check_codes(design, mapping, x.numpy(), scale, codes.view(torch.uint8).numpy())
-               for x, scale, codes in zip((logical[0], logical[1].T), model.exponents, (a, b), strict=True)]
+               for x, scale, codes in zip((logical[0], logical[1].T), exponents, (a, b), strict=True)]
     windows = instruction_inputs(a, b, k)
     identity = model.identity
 
@@ -67,9 +70,9 @@ def capture(design, mapping, lhs, rhs, directory, *, full_reduction, row=0, colu
     write_pretty_json(directory / "recipe.json", recipe(design, mapping))
     np.savez(directory / "tensors.npz", lhs=logical[0].numpy(), rhs=logical[1].numpy(),
              lhs_fp8=a.view(torch.uint8).numpy(), rhs_fp8=b.view(torch.uint8).numpy(),
-             lhs_exponent=np.int32(model.exponents[0]), rhs_exponent=np.int32(model.exponents[1]),
+             lhs_exponent=np.int32(model.activation), rhs_exponent=np.int32(model.weights[0]),
              result_bf16=raw, restored_bf16=restored)
-    report = {"mapping": mapping, "checked_result_words": raw.size, "scale_exponents": list(model.exponents),
+    report = {"mapping": mapping, "checked_result_words": raw.size, "scale_exponents": list(exponents),
               "physical_windows": len(windows) // 2, "depth": model.depth, "machine_execution": "unmeasured",
               "packing": packing, "updates": updates}
     write_pretty_json(directory / "verification.json", report)

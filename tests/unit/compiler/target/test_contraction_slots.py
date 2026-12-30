@@ -20,6 +20,7 @@ from merlin.compiler.target.common.loops.scf_commands import (
 )
 from merlin.compiler.target.systolic.dense import products
 from merlin.contracts import load_design
+from merlin.verification.schedule import ScheduleError
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
 ATLAS = load_design(DESIGNS / "atlas" / "spec")
@@ -30,7 +31,8 @@ def printed(shape, design, mapping):
 
 
 @pytest.mark.parametrize("mapping, shape, expected", [
-    ("mxu0_matmul", (32, 128, 32), 482), ("mxu1_matmul", (32, 128, 32), 447), ("mxu0_matmul", (96, 32, 96), 1262),
+    pytest.param("mxu0_matmul", (64, 128, 32), 833, id="streaming-two-tile-rows"),
+    ("mxu1_matmul", (32, 128, 32), 447), ("mxu0_matmul", (96, 32, 96), 1262),
 ])
 def test_rotation_is_shorter_and_still_correct(mapping, shape, expected):
     before = printed(shape, ATLAS, mapping)
@@ -42,9 +44,32 @@ def test_rotation_is_shorter_and_still_correct(mapping, shape, expected):
     assert {dict(call.args)["weight_slot"].value for call in fills} == {0, 1}
 
 
-def test_a_product_of_one_tile_stays_as_planned():
-    text = printed((32, 32, 32), ATLAS, "mxu0_matmul")
+@pytest.mark.parametrize("depth, expected", [(32, 238), (128, 454)])
+def test_streaming_one_output_already_hides_the_fill(depth, expected):
+    text = printed((32, depth, 32), ATLAS, "mxu0_matmul")
     assert rotate_slots(text, ATLAS) == text
+    assert check_schedules(None, text, ATLAS)["p"]["cycles"] == expected
+
+
+def test_streaming_fill_releases_the_first_row_but_not_a_shared_port():
+    mapping = "mxu0_matmul"
+    design = deepcopy(ATLAS)
+    timing = design.software["timing"]["mappings"][mapping]
+    shape = 32, 32, 32
+    streaming = printed(shape, design, mapping)
+
+    def duration(text):
+        return check_schedules(None, text, design)["p"]["cycles"]
+
+    shortest = duration(streaming)
+    timing["serialize_weight_fill"] = True
+    with pytest.raises(ScheduleError, match="still loading"):
+        duration(streaming)
+    assert duration(printed(shape, design, mapping)) == shortest + timing["rows"] - 1
+    timing.update(serialize_weight_fill=False, read_ports=1)
+    with pytest.raises(ScheduleError, match="only read port"):
+        duration(streaming)
+    assert duration(printed(shape, design, mapping)) == shortest + timing["rows"] - 1
 
 
 def invented(rng):

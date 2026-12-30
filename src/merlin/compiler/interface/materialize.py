@@ -313,7 +313,7 @@ def _argument_index(value: Any) -> int | None:
     return value.index if isinstance(value, BlockArgument) else None
 
 
-def _elementwise_dispatch(module, unit, region, sites, members, positions, names, trace_origins):
+def _elementwise_dispatch(module, unit, region, sites, members, positions, names, trace_origins, designs):
     from merlin.compiler.discovery.elementwise import computation
     from merlin.compiler.interface.elementwise import emit_binary
     from merlin.compiler.placement.outlined import insert_boundary
@@ -322,17 +322,33 @@ def _elementwise_dispatch(module, unit, region, sites, members, positions, names
     if recovered != tuple(members):
         raise OutlineError(f"{sites}: the selected elementwise region changed before outlining")
     lane = region["parameters"]["elementwise"]
-    if members[-1].doc is None and lane.get("nan") is not None and lane.get("immediate_bits") is not None:
+    binary = lane.get("nan") is not None and lane["operation"] in ("add", "multiply")
+    if members[-1].doc is None and (binary or lane.get("rounding") == "function"):
         block = Block(arg_types=[source.type for source in sources])
-        empty, compute = emit_binary({"operations": [lane["operation"]], **lane}, block.args[0], lane["immediate_bits"])
+        if binary:
+            rhs = lane.get("immediate_bits")
+            empty, compute = emit_binary({"operations": [lane["operation"]], **lane}, block.args[0],
+                                         block.args[-1] if rhs is None else rhs)
+        else:
+            from merlin.compiler.interface.functions import emit_function
+
+            design = next((d for d in designs if d.name == unit), None)
+            if design is None:
+                raise OutlineError(f"{sites}: a lane function requires the selected design")
+            rule = design.software["elementwise_mappings"][region["mapping"]]["semantics"]
+            empty, compute = emit_function(design, rule, *block.args)
         compute.attributes.update(members[-1].attributes)
+        if trace_origins:
+            original = dict.fromkeys(site for op in members for site in op.attributes.get("prov.original_sites", ()))
+            if original:
+                compute.attributes["prov.original_sites"] = ArrayAttr(original)
         block.add_ops([empty, compute, func.ReturnOp(*compute.results)])
         body = Region(block)
     return insert_boundary(module, sources, body, unit, region["mapping"], "elementwise", sites, names=names)
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
-            *, structured=False, module=None, block=None, trace_origins=False) -> list[Operation]:
+            *, structured=False, module=None, block=None, trace_origins=False, designs=()) -> list[Operation]:
     """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
 
     ``placed`` holds (unit, region, site names), with region op indices into the function's
@@ -390,7 +406,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         products, outputs, members = computation(region)
         point = InsertPoint.before(anchor)
         if "elementwise" in region["parameters"]:
-            dispatch = _elementwise_dispatch(module, unit, region, sites, members, position, names, trace_origins)
+            dispatch = _elementwise_dispatch(module, unit, region, sites, members, position, names, trace_origins, designs)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
         elif "moves" in region["parameters"]:

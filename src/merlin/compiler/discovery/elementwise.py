@@ -9,6 +9,7 @@ from xdsl.ir import Block, Region
 
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.interface.elementwise import complete, mapping, recognize
+from merlin.compiler.interface.functions import match_words
 from merlin.compiler.interface.moves import SETUP
 
 
@@ -88,10 +89,13 @@ def regions(design, ops, *, limit=None):
             continue
         try:
             _, members, body = computation(root, positions)
-            decoded = recognize(body.block)
+            try:
+                candidates = dict.fromkeys(mappings, recognize(body.block))
+            except InterfaceError:
+                candidates = match_words(design, body.block)
         except InterfaceError:
             continue
-        for name in mappings:
+        for name, decoded in candidates.items():
             lane = complete(design, name, decoded)
             try:
                 mapping(design, name, lane)

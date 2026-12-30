@@ -1,4 +1,4 @@
-"""Effects that advance issue or supply an operand setting from addressable local bytes."""
+"""Minimum issue distances for settings, local registers and explicit delays."""
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -7,7 +7,7 @@ from ..views import Record
 from .bank_schedule import Access, BankSchedule
 from .control import validate_control
 from .issue_rules import LoadPort
-from .operands import commands, is_setting, references
+from .operands import commands, is_setting, references, tiles
 from .stream import read_conflict, stream_rules
 
 
@@ -141,18 +141,52 @@ class _Responses:
         return earliest
 
 
+def _registers(isa, forms, holds):
+    """Bind operands of timed files, including consumers that declare no hold of their own."""
+    timed = {r["register_file"] for key, fields in holds.items()
+             for r in forms[key][1]["register_operands"] if r["field"] in fields}
+    for key, (_, form) in forms.items():
+        for operand in form.get("register_operands", ()):
+            bank, field = operand["register_file"], operand["field"]
+            if bank not in timed:
+                continue
+            # A file may have a separate copy on each unit. Its selector belongs to the tile.
+            copies = [t.get("copy") for t in tiles(form) if t["memory"] == bank and t["at"] == ["this", field]]
+            copy = copies[0] if copies else None
+            if any(c != copy for c in copies) or copy is not None and (
+                    not isinstance(copy, list) or len(copy) != 2 or copy[0] != "this"):
+                raise ValueError(f"{key}: expected one register copy selector for {field}")
+            selector = copy[1] if copy else None
+            yield key, (operand, isa["state"][bank], selector, holds.get(key, {}).get(field, 0))
+
+
 def schedule(
     isa: Record, commands_in_order: Iterable[tuple[str, dict[str, int]]], *, interlocked: bool = False,
-    banks: BankSchedule | None = None,
+    banks: BankSchedule | None = None, timing: Record | None = None, steps: Iterable[int] | None = None,
 ) -> Iterator[Record]:
-    """Check read, load and response conflicts in a resolved register stream with explicit gaps."""
+    """Check issue, register and response conflicts, including explicit delays.
+
+    Dynamic instruction positions count scalar work between device commands.
+    A wait earns no speculative memory stalls.
+    """
     stream = stream_rules(isa)
     responses = _Responses(*_ports(isa))
     forms = {key: (name, form) for key, name, _, form in commands(isa)}
     ready: dict[tuple[str, int], int] = {}
     available: dict[str, int] = {}
-    cycle = 0
-    for pc, (key, args) in enumerate(commands_in_order):
+    timing = timing or {}
+    period, transfers = timing.get("issue_period", 1), timing.get("transfers", {})
+    operands = {}
+    for key, operand in _registers(isa, forms, timing.get("register_holds", {})):
+        operands.setdefault(key, []).append(operand)
+    reads, writes = {}, {}
+    cycle, previous = 0, 0
+    ordered = enumerate(commands_in_order) if steps is None else zip(steps, commands_in_order, strict=True)
+    for pc, (key, args) in ordered:
+        if type(pc) is not int or pc < previous:
+            raise ValueError("expected increasing instruction positions")
+        cycle += (pc - previous) * period
+        previous = pc + 1
         name, form = forms[key]
         if conflict := read_conflict(stream.get(key.partition(".")[0], {}), args):
             raise ValueError(f"{key}: {conflict}")
@@ -169,6 +203,26 @@ def schedule(
             destination = name, args[form["bank"]]
         if destination and "load_port" not in form:
             required = max(required, ready.get(destination, 0))
+        reservations = []
+        for operand, state, selector, duration in operands.get(key, ()):
+            first = args[operand["field"]]
+            if type(first) is not int or not 0 <= first < state["count"]:
+                raise ValueError(f"{key}: invalid register index for {operand['field']}")
+            if operand.get("hardwired_zero") and first == 0:
+                continue
+            copy = form.get("fixed", {}).get(selector, args.get(selector))
+            if selector and copy is None:
+                raise ValueError(f"{key}: unknown register copy")
+            if not state["wraps"] and first + operand["span"] > state["count"]:
+                raise ValueError(f"{key}: register group crosses the storage boundary")
+            writing = operand["access"] != "read"
+            for index in range(first, first + operand["span"]):
+                register = operand["register_file"], copy, index % state["count"]
+                required = max(required, writes.get(register, 0))
+                if writing and operand["wait_for_readers"]:
+                    required = max(required, reads.get(register, 0))
+                if duration:
+                    reservations.append((writes if writing else reads, register, duration))
         access = banks.access(pc, key, cycle) if banks else None
         if responses.ports:
             required = responses.reserve(key, form, args, max(cycle, required), access)
@@ -179,12 +233,14 @@ def schedule(
         issue = max(cycle, required)
         if destination:
             ready[destination] = issue + rule.get("latency", 1)
-        available[key] = issue + rule.get("interval", 1)
+        for table, register, duration in reservations:
+            table[register] = max(table.get(register, 0), issue + duration)
+        available[key] = issue + max(rule.get("interval", 1), transfers.get(key, 1))
         stamp: Record = {"instruction": key, "issue": issue, "stalls": issue - cycle}
         if access:
             stamp["bank"] = access.book(issue)
         yield stamp
-        cycle = issue + 1 + (args[rule["count"]] if rule.get("kind") == "issue_gap" else 0)
+        cycle = issue + period + (args[rule["count"]] if rule.get("kind") == "issue_gap" else 0)
     if banks:
         banks.finish()
 

@@ -125,6 +125,12 @@ class VirtualTileSignature:
             _fp8_units(code, self.max_exponent)
 
     @property
+    def seeded_fp8(self):
+        """Dense FP8 strips with transposed weights and a BF16 continuation."""
+        return (self.seeded and self.transposed and not self.lane_precision and not self.packed_format
+                and (self.element, self.result) == ("f8E4M3FN", "bf16"))
+
+    @property
     def shapes(self):
         m, n, k = self.mnk
         if self.packed_format:

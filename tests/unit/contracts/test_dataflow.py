@@ -52,7 +52,9 @@ def test_independent_work_and_alternative_producers():
 def test_handoff_needs_a_reaching_write_and_a_declared_path():
     design = load_design(Path("examples/designs/atlas/spec"))
     table = catalog(design)
-    assert table["dataflow"]["edges"] == [["systolic", "vpu"], ["tree", "vpu"]]
+    assert table["dataflow"]["edges"] == [
+        ["systolic", "vpu"], ["tree", "vpu"], ["vpu", "systolic"], ["vpu", "tree"],
+    ]
     spec = {"semantics": {"instructions": table["forms"], "dataflow": table["dataflow"]}}
     region = {"memory": "matrix", "rows": [0, 1], "columns": 16}
     events = [{"name": "VMATPOP_BF16_MXU0", "seq": 0, "effects": {"local_writes": [region]}},
@@ -67,6 +69,12 @@ def test_handoff_needs_a_reaching_write_and_a_declared_path():
     events[0]["effects"]["issues"] = 1
     assert not evidence()
     events[0]["effects"] = {"unknown": True}
+    assert not evidence()
+    events[0] = {"name": "VRELU", "seq": 0, "effects": {"local_writes": [region]}}
+    for index, engine in enumerate(("systolic", "tree")):
+        events[1]["name"] = f"VMATPUSH_ABF16_MXU{index}"
+        assert evidence()[0]["engines"] == ["vpu", engine]
+    events[1]["effects"]["local_reads"] = [dict(region, rows=[2, 3])]
     assert not evidence()
 
 

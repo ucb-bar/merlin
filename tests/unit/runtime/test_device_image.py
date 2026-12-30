@@ -190,6 +190,28 @@ def test_compiled_host_call_waits_for_image_and_preserves_result_order(compiled,
         link_image_calls(linked, design=design, bind=bind, bind_host=bind_host)
 
 
+@pytest.mark.parametrize("outlined", [True, False])
+def test_declared_mapping_must_match_the_bound_tile(tmp_path, outlined):
+    from merlin.compiler.interface.tiles import tile_program
+
+    spec = ROOT / "examples/designs/atlas/spec"
+    design = load_design(spec)
+    first, other = design.software["mappings"]
+    interface, receipt = tmp_path / "input.mlir", tmp_path / "compile.json"
+    interface.write_text(tile_program(design, first, outlined=outlined))
+    context = {"designs": {design.name: str(spec)}}
+    record = device_image.publish_image(tmp_path, interface.read_bytes(), context, design.name,
+                                        code=bytes(4), abi={"entry": "forward"},
+                                        metadata={"mapping": first, "format": "raw-le32", "word_count": 1})
+    for name in (first, other):
+        receipt.write_text(json.dumps({**record, "schema": "merlin.oot.compile", "mapping": name}))
+        if name == first:
+            emit_image_call(interface, receipt, tmp_path / "linked.mlir", design=design)
+        else:
+            with raises(ValueError, contains="differ from placed mappings"):
+                emit_image_call(interface, receipt, tmp_path / "wrong.mlir", design=design)
+
+
 def test_rejects_replaced_compile_receipt(compiled, tmp_path):
     design, interface, receipt = compiled
     linked = tmp_path / "linked.mlir"

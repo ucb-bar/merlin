@@ -174,7 +174,8 @@ class AtlasISA(InstructionCatalog):
             "Wait for all earlier transfers on the selected channel to complete."
 
         self.issue.controller("DMA_WAIT_ANY", wait(
-            ["DMA_LOAD_ANY", "DMA_STORE_ANY"], channel="channel",
+            # DMA.scala:149,224–228 wraps enqueueIdx regardless of the channel being issued.
+            ["DMA_LOAD_ANY", "DMA_STORE_ANY"], channel="channel", ring_slots=CONFIG.dma_channels,
             initial={"DMA_CONFIG_ANY.host_base_register": 0},
         ))
 

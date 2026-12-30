@@ -42,5 +42,6 @@ def describe(design: Design) -> Record:
                 completion=obligations(programming.get("writeback", {})), row_ports=programming.get("row_ports"),
                 issue_order=programming.get("issue_order"),
                 **({"bank_port": programming["bank_port"]} if "bank_port" in programming else {}),
+                register_holds=timing.get("register_holds", {}),
                 issue_period=timing.get("issue_period"), products=products, transfers=transfers,
                 launch_slots=slots, scope="declared limits only", observed_overlap="unmeasured")

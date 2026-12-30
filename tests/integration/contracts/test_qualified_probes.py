@@ -19,6 +19,7 @@ def test_placed_aten_probes(design, tmp_path, monkeypatch):
     result = generate(load_design(spec), out, seed=7, connected=True)
     assert result["checked"] == result["programs"] > 0
     programs = json.loads((out / "qualification/programs.json").read_text())
+    _check_execution_coverage(spec, out, result, tmp_path, monkeypatch)
     if design == "atlas":
         assert programs["multiply_chain_32_32"]["chains"]["atlas->host->atlas"] == 1
         outcomes = result["mapping_decisions"]
@@ -34,6 +35,52 @@ def test_placed_aten_probes(design, tmp_path, monkeypatch):
         window, = programs["window_2_17"]["dispatches"]
         assert (window["mapping"], window["schedule"]) == ("matmul", "direct_convolution")
         assert programs["dot_33_16_34"]["placements"] == {"matmul": 1}
+
+
+def _check_execution_coverage(spec, root, result, tmp_path, monkeypatch):
+    from merlin.common.digest import sha256_file
+    from merlin.oot.grading import image_panel
+    from merlin.testgen.qualification.device import grade_probes
+
+    runner = tmp_path / "runner"
+    runner.write_bytes(b"test")
+    monkeypatch.setenv("MERLIN_IMAGE_RUNNER", str(runner))
+    monkeypatch.setenv("MERLIN_IMAGE_RUNNER_SHA256", sha256_file(runner))
+    monkeypatch.setenv("MERLIN_IMAGE_CHECKER", "unused")
+    monkeypatch.setenv("MERLIN_RTL_FACTS", str(tmp_path))
+    (tmp_path / "facts.json").write_text("{}")
+
+    def grade(compiler, panel, spec, checker, runner, out):
+        record, cases = image_panel.load_panel(panel)
+        if load_design(spec).software.get("timing", {}).get("register_holds"):
+            assert record["facts_sha256"] == sha256_file(tmp_path / "facts.json")
+        else:
+            assert "facts_sha256" not in record
+        out.mkdir()
+        verdict = {"cases": {key: {"passed": i != 0} for i, key in enumerate(cases)}}
+        (out / "verification.json").write_text(json.dumps(verdict))
+        return verdict
+
+    monkeypatch.setattr(image_panel, "grade", grade)
+    coverage = grade_probes(spec, None, root, tmp_path / "grade")
+    assert not coverage["passed"] and len(coverage["failed_or_unmeasured"]) == 1
+    assert coverage["unplaced"] == sorted({name for name, _ in result["unplaced_requests"]})
+    assert len(coverage["executed_exact"]) + len(coverage["unplaced"]) + 1 == result["programs"]
+    _, cases = image_panel.load_panel(tmp_path / "grade/image-panel.json")
+    interface, _, _ = next(iter(cases.values()))
+    interface.unlink()
+    interface.write_text("stale interface")
+    with pytest.raises(ValueError, match="interface changed"):
+        grade_probes(spec, None, root, tmp_path / "stale")
+
+
+def test_timed_interface_probes_require_the_same_facts_as_bound_programs(tmp_path, monkeypatch):
+    from merlin.testgen.qualification import device
+
+    spec = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+    monkeypatch.delenv("MERLIN_RTL_FACTS", raising=False)
+    with pytest.raises(ValueError, match="MERLIN_RTL_FACTS"):
+        device.run(spec, None, tmp_path, seed=7, runner=None, pin="", checker=None)
 
 
 def test_compiler_accepting_only_raw_products_does_not_earn_bias_credit(tmp_path, monkeypatch):

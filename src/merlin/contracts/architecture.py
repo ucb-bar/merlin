@@ -289,6 +289,7 @@ class Execution:
     issue_period: int | None = None
     extensions: tuple[str, ...] = ()
     resources: tuple[Resource, ...] = ()
+    register_holds: dict[str, dict[str, int]] = field(default_factory=dict)
 
     @classmethod
     def packet_queues(cls, pipeline: Pipeline) -> Execution:
@@ -348,6 +349,7 @@ class Execution:
         writeback: tuple[WritebackPool, ...] = (),
         row_ports: RowPorts | None = None,
         bank_port: BankPort | None = None,
+        register_holds: dict[str, dict[str, int]] | None = None,
     ) -> Execution:
         if (
             min(period, slot_bytes, imem_bytes, frame_bytes) < 1
@@ -386,7 +388,7 @@ class Execution:
             if len(pools) != len(writeback):
                 raise ValueError("duplicate writeback pool")
             protocol["writeback"] = pools
-        return cls(protocol, period)
+        return cls(protocol, period, register_holds=register_holds or {})
 
 
 class Interface(Protocol):
@@ -529,6 +531,7 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
             references=self.engines.vector.references,
             programming=self.issue.protocol,
             issue_period=self.issue.issue_period,
+            register_holds=self.issue.register_holds,
             extensions=self.issue.extensions,
             unresolved=self.unresolved,
             flow=flow,

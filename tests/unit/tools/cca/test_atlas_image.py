@@ -29,6 +29,108 @@ def test_raw_image_is_little_endian_and_requires_complete_words(tmp_path):
     assert load_image(path).words == [0x73]
 
 
+def test_shape_specific_ports_bind_logical_and_transfer_bytes():
+    from xdsl.dialects.builtin import FunctionType, TensorType, i16, i32
+
+    from merlin.contracts.hardware.images import ImageLayout, TileFrame
+
+    frame = TileFrame(base=0, size=1024, guard=16, window=256, register_bytes=64, result_registers=2,
+                      mapping_fields={}, shaped_ports={
+                          ("i16", (8,)): ImageLayout("short", "row", 2),
+                          ("i32", (1,)): ImageLayout("word", "linear", 4, transfer_bytes=16),
+                      })
+    image = SimpleNamespace(namespace="plain", layouts={"i16": ImageLayout("short", "columns", 2)})
+    layout = frame.bind(image, 4096, 8)
+    abi = {"namespace": image.namespace, "tile": 8, "abi": layout}
+    signature = FunctionType.from_lists([TensorType(i16, (8,))], [TensorType(i32, (1,))])
+    row = dict(address=0, index=0, dtype="short", layout="row", bytes=16)
+    value = dict(address=128, index=0, dtype="word", layout="linear", bytes=16, logical_bytes=4)
+    ports = dict(schema=layout["schema"], inputs=[row], outputs=[value])
+    assert atlas._ports(ports, signature, abi)["outputs[0]"]["bytes"] == 16
+    for wrong in ({"logical_bytes": 16}, {"bytes": 4}, {"address": 8}):
+        with pytest.raises(ValueError, match="placed ABI|disjoint"):
+            atlas._ports({**ports, "outputs": [value | wrong]}, signature, abi)
+    with pytest.raises(ValueError, match="no image layout"):
+        atlas._ports(ports, FunctionType.from_lists([TensorType(i16, (2, 4))], []), abi)
+    with pytest.raises(ValueError, match="large enough"):
+        replace(frame, register_bytes=4).bind(image, 4096, 8)
+
+
+def test_only_executed_compute_commands_witness_a_selected_mapping():
+    def stages(engine):
+        return {"stages": [{"role": role, "instruction": engine + role}
+                           for role in ("load_weights", "first_product", "next_product", "readout")]}
+
+    software = {"mappings": {name: stages(name) for name in ("left", "right")},
+                "elementwise_mappings": {"clip": {"instruction": {"id": "clamp"}}}}
+    selected = ("left", "clip")
+    issued = {"leftload_weights", "leftnext_product", "clamp"}
+    atlas._check_mappings(software, selected, issued)
+    with pytest.raises(ValueError, match="unselected products"):
+        atlas._check_mappings(software, selected, issued | {"rightfirst_product"})
+    with pytest.raises(ValueError, match="no executed instruction.*left"):
+        atlas._check_mappings(software, selected, issued - {"leftnext_product"})
+    with pytest.raises(ValueError, match="no executed instruction.*clip"):
+        atlas._check_mappings(software, selected, issued - {"clamp"})
+
+
+def test_only_reaching_writes_can_justify_each_live_output():
+    schedule = {"steps": [
+        {"inputs": [0, 1], "outputs": [2], "mapping": "product"},
+        {"inputs": [2], "outputs": [3], "mapping": "clamp"},
+    ], "returns": [3, 2]}
+    assert atlas._required_mappings(schedule) == [{"product", "clamp"}, {"product"}]
+    abi = {"weight_reads": {"mul": 0}, "weight_writes": {"set": 0}, "slot": "slot", "local": "store"}
+    outputs = [{"address": 4, "bytes": 4}, {"address": 8, "bytes": 4}]
+    transfers = [{"event": i, "bytes": [address, address + 4], "local_rows": [row, row + 1], "direction": "write"}
+                 for i, row, address in ((3, 1, 4), (4, 0, 8), (5, 0, 4))]
+
+    def event(index, name, reads=(), writes=()):
+        def rows(indices):
+            return [{"memory": "store", "rows": [i, i + 1]} for i in indices]
+        return {"name": name, "seq": index, "fields": {"slot": 0},
+                "effects": {"local_reads": rows(reads), "local_writes": rows(writes)}}
+
+    events = [event(0, "set"), event(1, "mul", writes=[0]), event(2, "limit", reads=[0], writes=[1]),
+              event(3, "write"), event(4, "write")]
+    product = {"set", "mul"}
+    assert dict(atlas._output_commands(events, transfers, abi, outputs)) == {0: product | {"limit"}, 1: product}
+    with pytest.raises(ValueError, match="unwritten"):
+        list(atlas._output_commands(events[:-1], transfers, abi, outputs))
+    with pytest.raises(ValueError, match="weight write"):
+        list(atlas._output_commands(events[1:], transfers, abi, outputs))
+    events.append(event(5, "write"))
+    assert dict(atlas._output_commands(events, transfers, abi, outputs)) == {0: product, 1: product}
+    events[-1]["host_writes_since_previous"] = [{"range": [8, 9]}]
+    with pytest.raises(ValueError, match="scalar store"):
+        list(atlas._output_commands(events, transfers, abi, outputs))
+
+
+def test_transfer_completion_protects_local_rows_and_cyclic_command_slots():
+    abi = dict(load="in", store="out", wait="sync", local="scratch")
+    controller = dict(channel="tag", ring_slots=2)
+
+    def check(*commands):
+        events = []
+        for pc, (name, channel, row) in enumerate(commands):
+            access = dict(memory="scratch", rows=[row, row + 1], columns=4)
+            effects = {"local_writes" if name == "in" else "local_reads": [access]}
+            events.append(dict(seq=pc, pc=pc, name=name, fields={"tag": channel}, effects=effects,
+                               reads={"ranges": [[0, 4]]}))
+        return atlas._dma_schedule(events, None, abi, controller)[0]
+
+    load = "in", 0, 2
+    wait = "sync", 0, 0
+    reader = "read", 0, 2
+    assert check(wait, load, ("read", 0, 3), wait, reader)[0]["wait"] == 3
+    with pytest.raises(ValueError, match="before DMA wait"):
+        check(load, ("sync", 1, 0), reader, wait)
+    with pytest.raises(ValueError, match="pending DMA"):
+        check(load)
+    with pytest.raises(ValueError, match="command slot"):
+        check(load, ("in", 1, 3), ("sync", 1, 0), ("in", 1, 3), wait)
+
+
 def test_branch_slot_and_stalls_are_checked_against_words():
     design = load_design(DESIGN)
     # BEQ x0, x0, +2 words. One ADDI delay slot, seven explicit cycles, ECALL.

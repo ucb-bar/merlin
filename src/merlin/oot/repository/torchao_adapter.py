@@ -33,6 +33,12 @@ def _block_scaled(design, options):
     return BlockScaledMatmul(design, **options)
 
 
+def _variant(options):
+    if set(options) - {"recipe"}:
+        raise ValueError("anchored numerical parameters come from the spec and calibration operands")
+    return options.get("recipe", "tensor")
+
+
 def quantization_profile(spec, mapping, *, design_sha256, **options):
     """Resolve the settings and physical operand contract used by the adapter."""
     design = _design(spec, design_sha256)
@@ -47,9 +53,8 @@ def quantization_profile(spec, mapping, *, design_sha256, **options):
     if design.reduction_policy(mapping).get("model", {}).get("engine") == "anchored_integer_dot":
         from merlin.compiler.quantization import anchored as calibrated
 
-        if options:
-            raise ValueError("anchored numerical parameters come from the spec and calibration operands")
-        return {"recipe": calibrated.recipe(design, mapping), "policy": design.reduction_policy(mapping)}
+        return {"recipe": calibrated.recipe(design, mapping), "policy": design.reduction_policy(mapping),
+                "scaling": calibrated.scaling(design, mapping, recipe=_variant(options))}
     adapter = _floating(design, mapping, options)
     return {"recipe": adapter.recipe, "cast": adapter.profile, "operand_scale": adapter.scale,
             "packed_format": adapter.signature.packed_format, "lane_precision": adapter.signature.lane_precision}
@@ -73,11 +78,18 @@ def build_quantizer(spec, mapping, *, design_sha256, model=None, calibration_inp
     if "activation" in options or "weight" in options:
         return _block_scaled(design, options).quantizer()
 
+    if model is not None:
+        from merlin.compiler.quantization.torchao import module_quantizer
+
+        if calibration_inputs is None:
+            raise ValueError("module quantization requires the exported model's example inputs")
+        return module_quantizer(design, mapping, model, calibration_inputs, variant=_variant(options))
+
     if design.reduction_policy(mapping).get("model", {}).get("engine") == "anchored_integer_dot":
         from merlin.compiler.quantization.anchored import CalibratedMatmul
 
-        if calibration_inputs is None or options:
+        if calibration_inputs is None:
             raise ValueError("the anchored quantizer requires a logical calibration operand pair")
-        return CalibratedMatmul(design, mapping, *calibration_inputs).quantizer()
+        return CalibratedMatmul(design, mapping, *calibration_inputs, variant=_variant(options)).quantizer()
 
     return _floating(design, mapping, options).quantizer()

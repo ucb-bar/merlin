@@ -76,7 +76,7 @@ from merlin.agent.subagents import ROLES, Session
 from merlin.common import cache, disk
 from merlin.common import experiment as experiment_record
 from merlin.common.digest import sha256_file
-from merlin.common.paths import read_dotenv, repo_root
+from merlin.common.paths import out_dir, read_dotenv, repo_root
 from merlin.oot.repository import layout, provenance, scaffold, versions
 
 
@@ -141,12 +141,14 @@ def library_hidden(library: Path, readable: set[Path]) -> list[Path]:
 
     def walk(folder):
         for path in sorted(folder.iterdir()):
+            if path in readable:
+                continue
             if path in folders:
                 yield from walk(path)
             elif path.name == "__pycache__":  # a cached module says as much as its source
                 yield from (cached for cached in sorted(path.iterdir())
                             if folder / f"{cached.name.partition('.')[0]}.py" not in readable)
-            elif path not in readable:
+            else:
                 yield path
 
     return list(walk(library))
@@ -223,7 +225,8 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
         references.append(source / "tools" / "cca")
     else:
         references.append(source)
-    if config.compiler_profile:
+    # Fresh image pilots have an author-written lowering even without a named profile.
+    if config.compiler_profile or (config.oot and config.oot.author_lowering):
         root = repo_root()
         references.extend((root / "docs", root / ".git", root / "tests", root / "tmp", root / "lib/prompts"))
         # Of the examples and the outputs, an author reads its design's spec, what the task hands it and its own run.
@@ -231,9 +234,15 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
         spec = root / "examples" / "designs" / target / "spec"
         given = {form for path in (spec, *config.inputs.values(), run, config.workspace)
                  for form in (path.absolute(), path.resolve())}
-        for folder in (root / "examples", root / "out"):
+        # Tools can be installed in the build tree alongside private evaluation results.
+        tools = {Path(sys.prefix).resolve()}
+        cli = shutil.which("codex")
+        install = Path(cli).resolve().parent if cli else None
+        if install:
+            tools.update((install, install.parent / "codex-path"))
+        for folder in dict.fromkeys((root / "examples", root / "out", out_dir())):
             if folder.is_dir():
-                references.extend(library_hidden(folder, given))
+                references.extend(library_hidden(folder, given | tools))
         # Grant the spec alone. A new sibling directory cannot silently become an author input.
         if spec.parent.is_dir():
             references.extend(path for path in spec.parent.iterdir() if path != spec)
@@ -254,6 +263,26 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
         references.append(root / ".env")
         # Readable .pth files can supply third-party dependencies. Hide the package paths themselves.
         references.extend(path for path in root.glob(".venv/**/site-packages/merlin*") if path.suffix != ".pth")
+        # A checkout in a task folder, or in a copy below one: the other tasks, the project's own folders,
+        # the files beside them (papers, archives) and the checkout's neighbours in its task.
+        tasks = next((path for path in root.parents if path.name == "tasks" and (path.parent / "repos").is_dir()), None)
+        if tasks:
+            project, task = tasks.parent, tasks / root.relative_to(tasks).parts[0]
+            references.extend(project / name for name in (
+                "main", "repos", "private", "experiments", "paper", "examples", "venvs",
+            ))
+            references.extend(path for path in project.iterdir() if path.is_file())
+            references.extend(path for path in tasks.iterdir() if path != task)
+            keep = {root, Path(tempfile.gettempdir()).resolve(), *given}
+            # The sandbox helper is a link to the selected CLI. Keep its
+            # installation reachable even when it lives beside this checkout.
+            for path in task.iterdir():
+                if any(path in (kept, *kept.parents) for kept in keep):
+                    continue
+                if any(path in tool.parents for tool in tools):
+                    references.extend(library_hidden(path, tools))
+                elif path not in tools:
+                    references.append(path)
         if config.compiler_profile == "native":
             locations = dict.fromkeys([*map(Path, filter(None, sys.path)), *root.glob(".venv/**/site-packages")])
             for location in locations:

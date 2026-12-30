@@ -220,7 +220,8 @@ def image_timing(lifted, run_dir):
             pending[channel] = interval
             intervals.append((seq, interval))
         elif name == abi["wait"]:
-            _need(channel in pending and pending.pop(channel)[1] <= issue, "DMA completion")
+            if channel in pending:
+                _need(pending.pop(channel)[1] <= issue, "DMA completion")
         if name in abi["weight_writes"]:
             slot = event["fields"][abi["slot"]]
             (write,) = stage["wbuf write"]

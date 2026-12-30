@@ -8,6 +8,7 @@ from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, floating
 from merlin.contracts.numerics.elementwise import BINARY, PREDICATES
 from merlin.testgen.qualification.operations import catalog, operations
+from merlin.testgen.workload.study_geometry import MAX_PROBE_MACS
 
 
 def model_shapes(bundle):
@@ -32,7 +33,7 @@ def _window(channels, filters):
     return WindowProduct((1, channels, 9, 9), (filters, channels, 3, 3), (2, 2), (1, 1), (1, 1))
 
 
-def plan(design, *, connected=False, shapes_from=None, max_macs=16_777_216):
+def plan(design, *, connected=False, shapes_from=None, max_macs=MAX_PROBE_MACS):
     """Nominate source programs. Placement checks rounding, geometry and instructions."""
     probes, missing, skipped = {}, {}, {}
     signatures = virtual_tile_signatures(design)
@@ -239,7 +240,7 @@ def main():
     parser.add_argument("--compiler", type=Path, help="check declared OOT admission before crediting placement")
     parser.add_argument("--connected", action="store_true", help="include producer-consumer and boundary programs")
     parser.add_argument("--shapes-from", type=Path, help="draw additional dot geometries from a captured model")
-    parser.add_argument("--max-macs", type=int, default=16_777_216, help="per model-derived dot budget")
+    parser.add_argument("--max-macs", type=int, default=MAX_PROBE_MACS, help="per model-derived dot budget")
     parser.add_argument("--require-mapping", action="store_true", help="fail if any requested placement is missing")
     args = parser.parse_args()
     design = load_design(args.spec)

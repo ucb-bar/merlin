@@ -93,7 +93,9 @@ def _evaluator(kind):
         config = json.loads(file.read_text())
         evaluation = config.get("evaluation", {})
         suite = evaluation.get("suite")
-        if suite == "compiler-panels" or (kind == "smoke" and suite in ("image-panels", "profiled-panels")):
+        panels = suite in ("image-panels", "profiled-panels")
+        # Existing level studies default to the full compiler evaluator unless a design is selected.
+        if suite == "compiler-panels" or (panels and (kind == "smoke" or (selected and kind == "levels"))):
             if config["target"] != name:
                 raise ConfigError(f"{file} names a different target")
             matches.append((name, file, evaluation))
@@ -251,6 +253,10 @@ def expand(path, raw):
     template = "full" if kind == "compiler" else kind
     if evaluation["suite"] != "compiler-panels":
         template = "pilot"
+    if template == "pilot" and kind == "levels":
+        if len(raw["configurations"]) != 1 or raw["configurations"][0]["level"] != 2:
+            raise ConfigError("standalone panels support one EL2 compiler configuration")
+        template = "panel-level"
     peak_team = template == "team" and raw.get("score") == "peak_percent"
     name = "team-peak" if peak_team else template
     settings, sources = _settings_stack(_DEFAULTS / f"{name}.yaml")
@@ -288,6 +294,9 @@ def expand(path, raw):
                     _DEFAULTS.parent.parent / "prompts/developer/compiler-interface.md", path.parent
                 ),
                 "@rtl": evaluation.get("rtl")}
+
+    if template == "panel-level":
+        bindings["@development"] = "$" + evaluation["development"]
 
     def bind(value):
         if isinstance(value, dict):
@@ -332,8 +341,20 @@ def expand(path, raw):
             variant["oot"]["target"] = target
     task = run.setdefault("task", {})
     task.setdefault("paths", {})["DESIGN"] = spec
-    if template == "pilot":
+    if template in ("pilot", "panel-level"):
         settings["preparation"], run["grader"] = _panel(evaluation, spec)
+        if evaluation["suite"] == "image-panels":
+            from merlin.contracts import load_design
+            from merlin.contracts.dialects.virtual import virtual_tile_signatures
+            from merlin.testgen.workload.study_geometry import rectifier, seeded_probes
+
+            run["oot"]["output"] = "device_image"
+            task["tool_inputs"]["oot"] = dict(spec=spec, panel="$MERLIN_IMAGE_PANEL",
+                                               checker="$MERLIN_IMAGE_CHECKER", runner="$MERLIN_IMAGE_RUNNER")
+            design = load_design(file.parents[1] / "spec")
+            if any(seeded_probes(design, name, tile) and rectifier(design, name, tile)
+                   for name, tile in virtual_tile_signatures(design).items()):
+                run["oot"]["accepts"] = ["dispatch_elementwise"]
     if raw["start"] == "generated":
         _dense(settings, raw, file.parents[1] / "spec")
     settings["start"] = raw["start"]

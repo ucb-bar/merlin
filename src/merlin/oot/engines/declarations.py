@@ -168,6 +168,7 @@ class Level:
     path: Path
     about: str = ""
     options: tuple[Option, ...] = ()
+    evaluation: dict[str, Any] | None = None
 
     @classmethod
     def read(cls, path: Path) -> Level:
@@ -179,11 +180,13 @@ class Level:
             raise ValueError(f"{path}: fidelity {fidelity!r} must be one of {FIDELITIES} and name the file")
         options = tuple(Option.parse(o, fidelity=fidelity, target=target, file=path, rank=i)
                         for i, o in enumerate(raw.get("options") or ()))  # fmt: skip
-        return cls(fidelity, target, path, raw.get("about", ""), options)
+        return cls(fidelity, target, path, raw.get("about", ""), options, raw.get("evaluation"))
 
     def to_dict(self) -> dict[str, Any]:
-        return {"schema": SCHEMA, "target": self.target, "fidelity": self.fidelity, "about": self.about,
-                "options": [o.to_dict() for o in self.options]}  # fmt: skip
+        raw = {"schema": SCHEMA, "target": self.target, "fidelity": self.fidelity}
+        if self.evaluation is not None:
+            raw["evaluation"] = self.evaluation
+        return {**raw, "about": self.about, "options": [o.to_dict() for o in self.options]}
 
 
 # ---- finding a design's declarations ----------------------------------------------------------

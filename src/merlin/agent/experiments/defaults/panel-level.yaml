@@ -1,0 +1,23 @@
+# Use the pilot's placed interface and the level study's single, timed author.
+extends: pilot.yaml
+defer_final: true
+grading_drain_seconds: 900
+run:
+  codex: {helpers: 0, ignore_user_config: true}
+  budget: {max_rounds: 100, plateau_rounds: 0, accept_author_stop: false}
+  stages:
+    performance:
+      arms: 1
+      repair: false
+runs:
+  framework:
+    task:
+      tool_inputs:
+        frontend: {bundle: "@development"}
+  informed:
+    extends: framework
+  explorer:
+    extends: informed
+    task:
+      tool_inputs:
+        lower: {bundle: "@development", design: "@spec"}

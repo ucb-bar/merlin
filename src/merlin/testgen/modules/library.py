@@ -16,6 +16,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from merlin.testgen.workload.fixtures import DotReluAdd, ScaledDotProductAttention
+
 from .formats import Formats, native
 from .sizes import AXES, around, usual
 
@@ -76,6 +78,11 @@ class AttentionScores(nn.Module):
         return queries @ keys.transpose(0, 1) * self.scale
 
 
+# Share the application probes. These exercise independent heads, a rectangular cache and a live intermediate.
+example((1, 2, "tokens", "width"), (1, 2, "width", "width"), (1, 2, "width", "width"))(ScaledDotProductAttention)
+example(("tokens", "width"), ("width", "width"), ("tokens", "width"))(DotReluAdd)
+
+
 @example(("tokens", "width"))
 class Softmax(nn.Module):
     """The weights of an attention, written as the kernel of a softmax computes them."""
@@ -106,10 +113,9 @@ class SquaredReluLayer(nn.Module):
         return torch.relu(self.up(x)).square()
 
 
-@example(("tokens", "width"))
+@example((1, "tokens", "width"))
 class ReluFeedForward(nn.Module):
-    """The first feed-forward block of transformers: a wider layer with a bias, ReLU, a second layer, and the residual. The only
-    module in which a product reads the result of another one, so that result goes back to the format of the operands."""
+    """A batched projection with bias, ReLU, a second projection and the residual."""
 
     def __init__(self, width, hidden):
         super().__init__()
@@ -314,7 +320,7 @@ def build(params, *, seed):
     from m2m.workload import Program
 
     examples = registry(params.get("files", ()))
-    formats = Formats(**params["formats"])
+    formats = Formats(**params["formats"]) if "formats" in params else None
 
     def module(name, sizes):
         """A module and its inputs, which are the same whichever others are chosen."""
@@ -324,7 +330,7 @@ def build(params, *, seed):
             torch.random.default_generator.manual_seed(seed)
             made = one.module(**{size: sizes[size] for size in takes if size in sizes}).eval()
         inputs = tuple(draw(rng, sizes) if callable(draw) else torch.randn(shape(draw, sizes), generator=rng) for draw in one.inputs)
-        return native(made, inputs, formats)
+        return native(made, inputs, formats) if formats else (made, inputs)
 
     return [Program(program, *module(name, sizes)) for name in params["names"]
             for program, sizes in cases(name, params["mkn"], params["sweep"], examples=examples).items()]

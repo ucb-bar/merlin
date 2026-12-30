@@ -3,7 +3,7 @@ import json
 from tests.assertions import raises
 
 from merlin.common.digest import sha256_file
-from merlin.oot.grading import panel, phase, run
+from merlin.oot.grading import image_panel, panel, phase, run
 
 
 def test_case_floor_refuses_regression_even_when_the_average_improves():
@@ -21,6 +21,56 @@ def test_case_floor_refuses_regression_even_when_the_average_improves():
     result = run.verdict(candidate, baseline)
     panel._case_floor(result, ["fast", "slow"], 0.99)
     assert "below_floor_paired_speedup" not in result["metrics"]
+
+
+def test_image_panel_binds_checked_issue_to_the_preparation_facts(tmp_path):
+    facts = tmp_path / "facts.json"
+    facts.write_text("{}")
+    panel = {"facts_sha256": sha256_file(facts)}
+    image_panel._check_facts(panel, tmp_path)
+    facts.write_text('{"changed": true}')
+    for folder in (None, tmp_path):
+        with raises(ValueError, contains="RTL facts"):
+            image_panel._check_facts(panel, folder)
+
+
+def test_image_speedup_requires_paired_positive_timings_and_checks_each_program(tmp_path):
+    source = tmp_path / "panel"
+    source.write_text("paired")
+
+    def result(**cycles):
+        rows = {name: {"passed": True, "cycles": value, "summary": "exact"} for name, value in cycles.items()}
+        return image_panel.result_record(source, source, "runner", rows, interlocked=False)
+
+    baseline = result(a=100, b=100)
+    candidate = result(b=101, a=25)
+    image_panel._speedup(baseline, candidate, min_case_speedup=1)
+    assert not candidate["passed"] and "b" in candidate["checks"][-1]["detail"]
+    assert candidate["metrics"]["speedup"] > 1
+    assert candidate["metrics"]["speedup_by_program"] == {"a": 4, "b": 100 / 101}
+    exact = result(a=100, b=100)
+    image_panel._speedup(baseline, exact, min_case_speedup=1)
+    assert exact["passed"] and exact["metrics"]["speedup"] == 1
+    for field in ("panel_sha256", "runner_sha256", "checker_sha256"):
+        with raises(ValueError, contains=field):
+            image_panel._speedup(baseline, exact | {field: "different"})
+    with raises(ValueError, contains="complete exact timing"):
+        image_panel._speedup(baseline, result(a=25))
+    for bad in (None, False, 0, -1, 2.5):
+        with raises(ValueError, contains="positive cycle counts"):
+            image_panel._speedup(baseline, result(a=25, b=bad))
+
+    guarded = result(a=50, b=5000)
+    image_panel._speedup(baseline, guarded, min_case_speedup=1, check_only={"b"})
+    assert guarded["passed"] and guarded["metrics"]["speedup"] == 2
+    assert guarded["metrics"]["speedup_by_program"] == {"a": 2}
+    assert guarded["metrics"]["cycles_by_program"]["b"] == 5000
+    rejected = result(a=50, b=None)
+    rejected["passed"] = False
+    image_panel._speedup(baseline, rejected, check_only={"b"})
+    assert not rejected["passed"] and "speedup" not in rejected["metrics"]
+    with raises(ValueError, contains="scored case"):
+        image_panel._speedup(baseline, result(a=25, b=30), check_only={"a", "b"})
 
 
 def test_qualified_timing_checks_complete_roster_and_elf_identity(tmp_path):

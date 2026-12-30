@@ -1,14 +1,16 @@
 """Portable declarations for elementwise mappings: strict BF16 lanes, saturating byte sums and byte pools."""
 
 import gzip
+import json
 import zlib
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from merlin.common.digest import is_sha256
 from merlin.contracts.isa.policy import forbidden, refuse
-from merlin.contracts.numerics.arithmetic import floating, signed
+from merlin.contracts.numerics.arithmetic import ScalarEvaluator, floating, signed
 
 PREDICATES = {"add": "arith.addf", "multiply": "arith.mulf"}
 ROWS = frozenset({"row_sum_f32_tree_broadcast", "row_max_total_broadcast"})
@@ -94,6 +96,32 @@ def reference_table(row):
     words = _words(path)
     _check_table(row, words)
     return words
+
+
+@lru_cache(maxsize=16)
+def _function_words(record):
+    import numpy as np
+
+    evaluate = ScalarEvaluator(json.loads(record))
+    return evaluate.batch(np.arange(1 << 16, dtype=np.uint16)).astype("<u2").tobytes()
+
+
+def unary_words(numerics, row):
+    """Little-endian BF16 results in input word order, including signed zeros and NaNs."""
+    formats = numerics["formats"]
+    bf16 = floating("bf16.raw", 16)
+    if formats[row["format"]] != bf16:
+        raise ValueError("requires a BF16 input")
+    if row["rounding"] == "table":
+        return reference_table(row)
+    if row["rounding"] != "function":
+        raise ValueError("requires a unary table or lane function")
+    function = numerics["functions"][row["function"]]
+    if ("reduction" in row or formats[row["output"]] != bf16
+            or len(function["arguments"]) != 1 or list(function["arguments"][0][1:]) != [16, False]
+            or list(function["result"]) != [16, False]):
+        raise ValueError("requires one BF16 input and one BF16 result without a reduction")
+    return _function_words(json.dumps(function, sort_keys=True))
 
 
 def import_numerics(design, directory: Path, *, bundle: Path | None = None) -> int:

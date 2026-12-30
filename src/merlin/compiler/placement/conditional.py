@@ -73,7 +73,8 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                                "members": [list((*path, member)) for member in members]})
                 break
         if selected:
-            outline(entry, selected, kinds, module=module, block=block, trace_origins=plan.get("trace_origins", False))
+            outline(entry, selected, kinds, module=module, block=block, designs=order,
+                    trace_origins=plan.get("trace_origins", False))
             if in_loop:
                 eliminate_dead_block(block, lambda op: removable_loop_setup(op, ()))
             else:

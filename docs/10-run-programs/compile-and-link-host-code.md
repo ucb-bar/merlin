@@ -25,4 +25,16 @@ An OOT compiler that emits a device image returns `program.bin` and a receipt, n
 
 Run `verify_image_graph` as well, because two images with identical signatures could otherwise trade places. Each value that enters a group from outside becomes one port of its image.
 
+Merlin supplies `design_digests` to the compiler. The generated
+`tools/_image.py` uses the standard library to record the input,
+design, ISA, image and ABI digests.
+
+To compare launch boundaries, keep the same placement and pass
+`split_before=[1]` to `adjacent_images` to start a second image at
+dispatch 1. For a paired benchmark, use the same split for both compilers
+with `image_panel.create_panel(..., programs=True, split_before={"forward": [1]})`.
+Host operations and changes of unit also start new images. The image panel
+measures device cycles. Use `native_images(selection)` with
+`compile_host_graph` to measure the host and the same device calls together.
+
 Next: [Configure the host code build](configure-the-host-code-build.md)

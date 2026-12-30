@@ -8,12 +8,54 @@ import numpy as np
 import pytest
 
 from merlin.contracts import load_design
+from merlin.contracts.isa.encoding import decode
 from merlin.testgen.qualification import panel
+from merlin.testgen.qualification.dependencies import matrix_chains, setting_chains
+from merlin.testgen.qualification.native import issue_cases
 from merlin.verification import reference
 from merlin.verification.numerical import FloatPolicy
 
 ROOT = Path(__file__).resolve().parents[3]
 CAPTURE = ROOT / "tests/fixtures/frontend/fp32"
+
+
+def test_register_probes_follow_renamed_stages_holds_and_capacity():
+    design = load_design(ROOT / "examples/designs/atlas/spec")
+    for view in (design.software, design.numerics, design.isa, design.application, design.configuration):
+        view["target"] = "quartz"
+    isa, sw = design.isa, design.software
+    modes = {row["id"]: row for row in isa["instructions"]}
+    modes["VRELU"]["id"] = "CLAMP"
+    sw["elementwise_mappings"]["relu"]["instruction"]["id"] = "CLAMP"
+    holds = sw["timing"]["register_holds"]
+    holds["CLAMP"] = holds.pop("VRELU")
+    holds["CLAMP"]["destination"] = 15
+    isa["state"]["mreg"]["count"] = 12
+    isa["stream"]["lockstep_reads"][0]["banks"] = 4
+    sw["dataflow"]["edges"] = [["tree", "vpu"]]
+    chains = list(matrix_chains(design, 0x10000, high=True))
+    assert {mapping for mapping, _, _ in chains} == {"mxu1_matmul"}
+    steps, = [steps for _, lane, steps in chains if lane == "relu"]
+    assert ("CLAMP", {"source": 10, "destination": 8}) in [op for step in steps for op in step]
+    # Count the scalar setup words in the actual image, independently of the scheduler.
+    distances = []
+    for edge, offset, image in issue_cases(design, steps):
+        if edge not in (None, ("CLAMP", "VSTORE")):
+            continue
+        words = [decode(isa["instructions"], int(word)) for word in np.frombuffer(image, "<u4")]
+        start = next(i for i, (name, _) in enumerate(words) if name == "CLAMP")
+        stop = next(i for i, (name, _) in enumerate(words) if name == "VSTORE")
+        cycles = stop - start + sum(f["cycles"] for n, f in words[start:stop] if n == "DELAY")
+        distances.append((offset, cycles))
+    assert sorted(distances) == [(-1, 14), (0, 15), (1, 16)]
+    with pytest.raises(ValueError, match="no matching wait"):
+        next(issue_cases(design, steps, omit_wait="CLAMP"))
+    isa["state"]["mreg"]["count"] = 4
+    with pytest.raises(ValueError, match="insufficient registers"):
+        next(matrix_chains(design, 0x10000))
+    sw["dataflow"]["edges"] = []
+    assert not list(matrix_chains(design, 0x10000))
+    assert not list(setting_chains(design, ("CLAMP", {}), previous=1, address=0))
 
 
 def test_cached_programs_are_rescored_and_compared_to_other_splits(tmp_path, monkeypatch):
@@ -42,12 +84,12 @@ def test_comparison_counts_words_and_rejects_nonfinite_changes():
     actual = np.array([1., -0.], np.float32)
     expected = np.array([1., 0.], np.float32)
     row = {"rewrite": {"ok": True}, "interface_check": {"ok": True},
-           "outputs": [panel._output(actual, expected, FloatPolicy())]}
+           "outputs": [panel.compare_output(actual, expected, FloatPolicy())]}
     assert row["outputs"][0]["different_words"] == 1
     assert not panel._passes(row, 0)
     assert panel._passes(row, 0.001)
     actual[1] = np.nan
-    row["outputs"] = [panel._output(actual, expected, FloatPolicy())]
+    row["outputs"] = [panel.compare_output(actual, expected, FloatPolicy())]
     assert not panel._passes(row, 0.1)
     assert not panel._passes({"refusal": "no placement"}, 0.1)
 
@@ -193,9 +235,9 @@ def test_missing_region_can_pass_global_tolerance(missing):
     expected = np.ones((297, 305), np.float32)
     actual = expected.copy()
     actual[missing] = 0
-    row = {"interface_check": {"ok": True}, "outputs": [panel._output(actual, expected, FloatPolicy())]}
+    row = {"interface_check": {"ok": True}, "outputs": [panel.compare_output(actual, expected, FloatPolicy())]}
     assert panel._passes(row, 1 / 16)
-    row["outputs"] = [panel._output(actual, expected, FloatPolicy(), (8, 16))]
+    row["outputs"] = [panel.compare_output(actual, expected, FloatPolicy(), (8, 16))]
     assert not panel._passes(row, 1 / 16)
     assert row["outputs"][0]["tile"] == [8, 16]
 

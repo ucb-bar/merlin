@@ -35,9 +35,52 @@ def test_same_smoke_recipe_resolves_each_spec(tmp_path, monkeypatch, sim):
     config = load_config(study.run_config)
     assert config.inputs["DESIGN"] == ROOT.parent / "designs" / design / "spec"
     assert config.oot.target == design
+    assert config.oot.output == ("device_image" if suite == "image-panels" else "llvm")
     if suite != "compiler-panels":
         with pytest.raises(ConfigError, match="compatible evaluator"):
             read_settings(ROOT / "full/el3-no-cca.yaml")
+
+
+@pytest.mark.parametrize("sim", [file for file in SIMS if suite_of(file) in ("image-panels", "profiled-panels")],
+                         ids=lambda path: path.parents[1].name)
+def test_standalone_panels_support_timed_framework_studies(tmp_path, monkeypatch, sim):
+    monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", sim.parents[1].name)
+    path = ROOT / "full/el2-framework.yaml"
+    study = load_study(path, out=tmp_path)
+    config = load_config(study.run_config)
+    assert study.authoring_seconds == 14400 and study.defer_final
+    assert config.codex.helpers == 0 and config.codex.ignore_user_config
+    assert config.oot.author_lowering and config.seed is None
+    assert not any("--min-case-speedup" in tier.argv for tier in config.tiers)
+    assert {tier.name for tier in config.tiers if tier.final} == {"heldout"}
+    assert config.budget.plateau_rounds == 0 and not config.budget.accept_author_stop
+    assert read_settings(ROOT / "pilots/el2-dispatch.yaml")["run"]["task"]["tool_inputs"]["lower"]["bundle"] == (
+        "$" + json.loads(sim.read_text())["evaluation"]["development"]
+    )
+    with pytest.raises(ConfigError, match="one EL2"):
+        read_settings(ROOT / "full/el3-optimizer.yaml")
+
+
+@pytest.mark.parametrize("sim", [file for file in SIMS if suite_of(file) in ("image-panels", "profiled-panels")],
+                         ids=lambda file: file.parents[1].name)
+def test_pilot_preflight_requires_the_design_derived_tile_form(tmp_path, monkeypatch, sim):
+    from merlin.agent.preflight import _check_public_catalogs
+
+    monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", sim.parents[1].name)
+    study = load_study(ROOT / "pilots/compiler-smoke.yaml", out=tmp_path)
+    catalog = tmp_path / "catalog.json"
+    environment = {"MERLIN_DEVELOPMENT_DISPATCH_CATALOG": catalog}
+    required = ["dispatch_tile"]
+    if suite_of(sim) == "image-panels":
+        required.append("dispatch_elementwise")
+        catalog.write_text(json.dumps({"scaffold_accepts": ["dispatch_tile"]}))
+        with pytest.raises(ValueError, match="initial dispatch forms"):
+            _check_public_catalogs(environment, study.run_configs)
+    catalog.write_text(json.dumps({"scaffold_accepts": required}))
+    _check_public_catalogs(environment, study.run_configs)
+    catalog.write_text(json.dumps({"scaffold_accepts": ["dispatch"]}))
+    with pytest.raises(ValueError, match="initial dispatch forms"):
+        _check_public_catalogs(environment, study.run_configs)
 
 
 def test_versioned_output_is_atomic_and_pinned(tmp_path, monkeypatch):

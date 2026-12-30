@@ -5,14 +5,12 @@ from struct import iter_unpack
 
 from merlin.contracts.isa.encoding import encode
 from merlin.contracts.isa.operands import is_setting
-from merlin.contracts.isa.setting_effects import schedule_words
+from merlin.contracts.isa.setting_effects import schedule, schedule_words
 from merlin.contracts.isa.stream import read_conflict, stream_rules
 from merlin.contracts.model import Design
 
 
-def image(isa, steps):
-    """Build a serialized diagnostic image. Requires an interlocked device and zero domain offsets."""
-    rules = stream_rules(isa)
+def _words(isa, steps, omit_wait):
     modes = {m["id"]: m for m in isa["instructions"]}
     rv = {r["scalar"]["operation"]: r for r in modes.values() if r.get("scalar", {}).get("isa") == "riscv"}
     if isa["xlen"] != 32 or not {"lui", "addi", "ecall"} <= rv.keys():
@@ -20,13 +18,7 @@ def image(isa, steps):
     regfile, = {r["register_file"] for r in rv["addi"]["register_operands"]}
     waits = {name: (wait, rule["channel"]) for wait, rule in isa.get("controllers", {}).items()
              if rule["kind"] == "wait" for name in rule["issues"]}
-    data = bytearray()
-
-    def emit(mode, values):
-        if conflict := read_conflict(rules.get(mode["id"], {}), values):
-            raise ValueError(f"{mode['id']}: {conflict}")
-        data.extend(encode(modes.values(), mode["id"], values).to_bytes(4, "little"))
-
+    omitted = False
     for step in steps:
         for name, fields in step:
             mode = modes[name]
@@ -44,15 +36,80 @@ def image(isa, steps):
                 if operand["access"] != "read" or not 0 <= value < 1 << 32:
                     raise ValueError("expected an unsigned scalar input")
                 index += 1
-                emit(rv["lui"], {"rd": index, "upper_immediate": ((value + 2048) >> 12) & 0xfffff})
-                emit(rv["addi"], {"rd": index, "rs1": index, "immediate": value & 4095})
+                yield rv["lui"]["id"], {"rd": index, "upper_immediate": ((value + 2048) >> 12) & 0xfffff}
+                yield rv["addi"]["id"], {"rd": index, "rs1": index, "immediate": value & 4095}
                 args[field] = index
-            emit(mode, args)
+            yield name, args
             if name in waits:
                 wait, channel = waits[name]
-                emit(modes[wait], {channel: fields[channel]})
-    emit(rv["ecall"], {})
+                if name == omit_wait:
+                    if omitted:
+                        raise ValueError("expected one wait to omit")
+                    omitted = True
+                    yield rv["addi"]["id"], {"rd": 0, "rs1": 0, "immediate": 0}
+                else:
+                    yield wait, {channel: fields[channel]}
+    if omit_wait is not None and not omitted:
+        raise ValueError("no matching wait to omit")
+    yield rv["ecall"]["id"], {}
+
+
+def _encode(isa, words):
+    rules = stream_rules(isa)
+    data = bytearray()
+    for name, fields in words:
+        if conflict := read_conflict(rules.get(name, {}), fields):
+            raise ValueError(f"{name}: {conflict}")
+        data.extend(encode(isa["instructions"], name, fields).to_bytes(4, "little"))
     return bytes(data)
+
+
+def image(isa, steps):
+    """Build a serialized diagnostic image. Requires an interlocked device or explicit spacing."""
+    return _encode(isa, _words(isa, steps, None))
+
+
+def delay(isa, cycles):
+    """Spend this many cycles, including issue of the gap instruction itself."""
+    if cycles < 1:
+        raise ValueError("the gap instruction itself takes one cycle")
+    gap, = [m for m in isa["instructions"] if m.get("issue_effect", {}).get("kind") == "issue_gap"]
+    return gap["id"], {gap["issue_effect"]["count"]: cycles - 1}
+
+
+def issue_cases(design, steps, *, omit_wait=None):
+    """Serialize at the earliest legal issue. Vary one constrained command at a time.
+
+    Count actual scalar setup and waits. Replace a requested wait with a one-word
+    no-op so the completion control changes no other issue position.
+    """
+    isa, timing = design.isa, design.software["timing"]
+    if timing["issue_period"] != 1:
+        raise ValueError("cycle boundary probes require single-cycle issue")
+    words = list(_words(isa, steps, omit_wait))
+    starts = schedule(isa, words, interlocked=True, timing=timing)
+    gaps = {i: row["stalls"] for i, row in enumerate(starts) if row["stalls"]}
+
+    def build(index=None, offset=0):
+        result = []
+        for i, op in enumerate(words):
+            gap = gaps.get(i, 0) + (offset if i == index else 0)
+            if gap:
+                result.append(delay(isa, gap))
+            result.append(op)
+        return _encode(isa, result)
+
+    yield None, 0, build()
+    if omit_wait is not None:
+        return
+    scalar = {m["id"] for m in isa["instructions"] if m.get("scalar", {}).get("isa") == "riscv"}
+    previous = None
+    for index, (name, _) in enumerate(words):
+        if index in gaps:
+            for offset in (-1, 1):
+                yield (previous, name), offset, build(index, offset)
+        if name not in scalar:
+            previous = name
 
 
 def _drains(design: Design) -> dict[str, int]:

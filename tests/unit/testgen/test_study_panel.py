@@ -3,7 +3,7 @@ import pytest
 from merlin.testgen.workload.study_dataflow import attention_chains
 from merlin.testgen.workload.study_geometry import attention_candidates, landmarks, matmul_geometry, operand_obligation, shape_probes
 from merlin.testgen.workload.study_operators import attention_products, compact_geometry, convolution_options
-from merlin.testgen.workload.study_panel import _cover, _shapes
+from merlin.testgen.workload.study_panel import _cover, _shapes, dense_sweep
 from merlin.testgen.workload.study_precision import choose_schedules, dense_holdout
 from merlin.testgen.workload.study_timing import _raw_shared_shapes, _shared_witness_shapes, _witness_weight_boundary
 
@@ -31,6 +31,37 @@ def test_dense_holdout_avoids_visible_geometry_on_every_axis():
         (axis, offset) for axis in "mkn" for offset in (-1, 1)
     }
     assert visible not in {tuple(c["shape_mkn"]) for c in cases.values()}
+
+
+@pytest.mark.parametrize(("target", "mapping", "width"), [("gemmini", "matmul", 4), ("atlas", "mxu1_matmul", 2)])
+def test_dense_sweep_keeps_two_axes_fixed_and_crosses_operand_capacity(target, mapping, width):
+    from dataclasses import replace
+    from pathlib import Path
+
+    from merlin.contracts import load_design
+
+    design = load_design(Path(__file__).parents[3] / "examples/designs" / target / "spec")
+    views = ("software", "numerics", "configuration", "isa", "application")
+    design = replace(design, **{name: dict(getattr(design, name), target="alternative") for name in views})
+    spec = design.software["mappings"][mapping]
+    m, n, k = spec["tile"]
+    tile = (m, k, n)
+    contract = {"mapping": mapping, "logical_tile_mkn": tile}
+    if width == 4:
+        contract["tile_mkn"] = tile
+    report = {"design_sha256": design.sha256, "functional_mapping_contracts": [contract]}
+    rows = dense_sweep(design, report)["performance_candidates"].values()
+    center, = [row for row in rows if row["shape_mkn"] == tile]
+    assert center["axes"] == ["m", "k", "n"]
+    assert center["useful_macs"] == center["padded_macs"] == m * k * n
+    assert center["padded_storage_bytes"]["accumulator"] == width * m * n
+    assert all(sum(a != b for a, b in zip(tile, row["shape_mkn"], strict=True)) <= 1 for row in rows)
+    capacity = design.memory(spec["operand_storage"])["bytes"]
+    boundary = capacity // ((m + n) * k) * k
+    depth = {row["shape_mkn"][1]: row["padded_storage_bytes"]["single_operands"] for row in rows if "k" in row["axes"]}
+    assert depth[boundary - 1] == depth[boundary] <= capacity < depth[boundary + 1]
+    with pytest.raises(ValueError, match="exact design"):
+        dense_sweep(design, report | {"design_sha256": "stale"})
 
 
 def test_boundary_candidates_use_padded_extents_and_buffer_occupancy():
@@ -210,3 +241,51 @@ def test_dense_stripes_cross_activation_residency(tile, capacity, width):
     assert stripe_probes(tile, capacity // 2, width)[0][1] == depth[0] // 2
     assert not stripe_probes(tile, capacity, tile[2] - 1)
     assert not stripe_probes(tile, width * width, width)
+
+
+def test_seeded_panel_uses_operand_and_result_capacity():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from merlin.contracts.dialects.virtual import VirtualTileSignature
+    from merlin.testgen.workload.study_geometry import seeded_probes
+
+    stores = {"input": 72, "output": 32}
+    mapping = {"operand_storage": "input", "result_storage": "output"}
+    design = SimpleNamespace(software={"mappings": {"projection": mapping}},
+                             tile_storage=lambda _: {"fits": True}, memory=lambda name: {"bytes": stores[name]})
+    signature = VirtualTileSignature((2, 4, 3), True, "f8E4M3FN", "bf16", seeded=True)
+    probes = seeded_probes(design, "projection", signature)
+    assert probes == {"shared_rhs": (4, 3, 4), "reduction_tail": (3, 7, 3),
+                      "operand_pressure": (2, 15, 4), "shared_lhs_pressure": (4, 21, 12)}
+    stores["input"] *= 2
+    assert seeded_probes(design, "projection", signature)["operand_pressure"] == (2, 27, 4)
+    for other in (replace(signature, seeded=False), replace(signature, transposed=False),
+                  replace(signature, element="i8"), replace(signature, result="f32")):
+        assert not seeded_probes(design, "projection", other)
+
+
+def test_seeded_windows_keep_k_and_merge_only_repeated_grids():
+    from merlin.contracts.dialects.virtual import VirtualTileSignature
+    from merlin.testgen.workload.study_panel import _seeded_cases
+
+    signature = VirtualTileSignature((4, 8, 4), True, "f8E4M3FN", "bf16", seeded=True)
+    phases = {("inference", tag): {"program": tag, "invocations": 2} for tag in ("a", "b", "c", "d")}
+    precision = [{"mapping": "project", "mkn": shape,
+                  "origins": [{"application": "inference", "phase": tag, "sites": ["p"]}]}
+                 for tag, shape in (("a", (40, 9, 32)), ("a", (4, 10, 16)), ("b", (50, 9, 24)),
+                                    ("c", (6, 10, 12)), ("d", (1, 1_000_000, 8)))]
+    omitted = {}
+    rows = list(_seeded_cases("project", signature, {"operand_pressure": (4, 24, 8)}, precision, phases, omitted))
+    assert len(rows) == 3
+    assert rows[1]["shape_mkn"] == (8, 9, 16)
+    assert rows[1]["anchors"] == {(40, 9, 32), (50, 9, 24)}
+    assert rows[1]["application_occurrences"] == 4
+    assert rows[2]["shape_mkn"] == (6, 10, 12)
+    assert rows[2]["grid_mkn"] == rows[1]["grid_mkn"]
+    assert omitted == {"project:1x1000000x8": {"project:window:inference:d:witness"}}
+
+    # The final partial K tile also occupies a full pair of operand strips.
+    precision[0]["mkn"] = (40, 21, 32)
+    rows = list(_seeded_cases("project", signature, {"operand_pressure": (4, 24, 8)}, precision, phases, {}))
+    assert rows[1]["shape_mkn"] == (4, 21, 8)
