@@ -307,7 +307,7 @@ class ScaledDot:
         self, target: str, mesh: int, projection: PackedFormat, *, vector: BinaryFloat,
         lane_bits: int, extra_formats: Mapping[str, BinaryFloat | Record], zero_seed: tuple[BlockProduct, ...] = (),
         study: DecoderStudy | None = None, unresolved: tuple[str, ...] = (),
-        raw_readout: str | None = None,
+        raw_readout: str | None = None, elementwise: Record | None = None,
     ) -> Numerics:
         """Derive the public reduction names and initial conditions from the same products."""
         if len({op.name for op in zero_seed}) != len(zero_seed) or any(op not in self.products for op in zero_seed):
@@ -329,6 +329,7 @@ class ScaledDot:
             target, formats={**ports, **extra_formats, "lane_storage": storage}, functions={},
             reductions=self.reductions(), policy=policy, unresolved=unresolved,
             readouts={raw_readout: {"input": output, "output": output, "steps": []}} if raw_readout else None,
+            elementwise=elementwise,
         )
 
     def policy(

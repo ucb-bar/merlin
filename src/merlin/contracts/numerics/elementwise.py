@@ -33,6 +33,11 @@ def table_operation(op):
     return isinstance(op, str) and op.isidentifier() and op not in BINARY | UNARY | {SUM, MAX_POOL}
 
 
+def direct(binding):
+    """Whether an instruction computes a mapping by itself: by its opcode, or by the values of some of its ``fields``."""
+    return "opcodes" not in binding
+
+
 def is_nan(word):
     return 0 <= word <= 0xffff and word & 0x7fff > 0x7f80
 
@@ -223,10 +228,13 @@ def validate_elementwise(design, instructions):
             raise ValueError(f"{name}: row broadcast requires a power-of-two width")
         binding = mapping["instruction"]
         if (arithmetic["rounding"] in ("table", "function") or set(operations) <= UNARY
-                or isinstance(binding, dict) and set(binding) == {"id"}):
-            if (len(operations) != 1 or not isinstance(binding, dict) or set(binding) != {"id"}
+                or isinstance(binding, dict) and direct(binding)):
+            if (len(operations) != 1 or not isinstance(binding, dict)
+                    or set(binding) not in ({"id"}, {"id", "payload", "fields", "rows"})
                     or not isinstance(binding["id"], str) or binding["id"] not in instructions):
                 raise ValueError(f"{name}: a direct lane mapping requires one operation and one explicit instruction")
+            if "fields" in binding:
+                _validate_selection(name, binding, instructions, mapping["max_rows"])
             refuse(forbidden(design), [binding["id"]], f"elementwise mapping {name}")
         else:
             if set(operations) - PREDICATES.keys():
@@ -255,6 +263,17 @@ def validate_moves(design, instructions):
                 or any(type(size) is not int or size <= 0 for size in row["tile"])):
             raise ValueError(f"{name}: a move mapping requires two positive tile sizes")
         refuse(forbidden(design), row["instructions"], f"move mapping {name}")
+
+
+def _validate_selection(name, binding, instructions, max_rows):
+    """The values that select an operation, and the row count, fit the fields of the instruction."""
+    from merlin.contracts.isa.issue import Command, NoCommand, registers
+
+    command = Command(binding["id"], binding["payload"], {**binding["fields"], binding["rows"]: max_rows})
+    try:
+        registers(instructions.values(), command)
+    except NoCommand as error:
+        raise ValueError(f"{name}: the selected field values or rows disagree with the declared ISA: {error}") from None
 
 
 def _validate_instruction(name, binding, instructions, operations, max_rows, policy):

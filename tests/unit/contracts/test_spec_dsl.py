@@ -188,14 +188,13 @@ def test_scalar_binding_checks_encoded_fields_and_live_rows():
         dict(register="b", fields=[dict(name="func", width=1), dict(name="const", width=8)]),
     ]
     command = dict(id="apply", payloads=[dict(name="scalar", registers=registers)])
-    memory = dict(bytes=64, banks=2, address_unit={"bytes": 4})
-    record = {"isa": {"instructions": [command]}, "sw": {"memories": {"local": memory}}, "nums": {}}
+    memory = Memory("local", 64, 4, 4, "byte", banks=2)
     fields = dict(command="apply", payload="scalar", register="b", selector="func", immediate="const",
                   row_count=("a", "length"), addresses=("src", "dst"), opcodes={"plus": 1}, live_buffers=2)
 
     def bind(**changes):
-        ImmediateRows(**(fields | changes)).bind(record, mapping="offset", semantics="add", arithmetic=arithmetic,
-                                                format_name=fmt.name, memory="local", columns=4, tile_rows=2)
+        return ImmediateRows(**(fields | changes)).mapping([command], memory, semantics="offset", arithmetic=arithmetic,
+                                                           tile_rows=2)
 
     with pytest.raises(ValueError, match="selector"):
         bind(opcodes={"plus": 2})
@@ -203,10 +202,8 @@ def test_scalar_binding_checks_encoded_fields_and_live_rows():
         bind(immediate="func")
     with pytest.raises(ValueError, match="has no"):
         bind(addresses=("absent",))
-    assert record["nums"] == {}
-    bind()
-    assert record["sw"]["elementwise_mappings"]["offset"]["max_rows"] == 8
-    assert record["nums"]["elementwise"]["add"]["operations"] == ["plus"]
+    row = bind()
+    assert (row["semantics"], row["columns"], row["max_rows"]) == ("offset", 4, 8)
 
 
 def test_loop_transfer_binding_preserves_explicit_setup_effects():

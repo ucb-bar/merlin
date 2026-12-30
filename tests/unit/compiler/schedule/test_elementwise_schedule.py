@@ -37,14 +37,10 @@ GEMMINI = MX.parent.parent / "gemmini/spec"
 @pytest.fixture
 def spec():
     base = load_design(MX)
-    semantics = {"scalar_bf16": {"format": "bf16", "rounding": "nearest_even", "operations": ["add", "multiply"]}}
-    implementation = {"vpu_scalar": {
-        "semantics": "scalar_bf16", "columns": 8, "max_rows": 64,
-        "instruction": {"id": "VPU_EXEC", "payload": "vpu_exec", "register": "rs2", "selector": "op",
-                        "immediate": "immediate", "rows": ["rs1", "rows"], "opcodes": {"add": 3, "multiply": 4}},
-    }}
-    return replace(base, numerics=base.numerics | {"elementwise": semantics},
-                   software=base.software | {"elementwise_mappings": implementation})
+    row = base.software["elementwise_mappings"]["vpu_scalar"] | {"max_rows": 64}
+    array = {key: {"array": base.software["dataflow"][key]["array"]} for key in ("engines", "families")}
+    return replace(base, software=base.software | {
+        "elementwise_mappings": {"vpu_scalar": row}, "dataflow": base.software["dataflow"] | array})
 
 
 def placed_chain(spec):
@@ -67,7 +63,7 @@ def test_direct_scalar_instruction_binds_one_operation_and_a_full_tile(spec):
     semantics = spec.numerics["elementwise"]["scalar_bf16"]
 
     def direct(operations, instruction):
-        return replace(spec, numerics=spec.numerics | {"elementwise": {
+        return replace(spec, numerics=spec.numerics | {"elementwise": spec.numerics["elementwise"] | {
             "scalar_bf16": semantics | {"operations": operations}}},
             software=spec.software | {"elementwise_mappings": {
                 "vpu_scalar": row | {"instruction": {"id": instruction}}}})
@@ -90,7 +86,7 @@ def test_direct_scalar_instruction_binds_one_operation_and_a_full_tile(spec):
 def binary_spec(spec):
     semantics = {"format": "bf16", "rounding": "truncate", "nan": 0x7fc0, "operations": ["add"]}
     mapping = {"semantics": "sum", "columns": 8, "max_rows": 2, "instruction": {"id": "VPU_EXEC"}}
-    return replace(spec, numerics=spec.numerics | {"elementwise": {"sum": semantics}},
+    return replace(spec, numerics=spec.numerics | {"elementwise": spec.numerics["elementwise"] | {"sum": semantics}},
                    software=spec.software | {"elementwise_mappings": {"sum": mapping}})
 
 
@@ -147,7 +143,8 @@ def test_truncating_add_checks_the_rounding_and_row(binary_spec):
 def test_the_design_chooses_the_rounding_and_the_nan_word(binary_spec):
     def design(**fields):
         row = {"format": "bf16", "operations": ["add"], **fields}
-        return replace(binary_spec, numerics=binary_spec.numerics | {"elementwise": {"sum": row}})
+        return replace(binary_spec, numerics=binary_spec.numerics | {
+            "elementwise": binary_spec.numerics["elementwise"] | {"sum": row}})
 
     # 1 + 3/512 lies above the midpoint of two BF16 words.
     lanes = [np.full((2, 8), 0x3f80, np.uint16), np.array([0x3bc0, 0xffc1] * 4, np.uint16)]

@@ -24,11 +24,11 @@ PROFILE = {
 }
 
 
-def test_rocket_vpu_profile_binds_the_scalar_vpu_mapping():
+def test_rocket_vpu_profile_checks_the_scalar_vpu_mapping_of_the_design():
     base = load_design(SPEC)
     selected = _load_bundled(SPEC, profile=deepcopy(PROFILE))
     selected.validate()
-    assert "elementwise_mappings" not in base.software
+    assert selected.software["elementwise_mappings"] == base.software["elementwise_mappings"]
     assert selected.software["mappings"] == base.software["mappings"]
     assert selected.isa["instructions"] == base.isa["instructions"]
     mapping = selected.software["elementwise_mappings"]["vpu_scalar"]
@@ -38,6 +38,45 @@ def test_rocket_vpu_profile_binds_the_scalar_vpu_mapping():
     assert selected.configuration["parameters"]["mx_vpu_profile"] == {
         "name": PROFILE["name"], "sha256": hashlib.sha256(canonical(PROFILE) + b"\n").hexdigest()}
     assert selected.software["configuration"] == selected.configuration["parameters"]
+
+
+def test_the_vector_unit_maps_each_described_selector():
+    mappings = load_design(SPEC).software["elementwise_mappings"]
+    assert {name: row["instruction"]["fields"] for name, row in mappings.items() if "fields" in row["instruction"]} == {
+        name: {"op": code, "broadcast": 0} | ({"row_length": 1} if name.startswith("row_") else {})
+        for name, code in dict(add=0, subtract=1, multiply=2, exp=5, reciprocal=6, rsqrt=7, row_maximum=8, row_sum=9,
+                               maximum=11).items()}
+
+
+@pytest.mark.parametrize("change", [{"fields": {"op": 16}}, {"fields": {"opcode": 0}}, {"rows": "op"}])
+def test_the_values_that_select_a_vector_operation_fit_the_instruction(change):
+    design = load_design(SPEC)
+    design.software["elementwise_mappings"]["add"]["instruction"].update(change)
+    with pytest.raises(ValueError, match="add: the selected field values or rows"):
+        design.validate()
+
+
+@pytest.mark.parametrize(("inputs", "weights", "row", "count", "stride", "written"), [
+    (0, 0, 0, 16, 1, range(0, 8)), (0, 0, 28, 5, 1, range(24, 27)), (2, 2, 0, 16, 1, range(0, 16)), (0, 0, 0, 16, 2, None),
+])
+def test_two_rows_of_an_fp8_product_share_an_accumulator_row(inputs, weights, row, count, stride, written):
+    """A longer stride has no described effect."""
+    from merlin.verification.command_stream import Machine
+
+    design = load_design(SPEC)
+    names = {row["id"] + "." + form["name"]: dict.fromkeys(
+        (field["name"] for reg in form["registers"] for field in reg["fields"]), 0)
+        for row in design.isa["instructions"] for form in row.get("payloads", ())}
+    absent = {"b_" + name: value for name, value in dict(
+        row=(1 << 14) - 1, garbage=1, read_full=1, accumulate=1, is_accumulator=1).items()}
+    machine, product = Machine(design), "COMPUTE_PRELOADED.compute_preloaded"
+    machine.issue(0, "CONFIG.execute", names["CONFIG.execute"] | dict(
+        dataflow=1, a_stride=1, c_stride=stride, a_format=inputs, b_format=weights))
+    machine.issue(1, "PRELOAD.preload", names["PRELOAD.preload"] | dict(
+        preload_row=64, preload_rows=16, preload_columns=16, destination_row=row, destination_rows=count,
+        destination_columns=16, destination_is_accumulator=1))
+    touch = machine.touch(product, names[product] | dict(a_rows=16, a_columns=16) | absent)
+    assert (touch.write and touch.rows(touch.write)) == (written and [("accumulator", written)])
 
 
 @pytest.mark.parametrize(("path", "value", "message"), [

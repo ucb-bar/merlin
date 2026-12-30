@@ -1,5 +1,6 @@
 """MX-Gemmini RoCC instructions in decode order. Each declaration adds one command to its family."""
 
+from dataclasses import replace
 from typing import Annotated, Unpack
 
 from merlin.contracts.formulas import Symbols, all_of, any_of, implies, negate, popcount
@@ -16,7 +17,9 @@ from merlin.contracts.isa.operands import (
     TileOptions,
     Value,
     assume,
+    lanes,
     last,
+    matches,
     record,
     rescale,
     select_tile,
@@ -38,6 +41,9 @@ from .config import (
 )
 from .isa_encoding import FULL_PRECISION, SKIP, VPU_OPS, MxGemminiEncoding
 from .nums import BF16, E8M0_SCALE, FP4_QUAD, FP6_LUT, FP8_SINGLE
+
+#: The fields of CONFIG.execute that select a product.
+MODE = "a_format", "b_format", "lut", "alt_format", "weight_alt_xor"
 
 
 class MxGemminiISA(InstructionCatalog):
@@ -124,20 +130,36 @@ class MxGemminiISA(InstructionCatalog):
         command.behavior(op.MVIN3, name="mvin3", setting=last.load[2])(move_in)
 
     def products(self, op: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
-        """Preload names a weight tile, scale indices and a destination. The next product consumes them."""
+        """Preload names a weight tile, scale indices and a destination. The next product consumes them.
+
+        One accumulator row holds two rows of two FP8 result tiles that lie side by side (ExecuteController.scala,
+        ``shared8``). The upper half of the address within a tile selects the second group of rows, and the bit below that
+        the right-hand tile. A tile has no way to say which columns of a row a product fills, so none are given. A longer
+        stride is not described: the hardware then takes the bank from another address than the row.
+        """
         command = self.command
         mesh = Tile("mesh")
         weights = Local("preload", last.preload)
         result = Operand("destination", last.preload)
+        fp8, fp4, lut = FP8_SINGLE.config_code, FP4_QUAD.config_code, FP6_LUT.config_code
+        modes: dict[tuple[int, ...], str] = {(fp8, fp8, 0, 0, 0): nums.FP8_PRODUCT}
+        if cfg.mixed_products:
+            modes |= {(fp4, fp4, 0, 0, 0): nums.FP4_PRODUCT, (lut, lut, 1, 0, 0): nums.LUT_PRODUCT}
 
         def multiply(a: Local, b: Local) -> None:
             mode = last.execute
             assume(self.local.absent(b) and result.is_accumulator and not result.garbage)
             assume(not mode.transpose_a and not mode.transpose_b)
+            product = next((name for bits, name in modes.items() if matches(mode, **dict(zip(MODE, bits)))), None)
+            assume(product is not None)
             sums = Tile(
                 "accumulator", result.row, result.rows, result.columns,
                 stride=mode.c_stride, accumulate=result.accumulate,
             )
+            if product == nums.FP8_PRODUCT:
+                assume(mode.c_stride == 1)
+                half = cfg.dim // 2
+                sums = replace(sums, at=result.row // half * half, rows=(result.rows + 1) // 2, columns=None)
             scales = result.tile_i, result.tile_j, weights.tile_k
             sums[:] = block_dot(a.tile(), mesh, scales=scales)
 
@@ -157,7 +179,7 @@ class MxGemminiISA(InstructionCatalog):
         def PRELOAD() -> None:
             "Latch the source and destination descriptors for the next product."
 
-        self.product_modes(cfg)
+        self.product_modes(modes)
 
     def matrix_loop(self, op: MxGemminiEncoding) -> None:
         # Addresses and strides persist across launches. On reuse, the slot
@@ -307,18 +329,36 @@ class MxGemminiISA(InstructionCatalog):
         command = self.command
 
         @command.instruction(codes)
-        def VPU_EXEC(src1: Value, dst: Value, rows: Value, op: Value, broadcast: Value, immediate: Value) -> None:
-            "Apply a BF16 scalar to scratchpad rows. Only ADDS and MULS have execution equations."
+        def VPU_EXEC(
+            src1: Value, src2: Value, dst: Value, rows: Value, op: Value, broadcast: Value, row_length: Value,
+            immediate: Value,
+        ) -> None:
+            """Apply one operation to scratchpad rows of BF16 lanes.
+
+            RAMAX, EXPSUB and EXPSUM have no equation here.
+            """
             assume(not broadcast)
 
             def vector(row: Value) -> Tile:
                 return Tile("scratchpad", row, rows=rows, format="bf16")
 
-            src, out = vector(src1), vector(dst)
+            src, other, out = vector(src1), vector(src2), vector(dst)
 
             class Vector:
+                ADD = out.write(src + other, "Lane sum.")
+                SUB = out.write(src - other, "Lane difference.")
+                MUL = out.write(src * other, "Lane product.")
+                MAX = out.write(lanes("maximum", src, other), "Lane maximum.")
+
                 ADDS = out.write(src + immediate, "Add one BF16 scalar to every lane.")
                 MULS = out.write(src * immediate, "Multiply every lane by one BF16 scalar.")
+
+                EXP   = out.write(lanes("exp", src), "Exponential.")
+                RCP   = out.write(lanes("reciprocal", src), "Reciprocal.")
+                RSQRT = out.write(lanes("rsqrt", src), "Reciprocal square root.")
+
+                RMAX = out.write(lanes("row_max", src), "Row maximum.", when=row_length == 1)
+                RSUM = out.write(lanes("row_sum", src), "Pairwise FP32 sum rounded to BF16.", when=row_length == 1)
 
             select_tile(op, VPU_OPS, Vector, numerics=nums.DIRECT)
 
@@ -344,16 +384,10 @@ class MxGemminiISA(InstructionCatalog):
                 tile=cfg.dim if tiled else None, mirror="activation_scales" if resident else None,
             )
 
-    def product_modes(self, cfg: MxGemminiConfig) -> None:
+    def product_modes(self, products: dict[tuple[int, ...], str]) -> None:
         mode = last.execute
-        fp8, fp4, lut = FP8_SINGLE.config_code, FP4_QUAD.config_code, FP6_LUT.config_code
-        fields = mode.a_format, mode.b_format, mode.lut, mode.alt_format, mode.weight_alt_xor
-        products = {(fp8, fp8, 0, 0, 0): nums.FP8_PRODUCT}
-        outputs: tuple[int, ...] = (fp8, FULL_PRECISION)
-        if cfg.mixed_products:
-            products[fp4, fp4, 0, 0, 0] = nums.FP4_PRODUCT
-            products[lut, lut, 1, 0, 0] = nums.LUT_PRODUCT
-            outputs = (fp8, fp4, lut, FULL_PRECISION)
+        fields = tuple(getattr(mode, name) for name in MODE)
+        outputs = (*(bits[0] for bits in products), FULL_PRECISION)
         self.issue.reductions(
             "COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE", select=fields,
             cases={bits: ProductMode(product) for bits, product in products.items()},
@@ -462,5 +496,8 @@ CATALOG = MxGemminiISA(CONFIG)
 STATE = record({"mesh": CATALOG.mesh})
 ISA = CATALOG.build()
 UNRESOLVED = (
+    "MVOUT from the accumulator is not described: the rounding, the output formats and how it unpacks the two result "
+    "rows that an accumulator row holds after an FP8 product.",
+    "STORE_SPAD does not say how the BF16 lanes of one accumulator row spread over scratchpad rows.",
     "Loop slots describe configuration lifetimes. Internal command effects and optional-feature legality are not bound to public executable equations.",
 )

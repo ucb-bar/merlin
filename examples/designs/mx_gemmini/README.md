@@ -16,7 +16,7 @@ python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/s
 |---|---|
 | [isa.py](spec/isa.py) | Command bodies, setup registers and launch conditions. A recognized command can still be disabled. The ISA also states which commands a compiler may emit |
 | [isa_encoding.py](spec/isa_encoding.py) | The bit layouts. Some shared commands carry MX fields, such as the operand formats in `CONFIG.execute` |
-| [nums.py](spec/nums.py) | Block scales, FP8, FP6 and FP4 arithmetic and BF16 readout |
+| [nums.py](spec/nums.py) | Block scales, FP8, FP6 and FP4 arithmetic, BF16 readout and the operations of the vector unit |
 | [sw.py](spec/sw.py) | The [shared matrix loop](../../../docs/01-describe-a-design/follow-matrix-panels.md) and the [scale transfers](../../../docs/01-describe-a-design/bind-scale-transfers.md) that extend it |
 | [config.py](spec/config.py) | The mesh, the memory geometry and the inputs of RTL fact extraction |
 | [app.py](spec/app.py) | Six decoder layers with their stages and projections, and the parameters of GPT-OSS, a network with routed experts |

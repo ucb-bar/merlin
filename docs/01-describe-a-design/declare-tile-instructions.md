@@ -36,7 +36,9 @@ VMUL_BF16 = dst.write(lhs * rhs, "Lane product.")
 The enclosing command supplies the row range and guards. `select_tile`
 matches by mnemonic and follows selector order. A missing equation leaves a
 selector undescribed. A misspelled mnemonic or missing numerical rule is an
-error. A scalar on the right of `+` or `*` addresses every lane. Check
+error. An equation that holds only for some values of another field takes
+them as a condition, for example `when=row_length == 1`. A scalar on the
+right of `+` or `*` addresses every lane. Check
 [rounding and tables](share-lookup-tables.md#pinned-lookup-tables) separately.
 
 ## Instructions with a common operand layout

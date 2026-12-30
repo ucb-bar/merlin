@@ -10,6 +10,7 @@ from merlin.contracts.architecture import (
     Option,
     StoreUpdates,
     SystolicArchitecture,
+    VectorUnit,
     result,
 )
 from merlin.contracts.controllers import (
@@ -20,6 +21,7 @@ from merlin.contracts.controllers import (
     Rows,
     Stage,
 )
+from merlin.contracts.dataflow import Dataflow, dataflow
 from merlin.contracts.formulas import (
     UNKNOWN,
     Formula,
@@ -32,7 +34,9 @@ from merlin.contracts.formulas import (
     negate,
 )
 from merlin.contracts.hardware.families import BlockScaledArray
+from merlin.contracts.hardware.lanes import Vector
 from merlin.contracts.hardware.storage import BankedMemory
+from merlin.contracts.numerics.lanes import LaneOps
 from merlin.contracts.programming import MatrixOperands
 from merlin.contracts.views import Record
 
@@ -54,7 +58,6 @@ LOCAL = ctrl.RowBuffer(
 class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
     name = config.IMAGE.namespace
     unresolved = config.UNRESOLVED
-    engine = "array"
 
     scratchpad_format = "packed_byte", 8
     accumulator_format = "bf16", BF16
@@ -66,7 +69,7 @@ class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
         loop = self.matrix_port()
         fp8 = loop.bind("projection", array.native(nums.FP8_PRODUCT), retained=("rhs",))
         if not self.cfg.mixed_products:
-            return Compute((fp8,))
+            return Compute((fp8,), self.vector_unit())
 
         fp4 = loop.bind("matmul_fp4", array.packed(nums.FP4_PRODUCT))
         fp6 = loop.bind(
@@ -74,7 +77,11 @@ class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
             state={"load_activation_codebooks": self.isa["MX_LOAD_LUT"]},
             settings=self.isa.matrix.settings("bind_weight_codebooks"),
         )
-        return Compute((fp8, fp4, fp6))
+        return Compute((fp8, fp4, fp6), self.vector_unit())
+
+    def dataflow(self) -> Dataflow:
+        """Sums reach the vector unit only through a store, so no path joins the two engines."""
+        return dataflow(self.engines.matrix_engine("array"), self.engines.vector.engine("vpu"))
 
     def execution(self) -> Execution:
         step = self.isa.step
@@ -141,10 +148,7 @@ class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
         )
 
     def profile(self, profile: Record) -> Option:
-        selected = config.select_vpu(self.cfg, profile)
-        return Option("mx_vpu_profile", selected, (
-            self.vector().mapping("vpu_scalar", semantics="scalar_bf16", tile_rows=self.cfg.dim),
-        ))
+        return Option("mx_vpu_profile", config.select_vpu(self.cfg, profile))
 
     def vector(self) -> ctrl.ScalarPort:
         if VPU.format != BF16:
@@ -153,6 +157,13 @@ class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
             self.isa, "VPU_EXEC", selector="op", disabled="broadcast", buffer=LOCAL,
             format="bf16", arithmetic=VPU, live_buffers=2,
         )
+
+    def vector_unit(self) -> VectorUnit:
+        """The scalar operations share one mapping. Each other operation has its own."""
+        scalar = self.vector().mapping(self.memory["scratchpad"], semantics="scalar_bf16", tile_rows=self.cfg.dim)
+        lanes = LaneOps.ports(self.isa, "VPU_EXEC", rows="rows")
+        rest = lanes.mappings(*lanes.rules, width=scalar["columns"], rows=scalar["max_rows"])
+        return VectorUnit({"vpu_scalar": scalar} | rest, execution=Vector(scalar["columns"]))
 
     def host(self) -> ctrl.HostInterface:
         """MVIN, scales and codebooks have separate load paths. MVOUT selects the readout."""

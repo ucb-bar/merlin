@@ -1,18 +1,60 @@
 """Resolve numerical rules and row equations from a selected group of instruction cases."""
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from ..isa import rocc
+from ..isa.projections import cases
 from ..isa.rv32 import InstructionCatalog
 from ..programming import RowPrograms
 from ..views import Record
 
 
+def _selection(when: Iterable) -> dict[str, int]:
+    """The value that a case needs in each field of its command. Refuse a condition that no single value expresses."""
+    fields: dict[str, int] = {}
+    others = []
+    for test, holds in when:
+        match test:
+            case ["this", name] if not holds:
+                fields[name] = 0
+            case ["==", ["this", name], int(value)] if holds:
+                fields[name] = value
+            case ["==", ["this", name], int(value)]:
+                others.append((name, value))
+            case _:
+                raise ValueError(f"a field value cannot select a lane operation under {test}")
+    if any(fields.get(name, value) == value for name, value in others):
+        raise ValueError("a lane operation needs one value in every field that its case tests")
+    return fields
+
+
 @dataclass(frozen=True)
 class LaneOps:
-    isa: InstructionCatalog
+    isa: InstructionCatalog | rocc.InstructionCatalog
     operations: dict[str, str]
     rules: dict[str, str]
+    bindings: dict[str, Record] = field(default_factory=dict)
+
+    @classmethod
+    def ports(cls, isa: rocc.InstructionCatalog, command: str, *, rows: str) -> "LaneOps":
+        """The operations that one command computes for different values of its fields. ``rows`` names the field that counts
+        rows. A binding has the value of every field that its case tests."""
+        instructions = isa.build()
+        form, = next(row for row in instructions if row["id"] == command)["payloads"]
+        operations: dict[str, str] = {}
+        rules: dict[str, str] = {}
+        bindings: dict[str, Record] = {}
+        for case in cases(instructions, command):
+            rule = (case.get("numerical") or {}).get("rule")
+            if rule is None:
+                continue
+            op = case.get("identity") or case["op"]
+            if op in operations or rule in rules:
+                raise ValueError(f"ambiguous lane operation {op} or rule {rule}")
+            operations[op] = rules[rule] = command
+            bindings[rule] = {"id": command, "payload": form["name"], "fields": _selection(case["when"]), "rows": rows}
+        return cls(isa, operations, rules, bindings)
 
     @classmethod
     def select(cls, isa: InstructionCatalog, commands: Iterable[str]) -> "LaneOps":
@@ -44,7 +86,8 @@ class LaneOps:
             raise ValueError("expected positive lane dimensions")
         selected = {name: self.rules[name] for name in rules}
         return {
-            name: {"semantics": name, "columns": width, "max_rows": rows, "instruction": {"id": self.isa[op].name}}
+            name: {"semantics": name, "columns": width, "max_rows": rows,
+                   "instruction": self.bindings.get(name) or {"id": self.isa[op].name}}
             for name, op in (selected | anchors).items()
         }
 

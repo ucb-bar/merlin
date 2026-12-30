@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..numerics.declarations import ScalarArithmetic
-from ..programming import ImmediateRows
+from ..programming import ImmediateRows, Memory
 from ..views import Record
 from .controller import immediate_rows
 from .effects import action
@@ -52,9 +52,17 @@ class ScalarPort:
     buffer: RowBuffer
     format: str
     arithmetic: ScalarArithmetic
+    instructions: list[Record] = field(repr=False)
 
-    def mapping(self, name: str, *, semantics: str, tile_rows: int) -> ScalarMapping:
-        return ScalarMapping(self, name, semantics, tile_rows)
+    def mapping(self, memory: Memory, *, semantics: str, tile_rows: int) -> Record:
+        """The arithmetic that software selects with a scalar immediate."""
+        return self.binding.mapping(
+            self.instructions,
+            memory,
+            semantics=semantics,
+            arithmetic=self.arithmetic,
+            tile_rows=tile_rows,
+        )
 
     @classmethod
     def from_catalog(
@@ -70,7 +78,11 @@ class ScalarPort:
         live_buffers: int,
     ) -> ScalarPort:
         instructions = isa.build()
-        variants = cases(instructions, command)
+        variants = [
+            case
+            for case in cases(instructions, command)
+            if "operations" in (case.get("numerical") or {})
+        ]
         (form,) = (
             p
             for item in instructions
@@ -140,33 +152,5 @@ class ScalarPort:
             buffer,
             format,
             arithmetic,
-        )
-
-
-@dataclass(frozen=True)
-class ScalarMapping:
-    """Software-visible arithmetic selected by a hardware profile."""
-
-    port: ScalarPort
-    name: str
-    semantics: str
-    tile_rows: int
-
-    def bind(self, record: Record) -> None:
-        port = self.port
-        row_bytes = record["sw"]["memories"][port.buffer.backing]["address_unit"][
-            "bytes"
-        ]
-        columns, remainder = divmod(row_bytes * 8, port.arithmetic.format.bits)
-        if remainder or columns < 1:
-            raise ValueError("scalar format must pack a whole number of lanes per row")
-        port.binding.bind(
-            record,
-            mapping=self.name,
-            semantics=self.semantics,
-            arithmetic=port.arithmetic,
-            format_name=port.format,
-            memory=port.buffer.backing,
-            columns=columns,
-            tile_rows=self.tile_rows,
+            instructions,
         )
