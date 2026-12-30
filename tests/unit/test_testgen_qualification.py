@@ -83,12 +83,12 @@ def test_comparison_counts_words_and_rejects_nonfinite_changes():
     actual = np.array([1., -0.], np.float32)
     expected = np.array([1., 0.], np.float32)
     row = {"rewrite": {"ok": True}, "interface_check": {"ok": True},
-           "outputs": [panel._output(actual, expected, FloatPolicy())]}
+           "outputs": [panel.compare_output(actual, expected, FloatPolicy())]}
     assert row["outputs"][0]["different_words"] == 1
     assert not panel._passes(row, 0)
     assert panel._passes(row, 0.001)
     actual[1] = np.nan
-    row["outputs"] = [panel._output(actual, expected, FloatPolicy())]
+    row["outputs"] = [panel.compare_output(actual, expected, FloatPolicy())]
     assert not panel._passes(row, 0.1)
     assert not panel._passes({"refusal": "no placement"}, 0.1)
 
@@ -234,9 +234,9 @@ def test_missing_region_can_pass_global_tolerance(missing):
     expected = np.ones((297, 305), np.float32)
     actual = expected.copy()
     actual[missing] = 0
-    row = {"interface_check": {"ok": True}, "outputs": [panel._output(actual, expected, FloatPolicy())]}
+    row = {"interface_check": {"ok": True}, "outputs": [panel.compare_output(actual, expected, FloatPolicy())]}
     assert panel._passes(row, 1 / 16)
-    row["outputs"] = [panel._output(actual, expected, FloatPolicy(), (8, 16))]
+    row["outputs"] = [panel.compare_output(actual, expected, FloatPolicy(), (8, 16))]
     assert not panel._passes(row, 1 / 16)
     assert row["outputs"][0]["tile"] == [8, 16]
 

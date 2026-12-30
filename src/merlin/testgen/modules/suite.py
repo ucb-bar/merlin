@@ -54,7 +54,7 @@ def _failure(row):
     return "source output outside tolerance"
 
 
-def _products(design, mapping, workload, folder, signature, recipe):
+def _products(design, mapping, workload, folder, signature, recipe, calibration_seed):
     """Use the same model-level quantizer as a prepared OOT. Keep unrelated modules on their source path."""
     import torch
     from m2m.workload import load_workload
@@ -62,19 +62,25 @@ def _products(design, mapping, workload, folder, signature, recipe):
     from merlin.compiler.interface.tiles import reference_recipe
     from merlin.compiler.quantization.torchao import is_product, module_quantizer
     from merlin.contracts.dialects.virtual import is_anchored
+    from merlin.testgen.qualification.panel import compare_output
     from merlin.testgen.workload.pytorch_corpus import capture_cases
     from merlin.testgen.workload.study_quantization import _export_authored
     from merlin.testgen.workload.tile_references import reference_source
-    from merlin.verification.numerical import FloatPolicy, compare
+    from merlin.verification.numerical import FloatPolicy
 
     cases, comparisons = [], {}
-    for program in load_workload(workload).build():
+    source = load_workload(workload)
+    samples = None
+    for program in source.build():
         model = torch.export.export(program.module, program.inputs)
-        if not any(map(is_product, model.graph.nodes)):
+        if not any(is_product(node) for node in model.graph.nodes):
             if cases:
                 raise ValueError("a module sweep must use the same quantization contract throughout")
             return None, {}
-        quantizer = module_quantizer(design, mapping, model, program.inputs, variant=recipe)
+        if samples is None:
+            # Keep the exported parameters. Only the calibration inputs come from a separate draw.
+            samples = {p.name: p.inputs for p in source.build(seed=calibration_seed)}
+        quantizer = module_quantizer(design, mapping, model, samples[program.name], variant=recipe)
         directory = folder / "sources" / program.name
         graph = _export_authored(model, program.inputs, quantizer, directory)
         with torch.no_grad():
@@ -83,13 +89,13 @@ def _products(design, mapping, workload, folder, signature, recipe):
         # Quantization error is separate from checking the compiler against the quantized graph.
         comparisons[program.name] = []
         for value, original in zip(values, expected, strict=True):
-            metrics = compare(value, original.numpy(), FloatPolicy())
+            metrics = compare_output(value, original.numpy(), FloatPolicy(), signature.mnk[:2])
             if "error" in metrics:
                 raise ValueError(f"quantization changed an output: {metrics['error']}")
             if not torch.isfinite(original).all() or not torch.isfinite(torch.from_numpy(value)).all():
                 raise ValueError("non-finite source or quantized module output")
-            comparisons[program.name].append({k: metrics[k] for k in ("exact", "max_abs", "rel_l2", "cosine")
-                                              if k in metrics})
+            fields = ("exact", "max_abs", "rel_l2", "cosine", "tile", "tile_rel_l2")
+            comparisons[program.name].append({k: metrics[k] for k in fields if k in metrics})
         cases.append((program.name, directory, program.inputs, values))
     kind = "anchored_fp8_bf16" if is_anchored(design, mapping) else "ordered_fp8_bf16"
     reference = {"kind": kind, "unit": design.name, "mapping": mapping, "output_shape": signature.mnk[:2]}
@@ -120,6 +126,7 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
     profile = available[mapping]
     signature = virtual_tile_signatures(design).get(mapping)
     products = signature and signature.seeded_fp8 and design.tile_storage(mapping)["fits"]
+    calibration_seed = (seed + 1) % (1 << 32)
     if recipe is not None:
         from merlin.compiler.quantization.anchored import scaling
         from merlin.contracts.dialects.virtual import is_anchored
@@ -155,7 +162,8 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         try:
             bundle, comparisons = None, {}
             if products:
-                bundle, comparisons = _products(design, mapping, workload, folder, signature, recipe or "tensor")
+                bundle, comparisons = _products(design, mapping, workload, folder, signature, recipe or "tensor",
+                                                calibration_seed)
             if bundle is None:
                 with (workload / "workload.toml").open("a") as config:
                     config.write(f'\n[params.formats]\noperand = "{profile["operand"]}"\nvector = "{profile["vector"]}"\n')
@@ -169,6 +177,7 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
             rows[name]["source"] = "torchao" if comparisons else "storage"
             if comparisons:
                 rows[name]["fp32_comparison"] = comparisons
+                rows[name]["calibration_seed"] = calibration_seed
                 rows[name]["recipe"] = recipe or "tensor"
             programs = json.loads((folder / stage / "programs.json").read_text())
             rows[name]["failures"] = {
