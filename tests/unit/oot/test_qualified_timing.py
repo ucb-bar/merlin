@@ -34,6 +34,27 @@ def test_image_panel_binds_checked_issue_to_the_preparation_facts(tmp_path):
             image_panel._check_facts(panel, folder)
 
 
+def test_image_checker_cannot_credit_incomplete_or_inconsistent_runs():
+    from merlin.common.digest import sha256_bytes
+    from merlin.runtime.device_image import DeviceImage
+
+    image = DeviceImage({}, {}, b"code", "compiled")
+    result = {"passed": True, "summary": "ok", "cycles": 7, "memory_exact": True, "timing_scope": "device"}
+
+    def check(**updates):
+        return image_panel._checked_run(result | updates, image, [b"answer"], "runner", False)
+
+    assert check() == result
+    assert check(passed=False)["cycles"] is None
+    assert check(image_sha256=sha256_bytes(image.code), golden_sha256=[sha256_bytes(b"answer")])["passed"]
+    for field, wrong in (("passed", 1), ("completed", False), ("cycles", True), ("cycles", 0),
+                         ("memory_exact", False), ("timing_scope", "host"), ("interlocked", True),
+                         ("actual_memory_sha256", "unexpected"), ("compile_sha256", "other"),
+                         ("runner_sha256", "other"), ("image_sha256", "other"), ("golden_sha256", [])):
+        with raises(ValueError, contains="image"):
+            check(**{field: wrong})
+
+
 def test_image_speedup_requires_paired_positive_timings_and_checks_each_program(tmp_path):
     source = tmp_path / "panel"
     source.write_text("paired")

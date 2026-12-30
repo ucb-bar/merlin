@@ -227,6 +227,27 @@ def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, min_
                        baseline=baseline, min_case_speedup=min_case_speedup, interlocked=interlocked, timeout=timeout)
 
 
+def _checked_run(run, image, goldens, runner_sha256, interlocked):
+    """Require the same execution evidence for standalone and connected device images."""
+    if (not isinstance(run, dict) or type(run.get("passed")) is not bool
+            or not isinstance(run.get("summary"), str)):
+        raise ValueError("expected an image checker verdict")
+    if not run["passed"]:
+        return {**run, "cycles": None}
+    if (run.get("memory_exact") is not True or run.get("timing_scope") != "device"
+            or type(run.get("cycles")) is not int or run["cycles"] <= 0
+            or run.get("completed", True) is not True or run.get("interlocked", interlocked) is not interlocked):
+        raise ValueError("passing images need exact memory and positive device cycles under the selected issue mode")
+    pins = {"runner_sha256": runner_sha256, "compile_sha256": image.compile_sha256,
+            "image_sha256": sha256_bytes(image.code), "golden_sha256": [sha256_bytes(data) for data in goldens]}
+    for key, value in pins.items():
+        if key in run and run[key] != value:
+            raise ValueError(f"image checker disagrees with {key}")
+    if run.get("actual_memory_sha256") != run.get("expected_memory_sha256"):
+        raise ValueError("image checker reported unequal memory digests")
+    return run
+
+
 def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, inputs, *,
                 baseline=None, min_case_speedup=None, interlocked=False, timeout=120):
     """Shared image checks for a captured workload or freshly generated evaluator inputs."""
@@ -301,10 +322,11 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
                 check_image(program_image, target, design, mappings=image.mappings, interlocked=interlocked,
                             ports=image.abi, signature=signature, program_schedule=schedule)
         with cpu_pool.slot(label=f"simulate {name} image"):
-            return module.check(image, [value.tobytes() for value in arguments],
-                                [value.tobytes() for value in goldens], destination / "execution",
-                                runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
-                                timeout=timeout, design=design, signature=signature)
+            expected = [value.tobytes() for value in goldens]
+            run = module.check(image, [value.tobytes() for value in arguments], expected, destination / "execution",
+                               runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
+                               timeout=timeout, design=design, signature=signature)
+            return _checked_run(run, image, expected, runner_sha256, interlocked)
 
     results = {}
     for name, (interface, bundle, program) in cases.items():
@@ -380,8 +402,6 @@ def _program(text, design, destination, recipe, arguments, goldens, run_image, *
         run = run_image(source, folder, recipe, inputs, expected)
         if not run["passed"]:
             raise ValueError(f"{symbol}: {run['summary']}")
-        if run.get("memory_exact") is not True or run.get("timing_scope") != "device":
-            raise ValueError(f"{symbol} needs exact memory and device-only timing")
         runs[symbol] = run
         bindings[symbol] = folder / "input.mlir", folder / "compiled/compile.json"
         return expected
