@@ -279,8 +279,9 @@ def create(
                 files["README.md"] += (
                     "See [image ABI](runtime/image-abi.json) for the declared binary format and tile ports. "
                     "Return an ABI object containing `schema`, `geometry`, the placed function name as `entry`, "
-                    "and `inputs` and `outputs` in signature order. Each port takes the corresponding `dtype`, "
-                    "`layout` and `bytes` plus a zero-based `index` within its list and an absolute byte `address`. "
+                    "and `inputs` and `outputs` in signature order. Look up each port by its exact tensor type, "
+                    "or by element type for square tiles. Copy the declared fields, including `logical_bytes` "
+                    "for padded transfers. Add a zero-based `index` within its list and an absolute byte `address`. "
                     "Use disjoint slots from `geometry.input_base` within the frame, leaving the guard free. "
                     "Include the top-level fields listed under `mapping_fields` for each selected mapping. "
                     "Use lists for indices, empty when unused.\n"

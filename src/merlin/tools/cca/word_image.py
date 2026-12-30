@@ -124,13 +124,24 @@ def _ports(ports, signature, abi):
     buffers = {}
     if ports.get("schema") != abi["namespace"] + ".oot.tile-abi.v1":
         raise ValueError("expected the physical tile ABI")
+    declared = abi.get("abi", {}).get("ports", {})
     for side, types in [("inputs", signature.inputs), ("outputs", signature.outputs)]:
         for index, (port, tensor) in enumerate(zip(ports[side], types, strict=True)):
-            layouts = abi["layouts"]
-            dtype, layout, width = layouts[str(tensor.get_element_type())]
-            size = prod(tensor.get_shape()) * width
+            element = str(tensor.get_element_type())
+            if declared:
+                spec = declared.get(str(tensor))
+                if spec is None and tensor.get_shape() == (abi["tile"],) * 2:
+                    spec = declared.get(element)
+                if spec is None:
+                    raise ValueError(f"no image layout for {tensor}")
+                dtype, layout, size = spec["dtype"], spec["layout"], spec["bytes"]
+                logical = spec.get("logical_bytes", size)
+            else:
+                dtype, layout, width = abi["layouts"][element]
+                logical = size = prod(tensor.get_shape()) * width
             address = port["address"]
             if ((port["dtype"], port["layout"], port["bytes"], port["index"]) != (dtype, layout, size, index)
+                    or port.get("logical_bytes", size) != logical
                     or type(address) is not int or address < 0 or address + size > 1 << 64):
                 raise ValueError(f"{side} port {index} differs from the placed ABI")
             buffers[f"{side}[{index}]"] = {"address": address, "bytes": size, "layout": layout, "dtype": dtype}

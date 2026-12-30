@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from math import prod
 from typing import TYPE_CHECKING
 
 from ..views import Record
@@ -18,15 +19,24 @@ class ImageLayout:
     format: str
     order: str
     element_bytes: int
+    transfer_bytes: int = 1
 
     def __post_init__(self) -> None:
         if not self.format or not self.order or type(self.element_bytes) is not int or self.element_bytes < 1:
             raise ValueError("expected a named layout with a positive byte width")
+        if type(self.transfer_bytes) is not int or self.transfer_bytes < 1:
+            raise ValueError("expected a positive transfer unit in bytes")
+
+    def port(self, elements: int) -> Record:
+        logical = elements * self.element_bytes
+        size = logical + (-logical % self.transfer_bytes)
+        return {"dtype": self.format, "layout": self.order, "bytes": size,
+                **({"logical_bytes": logical} if logical != size else {})}
 
 
 @dataclass(frozen=True, kw_only=True)
 class TileFrame:
-    """Square tile ports in a host address window, with one contiguous slot per argument."""
+    """A contiguous slot per argument. Exact tensor shapes can override the square tile layout."""
 
     base: int
     size: int
@@ -35,12 +45,18 @@ class TileFrame:
     register_bytes: int
     result_registers: int
     mapping_fields: Record
+    shaped_ports: dict[tuple[str, tuple[int, ...]], ImageLayout] = field(default_factory=dict)
 
     def bind(self, image: WordImage, capacity: int, tile: int) -> Record:
         slot = self.register_bytes * self.result_registers
+        ports = {key: layout.port(tile**2) for key, layout in image.layouts.items()}
+        for (element, shape), layout in self.shaped_ports.items():
+            if not element or not shape or any(type(dim) is not int or dim < 1 for dim in shape):
+                raise ValueError("an image port needs an element type and a positive static shape")
+            ports[f"tensor<{'x'.join(map(str, shape))}x{element}>"] = layout.port(prod(shape))
         if (min(self.register_bytes, self.result_registers) <= 0 or self.base < 0 or self.base % slot
                 or self.guard < 0 or self.size - self.guard < slot or self.window < slot
-                or any(tile**2 * layout.element_bytes > slot for layout in image.layouts.values())):
+                or any(port["bytes"] > slot for port in ports.values())):
             raise ValueError("a tile frame requires aligned slots large enough for each port")
         return {
             "format": "raw-le32", "schema": f"{image.namespace}.oot.tile-abi.v1",
@@ -50,8 +66,7 @@ class TileFrame:
                 "output_slots": self.window // slot, "imem_bytes": capacity, "input_base": self.base,
             },
             "frame_bytes": self.size, "frame_guard_bytes": self.guard, "slot_bytes": slot,
-            "ports": {key: {"dtype": layout.format, "layout": layout.order, "bytes": layout.element_bytes * tile**2}
-                      for key, layout in image.layouts.items()},
+            "ports": ports,
             "mapping_fields": self.mapping_fields,
         }
 
