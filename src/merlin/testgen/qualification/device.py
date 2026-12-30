@@ -93,14 +93,18 @@ def pin_programs(spec, design, runner, folders, panel, *, exclude=()):
             interface = checked / row["directory"] / program / "interface.mlir"
             if sha256_file(interface) != row["interface_sha256"]:
                 raise ValueError(f"{program} interface changed after qualification")
-            cases.append((program, interface, bundle, program))
+            cases.append((program, interface, bundle))
+    # Different product mappings can qualify the same source program in distinct bundles.
+    counts = Counter(program for program, _, _ in cases)
+    entries = [(program if counts[program] == 1 else f"{bundle.parent.name}.{program}", interface, bundle, program)
+               for program, interface, bundle in cases]
     facts_sha256 = None
     if design.software.get("timing", {}).get("register_holds"):
         facts = paths.env("MERLIN_RTL_FACTS")
         if not facts:
             raise ValueError("a timed image panel requires MERLIN_RTL_FACTS")
         facts_sha256 = sha256_file(Path(facts) / "facts.json")
-    image_panel.create_panel(spec, runner, cases, panel, facts_sha256=facts_sha256, programs=True)
+    image_panel.create_panel(spec, runner, entries, panel, facts_sha256=facts_sha256, programs=True)
 
 
 def grade_probes(spec, compiler, root, out):

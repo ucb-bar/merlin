@@ -54,14 +54,28 @@ def test_a_module_reaches_the_matmul_and_the_vector_unit(tmp_path, name, mapping
     assert 0 < product["tile_rel_l2"] <= product["maximum"]
 
 
-def test_each_matmul_mapping_runs_on_numbers_that_it_admits(tmp_path):
+def test_each_matmul_mapping_runs_on_numbers_that_it_admits(tmp_path, monkeypatch):
     """Placement prefers one of the two matmul units of Atlas. The other one takes no subnormal FP8 numbers."""
     pytest.importorskip("torch")
     pytest.importorskip("m2m.capture")
-    report = run_modules(load_design(repo_root() / "examples/designs/atlas/spec"), tmp_path / "suite",
-                         names=["matmul_edges"], tolerance=0.0625)
+    from merlin.oot.grading.image_panel import load_panel
+    from merlin.testgen.modules.suite import pin_images
+
+    spec = repo_root() / "examples/designs/atlas/spec"
+    out = tmp_path / "suite"
+    report = run_modules(load_design(spec), out, names=["matmul_edges"], tolerance=0.0625)
     assert {name: report["operations"][name]["status"] for name in ("mxu0_matmul", "mxu1_matmul")} == {
         "mxu0_matmul": "placed", "mxu1_matmul": "placed"}
+
+    runner = tmp_path / "runner"
+    runner.write_bytes(b"pinned test runner")
+    (tmp_path / "facts.json").write_text("{}")
+    monkeypatch.setenv("MERLIN_RTL_FACTS", str(tmp_path))
+    pin_images(spec, out, runner, report)
+    _, cases = load_panel(out / "image-panel.json")
+    assert len(cases) == 2
+    assert {program for _, _, program in cases.values()} == {"matmul_edges"}
+    assert {bundle.parent.name for _, bundle, _ in cases.values()} == set(report["modules"])
 
 
 @pytest.mark.parametrize("limits", [{}, {"projection": 2.0**-10}])
