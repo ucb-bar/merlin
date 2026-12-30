@@ -97,7 +97,7 @@ def test_program_panel_requires_complete_dispatch_and_pins_the_lowering(tmp_path
     pytest.importorskip("torch")
     pytest.importorskip("torchao.float8.float8_utils")
     pytest.importorskip("m2m.capture")
-    from merlin.oot.grading.image_panel import _bound_inputs, load_panel
+    from merlin.oot.grading.image_panel import _bound_inputs, create_panel, load_panel
     from merlin.verification.numerical import load_program
 
     source = repo_root() / "examples/designs/atlas/spec"
@@ -112,6 +112,14 @@ def test_program_panel_requires_complete_dispatch_and_pins_the_lowering(tmp_path
     record, cases = load_panel(out / "image-panel.json")
     interface, bundle, program = cases[name]
     digest = record["cases"][name]["lowering_sha256"]
+    selected = [(name, interface, bundle, program)]
+    split = tmp_path / "split.json"
+    create_panel(source, runner, selected, split, programs=True, split_before={name: [1]})
+    pinned, same = load_panel(split)
+    assert same == cases and pinned["cases"][name]["split_before"] == [1]
+    assert pinned["cases"][name]["lowering_sha256"] == digest
+    with pytest.raises(ValueError, match="selected program"):
+        create_panel(source, runner, selected, split, programs=True, split_before={"missing": [1]})
     data = load_program(bundle, program, io_only=True)
     args_bound = _bound_inputs(interface, digest, bundle, program, data.arguments)
     assert args_bound[0].shape == data.arguments[0].T.shape

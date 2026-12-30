@@ -102,6 +102,8 @@ def test_equal_tiles_of_another_design_share_a_definition_and_an_image_slice(tar
     text = lower_prepared(prepared, [design], {"schema": "merlin.plan", "placement": {"shared_tiles": True}}, tile_recipe=recipe).text
     placed = PlacedProgram(text, design)
     assert len(placed.dispatches) == 2 and len({row.function for row in placed.dispatches}) == 1
+    assert list(placed.adjacent_images()) == [(0, 1)]
+    assert list(placed.adjacent_images(split_before=[1])) == [(0,), (1,)]
 
     graph, slices, hosts = placed.image_graph({(0,): "first", (1,): "second"})
     calls = [op for op in ir.entry_function(ir.parse(graph)).body.block.ops if isinstance(op, func.CallOp)]
@@ -497,6 +499,14 @@ def test_program_panel_checks_intermediate_images_and_the_connected_golden(progr
     assert row["dispatches"] == 3 and len(row["images"]) == 2 and row["host_regions"] == 1
     assert row["cycles"] == 38 and row["timing_scope"] == "device"
     assert len(values) == 2 and np.array_equal(values[0], inputs) and np.array_equal(values[1], outputs)
+
+    (tmp_path / "split").mkdir()
+    split = _program(text, design, tmp_path / "split", {}, [inputs], [outputs], simulate, split_before=[1])
+    assert split["dispatches"] == 3 and len(split["images"]) == 3 and split["host_regions"] == 1
+    assert split["cycles"] == 57
+    for cuts in ([0], [3], [1, 1], [True], [[1]]):
+        with pytest.raises(ValueError, match="image cuts"):
+            PlacedProgram(text, design).adjacent_images(split_before=cuts)
 
     def wrong(*args):
         return {"passed": False, "summary": "unexpected value"}
