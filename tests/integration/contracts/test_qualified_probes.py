@@ -68,7 +68,11 @@ def _check_execution_coverage(spec, root, result, tmp_path, monkeypatch):
     (tmp_path / "facts.json").write_text("{}")
 
     def grade(compiler, panel, spec, checker, runner, out):
-        _, cases = image_panel.load_panel(panel)
+        record, cases = image_panel.load_panel(panel)
+        if load_design(spec).software.get("timing", {}).get("register_holds"):
+            assert record["facts_sha256"] == sha256_file(tmp_path / "facts.json")
+        else:
+            assert "facts_sha256" not in record
         out.mkdir()
         verdict = {"cases": {key: {"passed": i != 0} for i, key in enumerate(cases)}}
         (out / "verification.json").write_text(json.dumps(verdict))
@@ -85,6 +89,15 @@ def _check_execution_coverage(spec, root, result, tmp_path, monkeypatch):
     interface.write_text("stale interface")
     with pytest.raises(ValueError, match="interface changed"):
         grade_probes(spec, None, root, tmp_path / "stale")
+
+
+def test_timed_interface_probes_require_the_same_facts_as_bound_programs(tmp_path, monkeypatch):
+    from merlin.testgen.qualification import device
+
+    spec = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+    monkeypatch.delenv("MERLIN_RTL_FACTS", raising=False)
+    with pytest.raises(ValueError, match="MERLIN_RTL_FACTS"):
+        device.run(spec, None, tmp_path, seed=7, runner=None, pin="", checker=None)
 
 
 def test_compiler_accepting_only_raw_products_does_not_earn_bias_credit(tmp_path, monkeypatch):
