@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/storage/temporaries.py
 """Relocate private temporaries using actual effects and the existing allocator.
 
 This finite straight-line family uses byte-addressed banks and real completion

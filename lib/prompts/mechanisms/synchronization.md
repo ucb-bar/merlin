@@ -4,7 +4,7 @@ title: Synchronization mechanisms
 requires: []
 any: ["queued_dependency", "software_hazards", "accumulator"]
 facts: ["Machine.syncs[].orders", "Machine.syncs[].scope", "Machine.syncs[].depth", "Design.software.programming.hazard_policy", "Design.software.programming.issue_order", "Machine.memories[].rows", "Design.software.readout_bindings"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/synchronization.md"]
+sources: []
 ---
 
 # Synchronization mechanisms

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/choices.py
 """Typed convolution alternatives and explicit storage-capacity conditions."""
 
 from __future__ import annotations

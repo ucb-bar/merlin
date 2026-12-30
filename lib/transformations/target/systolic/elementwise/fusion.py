@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/elementwise/fusion.py
 """Typed scalar MLIR correspondence for exact elementwise composition.
 
 This is an immutable verification DAG, not another arithmetic language. The

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/stages.py
 """Execute checked schedule passes through final independently decoded bytes.
 
 This entry supports finite straight-line byte-addressed programs. Target
@@ -65,8 +64,6 @@ from merlin.compiler.target.common.storage.temporaries import (
 )
 from merlin.compiler.semantic.allocation_types import StorageBank
 from merlin.compiler.ir.pipeline_state import PassSpec, PipelineContext, PipelineSession, validate_pass_order
-
-# ---- schedule_pipeline -------------------------------------------------------------------------
 
 
 def compile_schedule(

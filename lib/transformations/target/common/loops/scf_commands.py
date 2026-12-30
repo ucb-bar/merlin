@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/loops/scf_commands.py
 """Lower checked dispatch plans to the SCF/SSA consumed by target emitters.
 
 SCF transforms operate on the actual command-bearing IR consumed by emission.
@@ -33,7 +32,6 @@ from merlin.compiler.schedule.commands.ir import (
 )
 from merlin.compiler.target.common.loops.completion_events import CARRIED_EVENTS, loop_event_bindings, loop_event_names
 
-# ---- scf_commands ------------------------------------------------------------------------------
 
 SCHEMA = "merlin.scf_commands"
 ISSUE_GROUP = "merlin.scf_commands.issue_group"
@@ -479,6 +477,7 @@ def _signature(kernel):
         "shapes": builtin.ArrayAttr([builtin.DenseArrayBase.from_list(builtin.i64, t.shape) for t in kernel.args]),
         **({"window": builtin.DenseArrayBase.from_list(builtin.i64, kernel.window)} if kernel.window else {}),
         **({"offset": builtin.IntegerAttr(kernel.offset, builtin.i64)} if kernel.offset is not None else {}),
+        **({"sum_relu": builtin.UnitAttr()} if kernel.sum_relu else {}),
     })
 
 
@@ -567,8 +566,11 @@ def read_scf_commands(module):
         return tuple(statements)
 
     window = tuple(signature["window"].get_values()) if "window" in signature else ()
+    if "sum_relu" in signature and not isinstance(signature["sum_relu"], builtin.UnitAttr):
+        raise ValueError("sum_relu must be a unit attribute")
     schedule = CommandSchedule(_typed_value(signature["name"], builtin.StringAttr), tensors, body(entry.body.block, {}),
-                               window=window, offset=signature["offset"].value.data if "offset" in signature else None)
+                               window=window, offset=signature["offset"].value.data if "offset" in signature else None,
+                               sum_relu="sum_relu" in signature)
     if errors := check_structure(schedule):
         raise ValueError(errors[0])
     return schedule

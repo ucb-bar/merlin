@@ -1,5 +1,4 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/output_groups.py
-"""Bound live spatial/output-channel tiles around a complete resident RHS panel."""
+"""Choose how many output rows and channels of a convolution to compute at once while its whole weight panel stays loaded."""
 
 from __future__ import annotations
 
@@ -312,7 +311,6 @@ def emit_rolling_convolution_output_group(
     ready_readout=False,
     readout_transfer_law=None,
     defer_consumer=False,
-    pending_input=None,
 ):
     """K,N,M original products with one fresh RHS then checked array stays.
 
@@ -511,12 +509,6 @@ def emit_rolling_convolution_output_group(
                 for transfer in transfers
             )
         )
-    if pending_input is not None:
-        from merlin.compiler.target.systolic.convolution.input_residency import PendingConvolutionInput
-
-        if type(pending_input) is not PendingConvolutionInput:
-            raise ValueError("first-use input requires its original typed pending owner")
-        pending_input.start(schedule, group, input_rows, origins, row_counts, builder, issue, columns=len(output_tiles))
     if p.bias:
         for row in outputs:
             for out in row:
@@ -561,8 +553,6 @@ def emit_rolling_convolution_output_group(
                         if fragments
                         else original_out
                     )
-                    if pending_input is not None and f == 0:
-                        pending_input.before_reader(builder, issue, ky, kx, c, m, n=n)
                     issue(
                         "load_weight",
                         dict(
@@ -654,10 +644,7 @@ def emit_rolling_convolution_output_group(
                 for out in row:
                     issue("store", out)
         completion_fields = dict(rows=sum(row_counts), output_row=output_row)
-        if pending_input is None:
-            complete("spatial_group_last_use", completion_fields)
-        else:
-            pending_input.finish(complete, completion_fields)
+        complete("spatial_group_last_use", completion_fields)
         if before != (
             schedule.identity,
             asdict(group),

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/storage_contracts.py
 """Bind private allocation to RTL windows and complete software memory effects.
 
 This is admission and actual-operand projection for the existing allocator, not
@@ -24,8 +23,6 @@ from merlin.compiler.target.common.storage.temporaries import (
 from merlin.compiler.semantic.allocation_types import Reservation, StorageBank
 from merlin.compiler.hardware.isa.dialect_generation import encode_instruction
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
-
-# ---- storage_contracts -------------------------------------------------------------------------
 
 
 def _fields(value, keys, label):

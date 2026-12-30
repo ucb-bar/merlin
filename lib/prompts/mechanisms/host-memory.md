@@ -4,7 +4,7 @@ title: Host memory mechanisms
 requires: []
 any: []
 facts: []
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/host_memory.md"]
+sources: []
 ---
 
 # Host memory mechanisms

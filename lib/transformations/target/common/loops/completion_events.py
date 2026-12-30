@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/loops/completion_events.py
 """Exact finite transfer analysis for lexical SCF completion-token ownership.
 
 Static stage footprints form the abstract state. Repeated states close counted

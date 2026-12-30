@@ -4,7 +4,7 @@ title: Custom-instruction command interface
 requires: ["rocc"]
 any: []
 facts: ["Design.software.programming.ingress", "Design.software.programming.issue_order", "Design.software.programming.hazard_policy", "Design.software.programming.retirement", "Design.software.programming.completion", "Machine.units[].queue", "Machine.units[].in_flight", "Machine.latencies[].issue", "Machine.syncs[]"]
-sources: ["merlin-full-model@e7df771e8: src/merlin/targetgen/generate_prompt.py", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/joint_pass_guidance.py"]
+sources: []
 ---
 
 # Custom-instruction (RoCC-style) command interface

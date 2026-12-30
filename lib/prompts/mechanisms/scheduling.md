@@ -4,7 +4,7 @@ title: Tile and loop scheduling mechanisms
 requires: []
 any: ["systolic", "scratchpad", "register_file"]
 facts: ["Machine.array_edge", "Machine.memories[].rows", "Design.software.mappings.*.retained_inputs", "Design.software.mappings.*.tile", "Design.software.mappings.*.stages", "Machine.memories[].row_bytes", "Design.software.memories.*.address_unit"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/scheduling.md"]
+sources: []
 ---
 
 # Tile and loop scheduling mechanisms

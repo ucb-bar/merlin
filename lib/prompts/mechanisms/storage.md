@@ -4,7 +4,7 @@ title: Local storage mechanisms
 requires: []
 any: ["scratchpad", "accumulator", "register_file"]
 facts: ["Machine.array_edge", "Design.software.mappings.*.tile", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].banks", "Design.numerics.formats", "Design.software.mappings.*.operand_storage", "Design.software.mappings.*.retained_inputs", "Machine.syncs[].orders", "Machine.units[].lanes", "Machine.memories[].accumulates", "Design.software.mappings.*.result_storage", "Design.software.mappings.*.stages", "Design.software.mappings.*.weight_slots", "Design.software.readout_bindings", "Design.numerics.readouts"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/storage.md"]
+sources: []
 ---
 
 # Local storage mechanisms

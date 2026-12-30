@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/shared_operands/projections.py
 """Transport original sibling root identities onto source-bound compute work.
 
 These records carry source identity, never an execution or coverage grant.

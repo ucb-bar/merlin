@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/transforms/exploration/pass_orders.py
 """Bounded pass-order and option exploration over the ordinary pass manager.
 
 Callers own transformations, legality facts and emission. This module generates
@@ -24,8 +23,6 @@ from merlin.compiler.global_opt.transforms.exploration.branch_policy import (
     evaluate_variants,
 )
 from merlin.compiler.ir.pipeline_state import validate_pass_order
-
-# ---- pass_exploration --------------------------------------------------------------------------
 
 
 class ExplorationRefused(ValueError):

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/fusion_contracts.py
 """Select exact physical fusion from pinned software semantics and RTL bounds.
 
 Reuse the existing scalar MLIR correspondence and physical fusion planner.
@@ -21,8 +20,6 @@ from merlin.compiler.target.systolic.elementwise.fusion import (
 from merlin.compiler.target.common.pipeline.storage_contracts import binding_value, resolve_element_count
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
 from merlin.compiler.checks.references.epilogue_applicability import ReadoutCapability
-
-# ---- fusion_contracts --------------------------------------------------------------------------
 
 
 def _fields(value, fields, label):

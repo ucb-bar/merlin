@@ -1,2 +1,1 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/__init__.py
-"""Panels compiler operations."""
+"""Schedules for matrix products cut into panels, blocks of rows or columns that stay loaded while several tiles use them."""

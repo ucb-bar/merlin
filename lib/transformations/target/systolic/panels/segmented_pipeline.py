@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/segmented_pipeline.py
 """Retain complete LHS panels while double-buffering bounded RHS K segments.
 
 This is a counted command transformation, not an implicit hardware permission.
@@ -46,7 +45,6 @@ from merlin.compiler.target.systolic.panels.pipeline import (
 )
 from merlin.compiler.target.systolic.planning import dense_blocks
 
-# ---- dense_segmented_pipeline ------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class DenseSegmentedAdmission:

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/elementwise/pointwise_source.py
 """Extract the typed scalar DAG of a complete pointwise tensor stage."""
 
 from dataclasses import dataclass

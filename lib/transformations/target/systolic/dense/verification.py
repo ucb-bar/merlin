@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/verification.py
 """Symbolic checks over projected *actual* counted-loop dense instructions.
 
 Coverage is proved by bounded domains, exact cardinality and injectivity.
@@ -19,8 +18,6 @@ from threading import Lock
 
 from merlin.compiler.schedule.commands.ir import Const, Loop, Scaled, Select, Sum, Var, evaluate
 from merlin.compiler.schedule.blocks import Compute, InitializeAccumulator, Load, Preload, Store
-
-# ---- compact_verification ----------------------------------------------------------------------
 
 
 class DenseVerificationUnavailable(ValueError):

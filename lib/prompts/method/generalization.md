@@ -4,7 +4,7 @@ title: Generalization rules for compiler authors
 requires: []
 any: []
 facts: ["Design.software.memories.*", "Design.software.mappings.*", "Design.software.programming.*", "Design.numerics.formats", "Machine.memories[]", "Machine.units[]", "Machine.array_edge"]
-sources: ["merlin-full-model@e7df771e8: merlin/prompts/pass_slot_v1.md", "merlin-full-model@e7df771e8: src/merlin/targetgen/generalization_prompt.py"]
+sources: []
 ---
 
 # Generalization rules for compiler authors

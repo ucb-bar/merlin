@@ -4,7 +4,7 @@ title: Preparation and packing mechanisms
 requires: []
 any: []
 facts: ["Design.software.memories.*.address_unit", "Design.software.address_spaces", "Design.software.programming.completion"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/packing.md"]
+sources: []
 ---
 
 # Preparation and packing mechanisms

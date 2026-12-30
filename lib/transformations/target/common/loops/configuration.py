@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/loops/configuration.py
 """Remove redundant setup using independently decoded persistent state effects.
 
 This extends the schedule IR's sets/assumes vocabulary with the missing
@@ -16,8 +15,6 @@ from dataclasses import dataclass, replace
 from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Const, check_structure
 from merlin.contracts.hardware import traits
 from merlin.contracts.isa.operands import commands, is_setting, references
-
-# ---- configuration -----------------------------------------------------------------------------
 
 
 class ConfigurationUnavailable(ValueError):

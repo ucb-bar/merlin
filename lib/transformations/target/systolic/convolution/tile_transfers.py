@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/tile_transfers.py
 """Explicit convolution issue, retention and readout premises."""
 
 from __future__ import annotations

@@ -4,7 +4,7 @@ title: Mixed-precision floating point
 requires: []
 any: ["bf16", "fp8"]
 facts: ["Design.numerics.formats", "Design.numerics.reductions", "Design.numerics.functions", "Machine.units[].lanes"]
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/numeric_formats.md"]
+sources: []
 ---
 
 # Mixed-precision floating point

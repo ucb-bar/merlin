@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/transforms/structural_rewrites.py
 """Conservative scalar-ring and statically known view normalization."""
 
 from __future__ import annotations

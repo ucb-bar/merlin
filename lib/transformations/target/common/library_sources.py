@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/library_sources.py
 """Explicit shared compiler source owners; no discovery or import grants.
 
 The export writer and ordinary pass receipts consume this same roster. Adding
@@ -13,13 +12,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from merlin.common.paths import python_source_dir
 
-# ---- library_sources ---------------------------------------------------------------------------
 
-# The single reviewed shared-compiler library.
-# Adapted for the migration: the donor's roster listed 242 modules; this roster lists only
-# those migrated so far (134), plus the hardware facts reader the scheduling contracts resolve
-# hardware references through and the transfer-bounds check that reads it. Source identities
-# therefore differ from donor receipts.
+# The single reviewed shared-compiler library: the compiler modules, plus the hardware facts reader
+# the scheduling contracts resolve hardware references through and the transfer-bounds check that
+# reads it.
 CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.dialects.visibility",
     "merlin.compiler.schedule",
@@ -142,7 +138,6 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.compiler.target.systolic.convolution.input_rows",
     "merlin.compiler.target.systolic.dense.batched",
     "merlin.compiler.target.systolic.convolution.output_groups",
-    "merlin.compiler.target.systolic.panels.loaded_sums",
     "merlin.compiler.target.systolic.spatial.rolling_lookahead",
     "merlin.compiler.target.systolic.shared_operands.shared_lhs",
     "merlin.compiler.target.systolic.shared_operands.shared_lhs_checks",
@@ -197,7 +192,7 @@ def shared_library_sources():
 #
 # Checked consumers either return a checked result or refuse (``ValueError`` naming the missing
 # premise, or ``None`` when a planner's capacity does not fit). The caller then emits its own
-# original route, and nothing used to say so. ``admission_point`` records each decision without
+# original route. ``admission_point`` records each decision without
 # changing it: the wrapped call's arguments, result and exception are passed through untouched,
 # and recording failures are swallowed. Records stay in this process (``admission_records``) and,
 # unless ``MERLIN_SCHEDULING_ADMISSION_REPORT=0``, one bounded line per distinct decision goes to

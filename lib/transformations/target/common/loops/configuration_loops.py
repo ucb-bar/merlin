@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/loops/configuration_loops.py
 """Move and eliminate persistent setup in intact counted loop programs.
 
 Only an ordered pure-write prefix moves, immediately before a nonempty loop.
@@ -9,12 +8,11 @@ preserved by the complete original body. Each verifier independently matches
 actual output and its complete scope; no instruction name, geometry, latency or
 initial register value is assumed.
 
-Adapted for the migration: effects follow ``configuration`` (a pure write may not
-produce, await or stage, and may carry ``sets``/``assumes``); a moved setup may
-not mention the loop variable in any operand; a loop keeps all of its metadata;
-and the verifier refuses a moved prefix longer than the loop body it came from,
-which the donor's ``zip`` let through unchecked. The donor's configuration motion
-section is not migrated. ``verify_loop_configuration_rewrite`` is proved sound in
+Effects follow ``configuration`` (a pure write may not produce, await or stage,
+and may carry ``sets``/``assumes``); a moved setup may not mention the loop
+variable in any operand; a loop keeps all of its metadata; and the verifier
+refuses a moved prefix longer than the loop body it came from.
+``verify_loop_configuration_rewrite`` is proved sound in
 ``configuration_loops.lean`` beside this file.
 """
 

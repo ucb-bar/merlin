@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/contracts.py
 """Schedule compilation selections, budgets and shared emission checks."""
 
 from __future__ import annotations

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/program_limits.py
 """Final encoded-program checks and conservative continuation-safe segmentation.
 
 Instruction decoding, instruction semantics and launch implementation belong to
@@ -14,8 +13,6 @@ from bisect import bisect_right
 from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
-
-# ---- program_limits ----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

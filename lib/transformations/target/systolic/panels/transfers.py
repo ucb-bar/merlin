@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/transfers.py
 """Checked affine-to-panel packing and rectangular transfer aggregation.
 
 The source is an explicit immutable affine matrix view. Storage is an assigned
@@ -17,8 +16,6 @@ from merlin.compiler.target.common.pipeline.storage_contracts import StorageWind
 from merlin.compiler.target.common.transfers import TransferBounds, resolve_transfer_bounds
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
 from merlin.contracts.hardware import facts as hardware_facts
-
-# ---- panel_transfers ---------------------------------------------------------------------------
 
 
 def _integers(values, *, positive=False):

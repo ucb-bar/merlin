@@ -1,5 +1,4 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/contracts.py
-"""Fact-bound admission for the existing compact dense scheduling family.
+"""What a design must declare before the compact dense schedules may be used: storage windows, instructions, arithmetic.
 
 RTL references constrain geometry and physical windows. Software declares
 ordered modular arithmetic, effects and execution. Assigned windows come from
@@ -21,7 +20,6 @@ from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 from merlin.compiler.target.systolic.planning import DenseProblem, DenseResources
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
 
-# ---- dense_contracts ---------------------------------------------------------------------------
 
 ROLES = ("lhs", "rhs", "accumulator")
 #: Element formats the family's signed modular arithmetic admits, for every role.

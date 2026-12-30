@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/epochs.py
 """Fact-backed completion epochs for checked dense construction routes.
 
 ``build_dense_panel_pipeline`` closes every K step of an output block with a full device drain: the
@@ -52,7 +51,6 @@ from merlin.compiler.target.systolic.panels.pipeline import (
     _serial_projection,
 )
 
-# ---- dense_panel_epochs ------------------------------------------------------------------------
 
 COMPLETION = Call(DRAIN, ())
 #: Premises every merged K stream needs; the readout flag additionally merges the readout epoch.

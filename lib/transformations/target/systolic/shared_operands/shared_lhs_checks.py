@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/shared_operands/shared_lhs_checks.py
 """Check actual full-K shared-LHS groups through physical noninterference.
 
 Every member has separate RHS and accumulator windows. Only after checking all
@@ -36,8 +35,6 @@ from merlin.compiler.target.systolic.dense.verification import (
     _requested_elements,
     verify_compact_dense,
 )
-
-# ---- compact_dense_group_check -----------------------------------------------------------------
 
 
 @dataclass(frozen=True)

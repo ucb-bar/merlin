@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/transforms/exploration/branch_policy.py
 """Bounded semantic branch selection over the existing pass session.
 
 Policies are compiler choices, not proofs or hardware qualification. Facts must
@@ -23,8 +22,6 @@ from merlin.compiler.ir.pipeline_state import (
     PipelineSession,
     validate_pass_order,
 )
-
-# ---- pipeline_policy ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

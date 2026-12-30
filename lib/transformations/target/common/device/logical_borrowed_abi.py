@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/device/logical_borrowed_abi.py
 """Checked logical-buffer borrowing with a byte-preserving packing fallback.
 
 The primitive is an external implementation, never decoded or synthesized here.
@@ -17,8 +16,6 @@ from merlin.compiler.target.common.device.device_shim import LogicalBuffer, _mem
 from merlin.compiler.target.common.device.shim import ShimUnit
 from merlin.compiler.lower.host.borrowed_buffer_calls import BorrowedBufferEffects
 from merlin.compiler.target.systolic.dense.contracts import DenseLogicalPointerABI
-
-# ---- logical_borrowed_abi ----------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -336,33 +333,3 @@ def prepare_binding(binding, capability, directory, *, borrow_contiguous):
         raise ValueError("logical ABI bridge output already exists")
     path.write_text(unit.text)
     return replace(binding, logical_kernel_symbol=kernel, logical_abi_source=path, logical_observer_symbol=observer)
-
-
-def compile_binding(binding, context):
-    """Compile the shared bridge through the original provider command owner."""
-    from merlin.common.digest import sha256_file
-    from merlin.runtime.backends.baremetal.host_provider import HostProviderObject, read_host_function_abi
-
-    binding.compilation.revalidate()
-    source = binding.logical_abi_source
-    llvm, obj = (context.workdir / (binding.writer.symbol + suffix) for suffix in ("_logical_abi.ll", "_logical_abi.o"))
-    commands = []
-    for flags, output in ((["-S", "-emit-llvm"], llvm), (["-c"], obj)):
-        argv = [str(context.compiler), *context.compiler_flags, *flags, str(source), "-o", str(output)]
-        context.compile(argv, inputs=(source,), output=output)
-        commands.append(tuple(argv))
-    required = (
-        binding.logical_kernel_symbol,
-        *((binding.logical_observer_symbol,) if binding.logical_observer_symbol is not None else ()),
-    )
-    return HostProviderObject(
-        obj,
-        sha256_file(obj),
-        llvm,
-        sha256_file(llvm),
-        (read_host_function_abi(llvm, "_mlir_ciface_" + binding.writer.borrowed_symbol),),
-        tuple(read_host_function_abi(llvm, symbol) for symbol in required),
-        tuple((path.resolve(), sha256_file(path)) for path in (source, context.compiler)),
-        tuple(commands),
-        Path.cwd(),
-    )

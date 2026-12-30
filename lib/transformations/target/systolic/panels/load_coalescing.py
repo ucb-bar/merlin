@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/load_coalescing.py
 """Coalesce contiguous matrix columns into explicitly strided local tile rows."""
 
 from __future__ import annotations
@@ -6,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from merlin.compiler.target.common.transfers import TransferBounds, TransferBoundsError
-
-# ---- tile_load_coalescing ----------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

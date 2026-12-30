@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/shared_operands/shared_rhs_checks.py
 """Check complete shared RHS groups through closed member epochs.
 
 Member scratch windows may be reused only after their complete drain. The RHS
@@ -21,8 +20,6 @@ from merlin.compiler.target.systolic.panels.pipeline import (
     verify_dense_retained_reduction,
 )
 from merlin.compiler.target.systolic.shared_operands.shared_lhs_checks import _group_output_contracts, _range, _span
-
-# ---- dense_shared_rhs_check --------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/actions.py
 """Storage, fusion, prefetch, configuration and final emission pass actions.
 
 The pipeline retains selection and source-admission lifetimes. Each action receives

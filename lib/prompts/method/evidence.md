@@ -4,7 +4,7 @@ title: What counts as evidence
 requires: []
 any: []
 facts: []
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/explore-schedules/reference/evidence.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/providers/authoring_prompt.py", "merlin-full-model@e7df771e8: src/merlin/targetgen/generalization_prompt.py"]
+sources: []
 ---
 
 # What counts as evidence

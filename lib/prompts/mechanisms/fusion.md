@@ -4,7 +4,7 @@ title: Fusion mechanisms
 requires: []
 any: []
 facts: ["Design.numerics.readouts", "Design.software.readout_bindings", "Design.numerics.policy", "Design.numerics.formats"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/fusion.md"]
+sources: []
 ---
 
 # Fusion mechanisms

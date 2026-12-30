@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/dense_views.py
 """Bound contiguous horizontal convolution reductions in private row panels.
 
 This is a source/layout transformation, not a target schedule or overlap law.

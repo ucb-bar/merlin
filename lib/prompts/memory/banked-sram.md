@@ -4,7 +4,7 @@ title: Banked on-chip memories
 requires: ["banked"]
 any: []
 facts: ["Machine.memories[].banks", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].read_ports", "Machine.memories[].write_ports", "Machine.memories[].arbiter", "Machine.memories[].shared_by"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json"]
+sources: []
 ---
 
 # Banked on-chip memories

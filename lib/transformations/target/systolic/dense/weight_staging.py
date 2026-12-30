@@ -1,6 +1,6 @@
 """Spread consecutive weights over two row banks, so that loading the next ones does not disturb the current product.
 
-Adapted from the checked continuation 14f3c43316d7 (rhs-lookahead-banks). Only the rows of weights change: which load
+Only the rows of weights change: which load
 comes when is up to ``overlap_loads``, which runs first. Each K tile keeps a slot of its own. No prediction about
 physical bank service.
 """

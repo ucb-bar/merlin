@@ -4,7 +4,7 @@ title: Legality checks
 requires: []
 any: ["queued_dependency", "scratchpad", "accumulator", "explicit_dma"]
 facts: ["Machine.syncs[].orders", "Machine.syncs[].scope", "Machine.syncs[].depth", "Machine.hazard_resolution", "Machine.latencies[].completion", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].banks", "Design.software.memories.*.address_unit", "Machine.units[].in_flight"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/legality.md"]
+sources: []
 ---
 
 # Legality checks

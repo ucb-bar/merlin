@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/verification.py
 """Check actual dense panel issue epochs and original source effects."""
 
 from __future__ import annotations
@@ -36,8 +35,6 @@ from merlin.verification.products import ProductError
 
 #: The most commands a panel schedule may issue and still be expanded and replayed.
 REPLAY_LIMIT = 4096
-
-# ---- dense_panel_verify ------------------------------------------------------------------------
 
 
 def verify_dense_panel_pipeline(

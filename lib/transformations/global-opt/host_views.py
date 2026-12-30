@@ -1,10 +1,35 @@
-"""Fold scalar reads through a broadcast merged into its preceding dimension."""
+"""Simplify host reads and copies through tensor and buffer views."""
 
-from xdsl.dialects import arith, builtin, tensor
-from xdsl.dialects.linalg.ops import GenericOp, TransposeOp, YieldOp
+from xdsl.dialects import arith, builtin, memref, tensor
+from xdsl.dialects.linalg.ops import CopyOp, GenericOp, TransposeOp, YieldOp
 from xdsl.ir import Operation, SSAValue
 from xdsl.ir.affine import AffineMap, AffineConstantExpr, AffineDimExpr
 from xdsl.rewriter import Rewriter
+
+
+def lower_pitched_copies(function: Operation) -> int:
+    """Expose fixed row strides to LLVM before distinct allocations become arena views."""
+    count = 0
+    for op in list(function.walk()):
+        if not isinstance(op, memref.CopyOp):
+            continue
+        src, dst = op.source, op.destination
+        shape = src.type.get_shape()
+        if len(shape) < 2 or any(n < 1 for n in shape) or shape != dst.type.get_shape():
+            continue
+        # Each row is contiguous. At least one operand has a gap between rows.
+        strides = [v.type.get_strides() for v in (src, dst)]
+        if any(s is None or s[-1] != 1 or any(x is None or x < 1 for x in s) for s in strides):
+            continue
+        if not any(s[-2] > shape[-1] for s in strides):
+            continue
+        owners = [v.owner.source.owner if isinstance(v.owner, memref.SubviewOp) else v.owner
+                  for v in (src, dst)]
+        if owners[0] is owners[1] or not all(isinstance(owner, memref.AllocOp) for owner in owners):
+            continue
+        Rewriter.replace_op(op, CopyOp([src], [dst], res=[]))
+        count += 1
+    return count
 
 
 def _copy(op: object) -> tuple[SSAValue, AffineMap] | None:

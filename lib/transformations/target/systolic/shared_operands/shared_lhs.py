@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/shared_operands/shared_lhs.py
 """Full-K shared-LHS groups using the existing dense blocks and counted loops.
 
 This conditional original-host entry needs independently qualified retention,
@@ -40,8 +39,6 @@ from merlin.compiler.target.systolic.planning import (
     choose_dense_group,
 )
 from merlin.compiler.ir.pipeline_state import AnalysisStamp, PassSpec, PipelineContext, PipelineSession
-
-# ---- compact_dense_group -----------------------------------------------------------------------
 
 
 def implementation_paths() -> tuple[Path, ...]:

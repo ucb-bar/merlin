@@ -1,6 +1,5 @@
 {
   "schema": "merlin.prompt_mechanisms",
-  "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json",
   "mechanisms": [
     {
       "id": "capacity_tiles",
@@ -29,8 +28,7 @@
         "dense.compact",
         "dense.m_panels"
       ],
-      "prompt": "mechanisms/storage",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#capacity_tiles"
+      "prompt": "mechanisms/storage"
     },
     {
       "id": "resident_rhs",
@@ -57,8 +55,7 @@
         "dense.m_panels",
         "conv.rhs_residency"
       ],
-      "prompt": "mechanisms/storage",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#resident_rhs"
+      "prompt": "mechanisms/storage"
     },
     {
       "id": "sibling_input_reuse",
@@ -85,8 +82,7 @@
         "dense.shared_rhs_panels",
         "dense.row_join"
       ],
-      "prompt": "mechanisms/storage",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#sibling_input_reuse"
+      "prompt": "mechanisms/storage"
     },
     {
       "id": "temporary_reuse",
@@ -111,8 +107,7 @@
       "entries": [
         "storage.temporaries"
       ],
-      "prompt": "mechanisms/storage",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#temporary_reuse"
+      "prompt": "mechanisms/storage"
     },
     {
       "id": "device_spills",
@@ -132,8 +127,7 @@
       "applies_when": "Register classes, spill semantics and liveness are explicit and refreshed after each change.",
       "program_prerequisites": [],
       "entries": [],
-      "prompt": "mechanisms/storage",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#device_spills"
+      "prompt": "mechanisms/storage"
     },
     {
       "id": "operand_vs_accumulator_lifetimes",
@@ -156,8 +150,7 @@
       "applies_when": "Operand reads and accumulator updates have distinct, observable completion points.",
       "program_prerequisites": [],
       "entries": [],
-      "prompt": "mechanisms/storage",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#operand_vs_accumulator_lifetimes"
+      "prompt": "mechanisms/storage"
     },
     {
       "id": "array_weight_retention",
@@ -184,8 +177,7 @@
         "dense.reuse_array",
         "dense.array_retention"
       ],
-      "prompt": "mechanisms/storage",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#array_weight_retention"
+      "prompt": "mechanisms/storage"
     },
     {
       "id": "quantized_spatial_readout_cache",
@@ -209,8 +201,7 @@
         "window consumers (pooling-like) of a convolution output"
       ],
       "entries": [],
-      "prompt": "mechanisms/storage",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#quantized_spatial_readout_cache"
+      "prompt": "mechanisms/storage"
     },
     {
       "id": "preparation_cse",
@@ -226,8 +217,7 @@
         "immutable tensor views prepared more than once"
       ],
       "entries": [],
-      "prompt": "mechanisms/packing",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#preparation_cse"
+      "prompt": "mechanisms/packing"
     },
     {
       "id": "persistent_prepack",
@@ -247,8 +237,7 @@
         "repeated invocation"
       ],
       "entries": [],
-      "prompt": "mechanisms/packing",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#persistent_prepack"
+      "prompt": "mechanisms/packing"
     },
     {
       "id": "borrowed_preparation",
@@ -266,8 +255,7 @@
         "explicit buffer ownership between producer and consumer"
       ],
       "entries": [],
-      "prompt": "mechanisms/packing",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#borrowed_preparation"
+      "prompt": "mechanisms/packing"
     },
     {
       "id": "direct_padding_gather",
@@ -285,8 +273,7 @@
         "padded convolution"
       ],
       "entries": [],
-      "prompt": "mechanisms/packing",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#direct_padding_gather"
+      "prompt": "mechanisms/packing"
     },
     {
       "id": "cold_warm_state_policy",
@@ -305,8 +292,7 @@
         "persistent state across calls"
       ],
       "entries": [],
-      "prompt": "mechanisms/packing",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#cold_warm_state_policy"
+      "prompt": "mechanisms/packing"
     },
     {
       "id": "legal_transfer_rows",
@@ -327,8 +313,7 @@
       "entries": [
         "move.split_rows"
       ],
-      "prompt": "mechanisms/movement",
-      "source": "merlin: lib/transformations/target/common/movement/rows.py"
+      "prompt": "mechanisms/movement"
     },
     {
       "id": "dma_coalescing",
@@ -352,8 +337,7 @@
         "dense.panel_tile_loads",
         "dense.segmented_tile_loads"
       ],
-      "prompt": "mechanisms/movement",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dma_coalescing"
+      "prompt": "mechanisms/movement"
     },
     {
       "id": "strided_tile_loads",
@@ -379,8 +363,7 @@
         "dense.panel_tile_loads",
         "dense.segmented_tile_loads"
       ],
-      "prompt": "mechanisms/movement",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#strided_tile_loads"
+      "prompt": "mechanisms/movement"
     },
     {
       "id": "rhs_load_elimination",
@@ -406,8 +389,7 @@
         "dense.array_retention",
         "dense.m_panels"
       ],
-      "prompt": "mechanisms/movement",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#rhs_load_elimination"
+      "prompt": "mechanisms/movement"
     },
     {
       "id": "copy_prefetch",
@@ -431,8 +413,7 @@
       "entries": [
         "dense.stage_weights"
       ],
-      "prompt": "mechanisms/overlap",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#copy_prefetch"
+      "prompt": "mechanisms/overlap"
     },
     {
       "id": "copy_pipeline",
@@ -455,8 +436,7 @@
         "several outstanding transfers"
       ],
       "entries": [],
-      "prompt": "mechanisms/overlap",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#copy_pipeline"
+      "prompt": "mechanisms/overlap"
     },
     {
       "id": "double_buffer_ownership",
@@ -483,8 +463,7 @@
       "entries": [
         "dense.panel_pipeline"
       ],
-      "prompt": "mechanisms/overlap",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#double_buffer_ownership"
+      "prompt": "mechanisms/overlap"
     },
     {
       "id": "pipeline_phases",
@@ -511,8 +490,7 @@
         "dense.pipeline",
         "contract.rotate_slots"
       ],
-      "prompt": "mechanisms/overlap",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#pipeline_phases"
+      "prompt": "mechanisms/overlap"
     },
     {
       "id": "final_k_accumulator_readout_frontier",
@@ -538,8 +516,7 @@
       "entries": [
         "dense.ready_readout"
       ],
-      "prompt": "mechanisms/overlap",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#final_k_accumulator_readout_frontier"
+      "prompt": "mechanisms/overlap"
     },
     {
       "id": "accumulator_readout_compute_overlap",
@@ -566,8 +543,7 @@
       "entries": [
         "dense.readout_overlap"
       ],
-      "prompt": "mechanisms/overlap",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#accumulator_readout_compute_overlap"
+      "prompt": "mechanisms/overlap"
     },
     {
       "id": "segmented_k_retained_operand_pipeline",
@@ -593,8 +569,7 @@
       "entries": [
         "dense.segmented_pipeline"
       ],
-      "prompt": "mechanisms/overlap",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#segmented_k_retained_operand_pipeline"
+      "prompt": "mechanisms/overlap"
     },
     {
       "id": "tile_traversal",
@@ -618,8 +593,7 @@
       "entries": [
         "dense.compact"
       ],
-      "prompt": "mechanisms/scheduling",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#tile_traversal"
+      "prompt": "mechanisms/scheduling"
     },
     {
       "id": "block_order",
@@ -646,8 +620,7 @@
       "entries": [
         "dense.compact"
       ],
-      "prompt": "mechanisms/scheduling",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#block_order"
+      "prompt": "mechanisms/scheduling"
     },
     {
       "id": "convolution_tiles",
@@ -673,8 +646,7 @@
       "entries": [
         "spatial.grouped_rolling_window"
       ],
-      "prompt": "mechanisms/scheduling",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_tiles"
+      "prompt": "mechanisms/scheduling"
     },
     {
       "id": "source_axis_loop_transforms",
@@ -696,8 +668,7 @@
         "tiled loop nest"
       ],
       "entries": [],
-      "prompt": "mechanisms/scheduling",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#source_axis_loop_transforms"
+      "prompt": "mechanisms/scheduling"
     },
     {
       "id": "configuration_cse",
@@ -722,8 +693,7 @@
       "entries": [
         "config.elide"
       ],
-      "prompt": "mechanisms/issue",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#configuration_cse"
+      "prompt": "mechanisms/issue"
     },
     {
       "id": "dead_private_writes",
@@ -744,8 +714,7 @@
       "applies_when": "Deletion is permitted by the source and every effect on the storage is exact and private.",
       "program_prerequisites": [],
       "entries": [],
-      "prompt": "mechanisms/issue",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dead_private_writes"
+      "prompt": "mechanisms/issue"
     },
     {
       "id": "command_loops",
@@ -766,8 +735,7 @@
         "affine tile nests"
       ],
       "entries": [],
-      "prompt": "mechanisms/issue",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#command_loops"
+      "prompt": "mechanisms/issue"
     },
     {
       "id": "encoded_reroll",
@@ -788,8 +756,7 @@
         "periodic encoded command stream"
       ],
       "entries": [],
-      "prompt": "mechanisms/issue",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#encoded_reroll"
+      "prompt": "mechanisms/issue"
     },
     {
       "id": "host_address_arithmetic",
@@ -811,8 +778,7 @@
         "integer index expressions in command payloads"
       ],
       "entries": [],
-      "prompt": "mechanisms/issue",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#host_address_arithmetic"
+      "prompt": "mechanisms/issue"
     },
     {
       "id": "counted_configuration_cleanup",
@@ -838,8 +804,7 @@
         "config.hoist_loops",
         "config.counted_cleanup"
       ],
-      "prompt": "mechanisms/issue",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#counted_configuration_cleanup"
+      "prompt": "mechanisms/issue"
     },
     {
       "id": "barrier_cleanup",
@@ -863,8 +828,7 @@
         "dense.panel_epochs",
         "config.elide"
       ],
-      "prompt": "mechanisms/synchronization",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#barrier_cleanup"
+      "prompt": "mechanisms/synchronization"
     },
     {
       "id": "convolution_compute_epochs",
@@ -888,8 +852,7 @@
         "convolution"
       ],
       "entries": [],
-      "prompt": "mechanisms/synchronization",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_compute_epochs"
+      "prompt": "mechanisms/synchronization"
     },
     {
       "id": "dense_panel_epochs",
@@ -915,8 +878,7 @@
       "entries": [
         "dense.panel_epochs"
       ],
-      "prompt": "mechanisms/synchronization",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#dense_panel_epochs"
+      "prompt": "mechanisms/synchronization"
     },
     {
       "id": "shared_rhs_epochs",
@@ -943,8 +905,7 @@
         "dense.shared_rhs",
         "dense.shared_rhs_panels"
       ],
-      "prompt": "mechanisms/synchronization",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#shared_rhs_epochs"
+      "prompt": "mechanisms/synchronization"
     },
     {
       "id": "convolution_readout_epochs",
@@ -968,8 +929,7 @@
         "convolution"
       ],
       "entries": [],
-      "prompt": "mechanisms/synchronization",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#convolution_readout_epochs"
+      "prompt": "mechanisms/synchronization"
     },
     {
       "id": "epilogue_fusion",
@@ -993,8 +953,7 @@
         "pointwise epilogue (bias, scale, activation, narrowing) after a reduction"
       ],
       "entries": [],
-      "prompt": "mechanisms/fusion",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#epilogue_fusion"
+      "prompt": "mechanisms/fusion"
     },
     {
       "id": "connected_multioutput",
@@ -1010,8 +969,7 @@
         "connected pointwise graph with several live outputs"
       ],
       "entries": [],
-      "prompt": "mechanisms/fusion",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#connected_multioutput"
+      "prompt": "mechanisms/fusion"
     },
     {
       "id": "physical_composition",
@@ -1030,8 +988,7 @@
         "adjacent elementwise operations"
       ],
       "entries": [],
-      "prompt": "mechanisms/fusion",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#physical_composition"
+      "prompt": "mechanisms/fusion"
     },
     {
       "id": "independent_sibling_epilogues",
@@ -1050,8 +1007,7 @@
         "siblings sharing an input, each with its own epilogue"
       ],
       "entries": [],
-      "prompt": "mechanisms/fusion",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#independent_sibling_epilogues"
+      "prompt": "mechanisms/fusion"
     },
     {
       "id": "requant_proof",
@@ -1074,8 +1030,7 @@
         "quantized outputs narrowed from wide accumulators"
       ],
       "entries": [],
-      "prompt": "mechanisms/numeric-formats",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#requant_proof"
+      "prompt": "mechanisms/numeric-formats"
     },
     {
       "id": "ordered_reductions",
@@ -1094,8 +1049,7 @@
         "floating-point reductions"
       ],
       "entries": [],
-      "prompt": "mechanisms/numeric-formats",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#ordered_reductions"
+      "prompt": "mechanisms/numeric-formats"
     },
     {
       "id": "row_normalization",
@@ -1118,8 +1072,7 @@
         "row reductions such as normalization"
       ],
       "entries": [],
-      "prompt": "mechanisms/numeric-formats",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#row_normalization"
+      "prompt": "mechanisms/numeric-formats"
     },
     {
       "id": "partial_sum_initialization",
@@ -1144,8 +1097,7 @@
       "entries": [
         "contract.accumulate"
       ],
-      "prompt": "mechanisms/numeric-formats",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#partial_sum_initialization"
+      "prompt": "mechanisms/numeric-formats"
     },
     {
       "id": "sync_legality",
@@ -1167,8 +1119,7 @@
       "applies_when": "The machine's event and visibility rules are declared.",
       "program_prerequisites": [],
       "entries": [],
-      "prompt": "mechanisms/legality",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#sync_legality"
+      "prompt": "mechanisms/legality"
     },
     {
       "id": "placement_legality",
@@ -1190,8 +1141,7 @@
       "applies_when": "Storage geometry and access effects are explicit.",
       "program_prerequisites": [],
       "entries": [],
-      "prompt": "mechanisms/legality",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#placement_legality"
+      "prompt": "mechanisms/legality"
     },
     {
       "id": "schedule_tokens",
@@ -1213,8 +1163,7 @@
         "explicit buffer ownership"
       ],
       "entries": [],
-      "prompt": "mechanisms/legality",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#schedule_tokens"
+      "prompt": "mechanisms/legality"
     },
     {
       "id": "scalar_loop_outline",
@@ -1230,8 +1179,7 @@
         "large generated host functions"
       ],
       "entries": [],
-      "prompt": "mechanisms/host-compute",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#scalar_loop_outline"
+      "prompt": "mechanisms/host-compute"
     },
     {
       "id": "owned_scalar_host",
@@ -1247,8 +1195,7 @@
         "mixed graphs with regions the accelerator cannot run"
       ],
       "entries": [],
-      "prompt": "mechanisms/host-compute",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#owned_scalar_host"
+      "prompt": "mechanisms/host-compute"
     },
     {
       "id": "descriptor_transport",
@@ -1270,8 +1217,7 @@
         "ranked tensors crossing the host/device ABI"
       ],
       "entries": [],
-      "prompt": "mechanisms/host-interface",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#descriptor_transport"
+      "prompt": "mechanisms/host-interface"
     },
     {
       "id": "host_stack_arena",
@@ -1287,8 +1233,7 @@
         "large static temporaries in an entry function"
       ],
       "entries": [],
-      "prompt": "mechanisms/host-memory",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#host_stack_arena"
+      "prompt": "mechanisms/host-memory"
     },
     {
       "id": "checked_pipeline",
@@ -1302,8 +1247,7 @@
       "applies_when": "Encoding and decoding are qualified and budgets are explicit.",
       "program_prerequisites": [],
       "entries": [],
-      "prompt": "mechanisms/compiler-control",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#checked_pipeline"
+      "prompt": "mechanisms/compiler-control"
     },
     {
       "id": "cost_kind",
@@ -1322,8 +1266,7 @@
       "applies_when": "A machine service model and a complete scope are available.",
       "program_prerequisites": [],
       "entries": [],
-      "prompt": "mechanisms/feedback",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#cost_kind"
+      "prompt": "mechanisms/feedback"
     },
     {
       "id": "compiler_observation",
@@ -1337,8 +1280,7 @@
       "applies_when": "Source and compiler products are pinned.",
       "program_prerequisites": [],
       "entries": [],
-      "prompt": "mechanisms/feedback",
-      "source": "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json#compiler_observation"
+      "prompt": "mechanisms/feedback"
     }
   ]
 }

@@ -4,7 +4,7 @@ title: SIMT cores
 requires: ["simt"]
 any: []
 facts: ["Machine.hierarchy.levels[].extent", "Machine.units[].lanes", "Machine.units[].in_flight", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].banks", "Machine.syncs[].scope", "Machine.latencies[]"]
-sources: ["merlin-full-model@e7df771e8: src/merlin/targetgen/generate_prompt.py", "merlin-full-model@e7df771e8: merlin/experiments/llm_kernel_vs_compiler_v0/scripts/run_kernel_agent.py"]
+sources: []
 ---
 
 # SIMT cores

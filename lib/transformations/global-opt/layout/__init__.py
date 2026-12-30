@@ -10,7 +10,7 @@ never applied by default.
 carries each demanded permutation through pointwise ops, static slices and ordered
 reductions, cancelling transposes that meet.
 
-It takes normalized programs (``merlin.compiler.normalize``). ``docs/library.md``
+It takes normalized programs (``merlin.compiler.normalize``). ``docs/08-compiler-optimizations/library-of-reusable-compiler-parts.md``
 records what it changes on the release bundles; each result there was compared
 bit for bit with the normalized program by the independent interpreter.
 """

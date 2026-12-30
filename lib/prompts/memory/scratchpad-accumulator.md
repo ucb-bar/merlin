@@ -4,7 +4,7 @@ title: Scratchpad and accumulator stores
 requires: ["scratchpad", "accumulator"]
 any: []
 facts: ["Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].banks", "Machine.memories[].accumulates", "Machine.array_edge", "Design.software.memories[].address_unit", "Design.software.mappings[].tile", "Design.numerics.reductions"]
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/shape-schedule-selection/reference/capacity-pipeline.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/storage.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/overlap.md", "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json"]
+sources: []
 ---
 
 # Scratchpad and accumulator stores

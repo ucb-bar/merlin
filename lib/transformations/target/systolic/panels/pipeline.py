@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/pipeline.py
 """Source-checked, two-window dense panel issue and explicit completion epochs.
 
 The ordinary dense verifier checks the actual serial projection of every source
@@ -71,8 +70,6 @@ from merlin.compiler.target.systolic.panels.retained import (
     verify_dense_retained_reduction,
 )
 from merlin.compiler.target.systolic.panels.verification import _verify_dense_epochs, verify_dense_panel_pipeline
-
-# ---- dense_panel_pipeline ----------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
