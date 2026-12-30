@@ -7,7 +7,7 @@
     {
       "name": "firesim",
       "driver": "firesim",
-      "about": "FireSim on an AWS F2 FPGA, through the host's launch command, which owns launch and teardown. The host supplies the results bucket and the image id (sims/README.md).",
+      "about": "FireSim on an AWS F2 FPGA, through the host's launch command, which owns launch and teardown. The host supplies the results bucket and the image id.",
       "sources": [],
       "build": {
         "platform": "f2.6xlarge",

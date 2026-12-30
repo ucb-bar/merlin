@@ -74,7 +74,7 @@
       "name": "firesim-atlas",
       "driver": "firesim",
       "about": "FireSim on an AWS F2 FPGA, through the host's launch command, which owns launch and teardown. The target is bringup-chipyard's EE290SimConfigFast (EE290SimConfig without the Tacit trace path, which has no FireSim bridge) with FireSim's default bridges and tweaks.",
-      "unavailable": "no FPGA image has been built for the recipe in this option's build (see sims/README.md)",
+      "unavailable": "no FPGA image has been built for the recipe in this option's build",
       "sources": [
         {
           "name": "bringup-chipyard",

@@ -42,6 +42,6 @@ Merlin calls `numerics()` and `application()` without arguments. [Lint](lint-and
 
 ## Where the supporting files live
 
-Beside `spec/`, `sims/` holds simulator launchers and `kernels/` holds kernel collections and their manifests. `provenance/` records upstream revisions and licenses. For an example of measured numerical data, see [Atlas’s result tables](../../examples/designs/atlas/row-operations-and-result-tables.md).
+Beside `spec/`, `sims/` holds simulator launchers and `kernels/` holds kernel collections and their manifests. `provenance/` records upstream revisions and licenses. For an example of measured numerical data, see [Atlas’s result tables](../../examples/designs/atlas/provenance/tables/).
 
 Next → [Declare sizes, memories and ports](declare-sizes-memories-and-ports.md)

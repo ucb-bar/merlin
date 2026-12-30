@@ -40,9 +40,14 @@ Merlin keeps three fields of `SOFTWARE.programming` for the compiler and reads n
 | `separate_port_types` | The element types whose lanes need a program of their own |
 | `scaled_pack_headroom` | The exponent of the largest E4M3 binade. The record of `peak_exponent` subtracts it for a pack with a run-time scale |
 
-## More pages
+## Simulators
 
-- [RTL facts and kernel lifting](rtl-facts-and-kernel-lifting.md): `merlin circt` and `merlin cca` on this design, and the pinned kernels
-- [Row operations and result tables](row-operations-and-result-tables.md): softmax, normalization and the other row programs, and the ten BF16 tables
-- [Simulators](sims/README.md): what to build and which variables to set
-- [Source pins](provenance/sources.json)
+The [BF16 tables](provenance/tables/) record one result for each possible
+input word. To check a program on the whole SoC, use `verilator-atlas`.
+In [bringup-chipyard](https://github.com/ucb-ee194-tapeout/bringup-chipyard)
+with [the pinned sources](provenance/sources.json) and the Chipyard 1.14.0
+environment, run `make -C sims/verilator CONFIG=EE290SimConfig`.
+
+Set [the host paths](.env.example) and run `merlin oot sims --target atlas --check`.
+The [simulator declarations](sims/) also list Penguin for results and timing.
+Both options lack drivers. FireSim requires access to a matching image.

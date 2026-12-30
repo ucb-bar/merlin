@@ -8,7 +8,7 @@
       "name": "verilator-mx",
       "driver": "verilator",
       "about": "The Verilator simulation of chipyard's test harness around MxGemminiRocketConfig (chipyard/GemminiConfigs.scala: the DIM-16 MX mesh with its codebook LUT and two vector units, on one huge Rocket core with a 512-bit system bus), without +dramsim.",
-      "unavailable": "no simulator has been built from gemmini 6ef699ba; sims/README.md says how to build and pin one",
+      "unavailable": "no simulator build has been pinned for Gemmini 6ef699ba",
       "sources": [
         {
           "name": "chipyard",

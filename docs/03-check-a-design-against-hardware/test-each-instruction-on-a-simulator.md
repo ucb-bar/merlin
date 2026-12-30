@@ -28,7 +28,7 @@ python -m merlin.testgen.qualification.replay "$SPEC" --facts "$OUT/facts" \
   --out "$OUT/replay" "$CAPTURES"/*.json
 ```
 
-Each capture holds a `commands` array of `word`, optional `pc`, and `rs1`/`rs2` or a `scalar` map. Replay recomputes state and memory effects from the design alone. Check `source_matches` before you attribute a result to the design in front of you. The [MX-Gemmini sequencer notes](../../examples/designs/mx_gemmini/controller-effects.md) list the assumptions such a replay rests on.
+Each capture holds a `commands` array of `word`, optional `pc`, and `rs1`/`rs2` or a `scalar` map. Replay recomputes state and memory effects from the design alone. Check `source_matches` before you attribute a result to the design in front of you. The [MX-Gemmini ISA](../../examples/designs/mx_gemmini/spec/isa.py) declares which settings each loop reads.
 ## Machines without interlocks
 
 For a machine that software must schedule, `streams --images` also writes `serial.bin`, padded with the declared delays, to run with automatic interlocks off. A command whose delay the design does not bound is listed under `unmodeled_timing`. The padding is a test input. Do not read performance from it.

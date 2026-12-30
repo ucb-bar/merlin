@@ -36,13 +36,11 @@ The matrix and convolution sequencers in [isa.py](spec/isa.py) tag 15 entries, s
 
 `app.py` pins the list of evaluation samples by SHA-256. An evaluation record gives the location of that list in `evaluation_manifest.path`, relative to the record, and Merlin checks the declared hash against the bytes of the file. The list names samples and their expected hashes. Evaluating a model also needs the inputs, the weights and the recorded outputs. The matrix probes need no dataset.
 
-## More pages
+## Simulators
 
-- [Stores and configuration commands](stores-and-configuration-commands.md): how many bytes a store writes and which state a configuration selects
-- [Controller effects](controller-effects.md): the RTL lines behind each transfer rule
-- [RTL facts and kernel lifting](rtl-facts-and-kernel-lifting.md): `merlin circt` and `merlin cca` on this design
-- [Kernel collections](kernel-collections.md): expert programs to lift and compare with
-- [Simulators](sims/README.md): engines, host variables and pins
-- [Source pins](provenance/sources.json) of the hardware and the workloads
-
-`provenance/benchmark-inputs.json` and `provenance/study-design.json` belong to the [replay of an earlier study](../../experiments/README.md#replay-of-an-earlier-study). The first pins that study's inputs by digest and the second records its conditions. The conditions carry the ids EL1 to EL4 with other tool sets than the [experiment levels](../../../docs/11-run-experiments/README.md#experiment-levels) of the same names.
+Run `merlin oot sims --target gemmini --check` to see available builds and compare
+them with the pins in [sims/](sims/). Merlin picks the first available build
+at the requested fidelity. Spike checks instruction results, annotated Spike
+estimates cycles, and gsim and Verilator run elaborated RTL. Set the host paths
+in [the environment template](.env.example). See the [source revisions](provenance/sources.json)
+and [how to compare a kernel with expert code](../../../docs/09-common-compute-abstraction/compare-a-binary-with-expert-code.md).
