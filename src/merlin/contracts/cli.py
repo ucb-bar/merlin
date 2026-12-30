@@ -453,6 +453,27 @@ def _support(args):
     from merlin.testgen.support import generate_support
     with _frontend("support"):
         report = generate_support(load_design(args.spec), args.out, args.bundle, seed=args.seed, repository=args.repository)
+    return int(_wrong_values(report)) or _summary(args, report)
+
+
+def _wrong_values(report):
+    """Print the operations that differ from PyTorch, and say whether a kept case or Merlin's reading of a call does.
+
+    A program that model2MLIR imports with other values gives no case, so it is printed and fails nothing.
+    """
+    different = {}
+    for row in report.get("different_results", []):
+        different.setdefault((row["kind"], row["call"].partition("(")[0]), []).append(row)
+    for (kind, _), rows in different.items():
+        source = "Merlin's region" if kind == "reference_numerical_mismatch" else "model2MLIR's program"
+        print(f"{source} differs from PyTorch in {len(rows)} call(s), first {rows[0]['call']} in {rows[0]['computed_in']}")
+    cases = [case for case in report["cases"] if case["status"].endswith("numerical_mismatch")]
+    for case in cases:
+        print(f"{case.get('call') or case['overload']}: {case['status']}")
+    return bool(cases) or any(kind == "reference_numerical_mismatch" for kind, _ in different)
+
+
+def _summary(args, report):
     refused = {case["directory"] for case in report["cases"] if case.get("frontend_refusal")}
     note = f"{len(refused)} programs refused by the frontend"
     if args.seed is not None:

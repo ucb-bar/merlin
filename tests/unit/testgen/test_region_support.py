@@ -125,16 +125,19 @@ def run_or_fail(item):
 
 
 def test_a_crash_or_a_stall_costs_only_its_own_item():
+    pytest.importorskip("torch")
     items = ["a", "crash", "b", "stall", "c"]
     assert isolated(run_or_fail, items, 2, timeout=6) == ["A", "worker_lost", "B", "worker_lost", "C"]
 
 
 def test_an_error_in_the_search_itself_is_raised():
+    pytest.importorskip("torch")
     with pytest.raises(RuntimeError, match="AttributeError"):
         isolated(run_or_fail, [1], 1)
 
 
 def test_no_worker_still_writes_files_after_an_error(tmp_path):
+    pytest.importorskip("torch")
     log = tmp_path / "log"
     with pytest.raises(RuntimeError, match="the real error"):
         isolated(run_or_fail, [log, (log,)], 2)

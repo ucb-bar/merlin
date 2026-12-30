@@ -6,6 +6,7 @@ import math
 import multiprocessing
 import os
 import random
+import re
 import resource
 import time
 import traceback
@@ -38,6 +39,10 @@ DRAWN = 3
 DRAWN_FORMS = "raw", "wide", "clamped"
 FLOAT_FORMS = "returned", "boundary"
 DRAWN_TRIES = 24
+WRONG_VALUES = "mlir_numerical_mismatch", "reference_numerical_mismatch"  # The importer's, and Merlin's own.
+UNINITIALIZED = re.compile(r"aten\.(new_)?empty(_\w+)?\.")
+# The calls whose result differed from PyTorch's, as ``(kind, call, dtype, form)``. ``isolated`` adds those of its workers.
+DIFFERENT = []
 TIMEOUT_S = 300  # A shorter limit cuts off calls on a busy machine, and the suite then depends on the load.
 
 
@@ -303,10 +308,15 @@ def attempt(design, call, compute, *, form="raw", record=None):
             if isinstance(record, str):
                 return record
         stage = "mlir_execution"
+        kind = None
         if not exact(observed := reference.evaluate(converted.module, arrays), results):
-            return "mlir_numerical_mismatch" + ":zero_sign" * all(map(np.array_equal, observed, results))
-        if regions is not None and not exact(region_reference(design, regions, arrays), results):
-            return "reference_numerical_mismatch"
+            kind = "mlir_numerical_mismatch" + ":zero_sign" * all(map(np.array_equal, observed, results))
+        elif regions is not None and not exact(region_reference(design, regions, arrays), results):
+            kind = "reference_numerical_mismatch"
+        if kind in WRONG_VALUES and not UNINITIALIZED.match(call.overload):
+            DIFFERENT.append((kind, str(call), str(compute), form))
+        if kind:
+            return kind
         written = [*sorted({op.name for op in converted.module.walk()}), *(str(a.dtype) for a in arrays), "->",
                    *(str(r.dtype) for r in results)]
         rows = [a.shape[-1] for a in (*arrays, *results) if a.size and a.ndim]
@@ -593,7 +603,7 @@ def isolated(function, items, jobs=None, timeout=TIMEOUT_S):
             process, index, _ = live.pop(pipe)
             try:
                 state, value = pipe.recv()
-            except EOFError:
+            except (EOFError, ConnectionResetError):
                 process.join()
                 results[index] = "worker_lost"
                 feed()
@@ -606,7 +616,8 @@ def isolated(function, items, jobs=None, timeout=TIMEOUT_S):
                         other.kill()
                         other.join()
                     raise RuntimeError(f"{items[index]}: {value}")
-                results[index] = value
+                results[index], different = value
+                DIFFERENT.extend(different)
                 feed((process, pipe))
         for pipe, (process, index, since) in list(live.items()):
             if since is not None and time.monotonic() - since > timeout:
@@ -630,11 +641,12 @@ def _serve(function, pipe):
         with cpu_pool.slot(label="operator search"):
             pipe.send(("started", None))
             try:
-                reply = "done", function(item)
+                reply = "done", (function(item), DIFFERENT[:])
             except MemoryError:
-                reply = "done", "worker_lost"
+                reply = "done", ("worker_lost", DIFFERENT[:])
             except Exception:
                 reply = "raised", traceback.format_exc()
+        DIFFERENT.clear()
         pipe.send(reply)
 
 

@@ -2,7 +2,7 @@ import math
 import random
 from collections import Counter
 from dataclasses import replace
-from functools import cache
+from functools import cache, partial
 
 import numpy as np
 import pytest
@@ -435,10 +435,23 @@ def test_a_float_program_with_wrong_values_is_refused(monkeypatch):
     record = attempt(GEMMINI, call, torch.float32)
     assert attempt(GEMMINI, call, torch.int8, form="returned", record=record)["form"] == "returned"
     evaluate = module.reference.evaluate
+    monkeypatch.setattr(module, "DIFFERENT", [])
     monkeypatch.setattr(module.reference, "evaluate", lambda *args: [np.nextafter(v, 9) for v in evaluate(*args)])
     assert attempt(GEMMINI, call, torch.int8, form="returned", record=record) == "mlir_numerical_mismatch"
+    assert module.DIFFERENT == [("mlir_numerical_mismatch", str(call), "torch.int8", "returned")]
     monkeypatch.setattr(module.reference, "evaluate", lambda *args: [np.where(v == 0, -v, v) for v in evaluate(*args)])
     assert attempt(GEMMINI, call, torch.int8, form="returned", record=record) == "mlir_numerical_mismatch:zero_sign"
+
+
+def test_a_worker_reports_the_calls_that_differ_and_no_uninitialized_one(monkeypatch):
+    from merlin.testgen.support import search as module
+
+    monkeypatch.setattr(module, "DIFFERENT", [])
+    wrong = Call("aten._reshape_alias.default", (Slot((17, 18)), [17, 18], [1, 0]))
+    empty = Call("aten.empty_like.default", (Slot((18,)),))
+    results = isolated(partial(attempt, GEMMINI, compute=torch.int8), [wrong, empty, wrong], 2)
+    assert results == ["mlir_numerical_mismatch"] * 3
+    assert module.DIFFERENT == [("mlir_numerical_mismatch", str(wrong), "torch.int8", "raw")] * 2
 
 
 def test_a_seed_decides_every_part_of_a_drawn_call():

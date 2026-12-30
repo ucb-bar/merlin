@@ -32,7 +32,7 @@ from merlin.verification.design_reference import matmul
 from merlin.verification.design_reference import region as region_reference
 from merlin.testgen.support.programs import share_programs, write_programs
 from merlin.testgen.support.search import (
-    FLOAT_FORMS, LIMIT_ELEMENTS, classify_region, eager, exact as _exact, fresh_draws, isolated, large_witnesses,
+    DIFFERENT, FLOAT_FORMS, LIMIT_ELEMENTS, classify_region, eager, exact as _exact, fresh_draws, isolated, large_witnesses,
     limit_witnesses, probe_dtypes, probe_types, program, rounded, search,
 )
 
@@ -1153,6 +1153,7 @@ def generate_support(design, out, bundles=(), *, repository=None, overloads=None
             workloads = m2m_coverage.report(bundles)
             _write(root / "workload-inventory.json", workloads)
             sites = workloads["sites"]
+        DIFFERENT.clear()
         outcomes = search(design, functional if overloads is None else overloads, jobs=jobs, sites=sites)
         if seed is None:
             (kept, lost), refused = _telling(design, outcomes), {}
@@ -1193,6 +1194,7 @@ def generate_support(design, out, bundles=(), *, repository=None, overloads=None
             "overloads": dict(sorted(found.items())),
             "mappings": mappings,
             "refused_draws": refused,
+            "different_results": [dict(zip(("kind", "call", "computed_in", "form"), row)) for row in sorted(set(DIFFERENT))],
             "lost_limit_calls": lost,
             "unfit_refused_calls": unfit,
             "refused_chains": [row for row in chains if "directory" not in row],

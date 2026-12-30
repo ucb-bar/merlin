@@ -25,7 +25,7 @@ merlin design capsules --help
 
 ### Check every core ATen operation
 
-Three commands generate the programs and check them. No case file is stored. Run them in the PyTorch frontend environment, with the simulator that the design's `sims/` declares.
+Three commands generate the programs and check them. No case file is stored. `design support` prints each operation whose result differs from PyTorch, and `support.json` lists the calls under `different_results`. The command exits 1 if Merlin read a call wrongly, and not if only model2MLIR's program differs. Run them in the PyTorch frontend environment, with the simulator that the design's `sims/` declares.
 
 ```sh
 merlin design support examples/designs/gemmini/spec --out "$TMPDIR/derived"

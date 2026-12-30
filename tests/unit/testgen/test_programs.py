@@ -75,6 +75,24 @@ def reported(cases, obligations=(), seed=None):
                 {"status": "refused" if cases[i][1] else "satisfied", "case": i} for i in obligations]}]}
 
 
+@pytest.mark.parametrize("seed", [None, 7])
+@pytest.mark.parametrize("kind,status,line,code", [
+    ("mlir_numerical_mismatch", "checked", "model2MLIR's program differs from PyTorch in 1 call(s), first aten.x.default(data[]) in torch.int8", 0),
+    ("reference_numerical_mismatch", "checked", "Merlin's region differs from PyTorch in 1 call(s), first aten.x.default(data[]) in torch.int8", 1),
+    (None, "interface_numerical_mismatch", "aten.x.default: interface_numerical_mismatch", 1),
+])
+def test_the_command_prints_each_result_that_differs_from_pytorch(monkeypatch, capsys, tmp_path, seed, kind, status, line, code):
+    from merlin.cli import main
+    from merlin.testgen import support
+
+    report = reported([(status, None)], [0], seed)
+    report["different_results"] = [{"kind": kind, "call": "aten.x.default(data[])", "computed_in": "torch.int8", "form": "raw"}] if kind else []
+    monkeypatch.setattr(support, "generate_support", lambda *args, **options: report)
+    extra = [] if seed is None else ["--seed", str(seed)]
+    assert main(["design", "support", "examples/designs/gemmini/spec", "--out", str(tmp_path / "s"), *extra]) == code
+    assert capsys.readouterr().out.startswith(line)
+
+
 @pytest.mark.parametrize("report,line,code", [
     (reported([("checked", None), ("checked", None)], [0, 1]), "2/2 obligations satisfied, 0 programs refused", 0),
     (reported([("checked", None), ("emitted", "C06: i16")], [0, 1]), "1/2 obligations satisfied, 1 programs refused", 1),
