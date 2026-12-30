@@ -48,7 +48,7 @@ def _registry(design, destination):
     results = package_cases(design, destination, cases)
     results.update({
         "registry_overloads": report["registry_overloads"],
-        "functional_schemas": len(report["binary_functional_schemas"]),
+        "functional_schemas": len(report["functional_schemas"]),
         "statuses": dict(Counter(row["status"] for row in report["cases"])),
         "obligations": dict(Counter(
             item["status"] for mapping in report["mappings"] for item in mapping["obligations"]

@@ -23,6 +23,23 @@ Publish all tests that apply to a design in an OOT repository, under `tests/caps
 merlin design capsules --help
 ```
 
+### Check every core ATen operation
+
+Three commands generate the programs and check them. No case file is stored. `design support` prints each operation whose result differs from PyTorch, and `support.json` lists the calls under `different_results`. The command exits 1 if Merlin read a call wrongly, and not if only model2MLIR's program differs. Run them in the PyTorch frontend environment, with the simulator that the design's `sims/` declares.
+
+```sh
+merlin design support examples/designs/gemmini/spec --out "$TMPDIR/derived"
+merlin design core --overload aten._fft_c2r.default --out "$TMPDIR/core"
+merlin oot check-operators COMPILER_REPO --design examples/designs/gemmini \
+  --derived "$TMPDIR/derived" --core "$TMPDIR/core" --out "$TMPDIR/operators" --sandbox
+```
+
+`design core` takes the overloads that the installed PyTorch tags `core`, and the ones that `--overload` adds. The calls come from PyTorch's OpInfo samples and their gradients, then from the operator schema. `core.json` holds the call that was chosen for each overload, and the reason for each call that the importer refused. The command exits 1 if an overload has no program.
+
+`check-operators` puts an operation on the device if the derived suite covers it, or if `--device FILE` names it. With that file, every other operation runs on the CPU, and a named one that the suite does not cover fails. A device operation passes only if all its derived programs do, with exact results and within the limit on CPU work. Merlin compiles every other operation without the author's compiler, and the program runs without the accelerator. Integers must be exact. A CPU float may differ by 1e-5 plus 1e-4 of the reference. An uninitialized result (`empty`) is compared by type and shape.
+
+An operation without a program is a failure and keeps its row. On each side the command also corrupts the reference of one passing program, which must then fail because a value differs, not because of a crash or a time limit. It exits 0 only if every operation passes, both corrupted references fail and the compiler passes the code growth check. `operators.json` holds the rows. `--sandbox` hides both suites from the compiler. Add `--unpinned` if your simulator build differs from the design's pinned one.
+
 ## Commands and their code
 
 Each row is a `merlin design` command. `--help` lists its options.
@@ -32,6 +49,7 @@ Each row is a `merlin design` command. `--help` lists its options.
 | `module-tests` | Which PyTorch modules survive capture, numerical checks and placement? | [modules/suite.py](modules/suite.py) |
 | `generate` | What should a declared integer matrix case produce? | [matmul/generate.py](matmul/generate.py), [matmul/cases.py](matmul/cases.py) |
 | `support` | Which PyTorch overloads meet the obligations of the design? | [support/generate.py](support/generate.py), [support/registry.py](support/registry.py) |
+| `core` | Does every core ATen operation run, on the device or on the CPU? | [support/core.py](support/core.py), [grading/operators.py](../oot/grading/operators.py) |
 | `dispatch`, `coverage` | Which regions of a program can become dispatches, and which were seen to execute? | [support/dispatch.py](support/dispatch.py), [support/coverage.py](support/coverage.py) |
 | `workload`, `capture`, `family-profile` | What should be sampled from an application? | [workload capture](../compiler/quantization/workload.py), [workload/sections.py](workload/sections.py), [workload/families.py](workload/families.py) |
 | `corpus` | How do I prepare one set of operators and workloads for a study? | [workload/corpus.py](workload/corpus.py) |

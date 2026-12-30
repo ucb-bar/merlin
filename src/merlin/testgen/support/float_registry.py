@@ -102,7 +102,7 @@ def float_registry_cases(design, destination):
     """Generate source-equivalent PyTorch cases without changing the precision contract."""
     import torch
 
-    from merlin.testgen.support.registry import binary_schemas, matrix_schemas
+    from merlin.testgen.support.registry import functional_schemas, matrix_calls
 
     destination = Path(destination)
     tiles = defaultdict(list)
@@ -112,11 +112,11 @@ def float_registry_cases(design, destination):
             tiles[m, k, n].append(name)
     if not tiles:
         raise ValueError(f"{design.name}: no ordered or packed floating tile mappings")
-    inventory, schemas = binary_schemas()
+    inventory, schemas, _ = functional_schemas()
     tail = (3, 5, 7)  # unequal M, K and N rule out accidental alignment and broadcasts
     cases, rows, excluded = [], [], {}
     for batched, rank in ((False, "matrix"), (True, "batched")):
-        candidates, excluded[rank] = matrix_schemas(schemas, tail, batched, torch.float32, torch.float32)
+        candidates, excluded[rank] = matrix_calls(schemas, tail, batched, torch.float32, torch.float32)
         for op in candidates:
             for shape in (tail, *tiles):
                 label = str(op).removeprefix("aten.").replace(".", "_")
