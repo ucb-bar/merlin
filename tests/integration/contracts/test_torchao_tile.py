@@ -133,6 +133,24 @@ def test_attention_binds_a_live_scale_to_each_operand_and_preserves_empty_rows()
         scaling(design, mapping, recipe="tile_static")
 
 
+def test_in_place_scaling_before_a_mask_preserves_attention_roles():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("m2m.quantize.attention")
+    from merlin.compiler.quantization.dataflow import attention_products
+
+    class Scores(torch.nn.Module):
+        def forward(self, q, k, v, mask, axis):
+            scores = (q @ k).mul_(0.125)
+            masked = torch.where(mask, scores.float(), torch.finfo(scores.dtype).min)
+            return masked.softmax(axis).float() @ v
+
+    inputs = (torch.ones(1, 2, 3, 4), torch.ones(1, 2, 4, 5), torch.ones(1, 2, 5, 4),
+              torch.ones(1, 1, 3, 5, dtype=torch.bool))
+    source = torch.export.export(Scores(), (*inputs, -1))
+    assert list(attention_products(source.graph).values()) == ["qk", "pv"]
+    assert not attention_products(torch.export.export(Scores(), (*inputs, -2)).graph)
+
+
 def test_atlas_torchao_rule_checks_hardware_domain():
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
