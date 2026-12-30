@@ -107,15 +107,10 @@ def test_traversal_must_preserve_each_output_reduction():
         check_schedules(*versions, ATLAS)
 
     def mixed(left, right):
-        schedule = plan((64, 32, 32), ATLAS, names[0])
-        index = 0
-        body = []
-        for call in schedule.body:
-            if call.unit is not None:
-                call = replace(call, unit=(left, right)[index])
-            body.append(call)
-            index += int(call.instr == "readout")
-        return print_schedules({"p": replace(schedule, body=tuple(body))})
+        # Keep each tile's own waits. The two units differ in when they can consume a fill.
+        a, b = (plan((64, 32, 32), ATLAS, name) for name in (left, right))
+        body = a.body[:find(a, "tile_load", 2)] + b.body[find(b, "tile_load", 2):]
+        return print_schedules({"p": replace(a, body=body)})
 
     forward, reverse = mixed(*names), mixed(*reversed(names))
     first, second = [check_schedules(None, s, ATLAS)["p"]["arithmetic"] for s in (forward, reverse)]
