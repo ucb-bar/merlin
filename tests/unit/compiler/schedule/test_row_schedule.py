@@ -34,7 +34,7 @@ def test_row_mapping(name):
     f.body.block.add_ops([empty, op, func.ReturnOp(*op.results)])
     source = FrontendProgram.from_prepared_ir(name, ir.print_generic(builtin.ModuleOp([f])))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    module = ir.parse(lower_prepared(source, [design], plan, outlined=True).text)
+    module = ir.parse(lower_prepared(source, [design], plan).text)
     dispatch, = outlined.dispatches(module)
     assert dispatch.elementwise().operation == operation
     assert dispatch.call.result_types == (tile,)
@@ -97,7 +97,7 @@ def test_residual_add_places_two_independent_tiles_on_the_truncating_adder():
     f.body.block.add_ops([empty, add, func.ReturnOp(*add.results)])
     source = FrontendProgram.from_prepared_ir("residual_add", ir.print_generic(builtin.ModuleOp([f])))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    module = ir.parse(lower_prepared(source, [design], plan, outlined=True).text)
+    module = ir.parse(lower_prepared(source, [design], plan).text)
     dispatch, = outlined.dispatches(module)
     assert dispatch.call.operand_types == (tile, tile)
     assert dispatch.mapping == "bias" and dispatch.elementwise().rounding == "truncate"
@@ -143,7 +143,7 @@ def test_row_program(name):
     f.body.block.add_ops([*ops, func.ReturnOp(*ops[-1].results)])
     source = FrontendProgram.from_prepared_ir(name, ir.print_generic(builtin.ModuleOp([f])))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    module = ir.parse(lower_prepared(source, [design], plan, outlined=True).text)
+    module = ir.parse(lower_prepared(source, [design], plan).text)
     calls = outlined.dispatches(module)
     mappings = design.software["elementwise_mappings"]
     assert [mappings[d.mapping]["instruction"]["id"] for d in calls] == [s[1] for s in program["stages"]]
@@ -173,7 +173,7 @@ def test_spelled_row_program_places_a_row_over_several_tiles(name, width):
     f.body.block.add_ops([*ops, func.ReturnOp(*(values[v] for v in spelled["outputs"]))])
     source = FrontendProgram.from_prepared_ir(name, ir.print_generic(builtin.ModuleOp([f])))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    module = ir.parse(lower_prepared(source, [design], plan, outlined=True).text)
+    module = ir.parse(lower_prepared(source, [design], plan).text)
     assert len(outlined.dispatches(module)) == len(spelled["stages"])
     assert outlined.verify(module, [design])["host_ops"] == 0
     actual = evaluate(module, [t.view(storage_dtype("bf16")) for t in tiles])

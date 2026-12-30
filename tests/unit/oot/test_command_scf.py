@@ -20,7 +20,7 @@ from tests.assertions import raises
 
 def test_publication_replays_actual_scf_and_binds_the_placed_abi(tmp_path):
     design = load_design(designs_root() / "gemmini" / "spec")
-    source = tile_program(design, "matmul", outlined=True)
+    source = tile_program(design, "matmul")
     dispatch, = PlacedProgram(source, design).dispatches
     kernel = CommandSchedule("device_commands", (TensorArg("lhs", (16, 16), "i8", "read"),
                                      TensorArg("rhs", (16, 16), "i8", "read"),

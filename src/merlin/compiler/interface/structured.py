@@ -1,11 +1,11 @@
-"""Standard MLIR bodies for verified window and scaled projection dispatches."""
+"""Standard MLIR bodies of placed windows and projections."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from math import prod
 
-from xdsl.dialects import arith, math, tensor
+from xdsl.dialects import arith, func, math, tensor
 from xdsl.dialects.builtin import (
     AffineMapAttr, ArrayAttr, DenseIntOrFPElementsAttr, DictionaryAttr, FloatAttr, IntegerAttr, StringAttr, TensorType, f32, i8, i32, i64,
 )
@@ -235,16 +235,14 @@ def _tensor_map(block, inputs, element, scalar_body, *, input_maps=None):
     return compute.results[0]
 
 
-def window_body(block, conv, end, *, rectified=False, scale=None):
-    result = _window(block, conv, rectified=rectified, scale=scale)
-    block.add_op(end([result]))
+def window_body(block, conv, *, rectified=False, scale=None):
+    block.add_op(func.ReturnOp(_window(block, conv, rectified=rectified, scale=scale)))
     return DictionaryAttr(attributes(conv))
 
 
-def window(dispatch, *, block=None, attributes=None):
+def window(dispatch, *, block, attributes):
     """Validate that the window contract agrees with the structured computation."""
-    attrs = dispatch.attributes if attributes is None else attributes
-    geometry = attrs.get("window")
+    geometry = attributes.get("window")
     if not isinstance(geometry, DictionaryAttr) or len(dispatch.operands) not in (2, 3) or len(dispatch.results) != 1:
         raise ValueError("structured convolution requires window metadata, image, weights and one result")
     result_type = dispatch.results[0].type
@@ -255,7 +253,6 @@ def window(dispatch, *, block=None, attributes=None):
             raise ValueError("a biased or narrowed window returns positions by filters")
         result_type = TensorType(i32, result_type.get_shape())
     conv = decode_geometry(geometry.data, dispatch.operands, result_type)
-    block = dispatch.regions[0].block if block is None else block
     expected = Block(arg_types=block.arg_types)
     readout = window_readout(block)
     value = _window(expected, conv, rectified=readout.relu, scale=readout.scale)
@@ -285,12 +282,10 @@ def window_readout(block):
     return WindowReadout(scale, rectifier is not None)
 
 
-def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
+def projections(block, attributes):
     """Recover the operand roles and exact device readout from the standard SSA body."""
     from merlin.compiler.interface import _check_matmul_signature
 
-    block = dispatch.regions[0].block if block is None else block
-    attrs = dispatch.attributes if attributes is None else attributes
     by_output = {}
     outputs = tuple(block.last_op.operands)
     for root in block.ops:
@@ -299,14 +294,14 @@ def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
         _check_matmul_signature(root.inputs, root.results)
         if any(value.owner is not block for value in root.inputs):
             raise ValueError("structured projection requires external contraction operands")
-        bias = _accumulator_consumer(root, block, bias=True) if not scaled_only else None
+        bias = _accumulator_consumer(root, block, bias=True)
         if bias is not None and bias.inputs[1].owner is not block:
             raise ValueError("structured projection requires an external bias")
         start = bias if bias is not None else root
         relu = _accumulator_consumer(start, block, bias=False)
         output = start.results[0]
         scale = None
-        if scaled_only or output not in outputs:
+        if output not in outputs:
             try:
                 members, scale, _ = _scaled_exit(relu if relu is not None else start, 8)
             except _CutRefused as exc:
@@ -323,7 +318,7 @@ def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
     if not outputs or len(outputs) != len(by_output) or set(outputs) != by_output.keys():
         raise ValueError("structured projection must yield every contraction exactly once")
     products = [by_output[value] for value in outputs]
-    retain = attrs.get("retain")
+    retain = attributes.get("retain")
     if retain is not None:
         if getattr(retain, "data", None) not in ("lhs", "rhs") or len(products) < 2:
             raise ValueError("retention requires multiple products and a shared operand role")
@@ -335,13 +330,12 @@ def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
     return products
 
 
-def check_mapping(dispatch, products, design, *, attributes=None):
+def check_mapping(dispatch, products, design, *, attributes):
     from merlin.compiler.interface import InterfaceError
     from merlin.contracts.numerics.arithmetic import bounded_signed_dot
     from merlin.contracts.numerics.readout import SCALED
 
-    attrs = dispatch.attributes if attributes is None else attributes
-    mapping = attrs["mapping"].data
+    mapping = attributes["mapping"].data
     if design is None or mapping not in design.software["mappings"]:
         raise InterfaceError("structured projection requires a declared mapping")
     bindings = design.software["readout_bindings"].get(mapping, {})
@@ -363,7 +357,7 @@ def check_mapping(dispatch, products, design, *, attributes=None):
             raise InterfaceError("structured projection requires a matching declared readout")
     if any(product.bias is not None for product in products) and not any("bias_preload" in row for row in bindings.values()):
         raise InterfaceError("structured projection requires a declared bias preload")
-    if retain := attrs.get("retain"):
+    if retain := attributes.get("retain"):
         spec = design.software["mappings"][mapping]
         if retain.data not in spec["retained_inputs"]:
             raise InterfaceError("structured projection requires a declared retained operand")

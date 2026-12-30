@@ -59,7 +59,7 @@ def test_program_preserves_gaps_and_bss(wide):
 @pytest.mark.parametrize(("design", "mapping"), tuple(tile_mappings()))
 def test_placed_program_and_artifacts(design, mapping, tmp_path):
     source = tmp_path / "input.mlir"
-    source.write_text(tile_program(design, mapping, seeded=False, outlined=True))
+    source.write_text(tile_program(design, mapping, seeded=False))
     cca = tmp_path / "cca"
     record = publish(cca, source, [design])
     assert record["dispatches"][0]["mapping"] == mapping

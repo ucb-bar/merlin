@@ -661,7 +661,7 @@ def plan_function(function, design, *, name: str, mapping: str) -> CommandSchedu
         weights = conv.weights.type.get_shape()
         shapes = conv.window.input_shape, tuple(weights[axis] for axis in conv.weight_permutation or range(len(weights)))
     else:
-        readout, *others = structured.projections(function, block=block, attributes=attributes, scaled_only=False)
+        readout, *others = structured.projections(block, attributes)
         shapes = tuple(block.args[at].type.get_shape() for at in readout.operands)
         if others or len(shapes[0]) != 2:
             raise ScheduleRefused("the dispatch is not one matrix product")

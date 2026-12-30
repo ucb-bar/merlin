@@ -56,15 +56,14 @@ def normalize(bundle: Bundle | str | Path, *, check: bool = False) -> list[Any]:
 
 
 def lower(bundle: Bundle | str | Path, designs: list[Any], plan: Any = None, *, check: str = "final",
-          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None, structured=False,
-          outlined=None) -> list[Any]:
+          elements: frozenset[str] = frozenset(), dialects=(), storage_type=None) -> list[Any]:
     """Lower every program to placed MLIR for the units ``designs`` describe, steered by a
     ``merlin.plan`` plan (``merlin.compiler.pipeline``); each result is checked bit for bit
     against its prepared program unless ``check`` is ``"none"``."""
     from merlin.compiler.pipeline import lower as _lower
 
     return _lower(bundle, designs, plan, check_level=check, elements=elements,
-                  dialects=dialects, storage_type=storage_type, structured=structured, outlined=outlined)
+                  dialects=dialects, storage_type=storage_type)
 
 
 def verify(bundle: Bundle | str | Path, *, min_cosine: float = 0.9999, max_rel_l2: float = 1e-3,

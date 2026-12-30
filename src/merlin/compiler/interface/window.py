@@ -24,13 +24,6 @@ def attributes(convolution: Convolution):
     } | {"output_layout": StringAttr("filters_positions" if convolution.transpose_output else "positions_filters")}
 
 
-def decode(op, operands=None) -> Convolution:
-    """Check the serialized geometry and layouts and bind them to the image and weights."""
-    if len(op.operands) not in (2, 3) or len(op.results) != 1 or op.regions or op.successors:
-        raise ValueError("conv2d takes an image, weights and optional bias and returns one accumulator")
-    return decode_geometry(op.attributes, op.operands if operands is None else operands, op.results[0].type)
-
-
 def decode_geometry(attrs, operands, result_type) -> Convolution:
     image, weights, *bias = operands
     for typ, element in ((image.type, "i8"), (weights.type, "i8"), (result_type, "i32")):

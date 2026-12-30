@@ -261,11 +261,11 @@ def test_outlined_pipeline_keeps_fused_and_duplicate_host_sites():
     source = _program(body, "%x: tensor<4x4xf32>", "tensor<4x4xf32>, tensor<4x4xf32>", ["input"])
     program = FrontendProgram.from_prepared_ir("main", source.prepared_text)
     plan = {"schema": "merlin.plan", "placement": {"trace_origins": True}}
-    fused, = (op for op in ir.parse(lower_prepared(program, [], plan, outlined=True).text).walk()
+    fused, = (op for op in ir.parse(lower_prepared(program, [], plan).text).walk()
               if op.name == "linalg.generic")
     assert [site.data for site in fused.attributes["prov.original_sites"]] == ["neg", "first", "second"]
     # Without the request a program keeps the sites that it had before.
-    fused, = (op for op in ir.parse(lower_prepared(program, [], outlined=True).text).walk()
+    fused, = (op for op in ir.parse(lower_prepared(program, []).text).walk()
               if op.name == "linalg.generic")
     assert len(fused.attributes["prov.original_sites"]) < 3
 

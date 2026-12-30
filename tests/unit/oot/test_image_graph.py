@@ -136,7 +136,7 @@ def test_a_later_host_span_reads_an_earlier_host_span_across_an_image():
 
 def test_a_result_returned_at_an_image_cut_loses_residency_eligibility():
     design = load_design(ATLAS)
-    module = ir.parse(tile_program(design, "mxu1_matmul", outlined=True))
+    module = ir.parse(tile_program(design, "mxu1_matmul"))
     block = ir.entry_function(module).body.block
     first, ret = block.ops
     row, = outlined.dispatches(module)

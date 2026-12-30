@@ -134,7 +134,7 @@ def _program(design, name, entry, operation):
     if entry["family"] == "product":
         if not entry["geometry"]:
             raise ValueError("missing executable logical tile contract")
-        return tile_program(design, name, outlined=True)
+        return tile_program(design, name)
     if entry["family"] == "move":
         return _move(design, name, entry["geometry"], entry["formats"][operation])
     if operation == SUM:

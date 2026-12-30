@@ -10,19 +10,21 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from xdsl.dialects import func
+from xdsl.dialects.builtin import IntegerType, ModuleOp, TensorType
+from xdsl.ir import Block, Region
 
 from tests.assertions import raises
 
 from merlin.contracts.structure import component_specs
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import InterfaceError, verify as verify_interface
+from merlin.compiler.interface import InterfaceError, structured
 from merlin.compiler.normalize.fusion import contraction
 from merlin.compiler.pipeline import TRANSFORMS, PlanError, load_plan, lower, lower_prepared, write
 from merlin.compiler.placement import PlacementError
 from merlin.compiler.placement.outlined import dispatches, verify
 from merlin.contracts import load_design
 from merlin.verification import reference
-from merlin.verification.interface import commit, matmul
 
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURES = ROOT / "tests" / "fixtures" / "frontend"
@@ -38,7 +40,6 @@ def _dispatches(text):
 def test_every_contraction_a_unit_admits_is_dispatched_and_the_program_is_bit_exact(spec, fixture):
     design = load_design(spec)
     for result in lower(FIXTURES / fixture, [design]):
-        assert "merlin_iface" not in result.text
         census = verify(ir.parse(result.text))
         sites = result.placement["sites"]
         on_unit = [s for s in sites if s["placed"] == design.name]
@@ -245,25 +246,39 @@ def _replace_once(text, old, new):
 
 
 def test_the_interface_verifier_refuses_invalid_interfaces():
-    (result,) = lower(FIXTURES / "int8", [GEMMINI], check_level="none", outlined=False)
+    (result,) = lower(FIXTURES / "int8", [GEMMINI], check_level="none")
     text = result.text
+    verify(ir.parse(text), [GEMMINI])
     broken = {
-        "program": _replace_once(text, 'merlin_iface.program = "forward", ', ''),
+        "units": _replace_once(text, "merlin.units", "test.units"),
         "unit": _replace_once(text, 'unit = "gemmini"', 'unit = "tpu"'),
-        "epilogue": _replace_once(text, "epilogue = []", 'epilogue = ["scale"]'),
+        "body": _replace_once(text, '"arith.muli"', '"arith.addi"'),
     }
     for bad in broken.values():
         with pytest.raises(InterfaceError):
-            verify_interface(ir.parse(bad))
+            verify(ir.parse(bad), [GEMMINI])
 
 
-def test_the_independent_semantics_round_half_to_even_and_wrap():
-    acc = np.array([[1, 3, -1, -300, 2**31 - 1]], np.int32)
-    assert commit(acc, ["scale"], 0.5).tolist() == [[0, 2, 0, -128, 127]]  # 0.5 -> 0, 1.5 -> 2, -0.5 -> -0
-    assert commit(acc, ["relu"], None).tolist() == [[1, 3, 0, 0, 2**31 - 1]]
-    assert commit(acc, ["relu", "scale"], 0.5).tolist() == [[0, 2, 0, 0, 127]]
-    lhs, rhs = np.full((1, 2), 127, np.int8), np.full((2, 1), 127, np.int8)
-    assert matmul(lhs, rhs, np.array([2**31 - 1], np.int32)).tolist() == [[2**31 - 1 + 2 * 127 * 127 - 2**32]]
+def _evaluate_body(inputs, emit):
+    """Run the operations that ``emit`` adds for a placed body on ``inputs``."""
+    block = Block(arg_types=[TensorType(IntegerType(value.itemsize * 8), value.shape) for value in inputs])
+    result = emit(block, *block.args)
+    block.add_op(func.ReturnOp(result))
+    function = func.FuncOp("forward", ([arg.type for arg in block.args], [result.type]), Region(block))
+    output, = reference.evaluate(ModuleOp([function]), inputs)
+    return output.tolist()
+
+
+def test_placed_bodies_round_half_to_even_and_wrap():
+    acc = [np.array([[1, 3, -1, -300, 2**31 - 1]], np.int32)]
+    relu, scaled = structured.relu, structured.scaled_readout
+    # 0.5 -> 0, 1.5 -> 2, -0.5 -> -0
+    assert _evaluate_body(acc, lambda block, x: scaled(block, x, 0.5)) == [[0, 2, 0, -128, 127]]
+    assert _evaluate_body(acc, relu) == [[1, 3, 0, 0, 2**31 - 1]]
+    assert _evaluate_body(acc, lambda block, x: scaled(block, relu(block, x), 0.5)) == [[0, 2, 0, 0, 127]]
+    product = [np.full((1, 2), 127, np.int8), np.full((2, 1), 127, np.int8), np.array([2**31 - 1], np.int32)]
+    assert _evaluate_body(product, lambda block, lhs, rhs, bias: structured.bias_add(
+        block, structured.signed_dot(block, lhs, rhs), bias)) == [[2**31 - 1 + 2 * 127 * 127 - 2**32]]
 
 
 def test_the_reference_interpreter_runs_an_interface_program():

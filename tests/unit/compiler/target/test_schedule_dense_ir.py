@@ -375,7 +375,7 @@ def test_schedule_cli_checks_the_placed_module_even_when_the_function_digest_mat
     from merlin.oot.designs import root
 
     design = load_design(root() / "gemmini/spec")
-    module = ir.parse(tile_program(design, "matmul", outlined=True))
+    module = ir.parse(tile_program(design, "matmul"))
     dispatch, = outlined.dispatches(module)
     p, r, s = fixture(shape=(16, 16, 16))
     plan = make_dense_schedule_plan(

@@ -36,7 +36,7 @@ def test_search_reports_float_reduction_even_without_a_placement_site():
       }
     }"""
     prepared = FrontendProgram.from_prepared_ir("forward", source)
-    result = lower_prepared(prepared, [DESIGN], PLAN, outlined=True)
+    result = lower_prepared(prepared, [DESIGN], PLAN)
     assert not result.placement["sites"]
     reduction, = result.dispatch_search["host_reductions"]
     assert reduction["reason"] == "unmatched" and reduction["reduction_axes"] == [1]
@@ -77,7 +77,7 @@ def test_batch_admission_is_separate_from_optional_readout(batch):
     def compile_with(*accepts):
         raw = manifest_for(DESIGN.name, "xdsl", ["tile", "isa"], input=PLACED)
         manifest = parse({**raw, "accepts": list(accepts)})
-        return lower_prepared(prepared, [DESIGN], PLAN, outlined=True,
+        return lower_prepared(prepared, [DESIGN], PLAN,
                               supports_region=lambda region: forms.supports_region(manifest, region))
 
     rejected = compile_with("dispatch")
@@ -111,7 +111,7 @@ def test_grouped_scaled_form_can_cover_epilogues_the_backend_refuses_in_isolatio
     raw = manifest_for(DESIGN.name, "xdsl", ["tile", "isa"], input=PLACED)
     raw["accepts"] = ["dispatch", "dispatch_shared_scale"]
     manifest = parse(raw)
-    result = lower_prepared(prepared, [DESIGN], PLAN, outlined=True,
+    result = lower_prepared(prepared, [DESIGN], PLAN,
                             supports_region=lambda region: forms.supports_region(manifest, region))
     catalog = result.dispatch_search
     group, = [row for row in catalog["alternatives"] if row["signature"].get("parameters", {}).get("retain") == "rhs"
@@ -121,7 +121,7 @@ def test_grouped_scaled_form_can_cover_epilogues_the_backend_refuses_in_isolatio
     assert any(refusal["code"] == "backend_capability" and "scale" in refusal["parameters"]
                and "retain" not in refusal["parameters"] for refusal in catalog["refusals"])
     requested = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["retain"]}}}}
-    retained = lower_prepared(prepared, [DESIGN], requested, outlined=True,
+    retained = lower_prepared(prepared, [DESIGN], requested,
                               supports_region=lambda region: forms.supports_region(manifest, region))
     device, = dispatches(ir.parse(retained.text))
     assert len(device.call.results) == 2
@@ -161,7 +161,7 @@ def test_stacked_readout_preserves_each_observable_product(case):
     module = builtin.ModuleOp([func.FuncOp("forward", ([lhs, lhs, rhs], [v.type for v in results]), Region(block))])
     prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["row_stack"]}}}}
-    result = lower_prepared(prepared, [DESIGN], plan, outlined=True)
+    result = lower_prepared(prepared, [DESIGN], plan)
     packed = case in {"scale", "relu"}
     rows = [r["signature"] for r in result.dispatch_search["alternatives"]
             if {"row_stack", "scale"} <= r["signature"].get("parameters", {}).keys()]
@@ -373,10 +373,9 @@ def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
     import numpy as np
 
     from merlin.compiler.frontend import ir
-    from merlin.compiler.interface import verify
-    from merlin.compiler.interface.materialize import outline, stamp
+    from merlin.compiler.interface.materialize import outline
     from merlin.compiler.pipeline import _run
-    from merlin.compiler.placement import place
+    from merlin.compiler.placement import outlined, place
     from merlin.oot.grading.probe import _dot
 
     count, m, k, n = 8, 1, 7, 5
@@ -428,10 +427,10 @@ def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
         assert grouped["selected"] == grouped["baseline"]
     placement = place(text, [DESIGN], {"automatic": {"selections": {search["program_key"]: [row["id"]]}}})
     module = ir.parse(text)
-    outline(ir.entry_function(module), placement.regions, {})
-    stamp(module, "forward", placement.units)
+    outline(ir.entry_function(module), placement.regions, {}, module=module)
+    outlined.stamp(module, placement.units)
     module.verify()
-    assert verify(module)["contractions"] == {"gemmini": 1}
+    assert outlined.verify(module)["contractions"] == {"gemmini": 1}
     rng = np.random.default_rng(41)
     left = [rng.integers(-128, 128, (m, k), dtype=np.int8) for _ in names]
     right = [rng.integers(-128, 128, (k, widths[i]), dtype=np.int8) for i, _ in enumerate(rhs)]
@@ -502,9 +501,9 @@ def test_sibling_motion_preserves_early_host_read_and_requires_dominating_inputs
     import numpy as np
 
     from merlin.compiler.frontend import ir
-    from merlin.compiler.interface.materialize import outline, stamp
+    from merlin.compiler.interface.materialize import outline
     from merlin.compiler.pipeline import _run
-    from merlin.compiler.placement import place
+    from merlin.compiler.placement import outlined, place
     from merlin.oot.grading.probe import _dot
 
     a, b, c = "tensor<2x3xi8>", "tensor<3x4xi8>", "tensor<2x4xi32>"
@@ -529,8 +528,8 @@ def test_sibling_motion_preserves_early_host_read_and_requires_dominating_inputs
     assert stack_counts(placement) == (True, 1, 1)
     assert placement.regions[0][1]["derivation"]["insert_before_first"]
     module = ir.parse(text)
-    outline(ir.entry_function(module), placement.regions, {})
-    stamp(module, "forward", placement.units)
+    outline(ir.entry_function(module), placement.regions, {}, module=module)
+    outlined.stamp(module, placement.units)
     module.verify()
     inputs = [np.arange(size, dtype=np.int8).reshape(shape) - shift
               for size, shape, shift in [(6, (2, 3), 3), (12, (3, 4), 5), (12, (3, 4), 7)]]

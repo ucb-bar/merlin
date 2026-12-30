@@ -93,7 +93,7 @@ class Dispatch:
             readout = self.window_readout()
             bias = 2 if len(self.call.operands) == 3 else None
             return [structured.Product((0, 1), readout.scale, readout.relu, bias)]
-        return structured.projections(self.call, block=self.block, attributes=self.attributes, scaled_only=False)
+        return structured.projections(self.block, self.attributes)
 
 
 def function_names(module):
@@ -253,31 +253,6 @@ def supports_device_scope(op, entry, *, inputs=None, results=None, tensor_loops=
             and loop_scope.pure_host_loop(loop, candidate=op, entry=entry, outputs=outputs))
 
 
-def adapt_tile_panel(module, design):
-    """Convert a validated ``merlin_iface`` tile panel to placed MLIR with the numerical lowering captures use."""
-    from xdsl.rewriter import Rewriter
-
-    from merlin.compiler.interface import verify as verify_interface
-    from merlin.compiler.interface.tiles import REUSE as INTERFACE_REUSE, TILE
-
-    if UNITS in module.attributes:
-        verify(module, [design])
-        return module
-    verify_interface(module, [design])
-    entry = ir.entry_function(module)
-    for operation in list(entry.body.block.ops):
-        if ir.op_name(operation) == TILE:
-            pins = {key: operation.attributes[key] for key in PINS}
-            call = insert_tile(module, design, pins["mapping"].data, operation.operands, operation.results[0].type, pins)
-            Rewriter.replace_op(operation, call)
-    module.attributes.pop("merlin_iface.program")
-    module.attributes[UNITS] = module.attributes.pop("merlin_iface.units")
-    if (reuse := module.attributes.pop(INTERFACE_REUSE, None)) is not None:
-        module.attributes[REUSE] = reuse
-    verify(module, [design])
-    return module
-
-
 def tile_calls(rows):
     return {row.call: row.attributes for row in rows if row.attributes.get("kind") == builtin.StringAttr("tile")}
 
@@ -291,8 +266,6 @@ def verify(module, designs=None, *, tiles=None):
         not isinstance(attr, builtin.StringAttr) or not is_sha256(attr.data) for attr in units.data.values()
     ):
         raise InterfaceError("placed MLIR requires a pinned design table")
-    if any(ir.op_name(op).startswith("merlin_iface.") for op in module.walk()):
-        raise InterfaceError("placed MLIR cannot contain merlin_iface operations")
     selected = {design.name: design for design in designs or ()}
     if designs is not None and any(name not in selected or attr != builtin.StringAttr(selected[name].sha256)
                                    for name, attr in units.data.items()):
@@ -356,7 +329,8 @@ def verify(module, designs=None, *, tiles=None):
     if tiles is not None and ([[attrs[key].data for key in PINS] for attrs in placed.values()]
                   != [[row[key] for key in PINS] for row in tiles if row["placement"] != "host"]):
         raise InterfaceError("placed tiles differ from the source tiles")
-    verify_reuse(module, designs, placed=placed, attribute=REUSE)
+    if REUSE in module.attributes:
+        verify_reuse(module, designs, placed)
     try:
         ir.verify(module)
     except VerifyException as exc:

@@ -62,7 +62,7 @@ def graph(m, *, branches=2, chain=False, shared=True, merge=False):
 
 def lower(text, model):
     plan = {"schema": "merlin.plan", "placement": {"automatic": {"platform": model}}}
-    result = lower_prepared(FrontendProgram.from_prepared_ir("forward", text), [DESIGN], plan, outlined=True)
+    result = lower_prepared(FrontendProgram.from_prepared_ir("forward", text), [DESIGN], plan)
     source = ir.parse(text)
     rng = np.random.default_rng(42)
     args = [rng.integers(-5, 6, size=v.type.get_shape(), dtype=np.int8)

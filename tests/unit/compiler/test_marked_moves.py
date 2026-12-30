@@ -96,7 +96,7 @@ def lower(module, design, plan=None, accepts=("dispatch_move", "dispatch_element
             SimpleNamespace(index=n, name=f"a{n}", kind=kind) for n, kind in enumerate(kinds)]))
     capability = SimpleNamespace(accepts=accepts, dispatch_schedules=())
     return lower_prepared(source, [design], {"schema": "merlin.plan", "placement": {"automatic": {}} | (plan or {})},
-                          outlined=True, supports_region=lambda region: forms.supports_region(capability, region))
+                          supports_region=lambda region: forms.supports_region(capability, region))
 
 
 def draws(shapes=((32, 32), (32, 32))):

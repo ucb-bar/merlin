@@ -89,7 +89,7 @@ def test_the_placed_product_preserves_typed_frontend_provenance():
     from merlin.oot.grading.probe import matmul_program
 
     prepared = FrontendProgram.from_prepared_ir("forward", matmul_program(17, 20, 16))
-    source = lower_prepared(prepared, [GEMMINI], {"schema": "merlin.plan"}, outlined=True)
+    source = lower_prepared(prepared, [GEMMINI], {"schema": "merlin.plan"})
     dispatch, = dispatches(ir.parse(source.text))
     product = dispatch.function.body.block.last_op.operands[0].owner
     initializer = product.outputs[0].owner

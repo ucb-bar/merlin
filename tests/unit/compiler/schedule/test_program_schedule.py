@@ -96,7 +96,7 @@ def test_same_typed_results_keep_ssa_identity_through_host_uses_and_repeated_ret
 
 @pytest.mark.parametrize(("spec", "mapping"), tuple(tile_mappings()))
 def test_program_schedule_binds_declared_targets_and_refuses_stale_payload(spec, mapping):
-    source = tile_program(spec, mapping, outlined=True)
+    source = tile_program(spec, mapping)
     module = ir.parse(source)
     schedule = program.build(module)
     step, = schedule.record()["steps"]
@@ -361,7 +361,7 @@ def test_loop_placement_declines_tensor_paths(old, new):
 
 @pytest.mark.parametrize("reference", ["nested call", "duplicate conditional", "function value"])
 def test_placed_functions_cannot_escape_the_scheduled_entry_call(reference):
-    source = tile_program(GEMMINI, "matmul", outlined=True)
+    source = tile_program(GEMMINI, "matmul")
     placed = PlacedProgram(source, GEMMINI)
     module = ir.parse(source)
     entry = ir.entry_function(module).body.block

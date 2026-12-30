@@ -1,10 +1,9 @@
-"""Make each placed region a ``merlin_iface.dispatch`` and record what crosses the boundary.
+"""Make each placed region a private function and a call, and record what crosses the boundary.
 
-A region's operations are replaced at a verified insertion point by one dispatch
+A region's operations are replaced at a verified insertion point by one call
 whose operands are the values the region reads (activations, stored weights, a bias) and
-whose results are the values the rest of the program reads. Its body states the region's
-computation in standard MLIR for opt-in window and scaled projection dispatches, or
-in ``merlin_iface`` operations for the original format. Everything else stays on the host.
+whose results are the values the rest of the program reads. The function states the region's
+computation in standard MLIR. Everything else stays on the host.
 
 A region is outlined only when that is exact as a program transformation: none of its
 intermediate values is read outside it, and every reader of its results comes after it. A
@@ -24,8 +23,6 @@ from xdsl.dialects.builtin import (
     DenseIntOrFPElementsAttr,
     DictionaryAttr,
     Float32Type,
-    FloatAttr,
-    IntegerType,
     StringAttr,
     TensorType,
     i64,
@@ -33,9 +30,6 @@ from xdsl.dialects.builtin import (
 from xdsl.ir import Block, BlockArgument, Operation, Region
 from xdsl.rewriter import InsertPoint, Rewriter
 
-from merlin.compiler.frontend import ir
-from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, YIELD, op_name
-from merlin.compiler.interface.window import attributes as window_attributes
 from merlin.compiler.normalize.canonical import eliminate_dead
 from merlin.contracts.numerics.readout import GroupedScale
 
@@ -48,16 +42,6 @@ PACKING = {"row_stack", "column_stack", "batch_products", "row_batches"}
 
 class OutlineError(ValueError):
     """A placed region whose outlining would not be exact."""
-
-
-_CONTEXT = None
-
-
-def _op(name: str, **fields: Any) -> Operation:
-    global _CONTEXT
-    if _CONTEXT is None:
-        _CONTEXT = ir.context()
-    return _CONTEXT.get_op(name).create(**fields)
 
 
 def _strings(values: list[str]) -> ArrayAttr:
@@ -113,35 +97,6 @@ def _attributes(unit, region, sites, operands, kinds):
     return attrs
 
 
-def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, output_types, kinds, *, convolution=None) -> Operation:
-    operands: list[Any] = []
-    for value in (v for p in products for v in p[:3] if v is not None):
-        if all(value is not o for o in operands):
-            operands.append(value)
-    block = Block(arg_types=[v.type for v in operands])
-    inner = {id(v): a for v, a in zip(operands, block.args, strict=True)}
-    compute, geometry = (MATMUL, {}) if convolution is None else (CONV2D, window_attributes(convolution))
-    yielded = []
-    for (lhs, rhs, bias, epilogue, scale, anchor), output_type in zip(products, output_types, strict=True):
-        acc_type = _with_element(output_type, "i32")
-        args = [inner[id(lhs)], inner[id(rhs)]] + ([inner[id(bias)]] if bias is not None else [])
-        accumulator = _op(compute, operands=args, result_types=[acc_type], attributes=geometry)
-        attributes: dict[str, Any] = {"epilogue": _strings(epilogue)}
-        if scale is not None:
-            if not isinstance(scale, float):
-                raise OutlineError("one scale per output group requires a placed function")
-            attributes["scale"] = FloatAttr(scale, Float32Type())
-        if anchor is not None:
-            attributes[ANCHOR] = anchor
-        commit = _op(COMMIT, operands=[accumulator.results[0]], result_types=[output_type], attributes=attributes)
-        block.add_ops([accumulator, commit])
-        yielded.append(commit.results[0])
-    block.add_op(_op(YIELD, operands=yielded))
-    return _op(DISPATCH, operands=operands, result_types=output_types,
-               attributes=_attributes(unit, region, sites, operands, kinds),
-               regions=[Region(block)])
-
-
 def _window_view(result, output, convolution, point):
     """View positions by filters as the NHWC or NCHW image that ``output`` was."""
     from xdsl.dialects.builtin import IntegerAttr
@@ -176,25 +131,17 @@ def _column_constant(value):
     return constant
 
 
-def _structured_dispatch(unit, region, sites, products, outputs, result_types, members, kinds, convolution, *,
-                         module=None, names=None):
+def _dispatch(module, unit, region, sites, products, outputs, result_types, members, kinds, convolution, names):
     from merlin.compiler.interface.structured import canonicalize_projection_exits, window_body
     from merlin.compiler.normalize.canonical import eliminate_dead_block, pure
+    from merlin.compiler.placement.outlined import insert
 
     operands = list(dict.fromkeys(v for product in products for v in product[:3] if v is not None))
     block = Block(arg_types=[v.type for v in operands])
     attrs = _attributes(unit, region, sites, operands, kinds)
-
-    def end(values):
-        if module is not None:
-            from xdsl.dialects.func import ReturnOp
-
-            return ReturnOp(*values)
-        return _op(YIELD, operands=values)
-
     if convolution is not None:
         *_, epilogue, scale, _ = products[0]
-        attrs["window"] = window_body(block, convolution, end, rectified="relu" in epilogue, scale=scale)
+        attrs["window"] = window_body(block, convolution, rectified="relu" in epilogue, scale=scale)
     else:
         mapper = dict(zip(operands, block.args, strict=True))
         selected = set(members)
@@ -214,27 +161,24 @@ def _structured_dispatch(unit, region, sites, products, outputs, result_types, m
                     }:
                         clone(owner)
                     else:
-                        raise OutlineError(f"{sites}: structured projection has an unexpected captured operand")
+                        raise OutlineError(f"{sites}: the projection has an unexpected captured operand")
             block.add_op(op.clone(mapper))
 
         for member in members:
             if any(value not in mapper for value in member.results):
                 clone(member)
-        block.add_op(end([mapper[value] for value in outputs]))
+        block.add_op(func.ReturnOp(*(mapper[value] for value in outputs)))
         if any(product[4] == 1.0 for product in products):
             canonicalize_projection_exits(block)
             eliminate_dead_block(block, pure)
-    if module is not None:
-        from merlin.compiler.placement.outlined import insert
-
-        return insert(module, operands, result_types, Region(block), attrs, names=names)
-    attrs["body"] = StringAttr("structured")
-    return _op(DISPATCH, operands=operands, result_types=result_types,
-               attributes=attrs, regions=[Region(block)])
+    return insert(module, operands, result_types, Region(block), attrs, names=names)
 
 
-def _group_products(unit, region, sites, products, outputs, kinds, point, *, module=None, names=None):
+def _group_products(module, unit, region, sites, products, outputs, kinds, point, names):
     from xdsl.dialects.builtin import IntegerAttr
+
+    from merlin.compiler.interface.structured import relu, scaled_readout, signed_dot
+    from merlin.compiler.placement.outlined import insert as define_dispatch
 
     def insert(op):
         Rewriter.insert_op(op, point)
@@ -272,24 +216,16 @@ def _group_products(unit, region, sites, products, outputs, kinds, point, *, mod
     rhs = pack(weights, int(columns)) if batched or columns else weights[0]
     output_shape = (*lhs.type.get_shape()[:-1], rhs.type.get_shape()[-1])
     output_type = TensorType(outputs[0].type.element_type, output_shape)
-    if module is None:
-        dispatch = _dispatch(unit, region, sites, [[lhs, rhs, None, epilogue, scale, None]], [output_type], kinds)
-    else:
-        from xdsl.dialects.func import ReturnOp
-
-        from merlin.compiler.interface.structured import relu, scaled_readout, signed_dot
-        from merlin.compiler.placement.outlined import insert as define_dispatch
-
-        operands = [lhs, rhs]
-        block = Block(arg_types=[value.type for value in operands])
-        result = signed_dot(block, *block.args)
-        if "relu" in epilogue:
-            result = relu(block, result)
-        if scale is not None:
-            result = scaled_readout(block, result, scale)
-        block.add_op(ReturnOp(result))
-        dispatch = define_dispatch(module, operands, [output_type], Region(block),
-                                   _attributes(unit, region, sites, operands, kinds), names=names)
+    operands = [lhs, rhs]
+    block = Block(arg_types=[value.type for value in operands])
+    result = signed_dot(block, *block.args)
+    if "relu" in epilogue:
+        result = relu(block, result)
+    if scale is not None:
+        result = scaled_readout(block, result, scale)
+    block.add_op(func.ReturnOp(result))
+    dispatch = define_dispatch(module, operands, [output_type], Region(block),
+                               _attributes(unit, region, sites, operands, kinds), names=names)
     flat = insert(dispatch)
     if batched:
         flat_type = TensorType(output_type.element_type, (batch*output_shape[1], output_shape[2]))
@@ -303,10 +239,6 @@ def _group_products(unit, region, sites, products, outputs, kinds, point, *, mod
                                                                           size)))
         offset += size[int(columns)]
     return dispatch, results
-
-
-def _with_element(value_type: Any, element: str) -> Any:
-    return TensorType(IntegerType(int(element[1:])), value_type.get_shape())
 
 
 def _argument_index(value: Any) -> int | None:
@@ -332,14 +264,16 @@ def _elementwise_dispatch(module, unit, region, sites, members, positions, names
 
 
 def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], kinds: dict[int, str],
-            *, structured=False, module=None, block=None, trace_origins=False) -> list[Operation]:
-    """Replace every placed region of ``function`` by a dispatch; returns the dispatches in program order.
+            *, module, block=None, trace_origins=False) -> list[Operation]:
+    """Replace every placed region of ``function`` by a call to a new private function of ``module``.
+
+    Returns the calls in program order.
 
     ``placed`` holds (unit, region, site names), with region op indices into the function's
     top-level operations as they are now; ``kinds`` maps an argument index to its bundle kind.
     ``trace_origins`` says that a setup operation names every site that shares it.
     """
-    from merlin.compiler.placement.outlined import function_names
+    from merlin.compiler.placement.outlined import PLACEMENT, dispatches as placed_calls, function_names
 
     entry = function.body.block
     block = entry if block is None else block
@@ -349,8 +283,6 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     def computation(region):
         if not region["parameters"].keys() & {"elementwise", "moves"} and region.get("kind") != "region":
             return contraction_boundary(ops, region)
-        if module is None:
-            raise OutlineError("elementwise, move and region dispatches require the placed-function representation")
         members = [ops[index] for index in region["ops"]]
         if "moves" in region["parameters"]:
             from merlin.compiler.discovery.moves import marked_outputs
@@ -383,7 +315,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                 if any(position[_top(r, block)] < position[anchor] for r in outside):
                     raise OutlineError(f"{sites}: a result is read before the dispatch insertion point")
         plans.append((unit, region, sites, anchor))
-    names = None if module is None else function_names(module)
+    names = function_names(module)
     dispatches = []
     for unit, region, sites, anchor in plans:
         # Earlier dispatches may have replaced inputs of this region.
@@ -411,8 +343,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
         elif region["parameters"].keys() & PACKING:
-            dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module,
-                                                  names=names)
+            dispatch, results = _group_products(module, unit, region, sites, products, outputs, kinds, point, names)
         else:
             convolution = None
             if "direct_convolution" in region["parameters"]:
@@ -431,19 +362,8 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                 # A device writes positions by filters; the host views them as the image it had.
                 positions = convolution.window.input_shape[0] * prod(convolution.window.output_spatial)
                 types = [TensorType(types[0].element_type, (positions, convolution.filters))]
-            params = region["parameters"]
-            window_body = convolution is not None and (
-                module is not None or not params.keys() & {"bias_argument", "scale", "relu"})
-            projection_body = convolution is None and (
-                module is not None or "scale" in params and "bias_argument" not in params
-            )
-            if (structured or module is not None) and (window_body or projection_body):
-                dispatch = _structured_dispatch(unit, region, sites, products, outputs, types, members, kinds,
-                                                convolution, module=module, names=names)
-            else:
-                if module is not None:
-                    raise OutlineError(f"{sites}: placed functions do not yet support this dispatch form")
-                dispatch = _dispatch(unit, region, sites, products, types, kinds, convolution=convolution)
+            dispatch = _dispatch(module, unit, region, sites, products, outputs, types, members, kinds, convolution,
+                                 names)
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
             if types != [output.type for output in outputs]:
@@ -456,13 +376,9 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
         dispatches.append(dispatch)
     if block is entry:
         eliminate_dead(function)
-    attrs = {dispatch: dispatch.attributes for dispatch in dispatches}
-    definitions, boundaries = {}, tuple(map(StringAttr, ("elementwise", "move", "region")))
-    if module is not None:
-        from merlin.compiler.placement.outlined import PLACEMENT, dispatches as outlined_dispatches
-
-        definitions = {row.call: row.function for row in outlined_dispatches(module)}
-        attrs = {call: dict(definition.attributes[PLACEMENT].data) for call, definition in definitions.items()}
+    boundaries = tuple(map(StringAttr, ("elementwise", "move", "region")))
+    definitions = {row.call: row.function for row in placed_calls(module)}
+    attrs = {call: dict(definition.attributes[PLACEMENT].data) for call, definition in definitions.items()}
     for dispatch, attributes in attrs.items():
         if attributes.get("kind") in boundaries:
             continue
@@ -472,8 +388,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                                        and attrs[use.operation].get("kind") not in boundaries
                                        for use in result.uses)]
         attributes["resident_results"] = DenseArrayBase.from_list(i64, kept)
-        if module is not None:
-            definitions[dispatch].attributes[PLACEMENT] = DictionaryAttr(attributes)
+        definitions[dispatch].attributes[PLACEMENT] = DictionaryAttr(attributes)
     return dispatches
 
 
@@ -483,10 +398,4 @@ def _top(op: Any, block: Block) -> Any:
     return op
 
 
-def stamp(module: Any, program: str, units: dict[str, str]) -> None:
-    """The module attributes of a ``merlin_iface`` module."""
-    module.attributes["merlin_iface.program"] = StringAttr(program)
-    module.attributes["merlin_iface.units"] = DictionaryAttr({u: StringAttr(s) for u, s in units.items()})
-
-
-__all__ = ["OutlineError", "outline", "stamp"]
+__all__ = ["OutlineError", "outline"]

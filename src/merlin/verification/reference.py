@@ -1079,10 +1079,6 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
         return [_dequantize_per_tensor(op, env)]
     if name == "builtin.unregistered" and op.op_name.data == "quant_ext.dequantize_per_channel":
         return [_dequantize_per_channel(op, env)]
-    if name == "builtin.unregistered" and op.op_name.data == "merlin_iface.dispatch":
-        from merlin.verification.interface import evaluate_dispatch
-
-        return evaluate_dispatch(op, env)
     if name == "linalg.generic":
         return _generic(op, env)
     if name == "linalg.reduce":
@@ -1394,8 +1390,6 @@ def without_products(module, arguments):
     and the entire downstream numerical program. Unknown operations keep their normal
     semantics. A program with no observable recognized product gives no evidence.
     """
-    from merlin.verification.interface import evaluate_dispatch
-
     def intervene(op, env):
         if op.name == "linalg.matmul":
             return [env[id(op.operands[2])]]
@@ -1403,8 +1397,6 @@ def without_products(module, arguments):
                 and any(str(i.data) == "reduction" for i in op.iterator_types.data)
                 and _contraction(op.body.blocks[0]) is not None):
             return [env[id(op.outputs[0])]]
-        if op.name == "builtin.unregistered" and op.op_name.data == "merlin_iface.dispatch":
-            return evaluate_dispatch(op, env, suppress_products=True)
         return None
 
     return evaluate(module, arguments, evaluate_bound=intervene)

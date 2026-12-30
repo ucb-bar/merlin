@@ -32,7 +32,7 @@ def test_rolling_cli_checks_the_saved_plan_and_actual_payload(tmp_path, capsys):
     program = conv_program({"c": 16, "f": 19, "kernel": 3, "stride": 2, "h": 7, "w": 9})
     prepared = FrontendProgram.from_prepared_ir("forward", program)
     policy = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    lowered = lower_prepared(prepared, [design], policy, outlined=True)
+    lowered = lower_prepared(prepared, [design], policy)
     dispatch, = outlined.dispatches(ir.parse(lowered.text))
     window = dispatch.window().window
     plan = propose_rolling_window(window, AddressWindow("scratchpad", 0, 8192), slots=5,
@@ -91,7 +91,7 @@ def test_admission_uses_the_placed_window_and_declared_storage(tmp_path, monkeyp
     program = conv_program({"c": 16, "f": 19, "kernel": 3, "stride": 2, "h": 7, "w": 9})
     prepared = FrontendProgram.from_prepared_ir("forward", program)
     policy = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    lowered = lower_prepared(prepared, [design], policy, outlined=True)
+    lowered = lower_prepared(prepared, [design], policy)
     dispatch, = outlined.dispatches(ir.parse(lowered.text))
     memory = {"bytes": 8192, "address_unit": {"bytes": 16}}
     other = SimpleNamespace(name="other_array", software={

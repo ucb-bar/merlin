@@ -53,7 +53,7 @@ def anchored_words(activation, weight, seed=None, *, m, n, k):
 
 def _evaluate(designs, signatures, op, env):
     name = op.op_name.data if op.name == "builtin.unregistered" else op.name
-    if name not in ("m2m_contract.tile", "merlin_iface.tile"):
+    if name != "m2m_contract.tile":
         return None
     unit, mapping = (op.attributes[name].data for name in ("unit", "mapping"))
     design = designs.get(unit)

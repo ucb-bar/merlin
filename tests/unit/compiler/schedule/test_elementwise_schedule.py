@@ -105,7 +105,7 @@ def test_truncating_add_preserves_both_inputs_and_rounds_in_f32(binary_spec, bro
     body.body.block.add_ops([empty, add, func.ReturnOp(*add.results)])
     source = FrontendProgram.from_prepared_ir("sum", ir.print_generic(builtin.ModuleOp([body])))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    placed = lower_prepared(source, [binary_spec], plan, outlined=True)
+    placed = lower_prepared(source, [binary_spec], plan)
     module = ir.parse(placed.text)
     dispatch, = outlined.dispatches(module)
     assert tuple(dispatch.call.operand_types) == (tile, rhs)
@@ -193,7 +193,7 @@ def test_only_a_lane_that_the_design_declares_is_placed(name, change):
         entry = func.FuncOp("forward", function.function_type, function.body.clone())
         source = FrontendProgram.from_prepared_ir(name, ir.print_generic(builtin.ModuleOp([entry])))
         for chosen, placed in ((author, [name]), (unit, [])):
-            lowered = ir.parse(lower_prepared(source, [chosen], plan, outlined=True).text)
+            lowered = ir.parse(lower_prepared(source, [chosen], plan).text)
             assert [dispatch.mapping for dispatch in outlined.dispatches(lowered)] == placed
         # Naming the design does not make the lane one of its own.
         module.attributes[outlined.UNITS] = builtin.DictionaryAttr({unit.name: builtin.StringAttr(unit.sha256)})
@@ -267,7 +267,7 @@ def test_a_placed_plain_scale_returns_the_nan_of_its_design(widened):
     plain = builtin.ModuleOp([entry])
     source = FrontendProgram.from_prepared_ir("scale", ir.print_generic(plain))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    module = ir.parse(lower_prepared(source, [design], plan, outlined=True).text)
+    module = ir.parse(lower_prepared(source, [design], plan).text)
     dispatch, = outlined.dispatches(module)
     lane = dispatch.elementwise()
     assert (dispatch.mapping, lane.nan, lane.immediate_bits, lane.immediate_index) == ("scale", 0x7fc0, 0x4000, 1)
@@ -334,7 +334,7 @@ def test_placed_setup_does_not_name_the_sites_that_share_it():
         op.attributes["prov.original_sites"] = builtin.ArrayAttr([builtin.StringAttr(sites[i // 2])])
     plan = {"schema": "merlin.plan", "placement": {"sites": {sites[1]: "host"}, "trace_origins": True}}
     source = FrontendProgram.from_prepared_ir("chain", ir.print_generic(module))
-    lowered = ir.parse(lower_prepared(source, [load_design(ATLAS)], plan, outlined=True).text)
+    lowered = ir.parse(lower_prepared(source, [load_design(ATLAS)], plan).text)
 
     def named(ops):
         return [(op.name, [site.data for site in op.attributes.get("prov.original_sites", ())])
@@ -799,7 +799,8 @@ def test_bound_tiles_join_connected_groups_with_lane_calls():
 
 
 def test_tile_groups_repeat_shared_weights_keep_seeds_private_and_refuse_residency():
-    from merlin.compiler.interface.tiles import SOURCE, TILE, reference_recipe, tile_op, tile_program
+    from merlin.compiler.interface.tiles import reference_recipe
+    from tests.tile_programs import source_program, source_tile
 
     def continued(tile, lane, x, w1, w2, seed):
         return [tile("mxu1_matmul", w2, w1, tile("mxu1_matmul", x, w1, seed))]
@@ -809,14 +810,14 @@ def test_tile_groups_repeat_shared_weights_keep_seeds_private_and_refuse_residen
     assert (group.inputs, group.outputs, group.omitted) == ((0, 1, 3, 2, 1), (5,), (4,))
 
     mapping = "mxu0_matmul"
-    module = ir.parse(tile_program(design, mapping))
+    module = ir.parse(source_program(design, mapping))
     block = ir.entry_function(module).body.block
     first, end = block.ops
-    block.insert_op_before(second := tile_op(design, mapping, block.args), end)
+    block.insert_op_before(second := source_tile(design, mapping, block.args), end)
     block.erase_op(end)
     block.add_op(func.ReturnOp(first.results[0], second.results[0]))
     ir.entry_function(module).update_function_type()
-    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {"residency": ["retain_weight"]}}}
     lowered = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping))
     assert lowered.program_schedule.record()["residency_requests"][0]["kind"] == "retain_weight"
@@ -856,7 +857,7 @@ def test_automatic_elementwise_placement_has_host_fallback(spec):
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
     capability = SimpleNamespace(accepts=("dispatch_elementwise",), dispatch_schedules=())
     supports = lambda region: forms.supports_region(capability, region)
-    selected = lower_prepared(source, [spec], plan, outlined=True, supports_region=supports)
+    selected = lower_prepared(source, [spec], plan, supports_region=supports)
     steps = selected.program_schedule.record()["steps"]
     assert len(steps) == 2 and steps[0]["outputs"] == steps[1]["inputs"]
     assert all(step["completion"] == "host" and not step["eligible_results"] for step in steps)
@@ -865,7 +866,7 @@ def test_automatic_elementwise_placement_has_host_fallback(spec):
     assert len(selected.dispatch_search["selected_edges"]) == 1
 
     capability.accepts = ("dispatch",)
-    host = lower_prepared(source, [spec], plan, outlined=True, supports_region=supports)
+    host = lower_prepared(source, [spec], plan, supports_region=supports)
     assert not host.program_schedule.dispatch_symbols
     assert [row["site"] for row in host.placement["sites"]] == [row["site"] for row in placement]
     blocked = [row for row in host.dispatch_search["refusals"] if row["code"] == "backend_capability"]
@@ -883,10 +884,10 @@ def test_automatic_elementwise_placement_has_host_fallback(spec):
     assert lanes and all(op["placement"] == "host_by_choice" for op in lanes)
     oversized = lower_prepared(_unplaced_chain(spec, 64), [replace(spec, software=spec.software | {
         "elementwise_mappings": {"vpu_scalar": spec.software["elementwise_mappings"]["vpu_scalar"] | {"max_rows": 63}},
-    })], plan, outlined=True)
+    })], plan)
     assert not oversized.program_schedule.dispatch_symbols
     pinned = {"schema": "merlin.plan", "placement": {"sites": {placement[0]["site"]: "host"}}}
-    alternate = lower_prepared(source, [spec], pinned, outlined=True)
+    alternate = lower_prepared(source, [spec], pinned)
     assert len(alternate.program_schedule.dispatch_symbols) == 1
     inputs = np.linspace(-1, 1, 136, dtype=np.float32).reshape(17, 8).astype(storage_dtype("bf16"))
     expected, = evaluate(source.module, [inputs])
@@ -1156,7 +1157,7 @@ def test_a_sum_is_outlined_before_fusion_and_bound_in_the_layout_its_operands_sh
     }} }}"""
     design = load_design(GEMMINI)
     lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
-                             supports_region=lambda region: region.get("kind") != "region", outlined=True)
+                             supports_region=lambda region: region.get("kind") != "region")
     placed = PlacedProgram(lowered.text, design)
     contract, = placed.contracts()
     assert contract["elementwise"] == {"operation": "saturating_sum", "offset": 0, "shape": (1, 3, 4, 5), "relu": False}
@@ -1255,7 +1256,7 @@ def test_a_pool_captured_on_widened_integers_becomes_a_dispatch(transpose):
             return %out : tensor<1x3x3x2xi8>""")
     plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"}] if transpose else []}
     lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design], plan,
-                             supports_region=lambda region: region.get("kind") != "region", outlined=True)
+                             supports_region=lambda region: region.get("kind") != "region")
     if transpose:
         decision, = lowered.record["transforms"]
         assert decision["status"] == "declined" and decision["lost_routes"] == {"max_pool": 1}
@@ -1315,7 +1316,7 @@ def test_live_pack_alone_is_placed_counted_and_exact():
     assert [(row["kind"], row["placed"]) for row in lowered.placement["sites"]] == [("elementwise", design.name)] * 2
     placed = ir.parse(lowered.text)
     assert [row.mapping for row in outlined.dispatches(placed)] == ["peak_exponent", "pack_scaled"]
-    refused = lower_prepared(source, [design], {"schema": "merlin.plan", "placement": {"automatic": {}}}, outlined=True,
+    refused = lower_prepared(source, [design], {"schema": "merlin.plan", "placement": {"automatic": {}}},
                              supports_region=lambda region: False)
     assert refused.placement["dispatches"] == 0
 
@@ -1562,7 +1563,7 @@ def _place(source, design):
     from types import SimpleNamespace
 
     capability = SimpleNamespace(accepts=("dispatch_elementwise",), dispatch_schedules=())
-    return lower_prepared(source, [design], {"schema": "merlin.plan", "placement": {"automatic": {}}}, outlined=True,
+    return lower_prepared(source, [design], {"schema": "merlin.plan", "placement": {"automatic": {}}},
                           supports_region=lambda region: forms.supports_region(capability, region))
 
 

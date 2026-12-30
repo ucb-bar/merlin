@@ -62,7 +62,7 @@ def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_pa
         if mapping == "mxu0_matmul":
             data[0][0] = 0
             data[2][0, 0] = 0x8000
-    text = tile_program(design, mapping, seeded=seeded, outlined=True)
+    text = tile_program(design, mapping, seeded=seeded)
     module = ir.parse(text)
     args = ir.entry_function(module).args
     values = [value.view(reference.storage_dtype(str(arg.type.element_type)))
@@ -116,7 +116,7 @@ def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeyp
         assert candidate == repo and design.name == "gemmini"
         return SimpleNamespace(
             validate=validate,
-            proof_input=lambda design: tile_program(design, "matmul", outlined=True),
+            proof_input=lambda design: tile_program(design, "matmul"),
         )
 
     monkeypatch.setattr(translation_validation, "evaluator", evaluator)
@@ -138,7 +138,7 @@ def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path
         assert "raise NotImplementedError" in (repo / stage.path / "__init__.py").read_text()
 
     source = tmp_path / "input.mlir"
-    source.write_text(tile_program(design, manifest.tile_mappings[0], outlined=True))
+    source.write_text(tile_program(design, manifest.tile_mappings[0]))
     with raises(RuntimeError, contains="not implemented yet"):
         compile(repo, source, tmp_path / "empty")
 
@@ -164,7 +164,7 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
             {"name": "check-tile", "module": "check_tile", "after": "tile"},
         ],
     }))
-    signature = ir.entry_function(ir.parse(tile_program(design, mapping, outlined=True))).function_type
+    signature = ir.entry_function(ir.parse(tile_program(design, mapping))).function_type
     lhs, rhs = signature.inputs
     block = Block(arg_types=[lhs, lhs, rhs])
     function = func.FuncOp("forward", ([lhs, lhs, rhs], [*signature.outputs, *signature.outputs]), Region(block))
@@ -172,9 +172,9 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
     tiles = [placed_tile(module, design, mapping, (arg, block.args[2])) for arg in block.args[:2]]
     block.add_ops([*tiles, func.ReturnOp(*(tile.results[0] for tile in tiles))])
     outlined.stamp(module, {target: design.sha256})
-    options = reuse_options(function, [design], "shared_rhs", placed=outlined.tile_calls(outlined.dispatches(module)))
+    options = reuse_options(function, [design], "shared_rhs")
     assert len(options) == 1
-    select_reuse(module, options, [options[0]["id"]], attribute=outlined.REUSE)
+    select_reuse(module, options, [options[0]["id"]])
     source = tmp_path / "interface.mlir"
     selected = ir.print_generic(module)
     source.write_text(selected)
@@ -231,7 +231,7 @@ def test_generated_driver_preserves_a_seeded_partial(tmp_path, mapping):
     design = load_design(view)
     repo = tmp_path / "oot"
     create(repo, target=design.name, flavor="xdsl", levels=None, design=view, input="merlin.placed")
-    signature = ir.entry_function(ir.parse(tile_program(design, mapping, outlined=True))).function_type
+    signature = ir.entry_function(ir.parse(tile_program(design, mapping))).function_type
     lhs, rhs = signature.inputs
     block = Block(arg_types=[lhs, rhs, lhs, rhs])
     entry = func.FuncOp("forward", ([lhs, rhs, lhs, rhs], signature.outputs), Region(block))
@@ -240,9 +240,9 @@ def test_generated_driver_preserves_a_seeded_partial(tmp_path, mapping):
     following = placed_tile(module, design, mapping, [*block.args[2:], first.results[0]])
     block.add_ops([first, following, func.ReturnOp(*following.results)])
     outlined.stamp(module, {design.name: design.sha256})
-    edge, = reuse_options(entry, [design], "continuation", placed=outlined.tile_calls(outlined.dispatches(module)))
+    edge, = reuse_options(entry, [design], "continuation")
     assert edge["kind"] == "retain_rounded_partial"
-    select_reuse(module, [edge], [edge["id"]], attribute=outlined.REUSE)
+    select_reuse(module, [edge], [edge["id"]])
     source = tmp_path / "interface.mlir"
     source.write_text(ir.print_generic(module))
     output = tmp_path / "converted"

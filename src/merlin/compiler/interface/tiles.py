@@ -1,4 +1,4 @@
-"""Typed interface for an explicitly bound, target-defined reduction instruction.
+"""Typed boundary of an explicitly bound, target-defined reduction instruction.
 
 The source operation already calls the selected numerical contract. Ordinary
 framework matrix products require a separate precision decision before export.
@@ -8,15 +8,14 @@ from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
 from merlin.common.digest import canonical_sha256, is_sha256
+from merlin.common.placed_ir import REUSE
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError
 
 SOURCE = "m2m_contract.tile"
-TILE = "merlin_iface.tile"
 PINS = ("unit", "mapping", "design_sha256", "contract_sha256")
 RECIPE = "merlin.oot.tile_recipe.v1"
 RECIPE_SET = "merlin.oot.tile_recipe_set.v1"
-REUSE = "merlin_iface.tile_reuse"
 REUSE_FIELDS = ("id", "kind", "producer", "consumer", "unit", "mapping")
 REUSE_INDICES = ("producer", "consumer")
 REUSE_KINDS = ("retain_weight", "retain_rounded_partial")
@@ -113,7 +112,7 @@ def recipe_members(recipe):
 
 def verify_tile(op, design, *, attributes=None, expected=None):
     """Check one tile. ``expected`` holds the pins already computed in the caller's pass, by unit and mapping."""
-    if attributes is None and (ir.op_name(op) not in (SOURCE, TILE) or op.regions or op.successors):
+    if attributes is None and (ir.op_name(op) != SOURCE or op.regions or op.successors):
         raise InterfaceError("a bound tile has two operands, an optional seed and no regions or successors")
     if len(op.operands) not in (2, 3) or len(op.results) != 1:
         raise InterfaceError("a bound tile has two operands, an optional seed and one result")
@@ -134,45 +133,35 @@ def verify_tile(op, design, *, attributes=None, expected=None):
         raise InterfaceError(f"{mapping} tile expects {inputs} -> {output}")
 
 
-def tile_op(design, mapping, operands):
-    _, output = _types(design, mapping, len(operands) == 3)
-    op = ir.context().get_op(TILE).create(operands=operands, result_types=[output],
-            attributes={key: builtin.StringAttr(value) for key, value in _pins(design, mapping).items()})
-    verify_tile(op, design)
-    return op
-
-
-def tile_program(design, mapping, *, seeded=False, outlined=False):
-    from merlin.compiler.interface.materialize import stamp
+def tile_program(design, mapping, *, seeded=False):
+    """A placed program that computes one bound tile."""
+    from merlin.compiler.placement.outlined import insert_tile, stamp, verify
 
     inputs, output = _types(design, mapping, seeded)
     block = Block(arg_types=inputs)
-    attributes = {key: builtin.StringAttr(value) for key, value in _pins(design, mapping).items()}
+    pins = {key: builtin.StringAttr(value) for key, value in _pins(design, mapping).items()}
     module = builtin.ModuleOp([func.FuncOp("forward", (inputs, [output]), Region(block))])
-    if outlined:
-        from merlin.compiler.placement.outlined import UNITS, insert_tile, verify
-
-        module.attributes[UNITS] = builtin.DictionaryAttr({design.name: attributes["design_sha256"]})
-        op = insert_tile(module, design, mapping, block.args, output, attributes)
-    else:
-        op = tile_op(design, mapping, block.args)
-        stamp(module, "forward", {design.name: design.sha256})
-    block.add_ops((op, func.ReturnOp(op.results[0])))
-    module.verify()
-    if outlined:
-        verify(module, [design])
+    stamp(module, {design.name: design.sha256})
+    call = insert_tile(module, design, mapping, block.args, output, pins)
+    block.add_ops((call, func.ReturnOp(*call.results)))
+    verify(module, [design])
     return ir.print_generic(module)
 
 
-def reuse_candidates(function, designs, *, placed=None):
+def _placed_tiles(function):
+    """The attributes of every placed tile call in the module of ``function``."""
+    from merlin.compiler.placement.outlined import dispatches, tile_calls
+
+    return tile_calls(dispatches(function.parent_op()))
+
+
+def reuse_candidates(function, designs, placed):
     """Dataflow eligibility only. A physical backend still checks resource allocation and timing."""
     units = {d.name: d for d in designs}
     candidates = []
     last_weight, partials = None, {}
     prior_group = None
     site = 0
-    if placed is None:
-        placed = {op: op.attributes for op in function.body.block.ops if ir.op_name(op) == TILE}
     for op in function.body.block.ops:
         if op not in placed:
             # An unknown host operation or a different dispatch can clobber device state.
@@ -206,13 +195,13 @@ def reuse_candidates(function, designs, *, placed=None):
     return candidates
 
 
-def reuse_options(function, designs, program_key, *, placed=None):
+def reuse_options(function, designs, program_key):
     """Give each legal residency edge an identity tied to this exact program."""
     return [{"id": canonical_sha256([program_key, row]), **row}
-            for row in reuse_candidates(function, designs, placed=placed)]
+            for row in reuse_candidates(function, designs, _placed_tiles(function))]
 
 
-def select_reuse(module, options, selection, *, attribute=REUSE):
+def select_reuse(module, options, selection):
     """Record backend residency requests without changing the ordered tile computations."""
     from merlin.compiler.placement import PlacementError
 
@@ -222,7 +211,7 @@ def select_reuse(module, options, selection, *, attribute=REUSE):
         raise PlacementError("tile reuse selection references unknown or duplicate candidates")
     rows = [ids[key] for key in selection]
     if rows:
-        module.attributes[attribute] = builtin.ArrayAttr([
+        module.attributes[REUSE] = builtin.ArrayAttr([
             builtin.DictionaryAttr({
                 key: builtin.IntegerAttr(value, 64) if type(value) is int else builtin.StringAttr(value)
                 for key, value in row.items()
@@ -232,16 +221,11 @@ def select_reuse(module, options, selection, *, attribute=REUSE):
     return rows
 
 
-def verify_reuse(module, designs, *, placed=None, attribute=REUSE):
+def verify_reuse(module, designs, placed):
     """Recheck every explicit request against the selected design and actual SSA edges."""
-    if attribute not in module.attributes:
-        return
-    value = module.attributes[attribute]
+    value = module.attributes[REUSE]
     if not isinstance(value, builtin.ArrayAttr):
         raise InterfaceError("tile reuse requires an array of residency requests")
-    entry = ir.entry_function(module)
-    if placed is None:
-        placed = {op: op.attributes for op in entry.body.block.ops if ir.op_name(op) == TILE}
     tiles = list(placed)
     rows = []
     for row in value:
@@ -267,7 +251,7 @@ def verify_reuse(module, designs, *, placed=None, attribute=REUSE):
     if len({row["id"] for row in rows}) != len(rows) or any(not is_sha256(row["id"]) for row in rows):
         raise InterfaceError("tile reuse requests need distinct candidate IDs")
     if designs is not None:
-        legal = reuse_candidates(entry, designs, placed=placed)
+        legal = reuse_candidates(ir.entry_function(module), designs, placed)
         if any({key: row[key] for key in REUSE_FIELDS if key != "id"} not in legal for row in rows):
             raise InterfaceError("tile reuse request does not match a legal residency edge")
 
@@ -306,8 +290,8 @@ def verified_contract_values(module, designs, recipe):
     return verified_tile_values(module, designs, recipe) | verified_values(module, designs)
 
 
-def materialize_tiles(module, designs, recipe, *, host=(), device=None):
-    """Materialize verified recipe-bound computations in source occurrence order."""
+def materialize_tiles(module, designs, recipe, *, device, host=()):
+    """Materialize verified recipe-bound computations in source occurrence order. ``device`` makes each device call."""
     from merlin.compiler.interface import _check_tensor_body
     from merlin.compiler.placement.outlined import tile_region
 
@@ -325,8 +309,6 @@ def materialize_tiles(module, designs, recipe, *, host=(), device=None):
             values = dict(zip(block.args, op.operands, strict=True))
             replacement = [child.clone(value_mapper=values) for child in block.ops if child is not block.last_op]
             Rewriter.replace_op(op, replacement, [values[block.last_op.operands[0]]])
-        elif device is None:
-            Rewriter.replace_op(op, tile_op(design, mapping, op.operands))
         else:
             Rewriter.replace_op(op, device(module, design, mapping, op.operands, op.results[0].type,
                                            {key: builtin.StringAttr(value) for key, value in attrs.items()}))

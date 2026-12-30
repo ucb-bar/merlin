@@ -10,6 +10,7 @@ from xdsl.rewriter import Rewriter
 from merlin.compiler.discovery import discover
 from merlin.compiler.discovery.dispatch_proof import dispatch_certificate, dispatch_egraph, dispatch_evidence, prefix_certificate
 from merlin.compiler.frontend import ir
+from merlin.compiler.placement.outlined import PLACEMENT
 from merlin.contracts import load_design
 from merlin.testgen import generate_matmul
 
@@ -41,7 +42,7 @@ def test_integer_saturating_narrowing_matches_only_the_exact_readout(bound, scal
     assert [region_form(r) for r in found["regions"]] == (["dispatch", "dispatch_scale"] if scaled else ["dispatch"])
 
     placed = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
-                            {"schema": "merlin.plan"}, outlined=True)
+                            {"schema": "merlin.plan"})
     names = {op.name for op in ir.parse(placed.text).walk()}
     assert ("math.roundeven" in names) == scaled
     assert ("arith.trunci" in names) != scaled
@@ -81,8 +82,8 @@ def test_shared_products_and_partitions_have_source_bound_witnesses():
     assert symbols(representatives[entries[f"partition{singleton}"]]) == symbols(representatives[entries["region0"]])
     combined = report["partitions"].index([0, 1])
     _, symbol = symbols(representatives[entries[f"partition{combined}"]])
-    assert sum(ir.op_name(op) == "merlin_iface.dispatch" for op in representatives[symbol].walk()) == 2
-    assert '"merlin_iface.dispatch"' in graph
+    calls = [op.callee.root_reference.data for op in representatives[symbol].walk() if isinstance(op, func.CallOp)]
+    assert len(set(calls)) == 2 and all(PLACEMENT in representatives[name].attributes for name in calls)
     assert graph.count('"equivalence.graph"') == len(entries)
     assert before == ir.print_generic(module)
     forged = deepcopy(report)
@@ -108,7 +109,7 @@ def test_host_only_partition():
     assert entries == {"partition0": "candidate_partition0_"}
     assert graph.count('"equivalence.class"') == 1
     assert graph.count('"func.constant"') == 1
-    assert '"merlin_iface.dispatch"' not in graph
+    assert PLACEMENT not in graph
     assert "outlined_partition0" not in graph
 
 
@@ -127,12 +128,13 @@ def test_prefix_certificate_preserves_panel_and_accumulator_domains():
 
 def test_outlining_keeps_the_exact_column_scales_across_literal_forms():
     from xdsl.dialects import arith, tensor
-    from xdsl.dialects.builtin import FloatAttr, StringAttr, TensorType, f32, i8
-    from xdsl.ir import Block
+    from xdsl.dialects.builtin import FloatAttr, ModuleOp, StringAttr, TensorType, f32, i8
+    from xdsl.ir import Block, Region
     from xdsl.rewriter import InsertPoint
 
-    from merlin.compiler.interface.materialize import _column_constant, _structured_dispatch
-    from merlin.compiler.interface.structured import projections, scaled_readout, signed_dot
+    from merlin.compiler.interface.materialize import _column_constant, _dispatch
+    from merlin.compiler.interface.structured import scaled_readout, signed_dot
+    from merlin.compiler.placement.outlined import dispatches
     from merlin.contracts.numerics.readout import GroupedScale
 
     block = Block(arg_types=[TensorType(i8, (3, 5)), TensorType(i8, (5, 6)), TensorType(f32, (2,))])
@@ -151,12 +153,16 @@ def test_outlining_keeps_the_exact_column_scales_across_literal_forms():
     joined.attributes["prov.op"] = StringAttr("cat")
     Rewriter.replace_op(original, joined)
     region = {"parameters": {}, "mapping": "dot", "original_sites": ["projection"]}
-    dispatch = _structured_dispatch("unit", region, ["projection"], [(lhs, rhs, None, ["scale"], scales, None)],
-                                    [scaled], [scaled.type], [result.owner, scaled.owner], {}, None)
-    dispatch.verify()
-    assert projections(dispatch)[0].scale == scales
-    assert not any(isinstance(op, tensor.ConcatOp) for op in dispatch.walk())
-    field = next(op for op in dispatch.walk() if "prov.op" in op.attributes)
+    module = ModuleOp([])
+    call = _dispatch(module, "unit", region, ["projection"], [(lhs, rhs, None, ["scale"], scales, None)],
+                     [scaled], [scaled.type], [result.owner, scaled.owner], {}, None, None)
+    block.add_ops([call, func.ReturnOp(*call.results)])
+    module.body.block.add_op(func.FuncOp("forward", (block.arg_types, call.result_types), Region(block)))
+    module.verify()
+    dispatch, = dispatches(module)
+    assert dispatch.projections()[0].scale == scales
+    assert not any(isinstance(op, tensor.ConcatOp) for op in dispatch.function.walk())
+    field = next(op for op in dispatch.function.walk() if "prov.op" in op.attributes)
     assert isinstance(field, arith.ConstantOp)
     assert tuple(field.value.get_values()) == tuple(scales.at(i) for i in range(6))
     # A partially dynamic column vector must stay a runtime value.

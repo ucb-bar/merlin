@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from tests.assertions import raises
-from tests.tile_programs import source_program
+from tests.tile_programs import placed_tile, source_program, source_tile
 from xdsl.dialects.arith import ConstantOp
 from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, DictionaryAttr, StringAttr, i1, i64
 from xdsl.dialects.func import FuncOp
@@ -11,8 +11,8 @@ from xdsl.dialects.scf import IfOp, YieldOp
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
-from merlin.compiler.interface import InterfaceError, verify
-from merlin.compiler.interface.tiles import PINS, RECIPE_SET, SOURCE, TILE, reference_recipe, tile_program
+from merlin.compiler.interface import InterfaceError
+from merlin.compiler.interface.tiles import PINS, RECIPE_SET, SOURCE, reference_recipe, tile_program
 from merlin.compiler.pipeline import lower_prepared
 from merlin.compiler.placement import PlacementError, outlined
 from merlin.contracts import load_design
@@ -54,7 +54,7 @@ def test_seeded_source_keeps_its_authorized_mapping():
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
     mapping, other = "mxu0_matmul", "mxu1_matmul"
-    source = ir.parse(tile_program(design, mapping, seeded=True).replace(TILE, SOURCE))
+    source = ir.parse(source_program(design, mapping, seeded=True))
     selected, alternative = (reference_recipe(design, name) for name in (mapping, other))
     both = {"schema": RECIPE_SET, "contracts": [alternative, selected]}
     for recipe in (None, alternative):
@@ -67,7 +67,7 @@ def test_seeded_source_keeps_its_authorized_mapping():
         assert pins["mapping"] == mapping and pins["contract_sha256"] == selected["contract_sha256"]
 
     def prepare(name):
-        text = tile_program(design, name, seeded=True).replace(TILE, SOURCE)
+        text = source_program(design, name, seeded=True)
         return FrontendProgram.from_prepared_ir("forward", text)
 
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
@@ -82,17 +82,16 @@ def test_seeded_source_keeps_its_authorized_mapping():
 def test_multiple_bound_tile_contracts_keep_distinct_placement_and_admission():
     from xdsl.dialects import func
 
-    from merlin.compiler.interface.tiles import tile_op
     from merlin.oot.repository.hooks import admit_recipe
     from merlin.oot.repository.scheme_contracts import design_schemes
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
     first_mapping, second_mapping = "mxu0_matmul", "mxu1_matmul"
-    module = ir.parse(tile_program(design, first_mapping))
+    module = ir.parse(source_program(design, first_mapping))
     entry = ir.entry_function(module)
     block = entry.body.block
     first, end = block.ops
-    second = tile_op(design, second_mapping, block.args)
+    second = source_tile(design, second_mapping, block.args)
     block.insert_op_before(second, end)
     block.erase_op(end)
     block.add_op(func.ReturnOp(first.results[0], second.results[0]))
@@ -101,7 +100,7 @@ def test_multiple_bound_tile_contracts_keep_distinct_placement_and_admission():
     second_recipe = reference_recipe(design, second_mapping)
     recipe = {"schema": RECIPE_SET, "contracts": [first_recipe, second_recipe]}
     assert admit_recipe(design_schemes(design), recipe) == []
-    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
     lowered = lower_prepared(prepared, [design], tile_recipe=recipe)
     assert [row["mapping"] for row in lowered.placement["bound_tiles"]] == [first_mapping, second_mapping]
     assert len(lowered.program_schedule.dispatch_symbols) == 2
@@ -125,7 +124,7 @@ def test_multiple_bound_tile_contracts_keep_distinct_placement_and_admission():
 ])
 def test_bound_tile_defaults_to_device_and_can_replay_verified_host(target, mapping):
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs" / target / "spec")
-    text = tile_program(design, mapping).replace(TILE, SOURCE)
+    text = source_program(design, mapping)
     prepared = FrontendProgram.from_prepared_ir("forward", text)
     recipe = reference_recipe(design, mapping)
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
@@ -166,23 +165,24 @@ def test_bound_tile_defaults_to_device_and_can_replay_verified_host(target, mapp
 @pytest.mark.parametrize("mapping", ["mxu0_matmul", "mxu1_matmul"])
 def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial(mapping):
     from xdsl.dialects import func
-    from merlin.compiler.interface.tiles import reuse_candidates, tile_op
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    module = ir.parse(tile_program(design, mapping))
+    module = ir.parse(source_program(design, mapping))
     function = ir.entry_function(module)
     block = function.body.block
     first, ret = block.ops
-    second = tile_op(design, mapping, [*block.args, first.results[0]])
+    second = source_tile(design, mapping, [*block.args, first.results[0]])
     block.insert_op_before(second, ret)
     block.erase_op(ret)
     block.add_op(func.ReturnOp(second.results[0]))
-    assert [r["kind"] for r in reuse_candidates(function, [design])] == ["retain_weight", "retain_rounded_partial"]
-    source = ir.print_generic(module).replace(TILE, SOURCE)
-    prepared = FrontendProgram.from_prepared_ir("forward", source)
-    lowered = lower_prepared(prepared, [design], {"schema": "merlin.plan", "placement": {"automatic": {}}},
-                            tile_recipe=reference_recipe(design, mapping))
-    search = lowered.dispatch_search
+
+    def lowered():
+        prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
+        return lower_prepared(prepared, [design], {"schema": "merlin.plan", "placement": {"automatic": {}}},
+                              tile_recipe=reference_recipe(design, mapping))
+
+    search = lowered().dispatch_search
+    assert [r["kind"] for r in search["tile_reuse_candidates"]] == ["retain_weight", "retain_rounded_partial"]
     producer, consumer = search["selected"]
     assert search["selected_edges"] == [
         {"operation": 1, "operand": 2, "value": "op:0:0", "producer": producer, "consumer": consumer},
@@ -190,22 +190,22 @@ def test_reuse_needs_a_live_ssa_edge_and_an_unobserved_partial(mapping):
     # Observing the intermediate output prevents folding its readout away.
     block.erase_op(block.last_op)
     block.add_op(func.ReturnOp(first.results[0], second.results[0]))
-    assert [r["kind"] for r in reuse_candidates(function, [design])] == ["retain_weight"]
+    function.update_function_type()
+    assert [r["kind"] for r in lowered().placement["tile_reuse_candidates"]] == ["retain_weight"]
 
 
 
 def test_reusable_residency_policy_uses_legal_choices_and_exposes_host_fallback():
     from xdsl.dialects import func
 
-    from merlin.compiler.interface.tiles import tile_op
     from merlin.oot.repository.hooks import production_plan_problem
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
     mapping = "mxu1_matmul"
-    module = ir.parse(tile_program(design, mapping))
+    module = ir.parse(source_program(design, mapping))
     block = ir.entry_function(module).body.block
     first, ret = block.ops
-    second = tile_op(design, mapping, [*block.args, first.results[0]])
+    second = source_tile(design, mapping, [*block.args, first.results[0]])
     block.insert_op_before(second, ret)
     block.erase_op(ret)
     block.add_op(func.ReturnOp(second.results[0]))
@@ -213,7 +213,7 @@ def test_reusable_residency_policy_uses_legal_choices_and_exposes_host_fallback(
         "automatic": {"residency": ["retain_rounded_partial", "retain_weight"]},
     }}
     assert production_plan_problem(plan) == ""
-    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
     lowered = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping))
     request, = lowered.program_schedule.record()["residency_requests"]
     assert request["kind"] == "retain_rounded_partial"
@@ -232,21 +232,20 @@ def test_mixed_bound_tile_routes_use_the_same_live_partial(mapping):
     import numpy as np
     from xdsl.dialects import func
 
-    from merlin.compiler.interface.tiles import tile_op
     from merlin.verification import reference
     from merlin.verification.tile import evaluator, exact_words
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    module = ir.parse(tile_program(design, mapping))
+    module = ir.parse(source_program(design, mapping))
     block = ir.entry_function(module).body.block
     first, ret = block.ops
-    second = tile_op(design, mapping, [*block.args, first.results[0]])
+    second = source_tile(design, mapping, [*block.args, first.results[0]])
     block.insert_op_before(second, ret)
     block.erase_op(ret)
     returns = func.ReturnOp(first.results[0], second.results[0])
     block.add_op(returns)
     ir.entry_function(module).update_function_type()
-    source = ir.print_generic(module).replace(TILE, SOURCE)
+    source = ir.print_generic(module)
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan", "placement": {"sites": {"op1": "host"},
                                                    "automatic": {"residency": ["retain_rounded_partial"]}}}
@@ -266,21 +265,20 @@ def test_weight_retention_checks_visibility_and_intervening_storage_clobbers():
 
     from xdsl.dialects import func
 
-    from merlin.compiler.interface.tiles import tile_op
     from merlin.compiler.schedule.residency import StorageEffect, verify_retained_reads
     from merlin.compiler.semantic.allocation_types import StorageBank
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
     mapping = "mxu0_matmul"
-    module = ir.parse(tile_program(design, mapping))
+    module = ir.parse(source_program(design, mapping))
     block = ir.entry_function(module).body.block
     first, ret = block.ops
-    second = tile_op(design, mapping, block.args)
+    second = source_tile(design, mapping, block.args)
     block.insert_op_before(second, ret)
     block.erase_op(ret)
     block.add_op(func.ReturnOp(second.results[0]))
     plan = {"schema": "merlin.plan", "placement": {"automatic": {"residency": ["retain_weight"]}}}
-    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
     schedule = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, mapping)).program_schedule
     request, = schedule.record()["residency_requests"]
     capacity = design.software["mappings"][mapping]["weight_slots"]
@@ -307,7 +305,7 @@ def test_weight_retention_checks_visibility_and_intervening_storage_clobbers():
 def test_selected_residency_is_verified_against_the_actual_ssa():
     from xdsl.dialects import func
 
-    from merlin.compiler.interface.tiles import reuse_options, select_reuse, tile_op
+    from merlin.compiler.interface.tiles import reuse_options, select_reuse
     from merlin.compiler.placement import PlacementError
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
@@ -316,7 +314,7 @@ def test_selected_residency_is_verified_against_the_actual_ssa():
     function = ir.entry_function(module)
     block = function.body.block
     first, ret = block.ops
-    second = tile_op(design, mapping, block.args)
+    second = placed_tile(module, design, mapping, block.args)
     block.insert_op_before(second, ret)
     block.erase_op(ret)
     block.add_op(func.ReturnOp(second.results[0]))
@@ -326,26 +324,25 @@ def test_selected_residency_is_verified_against_the_actual_ssa():
     with raises(PlacementError, contains="unknown"):
         select_reuse(module, [option], ["0" * 64])
     select_reuse(module, [option], [option["id"]])
-    assert verify(module, [design])["dispatches"] == {"atlas": 2}
+    assert outlined.verify(module, [design])["dispatches"] == {"atlas": 2}
 
     second.operands = (block.args[0], block.args[0])
     with raises(InterfaceError, contains="legal residency edge"):
-        verify(module, [design])
+        outlined.verify(module, [design])
 
 
-def test_reference_resolves_bound_source_and_interface_tiles():
+def test_reference_resolves_bound_source_and_placed_tiles():
     import numpy as np
 
     from merlin.verification import reference
     from merlin.verification.tile import evaluator, exact_words
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    text = tile_program(design, "mxu0_matmul")
     inputs = [np.zeros((32, 32), dtype=reference.storage_dtype("f8E4M3FN")) for _ in range(2)]
     inputs[0][0, 0], inputs[1][0, 0] = 1, -2
     expected = np.zeros((32, 32), dtype=reference.storage_dtype("bf16"))
     expected[0, 0] = -2
-    for source in (text.replace(TILE, SOURCE), text):
+    for source in (source_program(design, "mxu0_matmul"), tile_program(design, "mxu0_matmul")):
         actual, = reference.evaluate(reference.parse(source), inputs, evaluate_bound=evaluator([design]))
         assert exact_words(actual, expected)
         mutated = expected.copy()
@@ -383,7 +380,7 @@ def test_tile_admission_is_limited_to_verified_values(tmp_path):
         },
         memory=lambda _: {}, reduction_policy=lambda _: {},
     )
-    module = ir.parse(tile_program(design, mapping).replace(TILE, SOURCE))
+    module = ir.parse(source_program(design, mapping))
     op = next(op for op in module.walk() if ir.op_name(op) == SOURCE)
     recipe = {key: op.attributes[key].data for key in ("mapping", "contract_sha256", "design_sha256")}
     verify_tiles = partial(verified_tile_values, designs=[design], recipe=recipe, mappings=[mapping])
@@ -413,7 +410,7 @@ def test_tile_admission_is_limited_to_verified_values(tmp_path):
 
 
 def two_outlined_tiles(design, mapping="mxu1_matmul", body=None):
-    module = ir.parse(tile_program(design, mapping, outlined=True))
+    module = ir.parse(tile_program(design, mapping))
     block = ir.entry_function(module).body.block
     first, ret = block.ops
     attributes = {key: value for key, value in outlined.dispatches(module)[0].attributes.items()}
@@ -471,7 +468,7 @@ def test_names_reserved_once_match_names_found_by_scanning():
     mapping = "mxu1_matmul"
 
     def placed(names):
-        module = ir.parse(tile_program(design, mapping, outlined=True))
+        module = ir.parse(tile_program(design, mapping))
         block = ir.entry_function(module).body.block
         pins = {key: outlined.dispatches(module)[0].attributes[key] for key in PINS}
         shared = outlined.function_names(module) if names else None
@@ -486,7 +483,7 @@ def test_names_reserved_once_match_names_found_by_scanning():
 
 def shared_tiles(design, mapping="mxu1_matmul", control=False):
     """Two source tiles in one entry, placed the way the pipeline does."""
-    source = ir.parse(tile_program(design, mapping, seeded=True).replace(TILE, SOURCE))
+    source = ir.parse(source_program(design, mapping, seeded=True))
     block = ir.entry_function(source).body.block
     tile, ret = block.ops
     again = tile.clone()
@@ -499,8 +496,6 @@ def shared_tiles(design, mapping="mxu1_matmul", control=False):
     recipe = reference_recipe(design, mapping)
     tiles = outlined.materialize_tiles(source, [design], recipe, shared_tiles=True)
     outlined.stamp(source, {design.name: design.sha256}, tiles)
-    source.attributes.pop("merlin_iface.units", None)
-    source.attributes.pop("merlin_iface.program", None)
     return source
 
 
@@ -573,15 +568,13 @@ def test_shared_tiles_refuse_bad_calls_and_definitions():
 
 
 def test_lowering_refuses_a_call_moved_to_another_live_tile(monkeypatch):
-    from merlin.compiler.interface.tiles import tile_op
-
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    module = ir.parse(tile_program(design, "mxu0_matmul"))
+    module = ir.parse(source_program(design, "mxu0_matmul"))
     block = ir.entry_function(module).body.block
     tile, end = block.ops
-    block.insert_ops_before([tile.clone(), tile_op(design, "mxu1_matmul", block.args)], end)
+    block.insert_ops_before([tile.clone(), source_tile(design, "mxu1_matmul", block.args)], end)
     recipe = {"schema": RECIPE_SET, "contracts": [reference_recipe(design, name) for name in ("mxu0_matmul", "mxu1_matmul")]}
-    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
     plan = {"schema": "merlin.plan", "placement": {"shared_tiles": True}}
     assert lower_prepared(prepared, [design], plan, tile_recipe=recipe).placement["dispatches"] == 3
     # Without the request each tile keeps its own definition.
@@ -600,13 +593,13 @@ def test_lowering_refuses_a_call_moved_to_another_live_tile(monkeypatch):
     with raises(InterfaceError, contains="differ from the source tiles"):
         lower_prepared(prepared, [design], plan, tile_recipe=recipe)
     with raises(InterfaceError, contains="differ from the source tiles"):
-        outlined.verify(ir.parse(tile_program(design, "mxu0_matmul", outlined=True)), [design], tiles=[])
+        outlined.verify(ir.parse(tile_program(design, "mxu0_matmul")), [design], tiles=[])
 
 
 @pytest.mark.parametrize("key", ["retain", "schedule", "other"])
 def test_a_tile_with_one_call_refuses_an_extra_key(key):
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
-    module = ir.parse(tile_program(design, "mxu1_matmul", outlined=True))
+    module = ir.parse(tile_program(design, "mxu1_matmul"))
     row, = outlined.dispatches(module)
     row.function.attributes[outlined.PLACEMENT] = DictionaryAttr({**row.attributes, key: StringAttr("weight")})
     with raises(InterfaceError, contains="no extra schedule metadata"):

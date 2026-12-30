@@ -210,6 +210,7 @@ def dispatch_egraph(design, module, report, *, entries=None):
     from xdsl.dialects import builtin, equivalence, func
     from xdsl.ir import Block, Region
     from merlin.compiler.interface.materialize import outline
+    from merlin.compiler.placement.outlined import dispatches
 
     original = ir.entry_function(module)
     functions = [op.clone() for op in module.ops]
@@ -251,8 +252,16 @@ def dispatch_egraph(design, module, report, *, entries=None):
         symbol = fresh("outlined_" + definition)
         clone.properties["sym_name"] = builtin.StringAttr(symbol)
         selections = [(design.name, region, [str(i) for i in region["ops"]]) for region in regions]
-        outline(clone, selections, {})
-        functions.append(clone)
+        variant = builtin.ModuleOp([clone])
+        outline(clone, selections, {}, module=variant)
+        # Every variant numbers its dispatches from the same start, so each name takes its variant's.
+        for index, dispatch in enumerate(dispatches(variant)):
+            name = fresh(f"{symbol}_dispatch{index}")
+            dispatch.function.properties["sym_name"] = builtin.StringAttr(name)
+            dispatch.call.properties["callee"] = builtin.SymbolRefAttr(name)
+        for function in list(variant.ops):
+            function.detach()
+            functions.append(function)
         return symbol
 
     regions = report["regions"]

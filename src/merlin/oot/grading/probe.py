@@ -339,7 +339,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                           any(s["role"] == "load_seed" for s in row["stages"]))
             shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
             programs.append(Program(f"{kind}_{mapping}_{i}",
-                                    tile_program(selected, mapping, seeded=seeded, outlined=True),
+                                    tile_program(selected, mapping, seeded=seeded),
                                     shape, kind, design=design, interface=True, mapping=mapping))
             continue
         if kind == "dispatch_region":

@@ -575,7 +575,6 @@ def test_executed_transfer_width_uses_live_registers_and_configuration():
         assert evidence == {"store": {"commands": 1 + full, "max_row_bytes": 64 if full else 16}}
 
 def test_window_exports_the_same_product_abi_as_dense():
-    from xdsl.dialects import func
     from xdsl.dialects.builtin import TensorType, i8, i32
     from xdsl.ir import Block, Region
     from merlin.compiler.interface import structured
@@ -591,8 +590,7 @@ def test_window_exports_the_same_product_abi_as_dense():
     types = [*dispatch.block.arg_types, TensorType(i32, [32])]
     body = Block(arg_types=types)
     scale = GroupedScale(16, (0.5, 0.25))
-    structured.window_body(body, dispatch.window(), lambda values: func.ReturnOp(*values),
-                           rectified=True, scale=scale)
+    structured.window_body(body, dispatch.window(), rectified=True, scale=scale)
     result = body.last_op.operands[0].type
     assert result.element_type == i8
     inputs = Block(arg_types=types)
