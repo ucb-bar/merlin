@@ -37,8 +37,9 @@ def attention_products(graph):
             continue
         score = score.args[0]
         while _op(score) in {
-            "aten.to.dtype", "aten._to_copy.default", "aten.mul.Tensor", "aten.div.Tensor",
-            "aten.add.Tensor", "aten.masked_fill.Scalar", "aten.where.ScalarOther", "aten.where.self",
+            "aten.to.dtype", "aten._to_copy.default", "aten.mul.Tensor", "aten.mul_.Tensor",
+            "aten.div.Tensor", "aten.div_.Tensor", "aten.add.Tensor", "aten.add_.Tensor",
+            "aten.masked_fill.Scalar", "aten.masked_fill_.Scalar", "aten.where.ScalarOther", "aten.where.self",
         }:
             score = score.args[1 if _op(score).startswith("aten.where.") else 0]
         if _op(score) in products and _float_shape(score) == shape == _float_shape(node.args[0]):
