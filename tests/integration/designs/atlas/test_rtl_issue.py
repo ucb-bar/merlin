@@ -120,13 +120,30 @@ def test_consumer_needs_the_dma_wait(tmp_path, design, binding):
     run(tmp_path, early, inputs, output, "mismatches=2304")
 
 
+@pytest.mark.parametrize("fill", ["VLI_ALL", "VLI_ROW"])
+def test_both_registers_of_a_fill_are_ready_before_use(tmp_path, design, binding, fill):
+    row = struct.pack("<16H", *([0x4080] * 16))  # 2 * 2 in BF16
+    result = (row * 32 if fill == "VLI_ALL" else row.ljust(1024, b"\0")) * 2
+    drain = delay(design.isa, design.software["timing"]["transfers"]["VSTORE"])
+    steps = [[(fill, {"destination": 2, "immediate": 0x4000}),
+              ("VMUL_BF16", {"destination": 0, "lhs": 2, "rhs": 2}),
+              store(0, 0), store(1, 1), drain, dma("STORE", 0, 0, 0, len(result))]]
+    offsets = []
+    for edge, offset, code in issue_cases(design, steps):
+        if edge is None or edge == (fill, "VMUL_BF16"):
+            check(binding, design, code, "before ready" if offset < 0 else None)
+            run(tmp_path, code, b"", result, "MREG RAW hazard" if offset < 0 else None)
+            offsets.append(offset)
+    assert sorted(offsets) == [-1, 0, 1]
+
+
 def test_loaded_scale_replaces_the_immediate(tmp_path, design, binding):
     inputs = bytes([127, 128, 129, 130]) + bytes(1020)
     pack = "VFP8PACK", {"destination": 2, "source": 0}
     cases = list(setting_chains(design, pack, previous=126, address=3))
     assert [c[-1][1]["scale_register"] for c in cases] == [0, 31]
     for chain in cases:
-        # The fill and pack have no declared register holds. Isolate the setting dependency.
+        # Keep both the register dependency and the pack writeback outside the setting probe.
         steps = [[dma("LOAD", 0, 0, 0, 32), ("VLI_ALL", {"destination": 0, "immediate": 0x3f80}),
                   delay(design.isa, 100)], chain, [delay(design.isa, 128), store(2, 1),
                   delay(design.isa, design.software["timing"]["transfers"]["VSTORE"]),
