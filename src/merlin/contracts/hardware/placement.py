@@ -18,7 +18,7 @@ class RowLayout:
             raise ValueError("expected whole banks of contiguous rows")
 
     def starts(self, count: int, *, live: Iterable[range] = (), alignment: int = 1,
-               guard: int = 0) -> Iterator[int]:
+               guard: int = 0, base: int | None = None) -> Iterator[int]:
         """Legal base rows for one extent. Guard rows reserve space outside the actual transfer."""
         if (type(count) is not int or count <= 0 or type(alignment) is not int or alignment <= 0
                 or type(guard) is not int or guard < 0):
@@ -26,6 +26,14 @@ class RowLayout:
         spans = list(live)
         if any(not isinstance(s, range) or s.step != 1 or not 0 <= s.start < s.stop <= self.rows for s in spans):
             raise ValueError("expected contiguous live ranges inside the memory")
+        if base is not None:
+            if type(base) is not int:
+                raise ValueError("expected an integer row base")
+            if (base % alignment == 0 and base >= guard and base + count + guard <= self.rows
+                    and (self.bank_rows is None or base % self.bank_rows + count <= self.bank_rows)
+                    and all(base + count + guard <= s.start or s.stop <= base - guard for s in spans)):
+                yield base
+            return
         first = 0
         for occupied in [*sorted(spans, key=lambda s: s.start), range(self.rows, self.rows)]:
             start = -(-(first + guard) // alignment) * alignment

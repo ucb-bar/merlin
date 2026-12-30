@@ -8,10 +8,23 @@ from typing import TYPE_CHECKING
 from merlin.common.digest import canonical_sha256
 
 from ..views import Record
+from .continuation import order
 
 if TYPE_CHECKING:
     from ..dialects.virtual import VirtualTileSignature
     from ..model import Design
+
+
+def supports_product_mode(numerics: Record, mode: Record) -> bool:
+    """A selected conversion consumes the stored accumulator before any post-operation."""
+    reduction = numerics["reductions"].get(mode["reduction"])
+    if reduction is None:
+        return False
+    if mode["readout"] is not None:
+        readout = numerics.get("readouts", {}).get(mode["readout"])
+        if readout is None or readout.get("input") != reduction["accumulator"]:
+            return False
+    return mode["post"] is None or mode["post"] in numerics.get("elementwise", {})
 
 
 def product_contract(design: Design, name: str, tile: VirtualTileSignature | None) -> Record:
@@ -21,8 +34,11 @@ def product_contract(design: Design, name: str, tile: VirtualTileSignature | Non
     rule = nums["reductions"][mapping["reduction"]]
     formats = {role: nums["formats"][rule[role]] for role in ("operand", "partial_sum", "accumulator", "result")}
     functions = {role: nums["functions"][rule[role]] for role in ("mac", "add", "readout") if rule.get(role)}
+    policy = design.reduction_policy(name)
+    fold = order(tile, policy, nums.get("policy", {}))
     return {
-        "formats": formats, "functions": functions, "policy": design.reduction_policy(name),
+        **({"reduction_order": fold.record()} if fold else {}),
+        "formats": formats, "functions": functions, "policy": policy,
         "operation": mapping["operation"], "result": mapping["result"],
         "tile": mapping["tile"], "indexing": mapping.get("indexing"),
         "transpose_weights": mapping["transpose_weights"],
@@ -47,6 +63,7 @@ def lane_contract(design: Design, name: str) -> Record:
 def contracts(design: Design) -> dict[str, Record]:
     """A compact receipt per mapping, including the logical and packed shapes when resolved."""
     from ..dialects.virtual import virtual_tile_signatures
+    from ..kernels import identity, kernels
 
     rows: dict[str, Record] = {}
     if design.software.get("mappings"):
@@ -54,6 +71,22 @@ def contracts(design: Design) -> dict[str, Record]:
         for name in design.software["mappings"]:
             contract = product_contract(design, name, tiles.get(name))
             rows[name] = {"semantics_sha256": canonical_sha256(contract), "tensor_abi": contract["tensor_abi"]}
+            if "reduction_order" in contract:
+                rows[name]["reduction_order"] = contract["reduction_order"]
     for name in design.software.get("elementwise_mappings", {}):
         rows[name] = {"semantics_sha256": canonical_sha256(lane_contract(design, name))}
+    for kernel in kernels(design):
+        eq = kernel.equation
+        rows[kernel.name] = {
+            "semantics_sha256": (canonical_sha256([identity(eq), kernel.record()["writeback"], kernel.record().get("program")])
+                                 if kernel.writeback else identity(eq)),
+            "instruction_form": kernel.instruction,
+            "operation": eq.op,
+            "input_shapes": [list(t.shape) for t in eq.inputs],
+            "output_shape": list(eq.output.tensor.shape),
+            "input_policies": list(eq.input_policies),
+            "numerical_policy": eq.numerical_policy,
+            "input_types": [t.dtype for t in eq.inputs],
+            "output_type": eq.output.tensor.dtype,
+        }
     return rows

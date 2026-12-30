@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from hashlib import sha256
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import pytest
 
 from tests.assertions import raises
 
+from merlin.contracts.structure import component_specs
 from merlin.contracts import evaluate_scalar, load_design, scalar, write_design
 from merlin.contracts.isa import decode, decode_payload, encode, encode_payload
 from merlin.testgen import generate_matmul
@@ -19,7 +21,21 @@ ROOT = Path(__file__).resolve().parents[3]
 DESIGNS = ROOT / "examples" / "designs"
 
 
-@pytest.mark.parametrize("root", sorted(DESIGNS.glob("*/spec")), ids=lambda path: path.parent.name)
+@pytest.mark.parametrize("root", component_specs(DESIGNS), ids=lambda path: path.parent.name)
+def test_inspection_exposes_the_selected_transfer_and_lane_contracts(root, capsys):
+    from merlin.contracts.cli import main
+
+    design = load_design(root)
+    assert main(["inspect", str(root)]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["transfers"] == design.software.get("transfers", {})
+    mappings = design.software.get("elementwise_mappings", {})
+    assert set(summary["elementwise_mappings"]) == set(mappings)
+    for name, operations in summary["elementwise_mappings"].items():
+        assert operations == design.numerics["elementwise"][mappings[name]["semantics"]]["operations"]
+
+
+@pytest.mark.parametrize("root", component_specs(DESIGNS), ids=lambda path: path.parent.name)
 def test_shared_views_and_all_instruction_layouts(root, tmp_path):
     design = load_design(root)
     assert design.name == root.parent.name and design.isa["instructions"]
@@ -208,7 +224,8 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from merlin.contracts import load_design
 from merlin.testgen import generate_matmul
-for source in Path(sys.argv[2]).glob("*/spec"):
+from merlin.contracts.structure import component_specs
+for source in component_specs(Path(sys.argv[2])):
     assert load_design(source).name == source.parent.name
 gemmini = load_design(Path(sys.argv[2]) / "gemmini" / "spec")
 test = generate_matmul(gemmini, "three_panels")
@@ -234,7 +251,10 @@ assert not any(name.startswith("merlin.compiler") for name in sys.modules)
 
 def test_mx_storage_precision_and_scale_policy_are_not_int8_gemmini():
     design = load_design(DESIGNS / "mx_gemmini" / "spec")
-    assert design.numerics["formats"]["operand"] == {"kind": "floating", "name": "fp8.e4m3.raw", "bits": 8}
+    assert design.numerics["formats"]["operand"] == {
+        "kind": "floating", "name": "fp8.e4m3.raw", "bits": 8,
+        "binary": {"exponent_bits": 4, "fraction_bits": 3, "bias": 7},
+    }
     assert design.memory("accumulator")["rows"] == 512
     assert design.memory("accumulator")["row_bytes"] == 128
     assert design.memory("accumulator")["row_elements"] == 64

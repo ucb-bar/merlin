@@ -1,8 +1,8 @@
 """Infer signed quantizer grids over a declared MAC and report other declared numerical formats."""
 
 from .arithmetic import signed_dot_equations
-from .readout import SCALED
 from .quantizer import SymmetricQuantization
+from .readout import SCALED
 
 
 def _grids(widths, tile_k):
@@ -66,6 +66,8 @@ def mapping_formats(design, mapping):
     # A reduction can separately bind a stricter executable arithmetic policy.
     policy = design.numerics["policy"]
     projections = policy.get("projection_formats", [])
+    if projections and (launch := design.tile_storage(mapping).get("launch")):
+        report["launch_storage"] = launch
     if tile := design.reduction_policy(mapping).get("tile_codebook"):
         from .declarations import Codebook
 

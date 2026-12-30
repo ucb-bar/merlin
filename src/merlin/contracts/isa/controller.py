@@ -72,13 +72,21 @@ def _banked_load(cases, limits, bank, memories, suffix):
             elements.append({"when": " and ".join(tests), "format": fmt})
     count = f"1 + ({rows} - 1) * ({stride} != 0)" if limits["broadcast_zero_stride"] else rows
     bound = f"{address} + (transfer_rows - 1) * {stride} + {columns} * element_bytes"
+    host_guard = limits.get("host_requires", limits["requires"])
     read = {"values": {"transfer_rows": count}, "element_bytes": elements,
-            "requires": f"{limits['requires']} and {rows} > 0 and {columns} > 0",
+            "requires": f"{host_guard} and {rows} > 0 and {columns} > 0",
             "regions": [{"name": "operand tile", "address": address, "rows": "transfer_rows",
                          "row_stride": stride, "row_bytes": f"{columns} * element_bytes",
                          "requires": f"{bound} <= 1 << {limits['address_bits']}"}]}
-    effect = {"writes": [tile], "block_stride": block, "requires": limits["requires"],
+    effect = {"writes": [tile], "block_stride": block,
+              "requires": f"({limits['requires']}) and {block} >= {rows}",
               "copy_fields": [stride, *limits["copy_fields"]], "copy_when": limits["copy_when"]}
+    if "window" in limits:
+        effect["window"] = limits["window"]
+    if any(c["writes"][0].get("accumulate", False) is not False for c in cases):
+        if "accumulate_when" not in limits:
+            raise ValueError("an accumulating transfer needs a read-modify-write condition")
+        effect["accumulate_when"] = limits["accumulate_when"]
     if zero:
         read["when"] = f"{address} != 0"
         effect["copy_when"] = f"{address} != 0 and ({effect['copy_when']})"
@@ -144,7 +152,10 @@ def controller_binding(doc, design, layouts):
                 regions = [{"address": address, "row_stride": stride, **r} for r in writes[name]["regions"]]
                 writes[name] = pool_store.complete(dict(writes[name], regions=regions), cases, linked, resolve)
                 source = _unique([resolve(c["reads"][0]["at"]) for c in cases], "store source")
-                effects[name] = dict(effects[name], reads=[_tile(source, doc["local_addresses"]["row"])])
+                guard = pool_store.required([case["when"] for case in cases], resolve)
+                writes[name]["requires"] = f"({writes[name].get('requires', '1')}) and ({guard})"
+                effects[name] = dict(effects[name], reads=[_tile(source, doc["local_addresses"]["row"])],
+                                     requires=f"({effects[name].get('requires', '1')}) and ({guard})")
         elif len(ops) == 1 and ops <= operations.keys():
             role = "compute"
             rule = operations[next(iter(ops))]
@@ -152,8 +163,14 @@ def controller_binding(doc, design, layouts):
             lhs = _unique([c["reads"][0] for c in cases], "compute input")
             dest = _unique([c["writes"][0] for c in cases], "compute output")
             source = {"field": _tile(resolve(lhs["at"]), suffix), "row_stride": resolve(lhs["stride"])}
-            effects[name] = {"reads": [source, *rule.get("extra_reads", ())],
-                             "writes": [_tile(resolve(dest["at"]), suffix)], "requires": rule["requires"]}
+            if transpose := lhs["transposed"]:
+                source["transposed"] = 1 if transpose is True else resolve(transpose)
+            output = {"field": _tile(resolve(dest["at"]), suffix), "row_stride": resolve(dest["stride"])}
+            inputs = [source, *rule.get("extra_reads", ())]
+            accumulate = dest["accumulate"]
+            if accumulate is not False:
+                inputs.append(output if accumulate is True else {**output, "when": resolve(accumulate)})
+            effects[name] = {"reads": inputs, "writes": [output], "requires": rule["requires"]}
         else:
             continue
         roles.setdefault(role, []).append(name)

@@ -1,12 +1,67 @@
 """Generate stream checks from register spans, control-transfer operand roles and register access rules."""
 
+from itertools import combinations
+from typing import TYPE_CHECKING
 
-def stream_rules(isa):
+from ..views import Record
+
+if TYPE_CHECKING:
+    from xdsl.dialects.builtin import ModuleOp
+
+
+def _read_pairs(isa: Record, modes: dict[str, Record], rules: dict[str, Record]) -> None:
+    groups = isa["stream"].get("lockstep_reads", [])
+    if not isinstance(groups, list):
+        raise ValueError("expected a list of lockstep register reads")
+    seen = set()
+    for group in groups:
+        if not isinstance(group, dict) or set(group) != {"file", "banks", "commands", "broadcast"}:
+            raise ValueError("invalid lockstep read group")
+        name, banks, commands = group["file"], group["banks"], group["commands"]
+        if not isinstance(name, str) or name not in isa.get("state", {}):
+            raise ValueError("lockstep reads require declared register storage")
+        count = isa["state"][name].get("count")
+        if (type(count) is not int or count <= 0 or type(banks) is not int or banks <= 0 or count % banks
+                or type(group["broadcast"]) is not bool or not isinstance(commands, list) or not commands):
+            raise ValueError("invalid register bank geometry or read group")
+        for command in commands:
+            if not isinstance(command, str) or command not in modes or (command, name) in seen:
+                raise ValueError("unknown or repeated lockstep command")
+            seen.add((command, name))
+            reads = [r for r in modes[command].get("register_operands", ())
+                     if r["register_file"] == name and r["access"] in ("read", "read_write")]
+            fields = {field["name"] for field in modes[command]["operands"]}
+            if (len(reads) < 2 or any(r["field"] not in fields or type(r["span"]) is not int
+                                     or not 1 <= r["span"] <= count for r in reads)
+                    or len({r["span"] for r in reads}) != 1
+                    or len({r["field"] for r in reads}) != len(reads)):
+                raise ValueError(f"{command}: expected distinct sources of equal span in {name}")
+            pairs = rules[command].setdefault("read_pairs", [])
+            for left, right in combinations(reads, 2):
+                pairs.append({"left": left["field"], "right": right["field"],
+                              "banks": banks, "broadcast": group["broadcast"]})
+
+
+def read_conflict(rule: Record, fields: dict[str, int]) -> str | None:
+    """Return the first pair of simultaneous reads contending for one physical bank."""
+    for pair in rule.get("read_pairs", ()):
+        left, right = pair["left"], pair["right"]
+        if left not in fields or right not in fields:
+            continue  # Probe generation can be assigning a partial set of operands.
+        a, b = fields[left], fields[right]
+        if a == b and pair["broadcast"]:
+            continue
+        if a % pair["banks"] == b % pair["banks"]:
+            return f"{left} and {right} contend for read bank {a % pair['banks']}"
+    return None
+
+
+def stream_rules(isa: Record) -> dict[str, Record]:
     if "stream" not in isa:
         return {}
     contract = isa["stream"]
-    if (not isinstance(contract, dict)
-            or set(contract) - {"delay_slots", "redirect_offset_unit", "aligned_register_files", "register_access"}
+    keys = {"delay_slots", "redirect_offset_unit", "aligned_register_files", "register_access", "lockstep_reads"}
+    if (not isinstance(contract, dict) or set(contract) - keys
             or type(contract.get("delay_slots")) is not int or contract["delay_slots"] < 0):
         raise ValueError("invalid machine stream contract")
     modes = {mode["id"]: mode for mode in isa["instructions"]}
@@ -35,9 +90,9 @@ def stream_rules(isa):
         for mode, source in access["zero_source_reads"].items():
             if mode not in indexes or source not in {f["name"] for f in modes[mode]["operands"]}:
                 raise ValueError("unknown register read mode or source operand")
-    rules = {}
+    rules: dict[str, Record] = {}
     for mode in modes.values():
-        rule = {}
+        rule: Record = {}
         if unit and any(d["unit"] == unit for d in mode.get("operand_domains", ())):
             rule["redirect"] = True
         rule["align"] = {}
@@ -54,10 +109,11 @@ def stream_rules(isa):
                 rule["access"] = {"field": "word_" + field["name"], "writable": access["writable"],
                                   "read_only": access["read_only"], "source": "word_" + source if source else None}
         rules[mode["id"]] = rule
+    _read_pairs(isa, modes, rules)
     return rules
 
 
-def verify_stream(module, catalog):
+def verify_stream(module: "ModuleOp", catalog: Record) -> None:
     """Verify an entire flat program using its explicit state def-use chain."""
     from xdsl.utils.exceptions import VerifyException
 
@@ -81,6 +137,11 @@ def verify_stream(module, catalog):
             for key, alignment in rule["align"].items():
                 if op.attributes[key].value.data % alignment:
                     raise VerifyException("unaligned physical register group")
+            if rule.get("read_pairs"):
+                fields = {pair[k]: op.attributes["word_" + pair[k]].value.data
+                          for pair in rule["read_pairs"] for k in ("left", "right")}
+                if conflict := read_conflict(rule, fields):
+                    raise VerifyException(conflict)
             if access := rule.get("access"):
                 address = op.attributes[access["field"]].value.data
                 if address not in access["writable"] and not (
@@ -99,13 +160,18 @@ def verify_stream(module, catalog):
         raise VerifyException("empty stream or missing delay-slot instruction")
 
 
-def native_stream(target, ops, rules, slots):
+def native_stream(target: str, ops: Record, rules: dict[str, Record], slots: int) -> str:
     checks = []
     for name, descriptor in ops.items():
         rule = rules[descriptor["mode"]]
         guard = []
         for key, alignment in rule["align"].items():
             guard.append(f'if (field("{key}") % {alignment}) return fail("unaligned register group");')
+        for pair in rule.get("read_pairs", ()):
+            a, b = (f'field("word_{pair[k]}")' for k in ("left", "right"))
+            distinct = f"{a} != {b} && " if pair["broadcast"] else ""
+            banks = pair["banks"]
+            guard.append(f'if ({distinct}{a} % {banks} == {b} % {banks}) return fail("register read bank conflict");')
         if access := rule.get("access"):
             guard.append(f'auto address = field("{access["field"]}");')
             allowed = [f"address == {v}" for v in access["writable"]]

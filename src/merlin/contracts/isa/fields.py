@@ -19,6 +19,19 @@ class OperandField:
     maximum: int | None = None
     minimum: int | None = None
     step: int = 1
+    row_store: str | None = None
+    exclusive_end: bool = False
+
+    @classmethod
+    def row(cls, name: str, width: int, store: str, rows: int, *, exclusive_end: bool = False) -> OperandField:
+        """An absolute local row or one-past-the-last boundary, rebound by each system instance."""
+        if (not isinstance(store, str) or not store.isidentifier() or type(rows) is not int or rows < 1
+                or type(exclusive_end) is not bool or type(width) is not int or width < 1):
+            raise ValueError("invalid row boundary")
+        limit = rows if exclusive_end else rows - 1
+        if limit.bit_length() > width:
+            raise ValueError("row boundary exceeds field width")
+        return cls(name, 0, width, maximum=limit, row_store=store, exclusive_end=exclusive_end)
 
     @classmethod
     def bits(cls, name: str, high: int, low: int | None = None, *, unit: str | None = None,
@@ -69,6 +82,10 @@ class OperandField:
             raise ValueError(f"{self.name}: a whole register requires a host width")
         extra = {key: value for key, value in (("unit", self.unit), ("minimum", self.minimum),
                                                ("maximum", self.maximum)) if value is not None}
+        if self.row_store is not None:
+            extra.update(row_store=self.row_store, exclusive_end=self.exclusive_end)
+        elif self.exclusive_end:
+            raise ValueError("exclusive row boundary has no storage binding")
         return {"name": self.name, "offset": self.offset, "width": width, "step": self.step, **extra}
 
     def fields(self) -> list[Record]:
@@ -79,6 +96,17 @@ class OperandField:
 
 
 bits = OperandField.bits
+
+
+def packed(*names: str, width: int | None = None, offset: int = 0, **widths: int) -> tuple[OperandField, ...]:
+    """Adjacent fields from low to high bits: equal-width names, then named widths."""
+    fields = []
+    for name, size in [*((name, width) for name in names), *widths.items()]:
+        if size is None:
+            raise ValueError("provide a width for each packed field")
+        fields.append(OperandField(name, offset, size))
+        offset += size
+    return tuple(fields)
 
 
 @dataclass(frozen=True)

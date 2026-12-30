@@ -11,6 +11,7 @@ from typing import ClassVar
 from ..formulas import Formula
 from ..views import Record
 from .equations import Equations, LoopInputs, Scalar
+from .launch_rows import RowUse
 from .projections import LoadPort
 from .rocc import Instruction, InstructionCatalog
 from .rocc_binding import Fields, settings
@@ -60,6 +61,13 @@ class Registers:
             raise ValueError("expected at least one named setup port")
         fields = settings(isa, launch, *ports.roles.values())
         self._groups = dict(zip(ports.roles, fields, strict=True))
+        self._slots = int(isa.controllers[launch]["slots"])
+
+    def rows_per_slot(self, rows: int) -> int:
+        """Capacity for a controller that divides a store evenly among its in-flight launches."""
+        if type(rows) is not int or rows <= 0 or rows % self._slots:
+            raise ValueError("expected a positive whole number of rows in each launch slot")
+        return rows // self._slots
 
     def __getattr__(self, role: str) -> Fields:
         if role not in self._groups:
@@ -90,6 +98,7 @@ class Sequencer(ABC):
     slots and reset behavior when the launch is bound.
     """
 
+    local_rows: ClassVar[tuple[RowUse, ...]] = ()
     command: ClassVar[str]
     setup: ClassVar[Setup | None] = None
     source: ClassVar[str]
@@ -123,7 +132,7 @@ class Sequencer(ABC):
                 "declare exactly one read and one write footprint per launch"
             )
         return Launch(
-            source=self.source,
+            source=self.source, local_rows=self.local_rows,
             inputs=self.inputs(),
             constants=dict(self.constants),
             equations=(Equations(*(s.equations for s in stages)),),

@@ -50,7 +50,7 @@ def test_reduction_cadence_is_explicit():
 
 @pytest.fixture
 def design(tmp_path):
-    fixture = Path(__file__).parents[1] / "fixtures/designs/finch5/spec/__init__.py"
+    fixture = Path(__file__).parents[2] / "fixtures/designs/finch5/spec/__init__.py"
     authored = runpy.run_path(str(fixture))["build"]()
     return load_design(write_design(authored, tmp_path / "snapshot"))
 
@@ -96,7 +96,7 @@ def test_register_producer_and_address_domain(tmp_path):
     from merlin.contracts.isa.encoding import decode, encode
     from merlin.testgen.qualification import streams
 
-    fixture = Path(__file__).parents[1] / "fixtures/designs/linnet/spec/__init__.py"
+    fixture = Path(__file__).parents[2] / "fixtures/designs/linnet/spec/__init__.py"
     design = load_design(write_design(runpy.run_path(str(fixture))["build"](), tmp_path / "spec"))
     out = tmp_path / "run"
     report = suite.generate(design, out, command_programs=True)

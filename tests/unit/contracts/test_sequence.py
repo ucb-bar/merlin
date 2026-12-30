@@ -4,7 +4,8 @@ from dataclasses import replace
 
 import pytest
 
-from merlin.contracts.formulas import Formula, Symbols
+from merlin.contracts.controllers import VisitAxis
+from merlin.contracts.formulas import Formula, Symbols, negate
 from merlin.contracts.isa.contraction import (
     ElementWidths,
     Panel,
@@ -33,6 +34,7 @@ from merlin.contracts.isa.stencil import (
     Stencil,
 )
 from merlin.contracts.isa.traversal import ProductStages, TileGrid
+from merlin.contracts.isa.visits import Visits
 from merlin.contracts.iteration import MATMUL
 
 v = Symbols()
@@ -124,8 +126,7 @@ def test_product_counts_and_addresses_keep_different_guards():
         bypass=v.other,
         skip=v.off,
         local=v.local,
-        transposed=(v.x, v.y),
-        requires=(),
+        requires=(negate(v.x), negate(v.y)),
         overwrites={},
     )
     axes = {"a": 3, "b": 5, "c": 2}
@@ -179,7 +180,10 @@ def test_stencil_reuse_with_and_without_a_pool_stage():
     )
     with pytest.raises(ValueError, match="distinct reduction"):
         replace(tile, reduction={"y": v.kh, "x": v.kw, "rows": v.c})
-    blocks, visits, guards = tile.reuse(4)
+    def visits(**inputs):
+        return Visits(tuple(tuple(value(x, **inputs) for x in (axis.extent, *axis.pattern))
+                            for axis in tile.visits(4)))
+
     env = {
         "plain": 1,
         "expand": 0,
@@ -193,13 +197,27 @@ def test_stencil_reuse_with_and_without_a_pool_stage():
         "raw_h": 4,
         "raw_w": 10,
     }
-    assert value(blocks, **env) == 3 * 2 * 3 * 2
-    assert value(visits, **env) == 3 * 2 * 2
-    assert value(visits, **(env | {"plain": 0})) == 3 * 4 * 3
-    # Both row parities must have the same reuse count under input expansion.
-    assert not value(guards[-1], **(env | {"expand": 1, "rows": 3}))
+    groups = 3 * 2 * 3 * 2
+    assert list(visits(**env)) == [3 * 2 * 2] * groups
+    assert list(visits(**(env | {"plain": 0}))) == [3 * 4 * 3] * groups
+    assert list(visits(**(env | {"expand": 1, "rows": 3}))) == ([6] * 4 + [3] * 4 + [6] * 4) * 3
     with pytest.raises(ValueError, match="width"):
         replace(tile, counter_bits=0)
+
+
+def test_periodic_visits_handle_tails_and_skipped_groups():
+    with pytest.raises(ValueError, match="visit count"):
+        VisitAxis(v.rows, ())
+    for pattern in [(2,), (0, 4), (1, 0, 3), (2, 1, 0, 7)]:
+        axis = VisitAxis(v.rows, tuple(Formula.constant(x) for x in pattern))
+        for n in range(1, 24):
+            visits = Visits(((n, *pattern),))
+            expected = list(filter(None, (pattern[i % len(pattern)] for i in range(n))))
+            assert list(visits) == expected
+            assert value(axis.total(), rows=n) == visits.products == sum(expected)
+            assert value(axis.total(active_only=True), rows=n) == visits.groups == len(expected)
+    assert Visits(((10**12, 1, 3), (5, 2, 0))).products == 12 * 10**12
+    assert Visits.resolve((("rows", "pitch"),), {"rows": 1, "pitch": 2}, {"pitch"}) is None
 
 
 def test_transfer_widths_come_from_the_element_formats():
@@ -257,3 +275,23 @@ def test_setup_roles_declared_at_the_instruction_follow_their_command():
     Scan.setup = Setup(size="OFFSET")
     with pytest.raises(ValueError, match="once"):
         Scan(isa)
+
+
+def test_window_copies_respect_partition_boundaries_and_row_width():
+    from merlin.contracts.controllers import WindowCopies
+    from merlin.contracts.isa.access import LocalTiles
+
+    shape = WindowCopies(partitions=3)
+    for row in range(24):
+        for count in (1, 2, 4):
+            tile = LocalTiles(row, min(6, 24 - row), 3, 24, 12)
+            expected = {(i - j, j * 3) for i in range(row, row + tile.rows)
+                        for j in range(count) if i % 8 >= j}
+            actual = [(i, lane) for lo, hi, lane in shape.intervals(tile, count) for i in range(lo, hi)]
+            assert sorted(actual) == sorted(expected)
+    with pytest.raises(ValueError, match="single row"):
+        list(shape.intervals(tile, 5))
+    with pytest.raises(ValueError, match="equal depth"):
+        list(WindowCopies(5).intervals(tile, 1))
+    with pytest.raises(ValueError, match="positive"):
+        WindowCopies(True)

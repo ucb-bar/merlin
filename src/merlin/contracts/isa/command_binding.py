@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from merlin.common.digest import canonical_sha256, sha256_bytes
+from merlin.contracts.hardware.completion import obligations
 from merlin.contracts.isa.command_effects import (
     CommandEffect,
     command_effects,
@@ -27,6 +28,9 @@ from merlin.contracts.isa.effect_memory import (
     local_addresses,
 )
 from merlin.contracts.isa.host import HostMachine
+from merlin.contracts.isa.launch_rows import BoundRows
+from merlin.contracts.isa.plane_history import PlaneProgram
+from merlin.contracts.isa.rotations import Partitioning
 from merlin.contracts.isa.semantics import bind_storage, describe
 from merlin.tools.circt.facts import FactSet
 
@@ -94,6 +98,10 @@ class HardwareLoop:
     resets: tuple[tuple[str, int], ...] = ()
     source: str = ""
     product_order: tuple[str, ...] = ()
+    visit_axes: tuple[tuple[str, ...], ...] = ()
+    progress: Expr | None = None
+    rotation: Partitioning | None = None
+    local_rows: tuple[BoundRows, ...] = ()
 
 
 def _bank_names(banks: dict, layouts: dict) -> set[str]:
@@ -134,10 +142,18 @@ def _hardware_loops(doc: dict, layouts: dict, names: set[str], common: set[str])
         order = tuple(d.get("product_order", ()))
         if order and (len(order) != 3 or len(set(order)) != 3 or not set(order) <= d.get("unrolls_to", {}).keys()):
             raise CommandBindingError(f"{where}: expected setup, first and reuse commands with counts")
+        axes = d.get("visit_axes", [])
+        if not isinstance(axes, list) or (axes and not order) or any(
+            not isinstance(axis, list) or len(axis) < 2 or
+            any(not isinstance(k, str) or k not in scope for k in axis) for axis in axes
+        ):
+            raise CommandBindingError(f"{where}: invalid product visit axes")
         out[name] = HardwareLoop(name, tuple(d["configured_by"]), d.get("slots", 1), tuple(values), product_order=order, **shown,
+                                 visit_axes=tuple(tuple(axis) for axis in axes),
                                  unrolls_to=tuple((k, Expr(t, scope)) for k, t in d.get("unrolls_to", {}).items()),
                                  unrolls_when=Expr(d["unrolls_when"], scope) if "unrolls_when" in d else None,
                                  overwrites=tuple((k, Expr(t, scope)) for k, t in d.get("overwrites", {}).items()),
+                                 local_rows=BoundRows.bind(d.get("local_rows", []), scope),
                                  resets=tuple(resets.items()), source=d.get("source", ""))
     return out
 
@@ -170,6 +186,10 @@ class Target:
     host_address_bits: int | None = None
     effect_sources: tuple[str, ...] = ()
     facts_sha256: str | None = None
+    reductions: dict[str, dict] = field(default_factory=dict)
+    plane_program: PlaneProgram | None = None
+    timing_isa: dict | None = None
+    partial_updates: dict[str, dict[str, tuple[str, frozenset[str]]]] = field(default_factory=dict)
 
     def classify(self, word: int) -> Pattern | None:
         hits = [p for p in self.patterns if word & p.mask == p.match]
@@ -248,7 +268,32 @@ def _spec_layout(instruction: dict, host: str, state=None) -> Layout:
     return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"], register_operands)
 
 
-def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int, *, shared_only=False):
+def _selector_names(spec, by_bits, named, anonymous):
+    """Supply labels only for exact, unique matches to unnamed RTL comparisons."""
+    aliases = spec.get("aliases", {})
+    physical = {instruction: alias for alias, instruction in aliases.items()}
+    if len(physical) != len(aliases):
+        raise CommandBindingError("ambiguous physical command alias")
+    occupied = {p.name: (p.mask, p.match) for p in named}
+    known = set(occupied.values())
+    for pattern in anonymous:
+        bits = pattern.mask, pattern.match
+        if bits in known or bits not in by_bits:
+            continue
+        matches = by_bits[bits]
+        if len(matches) != 1:
+            raise CommandBindingError("unnamed RTL comparison matches multiple instructions")
+        instruction = matches[0]["id"]
+        name = physical.get(instruction, instruction)
+        if name in occupied:
+            raise CommandBindingError(f"{name}: conflicting named and unnamed RTL selector encodings")
+        occupied[name] = bits
+        known.add(bits)
+        yield replace(pattern, name=name)
+
+
+def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int, *,
+                  anonymous=(), shared_only=False):
     """Layouts, the word bits outside the RTL catalog, and the host register width, from a description.
 
     A description's instruction joins the RTL commands with the same mask and match once the bits
@@ -272,6 +317,9 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
     by_bits = defaultdict(list)
     for ins in instructions:
         by_bits[(ins["mask"], ins["match"])].append(ins)
+    unnamed = (replace(p, mask=p.mask | fixed, match=p.match | fixed_match) for p in anonymous)
+    inferred = list(_selector_names(spec, by_bits, patterns, unnamed))
+    patterns.extend(inferred)
     layouts, joined = {}, set()
     for p in patterns:
         for ins in by_bits.get((p.mask, p.match), ()):
@@ -284,6 +332,8 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
             "described_not_decoded": [i["id"] for i in instructions if i["id"] not in joined],
             "decoded_not_described": sorted({p.name for p in patterns} - set(layouts)),
             "names": {p.name: layouts[p.name].spec for p in patterns if p.name in layouts and layouts[p.name].spec != p.name}}
+    if inferred:
+        info["names_from_encoding"] = sorted(p.name for p in inferred)
     if shared_only:
         info["shared_only"] = True
     # Keep the spec snapshot with the lift. Reopening a recorded path during
@@ -297,6 +347,10 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
         "projection_formats": (design.numerics.get("policy") or {}).get("projection_formats", []),
         "state": design.isa.get("state", {}),
         "timing": design.software.get("timing", {}),
+        "completion": obligations(design.software["programming"].get("writeback", {})),
+        "row_ports": design.software["programming"].get("row_ports"),
+        **({"bank_port": design.software["programming"]["bank_port"]}
+           if "bank_port" in design.software["programming"] else {}),
         **({"dataflow": design.software["dataflow"]} if "dataflow" in design.software else {}),
         "registers": {i["id"]: [v for v in i.get("register_operands", ())
                                  if v["register_file"] != spec["host_registers"]]
@@ -367,15 +421,16 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
     fixed_mask = fixed_match = 0
     if cmd.get("opcode") is not None:
         fixed_mask, fixed_match = 0x7F, cmd["opcode"]
-    patterns = []
+    patterns, anonymous = [], []
     decoded_in = set(cmd.get("decoded_in", ()))
     for entry in catalog.value["entries"]:
-        if entry["compare"] != "==" or not entry["name"]:
+        if entry["compare"] != "==":
             continue
         if decoded_in and not decoded_in & set(entry["decoded_in"]):
             continue
         mask, match = _pattern_bits(entry["pattern"])
-        patterns.append(Pattern(entry["name"], (mask << low) | fixed_mask, (match << low) | fixed_match,
+        selected = patterns if entry["name"] else anonymous
+        selected.append(Pattern(entry["name"] or "", (mask << low) | fixed_mask, (match << low) | fixed_match,
                                 catalog.id, entry["defined_at"]))
     # values the RTL accepts only through a range compare
     field_mask = ((1 << catalog.value.get("field_width", width)) - 1) << low
@@ -383,17 +438,30 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
     for row in catalog.value.get("accepted", ()):
         word = row["value"] << low
         modules = {how.rpartition(" in ")[2] for how in row["how"]}
-        if (not row["name"] or (decoded_in and not decoded_in & modules)
+        if ((decoded_in and not decoded_in & modules)
                 or any(word & p.mask & field_mask == p.match & field_mask for p in patterns)):
             continue
-        patterns.append(Pattern(row["name"], field_mask | fixed_mask, word | fixed_match, catalog.id, where.get(row["name"])))
+        if not row["name"] and not any(how.startswith("range ") and
+                                       (not decoded_in or how.rpartition(" in ")[2] in decoded_in)
+                                       for how in row["how"]):
+            continue
+        selected = patterns if row["name"] else anonymous
+        selected.append(Pattern(row["name"] or "", field_mask | fixed_mask, word | fixed_match, catalog.id,
+                                where.get(row["name"])))
     names = {p.name for p in patterns}
     spec_info, xlen, design = None, m.get("xlen"), None
     if "spec" in doc:
         if "formats" in doc or "registers" in doc or cmd.get("opcode") is not None or "writes_rd_bit" in cmd:
             raise CommandBindingError(f"{description}: with a spec, formats, registers, opcode and writes_rd_bit come from it")
         layouts, patterns, design, spec_info = _spec_layouts(doc["spec"], description, patterns,
-                                                             ((1 << width) - 1) << low, shared_only=shared_only)
+                                                             ((1 << width) - 1) << low, anonymous=anonymous,
+                                                             shared_only=shared_only)
+        if spec_info.get("names_from_encoding"):
+            rtl = doc["spec"].get("rtl", {})
+            if (facts.design != rtl.get("name", design.name) or facts.top != rtl.get("top", facts.top)
+                    or catalog.value.get("field_width") != width):
+                raise CommandBindingError("unnamed RTL selectors require matching design, top and field width")
+            names = {p.name for p in patterns}
         if xlen is not None and xlen != design.isa["xlen"]:
             raise CommandBindingError(f"{description}: machine xlen {xlen} differs from the description's {design.isa['xlen']}")
         xlen = design.isa["xlen"]
@@ -402,7 +470,7 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
     if doc["schema"] == "merlin.isa_effects.v1":
         from merlin.contracts.isa.controller import controller_binding
 
-        if design is None or design.name != facts.design:
+        if design is None or doc["spec"].get("rtl", {}).get("name", design.name) != facts.design:
             raise CommandBindingError("controller effects require a matching ISA and RTL design")
         doc = controller_binding(doc, design, layouts)
         # A decoded word can be outside the compiler subset. Preserve the
@@ -421,13 +489,15 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
                 doc["memory_writes"][name] = {"unbounded": f"{name} has no declared execution model"}
     try:
         banks = doc.get("config_banks", {})
-        common, loops, reads, writes = _equations(design, doc, layouts, names)
+        common, loops, reads, writes, planes = _equations(design, doc, layouts, names)
         local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
-        named_memories = effect_memories(doc.get("effect_memories", {}), design, facts)
+        missing_storage: dict[str, tuple[str, ...]] = {}
+        named_memories = effect_memories(doc.get("effect_memories", {}), design, facts, missing=missing_storage)
         operand_slices = {(fact.value["low"], fact.value["width"]): fact.id for fact in facts.of_kind("operand")
                           if fact.value["source"].rpartition(":")[2] == doc.get("sources", {}).get("word")}
         effects = command_effects(doc.get("command_effects", {}), local, layouts, common, reads, writes,
-                                  named_memories, operand_slices=operand_slices, spec_constants=constants(design))
+                                  named_memories, operand_slices=operand_slices, spec_constants=constants(design),
+                                  missing_storage=missing_storage)
     except (EffectError, KeyError) as error:
         raise CommandBindingError(f"{description}: {error}") from None
     if spec_info is None and (local is not None or {"register_storage", "image_format", "dataflow"} & doc.keys()):
@@ -489,6 +559,9 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
                   writes, local, constants(design), reads, loops, banks, object_base, effects, effect_identity,
                   host_address_bits, tuple(effect_sources), facts_sha256)
+    target.plane_program = planes
+    if spec_info and "bank_port" in spec_info["semantics"]:
+        target.timing_isa = design.isa
     if spec_info:
         bind_storage(spec_info["semantics"]["instructions"], target)
     return target
@@ -518,7 +591,7 @@ def checked_binding(design: Design, binding: Record, aliases: dict[str, str]) ->
         binding = controller_binding(binding, design, layouts)
     from .semantics import check_loop
 
-    _, loops, reads, writes = _equations(design, binding, layouts, set(layouts))
+    _, loops, reads, writes, _ = _equations(design, binding, layouts, set(layouts))
     for command, loop in loops.items():
         check_loop(command, loop, design.isa.get("controllers", {}).get(layouts[command].spec))
 
@@ -533,7 +606,21 @@ def _equations(design, doc: dict, layouts: dict[str, Layout], names: set[str]) -
               | {f"{n}.{register}" for n, layout in layouts.items() for register in layout.registers}
               | set(constants(design)) | banked)
     loops = _hardware_loops(doc.get("hardware_loops", {}), layouts, names, common)
+    for name, loop in loops.items():
+        rule = design.isa.get("controllers", {}).get(layouts[name].spec, {}) if design is not None else {}
+        for use in loop.local_rows:
+            memory = design.software["memories"].get(use.store, {}) if design else {}
+            if memory.get("address_unit", {}).get("kind") != "local_row":
+                raise CommandBindingError(f"{name}: expected row-addressed memory {use.store}")
+        if "progress" in rule:
+            guard = Expr(rule["progress"], {field["name"] for field in layouts[name].fields})
+            loops[name] = replace(loop, progress=guard)
+        if "rotation" in rule:
+            scope = common | {field["name"] for field in layouts[name].fields}
+            rotation = Partitioning.bind(rule["rotation"], loop.slots, scope)
+            rotation.check_capacity(design.software["memories"])
+            loops[name] = replace(loops[name], rotation=rotation)
     values = {n: {k for k, _ in hl.values} for n, hl in loops.items()}
     writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
     reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
-    return common, loops, reads, writes
+    return common, loops, reads, writes, PlaneProgram.bind(design, doc, layouts, common, values)

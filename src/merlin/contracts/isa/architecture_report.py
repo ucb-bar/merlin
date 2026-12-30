@@ -99,6 +99,23 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
     software = design.software
     programming = software.get("programming", {})
     roles = {names[name]: role for role, group in doc["roles"].items() for name in group}
+    from ..kernels import kernels
+
+    indexed: dict[str, Record] = {}
+    for kernel in kernels(design):
+        key = kernel.instruction
+        roles.setdefault(key, "indexed")
+        for src in kernel.inputs:
+            paths[src, kernel.output, kernel.equation.op].add(key)
+        effect = indexed.setdefault(key, {"local": "indexed_ports", "read_footprint": False, "write_footprint": False})
+        if kernel.program and kernel.program.select:
+            effect = effect.setdefault("variants", {}).setdefault(kernel.name, {})
+        if kernel.writeback:
+            for src in kernel.inputs:
+                paths[src, kernel.writeback.readout, kernel.equation.op].add(key)
+            effect["writeback"] = kernel.record()["writeback"]
+            if kernel.program:
+                effect["program"] = kernel.program.record()
     limits = []
     if doc.get("register_storage"):
         limits.append(
@@ -114,6 +131,7 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
         limits.append("No independent engine issue groups are declared.")
     return {
         "commands": roles,
+        "execution_families": software.get("dataflow", {}).get("families", {}),
         "paths": [
             {"source": src, "destination": dst, "operation": kind, "instructions": sorted(ops)}
             for (src, dst, kind), ops in sorted(paths.items())
@@ -131,7 +149,7 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
             }
             for name, loop in loops.items()
         },
-        "effects": {
+        "effects": indexed | {
             names[name]: {
                 "local": _scope(doc, name),
                 "read_footprint": name in reads,

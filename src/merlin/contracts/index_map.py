@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/semantic/model.py
 """Shared affine index relation for contracts and compiler semantics."""
 
 from __future__ import annotations

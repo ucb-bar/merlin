@@ -6,7 +6,7 @@ from math import ldexp
 from typing import Literal
 
 from ..views import Record
-from .declarations import BinaryFloat, sequential_reduction
+from .declarations import E4M3, BinaryFloat, sequential_reduction
 
 
 def _dtype(fmt: BinaryFloat) -> str:
@@ -72,7 +72,8 @@ class NarrowDot:
     @property
     def _types(self) -> Record:
         acc = _dtype(self.accumulator)
-        return {"operand_dtype": _dtype(self.operand), "accumulator_dtype": acc, "readout_dtype": acc}
+        source = E4M3 if E4M3.matches(self.operand) else self.operand
+        return {"operand_dtype": _dtype(source), "accumulator_dtype": acc, "readout_dtype": acc}
 
     def rounded_mac(self, *, flush_subnormals: bool, signed_zero: bool) -> Record:
         """Round product and addition to the accumulator precision after every step."""
@@ -87,6 +88,7 @@ class NarrowDot:
             "internal_arithmetic": {
                 "operand_domain": {
                     "exponent_range": [1, self.operand.exponent(self.max_code)],
+                    "max_magnitude_code": self.max_code,
                     "signed_zero": signed_zero,
                 },
                 "addend_domain": "finite_normal_or_zero",
@@ -113,10 +115,20 @@ class NarrowDot:
             "output_domain": {"nonfinite": "forbid"},
         }
 
-    def anchored_sum(self, *, instruction_k: int, wrap_bits: int, version: int) -> Record:
-        """Truncate aligned magnitudes, wrap the signed sum and round once per instruction."""
+    def anchored_sum(self, *, instruction_k: int, wrap_bits: int, version: int,
+                     headroom_bits: int | None = None) -> Record:
+        """Truncate aligned magnitudes, wrap the signed sum and round once per instruction.
+
+        The default reserves space for K products, a seed and a guard bit.
+        With largest nonzero term exponent E, one integer unit represents
+        2**(E + headroom_bits - (wrap_bits - 1)).
+        """
         if any(type(n) is not int or n < 1 for n in (instruction_k, wrap_bits, version)):
             raise ValueError("expected positive instruction depth, sum width and model version")
+        if headroom_bits is None:
+            headroom_bits = (instruction_k + 1).bit_length() + 1
+        if type(headroom_bits) is not int or not 0 <= headroom_bits < wrap_bits:
+            raise ValueError("headroom must fit the signed accumulation width")
         src, acc = self.operand, self.accumulator
         low, high, sign = 1 << src.fraction_bits, self.max_code, 1 << (src.bits - 1)
         maximum = ldexp(low + src.fraction(high), src.exponent(high) - src.bias - src.fraction_bits)
@@ -144,6 +156,8 @@ class NarrowDot:
             "accumulation": {
                 "instruction_k": instruction_k,
                 "alignment": "truncating",
+                "headroom_bits": headroom_bits,
+                "aligned_fraction_bits": wrap_bits - 1,
                 "overflow": f"wrap_i{wrap_bits}",
                 "normalization": "short_sum",
                 "continuation": f"seed_previous_{_dtype(acc)}",

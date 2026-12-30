@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..formulas import (
     Formula,
@@ -19,7 +19,8 @@ from ..formulas import (
 from .effects import footprint
 from .equations import Bytes, Scalar, walk
 from .spatial import FilterTile, PoolWindow, SpatialTile, WindowAxis
-from .traversal import ProductLoop, ProductStages
+from .traversal import ProductLoop
+from .visits import VisitAxis
 
 Pair = tuple[Formula, Formula]
 
@@ -42,6 +43,7 @@ class FilterPlane:
     pitch: Formula
     input_outer: Formula
     swap: Formula
+    channelwise: Formula = field(default_factory=lambda: Formula.constant(0))
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,7 @@ class Stencil:
     pool: Pooling
     counter_bits: int
     offset_bits: int
+    taps_per_issue: Formula = field(default_factory=lambda: Formula.constant(1))
 
     @property
     def dimensions(self) -> dict[str, Formula]:
@@ -145,49 +148,47 @@ class Stencil:
         if not all(isinstance(n, Formula) for n in self.dimensions.values()):
             raise TypeError("expected symbolic window dimensions")
 
-    def reuse(self, lanes: int) -> tuple[Formula, Formula, tuple[Formula, ...]]:
-        """Count visits only when every active tap uses the same number of groups."""
+    def visits(self, lanes: int) -> tuple[VisitAxis, ...]:
+        """Traverse output groups, filter rows, filter columns and input groups, in that order."""
         if type(lanes) is not int or lanes < 1:
             raise ValueError("expected a positive number of lanes")
-        v = self.axes
-        s, inner = self.sampling, self.inputs.batch_inner
+        v, s, inner = self.axes, self.sampling, self.inputs.batch_inner
         h = select(self.pool.bypass, v.rows, self.before_pool[0])
         w = select(self.pool.bypass, v.columns, self.before_pool[1])
         y, x = s.axes((h, w), (v.tap_rows, v.tap_columns))
-        groups = ceil_div(v.channels, lanes) * ceil_div(v.depth, lanes)
-        blocks = groups * y.active_taps(s.expand) * x.active_taps(s.expand)
-        batches = select(
-            inner,
-            ceil_div(v.batches, lanes) * h * w,
-            v.batches * h * ceil_div(w, lanes),
+        batches = select(inner, ceil_div(v.batches, lanes), v.batches)
+        columns = select(inner, w, ceil_div(w, lanes))
+        return (
+            VisitAxis(ceil_div(v.channels, lanes), (batches,)),
+            VisitAxis(v.tap_rows, y.visits(s.expand, h)),
+            VisitAxis(ceil_div(v.tap_columns, self.taps_per_issue), x.visits(s.expand, columns, lanes)),
+            VisitAxis(ceil_div(v.depth, lanes), (Formula.constant(1),)),
         )
-        visits = select(s.expand, v.batches * ceil_div(h, 2) * ceil_div(w, 2 * lanes), batches)
-        uniform = all_of(
-            negate(s.decimate),
-            negate(inner),
-            s.stride == 1,
-            s.dilation == 1,
-            y.equal_parity_groups(),
-            x.equal_parity_groups(lanes),
-            blocks > 0,
+
+    def group_limits(self, lanes: int) -> tuple[Formula, ...]:
+        """Only pack adjacent taps within one channel group. A planar filter has one channel pair."""
+        v, s, inner = self.axes, self.sampling, self.inputs.batch_inner
+        packed = all_of(negate(s.expand), negate(s.decimate), negate(inner),
+                        s.dilation == 1, v.depth * self.taps_per_issue <= lanes)
+        channelwise = all_of(v.depth == 1, v.channels == 1, negate(self.weights.input_outer),
+                             negate(self.weights.swap))
+        return (
+            self.taps_per_issue > 0, implies(self.taps_per_issue > 1, packed),
+            implies(self.weights.channelwise, channelwise),
         )
-        return blocks, visits, (h > 0, w > 0, any_of(negate(s.expand), uniform))
 
     def stationary(
         self,
-        stages: ProductStages,
         *,
         source: str,
         lanes: int,
         store_pitch: Formula,
-        unpacked: Formula,
-        dense: Formula,
         pool_when: Formula,
         decimate_when: Formula,
         layout_limits: tuple[Formula, ...],
         overwrites: Mapping[str, Scalar],
     ) -> ProductLoop:
-        blocks, visits, uniform = self.reuse(lanes)
+        limits = self.group_limits(lanes)
         v = self.axes
         image, kernel, out, s = self.inputs, self.weights, self.outputs, self.sampling
         oh, ow = self.before_pool
@@ -197,8 +198,7 @@ class Stencil:
         height, width = (axis.samples(s.stride, s.dilation, spacing) for axis in axes)
         channels = image.channels, out.channels
         valid = all_of(
-            unpacked,
-            dense,
+            *limits,
             s.stride > 0,
             s.dilation > 0,
             self.pool.limits(self.before_pool, (v.rows, v.columns), when=pool_when),
@@ -211,7 +211,7 @@ class Stencil:
             *within((v.tap_rows, v.tap_columns), (kernel.side, kernel.side)),
             *within((v.depth, v.channels), channels),
             v.depth <= image.pitch,
-            v.channels <= kernel.pitch,
+            implies(negate(kernel.channelwise), v.channels <= kernel.pitch),
             v.channels <= out.pitch,
             *positive_counts(
                 self.counter_bits,
@@ -248,8 +248,8 @@ class Stencil:
             "weights",
             kernel.base,
             side=kernel.side,
-            channels=channels,
-            pitch=kernel.pitch,
+            channels=(select(kernel.channelwise, 1, image.channels), out.channels),
+            pitch=select(kernel.channelwise, 1, kernel.pitch),
             input_outer=kernel.input_outer,
             swap=kernel.swap,
             limit=limit,
@@ -275,11 +275,14 @@ class Stencil:
             requires=any_of(negate(bypass), store_pitch == pitch),
             limit=limit,
         )
+        h = select(self.pool.bypass, v.rows, oh)
+        w = select(self.pool.bypass, v.columns, ow)
+        expanded = all_of(negate(s.decimate), negate(image.batch_inner), s.stride == 1, s.dilation == 1)
         return ProductLoop(
             source=source,
             dimensions=self.dimensions,
-            counts=stages.uniform(blocks, visits),
-            when=all_of(unpacked, *uniform, dense),
+            counts=self.visits(lanes),
+            when=all_of(*limits, h > 0, w > 0, implies(s.expand, expanded)),
             overwrites=dict(overwrites),
             reads=footprint(activation, weights, bias, requires=valid),
             writes=footprint(result, requires=valid),

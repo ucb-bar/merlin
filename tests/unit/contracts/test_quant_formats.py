@@ -4,8 +4,8 @@ from pathlib import Path
 from tests.assertions import raises
 
 from merlin.contracts import load_design, scalar, signed
-from merlin.contracts.quant_formats import mapping_formats, quant_formats
-from merlin.contracts.readout import recipe
+from merlin.contracts.numerics.formats import mapping_formats, quant_formats
+from merlin.contracts.numerics.readout import recipe
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 

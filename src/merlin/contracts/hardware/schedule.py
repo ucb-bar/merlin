@@ -105,23 +105,42 @@ def place(memories: Mapping[str, RowLayout], resources: Sequence[Resource], issu
         if b.memory not in memories or not users[b.name] or (b.base is not None and type(b.base) is not int):
             raise ValueError(f"{b.name}: invalid memory, lifetime or base")
         spans[b.name] = range(users[b.name][0].start, max(i.completion for i in users[b.name]))
-    ordered = sorted(buffers, key=lambda b: (b.base is None, -b.rows, b.name))
+    ordered = sorted((b for b in buffers if b.base is None), key=lambda b: (-b.rows, b.name))
     bases: dict[str, int] = {}
     reserved: dict[str, range] = {}
+
+    # Checking a binary's fixed addresses never consumes the search budget.
+    # Sweep in issue order so old, disjoint placements can be retired immediately.
+    fixed = sorted((b for b in buffers if b.base is not None), key=lambda b: spans[b.name].start)
+    active_fixed: dict[str, list[Buffer]] = {}
+    for b in fixed:
+        assert b.base is not None
+        layout = memories[b.memory]
+        if next(layout.starts(b.rows, alignment=b.alignment, guard=b.guard, base=b.base), None) is None:
+            raise ValueError(f"{b.name}: invalid fixed placement of {b.rows} rows at {b.base} in {b.memory}")
+        span = spans[b.name]
+        live_fixed = [p for p in active_fixed.get(b.memory, ()) if spans[p.name].stop > span.start]
+        rows = range(b.base - b.guard, b.base + b.rows + b.guard)
+        for p in live_fixed:
+            other = reserved[p.name]
+            if rows.start < other.stop and other.start < rows.stop:
+                first, last = max(rows.start, other.start), min(rows.stop, other.stop)
+                raise ValueError(f"no simultaneous placement: {p.name} and {b.name} overlap "
+                                 f"{b.memory} rows [{first}, {last}) at {span.start}")
+        active_fixed[b.memory] = [*live_fixed, b]
+        bases[b.name], reserved[b.name] = b.base, rows
 
     def assign(index: int) -> bool:
         nonlocal budget
         if index == len(ordered):
             return True
         b = ordered[index]
-        live = [reserved[p.name] for p in ordered[:index] if p.memory == b.memory
+        live = [reserved[p.name] for p in (*fixed, *ordered[:index]) if p.memory == b.memory
                 and spans[p.name].start < spans[b.name].stop and spans[b.name].start < spans[p.name].stop]
         for base in memories[b.memory].starts(b.rows, live=live, alignment=b.alignment, guard=b.guard):
             budget -= 1
             if budget < 0:
                 raise TimeoutError("placement search incomplete")
-            if b.base is not None and base != b.base:
-                continue
             bases[b.name] = base
             reserved[b.name] = range(base - b.guard, base + b.rows + b.guard)
             if assign(index + 1):

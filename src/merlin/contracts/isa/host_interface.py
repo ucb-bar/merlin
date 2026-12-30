@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..formulas import Formula, all_of, maximum, negate
+from ..formulas import Formula, all_of, negate
 from ..programming import Step
 from ..views import Record
 from .effects import action, footprint, requires
 from .equations import Address, Bytes, Equations, Rows, Transfer
 from .packing import DualReadout, InterleavedRows, PackedTable
+from .plane_transfer import PlaneGeometry
 from .projections import LoadPort, RowDMA, cases
 from .rocc import Instruction, InstructionCatalog, SourceRegisters
 from .rocc_binding import Fields
@@ -93,13 +94,14 @@ class Configuration:
 @dataclass(frozen=True, kw_only=True)
 class Controls:
     reset: Instruction
-    wait: Instruction
+    wait: Instruction | None = None
     settings: tuple[Instruction, ...] = ()
     other: tuple[Instruction, ...] = ()
 
     def bind(self, bus: BlockPort) -> None:
         bus.commands.group("config", *(bus.command(op) for op in self.settings))
-        bus.commands.group("sync", bus.command(self.wait))
+        if self.wait is not None:
+            bus.commands.group("sync", bus.command(self.wait))
         bus.commands.add("control", bus.command(self.reset), operation=action("reset"))
         bus.commands.group("control", *(bus.command(op) for op in self.other))
 
@@ -296,20 +298,9 @@ class PlaneLoad:
     def bind(self, bus: BlockPort) -> None:
         command = bus.command(self.instruction)
         rule = self.rule(bus)
-        base, pitch, start, width, count = (
-            Formula.symbol(rule[name]) for name in ("base", "pitch", "start", "width", "rows")
-        )
-        beat = rule["alignment"]
-        span = width // beat * beat
-        rows = maximum(count, 1)
-        end = base + (rows - 1) * maximum(pitch, width) + width
-        transfer = Transfer(
-            self.label,
-            Address(base),
-            Bytes(span),
-            Rows(rows),
-            Bytes(pitch + (pitch == 0) * span),
-        )
+        window = PlaneGeometry.bind(rule)
+        transfer = Transfer(self.label, Address(window.base), Bytes(window.width),
+                            Rows(window.rows), Bytes(window.pitch))
         bus.commands.add(
             "load",
             command,
@@ -323,13 +314,7 @@ class PlaneLoad:
             ),
             reads=footprint(
                 transfer.record(),
-                requires=all_of(
-                    base % beat == 0,
-                    pitch % beat == 0,
-                    start % beat == 0,
-                    width >= beat,
-                    end <= bus.address_limit,
-                ),
+                requires=all_of(window.bounds, window.bank, window.end <= bus.address_limit),
             ),
         )
 

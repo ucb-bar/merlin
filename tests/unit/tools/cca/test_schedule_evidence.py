@@ -8,6 +8,7 @@ import pytest
 from merlin.common.digest import canonical_sha256, sha256_file
 from merlin.contracts import load_design
 from merlin.contracts.isa.command_binding import binding_document
+from merlin.contracts.numerics.declarations import BinaryFloat
 from merlin.tools.cca import api, feedback
 from merlin.tools.cca.analysis import analyze, compare_observations
 from merlin.tools.cca.lifting import load_target
@@ -115,10 +116,13 @@ def test_changed_block_design_requires_its_own_numerical_and_conversion_bindings
     projection["operand"]["name"] = protocol["format"] = design.numerics["formats"]["operand"]["name"] = "alt.raw"
     protocol["encoding"] = "E5M2"
     protocol["outputs"] = {"0": "tiled E5M2", "3": "FP16"}
-    design.numerics["formats"]["bf16"]["name"] = "fp16.raw"
+    design.numerics["formats"]["bf16"] = BinaryFloat("fp16.raw", 5, 10, 15).record()
     for row in design.software["mappings"].values():
         row["result"]["readout"]["dtype"] = "fp16.raw"
     profile["operand_scale"]["codec"] = protocol["scale_encoding"] = "Alternate"
+    with pytest.raises(ValueError, match="operand bit layout"):
+        BlockInterface.selected(design, binding)
+    design.numerics["formats"]["operand"] = BinaryFloat("alt.raw", 5, 2, 15).record()
     design.validate()
     interface = BlockInterface.selected(design, binding)
     _, conversion, _ = _connected_mx(design)["nodes"]

@@ -7,16 +7,19 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, TypedDict, Unpack, overload
 
+from ..formulas import Formula
 from ..views import Record
 from .encoding import Padding, encode_payload, validate_modes
 from .fields import OperandField as OperandField
 from .fields import bits as bits
+from .fields import packed as packed  # noqa: PLC0414 - preserve the public import
 from .issue_rules import IssueRules
 from .operands import behavior
 
 if TYPE_CHECKING:
     from ..programming import Step
     from .operands import Setting
+    from .rotations import Rotation
     from .sequence import Registers
 
 Layout = tuple[OperandField, ...]
@@ -24,17 +27,6 @@ Body = Callable[..., None]
 Decorator = Callable[[Body], None]
 
 XLEN = 64  # bits in a source register
-
-
-def packed(*names: str, width: int | None = None, offset: int = 0, **widths: int) -> tuple[OperandField, ...]:
-    """Adjacent fields from low to high bits: equal-width names, then named widths."""
-    fields = []
-    for name, size in [*((name, width) for name in names), *widths.items()]:
-        if size is None:
-            raise ValueError("provide a width for each packed field")
-        fields.append(OperandField(name, offset, size))
-        offset += size
-    return tuple(fields)
 
 
 def prefixed(prefix: str, layout: tuple[OperandField, ...]) -> tuple[OperandField, ...]:
@@ -164,6 +156,10 @@ class Form:
                "selector": self.registers.selector_record(), "requirement": self.requirement, **self.behavior}
         if self.availability:
             row["availability"] = self.availability
+        if any("block" in case for case in row.get("cases", ())):
+            from .blocks import bind_steps
+
+            row["cases"] = [bind_steps(case, self.registers) for case in row["cases"]]
         return row
 
 
@@ -264,6 +260,8 @@ class Sequencer:
     launch: Command
     slots: int
     clear: tuple[Command | tuple[Command, tuple[str, ...]], ...] = ()
+    progress: Formula | None = None
+    rotation: Rotation | None = None
 
     def bind(self, group: InstructionFamily) -> Record:
         from .transitions import launch
@@ -291,7 +289,8 @@ class Sequencer:
                 raise ValueError(f"{key}: invalid reset fields")
             resets[key] = 0
             resets.update({f"{key}.{field}": 0 for field in chosen})
-        rule: Record = launch(list(active), slots=self.slots, resets=resets)
+        rule: Record = launch(list(active), slots=self.slots, resets=resets, progress=self.progress,
+                              rotation=self.rotation)
         return rule
 
 
@@ -494,11 +493,12 @@ def fields_only(layout: type, *, hw_ctrl: bool = False, **ports: Command) -> _Fa
     return family(layout, hw_ctrl=hw_ctrl)(declare)
 
 
-def sequencer(layout: type, *, launch: Command, slots: int,
+def sequencer(layout: type, *, launch: Command, slots: int, progress: Formula | None = None,
+              rotation: Rotation | None = None,
               clear: tuple[Command | tuple[Command, tuple[str, ...]], ...] = (),
               **ports: Command) -> _Family:
     """Declare a controller whose commands all have descriptions in the encoding."""
-    spec = Sequencer(launch, slots, clear)
+    spec = Sequencer(launch, slots, clear, progress, rotation)
     return replace(fields_only(layout, hw_ctrl=True, **ports), sequencer=spec)
 
 
@@ -522,18 +522,23 @@ class InstructionCatalog:
                     self.sequencers.append((group.sequencer, commands))
                 register = commands.forms(group.forms) if group.forms is not None else commands
                 group.declare(register, group.layout)
+        self.issue_rules()
+
+    def issue_rules(self) -> None:
+        """Bind cross-family effects after registering the declarative instruction families."""
 
     def family(self, form: InstructionForm, *, hw_ctrl: bool = False) -> InstructionFamily:
         """A controller family includes its setup commands as well as its launches."""
         return InstructionFamily(form, catalog=self.instructions, hw_ctrl=hw_ctrl)
 
-    def sequencer(self, *, launch: Command, slots: int,
+    def sequencer(self, *, launch: Command, slots: int, progress: Formula | None = None,
+                  rotation: Rotation | None = None,
                   clear: tuple[Command | tuple[Command, tuple[str, ...]], ...] = ()) -> InstructionFamily:
         """Configured encodings use the same declaration, allowing interleaved decode order."""
         if self.encoding is None:
             raise ValueError("a sequencer needs a catalog encoding")
         commands = self.family(self.encoding.rocc, hw_ctrl=True)
-        self.sequencers.append((Sequencer(launch, slots, clear), commands))
+        self.sequencers.append((Sequencer(launch, slots, clear, progress, rotation), commands))
         return commands
 
     @property

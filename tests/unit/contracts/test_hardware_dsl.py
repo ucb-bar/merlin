@@ -110,3 +110,49 @@ def test_aligned_rows_must_fit_one_bank():
     ]
     with pytest.raises(ValueError, match="distinct"):
         port.bind(effects, load="SEND", store="SEND")
+
+
+def test_block_overwrites_require_a_prior_read_in_each_monotone_walk():
+    from merlin.contracts.isa.blocks import BlockWalk
+
+    for packing, tile, groups in product((1, 2), (None, 4), (1, 2, 4)):
+        walk = BlockWalk(8, 8 * groups, 8, 2, 4, packing, tile)
+        # Independent row trace. One input occupies four rows and each output occupies two.
+        points = list(product(range(8), range(groups)))
+        for offset in range(-40, 128, 2):
+            safe = True
+            for sequence in (points, sorted(points, key=lambda p: p[::-1])):
+                written = set()
+                for r, b in sequence:
+                    source = 4 * (r * groups + b)
+                    if written.intersection(range(source, source + 4)):
+                        safe = False
+                    row = r // packing
+                    for col in range(2 * b, 2 * b + 2):
+                        at = row * 2 * groups + col
+                        if tile:
+                            at = (row // 4 * 2 * groups + col) * 4 + row % 4
+                        written.add(offset + at)
+            assert (walk.conflict(40, 40 + offset) is None) == safe
+
+
+def test_malformed_block_geometry_fails_before_traversal():
+    from merlin.contracts.isa.blocks import BlockWalk
+
+    with pytest.raises(ValueError, match="storage row"):
+        BlockWalk(8, 128, 32, 8, 16, 2, 8)
+    with pytest.raises(ValueError, match="whole storage"):
+        BlockWalk(32, 31, 32, 8, 16, 1, None)
+
+
+def test_row_bands_leave_tail_holes_in_physical_storage():
+    from merlin.contracts.isa.access import RowBands
+
+    for height, cols, pitch in product(range(1, 22), range(1, 9), (1, 2, 4, 8, 16)):
+        layout = RowBands(height, cols, pitch)
+        by_position = [layout.offset(i) for i in range(height * cols)]
+        by_band = [row for lo, hi in layout.intervals() for row in range(lo, hi)]
+        assert sorted(by_position) == by_band
+        assert len(set(by_band)) == height * cols and max(by_band) < layout.capacity
+        if height % pitch:
+            assert layout.capacity - len(by_band) == cols * (pitch - height % pitch)

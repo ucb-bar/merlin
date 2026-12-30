@@ -220,10 +220,15 @@ def test_controller_port_names_and_protocol_drift(monkeypatch):
 
     def drift(assembly):
         binding = original(assembly)
-        binding["hardware_loops"]["LOOP_WS"]["slots"] += 1
+        binding["hardware_loops"]["LOOP_WS"]["slots"] = slots
         return binding
 
     monkeypatch.setattr(Assembly, "command_binding", drift)
+    slots = 3
+    with pytest.raises(ValueError, match="equally sized partitions"):
+        _call_bundled(spec, "check_equations")
+    # Four partitions fit the physical rows but disagree with the ISA.
+    slots = 4
     with pytest.raises(ValueError, match="controller disagree"):
         _call_bundled(spec, "check_equations")
 

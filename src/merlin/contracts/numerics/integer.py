@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from inspect import Parameter, signature
 
-from ..views import Numerics
+from ..views import Numerics, requirements
 from . import numerical_contract
 from .arithmetic import ScalarEvaluator, signed, signed_bounds
 from .quantizer import SymmetricQuantization
@@ -157,7 +157,7 @@ def signed_reduction(*, target: str, name: str, mac: ScalarEvaluator, add: Scala
         regression=dict(
             integer="exact", default_layer_atol=0, default_layer_rtol=0, default_quality_regression=0
         ),
-        unresolved=list(unresolved),
+        unresolved=requirements(unresolved),
     )
 
 

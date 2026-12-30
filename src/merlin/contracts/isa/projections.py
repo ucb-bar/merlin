@@ -266,16 +266,22 @@ class BlockOutputs:
             block = modes[key]["block"]
             count = pair(env)
             if (count is None or count not in (0, 1) or tile(env) not in (0, 1) or block["packing"] != 1 + count
-                    or block["tile"] != (block["row_step"] if tile(env) else None)):
+                    or block["tile"] != (block.get("row_bytes", block["row_step"]) if tile(env) else None)):
                 raise ValueError(f"packing disagrees with ISA for {env}")
         m, n = self.rows, self.columns
         groups = m * (n // group)
+        row_step, column_step = _common(
+            ((b["row_step"], b.get("column_step", self.elements)) for b in (v["block"] for v in self.variants)),
+            "encoded block alignment",
+        )
         return {
-            "requires": all_of(*guards, m > 0, m % (width * (1 + tiled * packed)) == 0,
-                            groups <= self.limit, groups % self.multiple == 0, n >= group, n % group == 0),
+            "requires": all_of(*guards, m > 0, m % row_step == 0, m % density == 0,
+                               n % width == 0, n % column_step == 0,
+                               groups <= self.limit, groups % self.multiple == 0, n >= group, n % group == 0),
             "scope": "operand_only",
             "reads": [{"memory": memory, "row": self.src, "rows": m * n * input_bytes // width, "columns": width}],
-            "writes": [{"memory": memory, "row": self.dst, "rows": m * n // (width * density), "columns": width}],
+            "writes": [{"memory": memory, "row": self.dst, "rows": m * n // (width * density), "columns": width,
+                        "band_height": m // density, "band_pitch": 1 + tiled * (width - 1)}],
         }
 
     def aligned_scales(self, group: Formula, *, beat: int) -> Record:

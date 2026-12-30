@@ -4,11 +4,11 @@ from pathlib import Path
 import numpy as np
 
 from merlin.compiler.frontend.ir import parse
-from merlin.compiler.global_opt import discover
+from merlin.compiler.discovery import discover
 from merlin.contracts import load_design, scalar
-from merlin.contracts.arithmetic import signed_dot_derivation
-from merlin.contracts.equivalence import prove_equation
-from merlin.contracts.readout import equivalent_round_clamp_orders
+from merlin.contracts.numerics.arithmetic import signed_dot_derivation
+from merlin.contracts.numerics.equivalence import prove_equation
+from merlin.contracts.numerics.readout import equivalent_round_clamp_orders
 from merlin.testgen import generate_matmul
 from merlin.verification.reference import evaluate
 

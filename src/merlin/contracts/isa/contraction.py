@@ -6,8 +6,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from ..formulas import Formula, all_of, any_of, negate
+from ..formulas import Formula, all_of, any_of, maximum, negate
 from ..iteration import MATMUL, Operand
+from ..views import Record
 from .effects import footprint
 from .equations import Address, Bytes, ConditionalTransfer, Equations, Scalar
 from .sequence import Stage
@@ -55,8 +56,11 @@ class Panel:
     transpose: Formula | None = None
     trim: bool = True
     requires: Formula | None = None
+    spacing: Formula | None = None
 
     def __post_init__(self) -> None:
+        if self.spacing is not None and not isinstance(self.spacing, Formula):
+            raise TypeError("expected symbolic address spacing")
         if not self.name.isidentifier():
             raise ValueError("expected a named matrix panel")
         if not all(isinstance(field, Formula) for field in (self.base, self.stride, self.pitch, self.skip)):
@@ -152,6 +156,7 @@ class TiledProduct:
     rhs: Panel
     result: Panel
     seed: Panel | None = None
+    burst_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if len(self.bounds) != 3 or not all(n.isidentifier() for n in self.bounds):
@@ -163,6 +168,26 @@ class TiledProduct:
         if type(self.tile) is not int or self.tile < 1 or not 1 <= self.offset_bits <= 64:
             raise ValueError("invalid tile or offset width")
 
+        if self.burst_bytes is not None and (type(self.burst_bytes) is not int or self.burst_bytes < 1):
+            raise ValueError("expected a positive burst size")
+
+    def fits(self, *, operand_rows: int, result_rows: int) -> Formula:
+        """Both operand panels and the full result tile set must fit their respective partitions."""
+        if any(type(rows) is not int or rows < 1 for rows in (operand_rows, result_rows)):
+            raise ValueError("expected positive row capacities")
+        m, n, k = map(Formula.symbol, self.bounds)
+        return all_of((m + n) * k * self.tile <= operand_rows, m * n * self.tile <= result_rows)
+
+    def _regions(self, grid: TileGrid, panel: Panel, operand: Operand) -> tuple[Record, ...]:
+        port = panel.bind(grid, operand)
+        if self.burst_bytes is None:
+            if panel.spacing is not None:
+                raise ValueError("independent address spacing needs a burst size")
+            return tuple(port.regions())
+        unit = panel.element if panel.spacing is None else panel.spacing
+        burst = maximum(1, Formula.constant(self.burst_bytes) // (grid.tile * unit))
+        return tuple(port.regions(burst, spacing=panel.spacing))
+
     def stationary(
         self,
         operand: Literal["lhs", "rhs"],
@@ -172,7 +197,7 @@ class TiledProduct:
         bypass: Formula,
         skip: Formula,
         local: Formula,
-        transposed: tuple[Formula, Formula],
+        enabled: tuple[Formula, ...] = (),
         requires: tuple[Formula, ...],
         overwrites: Mapping[str, Scalar],
     ) -> ProductLoop:
@@ -183,31 +208,18 @@ class TiledProduct:
             Formula.constant(self.tile),
             1 << self.offset_bits,
         )
-        inputs = [self.lhs.bind(grid, "lhs"), self.rhs.bind(grid, "rhs")]
+        inputs = (*self._regions(grid, self.lhs, "lhs"), *self._regions(grid, self.rhs, "rhs"))
         if self.seed is not None:
-            inputs.append(self.seed.bind(grid, "out"))
-        result = self.result.bind(grid, "out")
-        # A bypass or a local-only path needs its own expansion. Transposition
-        # leaves product counts intact but changes the host address traversal.
-        when = all_of(negate(bypass), negate(skip), negate(local))
-        guard = all_of(
-            *(negate(flag) for flag in transposed),
-            negate(bypass),
-            negate(local),
-            negate(skip),
-            *requires,
-            *(e > 0 for e in grid.domain.extents),
-            *(p < self.tile for p in self.padding),
-        )
+            inputs += self._regions(grid, self.seed, "out")
+        when = all_of(negate(bypass), negate(skip), negate(local), *enabled,
+                      *(p < self.tile for p in self.padding))
+        guard = all_of(when, *requires, *(e > 0 for e in grid.domain.extents))
         return ProductLoop(
             source=source,
             dimensions=self.bounds,
             counts=stages.stationary(grid.domain, operand),
             when=when,
             overwrites=dict(overwrites),
-            reads=footprint(
-                *(region for port in inputs for region in port.regions()),
-                requires=guard,
-            ),
-            writes=footprint(*result.regions(), requires=guard),
+            reads=footprint(*inputs, requires=guard),
+            writes=footprint(*self._regions(grid, self.result, "out"), requires=guard),
         )

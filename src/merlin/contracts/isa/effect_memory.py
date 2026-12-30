@@ -56,11 +56,11 @@ def _spans(lo: int, hi: int, repeat: list) -> list | None:
             continue
         if count * len(spans) > MAX_RANGES:
             return None
-        spans = _merge([(a + i * stride, b + i * stride) for i in range(count) for a, b in spans])
+        spans = merged_ranges([(a + i * stride, b + i * stride) for i in range(count) for a, b in spans])
     return spans
 
 
-def _merge(spans) -> list:
+def merged_ranges(spans) -> list:
     out = []
     for lo, hi in sorted(spans):
         if out and lo <= out[-1][1]:
@@ -124,7 +124,7 @@ class Region:
                 spans = self.index.runs(env, terms["row_bytes"], max_points=MAX_RANGES, max_bytes=MAX_BYTES)
             except EffectError as error:
                 return {"unbounded": f"{at}{error}"}
-            return {**terms, "name": self.name, "points": len(spans), "spans": _merge(spans)}
+            return {**terms, "name": self.name, "points": len(spans), "spans": merged_ranges(spans)}
         repeat = []
         for count, stride in self.repeat:
             c, s = count(env), stride(env)
@@ -140,7 +140,9 @@ class Region:
         if "element_bytes" in env:
             out["element_bytes"] = env["element_bytes"]
         total = rows * row_bytes * math.prod(c for c, _ in repeat)
-        if rows <= 0 or row_bytes <= 0 or any(c <= 0 for c, _ in repeat):
+        if rows < 0 or row_bytes < 0 or any(c < 0 for c, _ in repeat):
+            return {"unbounded": f"{at}negative transfer extent"}
+        if total == 0:
             return {**out, "spans": []}
         if total > MAX_BYTES:
             return {"unbounded": f"{at}{total} bytes exceed {MAX_BYTES} bytes"}
@@ -197,13 +199,14 @@ class Footprint:
             r = region.evaluate(env)
             if "unbounded" in r:
                 return r
-            if region.index and any(r["address"] + lo < 0 or r["address"] + hi > mask + 1 for lo, hi in r["spans"]):
-                return {"unbounded": f"{region.name}: indexed address wraps"}
             if r["spans"]:
-                spans = [[(r["address"] + lo) & mask, ((r["address"] + lo) & mask) + hi - lo] for lo, hi in r.pop("spans")]
+                spans = [(r["address"] + lo, r["address"] + hi) for lo, hi in r.pop("spans")]
+                if any(lo < 0 or hi > mask + 1 for lo, hi in spans):
+                    kind = "indexed " if region.index else ""
+                    return {"unbounded": f"{region.name or self.command}: {kind}address wraps"}
                 ranges += spans
                 regions.append({**r, "bytes": sum(hi - lo for lo, hi in spans)})
-        return {"ranges": [list(s) for s in _merge(ranges)], "regions": regions}
+        return {"ranges": [list(s) for s in merged_ranges(ranges)], "regions": regions}
 
 
 def constants(design) -> dict:
@@ -312,8 +315,14 @@ class LocalAddresses:
 
     row: str
     select: str
-    garbage: str | None
+    garbage: str | dict[str, int] | None
     memories: tuple[LocalMemory, ...]
+
+    @property
+    def sentinel(self) -> dict[str, int]:
+        if isinstance(self.garbage, str):
+            return {self.garbage: 1}
+        return self.garbage or {}
 
     def decode(self, fields: dict) -> tuple[dict, list]:
         """Each known local row field as memory, bank and row, and ``(field, memory)`` for rows outside their memory."""
@@ -325,7 +334,8 @@ class LocalAddresses:
             select = fields.get(prefix + self.select)
             if select is None or select >= len(self.memories):
                 continue
-            if self.garbage and fields.get(prefix + self.garbage):
+            tags = self.sentinel
+            if tags and all(fields.get(prefix + suffix) == value for suffix, value in tags.items()):
                 out[name] = {"garbage": True}
                 continue
             memory = self.memories[select]

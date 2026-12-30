@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from merlin.contracts.isa.encoding import decode_payload
-from merlin.contracts.isa.operands import Tile, last, write_outputs
+from merlin.contracts.isa.operands import Tile, last, update_only, write_outputs
 from merlin.contracts.isa.rocc import Command, InstructionCatalog, bits, whole, word
 from merlin.contracts.model import Design
 from merlin.contracts.numerics.arithmetic import signed
@@ -14,7 +14,7 @@ from merlin.testgen.qualification import streams
 from merlin.verification.command_stream import Unset
 
 
-def mover(*, split=False, mixed=False):
+def mover(*, split=False, mixed=False, adjustable=False):
     layout = (bits("place", 9, 0), bits("height", 17, 12), bits("width", 25, 20))
 
     class Encoding:
@@ -34,10 +34,22 @@ def mover(*, split=False, mixed=False):
         "Fill a rectangle."
         Tile("local", place, height, width)[:] = Tile("host", address, stride=last.pitch[0].stride)
 
+    if adjustable:
+        class Rows:
+            STEP = Command(13, rs1=(bits("replace_pitch", 3),), rs2=whole("distance"))
+
+        @command(Rows.STEP)
+        def spacing(replace_pitch, distance):
+            "Update local spacing before a store."
+            if replace_pitch:
+                update_only(distance)
+
+    row_step = last.spacing.distance if adjustable else None
+
     @command(Encoding.SEND)
     def send(address, place, height, width):
         "Write a rectangle."
-        Tile("host", address, stride=last.pitch[1].stride)[:] = Tile("local", place, height, width)
+        Tile("host", address, stride=last.pitch[1].stride)[:] = Tile("local", place, height, width, stride=row_step)
 
     if split:
         class Pair:
@@ -193,3 +205,84 @@ def test_indirect_transfer_avoids_cycle_and_reaches_final_readback():
     assert isa.mover_for("source", out=True)[0].key == "hop"
     del isa.forms["bridge"]
     assert isa.mover_for("source", out=True) is None
+
+
+def test_omission_keeps_the_full_sentinel_region_and_needs_a_measured_baseline():
+    gen = spec_test.generator(mover(), 1)
+    program = gen.case("SEND.send")
+    evidence = streams._observe(gen, program)
+    row = {"selected": 0, "attempts": [evidence], "device": "unmeasured"}
+    assert not list(streams._omission_trials(gen, [(row, program)]))
+    row["device"] = "matched"
+    (_, control), = streams._omission_trials(gen, [(row, program)])
+    assert max(control.expected) == max(program.expected)
+    assert set(control.expected.values()) == {spec_test.SENTINEL}
+    assert control.steps == program.steps[:program.target_step] + program.steps[program.target_step + 1:]
+    evidence["omitted_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="prediction changed"):
+        list(streams._omission_trials(gen, [(row, program)]))
+
+
+def test_omission_requires_a_pinned_runner_and_reports_a_failed_arm(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    with pytest.raises(ValueError, match="requires a simulator"):
+        streams.generate(mover(), tmp_path / "missing", check_omissions=True)
+    engine = SimpleNamespace(engine=SimpleNamespace(driver="test"), engine_build={"pinned": True})
+    monkeypatch.setattr(streams, "select", lambda *args, **kwargs: engine)
+
+    def run(design, name, folder, *, cases, **kwargs):
+        for i, case in enumerate(cases):
+            dest = folder / f"{i:03d}"
+            dest.mkdir(parents=True)
+            (dest / "case.c").write_text(str(case.steps))
+            (dest / "case.elf").write_bytes(b"fixture")
+            yield SimpleNamespace(passed=folder.name == "canonical" or i != 0, detail="")
+
+    monkeypatch.setattr(spec_test, "run", run)
+    report = streams.generate(mover(), tmp_path / "run", engine="fixture", check_omissions=True)
+    assert report["execution"] == {"matched": 2}
+    assert report["omissions"] == {"failed": 1, "matched": 1}
+    assert not report["cases"][0]["omitted"]["matched"]
+    assert report["cases"][0]["canonical"]["matched"]
+
+
+def test_stride_update_changes_one_setting_and_retains_the_store():
+    from merlin.testgen.qualification import updates
+
+    design = mover(adjustable=True)
+    request, = updates.candidates(design)
+    assert request.stride == "distance" and request.flag == "replace_pitch"
+    evidence, (full, patched, omitted) = updates.trial(design, spec_test.generator(design, 0), request)
+    assert evidence["distinguishing_bytes"] > 0
+    assert full.expected == patched.expected != omitted.expected
+    step = full.target_step
+    assert full.steps[step][-1] == patched.steps[step][-1] == omitted.steps[step][-1]
+    assert len(patched.steps[step]) == len(omitted.steps[step]) + 1
+    # An indirect host address is outside the scope of a local stride control.
+    form = next(row for row in design.isa["instructions"] if row["id"] == "SEND")
+    case, = form["payloads"][0]["cases"]
+    case["writes"][0]["at"] = case["reads"][0]["stride"]
+    assert not list(updates.candidates(design))
+
+
+def test_failed_patch_cannot_earn_control_credit(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    engine = SimpleNamespace(engine=SimpleNamespace(driver="test"), engine_build={"pinned": True})
+    monkeypatch.setattr(streams, "select", lambda *args, **kwargs: engine)
+
+    def run(design, name, folder, *, cases, **kwargs):
+        assert folder.name != "unpatched"
+        for i, case in enumerate(cases):
+            dest = folder / f"{i:03d}"
+            dest.mkdir(parents=True)
+            (dest / "case.c").write_text(str(case.steps))
+            (dest / "case.elf").write_bytes(b"fixture")
+            yield SimpleNamespace(passed=folder.name != "patched", detail="")
+
+    monkeypatch.setattr(spec_test, "run", run)
+    result = streams.generate(mover(adjustable=True), tmp_path / "run", engine="fixture", check_omissions=True)
+    assert result["stride_updates"] == {"failed": 1}
+    row, = result["updates"]
+    assert row["full"]["matched"] and not row["patched"]["matched"] and "unpatched" not in row

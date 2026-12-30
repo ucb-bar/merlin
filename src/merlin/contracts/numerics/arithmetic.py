@@ -9,19 +9,23 @@ from __future__ import annotations
 
 import ast
 import operator
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from ..formulas import Formula
+from .declarations import STANDARD_FLOATS
 
 if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
     from ..model import Design
 
 _BINARY = {ast.Add: ("addi", operator.add), ast.Sub: ("subi", operator.sub),
            ast.Mult: ("muli", operator.mul), ast.BitAnd: ("andi", operator.and_),
            ast.BitOr: ("ori", operator.or_), ast.BitXor: ("xori", operator.xor),
-           ast.RShift: ("shrsi", operator.rshift)}
+           ast.LShift: ("shli", operator.lshift), ast.RShift: ("shrsi", operator.rshift)}
 _COMPARE = {ast.Lt: ("slt", operator.lt), ast.LtE: ("sle", operator.le),
             ast.Gt: ("sgt", operator.gt), ast.GtE: ("sge", operator.ge),
             ast.Eq: ("eq", operator.eq), ast.NotEq: ("ne", operator.ne)}
@@ -48,10 +52,21 @@ def unsigned(bits: int) -> dict:
 def floating(name: str, bits: int) -> dict:
     if not isinstance(name, str) or not name or type(bits) is not int or not 1 <= bits <= 64:
         raise ValueError("floating formats require a name and bit width")
+    if (fmt := STANDARD_FLOATS.get(name)) is not None and fmt.bits == bits:
+        return fmt.record()
     return {"kind": "floating", "name": name, "bits": bits}
 
 
-def word_equation(function: Callable[..., Formula | int]) -> dict:
+class ScalarFunction(TypedDict):
+    """The portable, validated output of a word equation."""
+
+    name: str
+    arguments: list[list[str | int | bool]]
+    result: list[int | bool]
+    expression: list[object]
+
+
+def word_equation(function: Callable[..., Formula | int]) -> ScalarFunction:
     """Trace annotated storage words to the same checked integer IR as scalar()."""
     from inspect import Parameter, signature
 
@@ -81,7 +96,7 @@ def word_equation(function: Callable[..., Formula | int]) -> dict:
     return scalar(function.__name__, args, port(sig.return_annotation), result.node)
 
 
-def scalar(name: str, arguments, result, expression: str | ast.expr, constants=None) -> dict:
+def scalar(name: str, arguments, result, expression: str | ast.expr, constants=None) -> ScalarFunction:
     """Capture a single pure integer expression into the shared scalar format."""
     if not isinstance(name, str) or not name.isidentifier():
         raise ValueError("scalar function requires an identifier")
@@ -120,12 +135,14 @@ def scalar(name: str, arguments, result, expression: str | ast.expr, constants=N
         raise ValueError("expected a scalar expression of at most 8192 characters")
     if sum(1 for _ in ast.walk(expression)) >= 512:
         raise ValueError("scalar expression is too large")
-    record = {"name": name, "arguments": args, "result": list(result), "expression": capture(expression)}
+    record: ScalarFunction = {
+        "name": name, "arguments": args, "result": list(result), "expression": capture(expression),
+    }
     validate_scalar(record)
     return record
 
 
-def validate_scalar(record: dict) -> None:
+def validate_scalar(record: Mapping[str, Any]) -> None:
     if set(record) != {"name", "arguments", "result", "expression"}:
         raise ValueError("invalid scalar record fields")
     if not isinstance(record["name"], str) or not record["name"].isidentifier():
@@ -148,8 +165,13 @@ def validate_scalar(record: dict) -> None:
             return
         if op in {v[0] for v in _BINARY.values()} and len(args) == 2:
             children = args
-            if op == "shrsi" and list(args[1]) not in [["const", amount] for amount in range(64)]:
-                raise ValueError("a scalar shift takes a constant amount from 0 to 63")
+            if op in {"shli", "shrsi"}:
+                # Every dynamic amount must be masked before the i64 shift.
+                match args[1]:
+                    case ["const", n] | ["andi", _, ["const", n]] if type(n) is int and 0 <= n < 64:
+                        pass
+                    case _:
+                        raise ValueError("a scalar shift takes a constant amount from 0 to 63 or a masked amount")
         elif op == "select" and len(args) == 3:
             children = args
         elif op == "compare" and len(args) == 3 and args[0] in {v[0] for v in _COMPARE.values()}:
@@ -199,19 +221,25 @@ def _evaluate(record: dict, values) -> int:
 class ScalarEvaluator:
     """Validate and snapshot an expression once before repeated interpretation."""
 
-    def __init__(self, record):
+    def __init__(self, record: Mapping[str, Any]) -> None:
         validate_scalar(record)
-        self._record = deepcopy(record)
+        self._record = deepcopy(dict(record))
 
-    def record(self):
+    def record(self) -> dict[str, Any]:
         """Export a copy so changing a declaration cannot change evaluation in place."""
         return deepcopy(self._record)
 
-    def __call__(self, *values):
+    def batch(self, *values: int | NDArray[Any]) -> NDArray[np.int64]:
+        """Evaluate all broadcast input tuples, checking each port before narrowing."""
+        from .arrays import batch
+
+        return batch(self._record, values)
+
+    def __call__(self, *values: int) -> int:
         return _evaluate(self._record, values)
 
 
-def evaluate_scalar(record: dict, *values: int) -> int:
+def evaluate_scalar(record: Mapping[str, Any], *values: int) -> int:
     return ScalarEvaluator(record)(*values)
 
 

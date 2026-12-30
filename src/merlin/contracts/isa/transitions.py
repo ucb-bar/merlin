@@ -5,18 +5,31 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping
 
+from ..formulas import Formula
 from ..views import Record
 from .automata import Automaton
+from .effect_expression import Expr
 from .encoding import decode, decode_payload
+from .fields import OperandField
 from .operands import commands, references
+from .rotations import Partitioning, Rotation
 
 State = dict[str, tuple[int, int | None]]
 Fields = dict[str, int]
 
 
-def launch(configured_by: list[str] | tuple[str, ...], *, slots: int, resets: Fields | None = None) -> Record:
+class NoProgress(ValueError):
+    """A decodable launch cannot make the transition to running."""
+
+
+def launch(configured_by: list[str] | tuple[str, ...], *, slots: int, resets: Fields | None = None,
+           progress: Formula | None = None, rotation: Rotation | None = None) -> Record:
     """A launch samples a slot. Before its next use only the named fields are reset."""
-    return {"kind": "launch", "configured_by": list(configured_by), "slots": slots, "resets": dict(resets or {})}
+    if progress is not None and not isinstance(progress, Formula):
+        raise TypeError("launch progress requires a field equation")
+    return {"kind": "launch", "configured_by": list(configured_by), "slots": slots, "resets": dict(resets or {}),
+            **({"progress": str(progress)} if progress is not None else {}),
+            **({"rotation": rotation.record()} if rotation is not None else {})}
 
 
 def wait(issues: list[str] | tuple[str, ...], *, channel: str, initial: Fields | None = None) -> Record:
@@ -44,7 +57,13 @@ def _reads(form: Record) -> set[str]:
     return {f"{r[1]}.{r[2]}" for r in refs}
 
 
-def validate(isa: Record) -> None:
+def _partition(rule: Record, name: str, layouts: Mapping[str, Record | None]) -> Partitioning:
+    scope = set(layouts[name] or {})
+    scope.update(f"{cmd}.{key}" for cmd in rule["configured_by"] for key in (layouts[cmd] or {}))
+    return Partitioning.bind(rule["rotation"], rule["slots"], scope)
+
+
+def validate(isa: Record, memories: Record | None = None) -> None:
     rules = isa.get("controllers", {})
     if not isinstance(rules, dict):
         raise ValueError("expected controller declarations keyed by command")
@@ -64,9 +83,13 @@ def validate(isa: Record) -> None:
             taken.update(events)
             continue
         if kind == "launch":
-            if (set(rule) != {"kind", "configured_by", "slots", "resets"}
+            if (set(rule) - {"progress", "rotation"} != {"kind", "configured_by", "slots", "resets"}
                     or type(rule["slots"]) is not int or rule["slots"] <= 0):
                 raise ValueError(f"{command}: invalid launch controller")
+            if "progress" in rule:
+                guard = Expr(rule["progress"], set(layouts.get(command) or {}))
+                if not guard.names:
+                    raise ValueError(f"{command}: expected progress to depend on launch fields")
             inputs, defaults = rule["configured_by"], rule["resets"]
         elif kind == "wait":
             if set(rule) != {"kind", "issues", "channel", "initial"} or not isinstance(rule["channel"], str):
@@ -80,6 +103,10 @@ def validate(isa: Record) -> None:
             if not isinstance(name, str) or layouts.get(name) is None or name in taken:
                 raise ValueError(f"{command}: unknown, ambiguous or shared controller command {name}")
             taken.add(name)
+        if "rotation" in rule:
+            partition = _partition(rule, command, layouts)
+            if memories is not None:
+                partition.check_capacity(memories)
         if kind == "wait":
             channel = rule["channel"]
             if any(channel not in (layouts[name] or {}) for name in [command, *inputs]):
@@ -131,12 +158,24 @@ class Controllers:
         self.reads: dict[str, list[str]] = {}
         self.writes: defaultdict[str, set[str]] = defaultdict(set)
         self.machines: dict[str, Automaton] = {}
+        self.partition: dict[str, Partitioning] = {}
+        self.positions: dict[str, dict[str, int | None]] = {}
+        self.progress: dict[str, Expr] = {}
+        self.domains: dict[str, dict[str, range]] = {}
         for name, rule in self.rules.items():
             if rule["kind"] == "machine":
                 machine = self.machines[name] = Automaton(rule, layouts)
                 self.owner.update(dict.fromkeys(machine.edges, name))
             elif rule["kind"] == "launch":
                 self.owner.update(dict.fromkeys(rule["configured_by"], name))
+                if "rotation" in rule:
+                    self.partition[name] = _partition(rule, name, layouts)
+                    self.positions[name] = {}
+                if "progress" in rule:
+                    layout = self.layouts[name]
+                    guard = self.progress[name] = Expr(rule["progress"], set(layout))
+                    self.domains[name] = {k: OperandField(**layout[k]).domain(xlen=isa.get("xlen", layout[k]["width"]))
+                                          for k in sorted(guard.names)}
             else:
                 self.owner.update(dict.fromkeys(rule["issues"], name))
                 for issue in rule["issues"]:
@@ -181,6 +220,19 @@ class Controllers:
         command, fields, _, _ = self.resolve(word, registers=registers, scalar=scalar)
         return self.issue(step, command, fields)
 
+    def check_progress(self, command: str, fields: Mapping[str, int]) -> None:
+        """Check the launch without selecting, resetting or advancing a slot."""
+        if command in self.progress:
+            for key, domain in self.domains[command].items():
+                if type(fields.get(key)) is not int or fields[key] not in domain:
+                    raise ValueError(f"{command}: missing or invalid progress input {key}")
+            guard = self.progress[command]
+            ready = guard(fields)
+            if ready == 0:
+                raise NoProgress(f"{command}: launch cannot start ({guard.text})")
+            if ready != 1:
+                raise ValueError(f"{command}: indeterminate launch progress ({guard.text})")
+
     def issue(self, step: int, command: str, fields: Mapping[str, int]) -> Record | None:
         """Fields are resolved command operands, including the values read from scalar registers."""
         if command not in self.modes:
@@ -207,6 +259,7 @@ class Controllers:
                 return {"action": "complete", "channel": channel, "issues": self.pending.pop(port, [])}
             self.pending[port].append(step)
             return {"action": "issue", "channel": channel, **_snapshot(self.current, self.reads[command])}
+        self.check_progress(command, fields)
         slot = self.cursor[owner]
         if owner != command:
             if fields.keys() != self.layouts[command].keys():
@@ -222,6 +275,10 @@ class Controllers:
             bank.update({f"{command}.{k}": (value, step) for k, value in fields.items()})
             return {"action": "configure", "slot": slot}
         snapshot = _snapshot(bank, [*rule["configured_by"], *bank])
+        if command in self.partition:
+            snapshot["rotation"] = self.partition[command].sample(
+                self.positions[command], {**snapshot["values"], **fields},
+            )
         bank.update({k: (v, None) for k, v in rule["resets"].items()})
         self.cursor[owner] = (slot + 1) % rule["slots"]
         return {"action": "launch", "slot": slot, "arguments": dict(fields), **snapshot}

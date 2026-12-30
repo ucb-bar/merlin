@@ -80,7 +80,9 @@ class _Solver:
             return
         if declared["memory"] != wanted.memory:
             raise _Mismatch(f"uses {declared['memory']}, not {wanted.memory}")
-        if declared["transposed"]:
+        if isinstance(declared["transposed"], list):
+            self.bind(declared["transposed"], 0)
+        elif declared["transposed"]:
             raise _Mismatch("reads the operand transposed")
         if declared["memory"] == "host" and declared["format"] != wanted.format:
             raise _Mismatch(f"moves {declared['format'] or 'elements as they are on the chip'}, not {wanted.format}")
@@ -101,9 +103,15 @@ class _Solver:
 def _described(form, fields):
     """``fields`` with the values that the first case of a setting which allows them needs."""
     for case in form["cases"]:
+        if "updates" in case:
+            continue  # A standalone issue cannot assume a previous configuration.
         values = {(): dict(fields)}
         if satisfy(case, values):
-            return values[()]
+            # A form may omit a zero-valued flag on one path and bind it on another.
+            # The selector still identifies a bank even when its number is zero.
+            implicit = {item["name"] for reg in form.get("registers", ()) for item in reg["fields"]
+                        if item.get("minimum", 0) == 0 and item["name"] != form.get("bank")}
+            return {k: v for k, v in values[()].items() if type(v) is not int or v or k not in implicit}
     raise _Mismatch("the design does not describe a setting for these values")
 
 

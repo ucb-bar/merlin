@@ -10,6 +10,8 @@ from ..iteration import Domain, Operand
 from ..views import Record
 from .effects import tiled_rows
 from .equations import Address, Bytes, Controller, LoopInputs, Scalar
+from .launch_rows import RowUse
+from .visits import VisitAxis
 
 
 @dataclass(frozen=True)
@@ -94,7 +96,7 @@ class TilePort:
             return count(self.when, col)
         return self.when * (count(t, row) + count(1 - t, col))
 
-    def regions(self, burst: Scalar = 1) -> Iterator[Record]:
+    def regions(self, burst: Scalar = 1, *, spacing: Formula | None = None) -> Iterator[Record]:
         if type(burst) is int and burst <= 0:
             raise ValueError("burst size must be positive")
         address = self.base.value
@@ -113,7 +115,7 @@ class TilePort:
                 row_tail=grid.padding[row] if self.trim else None, column_tail=grid.padding[col],
                 burst_tiles=burst, offset_limit=grid.offset_limit,
                 when=self.when if t is None else all_of(self.when, t if swapped else negate(t)),
-                requires=self.requires,
+                requires=self.requires, spacing=spacing,
             )
 
 
@@ -162,6 +164,7 @@ class Launch:
     writes: Record
     constants: Record = field(default_factory=dict)
     equations: tuple[Record, ...] = ()
+    local_rows: tuple[RowUse, ...] = ()
 
     def expansion(self, rule: Record, stages: ProductStages) -> Record:
         if rule.get("kind") != "launch":
@@ -171,11 +174,14 @@ class Launch:
             if repeated := values.keys() & group.keys():
                 raise ValueError(f"controller equations redefine {sorted(repeated)}")
             values.update(group)
-        return Controller(self.source, rule["slots"], stages.order).expand(
+        expansion = Controller(self.source, rule["slots"], stages.order).expand(
             configured_by=rule["configured_by"], resets=rule["resets"] or None,
             axes=self.inputs.axes, values=values, when=self.when, counts=self.counts,
             overwrites={key: str(flag) for key, flag in self.overwrites.items()},
         )
+        if self.local_rows:
+            expansion["local_rows"] = [use.record() for use in self.local_rows]
+        return expansion
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -184,7 +190,7 @@ class ProductLoop:
 
     source: str
     dimensions: dict[str, Formula]
-    counts: dict[str, Scalar]
+    counts: dict[str, Scalar] | tuple[VisitAxis, ...]
     when: Formula
     overwrites: dict[str, Scalar]
     reads: Record
@@ -192,11 +198,32 @@ class ProductLoop:
 
     def expansion(self, rule: Record, stages: ProductStages) -> Record:
         nonempty = (Formula.symbol(name) > 0 for name in self.dimensions)
-        return Launch(
-            source=self.source, inputs=LoopInputs(shape=self.dimensions), counts=self.counts,
+        values: Record = {}
+        order = []
+        if isinstance(self.counts, tuple):
+            if not self.counts:
+                raise ValueError("a periodic product requires a visit axis")
+            products = groups = Formula.constant(1)
+            for i, axis in enumerate(self.counts):
+                names = [f"visit_{i}_{j}" for j in range(1 + len(axis.pattern))]
+                values.update(zip(names, (axis.extent, *axis.pattern), strict=True))
+                order.append(names)
+                extent, *pattern = map(Formula.symbol, names)
+                bound = VisitAxis(extent, tuple(pattern))
+                products *= bound.total()
+                groups *= bound.total(active_only=True)
+            counts = stages.counted(products, groups)
+        else:
+            counts = self.counts
+        record = Launch(
+            source=self.source, inputs=LoopInputs(shape=self.dimensions), counts=counts,
+            equations=(values,),
             when=all_of(self.when, *nonempty), overwrites=self.overwrites,
             reads=self.reads, writes=self.writes,
         ).expansion(rule, stages)
+        if order:
+            record["visit_axes"] = order
+        return record
 
 
 @dataclass(frozen=True)

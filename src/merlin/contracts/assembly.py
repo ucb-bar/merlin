@@ -2,8 +2,9 @@
 
 from importlib import import_module
 
+from .architecture import Architecture
 from .model import Design, assemble
-from .programming import Software, SoftwareTarget
+from .programming import SoftwareTarget
 from .views import Record
 
 
@@ -19,65 +20,52 @@ class Assembly:
 
         prefix = type(self.isa.CATALOG).__name__.removesuffix("ISA")
         declaration = getattr(self.sw, prefix + "Software", None)
-        self.software = None
-        if declaration is not None:
-            if not isinstance(declaration, type) or not issubclass(declaration, Software):
-                raise ValueError(f"expected {prefix}Software to inherit Software")
-            self.software = declaration(self.config.CONFIG, self.isa.CATALOG)
+        if not isinstance(declaration, type) or not issubclass(declaration, Architecture):
+            raise ValueError(f"expected {prefix}Software to inherit Architecture")
+        self.software = declaration(self.config.CONFIG, self.isa.CATALOG)
 
     def target(self) -> SoftwareTarget:
-        if self.software is not None:
-            return self.software.target()
-        return self.sw.target(self.config.CONFIG, self.isa.CATALOG)
+        return self.software.target()
 
     def command_binding(self) -> dict:
-        if self.software is not None:
-            return self.software.traffic()
-        if hasattr(self.sw, "traffic"):
-            return self.sw.traffic(self.config.CONFIG, self.isa.CATALOG)
-        return self.sw.command_binding(self.isa)
+        doc = self.software.traffic()
+        if "spec" in doc:
+            spec = dict(doc["spec"])
+            if aliases := self._aliases():
+                spec["aliases"] = aliases
+            if rtl := getattr(self.config, "CIRCT", None):
+                spec["rtl"] = {"name": rtl.name, "top": rtl.top}
+            doc = {**doc, "spec": spec}
+        return doc
 
     def build(self, profile: dict | None = None) -> dict:
-        cfg, isa, sw = self.config.CONFIG, self.isa, self.sw
+        cfg, isa = self.config.CONFIG, self.isa
         if isa.ISA != isa.CATALOG.build():
             raise ValueError("ISA differs from its catalog. Declare effects before export")
-        if self.software is not None:
-            parameters = self.software.configuration_inputs()
-        else:
-            parameters = sw.configuration_inputs(cfg) if hasattr(sw, "configuration_inputs") else {}
-        controllers = getattr(isa, "CONTROLLERS", None)
-        if declared := getattr(isa.CATALOG, "controllers", None):
-            if controllers is not None:
-                raise ValueError("declare controllers only once")
-            controllers = declared
-        if hasattr(sw, "controllers"):
-            if controllers is not None:
-                raise ValueError("declare controllers in one view")
-            controllers = sw.controllers(isa.ISA)
         record = assemble(
-            config=self.config.configuration(cfg, **parameters),
-            instructions=isa.ISA, controllers=controllers, xlen=getattr(isa, "XLEN", None),
+            config=self.config.configuration(cfg),
+            instructions=isa.ISA, controllers=getattr(isa.CATALOG, "controllers", None) or None,
+            xlen=getattr(isa, "XLEN", None),
             stream=getattr(isa, "STREAM", None), state=getattr(isa, "STATE", None),
             numerics=self.nums.numerics(), software=self.target(), application=self.app.application(),
             unresolved=isa.UNRESOLVED,
         )
+        if rtl := getattr(self.config, "CIRCT", None):
+            record["rtl"] = (rtl.name, rtl.top)
         if profile is not None:
-            if self.software is not None:
-                self.software.apply_profile(record, profile)
-            elif hasattr(sw, "apply_profile"):
-                sw.apply_profile(record, cfg, profile)
-            else:
-                raise ValueError("design declares no profile selection")
+            self.software.apply_profile(record, profile)
         return record
 
     def _design(self) -> Design:
         record = self.build()
-        return Design(record["sw"], record["nums"], record["isa"], record["app"], {}, record["config"])
+        return Design(record["sw"], record["nums"], record["isa"], record["app"], {}, record["config"], record.get("rtl"))
 
     def _aliases(self) -> dict[str, str]:
-        if hasattr(self.sw, "COMMAND_ALIASES"):
-            return self.sw.COMMAND_ALIASES
         return getattr(self.isa.CATALOG, "aliases", {})
+
+    def bound_design(self) -> tuple[Design, Record]:
+        """Build both views from the same immutable set of source bytes."""
+        return self._design(), self.command_binding()
 
     def check_equations(self) -> None:
         from .isa.command_binding import check_equations

@@ -37,9 +37,9 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 ``instructions.<i>.payloads.<q>.<reg>.fields.<f>.*``         spec payload field offset/width/maximum
 ==========================================================  ==========================================
 
-A memory joins the authored RTL storage fact of its bytes and declared bank count or, when the
-design leaves the banks open, the only authored storage fact of its bytes. The RTL width there is
-one word: memories written together at one address count as one word.
+An addressed memory uses its declared RTL storage identity. A partial fact set can leave a
+memory unbound. If the design has no identity, only a unique authored match by size and any
+declared partition can supply evidence. Memories written together count as one RTL word.
 
 A mapping that retains its right-hand input joins the RTL compute array whose leading two
 dimensions are its ``k`` x ``n`` block; further dimensions are units inside one PE, whose ports
@@ -266,19 +266,45 @@ def _citation(fact) -> str | None:
     return str(chosen[0]) if chosen else None
 
 
-def _storage(memory: dict, facts):
-    """The authored RTL storage fact of the declared memory, or None.
-
-    A declared bank count picks the fact with that many arrays and the declared bytes. Without
-    one, the only authored fact of the declared bytes is the memory.
-    """
+def storage_fact(memory: dict, facts):
+    """Never substitute a similarly sized store for an explicitly named memory."""
     if facts is None:
         return None
-    stores = [fact for fact in facts.of_kind("storage")
-              if fact.value.get("authored") and fact.value["total_bytes"] == memory["bytes"]]
-    if memory["banks"] is None:
-        return stores[0] if len(stores) == 1 else None
-    return next((f for f in stores if f.value["banks"] * f.value["instances"] == memory["banks"]), None)
+    if fact_id := memory.get("rtl_fact"):
+        matches = [f for f in facts.facts if f.id == fact_id]
+        if not matches:
+            return None
+        if len(matches) != 1 or matches[0].kind != "storage":
+            raise FactDisagreement(f"{fact_id}: expected one RTL storage fact")
+        return matches[0]
+    stores = [f for f in facts.of_kind("storage")
+              if f.value.get("authored") and f.value["total_bytes"] == memory["bytes"]
+              and (memory["banks"] is None or f.value["banks"] * f.value["instances"] == memory["banks"])]
+    return stores[0] if len(stores) == 1 else None
+
+
+def register_views(software: dict) -> set[str]:
+    """Tensor ports in a register operation are views of one file, not separate stores."""
+    return {
+        name for row in software.get("indexed", {}).values() if row.get("registers")
+        for name in (*row["inputs"], row["output"])
+    }
+
+
+def check_storage_ids(software: dict, facts=None) -> None:
+    """An RTL allocation has one owner, even when a port was matched by geometry."""
+    owners: dict[str, str] = {}
+    views = register_views(software) if facts is not None else set()
+    for group in ("memories", "storage_resources"):
+        for name, row in software.get(group, {}).items():
+            identity = row.get("rtl_fact")
+            if not identity and facts is not None and name not in views:
+                match = storage_fact(row, facts)
+                identity = match.id if match else None
+            if identity:
+                if identity in owners:
+                    raise FactDisagreement(f"{name} and {owners[identity]} both claim {identity}")
+                owners[identity] = name
 
 
 def _storage_resources(table: _Table, design, facts):
@@ -325,12 +351,15 @@ def _stationary_array(computes, k: int, n: int):
 
     The leading two dimensions of a compute array are its rows and columns. Further dimensions
     are units inside one processing element: a mesh of 16 x 16 PEs of 2 x 2 multipliers has
-    shape [16, 16, 2, 2]. An array of exactly ``k`` x ``n`` units comes first, then
-    the first array of ``k`` x ``n`` PEs (``merlin circt`` lists the most units first). Compute
-    units arranged otherwise, such as a vector unit's multipliers, are not the array.
+    shape [16, 16, 2, 2]. Prefer an exact two-dimensional match. Never
+    choose a PE array based on its position in the extraction report.
     """
     arrays = [f for f in computes if list(f.value.get("shape") or ())[:2] == [k, n]]
-    return next((f for f in arrays if len(f.value["shape"]) == 2), arrays[0] if arrays else None)
+    candidates = [f for f in arrays if len(f.value["shape"]) == 2] or arrays
+    if len(candidates) > 1:
+        names = ", ".join(sorted(f.id for f in candidates))
+        raise FactDisagreement(f"ambiguous stationary array for {k}x{n}: {names}")
+    return candidates[0] if candidates else None
 
 
 def _operand_port_bits(fact):
@@ -342,17 +371,26 @@ def _operand_port_bits(fact):
 
 def _memories(table: _Table, design, facts):
     formats = design.numerics["formats"]
+    views = register_views(design.software)
     for name, declared in design.software["memories"].items():
+        if name in views:
+            continue
         memory = design.memory(name)
         base = f"sw.memories.{name}"
-        storage = _storage(memory, facts)
+        storage = storage_fact(memory, facts)
         rtl = _citation(storage) if storage else None
         width = storage.value["width"] if storage else None
         table.both(("memories", name, "bytes"), memory["bytes"], base + ".bytes",
                    storage.value["total_bytes"] if storage else None, storage and storage.id, rtl)
-        row_bits = width if width is not None and width % 8 == 0 else None
+        if storage:
+            banks = storage.value["banks"] * storage.value["instances"]
+            if width % 8 or banks * storage.value["depth"] * width != memory["bytes"] * 8:
+                raise FactDisagreement(f"memories/{name}: inconsistent row and bank geometry in {storage.id}")
+            if memory["banks"] is not None and banks != memory["banks"]:
+                raise FactDisagreement(f"memories/{name}/banks: the design states {memory['banks']}, "
+                                       f"but {storage.id} has {banks}")
         table.both(("memories", name, "row_bytes"), memory["row_bytes"], base + ".row_elements*format.bits",
-                   row_bits // 8 if row_bits else None, storage and storage.id, rtl)
+                   width // 8 if width else None, storage and storage.id, rtl)
         element = width // declared["row_elements"] if width and width % declared["row_elements"] == 0 else None
         table.both(("memories", name, "element_bits"), formats[declared["format"]]["bits"],
                    f"nums.formats.{declared['format']}.bits", element, storage and storage.id, rtl)
@@ -530,7 +568,10 @@ def _instructions(table: _Table, design, facts):
 
 
 def derive(design, factset=None) -> HardwareFacts:
-    """The facts document of ``design`` (a :class:`merlin.contracts.Design`), checked against ``factset``."""
+    """Compare design declarations and RTL evidence for the selected design and top."""
+    if factset is not None:
+        check_identity(design, factset)
+    check_storage_ids(design.software, factset)
     table = _Table()
     _memories(table, design, factset)
     _storage_resources(table, design, factset)
@@ -541,7 +582,17 @@ def derive(design, factset=None) -> HardwareFacts:
     origin = {"design": design.sha256}
     if factset is not None:
         origin["rtl"] = f"{factset.design}:{factset.top}"
+        origin["rtl_sha256"] = factset.digest()
     return HardwareFacts(document(design.name, table.nested(), table.sources, table.not_decoded), origin)
+
+
+def check_identity(design, factset) -> None:
+    """Bind external facts to exactly the design and top declared in the trusted package."""
+    if design.rtl is None:
+        raise FactDisagreement(f"{design.name}: no CIRCT declaration for external RTL facts")
+    if (factset.design, factset.top) != design.rtl:
+        name, top = design.rtl
+        raise FactDisagreement(f"{design.name}: expected RTL {name}:{top}, got {factset.design}:{factset.top}")
 
 
 def load(design_dir, facts_dir=None) -> HardwareFacts:
@@ -550,8 +601,9 @@ def load(design_dir, facts_dir=None) -> HardwareFacts:
 
     from ..io import load_design
 
+    design = load_design(design_dir)
     factset = FactSet.read(Path(facts_dir) / "facts.json") if facts_dir is not None else None
-    facts = derive(load_design(design_dir), factset)
+    facts = derive(design, factset)
     origin = {**facts.origin, "design_dir": str(Path(design_dir).resolve())}
     if facts_dir is not None:
         origin["facts_dir"] = str(Path(facts_dir).resolve())

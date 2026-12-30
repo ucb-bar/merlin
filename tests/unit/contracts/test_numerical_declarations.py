@@ -29,3 +29,19 @@ def test_independent_codebook_with_an_alternate_grid():
             Codebook.from_record({**layout.record(), field: value})
     with pytest.raises(ValueError, match="incomplete"):
         layout.storage(15)
+
+
+def test_binary_layout_round_trip_does_not_infer_a_bias_from_the_name():
+    custom = BinaryFloat("small", 3, 4, 2)
+    assert BinaryFloat.from_record(custom.record()) == custom
+    assert not custom.matches(BinaryFloat("small", 3, 4, 3).record())
+    assert custom.matches(BinaryFloat("also_small", 3, 4, 2).record())
+    raw = {"kind": "floating", "bits": 8, "name": "e3m4"}
+    with pytest.raises(ValueError, match="missing binary"):
+        BinaryFloat.from_record(raw)
+    with pytest.raises(ValueError, match="storage width"):
+        BinaryFloat.from_record({**custom.record(), "bits": 9})
+    with pytest.raises(ValueError, match="integer bias"):
+        BinaryFloat("small", 3, 4, True)
+    with pytest.raises(ValueError, match="missing binary"):
+        BinaryFloat.from_record({**raw, "name": "fp8.e4m3.raw"})

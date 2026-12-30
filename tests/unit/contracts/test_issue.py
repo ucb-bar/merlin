@@ -24,6 +24,8 @@ def test_a_product_places_its_result_before_it_runs_and_can_reuse_the_weights_it
     held = issues(INSTRUCTIONS, "matmul", [left, Data(None)], result)[0]
     assert [c.instruction for c in fresh.commands] == ["PRELOAD", "COMPUTE_PRELOADED"]
     assert [c.instruction for c in held.commands] == ["PRELOAD", "COMPUTE_ACCUMULATE"]
+    assert fresh.settings == held.settings
+    assert registers(INSTRUCTIONS, fresh.settings[0]) == registers(INSTRUCTIONS, held.settings[0])
 
 
 def test_a_value_that_does_not_fit_its_field_is_refused():

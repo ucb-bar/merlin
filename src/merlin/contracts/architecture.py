@@ -4,18 +4,24 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from functools import cached_property
 from typing import Generic, Protocol
 
 from .dataflow import Dataflow, Engine
+from .hardware.completion import WritebackPool
 from .hardware.configuration import BankedMemory
+from .hardware.lanes import SIMD, Vector
+from .hardware.bank_ports import BankPort
+from .hardware.ports import RowPorts
 from .hardware.profile import Selection
 from .hardware.schedule import Resource
 from .isa import rocc, rv32
 from .isa.effects import binding, footprint
 from .isa.equations import Transfer
+from .isa.lane_memory import AccessBinding
+from .isa.pipeline import Pipeline
 from .kernels import Kernel
 from .numerics.declarations import BinaryFloat
 from .numerics.lanes import LaneOps
@@ -62,6 +68,25 @@ class Storage:
         if len(names) != len(set(names)) or set(names) & self.managed.keys():
             raise ValueError("storage names must be unique")
 
+    @classmethod
+    def registers(cls, kernels: Iterable[Kernel], *, bits: int) -> Storage:
+        """One logical view per format and port. Views can alias at issue time."""
+        if type(bits) is not int or bits < 8 or bits % 8:
+            raise ValueError("register width must be a positive whole number of bytes")
+        views: dict[str, Memory] = {}
+        for kernel in kernels:
+            if not kernel.registers:
+                raise ValueError(f"{kernel.name}: expected a register binding")
+            eq = kernel.equation
+            ports = (*eq.inputs, eq.output.tensor)
+            for name, tensor in zip((*kernel.inputs, kernel.output), ports, strict=True):
+                lanes, = tensor.shape
+                size = lanes * (bits // 8)
+                view = Memory(name, size, size, lanes, tensor.dtype)
+                if views.setdefault(name, view) != view:
+                    raise ValueError(f"inconsistent register view {name}")
+        return cls(tuple(views.values()))
+
     def __getitem__(self, name: str) -> Memory:
         for memory in self.memories:
             if memory.name == name:
@@ -87,6 +112,7 @@ class VectorUnit:
     mappings: dict[str, Record]
     references: dict[str, Record] = field(default_factory=dict)
     auxiliary: tuple[str, ...] = ()
+    execution: Vector | None = None
 
     @classmethod
     def local(cls, storage: Memory, *names: str) -> VectorUnit:
@@ -101,6 +127,7 @@ class VectorUnit:
         *,
         width: int,
         rows: int,
+        simd: SIMD | None = None,
         math: Record,
         equations: Iterable[Callable[..., None]],
         internal: tuple[str, ...] = (),
@@ -119,11 +146,11 @@ class VectorUnit:
         )
         if set(auxiliary) - mappings.keys():
             raise ValueError("unknown auxiliary mapping")
-        return cls(mappings, ops.references(equations), auxiliary)
+        return cls(mappings, ops.references(equations), auxiliary, Vector(width, simd))
 
     def engine(self, name: str) -> Engine:
         return Engine(
-            name, tuple(rule for rule in self.mappings if rule not in self.auxiliary)
+            name, tuple(rule for rule in self.mappings if rule not in self.auxiliary), self.execution
         )
 
 
@@ -264,6 +291,10 @@ class Execution:
     resources: tuple[Resource, ...] = ()
 
     @classmethod
+    def packet_queues(cls, pipeline: Pipeline) -> Execution:
+        return cls({"packet_pipeline": pipeline.record()})
+
+    @classmethod
     def fenced(
         cls, isa: rocc.InstructionCatalog, *, ingress: str, visibility: str, source: str,
         ordered: StoreUpdates, dispatched: StoreUpdates | None = None, selectors: IssueSelectors | None = None,
@@ -314,6 +345,9 @@ class Execution:
         frame_guard_bytes: int,
         separate_ports: tuple[str, ...] = (),
         headroom: int = 0,
+        writeback: tuple[WritebackPool, ...] = (),
+        row_ports: RowPorts | None = None,
+        bank_port: BankPort | None = None,
     ) -> Execution:
         if (
             min(period, slot_bytes, imem_bytes, frame_bytes) < 1
@@ -343,6 +377,15 @@ class Execution:
             separate_port_types=list(separate_ports),
             scaled_pack_headroom=headroom,
         )
+        if bank_port is not None:
+            protocol["bank_port"] = asdict(bank_port)
+        if row_ports is not None:
+            protocol["row_ports"] = asdict(row_ports)
+        if writeback:
+            pools = {pool.name: pool.record() for pool in writeback}
+            if len(pools) != len(writeback):
+                raise ValueError("duplicate writeback pool")
+            protocol["writeback"] = pools
         return cls(protocol, period)
 
 
@@ -350,6 +393,18 @@ class Interface(Protocol):
     """An instruction transport supplies projections for the existing artifact readers."""
 
     def project(self, target: SoftwareTarget) -> Record: ...
+
+
+@dataclass(frozen=True)
+class PacketStream:
+    """Packets are supplied by an instruction stream with no implicit host registers."""
+
+    def project(self, target: SoftwareTarget) -> Record:
+        from .isa.packets import InstructionCatalog
+
+        if not isinstance(target.isa, InstructionCatalog):
+            raise TypeError("expected a packet catalog")
+        return binding(host_registers="none", roles={}, command_effects={}, memory_reads={}, memory_writes={})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -368,6 +423,17 @@ class DirectPort:
         roles: dict[str, list[str]] = {}
         reads: Record = {}
         writes: Record = {}
+        for mode in isa.build():
+            if "lane_transfer" not in mode:
+                continue
+            access = AccessBinding.read(mode)
+            if access.bank != self.registers:
+                raise ValueError(f"{mode['id']}: unexpected address register file")
+            name, role = mode["id"], access.rule.direction
+            seen.add(name)
+            roles.setdefault(role, []).append(name)
+            effects = reads if role == "load" else writes
+            effects[name] = access.footprint()
         for role, ports, effects in (
             ("load", self.loads, reads),
             ("store", self.stores, writes),
@@ -413,6 +479,9 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
     def compute(self) -> Compute: ...
 
     @abstractmethod
+    def dataflow(self) -> Dataflow | None: ...
+
+    @abstractmethod
     def transfers(self) -> Transfers: ...
 
     @abstractmethod
@@ -420,9 +489,6 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
 
     @abstractmethod
     def interface(self) -> Interface: ...
-
-    def dataflow(self) -> Dataflow | None:
-        return None
 
     @cached_property
     def memory(self) -> Storage:
@@ -444,6 +510,9 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
     def device(self) -> SoftwareTarget:
         if not self.name:
             raise ValueError("expected an architecture name")
+        flow = self.dataflow()
+        if flow is None and (self.engines.matrix or self.engines.indexed or self.engines.vector.mappings):
+            raise ValueError("compute mappings require explicit dataflow")
         return SoftwareTarget(
             self.name,
             self.isa,
@@ -462,7 +531,7 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
             issue_period=self.issue.issue_period,
             extensions=self.issue.extensions,
             unresolved=self.unresolved,
-            flow=self.dataflow(),
+            flow=flow,
             resources=self.issue.resources,
         )
 

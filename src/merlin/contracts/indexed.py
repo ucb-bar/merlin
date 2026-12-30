@@ -150,7 +150,8 @@ class Access:
         rows = tuple(tuple(dict(i.terms).get(a, 0) for a in axes) for i in self.indices)
         return IndexMap(len(axes), rows, tuple(i.offset for i in self.indices))
 
-    def _projection(self) -> tuple[Axis, ...] | None:
+    def projection(self) -> tuple[Axis, ...] | None:
+        """Input axes in storage order, if each index traverses its full dimension."""
         axes = []
         for index, dim in zip(self.indices, self.tensor.shape, strict=True):
             if index.offset or len(index.terms) != 1:
@@ -162,7 +163,7 @@ class Access:
         return tuple(axes)
 
 
-Kind = Literal["add", "sub", "mul", "max_zero", "sum", "max", "sum_product"]
+Kind = Literal["accumulate", "fma", "add", "sub", "mul", "minimum", "maximum", "signed_shift", "max_zero", "sum", "min", "max", "sum_product"]
 
 
 @dataclass(frozen=True)
@@ -172,13 +173,43 @@ class Operation:
     reductions: tuple[Axis, ...] = ()
 
     def __post_init__(self) -> None:
-        arity = {"add": 2, "sub": 2, "mul": 2, "max_zero": 1, "sum": 1, "max": 1, "sum_product": 2}
+        arity = {
+            "accumulate": 3, "fma": 3, "add": 2, "sub": 2, "mul": 2, "minimum": 2, "maximum": 2,
+            "signed_shift": 2, "max_zero": 1, "sum": 1, "min": 1, "max": 1, "sum_product": 2,
+        }
         if (not isinstance(self.arguments, tuple) or len(self.arguments) != arity.get(self.kind)
                 or not all(isinstance(a, Access) for a in self.arguments)):
             raise ValueError("unknown operation or invalid operands")
         if (not isinstance(self.reductions, tuple) or not all(isinstance(a, Axis) for a in self.reductions)
-                or bool(self.reductions) != (self.kind in {"sum", "max", "sum_product"})):
+                or bool(self.reductions) != (self.kind in {"accumulate", "sum", "min", "max", "sum_product"})):
             raise ValueError("expected explicit axes only for reductions")
+
+
+def accumulate(seed: Access, reduction: Operation) -> Operation:
+    """Add a prior output tile once, outside the product reduction."""
+    if reduction.kind != "sum_product":
+        raise ValueError("expected an explicitly reduced product")
+    if any(axis in reduction.reductions for index in seed.indices for axis, _ in index.terms):
+        raise ValueError("accumulator seed cannot depend on reduction axes")
+    return Operation("accumulate", (*reduction.arguments, seed), reduction.reductions)
+
+
+def fma(lhs: Access, rhs: Access, addend: Access) -> Operation:
+    """A single rounding of the exact product plus addend."""
+    return Operation("fma", (lhs, rhs, addend))
+
+
+def minimum(lhs: Access, rhs: Access) -> Operation:
+    return Operation("minimum", (lhs, rhs))
+
+
+def maximum(lhs: Access, rhs: Access) -> Operation:
+    return Operation("maximum", (lhs, rhs))
+
+
+def signed_shift(value: Access, count: Access) -> Operation:
+    """Arithmetic right shift by a signed low log2(width)-bit count. Negative counts shift left."""
+    return Operation("signed_shift", (value, count))
 
 
 def max_zero(value: Access) -> Operation:
@@ -192,6 +223,10 @@ def sum_over(axes: Axis | tuple[Axis, ...], value: Access | Operation) -> Operat
     if isinstance(value, Operation) and value.kind == "mul":
         return Operation("sum_product", value.arguments, domain)
     raise ValueError("sum_over requires an access or a product of two accesses")
+
+
+def min_over(axes: Axis | tuple[Axis, ...], value: Access) -> Operation:
+    return Operation("min", (value,), (axes,) if isinstance(axes, Axis) else axes)
 
 
 def max_over(axes: Axis | tuple[Axis, ...], value: Access) -> Operation:
@@ -218,9 +253,11 @@ class Equation:
         axes = self.axes
         if not axes or len({axis.name for axis in axes}) != len(axes):
             raise ValueError("expected a nonempty domain of distinct output and reduction axes")
+        if self.op == "accumulate" and self.reads[-1].projection() != self.output.projection():
+            raise ValueError("accumulator seed must address the output coordinates exactly once")
         reads: dict[str, tuple[Access, str]] = {}
         used: set[Axis] = set()
-        for read, policy in zip(self._reads, self.input_policies, strict=True):
+        for read, policy in zip(self.reads, self.input_policies, strict=True):
             _text(policy)
             name = read.tensor.name
             if name == self.output.tensor.name or reads.setdefault(name, (read, policy)) != (read, policy):
@@ -232,16 +269,16 @@ class Equation:
             raise ValueError("a direct indexed copy cannot change dtype")
 
     @property
-    def _reads(self) -> tuple[Access, ...]:
+    def reads(self) -> tuple[Access, ...]:
         return (self.value,) if isinstance(self.value, Access) else self.value.arguments
 
     @property
     def inputs(self) -> tuple[Tensor, ...]:
-        return tuple(access.tensor for access in self._reads)
+        return tuple(access.tensor for access in self.reads)
 
     @property
     def axes(self) -> tuple[Axis, ...]:
-        free = self.output._projection()
+        free = self.output.projection()
         if free is None:
             raise ValueError("output must be indexed by full, direct axes")
         return free if isinstance(self.value, Access) else free + self.value.reductions
@@ -250,7 +287,7 @@ class Equation:
     def op(self) -> str:
         if isinstance(self.value, Operation):
             return self.value.kind
-        projection = self.value._projection()
+        projection = self.value.projection()
         if projection == self.axes:
             return "identity"
         if projection and len(projection) == len(self.axes) and set(projection) == set(self.axes):
@@ -259,7 +296,7 @@ class Equation:
 
     @property
     def index_maps(self) -> tuple[IndexMap, ...]:
-        return tuple(a._map(self.axes) for a in (*self._reads, self.output))
+        return tuple(a._map(self.axes) for a in (*self.reads, self.output))
 
     def _attrs(self) -> tuple[tuple[str, int], ...]:
         # Maps alone omit trip counts, e.g. two prefix sums of the same vector.
@@ -297,8 +334,6 @@ class Equation:
             raise ValueError("expected a positive storage extent")
 
         def bounds(t: Tensor) -> tuple[AxisBound, ...]:
-            if not t.shape:
-                raise ValueError("instruction descriptors require positive-rank tensors")
             return tuple(AxisBound(i, n, n) for i, n in enumerate(t.shape))
 
         result = self.output.tensor
@@ -349,3 +384,29 @@ class Equation:
         if result.record() != row:
             raise ValueError("unexpected fields or inconsistent indexed equation")
         return result
+
+
+def lane_arithmetic(axis: Axis, dtype: str, *, policy: str) -> tuple[Equation, Equation, Equation]:
+    """Independent active elements, in sum, difference and product order."""
+    x, y, z = (Tensor(name, (axis.extent,), dtype) for name in ("x", "y", "z"))
+    return (
+        Equation(z[axis], x[axis] + y[axis], policy),
+        Equation(z[axis], x[axis] - y[axis], policy),
+        Equation(z[axis], x[axis] * y[axis], policy),
+    )
+
+
+def signed_extrema(axis: Axis, dtype: str) -> tuple[Equation, Equation]:
+    """Pointwise signed comparisons preserve the selected operand exactly."""
+    if dtype not in ("int8", "int16", "int32", "int64"):
+        raise ValueError("expected a supported signed integer lane type")
+    x, y, z = (Tensor(name, (axis.extent,), dtype) for name in ("x", "y", "z"))
+    return Equation(z[axis], minimum(x[axis], y[axis]), "wrap"), Equation(z[axis], maximum(x[axis], y[axis]), "wrap")
+
+
+def outer_product(rows: int, columns: int, *, operand: str, result: str, policy: str) -> Equation:
+    """One unreduced contribution. The surrounding instruction owns any accumulator update."""
+    i, j = Axis("row", rows), Axis("column", columns)
+    x, y = Tensor("x", (rows,), operand), Tensor("y", (columns,), operand)
+    delta = Tensor("delta", (rows, columns), result)
+    return Equation(delta[i, j], x[i] * y[j], policy)

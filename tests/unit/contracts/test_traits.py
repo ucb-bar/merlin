@@ -9,7 +9,7 @@ from tests.assertions import raises
 
 from merlin.contracts import load_design
 from merlin.contracts.authored import _load_bundled
-from merlin.contracts.traits import TRAITS, derive
+from merlin.contracts.hardware.traits import TRAITS, derive
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
 
@@ -32,9 +32,9 @@ def test_traits_follow_the_declarations(name, expected, unknown):
 def test_atlas_units_come_from_their_own_declarations():
     traits = derive(load_design(DESIGNS / "atlas" / "spec"))
     # MXU0 rounds at every cell, MXU1 once per 32-element K step.
-    assert traits.evidence["systolic"] == "software.mappings.mxu0_matmul.stages"
-    assert traits.evidence["reduction_tree"] == "numerics.reductions.anchored_dot.policy.reduction_cadence"
-    assert traits.evidence["vector"].startswith("software.elementwise_mappings.")
+    assert traits.evidence["systolic"] == "software.dataflow.families.systolic.organization"
+    assert traits.evidence["reduction_tree"] == "software.dataflow.families.tree.organization"
+    assert traits.evidence["vector"] == "software.dataflow.families.vpu.family"
     # Its two accumulator slots per unit are named by an instruction field, not by a row address.
     assert traits.evidence["register_file"].startswith("software.mappings.mxu")
     assert "accumulator" not in traits.present

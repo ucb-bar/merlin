@@ -15,11 +15,12 @@ from typing import TYPE_CHECKING, Generic, ParamSpec, TypedDict, TypeVar, Unpack
 from .dataflow import Dataflow, Engine
 from .hardware.configuration import DMA, BankedMemory
 from .hardware.placement import RowLayout
+from .hardware.read_packets import GreedyReads
 from .hardware.schedule import Buffer, Issue, Placement, Reservation, Resource, place
 from .hardware.storage import SRAM
 from .iteration import MATMUL, Contraction, Domain, Operand
 from .numerics.declarations import ScalarArithmetic
-from .views import Record
+from .views import Record, requirements
 
 if TYPE_CHECKING:
     from .isa import rocc, rv32
@@ -36,6 +37,7 @@ class MemoryOptions(TypedDict, total=False):
 
 
 class MoverOptions(TypedDict, total=False):
+    read_packets: GreedyReads
     channels: int
     unordered: tuple[str, ...]
 
@@ -52,6 +54,7 @@ class Memory:
     unit: str = "local_row"
     unit_bytes: int | None = None   # None: one row
     bank_mapping: str | None = None
+    rtl_fact: str | None = None
 
     @classmethod
     def view(cls, name: str, memory: SRAM, *, format: str, bits: int,
@@ -63,7 +66,8 @@ class Memory:
             unit = options["unit_bytes"]
             if type(unit) is not int or unit < 1 or memory.row_bytes % unit:
                 raise ValueError("address units must divide a physical row")
-        return cls(name, memory.size, memory.row_bytes, memory.lanes(bits), format, memory.banks, **options)
+        return cls(name, memory.size, memory.row_bytes, memory.lanes(bits), format, memory.banks,
+                   rtl_fact=memory.rtl, **options)
 
     @classmethod
     def from_banks(cls, name: str, memory: BankedMemory, *, lanes: int, format: str,
@@ -71,7 +75,8 @@ class Memory:
         """Use the bank geometry from the hardware configuration."""
         if type(lanes) is not int or lanes <= 0:
             raise ValueError("expected a positive number of elements per row")
-        return cls(name, memory.size, memory.row_bytes, lanes, format, memory.banks, **options)
+        return cls(name, memory.size, memory.row_bytes, lanes, format, memory.banks,
+                   rtl_fact=memory.rtl, **options)
 
     def tiles(self, rows: int, columns: int) -> int:
         """How many rows x columns tiles fit, each starting on its own row."""
@@ -96,6 +101,7 @@ class Memory:
 
     def record(self) -> Record:
         return {**({"bank_mapping": self.bank_mapping} if self.bank_mapping else {}),
+                **({"rtl_fact": self.rtl_fact} if self.rtl_fact is not None else {}),
                 "bytes": self.bytes, "banks": self.banks, "row_elements": self.row_elements, "format": self.format,
                 "address_unit": {"kind": self.unit, "bytes": self.address_unit}}
 
@@ -311,6 +317,7 @@ class Mover:
     store: TransferLimit
     channels: int | None = None         # set when software selects one
     unordered: tuple[str, ...] = ()     # directions that later moves do not wait for in host memory
+    read_packets: GreedyReads | None = None
 
     @classmethod
     def symmetric(cls, name: str, dma: DMA, *, minimum_bytes: int = 0, **options: Unpack[MoverOptions]) -> Mover:
@@ -323,6 +330,7 @@ class Mover:
     def record(self) -> Record:
         return {"load": self.load.record(), "store": self.store.record(),
                 **({"channels": self.channels} if self.channels else {}),
+                **({"read_packets": self.read_packets.record()} if self.read_packets else {}),
                 **({"unordered": list(self.unordered)} if self.unordered else {})}
 
 
@@ -426,7 +434,7 @@ class SoftwareTarget:
             "address_spaces": {"host": {"unit": "byte", "bytes_per_unit": 1}, **spaces},
             "transfers": {mover.name: mover.record() for mover in self.movers},
             "mappings": {unit.name: unit.record() for unit in self.dot},
-            "programming": self.programming, "unresolved": list(self.unresolved),
+            "programming": self.programming, "unresolved": requirements(self.unresolved),
             **({"resources": [asdict(r) for r in self.resources]} if self.resources else {}),
             **self.timing(), **self._capabilities(),
             **({"dataflow": self.flow.record()} if self.flow else {}),
@@ -670,9 +678,6 @@ class Software(ABC, Generic[ConfigT, CatalogT]):
     @abstractmethod
     def traffic(self) -> Record:
         """What happens when those commands execute?"""
-
-    def configuration_inputs(self) -> Record:
-        return {}
 
     def apply_profile(self, record: Record, profile: Record) -> None:
         raise ValueError("design declares no profile selection")

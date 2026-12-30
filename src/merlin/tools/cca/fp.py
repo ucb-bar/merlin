@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import struct
+from collections.abc import Callable
 from fractions import Fraction
 
 FORMATS = {0: (8, 23), 1: (11, 52)}  # fmt field -> (exponent bits, fraction bits)
@@ -32,7 +33,9 @@ def unbox(fmt: int, raw: int) -> int:
 
 
 def to_float(fmt: int, bits: int) -> float:
-    return struct.unpack("<f", struct.pack("<I", bits))[0] if fmt == 0 else struct.unpack("<d", struct.pack("<Q", bits))[0]
+    wire, storage = ("<f", "<I") if fmt == 0 else ("<d", "<Q")
+    value: float = struct.unpack(wire, struct.pack(storage, bits))[0]
+    return value
 
 
 def is_nan(fmt: int, bits: int) -> bool:
@@ -97,15 +100,17 @@ def arith(op: str, fmt: int, a: int, b: int, rm: int, c: int | None = None) -> i
             return CANONICAL_NAN[fmt]
         if math.isinf(fa) or fa == 0:
             return _special(fmt, fa)
+        assert xa is not None
         return _sqrt_rounded(fmt, xa, rm)
-    finite = xa is not None and xb is not None and (c is None or xc is not None)
-    if not finite:
-        with_float = {"add": lambda: fa + fb, "sub": lambda: fa - fb, "mul": lambda: fa * fb,
-                      "div": lambda: fa / fb if fb else math.copysign(math.inf, fa) * math.copysign(1, fb) if fa else math.nan,
-                      "madd": lambda: fa * fb + fc, "msub": lambda: fa * fb - fc,
-                      "nmsub": lambda: -(fa * fb) + fc, "nmadd": lambda: -(fa * fb) - fc}[op]
+    if xa is None or xb is None or xc is None:
+        with_float: dict[str, Callable[[], float]] = {
+            "add": lambda: fa + fb, "sub": lambda: fa - fb, "mul": lambda: fa * fb,
+            "div": lambda: fa / fb if fb else math.copysign(math.inf, fa) * math.copysign(1, fb) if fa else math.nan,
+            "madd": lambda: fa * fb + fc, "msub": lambda: fa * fb - fc,
+            "nmsub": lambda: -(fa * fb) + fc, "nmadd": lambda: -(fa * fb) - fc,
+        }
         try:
-            return _special(fmt, with_float())
+            return _special(fmt, with_float[op]())
         except (ZeroDivisionError, OverflowError):
             return CANONICAL_NAN[fmt]
     if op == "div" and xb == 0:
@@ -126,6 +131,37 @@ def arith(op: str, fmt: int, a: int, b: int, rm: int, c: int | None = None) -> i
             negative = (math.copysign(1, x) < 0) if same and x == 0 and y == 0 else rm == RDN
         return round_fraction(fmt, value, rm, negative_zero=negative)
     return round_fraction(fmt, value, rm)
+
+
+def binary_status(op: str, fmt: int, a: int, b: int, rm: int) -> tuple[int, int]:
+    """Return the raw result and accrued exception bits for add, subtract or multiply.
+
+    Tininess is tested after rounding with unrestricted exponent range.
+    """
+    if op not in ("add", "sub", "mul"):
+        raise ValueError("unknown binary status operation")
+    invalid, overflow, underflow, inexact = 16, 4, 2, 1
+    bits = arith(op, fmt, a, b, rm)
+    left, right = exact(fmt, a), exact(fmt, b)
+    if left is None or right is None:
+        signal = is_signaling(fmt, a) or is_signaling(fmt, b)
+        undefined = is_nan(fmt, bits) and not (is_nan(fmt, a) or is_nan(fmt, b))
+        return bits, invalid if signal or undefined else 0
+    value = left * right if op == "mul" else left + right if op == "add" else left - right
+    rounded = exact(fmt, bits)
+    if value == rounded:
+        return bits, 0
+    exponent, _ = FORMATS[fmt]
+    bias = (1 << (exponent - 1)) - 1
+    if rounded is None or abs(value) >= 1 << (bias + 1):
+        return bits, overflow | inexact
+    minimum = Fraction(2) ** (1 - bias)
+    if abs(value) < minimum:
+        # One binade of headroom retains the bit lost at the normal boundary.
+        shifted = exact(fmt, round_fraction(fmt, value * 2, rm))
+        if shifted is not None and abs(shifted) < minimum * 2:
+            return bits, underflow | inexact
+    return bits, inexact
 
 
 def _sqrt_rounded(fmt: int, x: Fraction, rm: int) -> int:

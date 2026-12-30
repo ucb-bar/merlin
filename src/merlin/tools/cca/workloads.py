@@ -1,4 +1,4 @@
-"""Small, explicit logical interfaces for pinned expert and candidate evidence.
+"""Describe the tensors of a compared workload: their names, their sizes and the order their elements are packed in.
 
 Physical packing is per tensor. A logical index i first selects outer indices
 i // tile in 'order', then the within-tile indices i % tile in the same order.
@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from merlin.common.digest import canonical_sha256, is_sha256, sha256_bytes
 from merlin.contracts import load_design
 from merlin.contracts.isa.command_binding import binding_document
+from merlin.contracts.numerics.declarations import BinaryFloat
 from merlin.contracts.numerics.readout import scale_value
 
 
@@ -114,7 +115,8 @@ class BlockInterface:
             source = formats[rule["operand"]]
             if (row["operation"] == "matmul" and not row["transpose_weights"]
                     and {"bind_scales", "compute"} <= {s["role"] for s in row["stages"]}
-                    and source == {"kind": "floating", **operand}):
+                    and source.get("name") == operand["name"] and source["bits"] == operand["bits"]
+                    and source.get("kind") == "floating"):
                 matches.append((row, rule))
         _require(len(matches) == 1, "expected a unique mapped block reduction")
         row, rule = matches[0]
@@ -124,6 +126,8 @@ class BlockInterface:
                  "block readout differs from the reduction")
         result = output["name"].removesuffix(".raw")
         code = protocol.get("encoding")
+        source_layout = BinaryFloat.from_record(formats[rule["operand"]])
+        _require(source_layout.layout == code, "block encoding disagrees with the operand bit layout")
         scale = profile.get("operand_scale", {})
         codec, block = scale.get("codec"), scale.get("elements")
         _require(type(block) is int and block > 0 and block == profile.get("scale_block") == cfg.get("scale_block")

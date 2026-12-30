@@ -81,6 +81,16 @@ def scaled_i8_binding(design, mapping, *, relu):
     return matches[0]
 
 
+def local_i8_readout(design, storage, *, relu):
+    """Resolve the array exit used by a byte operation in a shared accumulator."""
+    choices = [name for name, row in design.software["mappings"].items()
+               if row.get("result_storage") == storage and row["operation"] == "matmul"]
+    if len(choices) != 1:
+        raise ValueError(f"{storage}: expected a unique accumulator readout")
+    scaled_i8_binding(design, choices[0], relu=relu)
+    return choices[0]
+
+
 def _tolerance(value):
     if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
         raise ValueError("comparison tolerances must be finite and nonnegative")
@@ -115,10 +125,9 @@ def validate_readouts(design):
             path.get("input") not in formats
             or path.get("output") not in formats
             or path.get("steps") not in ([], SCALED, *INTEGER_SHIFTS)
-            or any(
-                formats[path[k]]["kind"] != "signed_integer"
-                for k in ("input", "output")
-            )
+            or (path["steps"] and any(formats[path[k]]["kind"] != "signed_integer"
+                                      for k in ("input", "output")))
+            or formats[path["input"]]["kind"] not in ("signed_integer", "floating")
             or not path["steps"]
             and formats[path["input"]] != formats[path["output"]]
         ):
@@ -199,7 +208,14 @@ def rescale(value, scale, bits):
 def evaluate(design, name, value, *, scale=None, shift=None):
     path = design.numerics["readouts"][name]
     formats = design.numerics["formats"]
-    limit = 1 << (formats[path["input"]]["bits"] - 1)
+    source = formats[path["input"]]
+    if source["kind"] == "floating":
+        # An identity port carries the complete bit pattern, including the sign of zero.
+        if (path["steps"] or source != formats[path["output"]] or scale is not None or shift is not None
+                or type(value) is not int or not 0 <= value < 1 << source["bits"]):
+            raise ValueError("expected an unchanged floating-point word")
+        return value
+    limit = 1 << (source["bits"] - 1)
     if type(value) != int or not -limit <= value < limit:
         raise ValueError("accumulator outside its format")
     if path["steps"] in INTEGER_SHIFTS:

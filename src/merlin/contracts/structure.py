@@ -5,53 +5,53 @@ from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 
+from .ownership import Declarations
+
 ENTRY_POINTS = {
     "config.py": ("configuration",),
     "nums.py": ("numerics",),
     "isa_encoding.py": (),
     "isa.py": (),
-    "sw.py": ("target",),
+    "sw.py": (),
     "app.py": ("application",),
 }
 
 
-def _software_class(tree: ast.Module) -> ast.ClassDef | None:
+SECTIONS = ("storage", "compute", "dataflow", "transfers", "execution", "interface")
+
+
+def _check_software(path: Path, tree: ast.Module, prefix: str) -> None:
     declarations = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name.endswith("Software")]
-    if len(declarations) > 1:
-        raise ValueError("expected a single software declaration")
-    return declarations[0] if declarations else None
-
-
-def _check_software(path: Path, tree: ast.Module, node: ast.ClassDef, prefix: str) -> None:
-    bases = [ast.unparse(b) for b in node.bases]
-    modern = any(b.startswith("Architecture[") for b in bases)
-    parent = "Architecture" if modern else "Software"
-    source = "merlin.contracts.architecture" if modern else "merlin.contracts.programming"
-    base = f"{parent}[{prefix}Config, {prefix}ISA]"
-    if node.name != prefix + "Software" or bases != [base]:
-        raise ValueError(f"{path}:{node.lineno}: expected {prefix}Software({base})")
-    if not any(isinstance(n, ast.ImportFrom) and n.module == source
-               and any(a.name == parent and not a.asname for a in n.names) for n in tree.body):
-        raise ValueError(f"{path}: import {parent} from {source}")
-    if modern:
-        if len(_assignment(node, "name")) != 1:
-            raise ValueError(f"{path}: name the architecture")
-        for item in ast.walk(tree):
-            if isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute) and item.func.attr in {
-                "build", "record", "traffic", "roles"
-            }:
+    base = f"Architecture[{prefix}Config, {prefix}ISA]"
+    if (len(declarations) != 1 or declarations[0].name != prefix + "Software"
+            or [ast.unparse(b) for b in declarations[0].bases] != [base]):
+        raise ValueError(f"{path}: expected {prefix}Software({base})")
+    node = declarations[0]
+    if not any(isinstance(n, ast.ImportFrom) and n.module == "merlin.contracts.architecture"
+               and any(a.name == "Architecture" and not a.asname for a in n.names) for n in tree.body):
+        raise ValueError(f"{path}: import Architecture from merlin.contracts.architecture")
+    metadata = [_assignment(node, key) for key in ("name", "unresolved")]
+    if any(len(field) != 1 for field in metadata) or not metadata[0][0].lineno < metadata[1][0].lineno:
+        raise ValueError(f"{path}:{node.lineno}: declare name and unresolved before the architecture sections")
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Call):
+            constructor = (item.func.attr if isinstance(item.func, ast.Attribute)
+                           else item.func.id if isinstance(item.func, ast.Name) else None)
+            if constructor in {"build", "record", "traffic", "roles", "SoftwareTarget", "binding", "register_effects"}:
                 raise ValueError(f"{path}:{item.lineno}: Merlin assembles catalogs and projects effects")
-            if isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in {"SoftwareTarget","binding","register_effects"}:
-                raise ValueError(f"{path}:{item.lineno}: Merlin assembles catalogs and projects effects")
-            if isinstance(item, ast.FunctionDef) and item.name in ("target", "traffic", "apply_profile"):
-                raise ValueError(f"{path}: Merlin derives {item.name} from the architecture")
-    sections = ("storage", "compute", "transfers", "execution", "interface")
-    signatures = [(key, key.title()) for key in sections] if modern else [("target", "SoftwareTarget"), ("traffic", "Record")]
-    for name, result in signatures:
-        methods = [m for m in node.body if isinstance(m, ast.FunctionDef) and m.name == name]
-        if (len(methods) != 1 or methods[0].decorator_list or ast.unparse(methods[0].args) != "self"
-                or not isinstance(methods[0].returns, ast.Name) or methods[0].returns.id != result):
+        if isinstance(item, ast.FunctionDef) and item.name in ("target", "traffic", "apply_profile"):
+            raise ValueError(f"{path}: Merlin derives {item.name} from the architecture")
+    methods = [m for m in node.body if isinstance(m, ast.FunctionDef)]
+    for name in SECTIONS:
+        matches = [m for m in methods if m.name == name]
+        result = "Dataflow" if name == "dataflow" else name.title()
+        if (len(matches) != 1 or matches[0].decorator_list or ast.unparse(matches[0].args) != "self"
+                or not matches[0].returns or ast.unparse(matches[0].returns) not in
+                ((result, "None") if name == "dataflow" else (result,))):
             raise ValueError(f"{path}:{node.lineno}: expected def {name}(self) -> {result}")
+    if (tuple(m.name for m in methods[:len(SECTIONS)]) != SECTIONS
+            or methods[0].lineno < metadata[1][0].lineno):
+        raise ValueError(f"{path}:{node.lineno}: declare {', '.join(SECTIONS)} in order before helpers")
 
 
 def _view(path: Path, source: bytes) -> ast.Module:
@@ -60,12 +60,10 @@ def _view(path: Path, source: bytes) -> ast.Module:
     except SyntaxError as error:
         raise ValueError(f"{path}:{error.lineno}: {error.msg}") from error
     functions = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
-    if path.name == "sw.py" and _software_class(tree):
-        if set(functions) & {"traffic", "target", "command_binding", "configuration_inputs", "apply_profile"}:
-            raise ValueError(f"{path}: do not mix software methods and module entry points")
-        return tree
-    if path.name == "sw.py" and functions.count("traffic") + functions.count("command_binding") != 1:
-        raise ValueError(f"{path}: expected a single traffic(cfg, isa) declaration")
+    if path.name == "sw.py" and set(functions) & {
+        "traffic", "target", "command_binding", "configuration_inputs", "apply_profile", "controllers"
+    }:
+        raise ValueError(f"{path}: do not mix software methods and module entry points")
     for name in ENTRY_POINTS[path.name]:
         if functions.count(name) != 1:
             raise ValueError(f"{path}: expected one top-level {name}()")
@@ -91,7 +89,7 @@ def _check_catalog(path: Path, tree: ast.Module) -> str:
     ):
         raise ValueError(f"{path}: declare one <Target>ISA(InstructionCatalog)")
     imports = [node for node in tree.body if isinstance(node, ast.ImportFrom)
-               and node.module in {"merlin.contracts.isa.rocc", "merlin.contracts.isa.rv32"}
+               and node.module in {"merlin.contracts.isa.rocc", "merlin.contracts.isa.rv32", "merlin.contracts.isa.packets"}
                and any(a.name == "InstructionCatalog" and not a.asname for a in node.names)]
     if len(imports) != 1 or any(isinstance(n, ast.ClassDef) and n.name == "InstructionCatalog" for n in tree.body):
         raise ValueError(f"{path}: import InstructionCatalog from a shared ISA module")
@@ -121,38 +119,44 @@ def _check_catalog(path: Path, tree: ast.Module) -> str:
             raise ValueError(f"{path}: each @family needs a registrar and a register layout")
         if any(method.name == "__init__" for method in methods):
             raise ValueError(f"{path}: do not override initialization of decorated families")
-        selected = _assignment(catalog, "encoding")
-        if len(selected) != 1 or not isinstance(selected[0].value, ast.Name) or selected[0].value.id != encoding:
-            raise ValueError(f"{path}: bind encoding = {encoding} on the catalog")
-    elif not any(isinstance(node, ast.Name) and node.id == encoding for node in ast.walk(catalog)):
-        raise ValueError(f"{path}: use {encoding} inside {catalog.name}")
     elif not (any(method.name == "__init__" for method in methods) and any(
         isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         and node.func.attr in ("family", "sequencer") and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
         for node in ast.walk(catalog)
     )):
         raise ValueError(f"{path}: declare commands with @family or self.family()")
+    selected = _assignment(catalog, "encoding")
+    if selected:
+        if len(selected) != 1 or not isinstance(selected[0].value, ast.Name) or selected[0].value.id != encoding:
+            raise ValueError(f"{path}: bind encoding = {encoding} on the catalog")
+    elif not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == encoding
+                 for m in methods if m.name == "__init__" for n in ast.walk(m)):
+        raise ValueError(f"{path}: bind encoding = {encoding} or construct it in __init__")
+    bindings = _assignment(tree, "CATALOG")
+    init = bindings[0].value if len(bindings) == 1 else None
+    if (not isinstance(init, ast.Call) or not isinstance(init.func, ast.Name) or init.func.id != catalog.name
+            or init.lineno <= catalog.lineno):
+        raise ValueError(f"{path}: construct CATALOG = {catalog.name}(...) exactly once")
     exports = _assignment(tree, "ISA")
     call = exports[0].value if len(exports) == 1 else None
-    match call:
-        case ast.Call(func=ast.Attribute(value=ast.Name(id=instance), attr="build"), args=[], keywords=[]):
-            pass
-        case _:
-            raise ValueError(f"{path}: export ISA = <catalog>.build() exactly once")
-    bindings = _assignment(tree, "CATALOG")
-    if len(bindings) != 1 or (instance != "CATALOG" and not (
-            isinstance(bindings[0].value, ast.Name) and bindings[0].value.id == instance)):
-        raise ValueError(f"{path}: CATALOG must name the instance that exports ISA")
-    instances = _assignment(tree, instance)
-    init = instances[0].value if len(instances) == 1 else None
-    if not (
-        isinstance(init, ast.Call)
-        and isinstance(init.func, ast.Name)
-        and init.func.id == catalog.name
-        and init.lineno < call.lineno
+    if not call or ast.unparse(call) != "CATALOG.build()" or call.lineno <= init.lineno:
+        raise ValueError(f"{path}: export ISA = CATALOG.build() once after constructing CATALOG")
+    gaps = _assignment(tree, "UNRESOLVED")
+    if len(gaps) != 1 or gaps[0].lineno <= call.lineno:
+        raise ValueError(f"{path}: declare UNRESOLVED after the ISA export")
+    notes = gaps[0].value
+    if not isinstance(notes, ast.Tuple) or any(
+        not isinstance(note, ast.Constant) or not isinstance(note.value, str) or not note.value.strip()
+        for note in notes.elts
     ):
-        raise ValueError(f"{path}: construct {catalog.name} before exporting ISA")
+        raise ValueError(f"{path}:{gaps[0].lineno}: UNRESOLVED must be a tuple of nonempty strings")
     for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and node is not call:
+            receiver = node.func
+            while isinstance(receiver, ast.Attribute):
+                receiver = receiver.value
+            if isinstance(receiver, ast.Name) and receiver.id == "CATALOG":
+                raise ValueError(f"{path}:{node.lineno}: bind effects inside {catalog.name}, not on CATALOG")
         match node:
             case ast.Call(func=ast.Attribute(value=ast.Name(id="ISA"), attr=method)) if method in {
                 "append",
@@ -169,6 +173,8 @@ def _check_catalog(path: Path, tree: ast.Module) -> str:
                 raise ValueError(f"{path}:{node.lineno}: keep ISA as the final catalog export")
             case ast.AugAssign(target=ast.Name(id="ISA")):
                 raise ValueError(f"{path}:{node.lineno}: keep ISA as the final catalog export")
+    if tree.body[-1] is not gaps[0]:
+        raise ValueError(f"{path}: end the catalog with UNRESOLVED")
     return prefix
 
 
@@ -190,6 +196,13 @@ def _check_declarations(path: Path, tree: ast.Module) -> None:
                 continue
         if schema:
             raise ValueError(f"{path}:{node.lineno}: use a declaration instead of a serialized schema")
+    for obsolete in ("COMMAND_ALIASES", "CONTROLLERS"):
+        if _assignment(tree, obsolete):
+            raise ValueError(f"{path}: declare {obsolete} on the ISA catalog")
+    for key, owner in (("CONFIG", "config.py"), ("CIRCT", "config.py"), ("CATALOG", "isa.py"),
+                       ("ISA", "isa.py"), ("PARENT", "sys.py")):
+        if _assignment(tree, key) and path.name != owner:
+            raise ValueError(f"{path}: declare {key} in {owner}")
     for name in ("CIRCT", "PROGRAMMING"):
         for node in _assignment(tree, name):
             if not isinstance(node.value, ast.Call) or ast.unparse(node.value.func) == "dict":
@@ -202,9 +215,8 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
         "config.py": ("configuration", "Configuration", {"cfg": prefix + "Config"}),
         "nums.py": ("numerics", "Numerics", {}),
         "app.py": ("application", "Application", {}),
-        "sw.py": ("target", "SoftwareTarget", {"cfg": prefix + "Config", "isa": prefix + "ISA"}),
     }
-    if path.name in signatures and not (path.name == "sw.py" and _software_class(tree)):
+    if path.name in signatures:
         entry, result, inputs = signatures[path.name]
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == entry)
         if not isinstance(fn.returns, ast.Name) or fn.returns.id != result:
@@ -217,53 +229,91 @@ def _check_view_types(path: Path, tree: ast.Module, prefix: str) -> None:
             if kind in (None, "Any", "object") or kind != inputs.get(param.arg, kind):
                 expected = inputs.get(param.arg, "an explicit type")
                 raise ValueError(f"{path}:{param.lineno}: {entry} parameter {param.arg} needs {expected}")
-    if path.name == "sw.py":
-        for fn in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
-            if fn.name == "traffic":
-                signature = [(arg.arg, ast.unparse(arg.annotation) if arg.annotation else "") for arg in fn.args.args]
-                if (signature != [("cfg", prefix + "Config"), ("isa", prefix + "ISA")]
-                        or fn.args.vararg or fn.args.kwarg or fn.args.kwonlyargs or fn.args.posonlyargs
-                        or not isinstance(fn.returns, ast.Name) or fn.returns.id != "Record"):
-                    raise ValueError(f"{path}:{fn.lineno}: expected typed traffic(cfg, isa) returning Record")
-    owners = {
-        "HostPort": "config.py", "WordPort": "config.py", "RegisterRows": "sw.py",
-        "sequencer": "isa.py", "Transition": "isa.py", "machine": "isa.py",
-        "Stage": "sw.py", "RowBuffer": "sw.py", "PitchedPlane": "sw.py", "PanelLoads": "sw.py",
-        "HostInterface": "sw.py", "Controls": "sw.py", "TileLoad": "sw.py", "PlaneLoad": "sw.py",
-        "TableLoad": "sw.py", "RowStore": "sw.py", "Retained": "sw.py", "StoreUpdates": "sw.py",
-        "TaggedChannel": "sw.py", "BlockStream": "sw.py", "ResidentProduct": "sw.py",
-        "PanelRead": "sw.py", "ScalePlane": "sw.py", "IssueSelectors": "sw.py",
-        "LoopInputs": "sw.py", "IndexedTransfer": "sw.py", "RowDMA": "sw.py",
-        "Window": "sw.py", "TileGrid": "sw.py", "ProductStages": "sw.py",
-        "configuration_record": "config.py", "RTL": "config.py", "workloads": "app.py",
-        "numerical_contract": "nums.py", "signed_reduction": "nums.py",
-        "SoftwareTarget": "sw.py", "MatrixCapability": "sw.py", "Resource": "sw.py", "Transfer": "sw.py",
-    }
-    # An application shape and a hardware traversal may have the same mathematical name.
-    qualified = {
-        ("merlin.contracts.applications", "Matmul"): "app.py",
-        ("merlin.contracts.controllers", "Matmul"): "sw.py",
-        ("merlin.contracts.isa.matrix", "Matmul"): "sw.py",
-    }
-    aliases = {a.asname or a.name: (stmt.module, a.name) for stmt in tree.body if isinstance(stmt, ast.ImportFrom)
-               and stmt.module and stmt.module.startswith("merlin.contracts") for a in stmt.names}
-    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
-        # A named constructor such as LoopInputs.panels has the same owner as LoopInputs.
-        constructor = call.func.value if isinstance(call.func, ast.Attribute) else call.func
-        if not isinstance(constructor, ast.Name):
+        required = len(fn.args.args) - len(fn.args.defaults)
+        if (fn.decorator_list or fn.args.posonlyargs or required != len(inputs)
+                or [p.arg for p in fn.args.args[:required]] != list(inputs)
+                or any(v is None for v in fn.args.kw_defaults)):
+            raise ValueError(f"{path}:{fn.lineno}: expected a callable {entry}({', '.join(inputs)})")
+    Declarations(path).visit(tree)
+
+
+def _check_annotations(path: Path, tree: ast.Module) -> None:
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.AsyncFunctionDef):
+            raise ValueError(f"{path}:{fn.lineno}: asynchronous declarations are unsupported")
+        if not isinstance(fn, ast.FunctionDef):
             continue
-        module, name = aliases.get(constructor.id, ("", ""))
-        if name == "assemble":
-            raise ValueError(f"{path}:{call.lineno}: Merlin assembles the six authored files")
-        owner = qualified.get((module, name), owners.get(name))
-        if owner and owner != path.name:
-            raise ValueError(f"{path}:{call.lineno}: declare {name} in {owner}")
+        args = fn.args
+        params = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+        if fn.returns is None or any(a and a.arg not in ("self", "cls") and a.annotation is None for a in params):
+            raise ValueError(f"{path}:{fn.lineno}: annotate all parameters and the return of {fn.name}")
+
+
+def system_inputs(path: Path, source: bytes, standalone: bool) -> tuple[str | None, tuple[str, ...]]:
+    """Read inheritance and named component inputs from the same bytes the package loader will execute."""
+    try:
+        tree = ast.parse(source, filename=str(path))
+    except SyntaxError as error:
+        raise ValueError(f"{path}:{error.lineno}: {error.msg}") from error
+    parents = [n for n in tree.body if isinstance(n, ast.Assign) and any(
+        isinstance(target, ast.Name) and target.id == "PARENT" for target in n.targets)]
+    parent = None
+    if parents:
+        value = parents[0].value
+        if (not standalone or len(parents) != 1 or len(parents[0].targets) != 1 or not isinstance(value, ast.Constant)
+                or not isinstance(value.value, str) or not value.value.isidentifier()):
+            raise ValueError(f"{path}: expected one literal PARENT package in a system-only spec")
+        parent = value.value
+    parameter = "System" if parent else None if standalone else "Design"
+    methods = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "systems"]
+    if len(methods) != 1:
+        raise ValueError(f"{path}: declare one systems function")
+    fn = methods[0]
+    args = fn.args
+    dependencies = tuple(a.arg for a in args.kwonlyargs)
+    if (dependencies and not standalone or any(v is not None for v in args.kw_defaults)
+            or any(not a.annotation or ast.unparse(a.annotation) != "Design" for a in args.kwonlyargs)
+            or len(set(dependencies)) != len(dependencies)
+            or any(k in ("parent", "design", parent, path.parent.parent.name) for k in dependencies)):
+        raise ValueError(f"{path}: system inputs must be distinct required keyword-only Design parameters")
+    if (fn.decorator_list or args.posonlyargs or args.defaults or args.vararg or args.kwarg
+            or len(args.args) != int(parameter is not None)
+            or any(not a.annotation or ast.unparse(a.annotation) != parameter for a in args.args)
+            or not fn.returns or ast.unparse(fn.returns) != "tuple[System, ...]"):
+        argument = "parent: System" if parent else "" if standalone else "design: Design"
+        raise ValueError(f"{path}: expected def systems({argument}) -> tuple[System, ...]")
+    if _assignment(tree, "PARENT") != parents:
+        raise ValueError(f"{path}: expected one literal PARENT package in a system-only spec")
+    if parameter and args.args[0].arg != ("parent" if parent else "design"):
+        raise ValueError(f"{path}:{fn.lineno}: name the systems parameter {'parent' if parent else 'design'}")
+    _check_annotations(path, tree)
+    _check_declarations(path, tree)
+    _check_view_types(path, tree, "")
+    return parent, dependencies
+
+
+def component_specs(directory: Path) -> list[Path]:
+    """Enumerate component packages, including ones that also provide systems."""
+    return sorted(p for p in directory.glob("*/spec") if not system_only(p))
+
+
+def system_only(root: Path) -> bool:
+    return {p.name for p in root.iterdir()} - {"__pycache__"} == {"sys.py"}
 
 
 def check_structure(directory: Path | str, sources: Mapping[str, bytes] | None = None) -> str:
     """Lint the exact bytes used by the trusted importer or read them for standalone lint."""
     root = Path(directory)
-    unexpected = {p.name for p in root.iterdir()} - ENTRY_POINTS.keys() - {"__pycache__"}
+    entries = {p.name for p in root.iterdir()} - {"__pycache__"}
+    if "sys.py" in entries:
+        path = root / "sys.py"
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{path}: expected an ordinary source file")
+        standalone = entries == {"sys.py"}
+        system_inputs(path, sources["sys.py"] if sources is not None else path.read_bytes(), standalone)
+        if standalone:
+            return root.parent.name
+    unexpected = entries - ENTRY_POINTS.keys() - {"sys.py"}
     if unexpected:
         raise ValueError(f"{root}: unexpected spec entries {sorted(unexpected)}")
     files = []
@@ -280,29 +330,29 @@ def _check_views(root: Path, files: tuple[bytes, ...]) -> str:
     views = {name: _view(root / name, source) for name, source in zip(ENTRY_POINTS, files, strict=True)}
     prefix = _check_catalog(root / "isa.py", views["isa.py"])
     for file, suffix in (("config.py", "Config"), ("isa_encoding.py", "Encoding")):
-        classes = [node.name for node in views[file].body if isinstance(node, ast.ClassDef)]
-        if classes.count(prefix + suffix) != 1:
+        classes = [node.name for node in views[file].body
+                   if isinstance(node, ast.ClassDef) and node.name.endswith(suffix)]
+        if classes != [prefix + suffix]:
             raise ValueError(f"{root / file}: expected one {prefix}{suffix} class")
-    owner = _software_class(views["sw.py"])
-    if owner:
-        _check_software(root / "sw.py", views["sw.py"], owner, prefix)
-    if owner is None or ast.unparse(owner.bases[0]).startswith("Software["):
-        software = next(n for n in (owner or views["sw.py"]).body if isinstance(n, ast.FunctionDef) and n.name == "target")
-        if (owner is None and [p.arg for p in software.args.args] != ["cfg", "isa"]) or not any(
-            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "SoftwareTarget"
-            for n in ast.walk(software)
-        ):
-            raise ValueError(f"{root / 'sw.py'}: target must construct a SoftwareTarget")
+    config = views["config.py"]
+    cls = next(n for n in config.body if isinstance(n, ast.ClassDef) and n.name == prefix + "Config")
+    if not any(isinstance(d, ast.Call) and ast.unparse(d.func) == "dataclass"
+               and any(k.arg == "frozen" and isinstance(k.value, ast.Constant) and k.value.value is True
+                       for k in d.keywords) for d in cls.decorator_list):
+        raise ValueError(f"{root / 'config.py'}:{cls.lineno}: expected @dataclass(frozen=True) on {cls.name}")
+    values = _assignment(config, "CONFIG")
+    selected = values[0].value if len(values) == 1 else None
+    export = next(n for n in config.body if isinstance(n, ast.FunctionDef) and n.name == "configuration")
+    if (not isinstance(selected, ast.Call) or ast.unparse(selected.func) != cls.name
+            or not cls.lineno < selected.lineno < export.lineno):
+        raise ValueError(f"{root / 'config.py'}: select CONFIG = {cls.name}(...) before configuration")
+    _check_software(root / "sw.py", views["sw.py"], prefix)
     for file, tree in views.items():
         _check_view_types(root / file, tree, prefix)
         _check_declarations(root / file, tree)
-    for file, key in (("config.py", "CONFIG"), ("isa.py", "UNRESOLVED")):
-        if len(_assignment(views[file], key)) != 1:
-            raise ValueError(f"{root / file}: declare one {key}")
-    for file, tree in views.items():
-        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
-            args = fn.args
-            params = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
-            if fn.returns is None or any(a and a.arg not in ("self", "cls") and a.annotation is None for a in params):
-                raise ValueError(f"{root / file}:{fn.lineno}: annotate all parameters and the return of {fn.name}")
+        _check_annotations(root / file, tree)
+    for file, name in (("app.py", "application"), ("nums.py", "numerics")):
+        last = views[file].body[-1]
+        if not isinstance(last, ast.FunctionDef) or last.name != name:
+            raise ValueError(f"{root / file}:{last.lineno}: end the view with {name}()")
     return prefix

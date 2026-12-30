@@ -5,13 +5,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TypeVar
 
-from ..formulas import Formula, all_of, negate
-
+from ..formulas import Formula, all_of, any_of, negate
 from ..programming import Memory, SoftwareTarget, Step
 from ..views import Record
+from .access import WindowCopies
 from .rocc import Form, Instruction, InstructionCatalog, SourceRegisters
 from .rocc_binding import Fields, RoCCBinding
-
 
 T = TypeVar("T")
 
@@ -121,7 +120,7 @@ def bind_row_store(binding: RoCCBinding, command: str, step: Step, *, config: Fo
 
 
 def bind_banked_load(binding: RoCCBinding, form: Form, *, config: Form, repeat: str, width: Formula, address_bits: Formula, broadcast_zero_stride: bool,
-                     copy_fields: tuple[str, ...], selector: str) -> None:
+                     copy_fields: tuple[str, ...], selector: str, window: WindowCopies | None) -> None:
     """Derive the row count, repeat limit and copy exclusions from the load cases."""
     if not config.behavior.get("bank"):
         raise ValueError("expected a banked configuration")
@@ -133,14 +132,26 @@ def bind_banked_load(binding: RoCCBinding, form: Form, *, config: Form, repeat: 
     row_count = _one((_direct(dest["rows"]) for dest in writes), "transfer rows")
     accumulate = _one((_direct(dest["accumulate"]) for dest in writes if dest["accumulate"] is not False),
                       "accumulation flag")
+    for case in form.behavior["cases"]:
+        writes_prior = case["writes"][0]["accumulate"] is not False
+        if [["this", selector], writes_prior] not in case["when"]:
+            raise ValueError("load accumulation does not follow the selected memory")
     bank = Fields.bank(config.registers)
     dest = Fields(form.registers)
+    # Local replication follows the host read. Its layout affects copies, not the request width.
+    extent = getattr(dest, row_count) <= width
+    count = getattr(bank, repeat)
+    plain = count <= _one(limits, "repeat bound") if window is None else count <= 1
+    allowed = plain if window is None else any_of(plain, negate(getattr(dest, selector)))
     binding.transfer(
         form.name,
-        requires=all_of(getattr(bank, repeat) <= _one(limits, "repeat bound"), getattr(dest, row_count) <= width),
+        host_requires=extent,
+        requires=all_of(allowed, extent),
+        window=(window, count) if window is not None else None,
         address_bits=address_bits,
         broadcast_zero_stride=broadcast_zero_stride,
-        copy_when=all_of(negate(getattr(dest, selector)), negate(getattr(dest, accumulate))),
+        accumulate_when=all_of(getattr(dest, selector), getattr(dest, accumulate)),
+        copy_when=all_of(plain, negate(getattr(dest, selector)), negate(getattr(dest, accumulate))),
         copy_fields=tuple(getattr(bank, field) for field in copy_fields),
     )
 
@@ -148,7 +159,7 @@ def bind_banked_load(binding: RoCCBinding, form: Form, *, config: Form, repeat: 
 def banked_rows(binding: RoCCBinding, software: SoftwareTarget, *, config: str, config_command: str,
                 load: str, store: str, load_mode: str, store_mode: str, selector: str, width: Formula,
                 address_bits: Formula, broadcast_zero_stride: bool, copy_fields: tuple[str, ...],
-                zero_is_period: bool) -> None:
+                zero_is_period: bool, window: WindowCopies | None = None) -> None:
     """Bind a single array's load contexts and raw readout to its ISA cases."""
     isa = software.isa
     if not isinstance(isa, InstructionCatalog) or len(software.dot) != 1:
@@ -161,7 +172,7 @@ def banked_rows(binding: RoCCBinding, software: SoftwareTarget, *, config: str, 
     bind_banked_load(
         binding, ingress, config=forms[load_mode], repeat=software.programming["row_transfer"]["repeat"],
         width=width, address_bits=address_bits, broadcast_zero_stride=broadcast_zero_stride,
-        selector=selector, copy_fields=copy_fields,
+        selector=selector, copy_fields=copy_fields, window=window,
     )
     bind_row_store(
         binding, store, unit.readout, config=forms[store_mode], config_command=config_command,

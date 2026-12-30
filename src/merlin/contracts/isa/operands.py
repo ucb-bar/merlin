@@ -113,6 +113,39 @@ class Registers:
     format: str
     wraps: bool = False
 
+    def __post_init__(self) -> None:
+        for field in ("count", "rows", "lanes"):
+            size = getattr(self, field)
+            if type(size) is not int or size <= 0:
+                raise ValueError(f"register {field} must be a positive integer")
+        if not isinstance(self.format, str) or not self.format:
+            raise ValueError("registers require a named numerical format")
+        if type(self.wraps) is not bool:
+            raise ValueError("register wraps must be a boolean")
+
+    @classmethod
+    def read(cls, row: object) -> Registers:
+        if not isinstance(row, dict) or row.keys() != {field.name for field in fields(cls)}:
+            raise ValueError("expected register count, rows, lanes, format and wraps")
+        return cls(**row)
+
+
+def validate_state(state: object, memories: Record, formats: Record) -> None:
+    """Register rows must have a unique storage name and an integral byte footprint."""
+    if not isinstance(state, dict):
+        raise ValueError("ISA state must be a dictionary of register banks")
+    for name, row in state.items():
+        if not isinstance(name, str) or not name.isidentifier() or name == "host" or name in memories:
+            raise ValueError(f"{name}: expected a distinct local register bank name")
+        try:
+            bank = Registers.read(row)
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+        if bank.format not in formats:
+            raise ValueError(f"{name}: unknown register format {bank.format}")
+        if (bank.lanes * formats[bank.format]["bits"]) % 8:
+            raise ValueError(f"{name}: each register row must occupy a whole number of bytes")
+
 
 class HostOptions(TypedDict, total=False):
     null_is_zero: bool
@@ -121,6 +154,7 @@ class HostOptions(TypedDict, total=False):
 
 
 class TileOptions(TypedDict, total=False):
+    transposed: bool | Value
     stride: int | Value
     block_stride: int | Value
     through: str
@@ -137,7 +171,7 @@ class Tile:
     stride: object = None          # address units between rows
     block_stride: object = None    # rows between the parts of a tile wider than the memory
     format: str | None = None      # None: the memory's own; for the host, that of the other operand
-    transposed: bool = False
+    transposed: bool | Value = False
     accumulate: object = False     # a write adds to what is there
     null_is_zero: bool = False     # address zero reads as zeros
     aligned: object = False        # every element starts at a multiple of its size
@@ -258,14 +292,34 @@ def record(value: object) -> object:
     return [record(v) for v in value] if isinstance(value, (tuple, list)) else value
 
 
+def update_only(*fields: Value) -> None:
+    """In a configuration's flagged branch, replace just these fields of the selected bank."""
+    if _way is None:
+        raise TypeError("update_only belongs inside a configuration")
+    names = []
+    for value in fields:
+        ref = record(value)
+        if not isinstance(ref, list) or len(ref) != 2 or ref[0] != "this" or ref[1] in names:
+            raise ValueError("update_only needs distinct fields of the current instruction")
+        names.append(ref[1])
+    if not names or _way.updates:
+        raise ValueError("expected one nonempty partial update")
+    _way.updates = names
+
+
 class _Way:
     """One case of a command: the outcome of each test on the way, and what is written."""
 
-    def __init__(self, outcomes):
-        self.outcomes, self.tests, self.writes = outcomes, [], []
+    def __init__(self, outcomes: list[bool]) -> None:
+        self.outcomes = outcomes
+        self.tests: list[tuple[object, bool]] = []
+        self.writes: list[tuple[str | None, list[object], Tile]] = []
         self.parallel = False
-        self.identities = []
-        self.scaler_driver = None
+        self.block: Record | None = None
+        self.numerical: Record | None = None
+        self.identities: list[str | None] = []
+        self.scaler_driver: str | None = None
+        self.updates: list[str] = []
 
     def test(self, node):
         for seen, outcome in self.tests:
@@ -294,6 +348,10 @@ class _Way:
         return replace(tile, accumulate=value(tile.accumulate), aligned=value(tile.aligned))
 
     def record(self):
+        if self.updates:
+            if self.writes:
+                raise ValueError("only configuration instructions can update selected fields")
+            return {"when": record(self.tests), "op": "config", "reads": [], "writes": [], "updates": self.updates}
         if not self.writes:
             return {"when": record(self.tests), "op": "config", "reads": [], "writes": []}
         if self.parallel:
@@ -343,7 +401,8 @@ def describe(function: Callable[..., None], *, setting: Setting | None = None) -
         else:
             raise ValueError(f"{name}: a variant needs an operand without a prebound setting")
         operands.append(operand)
-    cases, forbidden, todo = [], [], [[]]
+    cases, forbidden = [], []
+    todo: list[list[bool]] = [[]]
     while todo:
         _way = way = _Way(todo.pop())
         try:
@@ -387,9 +446,35 @@ def commands(isa: Record) -> Iterator[tuple[str, str, set[str], Record]]:
                 yield row["id"], row["id"], names, form
 
 
-def is_setting(form):
+def is_setting(form: Record) -> bool:
     """Whether a command only sets what later ones use."""
     return any(case["op"] == "config" for case in form.get("cases", ()))
+
+
+def partial_update(form: Record) -> tuple[str, tuple[str, ...]] | None:
+    """Identify the flag and its write set. All other cases must clear the flag."""
+    cases = form.get("cases", ())
+    partial = [case for case in cases if "updates" in case]
+    if not partial:
+        return None
+    if len(partial) != 1 or any(case["op"] != "config" for case in cases):
+        raise ValueError("expected a single flagged configuration update")
+    case = partial[0]
+    match case["when"]:
+        case [[["this", str(flag)], True]]:
+            if any([["this", flag], False] not in other["when"] for other in cases if other is not case):
+                raise ValueError("full and partial updates need disjoint flags")
+            return flag, tuple(case["updates"])
+        case _:
+            raise ValueError("a partial update requires one positive flag")
+
+
+def updated_fields(form: Record, values: Record) -> tuple[str, ...]:
+    """The previous values of all other fields survive this command."""
+    rule = partial_update(form)
+    if rule and values.get(rule[0], 0):
+        return rule[1]
+    return tuple(values)
 
 
 def tiles(form, *sides):
@@ -454,14 +539,63 @@ def coverage(isa):
     return levels
 
 
+def _validate_modes(isa: Record, numerics: Record | None) -> None:
+    """A selector denotes one concrete field in this word or an unbanked setting."""
+    from ..numerics.identity import supports_product_mode
+
+    catalog = {key: form for key, _, _, form in commands(isa)}
+    settings = {name: form for _, name, _, form in commands(isa) if is_setting(form) and not form.get("bank")}
+    for key, form in catalog.items():
+        children = form.get("emits", [])
+        if (not set(children) <= catalog.keys() or len({c.partition(".")[0] for c in children}) != len(children)
+                or any(catalog[c].get("availability", "available") != "available" for c in children)):
+            raise ValueError(f"{key}: invalid emitted payload selection")
+        if "reductions" not in form:
+            continue
+        binding = form["reductions"]
+        select = binding["select"]
+        limits = []
+        for ref in select:
+            match ref:
+                case ["this", name]:
+                    source = form
+                case ["last", setting, name] if setting in settings:
+                    source = settings[setting]
+                case _:
+                    raise ValueError(f"{key}: unknown reduction selector {ref}")
+            fields = [f for r in source.get("registers", ()) for f in r["fields"]] or source.get("operands", [])
+            matches = [f for f in fields if f["name"] == name]
+            if len(matches) != 1:
+                raise ValueError(f"{key}: unknown reduction selector {ref}")
+            limits.append(matches[0])
+        seen = set()
+        if not binding["cases"] or len(set(map(tuple, select))) != len(select):
+            raise ValueError(f"{key}: empty reduction table or duplicate selector")
+        for variant in binding["cases"]:
+            values = tuple(variant["values"])
+            if (len(values) != len(limits) or values in seen or any(
+                    type(v) is not int or not f.get("minimum", 0) <= v <= f.get("maximum", (1 << f["width"]) - 1)
+                    or v % f.get("step", 1) for v, f in zip(values, limits, strict=True))):
+                raise ValueError(f"{key}: invalid reduction selector values")
+            if numerics is not None and not supports_product_mode(numerics, variant):
+                raise ValueError(f"{key}: invalid reduction case")
+            seen.add(values)
+
+
 def validate(isa, memories, formats, numerics=None):
     """Every operation, field, memory and format a command names must be declared."""
+    _validate_modes(isa, numerics)
     rows = [r for r in commands(isa) if "cases" in r[3]]
     forms = {name: (own, form["bank"]) for _, name, own, form in rows}
     known, declared = {"host", *memories, *isa.get("state", {})}, {row["id"] for row in isa["instructions"]}
     for key, _, own, form in rows:
         if not form["cases"]:
             raise ValueError(f"{key}: no case is described")
+        if update := partial_update(form):
+            flag, changed = update
+            if (not changed or len(changed) != len(set(changed)) or
+                    not set(changed) <= own - {flag, form["bank"]}):
+                raise ValueError(f"{key}: invalid partial update fields")
         for case in form["cases"]:
             if case["op"] == "pool":
                 pool_inputs(case["reads"])
@@ -499,6 +633,9 @@ def validate(isa, memories, formats, numerics=None):
                     if ([o["op"] for o in outputs] != ["block_codes", "block_scales"]
                             or any(type(block.get(k)) is not int or block[k] <= 0
                                    for k in ("row_step", "elements", "multiple", "limit"))
+                            or type(block.get("column_step", block["elements"])) is not int
+                            or block.get("column_step", block["elements"]) < 1
+                            or block.get("column_step", block["elements"]) % block["elements"]
                             or block["limit"] < block["multiple"]
                             or block.get("order") != "block_major" or len(case["reads"]) != 2
                             or case["reads"][0] != case["reads"][1]

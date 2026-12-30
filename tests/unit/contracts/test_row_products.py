@@ -99,7 +99,7 @@ def test_latched_product_uses_its_own_operand_constraints():
     )
     assert (rows.input_pitch, rows.output_pitch) == ("ld", "st")
     port = array.port(preload="panel", mode=("fixed", 1), require_clear=())
-    assert str(port.product_requires) == "SET.issue.fixed == 1 and SET.issue.st == 1 and CAPTURE.wide"
+    assert str(port.product_requires) == "SET.issue.fixed == 1 and CAPTURE.wide"
 
     output = {
         "op": "rescale",

@@ -6,11 +6,30 @@ from types import SimpleNamespace
 import pytest
 
 from merlin.contracts import load_design
-from merlin.contracts.dataflow import Engine, dataflow, handoffs, validate
+from merlin.contracts.dataflow import Engine, check_issue, dataflow, handoffs, validate
 from merlin.contracts.numerics.rows import ClampedExp
 from merlin.contracts.programming import RowPrograms
 from merlin.testgen.qualification.operations import catalog
 from merlin.tools.cca.schedule import storage_history
+
+
+def test_standalone_engine_needs_no_fictitious_edge():
+    reduce = Engine("tree", ("peak",))
+    single = dataflow(reduce)
+    assert single.record() == {"engines": {"tree": ["peak"]}, "edges": [], "parallel": []}
+    check_issue(single.record(), {"tree"}, set())
+    route = Engine("stream", ("read",)).feeds(Engine("lanes", ("square",)))
+    flow = dataflow(single, route).record()
+    assert flow["edges"] == [["stream", "lanes"]]
+    assert not handoffs(flow, {"peak"}, {"peak", "square"})
+    with pytest.raises(ValueError, match="no declared parallel issue"):
+        check_issue(flow, {"tree", "lanes"}, set())
+    with pytest.raises(ValueError, match="unknown mappings"):
+        validate(flow, {"square", "read"})
+    with pytest.raises(ValueError, match="unknown engines"):
+        validate(dict(flow, edges=[["tree", "missing"]]), {"peak", "square", "read"})
+    with pytest.raises(ValueError, match="conflicting"):
+        dataflow(Engine("lanes", ("other",)), route).record()
 
 
 def test_independent_work_and_alternative_producers():

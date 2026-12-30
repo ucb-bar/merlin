@@ -1,12 +1,14 @@
 """Generate typed, pre-allocation contraction ops from a mapping and its numerical contract."""
 
+import ast
 import inspect
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from ..numerics import anchored, mx_block
 from ..numerics.arithmetic import bounded_signed_dot
-from ..numerics.declarations import Codebook
+from ..numerics.declarations import BF16, E2M1, E3M2, E4M3, Codebook
+from ..numerics.packed_storage import launch_storage, packed_reductions
 from ..numerics.recipes import PROVED_EXPONENT_RANGES
 
 if TYPE_CHECKING:
@@ -115,6 +117,13 @@ class VirtualTileSignature:
     max_exponent: int = 0
     codebook: Codebook | None = None
 
+    def check_finite_operand(self, data: bytes) -> None:
+        """Check raw E4M3FN codes with the same domain and flush rules as the tile."""
+        if self.element != "f8E4M3FN" or [1, self.max_exponent] not in PROVED_EXPONENT_RANGES:
+            raise ValueError("tile has no proved finite E4M3FN operand domain")
+        for code in set(data):
+            _fp8_units(code, self.max_exponent)
+
     @property
     def shapes(self):
         m, n, k = self.mnk
@@ -136,8 +145,7 @@ def _anchored_signature(design, name, mapping):
     formats = [design.numerics["formats"][reduction[role]] for role in ("operand", "accumulator", "result")]
     if (mapping["operation"] != "matmul" or min(mapping["tile"]) <= 0
             or not mapping["transpose_weights"]
-            or [(item["kind"], item.get("name"), item["bits"]) for item in formats]
-                != [("floating", "fp8.e4m3.raw", 8), ("floating", "bf16.raw", 16), ("floating", "bf16.raw", 16)]
+            or not E4M3.matches(formats[0]) or not all(BF16.matches(f) for f in formats[1:])
             or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
             or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype",
                                             "reduction_cadence", "reduction_order")]
@@ -146,11 +154,19 @@ def _anchored_signature(design, name, mapping):
                 != ["load_weights", "load_seed", "first_product", "next_product", "readout"]
             or policy.get("accumulation") != {
                 "alignment": "truncating", "continuation": "seed_previous_bf16", "instruction_k": mapping["tile"][2],
+                "headroom_bits": (mapping["tile"][2] + 1).bit_length() + 1, "aligned_fraction_bits": 31,
                 "normalization": "short_sum", "overflow": "wrap_i32", "readout": "bf16_rne", "tail": "positive_zero",
             }
             or policy.get("encoding", {}).get("admitted_codes") != [[0, 0], [8, 126], [136, 254]]):
         return None
     return VirtualTileSignature(tuple(mapping["tile"]), True, "f8E4M3FN", "bf16", seeded=True)
+
+
+def _fits_window(design: "Design", mapping: str, shape: tuple[int, int, int]) -> bool:
+    try:
+        return bool(launch_storage(design, mapping, shape)["fits"])
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def mx_fp8_tile_signature(design, mapping):
@@ -175,8 +191,7 @@ def mx_fp8_tile_signature(design, mapping):
     lanes = profile.get("lane_precision_by_mesh", {}).get(str(k), [])
     if (row["operation"] != "matmul" or row["transpose_weights"] or min(m, n, k) <= 0 or k != design.software["configuration"].get("mesh_dim")
             or row["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
-            or [(x.get("kind"), x.get("name"), x.get("bits")) for x in (operand, accumulator, result)]
-            != [("floating", "fp8.e4m3.raw", 8), ("floating", "bf16.raw", 16), ("floating", "bf16.raw", 16)]
+            or not E4M3.matches(operand) or not BF16.matches(accumulator) or not BF16.matches(result)
             or profile.get("selected_projection") != "fp8" or profile.get("scale_block") != 2 * k
             or len(lanes) != k or any(lane not in ([4, 4], [4, 5], [4, 6], [8, 7]) for lane in lanes)
             or lanes[-1] != [8, 7]
@@ -188,6 +203,8 @@ def mx_fp8_tile_signature(design, mapping):
         "E8M0", 127, 2 * k, 255,
     ):
         return None
+    if not _fits_window(design, mapping, (m, n, 2 * k)):
+        return None
     return VirtualTileSignature((m, n, 2 * k), False, "i8", "bf16", tuple(tuple(lane) for lane in lanes))
 
 
@@ -196,24 +213,25 @@ def _mx_packed_signature(design, name, mapping):
     if policy.get("model") != {"engine": "mx_packed_block_reference", "version": 1}:
         return None
     fmt = policy.get("format")
-    encoding = {"fp4": ("e2m1", 4), "fp6_lut": ("e3m2", 6)}.get(fmt)
+    encoding = {"fp4": E2M1, "fp6_lut": E3M2}.get(fmt)
     if not encoding:
         return None
-    operand_name, bits = encoding
+    operand_name, bits = encoding.name, encoding.bits
     profile = design.numerics["policy"]
-    formats = [row for row in profile.get("projection_formats", ())
-               if row["operand"] == {"name": operand_name, "bits": bits} and row["elements_per_byte"] == 2]
-    if len(formats) != 1:
+    try:
+        descriptor = packed_reductions(design.numerics)[mapping["reduction"]]
+    except (ValueError, KeyError):
         return None
-    descriptor, = formats
-    mode, codebook = descriptor["config_code"], descriptor["codebook_bytes"]
+    if descriptor.operand != encoding or descriptor.elements_per_byte != 2:
+        return None
+    mode, codebook = descriptor.config_code, descriptor.codebook_bytes
     if bool(codebook) != (fmt == "fp6_lut"):
         return None
     tile = None
     if codebook:
         tile = Codebook.from_record(policy.get("tile_codebook"))
-        if (tile.group_size != descriptor["elements_per_byte"] or tile.activation_fit != "group" or tile.weight_fit != "group"
-                or tile.entries != 1 << descriptor["stored_bits_per_element"] or tile.entry_bits != bits or tile.table_bytes != codebook):
+        if (tile.group_size != descriptor.elements_per_byte or tile.activation_fit != "group" or tile.weight_fit != "group"
+                or tile.entries != descriptor.codebook_entries or tile.entry_bits != bits or tile.table_bytes != codebook):
             return None
     product = "truncate_to_3_fraction_bits"
     if codebook:
@@ -237,10 +255,11 @@ def _mx_packed_signature(design, name, mapping):
     if codebook:
         required.update(("load_activation_codebooks", "bind_weight_codebooks"))
     block = profile.get("scale_block")
-    if (not topology or topology not in descriptor["decoder_meshes"] or block != 2 * topology
+    if (not topology or topology not in descriptor.decoder_meshes or block != 2 * topology
             or mapping["operation"] != "matmul" or min(m, n, k) <= 0 or m % 2 or n % 2 or k % block
             or mapping["transpose_weights"]
-            or (operand.get("kind"), operand.get("name"), operand["bits"]) != ("floating", operand_name, bits)
+            or operand.get("name") != operand_name or not encoding.matches(operand)
+            or not all(BF16.matches(design.numerics["formats"][reduction[role]]) for role in ("accumulator", "result"))
             or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
             or (scale.get("codec"), scale.get("bias"), scale.get("elements"), scale.get("nonfinite_code"))
             != ("E8M0", 127, block, 255)
@@ -248,12 +267,7 @@ def _mx_packed_signature(design, name, mapping):
             or any(lane not in ([4, 4], [4, 5], [4, 6], [8, 7]) for lane in lanes)
             or not required <= roles):
         return None
-    storage = design.software["configuration"].get("native_projection", {}).get("loop_storage", {})
-    scratchpad = design.memory("scratchpad")["rows"]
-    rows = (m + n) * k // (2 * topology)
-    if (storage.get("scratchpad_halves") != 2 or rows > scratchpad // 2
-            or k // block * max(m, n) > storage.get("scale_elements_per_half", 0)
-            or (tile and max(m, n) // tile.group_size > storage.get("codebook_tables_per_half", 0))):
+    if not _fits_window(design, name, (m, n, k)):
         return None
     return VirtualTileSignature((m, n, k), False, "i8", "bf16", tuple(map(tuple, lanes)), fmt, codebook=tile)
 
@@ -298,15 +312,31 @@ def is_anchored(design, mapping):
     return design.reduction_policy(mapping).get("model") == {"engine": "anchored_integer_dot", "version": 47}
 
 
+def _finite_binary_domain(arithmetic):
+    """The executable reference accepts complete normal ranges, including the high fraction bits."""
+    if not isinstance(arithmetic, dict) or not isinstance(arithmetic.get("operand_domain"), dict):
+        return False
+    policy = arithmetic.copy()
+    domain = policy.pop("operand_domain").copy()
+    if policy != {"addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}:
+        return False
+    # The original reference ABI only carried the exponent interval.
+    maximum = domain.pop("max_magnitude_code", 126)
+    if type(maximum) is not int or maximum > 126 or domain.get("signed_zero") is not True:
+        return False
+    for interval in PROVED_EXPONENT_RANGES:
+        if domain == {"exponent_range": interval, "signed_zero": True}:
+            last = ((interval[1] + 1) << E4M3.fraction_bits) - 1
+            return maximum >= min(last, 126)
+    return False
+
+
 def _dense_tile_signature(design, name, mapping):
     """Admit signed integer and ordered finite FP8/BF16 tensor products."""
     policy = design.reduction_policy(name)
     integer = policy.get("model") == {"engine": "integer_reference"}
-    finite = [{"operand_domain": {"exponent_range": domain, "signed_zero": True},
-               "addend_domain": "finite_normal_or_zero", "output_overflow": "finite_bf16_clamp"}
-              for domain in PROVED_EXPONENT_RANGES]
     if not integer and (policy.get("model") != {"engine": "finite_binary_reference"}
-            or policy.get("internal_arithmetic") not in finite
+            or not _finite_binary_domain(policy.get("internal_arithmetic"))
             or policy.get("subnormal_operand_flush") is not True
             or [policy.get(key) for key in ("operand_dtype", "accumulator_dtype", "readout_dtype", "product_rounding",
                                             "rounding", "reduction_order", "reduction_cadence")]
@@ -322,8 +352,7 @@ def _dense_tile_signature(design, name, mapping):
         if (mapping["result"].get("readout") != {"dtype": "sint", "bits": 32}
                 or not bounded_signed_dot(design, name, mapping["tile"][2])):
             return None
-    elif ([(f["kind"], f.get("name"), f["bits"]) for f in formats] !=
-          [("floating", "fp8.e4m3.raw", 8)] + [("floating", "bf16.raw", 16)] * 3
+    elif (not E4M3.matches(formats[0]) or not all(BF16.matches(f) for f in formats[1:])
           or mapping["result"].get("readout") != {"dtype": "bf16.raw", "bits": 16}
           or not seeded and roles != ["load_weights", "first_product", "next_product", "readout"]):
         return None
@@ -381,6 +410,17 @@ def sample_virtual_tile(design, mapping, rng):
     return [operand.reshape(shape).view("int8") for operand, shape in zip(operands, signature.shapes[:2], strict=True)]
 
 
+def _embed_reference(module, reference):
+    """Preserve source and comments, placing future imports before generated code."""
+    source = inspect.getsource(reference)
+    lines = source.splitlines(keepends=True)
+    for stmt in ast.parse(source).body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__":
+            module.insert(0, ast.unparse(stmt))
+            lines[stmt.lineno - 1:stmt.end_lineno] = [""] * (stmt.end_lineno - stmt.lineno + 1)
+    module.append("".join(lines))
+
+
 def virtual_files(design):
     signatures = virtual_tile_signatures(design)
     if not signatures:
@@ -403,9 +443,9 @@ def virtual_files(design):
         *(inspect.getsource(f) for f in helpers),
     ]
     if {mx_block.mx_fp8_block_product, mx_block.mx_packed_block_product} & implementations:
-        module.append(inspect.getsource(mx_block))
+        _embed_reference(module, mx_block)
     if anchored_names:
-        module.append(inspect.getsource(anchored))
+        _embed_reference(module, anchored)
     td = [
         'include "mlir/IR/OpBase.td"',
         'include "mlir/Interfaces/SideEffectInterfaces.td"',
@@ -451,7 +491,9 @@ def virtual_files(design):
         files[f"tests/tile/test_{name}.py"] = _witness(name, signature)
     module.extend([f'Tile = Dialect("{dialect}", [{", ".join(classes)}], [])',
                    '@register_impls', 'class TileFunctions(InterpreterFunctions):', *impls])
-    files["dialect/tile/tile.py"] = "\n".join(module)
+    source = "\n".join(module)
+    compile(source, "dialect/tile/tile.py", "exec", dont_inherit=True)
+    files["dialect/tile/tile.py"] = source
     files["dialect/tile/Tile.td"] = "\n".join(td)
     return files
 

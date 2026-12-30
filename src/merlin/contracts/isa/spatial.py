@@ -24,6 +24,13 @@ class WindowAxis:
     def samples(self, stride: Formula, dilation: Formula, spacing: Formula) -> Formula:
         return ceil_div(self.span(stride, dilation) - self.before - self.after, spacing)
 
+    def visits(self, expanded: Formula, ordinary: Formula, lanes: int = 1) -> tuple[Formula, ...]:
+        """Under twofold expansion only outputs of matching parity consume a tap."""
+        if type(lanes) is not int or lanes < 1:
+            raise ValueError("expected a positive number of lanes")
+        return tuple(select(expanded, ceil_div((self.outputs + 1 - (self.before + tap) % 2) // 2, lanes), ordinary)
+                     for tap in (0, 1))
+
     def active_taps(self, expanded: Formula) -> Formula:
         """With alternate zero samples a singleton output visits one tap parity."""
         return select(all_of(expanded, self.outputs == 1), (self.taps + 1 - self.before % 2) // 2, self.taps)

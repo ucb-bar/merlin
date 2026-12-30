@@ -8,7 +8,7 @@ from merlin.contracts.isa.effect_memory import (
     LocalAddresses as LocalAddresses,
     LocalMemory as LocalMemory,
     Region as Region,
-    _merge as _merge,
+    merged_ranges as _merge,
     constants as constants,
     footprints as footprints,
     local_addresses as local_addresses,

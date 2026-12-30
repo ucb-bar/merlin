@@ -7,6 +7,18 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass
 
 from ..views import Record
+from .control import CounterAccess, QueueVacancy, TranslationFlush
+from .lane_ops import LaneEquation
+from .operands import Value, record
+
+
+@dataclass(frozen=True)
+class ProductMode:
+    """A recurrence and the optional conversion and post-operation selected on readout."""
+
+    reduction: str
+    readout: str | None = None
+    post: str | None = None
 
 
 @dataclass(frozen=True)
@@ -17,6 +29,21 @@ class IssueGap:
 @dataclass(frozen=True)
 class ClearFlag:
     flag: str
+
+
+@dataclass(frozen=True)
+class LoadPort:
+    """Loads share one request path. A response owns the destination write ports for one cycle."""
+
+    name: str
+    interval: int
+    writeback: int
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.name, str) or not self.name.isidentifier()
+                or type(self.interval) is not int or self.interval < 1
+                or type(self.writeback) is not int or self.writeback < 0):
+            raise ValueError("invalid load port, issue interval or writeback offset")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -30,8 +57,8 @@ class LoadSetting:
     setting: str
     selector: str
     field: str
-    latency: int
-    interval: int
+    latency: int | None = None
+    interval: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -60,12 +87,15 @@ class LoadPlane:
     acquire: Acquire
 
 
-Effect = IssueGap | ClearFlag | LoadSetting | LoadPlane
+Effect = CounterAccess | QueueVacancy | TranslationFlush | IssueGap | ClearFlag | LoadSetting | LoadPlane
 
 
 def _record(effect: Effect) -> Record:
-    kinds = {IssueGap: "issue_gap", ClearFlag: "clear_flag", LoadSetting: "load_setting", LoadPlane: "load_plane"}
+    kinds = {CounterAccess: "counter_access", QueueVacancy: "queue_vacancy", TranslationFlush: "translation_flush",
+             IssueGap: "issue_gap", ClearFlag: "clear_flag", LoadSetting: "load_setting", LoadPlane: "load_plane"}
     result = {"kind": kinds[type(effect)], **asdict(effect)}
+    if isinstance(effect, CounterAccess):
+        result["after_update_drivers"] = list(effect.after_update_drivers)
     if isinstance(effect, LoadPlane):
         result["planes"] = list(effect.planes)
         for key in ("selectors", "resident", "unsupported"):
@@ -96,6 +126,18 @@ class IssueRules:
                     raise ValueError(f"invalid {key} identifier")
                 self._add(command, form, key, field)
 
+    def reductions(self, *commands: str, select: tuple[Value, ...] = (),
+                   cases: dict[tuple[int, ...], ProductMode]) -> None:
+        """Select a reduction using instruction fields or persistent settings. Missing cases stay unknown."""
+        binding = {"select": [record(field) for field in select],
+                   "cases": [{"values": list(k), **asdict(v)} for k, v in cases.items()]}
+        for command in commands:
+            self._add(command, None, "reductions", binding)
+
+    def emits(self, launch: str, *forms: str) -> None:
+        """Constrain a counted child with multiple payloads to its issued form."""
+        self._add(launch, None, "emits", list(forms))
+
     def unavailable(self, driver: str, *commands: str) -> None:
         if not driver or not commands:
             raise ValueError("expected a driver and commands")
@@ -105,6 +147,18 @@ class IssueRules:
             if driver in drivers:
                 raise ValueError(f"{command}: duplicate unavailable driver")
             drivers.append(driver)
+
+    def lanes(self, command: str, equation: LaneEquation) -> None:
+        """Bind a register operation independently of the encoding or issue width."""
+        self._add(command, None, "lane_operation", equation.record())
+
+    def load_port(self, commands: Iterable[str], port: LoadPort) -> None:
+        """All destination files on this bus are reserved while a response writes back."""
+        names = tuple(commands)
+        if not names:
+            raise ValueError("a load port needs at least one instruction")
+        for name in names:
+            self._add(name, None, "load_port", asdict(port))
 
     def riscv(self, commands: Iterable[str]) -> None:
         for name in commands:
@@ -129,3 +183,10 @@ class IssueRules:
             if any(target.get(key) is not None for key in updates):
                 raise ValueError(f"{name}: conflicting issue declarations")
             target.update(deepcopy(updates))
+            rule = target.get("issue_effect", {})
+            if "load_port" in target and rule.get("kind") == "load_setting":
+                port = target["load_port"]
+                for key, required in (("latency", port["writeback"] + 1), ("interval", port["interval"])):
+                    if rule.get(key) not in (None, required):
+                        raise ValueError(f"{name}: {key} disagrees with the shared load port")
+                    rule[key] = required
