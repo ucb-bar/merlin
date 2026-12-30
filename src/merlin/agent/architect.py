@@ -337,12 +337,15 @@ def resolve_grant(config: RunConfig) -> Grant:
         raise RunError(str(exc)) from exc
 
 
-def input_problem(path: Path, deny: Sequence[Path]) -> str | None:
-    """Why the author cannot read all of an input that the task tells it to read."""
+def input_problem(path: Path, deny: Sequence[Path], runner: str) -> str | None:
+    """Why the author cannot use an input that the task tells it to read.
+
+    An input may hold hidden files with Codex, whose shell hides them. Claude's Read tool opens them.
+    """
     path = path.resolve()
     if hidden := next((p for p in deny if p == path or p in path.parents), None):
         return f"{path} is hidden by {hidden}"
-    if inside := next((p for p in deny if path in p.parents), None):  # The author's shell hides it, its Read tool may not.
+    if runner == "claude" and (inside := next((p for p in deny if path in p.parents), None)):
         return f"{path} holds {inside}, which is hidden"
     return None if path.exists() else f"{path} does not exist"
 
@@ -462,7 +465,7 @@ class Architect:
         self.deny = hidden_paths(config, extra_deny)
         self.answers = answer_paths(config, extra_deny)
         if problems := [f"the author cannot read {name}: {problem}" for name, path in config.inputs.items()
-                        if (problem := input_problem(path, self.deny))]:
+                        if (problem := input_problem(path, self.deny, config.codex.runner))]:
             raise RunError("; ".join(problems))
         # Inputs the broker supplies to granted tools (task.tool_inputs); hidden from the agent in every arm.
         self.bindings = bindings(config, self.grant)

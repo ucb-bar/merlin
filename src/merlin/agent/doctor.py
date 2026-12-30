@@ -562,7 +562,7 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
                 checks.append(Check("runtime confirmation", "fail", str(exc)))
     deny = hidden_paths(config)
     for name, path in config.inputs.items():
-        problem = input_problem(path, deny)
+        problem = input_problem(path, deny, config.codex.runner)
         checks.append(Check(f"the author can read {name}", "fail" if problem else "ok", problem or str(path)))
     for tier in config.tiers:
         hidden = any(

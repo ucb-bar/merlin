@@ -72,10 +72,11 @@ def test_an_input_that_the_author_cannot_read_in_full_is_a_problem(tmp_path):
 
     spec = tmp_path / "design/spec"
     spec.mkdir(parents=True)
-    assert input_problem(spec, (tmp_path / "other",)) is None
-    assert "is hidden by" in input_problem(spec, (tmp_path / "design",))
-    assert "does not exist" in input_problem(tmp_path / "missing", ())
-    assert "which is hidden" in input_problem(tmp_path, (spec,))
+    assert input_problem(spec, (tmp_path / "other",), "exec") is None
+    assert "is hidden by" in input_problem(spec, (tmp_path / "design",), "exec")
+    assert "does not exist" in input_problem(tmp_path / "missing", (), "exec")
+    assert "which is hidden" in input_problem(tmp_path, (spec,), "claude")
+    assert input_problem(tmp_path, (spec,), "exec") is None
 
 
 def test_doctor_proves_the_helper_setting_and_the_cli_pin(tmp_path):
