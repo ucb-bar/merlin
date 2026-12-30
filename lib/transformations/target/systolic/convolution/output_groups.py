@@ -524,14 +524,15 @@ def emit_rolling_convolution_output_group(
     fragment_count = sum(map(len, coordinates))
     total = kh * kw * chunks * len(output_tiles) * fragment_count
 
-    def panel(ky, kx, c, depth, after_run=None):
+    def panel(ky, kx, channel_index, depth, after_run=None):
+        c = builder.op("mul", channel_index, p.channel_tile)
         reduction = builder.op("add", builder.op("mul", builder.op("add", builder.op("mul", ky, kw), kx), ci), c)
         first = builder.op("and", builder.cmp("eq", ky, 0), builder.cmp("eq", kx, 0), "i1")
         first = builder.op("and", first, builder.cmp("eq", c, 0), "i1")
         chunk = builder.op(
             "add",
             builder.op("mul", builder.op("add", builder.op("mul", ky, kw), kx), chunks),
-            builder.op("udiv", c, p.channel_tile),
+            channel_index,
         )
         if ready_readout:
             # This is the actual original last-K producer, not an
@@ -613,9 +614,9 @@ def emit_rolling_convolution_output_group(
         def column(kx):
             whole, tail = divmod(ci, p.channel_tile)
             if whole:
-                builder.loop(0, whole, 1, lambda i: panel(ky, kx, builder.op("mul", i, p.channel_tile), p.channel_tile))
+                builder.loop(0, whole, 1, lambda i: panel(ky, kx, i, p.channel_tile))
             if tail:
-                panel(ky, kx, whole * p.channel_tile, tail)
+                panel(ky, kx, whole, tail)
 
         builder.loop(0, kw, 1, column)
 
@@ -632,10 +633,10 @@ def emit_rolling_convolution_output_group(
                     channel,
                     full_stop,
                     1,
-                    lambda i: panel(ky, kx, builder.op("mul", i, p.channel_tile), p.channel_tile, after_run),
+                    lambda i: panel(ky, kx, i, p.channel_tile, after_run),
                 )
             if end - tap * chunks > ci // p.channel_tile:
-                panel(ky, kx, (ci // p.channel_tile) * p.channel_tile, ci % p.channel_tile, after_run)
+                panel(ky, kx, ci // p.channel_tile, ci % p.channel_tile, after_run)
             first = end
 
     def finish():

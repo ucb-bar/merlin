@@ -31,6 +31,7 @@ from xdsl.dialects.linalg.attrs import IteratorType
 from xdsl.rewriter import Rewriter
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.semantic.panels import panel_choices
 
 #: Optional attribute of a contraction naming the design mapping it was placed on.
 MAPPING = "merlin.mapping"
@@ -168,27 +169,31 @@ def _tile(op, product, unit, limits):
             value, [box[dim][0] for dim in axes], [box[dim][1] for dim in axes]))
         return new[-1].result
 
-    rows, result = steps(product.m), op.outputs[0]
-    for n in steps(product.n):
-        # The outputs of one group share weights, so each (n, k) weight tile serves a whole group.
-        for first in range(0, len(rows), unit.live_tiles):
-            group, sums = rows[first:first + unit.live_tiles], {}
-            for k in steps(product.k):
-                weights = cut(1, {product.n: n, product.k: k})
-                for m in group:
-                    box = {product.m: m, product.n: n, product.k: k}
-                    partial = sums[m] if m in sums else cut(2, box)
+    rows, columns = steps(product.m), steps(product.n)
+    panel = panel_choices(product.extents[product.m], product.extents[product.n], unit.tile, unit.live_tiles)[0]
+    result = op.outputs[0]
+    for group_m, group_n in panel.groups(len(rows), len(columns)):
+        sums = {}
+        for k in steps(product.k):
+            # Each input slice is one SSA value shared by every use in the rectangle.
+            inputs = {i: cut(0, {product.m: rows[i], product.k: k}) for i in group_m}
+            for j in group_n:
+                weights = cut(1, {product.n: columns[j], product.k: k})
+                for i in group_m:
+                    partial = sums.get((i, j))
+                    if partial is None:
+                        partial = cut(2, {product.m: rows[i], product.n: columns[j]})
                     tile = linalg.ops.GenericOp(
-                        [cut(0, box), weights], [partial], op.body.clone(), op.indexing_maps, op.iterator_types,
+                        [inputs[i], weights], [partial], op.body.clone(), op.indexing_maps, op.iterator_types,
                         [partial.type])
                     tile.attributes.update(op.attributes)
                     new.append(tile)
-                    sums[m] = tile.results[0]
-            for m in group:
-                box, axes = {product.m: m, product.n: n}, product.axes[2]
-                new.append(tensor.InsertSliceOp.from_static_parameters(
-                    sums[m], result, [box[dim][0] for dim in axes], [box[dim][1] for dim in axes]))
-                result = new[-1].result
+                    sums[i, j] = tile.results[0]
+        for (i, j), value in sums.items():
+            box, axes = {product.m: rows[i], product.n: columns[j]}, product.axes[2]
+            new.append(tensor.InsertSliceOp.from_static_parameters(
+                value, result, [box[dim][0] for dim in axes], [box[dim][1] for dim in axes]))
+            result = new[-1].result
     Rewriter.replace_op(op, new, [result])
 
 
@@ -349,7 +354,9 @@ def _step(op, product, unit, limits, tile, operands, slices, sums):
     start, size = ranges[product.k]
     if start != held.through:
         raise ValueError(f"a tile adds K from {start} to a sum that holds K below {held.through}")
-    for dim, (_, extent) in ranges.items():
+    for dim, (offset, extent) in ranges.items():
+        if offset < 0 or extent < 1 or offset + extent > product.extents[dim]:
+            raise AccumulationError("tile lies outside the original product")
         if extent > limits[dim]:
             raise AccumulationError(f"a tile of {extent} exceeds the {limits[dim]} that {unit.mapping} takes")
     sums[tile.results[0]] = _Sum(held.box, start + size)

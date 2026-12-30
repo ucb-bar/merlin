@@ -164,6 +164,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.contracts.views",             # shared record types used by instruction operands
     "merlin.contracts.isa.operands",      # from which the configuration passes build their adapter
     "merlin.compiler.target.common.transfers",
+    "merlin.compiler.target.common.movement.windows",
     "merlin.compiler.target.systolic.dense.replay",
     "merlin.verification.products",
     "merlin.verification.reorder",

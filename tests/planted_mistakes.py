@@ -522,8 +522,84 @@ def _text():
     return mistakes
 
 
+def break_intervals(steps, rng):
+    """Drop, duplicate or displace one interval of an input or reduction."""
+    for i in rng.sample(range(len(steps)), min(EACH, len(steps))):
+        s = steps[i]
+        yield "omit", i, steps[:i] + steps[i + 1:]
+        yield "duplicate", i, steps[:i] + (s,) + steps[i:]
+        if hasattr(s, "weight_row"):
+            moved = replace(s, weight_row=s.weight_row + 1)
+        else:
+            moved = replace(s, first=0 if s.first is None else s.first + 1)
+        yield "move", i, steps[:i] + (moved,) + steps[i + 1:]
+
+
+def same_intervals(original, broken, given):
+    """Compare the ordered scalar source and weight indices, including zero fills."""
+    def values(items):
+        for s in items:
+            if hasattr(s, "inputs"):
+                for group in s.inputs:
+                    for addr in values(group):
+                        for k in range(s.depth):
+                            yield s.weight_row + k, None if addr is None else addr + k
+            elif hasattr(s, "weight_row"):
+                for k in range(s.depth):
+                    yield s.weight_row + k, s.input_delta + k
+            else:
+                for i in range(s.rows):
+                    yield None if s.first is None else s.first + s.stride * i
+
+    return list(values(original)) == list(values(broken))
+
+
+def break_calls(text, rng):
+    """Mutate the number of calls or exchange two same-typed arguments."""
+    from merlin.compiler.frontend.ir import parse_stage, print_generic
+
+    module = parse_stage(text)
+    for op in list(module.walk()):
+        if op.name != "llvm.call" or op.results:
+            continue
+        block = op.parent
+        for count in range(1, EACH + 1):
+            block.insert_op_after(op.clone(), op)
+            yield "repeat", count, print_generic(module)
+        for _ in range(EACH):
+            block.erase_op(op.next_op)
+        args = tuple(op.operands)
+        for i, arg in enumerate(args):
+            for j in range(i):
+                if arg.type == args[j].type and arg != args[j]:
+                    op.operands[i], op.operands[j] = args[j], arg
+                    yield "swap operands", (i, j), print_generic(module)
+                    op.operands[i], op.operands[j] = arg, args[j]
+        following = op.next_op
+        op.detach()
+        yield "drop call", op.name, print_generic(module)
+        block.insert_op_before(op, following)
+
+
+def same_calls(original, broken, given):
+    """Compare unconditional calls in the fixed-trip loop, including their SSA arguments."""
+    from merlin.compiler.frontend.ir import parse_stage
+
+    def calls(text):
+        # These mutations leave all producers and the trip count unchanged.
+        ops = list(parse_stage(text).walk())
+        ids = {value: i for i, value in enumerate(v for op in ops for v in op.results)}
+        return [tuple(ids[arg] for arg in op.operands) for op in ops if op.name == "llvm.call"]
+
+    return calls(original) == calls(broken)
+
+
 #: checker -> (the argument that is the pass's result, how to break it, how to judge a broken one)
 CHECKERS = {
+    T + "common.movement.windows:check_spans": ("spans", break_intervals, same_intervals),
+    T + "common.movement.windows:check_reduction_runs": ("runs", break_intervals, same_intervals),
+    T + "common.movement.window_groups:check_window_steps": ("steps", break_intervals, same_intervals),
+    T + "common.loops.regular_steps:check": ("after", break_calls, same_calls),
     "merlin.compiler.pipeline:check": ("text", break_coefficients, same_outputs),
     T + "systolic.dense.verification:verify_compact_dense": ("kernel", break_schedule, same_dense),
     T + "systolic.panels.verification:verify_dense_panel_pipeline": ("kernel", break_schedule, same_dense),

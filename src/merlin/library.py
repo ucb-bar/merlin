@@ -296,7 +296,7 @@ def menu(entries, traits: Traits, families: dict[str, str | None], facts: dict, 
             continue
         row = {"id": entry["id"], "family": entry["family"], "when": entry["when"], "effect": entry["effect"],
                "call": entry["call"], "checker": entry["checker"], "proof": entry["proof"],
-               **{key: entry[key] for key in ("lean", "needs", "interface") if key in entry},
+               **{key: entry[key] for key in ("lean", "needs", "interface", "level") if key in entry},
                "test": entry["test"], "test_line": test_line(entry), "mechanisms": linked}
         function = resolve(entry["call"])
         if entry["family"] == "global":
