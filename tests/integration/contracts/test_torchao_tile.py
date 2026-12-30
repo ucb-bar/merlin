@@ -97,6 +97,42 @@ def test_projection_preserves_pixel_order_and_refuses_other_convolutions():
             rewrite(other, quantizer)
 
 
+def test_attention_binds_a_live_scale_to_each_operand_and_preserves_empty_rows():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    rewrite = pytest.importorskip("m2m.quantize.authored").rewrite
+    from merlin.compiler.quantization.anchored import scaling
+    from merlin.compiler.quantization.torchao import module_quantizer
+
+    class Attention(torch.nn.Module):
+        def forward(self, q, k, v, mask):
+            return torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+    design = load_design(ATLAS)
+    for view in (design.software, design.numerics, design.isa, design.application, design.configuration):
+        view["target"] = "quartz"
+    mapping = "mxu1_matmul"
+    q = torch.tensor([[[[1.875, -.5], [0., 0.], [0., 1.5]], [[1., .25], [0., 0.], [0., .75]]]])
+    k = torch.tensor([[[[1., .5], [3.875, 2.], [0., -1.]], [[1., 3.], [2., -2.], [0., 4.]]]])
+    v = torch.tensor([[[[.14, -.984375], [.87, 0.], [.75, .3]], [[.1, -.375], [1., 0.], [-.75, .3]]]])
+    mask = torch.tensor([[True, True, False], [False] * 3, [True] * 3])
+    inputs = q, k, v, mask
+    source = torch.export.export(Attention(), inputs)
+    # Independent BF16 words from atlas-torchao eea3faee, head scales and model47 on the changed inputs.
+    for recipe, first in (("tile_static", [[17109, 49404], [0, 0], [17090, 49537]]),
+                          ("tile_dynamic", [[17121, 49280], [0, 0], [17090, 49557]])):
+        quantizer = module_quantizer(design, mapping, source, inputs, variant=recipe)
+        graph, notes = rewrite(source, quantizer)
+        assert [s["role"] for s in notes] == ["qk", "pv"]
+        deployed = torch.export.export(graph, inputs).module()
+        words = deployed(q / 128, k * 128, v * 128, mask).bfloat16().view(torch.uint16)
+        assert words.tolist() == [[first, [[17031, 49624], [0, 0], [49744, 16608]]]]
+    assert any(n.target == torch.ops.aten.scaled_dot_product_attention.default for n in source.graph.nodes)
+    design.reduction_policy(mapping)["scale"]["recipes"]["tile_static"]["attention"]["probability"] = True
+    with pytest.raises(ValueError, match="probability scale"):
+        scaling(design, mapping, recipe="tile_static")
+
+
 def test_atlas_torchao_rule_checks_hardware_domain():
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
