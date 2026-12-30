@@ -129,6 +129,16 @@ def check_study_panels(environment):
             _speedup(json.loads(Path(baseline).read_text()), verdict)
 
 
+def timing_facts(design):
+    """Bind the same RTL facts for prepared and generated timing probes."""
+    if design.software.get("timing", {}).get("register_holds"):
+        facts = paths.env("MERLIN_RTL_FACTS")
+        if not facts:
+            raise ValueError("a timed image panel requires MERLIN_RTL_FACTS")
+        return sha256_file(Path(facts) / "facts.json")
+    return None
+
+
 def _check_facts(record, directory):
     if "facts_sha256" in record and (
             not directory or sha256_file(Path(directory) / "facts.json") != record["facts_sha256"]):
@@ -173,9 +183,13 @@ def write_panel(schema, design_path, cases, destination, **metadata):
         capture.program(program)
         entries[name] = {**options, "interface": member(interface), "bundle": member(capture.path / "bundle.json"),
                          "program": program}
+    design = load_design(design_path)
+    if schema == IMAGE_PANEL and "facts_sha256" not in metadata:
+        if facts := timing_facts(design):
+            metadata["facts_sha256"] = facts
     destination.parent.mkdir(parents=True, exist_ok=True)
     write_pretty_json(destination, {**metadata, "schema": schema, "cases": entries,
-                                    "design_sha256": load_design(design_path).sha256})
+                                    "design_sha256": design.sha256})
 
 
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, min_case_speedup=None,
@@ -219,6 +233,8 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
     if sha256_file(runner) != runner_sha256:
         raise ValueError("image runner differs from the selected build pin")
     target = None
+    if design.software.get("timing", {}).get("register_holds") and "facts_sha256" not in record:
+        raise ValueError("a timed image panel must pin its RTL facts")
     if "facts_sha256" in record:
         from merlin.contracts.isa.command_binding import load_command_binding
         from merlin.tools.cca.images import raw_image
