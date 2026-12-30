@@ -1,0 +1,168 @@
+// Probe one read port and one bank. The scoreboard, load response and
+// second read port readiness come from the test. Each include is pinned.
+package probe
+import chisel3._
+import chisel3.util._
+import freechips.rocketchip.util._
+
+// include Consts 39-67
+// include OuterProductUnit 19-25
+
+case class Hazarding(
+// include Parameters 349-349
+)
+class BackendIssueInst extends Bundle {
+  val rs1, rs2, rd = UInt(5.W)
+  val renv1, renv2, wvd = Bool()
+  val emul = UInt(2.W)
+  val funct6 = UInt(6.W)
+  val vconfig = new Bundle { val vtype = new Bundle { val vsew = UInt(2.W) } }
+  val vat = UInt(4.W)
+}
+class VectorReadReq extends Bundle { val eg = UInt(6.W); val oldest = Bool() }
+class MaskProbe extends Module {
+  val vLen = 512
+  val dLen = 256
+  val vParams = Hazarding()
+// include Parameters 399-399 403-404
+// include OuterProductUnit 28-38
+// include Parameters 462-464 467-472
+
+  val io = IO(new Bundle {
+    val dis = Flipped(Decoupled(new BackendIssueInst))
+    val dis_stall = Input(Bool())
+    val iss = Decoupled(Bool())
+    val rvs1 = Decoupled(new VectorReadReq)
+    val rvs2 = Decoupled(new VectorReadReq)
+    val vat_head = Input(UInt(4.W))
+    val vat = Output(UInt(4.W))
+    val seq_hazard = Valid(new Bundle {
+      val rintent, wintent = UInt(egsTotal.W)
+      val vat = UInt(4.W)
+    })
+    val older_reads, older_writes = Input(UInt(egsTotal.W))
+    val pipe_write_req = new Bundle { val available = Input(Bool()) }
+    val busy, head, tail = Output(Bool())
+    val fire = Output(Bool())
+  })
+  // Output path excluded. It never gates macc or input-only instructions.
+  val exu_scheduler = new { val io = new { val reqs = Seq(new { val available = true.B}) } }
+  val wsboard_write = WireInit(0.U(egsTotal.W))
+  io.iss.bits := false.B
+// include OuterProductSequencer 41-56 68-134 137-144 159-167
+// include OuterProductSequencer 233-252
+
+  io.fire := io.iss.fire
+}
+
+class VectorReadIO extends Bundle { val req = Decoupled(new VectorReadReq)
+  val resp = Input(UInt(256.W)) }
+class VectorWrite(dLen:Int) extends Bundle { val eg = UInt(6.W)
+  val data, mask = UInt(dLen.W) }
+class Storage extends Module {
+  val dLen = 256
+  val reads = 1
+  val maskReads = 0
+  val rows = 64
+  val maskRows = 2
+  val vParams = new { val vrfHiccupBuffer = true}
+// include RegisterFile 52-117
+
+class LoadGate extends Module {
+  val dLen = 256
+  val vLen = 512
+  def egsPerVReg = vLen/dLen
+// include Parameters 390-390 410-414
+
+  val io = IO(new Bundle {
+      val older_reads, older_writes = Input(UInt(64.W))
+      val rd = Input(UInt(5.W))
+  val eidx = Input(UInt(10.W))
+  val valid = Input(Bool())
+      val iss = Decoupled(new Bundle { val wvd_eg = UInt(6.W) })
+      val rvm = Decoupled(new VectorReadReq)
+      val war = Output(Bool())
+  })
+  val inst = new { val rd = io.rd
+  val emul = 0.U(2.W)
+  val mem_elem_size = 0.U(2.W) }
+  val valid = io.valid
+  val renvm = false.B
+  val eidx = io.eidx
+  val sidx = 0.U(3.W)
+  io.rvm.valid := false.B
+  io.rvm.bits := DontCare
+// include LoadSequencer 58-64 70-71
+
+  io.war := war_hazard
+}
+class Hazard extends Module {
+  val io = IO(new Bundle {
+      val srcA, srcB, dest = Input(UInt(5.W))
+      val init_eg = Input(UInt(6.W))
+      val vat_tail, vatMac, vatLoad = Input(UInt(4.W))
+      val pending = Input(UInt(64.W))
+      val init, dis, readyB, second = Input(Bool())
+      val vmu = new Bundle { val lresp = Flipped(Decoupled(Bool())) }
+      val war, macFire, loadFire = Output(Bool())
+      val lhs = Output(UInt(8.W))
+      val readEg, rightEg, writeEg = Output(UInt(6.W))
+      val mask = Output(UInt(64.W))
+  })
+// include Parameters 425-425
+// include Backend 44-44
+
+  val opu = Module(new MaskProbe)
+  val vos = Some(opu)
+  val vls = Module(new LoadGate)
+  val seq = vls
+  val bank = Module(new Storage)
+  val otherSeqs = Seq(opu)
+  val older_issq_rintents = 0.U(64.W)
+  val vat = io.vatLoad
+// include Backend 204-207 235-235 365-365
+
+  opu.io.dis.bits := 0.U.asTypeOf(opu.io.dis.bits)
+  opu.io.dis.bits.rs1 := io.srcA
+  opu.io.dis.bits.rs2 := io.srcB
+  opu.io.dis.bits.rd := 1.U
+  opu.io.dis.bits.renv1 := true.B
+  opu.io.dis.bits.renv2 := true.B
+  opu.io.dis.bits.funct6 := 40.U
+  opu.io.dis.bits.vat := io.vatMac
+  opu.io.dis.valid := io.dis
+  opu.io.older_reads := 0.U
+  opu.io.older_writes := io.pending
+  opu.io.vat_head := (io.vatMac - 1.U)
+  opu.io.dis_stall := false.B
+  opu.io.pipe_write_req.available := true.B
+  bank.io.read(0).req <> opu.io.rvs1
+  opu.io.rvs2.ready := io.readyB
+  vls.io.older_writes := io.pending
+  vls.io.valid := true.B
+  vls.io.rvm.ready := true.B
+  vls.io.rd := io.dest
+  vls.io.eidx := Mux(io.second, 32.U, 0.U)
+  val load_write = Wire(Decoupled(new VectorWrite(256)))
+// include Backend 435-438
+
+  load_write.bits.data := 0x22.U
+  load_write.bits.mask := Fill(256, 1.U)
+  bank.io.ll_write <> load_write
+  bank.io.write.valid := io.init
+  bank.io.write.bits.eg := io.init_eg
+  bank.io.write.bits.data := 0x11.U
+  bank.io.write.bits.mask := Fill(256, 1.U)
+  io.war := vls.io.war
+  io.macFire := opu.io.fire
+  io.loadFire := load_write.fire
+  io.lhs := bank.io.read(0).resp(7, 0)
+  io.readEg := opu.io.rvs1.bits.eg
+  io.rightEg := opu.io.rvs2.bits.eg
+  io.writeEg := load_write.bits.eg
+  io.mask := older_rintents
+}
+object HazardEmit extends App {
+  val fir = _root_.circt.stage.ChiselStage.emitCHIRRTL(new Hazard)
+  java.nio.file.Files.writeString(java.nio.file.Paths.get("Hazard.fir"), fir)
+}

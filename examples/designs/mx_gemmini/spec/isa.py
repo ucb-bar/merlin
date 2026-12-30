@@ -3,16 +3,22 @@
 from typing import Annotated, Unpack
 
 from merlin.contracts.isa.blocks import BlockWriter
+from merlin.contracts.isa.control import CounterAccess, QueueVacancy, TranslationFlush
 from merlin.contracts.isa.encoding import Padding
-from merlin.contracts.isa.issue_rules import Acquire, ClearFlag, LoadPlane
+from merlin.contracts.isa.issue_rules import Acquire, ClearFlag, LoadPlane, ProductMode
 from merlin.contracts.isa.operands import (
-    HostOptions, Operand, Result, Setting, Tile, TileOptions, Value, assume, last, rescale,
+    HostOptions, Operand, Registers, Result, Setting, Tile, TileOptions, Value, assume, last, record, rescale,
 )
 from merlin.contracts.isa.rocc import Command, InstructionCatalog
 
-from .config import CONFIG, MxGemminiConfig, SCALE_BLOCK, SCALE_WORD_BYTES
-from .isa_encoding import VPU_OPS, MxGemminiEncoding
-from .nums import BF16, E8M0_SCALE, FP4_QUAD, FP6_LUT, FP8_SINGLE, SCALAR_VPU_ARITHMETIC
+from merlin.contracts.isa.row_interface import LocalAddress
+
+from .config import CONFIG, MxGemminiConfig, SCALE_BLOCK, SCALE_DMA_BYTES, SCALE_WORD_BYTES
+from .isa_encoding import FULL_PRECISION, VPU_OPS, MxGemminiEncoding
+from .nums import (
+    BF16, E8M0_SCALE, FP4_PRODUCT, FP4_QUAD, FP6_LUT, FP8_PRODUCT, FP8_SINGLE, LUT_PRODUCT, RAW,
+    SCALAR_VPU_ARITHMETIC,
+)
 
 ONE = 0x3F800000  # binary32
 
@@ -53,6 +59,11 @@ class MxGemminiISA(InstructionCatalog):
     def __init__(self, cfg: MxGemminiConfig) -> None:
         op = MxGemminiEncoding(cfg)
         super().__init__(encoding=op)
+        self.local = LocalAddress.tagged(
+            "row", "is_accumulator",
+            row=(1 << cfg.row_bits) - 1, garbage=1, read_full=1, accumulate=1, is_accumulator=1,
+        )
+        self.mesh = Registers(1, cfg.dim, cfg.dim, "packed_byte")
         self.command = self.family(op.rocc)
         # Each launch advances to its next configuration slot. Mixed-format
         # selectors clear on reuse, while operand addresses and strides persist.
@@ -65,6 +76,7 @@ class MxGemminiISA(InstructionCatalog):
         self.convolution = self.sequencer(launch=op.LOOP_CONV_WS, slots=2)
 
         self.config_and_tiles(op, cfg.dim)
+        self.products(op)
         self.command(op.FLUSH, "Flush translation state.")
         self.matrix_loop(op)
         self.convolution_loop(op)
@@ -78,6 +90,13 @@ class MxGemminiISA(InstructionCatalog):
         self.mixed_precision_loop(op)
         self.control(op)
         self.vector_commands(op, cfg)
+        self.issue.on("FLUSH", TranslationFlush(skip="skip"))
+        self.issue.on("COUNTER_OP", CounterAccess(
+            bank="performance", index="counter", reset="reset_counters", release="reset_snapshot",
+            capture="snapshot", configure="configure", event="event", external="external",
+            read="before", after_update_drivers=("spike",),
+        ))
+        self.issue.on("QUEUE_FREE", QueueVacancy("raw_cmd_q"))
         self.issue.unavailable("spike", "MX_SCALE_FMT", "QUEUE_FREE", "CLKGATE_EN")
 
     def config_and_tiles(self, op: MxGemminiEncoding, dim: int) -> None:
@@ -138,15 +157,53 @@ class MxGemminiISA(InstructionCatalog):
             host[:] = source
 
         move_in(op.MVIN3, last.load[2])
-        scratchpad_operands = ("Operands are scratchpad rows or the no-op address: this configuration cannot read "
-                               "mesh operands from the accumulator.")
-        command(op.COMPUTE_PRELOADED, "Compute with newly preloaded operands.",
-                requirement=scratchpad_operands)
-        command(op.COMPUTE_ACCUMULATE, "Compute with the resident operands.",
-                requirement=scratchpad_operands)
-        command(op.PRELOAD, "Preload mesh operands and select output.",
-                requirement="The preloaded operand is a scratchpad row or the no-op address. The destination is an "
-                            "accumulator row or the no-op address: the mesh never writes the scratchpad.")
+
+    def products(self, op: MxGemminiEncoding) -> None:
+        """Preload names a weight tile, scale indices and a destination. The next product consumes them."""
+        command, mode = self.command, last.execute
+        mesh = Tile("mesh")
+        weights, result = Local("preload", last.preload), Operand("destination", last.preload)
+
+        def product(a: Local, b: Local) -> None:
+            assume(self.local.absent(b) and result.is_accumulator and not result.garbage)
+            assume(not mode.transpose_a and not mode.transpose_b)
+            sums = Tile("accumulator", result.row, result.rows, result.columns,
+                        stride=mode.c_stride, accumulate=result.accumulate)
+            sums[:] = Result(None, a.tile(), mesh, result.tile_i, result.tile_j, weights.tile_k,
+                             identity="block_scaled_product")
+
+        @command.behavior(op.COMPUTE_PRELOADED)
+        def compute_preloaded(a: Local, b: Local) -> None:
+            "Replace the resident weights, then issue a block-scaled product."
+            mesh[:] = weights.tile()
+            product(a, b)
+
+        @command.behavior(op.COMPUTE_ACCUMULATE)
+        def compute_accumulate(a: Local, b: Local) -> None:
+            "Use the resident weights with the new activation and scale indices."
+            assume(self.local.absent(weights))
+            product(a, b)
+
+        @command.behavior(op.PRELOAD, then=(op.COMPUTE_PRELOADED, op.COMPUTE_ACCUMULATE))
+        def preload() -> None:
+            "Latch the source and destination descriptors for the next product."
+
+        fp8, fp4, lut = FP8_SINGLE.config_code, FP4_QUAD.config_code, FP6_LUT.config_code
+        fields = mode.a_format, mode.b_format, mode.lut, mode.alt_format, mode.weight_alt_xor
+        products = {(fp8, fp8, 0, 0, 0): FP8_PRODUCT, (fp4, fp4, 0, 0, 0): FP4_PRODUCT,
+                    (lut, lut, 1, 0, 0): LUT_PRODUCT}
+        self.issue.reductions(
+            "COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE", select=fields,
+            cases={bits: ProductMode(product) for bits, product in products.items()},
+        )
+        # Only the full-width path bypasses output requantization.
+        self.issue.reductions(
+            "LOOP_WS", "LOOP_CONV_WS", select=(*fields, mode.out_format),
+            cases={(*bits, out): ProductMode(product, RAW if out == FULL_PRECISION else None)
+                   for bits, product in products.items() for out in (fp8, fp4, lut, FULL_PRECISION)},
+        )
+        # The three counted setup issues configure bias, input and weight DMA.
+        self.issue.emits("LOOP_CONV_WS", "CONFIG.load")
 
     def matrix_loop(self, op: MxGemminiEncoding) -> None:
         command = self.matrix
@@ -170,10 +227,15 @@ class MxGemminiISA(InstructionCatalog):
 
     def scratchpad_commands(self, op: MxGemminiEncoding) -> None:
         command = self.command
-        command(op.STORE_SPAD, "Store to scratchpad.",
-                requirement="The destination is a scratchpad row. Bit 63 of rs1 (the top bit of stride) marks the "
-                            "step as absolute; without it the step is multiplied by j of CONFIG_SCALE_MEM and a "
-                            "factor of the operand and output formats.")
+        @command.behavior(op.STORE_SPAD, requirement="Standalone stores are ignored by the MX Spike model.")
+        def store_spad(source: Operand, destination: Local, stride: Value, mx_chunk_id: Value, reuse_tiled: Value) -> None:
+            """The BF16 bypass uses the loop's absolute scratchpad row step."""
+            assume(source.is_accumulator and source.bf16 and not source.garbage)
+            assume(not stride <= 0x7fffffff)
+            values = Tile("accumulator", source.row, source.rows, source.columns)
+            rows = Tile("scratchpad", destination.row, source.rows, stride=stride.low(31), format="bf16")
+            rows[:] = Result(None, values, mx_chunk_id, reuse_tiled, identity="bf16_bypass")
+
         self.matrix.setting(op.LOOP_WS_CONFIG_SPAD_AB, "Set local A start and exclusive B end.", port="local")
 
         self.matrix(op.LOOP_WS_CONFIG_SPAD_C, "Consume the selector without updating the loop configuration.",
@@ -269,7 +331,8 @@ class MxGemminiISA(InstructionCatalog):
 
         writer = BlockWriter(
             memory="scratchpad", storage=cfg.scratchpad, source=BF16, source_format="bf16",
-            scale=E8M0_SCALE, scale_format="scale_byte", multiple=32, limit=2048, mode_flag="codebook_enabled",
+            scale=E8M0_SCALE, scale_format="scale_byte", multiple=SCALE_DMA_BYTES, limit=2048,
+            mode_flag="codebook_enabled",
         )
 
         @command.behavior(codes.SPAD_REQUANT, name="spad_requant",
@@ -286,7 +349,7 @@ class MxGemminiISA(InstructionCatalog):
                 assume(fp6 and not fp4)
                 book = last.mx_load_lut[2]
                 table = dict(base=book.dram, count=book.books, bits=book.entry_bits,
-                             log_rows=lut_log2_rows, distance_bits=8)
+                             log_rows=lut_log2_rows)
                 encoding, codec = FP6_LUT, "e3m2_index"
             else:
                 assume(not fp6)
@@ -299,10 +362,9 @@ class MxGemminiISA(InstructionCatalog):
             )
 
 
-cfg = CONFIG
-mx_gemmini = MxGemminiISA(cfg)
-CATALOG = mx_gemmini
-ISA = mx_gemmini.build()
+CATALOG = MxGemminiISA(CONFIG)
+STATE = record({"mesh": CATALOG.mesh})
+ISA = CATALOG.build()
 UNRESOLVED = (
     "Loop slots describe configuration lifetimes. Internal command effects and optional-feature legality are not bound to public executable equations.",
 )

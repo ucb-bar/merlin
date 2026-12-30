@@ -1,7 +1,7 @@
 """Gemmini workloads, observable outputs and numerical acceptance criteria."""
 
 from merlin.contracts.applications import (
-    Calibration, Dataset, Matmul, Metric, Model, Phase, Tensor, attention, quality, workloads,
+    Calibration, Dataset, Matmul, Metric, Model, Phase, Tensor, attention, exact_integer, quality, workloads,
 )
 from merlin.contracts.views import Application
 
@@ -125,7 +125,7 @@ def application() -> Application:
     return workloads(
         TARGET, dataset=DATASET, models=(resnet50(), tiny_llama(), smolvla()),
         matmuls=products, probes=(probe,),
-        acceptance=dict(kind="exact_integer", scope="raw-i32 matrix products with bounded integer operands"),
+        acceptance=exact_integer("raw-i32 matrix products with bounded integer operands"),
         unresolved=(("Availability of frozen evaluation payloads and whole-model execution remain "
                     "separate from these matrix test cases."),),
     )

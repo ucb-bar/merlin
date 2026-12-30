@@ -1,9 +1,9 @@
 {
   "schema": "merlin.cca_collection.v1",
-  "description": "Local evaluation only. The binaries, harness and extraction records are not distributed with Merlin and cannot be downloaded by this command. A checkout on another machine must supply a matching local bundle or skip this collection.",
+  "description": "The binaries, the harness and the extraction records are not distributed with Merlin and cannot be downloaded by this command. Supply a bundle with matching digests or skip this collection.",
   "bundle": ".",
-  "license": "Local evaluation only. Redistribution rights unverified.",
-  "origin": "ResNet-50 primitive-command compiler, q1013. Extracted convolutions use the native comparison harness ABI.",
+  "license": "Not distributed with Merlin.",
+  "origin": "A ResNet-50 program from an agent-written compiler that issues primitive commands. Extracted convolutions use the native comparison harness ABI.",
   "artifacts": {
     "convolution/exo-nofsm-t3-f.elf": "5d01bb246765ce2a10b10aae7e8ad1e954e239c75e9ac2cf724eda9778f749e6",
     "convolution/extraction-proof.json": "e9c125cdea786112a08956c8d7ecb9dba3c89c904baeac64b73d86717df8737f",

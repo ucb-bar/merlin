@@ -8,7 +8,7 @@ from merlin.compiler.discovery.finite_dot import finite_dot_candidates, finite_d
 from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
 from merlin.contracts.numerics.recipes import floating_recipe
-from merlin.testgen.float_quant import capture
+from merlin.testgen.quantization.floating import capture
 
 
 def test_real_quantized_capture_recognition_and_refusals(tmp_path):

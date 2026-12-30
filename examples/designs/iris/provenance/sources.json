@@ -1,0 +1,68 @@
+{
+  "public_format": "merlin.design",
+  "status": "Canonical signed data and setup words. Retained three-case RTL and Spike observations. No fresh hardware timing.",
+  "sources": {
+    "iris-mlir": {
+      "url": "https://github.com/ucb-bar/iris-mlir",
+      "revision": "e2561e61277cdfe10c2ff7d8250c5749dbf99f4b",
+      "sha256": {
+        "README.md": "1e1b46a6330ce976e34529c5ba23794e05945d66a22d84a0e9539aee427c9410",
+        "contracts/overlay.yaml": "ad0915cce76c87729ca6d2070b068c59ca042d2740414c40614a40e4ba50bf58",
+        "contracts/matrix_units.yaml": "ea77231bfc1048dfec0ad5a3532e0d893b5cb0d2bdff5dfd2c2040b959a41291",
+        "kernels/vme_api.h": "285adb524910f6d6006f16ce89fa2a81dce950c05777e3bb1d20f53396e05b88",
+        "src/iris/lower/vme_kernel.py": "c0e992c3f1fbb6530ed0bc6659cd08bfd9f30da61f50e6685b379c61ae579acc"
+      }
+    },
+    "saturn-vectors": {
+      "url": "https://github.com/ucb-bar/saturn-vectors",
+      "revision": "536774bd4c5e3bcd7813a4a0dc72fc87e5818532",
+      "sha256": {
+        "benchmarks/common/vme.h": "f340e62fd813406f1eba5635e7476b20ef07cee6c4721f91f65b22b273168208",
+        "src/main/scala/backend/OuterProductSequencer.scala": "59dd5e0c462272ab0aca03516ab5516af62c1609029c0fdf8ebad8f04bff3580",
+        "src/main/scala/common/Consts.scala": "e0e4d75be9b2c97ca1dd8b03cdc2b2aec94bfcae8499b227446d09fa54ce586d",
+        "src/main/scala/common/Parameters.scala": "1169c089a0fd29e1e5c4ebd83c43acc5775a704298dc764c05859162b918b332",
+        "src/main/scala/exu/OuterProductUnit.scala": "daf0818c30404a870ae643c75570014941d36b6afa79c9d2dada1c6c6f3671a1",
+        "src/main/scala/insns/Instructions.scala": "2507afac954314076c174350dee1c4058d7d67675e34f33db104f543f1bc166c",
+        "src/main/scala/shuttle/Configs.scala": "74850fbda13a0ad1ed5a215cbfc28485a9dc4e782ecace3dccc336981a61abf8"
+      },
+      "repository": "ucb-bar/saturn-vectors"
+    },
+    "rocket-chip": {
+      "url": "https://github.com/chipsalliance/rocket-chip",
+      "revision": "fc745a8c377fdbf1d278eea81da9ac47b4b5fbc0",
+      "sha256": {
+        "src/main/scala/rocket/Matrix.scala": "ae61b49059dfa45b0812d5ab684c07ad54eee4959f5cdd2752de8cc13a0538d7"
+      }
+    },
+    "riscv-isa-sim": {
+      "url": "https://github.com/riscv-software-src/riscv-isa-sim",
+      "revision": "f90d5af53f50b0feec7a7cbcb4411e1e0410c465",
+      "sha256": {
+        "riscv/decode_macros.h": "c2a6e072b69f9f7d0e6729ec104cf08f31258e3cb9df41a8bdb7b6d08ad699c8",
+        "riscv/encoding.h": "3359aceb08fcc9f2f5f475c2e8e41610d9ea0b4e50cfc866f5551639af7a6b8d",
+        "riscv/insns/msetmtype.h": "e7b540eecf89d141fa9bb2d2ec1cddce5bed90acfc44f6236d4f7bb8da20ed4d",
+        "riscv/insns/msettk.h": "81ea689e8278ec908bee4ba2bd2809b36f96862dcda70db3af79a772704df9ee",
+        "riscv/insns/msettm.h": "7aecd7a10e5f3b846b8a3aa529b41419627793e67790b23a638566f7236b986d",
+        "riscv/insns/msettn.h": "2943fa20a437ededdffee38de3714fa57df05b7b27deafc16c9ad34428e61b6a",
+        "riscv/insns/vtdiscard.h": "023b5c46d2dfb2da74707e481418e21ff1b5464e4c4ab56224cc688e55a69fe1",
+        "riscv/insns/vtmms_tvv.h": "d9b07a13fad9fae837030fdef48457b17b08df664f797ba3cdfae27fcaec3edc",
+        "riscv/insns/vtmmu_tvv.h": "e9b5fa906188402ce6f1a5542b1052a5317c7e481e8fdb457035ffefb3e2fc01",
+        "riscv/insns/vtmv_t_v.h": "427a421a7ae96096355d7c002bfaea78caaae309602ddfaff43bb885198f69ae",
+        "riscv/insns/vtmv_v_t.h": "a4b8c467133bc5166ffcb542f464ace1e17de828221a59509c3088e6143b9b72",
+        "riscv/insns/vtzero.h": "63827c562268f545734edb9fdcccf838dcf993984b5825d5678c18fcc009c5ba",
+        "riscv/v_ext_macros.h": "d1c0f199b99c82fd3e4138d90f3db464b15547294749e385e51b50491f5e64f2",
+        "riscv/vector_unit.cc": "36065b8811200429d9b28fc8259baecf83b4271654e881cd95cdb123a281bb02",
+        "riscv/vector_unit.h": "6c3ba32314a1fccd2a765dcdf6a564d9a775467c319f104e946a7d089f96d0bd"
+      }
+    },
+    "iris-mlir-frames": {
+      "url": "https://github.com/ucb-bar/iris-mlir",
+      "revision": "e2561e61277cdfe10c2ff7d8250c5749dbf99f4b",
+      "sha256": {
+        "evidence/zvt_three_case_20261106/receipt.json": "26cfc11f6a19341284730ea29349366f0b55829133a0bb488d110c7b142a45c9",
+        "evidence/zvt_three_case_20261106/rtl.log": "7bb1b2b986bf32359325ef2c5de0e6ba2da99e013e87d1dfcc9490a2f5eff135",
+        "evidence/zvt_three_case_20261106/spike.log": "13a582510b95576a493235172cc9b86f6e7eb0e033d91b9e1676aa1e40375cc9"
+      }
+    }
+  }
+}

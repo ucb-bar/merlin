@@ -63,7 +63,7 @@ def test_mx_panel_bundle_binds_fp8_codes_and_e8m0_scales(tmp_path, monkeypatch):
     pytest.importorskip("ml_dtypes")
     archive = Path(os.environ.get("MERLIN_PREP_MXQ", ROOT / "out/tutorials/prep-dependencies/mxquant-47f6ba3.tar.gz"))
     if not archive.exists():
-        pytest.skip("set MERLIN_PREP_MXQ to the pinned archive or checkout")
+        pytest.skip("set MERLIN_PREP_MXQ to the MXQuant source archive (mxquant-47f6ba3.tar.gz) or a checkout containing that commit")
     monkeypatch.setenv("ATEN_CPU_CAPABILITY", "default")
     from merlin.testgen.workload.contraction_case import build
     from merlin.testgen.workload.pytorch_corpus import package_cases

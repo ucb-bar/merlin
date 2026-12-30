@@ -6,10 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.assertions import raises
-
 from merlin.contracts import load_design
 from merlin.testgen.support import generate_support, satisfies
+from tests.assertions import raises
 
 
 def test_registry_search_and_design_obligations(tmp_path):
@@ -155,3 +154,87 @@ def test_grouped_dilated_product_and_equation_refusal():
     rule = design.numerics["reductions"][operation["reduction"]]
     design.numerics["functions"][rule["mac"]]["expression"][2][0] = "addi"
     assert window.derive(design, mapping)["signed_dot"] is None
+
+
+@pytest.mark.parametrize(("name", "count", "counterexamples"), [("atlas", 2, 1), ("mx_gemmini", 3, 3)])
+def test_source_products_share_the_packed_sample_and_replay_it(name, count, counterexamples, tmp_path):
+    import runpy
+
+    pytest.importorskip("torch")
+    pytest.importorskip("m2m.api")
+    from merlin.common.digest import sha256_file
+
+    design = load_design(f"examples/designs/{name}/spec")
+    root = tmp_path / "support"
+    report = generate_support(design, root)
+    tests = runpy.run_path(str(root / "tests/test_support.py"))
+    tests["test_mixed_products"](design)
+    windows = [r for r in report["cases"] if "window" in r]
+    assert len(windows) == 8 * count
+    for case in windows:
+        assert case["direct_refusal"] and not case["window"]["signed_dot"]
+        assert not case.get("window_dispatches")
+        assert case["signed_planes"]["tiles"] > 0
+    case = windows[0]
+    tests["test_signed_planes"](case, design)
+    with pytest.raises(AssertionError):
+        tests["test_signed_planes"]({**case, "signed_planes": {}}, design)
+    cases = [report["cases"][m["source_cases"]["round_once"]] for m in report["mappings"]]
+    assert len(cases) == count
+    assert all(m["status"] == "source_only" for m in report["mappings"])
+    for case in cases:
+        assert case["eager_exact"] and case["export_exact"] and case["mlir_exact"]
+        assert not case["device_executed"] and not case["regions"]
+        assert case["sites"][0]["overload"] == case["overload"]
+        assert case["overload"] == ("aten.addmm.default" if case["arguments"] == 3 else "aten.mm.default")
+        tests["test_export"](case)
+        tests["test_execution"](case, design)
+        if "register_probe" in case:
+            item, = case["register_handoffs"]
+            assert item["status"] == "predicted" and item["changed_words"] > 0
+            assert item["edges"] and not item["device_executed"]
+            original = case["register_probe"]
+            probe = item["probe"]
+            assert probe["inputs_sha256"] == original["inputs_sha256"]
+            assert probe["sha256"]["serial-omitted.bin"] == original["sha256"]["serial.bin"]
+            assert probe["sha256"]["omitted-expected.bin"] == original["sha256"]["expected.bin"]
+            missing = dict(case)
+            del missing["register_probe"]
+            with pytest.raises(AssertionError):
+                tests["test_execution"](missing, design)
+            # Re-hashing an edited binary cannot make it a valid handoff.
+            image = root / case["directory"] / item["directory"] / "image/serial.bin"
+            raw = image.read_bytes()
+            image.write_bytes(raw[:-4])
+            wrong = deepcopy(case)
+            wrong["register_handoffs"][0]["probe"]["sha256"][image.name] = sha256_file(image)
+            with pytest.raises(AssertionError):
+                tests["test_execution"](wrong, design)
+            image.write_bytes(raw)
+    assert sum(c["tile_comparison"]["verdict"] == "counterexample" for c in cases) == counterexamples
+
+    for mapping in report["mappings"]:
+        window = report["cases"][mapping["mixed_window_case"]]
+        assert window["overload"] == "aten.conv2d.default" and window["source_regions"]
+        assert window["tile_comparison"] == report["cases"][window["product_case"]]["tile_comparison"]
+        assert not window["device_executed"]
+        tests["test_export"](window)
+        tests["test_execution"](window, design)
+        wrong = {**window, "patches": {**window["patches"], "stride": [1, 1]}}
+        with pytest.raises(AssertionError):
+            tests["test_execution"](wrong, design)
+        if "cancellation" in mapping["source_cases"]:
+            edge = report["cases"][mapping["source_cases"]["cancellation"]]
+            assert edge["source_dtype"] == "float64"
+            assert edge["tile_comparison"]["verdict"] == "counterexample"
+            tests["test_export"](edge)
+            tests["test_execution"](edge, design)
+
+    # Updating the manifest cannot make a different packed tensor agree with the original draw.
+    case = cases[0]
+    path = root / case["directory"] / "operand-0.bin"
+    raw = path.read_bytes()
+    path.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+    case["artifacts"][path.name] = sha256_file(path)
+    with pytest.raises(AssertionError):
+        tests["test_execution"](case, design)

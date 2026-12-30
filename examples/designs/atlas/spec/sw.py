@@ -3,9 +3,14 @@
 from merlin.contracts.architecture import Architecture, Compute, Execution, Halt, Interface, Storage, Transfers, VectorUnit, result
 from merlin.contracts.dataflow import Dataflow
 from merlin.contracts.formulas import Symbols
+from merlin.contracts.hardware.bank_ports import BankPort, Occupancy
+from merlin.contracts.hardware.completion import WritebackPool, Writes
+from merlin.contracts.hardware.lanes import SIMD
+from merlin.contracts.hardware.ports import RowPorts
 from merlin.contracts.isa.registers import RegisterProducts
 from merlin.contracts.isa.word_stream import LinePort, RegisterSpace, TaggedChannel, WordStream, ordered_commands
 from merlin.contracts.numerics.lanes import LaneOps
+from merlin.contracts.hardware.families import Matrix
 from merlin.contracts.programming import AddressSpace, IssueTiming, Memory, Move, Mover, TransferLimit
 
 from . import config, nums
@@ -49,7 +54,8 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
                           equation=nums.TREE, timing=inner_product_timing(cfg))
         lanes = LaneOps.select(isa, isa.vector_operations)
         vector = VectorUnit.lanes(
-            lanes, width=cfg.tile, rows=cfg.tile, math=nums.ELEMENTWISE, equations=nums.ROW_EQUATIONS,
+            lanes, width=cfg.tile, rows=cfg.tile, simd=SIMD(cfg.bf16_lanes),
+            math=nums.ELEMENTWISE, equations=nums.ROW_EQUATIONS,
             internal=("exp2", "cube", "log2"), auxiliary=("transpose", "power_of_two"),
             transpose=isa["VTRPOSE_XLU"], peak_exponent=isa["VREDMAX_BF16"],
             pack_scaled=isa[lanes.rules["pack_fp8"]], power_of_two=isa["VREDMAX_BF16"],
@@ -59,7 +65,9 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
     def dataflow(self) -> Dataflow:
         systolic, tree = self.engines.matrix
         vpu = self.engines.vector.engine("vpu")
-        return (systolic.engine("systolic") | tree.engine("tree")).feeds(vpu)
+        array = systolic.engine("systolic").on(Matrix("systolic"))
+        inner = tree.engine("tree").on(Matrix("inner_product_tree"))
+        return (array | inner).feeds(vpu)
 
     def transfers(self) -> Transfers:
         cfg, isa = self.cfg, self.isa
@@ -84,7 +92,19 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
             ),
             slot_bytes=cfg.tile * cfg.tile * (nums.BF16.bits // 8), imem_bytes=cfg.imem_bytes,
             frame_bytes=cfg.frame_bytes, frame_guard_bytes=cfg.frame_guard_bytes,
-            separate_ports=("i32",), headroom=nums.SCALED_PACK_HEADROOM,
+            # In the issue model a DMA books one bank cycle. Its data stays live until completion.
+            bank_port=BankPort.contiguous(
+                "vmem", cfg.vmem, wrap_scalar=True,
+                VLOAD=Occupancy(after=1, cycles=cfg.tile),
+                VSTORE=Occupancy(after=VECTOR_TRANSFER_OVERHEAD_CYCLES, cycles=cfg.tile),
+                **{op.name: Occupancy(after=1) for op in (*self.isa.loads, *self.isa.stores)},
+                **{op: Occupancy(after=1) for op in self.isa.controllers["DMA_WAIT_ANY"]["issues"]},
+            ),
+            row_ports=RowPorts(
+                MReg.bank.register_file, banks=cfg.mreg_banks, load_write=VECTOR_TRANSFER_OVERHEAD_CYCLES,
+                store_read=1, operand_read=0, result_write=1, shared_accumulator_read=True,
+            ),
+            writeback=(self.vector_slots(),), separate_ports=("i32",), headroom=nums.SCALED_PACK_HEADROOM,
         )
 
     def interface(self) -> Interface:
@@ -110,6 +130,22 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
                 RegisterSpace(MXU.accumulators, "mxu{engine}_accumulator", v.sw.tile),
             ),
             storage=config.physical_storage(cfg, MXU.engines), sources=config.EFFECT_SOURCES,
+        )
+
+    def vector_slots(self) -> WritebackPool:
+        """Column reductions consume a full pair internally before writing the next pair."""
+        rows = self.cfg.tile
+        row_reduce = ("row_sum", "row_min", "row_max")
+        return WritebackPool(
+            "vpu", 2, self.isa.vector_operations, default_writes=(2 * rows,),
+            exclusive=("add", "sub", "mul", "minimum", "maximum", *row_reduce),
+            shared_logic=(("exp", "exp2"), ("sin", "cos"), ("square", "cube"),
+                          ("fill_all", "fill_row", "fill_col", "fill_one")),
+            overrides=(
+                (row_reduce, (rows, rows)),
+                (("column_sum", "column_min", "column_max"), (Writes(2 * rows, after=2 * rows),)),
+                (("fp8_pack", "fill_col", "fill_one"), (rows,)),
+            ),
         )
 
 

@@ -1,0 +1,96 @@
+{
+  "public_format": "merlin.design",
+  "status": "Static command sites and source-bound mailbox geometry. Runtime addresses and completion require execution evidence.",
+  "sources": {
+    "mx-gemmini-mlir": {
+      "revision": "98abac5f0ee5d05090a9c4858d4c6298f492b0eb",
+      "sha256": {
+        "mx_gemmini_support/command_ir.py": "a5d4da0e963db428e0273c02a1fa29091e893ab703daa0c2482f388215c91cc4",
+        "docs/evidence/fp8_vpu_muon_mmio_object_266c593/mx_issue.o": "765811cd91fb82f64d68d2e6a8a4f65ae30be62e65f3282d129b20bfdf54c439",
+        "docs/evidence/fp4_vpu_muon_mmio_object_266c593/object_manifest.json": "c0e93e6906796aecafe8234c42eabdc92b58879689941fa6afb6dfb9edcd6103",
+        "docs/evidence/fp4_vpu_muon_mmio_object_266c593/physical_program.json.gz": "e9ea442292e624336cd963bd49ed580eca3ab8148dc8aab3bf628beacf557987",
+        "docs/evidence/fp8_vpu_muon_mmio_object_266c593/object_manifest.json": "7349961554d99d0535c6144a6591bcc3542dc1fed28cb1bcac4e6d999b05b37d",
+        "docs/evidence/fp8_vpu_muon_mmio_object_266c593/physical_program.json.gz": "bd8a0f46ab3f53cedf848b3e52ae8559ac69aca97949ef27cd3eaf16fc077f16",
+        "docs/evidence/fp8_vpu_muon_mmio_object_266c593/link_probe/link_probe.elf": "4028b4faf43426f3804a4db427ca000b7dc30627e05b748698fb375823323191",
+        "docs/evidence/fp8_vpu_muon_mmio_object_266c593/link_probe/link_probe.cpp": "90d9d6da8a9733e49a314156fbb4a30367854f57ee734230f38c211b3bc83e8c",
+        "docs/evidence/fp4_vpu_muon_payload_266c593/index.json": "200186881c88c76f6bb7f5fdf131f1e493fcf7d306be2101d7d47413d5d3df04",
+        "docs/evidence/fp8_vpu_muon_payload_266c593/index.json": "05ede69cd524b77f159d89f37483ed72937feb5a7236dead0d4b05f0bbddb4e7",
+        "profiles/gemmini-mx-cleanup-266c593/MxE4M3Fp4VpuGemminiRocketConfig.json": "18c0c934356fc1d4c2f1d3efa6a607b83bc34471d5a01d0dbe160cfe39ef5d95",
+        "tools/emit_mx_mmio_object.py": "4c06d81a7241f9ce45cd88b2285434dc89eb468c4f3624274dc3d6e5d9de0ce4",
+        "mx_gemmini_support/physical_program.py": "e04292cfbc15dd2a2d0996eaec65f7c5cb3ce9443a5100c4a8ae5860eff8b993",
+        "mx_gemmini_support/source_gemm.py": "df4f28278d2fb6d556625ffde26d367fc24eabf746c2c201f6812be650f1c3e0"
+      }
+    },
+    "radiance-mlir": {
+      "url": "https://github.com/ucb-bar/radiance-mlir",
+      "revision": "fd091ebfcdff7883e823359eae83e32362ca28fb",
+      "sha256": {
+        "profiles/single-cluster-full-mx.yaml": "facc919bcc7b155b485f21f98d1108c16a670f0a34bb6f6db8481256842ee499",
+        "tests/mixed_attention.mlir": "8f2d8a210000b81916a6feba98668496e8a6d3c4ab83237908666df0e6086835",
+        "lib/VerifyProfile.cpp": "0f786db8c96c4e102e2b9d80f7e2b3ca83ebfcae7ad83a135b7afba1f56969e0"
+      }
+    },
+    "radiance": {
+      "url": "https://github.com/ucb-bar/radiance",
+      "revision": "ff8562622c7aa3491816e10a74e10be69a9c58bc",
+      "sha256": {
+        "chipyard/RadianceConfigs.scala": "1a1c854b8789959f03dd107a2c50f3d04e97eb2342e9c68c3569f74a216fab78",
+        "src/main/scala/radiance/cluster/GemminiTile.scala": "c84439ac3d64c85c2e24dde8b71e9ea50722b812556d53966e83ac7608f44c80",
+        "src/main/scala/radiance/cluster/RadianceCluster.scala": "f3f2fb0ba30644a5c4ea7b0074157bb15d3a8c236ecc99a37d2ffe614581458b",
+        "src/main/scala/radiance/cluster/RadianceSharedMemComponents.scala": "cfc9db516343b2d2ce97cabed44814402cdc4a81339cdc49193ad8c6450db2c6",
+        "src/main/scala/radiance/memory/AddressRewriterNode.scala": "05bcc35f9f52457e05c18da0225863a7999c0d7139d394becaaae1231c97830b",
+        "src/main/scala/radiance/muon/Decode.scala": "ca0af8726250346668dd72c647b894213407f041c3e2bdfbcee6736748fe82d0",
+        "src/main/scala/radiance/muon/backend/int/LSUPipe.scala": "99f80a45d0973b4cf3c9971bab053a96938c74f0d4564a0edba4a696dfcca390",
+        "src/main/scala/radiance/muon/backend/int/SFUPipe.scala": "a45da6ebdb8149f0fcf0f9e7e00bee2d816a398a0feabab90558e7a064b5bfa8",
+        "src/main/scala/radiance/muon/LSU.scala": "2660280730b7e596a343b3951eb16da0f139ff751809edd916314c66166083b9",
+        "src/main/scala/radiance/subsystem/Configs.scala": "4d0194bc84cbbb01d3b2f2bb487229c78c1bcfc694a8a989b0fbfa7c4d5ba3d7"
+      }
+    }
+  },
+  "capacity_review": {
+    "radiance": {
+      "revision": "ff8562622c7aa3491816e10a74e10be69a9c58bc",
+      "sha256": {
+        "src/main/scala/radiance/muon/MuonCore.scala": "52b65c3744206379322bb53a3f876e40d72706048623dfa762f4e26d66dff007",
+        "src/main/scala/radiance/muon/WarpScheduler.scala": "ce2ab802ca605516f57a4f99fe258b9f7daf2f6daac745bbf87e7ad918d88093",
+        "src/main/scala/radiance/muon/backend/int/SFUPipe.scala": "a45da6ebdb8149f0fcf0f9e7e00bee2d816a398a0feabab90558e7a064b5bfa8",
+        "src/main/scala/radiance/muon/backend/int/ALUPipe.scala": "110d808ff5d41ceaddb845699ee24b26482d9285376073ebcadec192d5acf480",
+        "src/main/scala/radiance/muon/Synchronizer.scala": "4934402a8f97fe3b3548fc585ee613be2f45473fa52af4ee055e0333e9b6326d",
+        "chipyard/RadianceConfigs.scala": "1a1c854b8789959f03dd107a2c50f3d04e97eb2342e9c68c3569f74a216fab78",
+        "src/main/scala/radiance/memory/MuonDCache.scala": "1266653ebeab8809828765e380c6b61ff7ed16d24da541c100940fc316aeb86c",
+        "src/main/scala/radiance/memory/TLULNBDCache.scala": "e455cb1d15577c3260048c2cf8fc3438a7d49a85f9f5037a140c67196becc82e",
+        "src/main/scala/radiance/memory/TLNBDCache.scala": "3e22eae93738e5443deee530dbf3308bd9f163628ae786c2017c361aede41e9e",
+        "src/main/scala/radiance/memory/MemParallelism.scala": "9a6dff4406c1faf97b0b619890caf7baf195ae2b28dd4f4492bfa3f4f11c241f",
+        "src/main/scala/radiance/memory/CyclotronTLMem.scala": "15b5b1c5b4b3071291c013bf5c3bb46b0e64f3837c18cf487738d5f5d8556cdb",
+        "src/main/scala/radiance/muon/MuonTile.scala": "145bcde4fc585b1f84581d811822ef92c12045f591970eb3b4a66a939460181b",
+        "src/main/scala/radiance/subsystem/Configs.scala": "4d0194bc84cbbb01d3b2f2bb487229c78c1bcfc694a8a989b0fbfa7c4d5ba3d7",
+        "src/main/scala/radiance/cluster/GemminiTile.scala": "c84439ac3d64c85c2e24dde8b71e9ea50722b812556d53966e83ac7608f44c80",
+        "src/main/scala/radiance/cluster/RadianceSharedMem.scala": "ed9ac8b0b3a53777926cef043eccf7261cbb6137dc78f8e8d54ac5c5bc1b5422",
+        "src/main/scala/radiance/cluster/RadianceSharedMemComponents.scala": "cfc9db516343b2d2ce97cabed44814402cdc4a81339cdc49193ad8c6450db2c6"
+      }
+    },
+    "receiver": {
+      "revision": "266c593f2cb51d7e3fe83fc0317072b585ac3c52",
+      "sha256": {
+        "src/main/scala/gemmini/LoopMatmul.scala": "f401458b9ee3244d57106916d5b5db1755109248b75b96cb43701f2bd2bab631",
+        "src/main/scala/gemmini/Util.scala": "e57a938f1d6a417d558ac7018ec34ce48e0cf0678c6dfd4ddca6c51fefbce20b",
+        "src/main/scala/gemmini/LocalAddr.scala": "cb1d7de3d0f04c77f79044fb53c560409743962cd82d2a86b8ae95898231ac61",
+        "src/main/scala/gemmini/Activation.scala": "9aec0433b8be1861a0e474f7fc13f9276c5344e60951da3b18eb8fbc41cc7c2b",
+        "src/main/scala/gemmini/NormCmd.scala": "7f70d5aa2a63d8c05fdb75b0f0f26930983894eb68712afe751a63946d078f06",
+        "src/main/scala/gemmini/Arithmetic.scala": "2260ecb6eeaab448d15b04cba6b8c9d17f5ac683daf5e407851606d2dc2b0fe0",
+        "src/main/scala/gemmini/ConfigsFP.scala": "a374da3c0b060c8bd301f7abfe3a2e2aa35861766340d53e936e00b2e4b75505",
+        "src/main/scala/gemmini/GemminiConfigs.scala": "6e1163b58f471315ec0a03802d88dc6a2cf1ab622dcddaeb7d422c38e25f82cf",
+        "src/main/scala/gemmini/Scratchpad.scala": "dd3b693754c715aadfeddd5d09803871036bc0f785d8480544579219c981c695",
+        "src/main/scala/gemmini/ReservationStation.scala": "935a11a2f0c9e2993a01587283118f302b7d2936bf7adf49dda6ef98c608460d",
+        "src/main/scala/gemmini/CounterFile.scala": "a154f9258b66e7bc06faa8eeac778c91b6eb49f8229fc5f60e31bc0c83c9cb9b",
+        "src/main/scala/gemmini/DMACommandTracker.scala": "a0fbc60a1cdd4f58636a3aafed630f5bec106176fa3e5b57ce028321ac73e0b6",
+        "src/main/scala/gemmini/LoadController.scala": "f75a91b1f6e945291c0c704115b543c987fc1c9c40558817e40acabe0643ddf3",
+        "src/main/scala/gemmini/StoreController.scala": "4d717c420744e6d45b7d56bab50ed99c9dd49988425b1ab5e1280eddbcaa6d31",
+        "src/main/scala/gemmini/Controller.scala": "5237331d09b2daf42f8f64a5336c08a7dc086d6c947a20dbfd255db3f67a634c",
+        "src/main/scala/gemmini/DMA.scala": "89c988f7ab2adbf822e21d4c11d46da982c2e6c4d00290f006de274c78e0fd67",
+        "src/main/scala/gemmini/GemminiISA.scala": "1c6e57b665de06e1be04f01791ea8edb6641d0d44cde2e0e3fbd0830f074d262",
+        "src/main/scala/gemmini/ExecuteController.scala": "b99add3039d5c64425670cfee15fa5c9eb3aa7fd49e505b93d37562cd9abd7df"
+      }
+    }
+  }
+}

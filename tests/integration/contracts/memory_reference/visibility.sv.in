@@ -1,0 +1,145 @@
+// Two single-core sockets with independent data caches and one shared word.
+// Source ranges are taken from the pinned Apache-2.0 checkout at build time.
+`include "VX_define.vh"
+
+module private_cache import VX_gpu_pkg::*; (
+    input wire clk, reset, core,
+    input wire request, write_enable, service, arrive, fence,
+    input fence_op_t op,
+    input wire [31:0] backing,
+    VX_gbar_bus_if.master gb,
+    output wire accepted, done, unlocked,
+    output wire [1:0] written,
+    output wire [1:0][31:0] words,
+    output wire [3:0] returned,
+    output wire [31:0] result
+);
+    localparam INSTANCE_ID = "private";
+    wire empty;
+    VX_lsu_sched_if client();
+    VX_mem_bus_if #(.DATA_SIZE(DCACHE_WORD_SIZE), .TAG_WIDTH(DCACHE_TAG_WIDTH)) dc[DCACHE_CHANNELS]();
+
+// include VX_core 130-139 141-145
+// include VX_mem_unit 72-89 128-133 142-147 150-180
+    VX_lsu_mem_path path(
+        .clk(clk), .reset(reset), .client_if(client), .sched_empty(empty),
+        .sched_sent(lsu_sched_sent[0]), .store_empty(lsu_path_empty[0]),
+        .busy(), .lmem_if(lmem_if[0]), .dcache_bus_if(dc)
+    );
+
+    // The store uses lane zero. Maintenance sends one token on each lane.
+    // See VX_lsu_block.sv, non-atomic configuration, lines 451–495 and 730–745.
+    assign client.req_valid = request;
+    assign client.req_data.rw = write_enable;
+    assign client.req_data.mask = fence ? '1 : 1;
+    assign client.req_data.tag = '0;
+    assign client.req_data.byteen = '1;
+    for (genvar j = 0; j < 4; j++) begin
+        mem_bus_attr_t attr;
+        always_comb begin
+            attr = '0;
+            attr.is_flush = fence;
+            attr.is_noalloc = fence && op.rel;
+            attr.is_addr_io = fence && op.acq;
+        end
+        assign client.req_data.attr[j] = attr;
+        assign client.req_data.addr[j] = fence ? 0 : 'h9000;
+        assign client.req_data.data[j] = 'h1234beef;
+    end
+    assign client.rsp_ready = 1;
+    assign accepted = client.req_ready && client.req_valid;
+    assign returned = client.rsp_valid ? client.rsp_data.mask : 0;
+    assign result = client.rsp_data.data[0];
+    // One retired store, one LSU block, no VM or link latency.
+    assign done = lsu_store_empty[0] && empty;
+
+// include VX_socket 259-317
+    for (genvar j = 0; j < L1_MEM_PORTS; j++) begin
+        logic rsp;
+        logic [DCACHE_MEM_TAG_WIDTH-1:0] tag;
+        wire offer = dcache_mem_bus_if[j].req_valid;
+        wire store = dcache_mem_bus_if[j].req_data.rw;
+        assign dcache_mem_bus_if[j].req_ready = service && !rsp;
+        assign dcache_mem_bus_if[j].rsp_valid = rsp;
+        assign dcache_mem_bus_if[j].rsp_data.tag = tag;
+        assign dcache_mem_bus_if[j].rsp_data.data = DCACHE_MEM_DATA_WIDTH'(backing);
+        assign written[j] = offer && store && dcache_mem_bus_if[j].req_ready;
+        assign words[j] = dcache_mem_bus_if[j].req_data.data[31:0];
+        always @(posedge clk) begin
+            if (!reset && offer) begin
+                assert(dcache_mem_bus_if[j].req_data.attr[MEM_ATTR_FLUSH_OFFS]
+                       || dcache_mem_bus_if[j].req_data.addr == 'h900);
+                if (store) assert(dcache_mem_bus_if[j].req_data.byteen == 'hf);
+            end
+            if (reset) rsp <= 0;
+            else if (offer && dcache_mem_bus_if[j].req_ready) begin
+                rsp <= !store;
+                tag <= dcache_mem_bus_if[j].req_data.tag;
+            end else if (rsp && dcache_mem_bus_if[j].rsp_ready) rsp <= 0;
+        end
+    end
+
+    barrier_t b;
+    always_comb begin
+        b = '0;
+        b.is_global = 1;
+        b.is_arrive = 1;
+        b.is_sync = 1;
+        b.size_m1 = 1;
+    end
+    VX_bar_unit barrier(
+        .clk(clk), .reset(reset), .req_valid(arrive), .core_id(core), .req_wid('0),
+        .req_data(b), .read_addr('0), .read_phase(), .gbar_bus_if(gb),
+        .active_warps(4'b0001), .unlock_valid(unlocked), .unlock_mask()
+    );
+endmodule
+
+module dual import VX_gpu_pkg::*; (
+    input wire [31:0] instr,
+    output wire [3:0] decoded,
+    input wire clk, reset,
+    input wire [1:0] req, write, service, barrier, fence,
+    output wire [1:0] accept, granted, done, responded, writeout, notified,
+    output wire [31:0] second, backing,
+    output wire [1:0][3:0] replies
+);
+    wire [2:0] funct3 = instr[14:12];
+    fence_op_t fence_op;
+    always_comb begin
+// include VX_decode 624-630
+    end
+    assign decoded = instr[6:0] == INST_FENCE ? fence_op : 0;
+
+    logic [31:0] memory;
+    wire [1:0][1:0] ack;
+    wire [1:0][1:0][31:0] words;
+    assign backing = memory;
+    always @(posedge clk) begin
+        if (reset) memory <= 32'hdead0102;
+        else begin
+            assert(!(|ack[1]) && $onehot0(ack[0]));
+            if (ack[0][0]) memory <= words[0][0];
+            if (ack[0][1]) memory <= words[0][1];
+        end
+    end
+
+    VX_gbar_bus_if gb[2]();
+    VX_gbar_bus_if allbar();
+    VX_gbar_arb #(.NUM_REQS(2), .REQ_OUT_BUF(3), .RSP_OUT_BUF(3)) arb(
+        .clk(clk), .reset(reset), .bus_in_if(gb), .bus_out_if(allbar));
+    VX_gbar_unit bunit(.clk(clk), .reset(reset), .gbar_bus_if(allbar));
+    for (genvar c = 0; c < 2; c++) begin
+        wire [31:0] result;
+        private_cache cache(
+            .clk(clk), .reset(reset), .core(c!=0), .gb(gb[c]),
+            .fence(fence[c]), .op(decoded), .backing(memory),
+            .written(ack[c]), .words(words[c]), .request(req[c]), .write_enable(write[c]),
+            .service(service[c]), .arrive(barrier[c]), .accepted(accept[c]),
+            .unlocked(granted[c]), .done(done[c]), .returned(replies[c]), .result(result)
+        );
+        assign notified[c] = gb[c].req_valid && gb[c].req_ready;
+        assign writeout[c] = |ack[c];
+        assign responded[c] = replies[c][0];
+        if (c == 1) assign second = result;
+    end
+endmodule

@@ -7,7 +7,7 @@ import pytest
 from tests.assertions import raises
 
 from merlin.contracts import load_design
-from merlin.testgen.float_quant import capture
+from merlin.testgen.quantization.floating import capture
 
 
 def test_capture_preserves_source_rhs_layout(tmp_path):

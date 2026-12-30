@@ -1,4 +1,4 @@
-# Checking Gemmini controller behavior
+# Controller effects
 
 These rules follow Gemmini revision `8c3f9923` in Chipyard 1.14.0,
 `GemminiRocketConfig`. [The ISA](spec/isa.py) describes the computation.
@@ -29,4 +29,4 @@ unknown footprint in these cases.
 
 ## Loops inside expert binaries
 
-A [study](../../experiments/) with `compiler.hardware_control: forbidden` excludes both loop families and their setup commands. The decoder keeps the instructions visible. It records a barrier wherever controller effects cannot be proved. The [historical counter tests](../../../tests/unit/tools/cca/test_hardware_loops.py) use isolated fixtures. Their controller models are never loaded by a design or a study.
+A [study](../../experiments/README.md#hardware-control) with `compiler.hardware_control: forbidden` excludes both loop families and their setup commands. The decoder keeps the instructions visible. It records a barrier wherever controller effects cannot be proved. The [hardware loop tests](../../../tests/unit/tools/cca/test_hardware_loops.py) compare the declared footprints and command counts with a transcription of the RTL's loop counters. That transcription lives in the test only. No design or study loads it.

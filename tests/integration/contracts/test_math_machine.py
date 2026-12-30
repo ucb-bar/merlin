@@ -241,6 +241,8 @@ def test_duplicate_expressions_and_storage_validation():
 
 
 def test_equation_driven_support_includes_connected_export_and_mlir(tmp_path):
+    import runpy
+
     pytest.importorskip("m2m.api")
     from merlin.testgen.support import generate_support
 
@@ -253,6 +255,8 @@ def test_equation_driven_support_includes_connected_export_and_mlir(tmp_path):
         assert row["eager_exact"] and row["export_exact"] and row["mlir_exact"]
         assert (out / row["directory"] / "math.json").is_file()
     assert cases[-1]["outputs"] == 2
+    replay = runpy.run_path(str(out / "tests/test_support.py"))
+    replay["test_execution"](cases[-1], design)
 
 
 def demonstrate(out):

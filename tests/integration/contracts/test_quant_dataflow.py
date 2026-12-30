@@ -9,8 +9,8 @@ from tests.assertions import raises
 
 from merlin.common.digest import canonical_sha256
 from merlin.contracts import load_design
-from merlin.contracts.readout import recipe
-from merlin.testgen.quant_dataflow import (
+from merlin.contracts.numerics.readout import recipe
+from merlin.testgen.quantization.dataflow import (
     analyze_graph,
     compare_realization,
     compare_reference,

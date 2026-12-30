@@ -23,7 +23,29 @@ def symbol_ranges(elf, names):
             start = int(fields[1], 16)
             symbols[fields[-1].partition(".")[0]] = (start, start + int(fields[2]))
     assert set(symbols) == set(names)
-    return union(symbols.values())
+    return symbols
+
+
+def touched_ranges(elf, names, program):
+    """Independent physical layouts of the upstream bare-metal tests."""
+    symbols = symbol_ranges(elf, names)
+    spans = []
+    if program == "conv_stride":
+        # The benchmark pads NHWC, HWIO and output rows by three, four and two bytes.
+        for name, width, pitch in (("input", 13, 16), ("weights_mat", 17, 21), ("output_mat", 17, 19)):
+            if name in symbols:
+                start, end = symbols.pop(name)
+                assert (end - start) % pitch == 0
+                spans.extend((base, base + width) for base in range(start, end, pitch))
+    if program == "conv_with_input_dilation_and_neg_padding" and "input" in symbols:
+        # Padding of -1 crops the outside pixels of each of the two 17x17 images.
+        start, end = symbols.pop("input")
+        assert end - start == 2 * 17 * 17 * 18
+        for batch in range(2):
+            for row in range(1, 16):
+                base = start + ((batch * 17 + row) * 17 + 1) * 18
+                spans.append((base, base + 15 * 18))
+    return union([*symbols.values(), *spans])
 
 
 def union(spans):
@@ -36,10 +58,13 @@ def union(spans):
     return ranges
 
 
-@pytest.mark.skipif(not os.getenv("MERLIN_TEST_LOOP_DMA"), reason="needs pinned bare-metal benchmarks and Spike")
+@pytest.mark.skipif(not os.getenv("MERLIN_TEST_LOOP_DMA"), reason="set MERLIN_TEST_LOOP_DMA to gemmini-rocc-tests build/bareMetalC and MERLIN_CIRCT_FACTS to the CIRCT facts root; also needs Spike and the RISC-V toolchain")
 @pytest.mark.parametrize("program, inputs, outputs", [
     ("tiled_matmul_ws", ("full_A", "full_B"), ("full_C",)),
+    ("conv_dw", ("input", "weights", "bias"), ("output_mat",)),
     *((program, ("input", "weights_mat", "bias"), ("output_mat",)) for program in (
+        "conv_rect", "conv_stride", "conv_first_layer", "conv_trans_input_3120_with_kernel_dilation",
+        "conv_with_input_dilation_and_neg_padding", "conv_with_input_dilation_and_rot180",
         "conv", "conv_trans_input_3120", "conv_trans_output_1203", "conv_trans_weight_0132",
         "conv_trans_weight_1203", "conv_with_rot180", "conv_with_kernel_dilation", "conv_with_input_dilation")),
     *((program, ("input", "weights_mat", "bias"), ("pool_output_mat",))
@@ -63,4 +88,5 @@ def test_launch_covers_exact_symbols(tmp_path, program, inputs, outputs):
     launches = [event["loop"] for event in events if "loop" in event]
     assert launches
     for side, names in (("reads", inputs), ("writes", outputs)):
-        assert union(span for launch in launches for span in launch[side]["ranges"]) == symbol_ranges(elf, names)
+        spans = union(span for launch in launches for span in launch[side]["ranges"])
+        assert spans == touched_ranges(elf, names, program)

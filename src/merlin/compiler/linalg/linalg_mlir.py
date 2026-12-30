@@ -28,8 +28,7 @@ from typing import Any
 def strip_paren_results(text: str) -> str:
     """Drop the parentheses from a multi-result ``linalg`` region terminator.
 
-    MLIR prints a multi-result ``linalg.generic`` as (real line from
-    ``out/runs/rvv/beam/matmul/.../generated/v/model.prepared.mlir``)::
+    MLIR prints a multi-result ``linalg.generic`` as::
 
         } -> (tensor<1x32xf32>, tensor<1x32xi64>)
 

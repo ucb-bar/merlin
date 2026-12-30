@@ -1,0 +1,115 @@
+package probe
+import chisel3._
+import chisel3.util._
+case class Core(
+// include MuonCore 20-21
+// include MuonCore 59-59
+) {
+// include MuonCore 68-69
+}
+// include Synchronizer 13-13
+// include Synchronizer 32-41
+
+class SyncProbe extends Module {
+  val m = Core()
+  val muonParams = m
+// include MuonCore 251-255
+// include Synchronizer 64-64
+
+  val node = new {
+    val barrierBits = m.barrierBits
+    val wantBits = maxWantBits
+    val in = Seq((Wire(new BarrierBundle(BarrierParams(m.warpIdBits, m.barrierBits, maxWantBits))), ()))
+  }
+  val ins = Seq.fill(m.numCores)(Wire(barrierIO))
+  val out = node.in.head._1
+// include Synchronizer 54-58
+// include Synchronizer 68-88
+
+  val accepted = IO(Output(UInt(2.W)))
+  val response = IO(Output(UInt(2.W)))
+  val count = IO(Output(UInt(4.W)))
+  val ackID = IO(Output(UInt(4.W)))
+  val which = IO(Input(UInt(4.W)))
+  count := barriers(which)
+  accepted := VecInit(ins.map(_.req.fire)).asUInt
+  response := VecInit(ins.map(_.resp.valid)).asUInt
+  ackID := resp.bits.id
+  class Port extends Bundle {
+    val issue = Input(UInt(3.W))
+    val warp = Input(UInt(3.W))
+    val rs1 = Input(UInt(32.W))
+    val rs2 = Input(UInt(32.W))
+    val pc = Input(UInt(32.W))
+    val globalQueuesEmpty = Input(Bool())
+    val sharedQueuesEmpty = Input(Bool())
+    val ready = Input(Bool())
+    val d = new Flush
+    val i = new Flush
+    val req = Output(UInt(4.W))
+    val wb = Output(UInt(8.W))
+    val pcOut = Output(UInt(32.W))
+    val pendingD = Output(UInt(8.W))
+    val pendingI = Output(UInt(8.W))
+    val covered = Output(UInt(8.W))
+    val completed = Output(UInt(8.W))
+    val stall = Output(UInt(8.W))
+    val returned = Output(UInt(8.W))
+  }
+  class Flush extends Bundle {
+    val start = Output(Bool())
+    val done = Input(Bool())
+  }
+  val cores = IO(Vec(2,new Port))
+  class SchedWriteback extends Bundle {
+    val pc = UInt(32.W)
+    val wid = UInt(3.W)
+  }
+  def schedWritebackT = Valid(new SchedWriteback)
+  for ((port,barIO) <- (cores zip ins)) {
+    val IsNuInvoke = 1; val IsFenceD = 2; val IsFenceI = 3; val IsFenceS = 4; val F3 = 0
+    object inst {
+      def b(op: Int) = port.issue === op.U
+      def apply(x: Int) = 1.U(3.W)
+    }
+    val io = Wire(new Bundle {
+      val req = Decoupled(new Bundle { val uop = new Bundle { val pc=UInt(32.W); val wid=UInt(3.W) } })
+      val resp = Decoupled(Bool())
+    })
+    io.req.valid := port.issue =/= 0.U
+    io.req.ready := true.B
+    io.req.bits.uop.wid := port.warp
+    io.req.bits.uop.pc := port.pc
+    io.resp.ready := port.ready
+    io.resp.bits := DontCare
+    io.resp.valid := false.B
+    val busy = false.B
+    val firstRs1 = port.rs1
+    val firstRs2 = port.rs2
+    val uop = io.req.bits.uop
+    val flushIO = port
+    val fenceIO = port
+// include SFUPipe 41-41
+// include SFUPipe 48-90
+// include SFUPipe 110-192
+
+    writeback.bits.pc := port.pc
+    writeback.bits.wid := port.warp
+// include SFUPipe 338-366
+// include SFUPipe 375-393
+
+    port.req := barIO.req.bits.want
+    port.wb := Mux(stallRespArbiter.io.out.fire, UIntToOH(stallRespArbiter.io.out.bits.bits.wid,8), 0.U)
+    port.pcOut := stallRespArbiter.io.out.bits.bits.pc
+    port.pendingD := fence.needD.asUInt
+    port.pendingI := fence.needI.asUInt
+    port.covered := fence.inFlush.asUInt
+    port.completed := fence.wbPend.asUInt
+    port.stall := VecInit(barriers.map(_.inProgress.valid)).asUInt
+    port.returned := VecInit(barriers.map(_.respReceived)).asUInt
+  }
+}
+object Emit extends App {
+  val fir = _root_.circt.stage.ChiselStage.emitCHIRRTL(new SyncProbe)
+  java.nio.file.Files.writeString(java.nio.file.Paths.get("SyncProbe.fir"), fir)
+}

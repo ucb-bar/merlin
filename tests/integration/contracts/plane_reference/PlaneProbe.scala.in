@@ -1,0 +1,137 @@
+package probe
+
+import chisel3._
+import chisel3.util._
+
+// The harness replaces the link with address-marked beats and supplies
+// configuration eligibility outside the plane controller (no compute or LUT).
+class PlaneProbe extends Module {
+  val command = IO(Input(Bool()))
+  val first = IO(Input(UInt(64.W)))
+  val second = IO(Input(UInt(64.W)))
+  val enableCfg = IO(Input(Bool()))
+  val configA = IO(Input(UInt(64.W)))
+  val configB = IO(Input(UInt(64.W)))
+  val held = IO(Input(UInt(4.W)))
+  val wanted = IO(Input(UInt(4.W)))
+  val getReady = IO(Input(Bool()))
+  val putReady = IO(Input(Bool()))
+  val beat = IO(Input(Bool()))
+  val source = IO(Input(UInt(3.W)))
+  val marker = IO(Input(UInt(40.W)))
+  val enqueued = IO(Output(Bool()))
+  val started = IO(Output(Bool()))
+  val configured = IO(Output(Bool()))
+  val request = IO(Output(Bool()))
+  val address = IO(Output(UInt(40.W)))
+  val bytes = IO(Output(UInt(7.W)))
+  val tag = IO(Output(UInt(3.W)))
+  val written = IO(Output(Bool()))
+  val destination = IO(Output(UInt(13.W)))
+  val plane = IO(Output(Bool()))
+  val data = IO(Output(UInt(64.W)))
+  val live = IO(Output(UInt(8.W)))
+  val busy = IO(Output(Bool()))
+  val landed = IO(Output(UInt(4.W)))
+  val available = IO(Output(UInt(4.W)))
+  val bankState = IO(Output(UInt(8.W)))
+
+  val coreMaxAddrBits = 40
+  val CacheBlockBytes = 32
+  def p(n: Int) = n
+  object s { val addrBits = 14 }
+  class ScalingFactorWriteReq(a: Int, w: Int) extends Bundle {
+    val addr = UInt(a.W)
+    val data = UInt(w.W)
+  }
+  class Get extends Bundle {
+    val source = UInt(3.W)
+    val addr = UInt(40.W)
+    val lg = UInt(3.W)
+  }
+  object gnode {
+    object params { val dataBits = 128 }
+    val a = Wire(Decoupled(new Get))
+    val d = Wire(Decoupled(new Bundle {
+      val source = UInt(3.W)
+      val data = UInt(params.dataBits.W)
+    }))
+  }
+  object gedge {
+    def Get(fromSource: UInt, toAddress: UInt, lgSize: UInt) = {
+      val q = Wire(new Get)
+      q.source := fromSource
+      q.addr := toAddress
+      q.lg := lgSize
+      (true.B, q)
+    }
+  }
+  gnode.a.ready := getReady
+  gnode.d.valid := beat
+  gnode.d.bits.source := source
+  gnode.d.bits.data := Cat((marker + 8.U).pad(64), marker.pad(64))
+
+  object outer {
+// cluster Controller 147-147
+// standalone Controller 120-120
+  }
+// cluster Controller 550-553 557-724
+// standalone Controller 386-391 394-394 396-396 401-579
+
+  object unrolled_cmd {
+    val valid = command
+    object bits { object cmd { val rs1 = first; val rs2 = second } }
+  }
+  val scale_loader_start = Some(start)
+  start.bits := 0.U.asTypeOf(start.bits)
+// cluster Controller 1689-1698
+// standalone Controller 1820-1829
+// standalone-inputs
+  w_out.ready := putReady
+  act_out.ready := putReady
+
+  val use_mx_scaling = true
+  val CONFIG_SCALE_MEM = 0.U
+  val functs = Seq(CONFIG_SCALE_MEM)
+  val cfg_ok = true.B
+  val halves_only, mesh_completing, matmul_in_progress = false.B
+  val pending_completed_rob_ids = Seq(new { val valid = false.B })
+  val rs1s = Seq(configA)
+  val rs2s = Seq(configB)
+  object io {
+    val mx = Some(new {
+      val scale_cfg = scale_cfg_evt
+      val scale_landed = scale_loader_landed
+      val scale_ready = scale_loader_ready
+      val lut_ready = VecInit(Seq.fill(4)(false.B))
+    })
+  }
+// cluster ExecuteController 515-516
+// standalone ExecuteController 590-590 600-600
+  when (!enableCfg) {}
+// cluster ExecuteController 799-809 823-823
+// standalone ExecuteController 887-899 924-924
+  }
+
+  enqueued := start.fire
+  started := start_q.fire
+  configured := scale_cfg_evt.valid
+  request := gnode.a.fire
+  address := gnode.a.bits.addr
+  bytes := 1.U << gnode.a.bits.lg
+  tag := gnode.a.bits.source
+  written := act_out.fire || w_out.fire
+  plane := w_out.fire
+  destination := Mux(sel_r, w_out.bits.addr, act_out.bits.addr)
+  data := Mux(sel_r, w_out.bits.data, act_out.bits.data)
+  live := s_valid.asUInt
+  busy := scale_loader_busy
+  landed := scale_loader_landed.asUInt
+  available := scale_loader_ready.asUInt
+  bankState := hstate.asUInt
+}
+
+object Emit extends App {
+  val fir = _root_.circt.stage.ChiselStage.emitCHIRRTL(new PlaneProbe)
+  java.nio.file.Files.writeString(java.nio.file.Paths.get("PlaneProbe.fir"), fir)
+}

@@ -16,5 +16,5 @@
       "revision": "337e9f249f938a1dff007ddf8a763e5cd4b3aa2b"
     }
   },
-  "availability": "Requires read access to the pinned repositories. Build outputs are generated locally by Tutorial 07."
+  "availability": "The pinned repositories are public. Tutorial 07 builds the outputs locally."
 }

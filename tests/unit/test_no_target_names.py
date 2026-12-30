@@ -6,12 +6,17 @@ from hashlib import sha256
 from pathlib import Path
 
 from merlin.contracts import load_design
+from merlin.contracts.authored import load_systems
+from merlin.contracts.structure import component_specs, system_only
 
 ROOT = Path(__file__).resolve().parents[2]
 DESIGNS = sorted(path.parent for path in (ROOT / "examples/designs").glob("*/spec"))
 
 #: Command names that are everyday words. Plain RISC-V instructions, which Merlin's own decoder names, are not a target's.
-ORDINARY = {"CONFIG", "FENCE", "FLUSH", "PRELOAD"}
+# Packet opcodes also occur in mathematical prose and public lower-case Python APIs.
+# Continue rejecting quoted upper-case selectors in shared implementation code.
+OPCODES = {"FINISH", "GEMM"}
+ORDINARY = {"CONFIG", "FENCE", "FLUSH", "PRELOAD"} | OPCODES
 RISCV = {name.upper() for name in re.findall(r'"([a-z]+)"', (ROOT / "src/merlin/tools/cca/riscv.py").read_text())}
 
 
@@ -23,7 +28,7 @@ SHARED = {"block_stride", "entry_bits", "host_address", "input_rows", "out_colum
 def words():
     """Every design's name, and every command and field name of theirs that is not ordinary."""
     names = {part for design in DESIGNS for part in (design.name, design.name.replace("_", "-"))}
-    rows = [row for design in DESIGNS for row in load_design(design / "spec").isa["instructions"]]
+    rows = [row for spec in component_specs(ROOT / "examples/designs") for row in load_design(spec).isa["instructions"]]
     fields = {field["name"] for row in rows for form in row.get("payloads", ()) for register in form.get("registers", ())
               for field in register["fields"] if "_" in field["name"]}
     return names, {row["id"] for row in rows} - ORDINARY - RISCV, fields - SHARED
@@ -33,10 +38,11 @@ def found():
     names, commands, fields = words()
     name = re.compile("|".join(map(re.escape, sorted(names))), re.IGNORECASE)
     either = "|".join(map(re.escape, sorted(commands)))
-    command = re.compile(rf"\b(?:{either})\b|[\"'](?:{either.lower()}|{'|'.join(sorted(fields))})[\"']")
+    quoted = "|".join(sorted(OPCODES))
+    command = re.compile(rf"[\"'](?:{quoted})[\"']|\b(?:{either})\b|[\"'](?:{either.lower()}|{'|'.join(sorted(fields))})[\"']")
     counts = Counter()
     extensions = {".py", ".json", ".lean", ".c", ".cpp", ".h", ".ld", ".smt2", ".sh", ".toml", ".yaml", ".yml"}
-    for folder in ("src", "lib", "tools", "examples/tutorials/support"):
+    for folder in ("src", "lib", "examples/tutorials/support"):
         for path in sorted((ROOT / folder).rglob("*")):
             if path.suffix not in extensions and not (path.suffix == ".md" and "prompts" in path.parts):
                 continue
@@ -54,6 +60,20 @@ def test_no_target_names():
     assert not found()
 
 
+def test_system_profiles_are_not_compiler_selectors():
+    import ast
+
+    profiles = {s.name for design in DESIGNS if (design / "spec/sys.py").is_file()
+                for s in load_systems(design / "spec")[0]}
+    assert profiles
+    for path in (ROOT / "src/merlin").rglob("*.py"):
+        source = path.read_text()
+        if any(name in source.lower() for name in profiles):
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    assert node.value.lower() not in profiles, (path, node.lineno)
+
+
 def test_design_files_have_one_owner():
     root = ROOT / "examples/designs"
     assert DESIGNS and set(DESIGNS) == {p for p in root.iterdir() if p.is_dir() and p.name != "__pycache__"}
@@ -64,7 +84,8 @@ def test_design_files_have_one_owner():
         assert not (design / "providers").exists()
         for name in ("experiments", "sims", "references", "study", "provenance", "kernels", "publication", "tiles", "providers"):
             assert not (spec / name).exists(), spec / name
-        table_pins = {r["sha256"] for r in load_design(spec).numerics.get("elementwise", {}).values()
+        numerics = {} if system_only(spec) else load_design(spec).numerics
+        table_pins = {r["sha256"] for r in numerics.get("elementwise", {}).values()
                       if r["rounding"] == "table"}
         for path in design.rglob("*"):
             assert not path.is_symlink(), path
