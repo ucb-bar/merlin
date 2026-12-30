@@ -327,6 +327,7 @@ def _program(text, design, destination, recipe, arguments, goldens, run_image, *
     from merlin.oot.placement import PlacedProgram
     from merlin.oot.repository.dispatch_checks import verify_image_graph
     from merlin.runtime.device_image import link_runtime_calls
+    from merlin.testgen.qualification.panel import evaluate_device
     from merlin.verification import reference
 
     placed = PlacedProgram(text, design)
@@ -336,13 +337,25 @@ def _program(text, design, destination, recipe, arguments, goldens, run_image, *
     graph, slices, hosts = placed.image_graph(selection)
     runs, bindings = {}, {}
 
+    def check_words(actual, expected, label):
+        if any(x.dtype != y.dtype or x.shape != y.shape or x.tobytes() != y.tobytes()
+               for x, y in zip(actual, expected, strict=True)):
+            raise ValueError(f"the image graph differs from the {label}")
+
+    expected_graph, checks = evaluate_device(design, placed.module, arguments, propagate=True)
+    for row in checks:
+        if not row["ok"]:
+            raise ValueError(f"{row['mapping']} exceeds the declared device error at {row['sites']}")
+    captured = reference.evaluate(placed.module, arguments) if checks else expected_graph
+    check_words(captured, goldens, "quantized PyTorch capture")
+
     def call(op, env):
         symbol = op.callee.root_reference.data
         inputs = [env[id(operand)] for operand in op.operands]
         if symbol in hosts:
             return reference.evaluate(ir.parse(hosts[symbol]), inputs)
         source = slices[symbol]
-        expected = reference.evaluate(ir.parse(source), inputs)
+        expected, _ = evaluate_device(design, ir.parse(source), inputs, propagate=True)
         folder = destination / symbol
         folder.mkdir()
         run = run_image(source, folder, recipe, inputs, expected)
@@ -356,16 +369,15 @@ def _program(text, design, destination, recipe, arguments, goldens, run_image, *
 
     module = ir.parse(graph)
     actual = reference.evaluate(module, arguments, evaluate_bound=call)
-    if any(x.dtype != y.dtype or x.shape != y.shape or x.tobytes() != y.tobytes()
-           for x, y in zip(actual, goldens, strict=True)):
-        raise ValueError("the image graph differs from the quantized PyTorch capture")
+    check_words(actual, expected_graph, "placed device computation")
     linked = destination / "linked.mlir"
     link_runtime_calls(module, bindings, linked, design=design)
     assembly = verify_image_graph(text, selection, linked, design=design, program=placed)
     write_pretty_json(destination / "assembly.json", assembly)
     return {"passed": True, "summary": f"{len(runs)} exact images, {len(hosts)} untimed host regions",
             "cycles": sum(row["cycles"] for row in runs.values()), "timing_scope": "device",
-            "dispatches": len(placed.dispatches), "host_regions": len(hosts), "images": runs}
+            "dispatches": len(placed.dispatches), "host_regions": len(hosts), "images": runs,
+            "device_arithmetic": checks}
 
 
 def result_record(panel, adapter, runner_sha256, results, *, interlocked):

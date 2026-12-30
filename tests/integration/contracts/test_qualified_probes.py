@@ -22,12 +22,35 @@ def test_placed_aten_probes(design, tmp_path, monkeypatch):
     programs = json.loads((out / "qualification/programs.json").read_text())
     if design == "atlas":
         assert programs["multiply_chain_32_32"]["chains"]["atlas->host->atlas"] == 1
+        _check_rounded_chain(load_design(spec), out, programs, monkeypatch)
     elif design == "gemmini":
         assert programs["chain_16_16_16"]["chains"]["gemmini->host->gemmini"] == 1
         assert programs["boundary_16_16_16"]["chains"]["host->gemmini->host"] == 1
         window, = programs["window_2_17"]["dispatches"]
         assert (window["mapping"], window["schedule"]) == ("matmul", "direct_convolution")
         assert programs["dot_33_16_34"]["placements"] == {"matmul": 1}
+
+
+def _check_rounded_chain(design, out, programs, monkeypatch):
+    from merlin.compiler.frontend import ir
+    from merlin.oot.grading.image_panel import _program
+    from merlin.testgen.qualification.panel import evaluate_device
+    from merlin.verification.numerical import load_program
+
+    key = "add_chain_32_32"
+    data = load_program(out / "bundle", key, io_only=True)
+    text = (out / "qualification" / programs[key]["directory"] / key / "interface.mlir").read_text()
+    module = ir.parse(text)
+    (source,), _ = evaluate_device(design, module, data.arguments)
+    (rounded,), checks = evaluate_device(design, module, data.arguments, propagate=True)
+    assert source.tobytes() == data.goldens[0].tobytes() != rounded.tobytes()
+    assert len(checks) == 2 and all(check["ok"] for check in checks)
+
+    with pytest.raises(ValueError, match="quantized PyTorch capture"):
+        _program(text, design, out, {}, data.arguments, [rounded], pytest.fail)
+    monkeypatch.setattr("merlin.testgen.qualification.panel.accepted_device_error", lambda *_: 0.0)
+    with pytest.raises(ValueError, match="declared device error"):
+        _program(text, design, out, {}, data.arguments, data.goldens, pytest.fail)
 
 
 def test_compiler_accepting_only_raw_products_does_not_earn_bias_credit(tmp_path, monkeypatch):

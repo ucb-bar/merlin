@@ -173,7 +173,7 @@ def _device_result(design, call, operands):
         lanes = [np.broadcast_to(value, computed.shape).reshape(-1, 1) for value in words]
         result = evaluate(design.numerics, arithmetic | {"operations": [computed.operation]}, lanes, lanes[0].shape)
         return result, (declared["max_rows"], declared["columns"])
-    if call.is_move or call.is_tile or not isinstance(product := call.projections()[0], FloatProduct):
+    if call.is_move or call.is_tile or call.is_region or not isinstance(product := call.projections()[0], FloatProduct):
         return None
     left, right = (np.ascontiguousarray(operands[index]).view(np.uint8) for index in product.operands)
     if product.transposed:
@@ -182,10 +182,12 @@ def _device_result(design, call, operands):
     return np.stack([matrix_product(design, name, *pair) for pair in pairs]), design.software["mappings"][name]["tile"][:2]
 
 
-def _device_arithmetic(design, result, data, dialects):
-    """Compute every placed float computation as the device does it, and compare that with the operations of the program on the
-    same operands. The numbers come from the spec, not from a simulator. A mapping without a limit in app.py has to be exact."""
-    module = reference.parse(result.text, dialects=dialects)
+def evaluate_device(design, module, arguments, *, propagate=False):
+    """Check each float mapping against its body on identical operands.
+
+    Qualification measures each site in isolation. For execution, propagate the
+    spec's rounded result to consumers, including across image boundaries.
+    """
     placed = {call.call: call for call in dispatches(module)}
     rows = []
 
@@ -195,13 +197,15 @@ def _device_arithmetic(design, result, data, dialects):
         if not found:
             return
         (words, tile), wanted, limit = found, results[0], accepted_device_error(design, call.mapping)
-        error = compare_output(words.astype("<u2").view(wanted.dtype).reshape(wanted.shape), wanted, FloatPolicy(), tile)
+        actual = words.astype("<u2").view(wanted.dtype).reshape(wanted.shape)
+        error = compare_output(actual, wanted, FloatPolicy(), tile)
         rows.append({"mapping": call.mapping, "sites": list(call.sites), "maximum": limit, **error,
                      "ok": error["same_nonfinite"] and error.get("tile_rel_l2", 0.0) <= limit})
 
-    layouts = map(WeightLayout.from_record, result.record["normalized"]["weight_layouts"])
-    reference.evaluate(module, bind_layouts(list(layouts), data.arguments), substitute=compute)
-    return rows
+        if propagate:
+            return [actual]
+
+    return reference.evaluate(module, arguments, substitute=compute), rows
 
 
 def _only(product, design, admits):
@@ -233,8 +237,11 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
         if not words or len(words) != len(program.results):
             raise ValueError("bound program lacks a reference check for every output")
         row.update(exact=all(words), outputs=[{"words_equal": ok} for ok in words])
-    if device_arithmetic := _device_arithmetic(
-            design, result, load_program(bundle.path, program.name, io_only=True), bundle.dialects):
+    module = reference.parse(result.text, dialects=bundle.dialects)
+    layouts = map(WeightLayout.from_record, result.record["normalized"]["weight_layouts"])
+    data = load_program(bundle.path, program.name, io_only=True)
+    _, device_arithmetic = evaluate_device(design, module, bind_layouts(list(layouts), data.arguments))
+    if device_arithmetic:
         row["device_arithmetic"] = device_arithmetic
     result.record["bundle"] = None  # The report binds the manifest, independent of the local path.
     write([result], folder, options.get("plan"))
