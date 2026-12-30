@@ -22,6 +22,7 @@ from merlin.oot.grading import probe
 from merlin.oot.grading.run import tally, unmeasured
 from merlin.oot.repository import hooks
 from merlin.oot.repository.manifest import load
+from merlin.oot.repository.quantization import schemes_for
 from merlin.runtime.device_image import emit_image_call, load_image
 from merlin.verification.numerical import load_arguments, load_program
 
@@ -210,6 +211,7 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
     manifest = load(repo)
     if record.get("design_sha256") != design.sha256 or design.name != manifest.target:
         raise ValueError("image panel, compiler and spec name different targets")
+    schemes = schemes_for(repo, design)
     adapter, runner = (Path(path).resolve(strict=True) for path in (adapter, runner))
     if adapter.is_relative_to(repo) or runner.is_relative_to(repo):
         raise ValueError("the checker and runner must belong to the evaluator")
@@ -281,6 +283,8 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
         destination.mkdir()
         try:
             data, recipe = inputs(bundle, program)
+            if problems := hooks.admit_recipe(schemes, recipe):
+                raise hooks.HookRefusal(problems)
             text = interface.read_text()
             if manifest.outlined_dispatches:
                 placed = outlined.adapt_tile_panel(ir.parse(text), design)

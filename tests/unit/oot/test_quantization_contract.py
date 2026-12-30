@@ -21,14 +21,15 @@ def backend(tmp_path):
     from merlin.compiler.interface.tiles import reference_recipe
     from pathlib import Path
 
-    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec")
+    spec = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
+    design = load_design(spec)
     mapping = "mxu1_matmul"
     record = reference_recipe(design, mapping)
     folder = root / "global-opt/quantization"
     schemes = {"schema": SCHEMA, "design_sha256": design.sha256, "contracts": {contract_digest(record): "product"}}
     (folder / "schemes.json").write_text(json.dumps(schemes))
     (folder / "capture.py").write_text("raise AssertionError('candidate code executed')")
-    return SimpleNamespace(root=root, design=design, mapping=mapping)
+    return SimpleNamespace(root=root, spec=spec, design=design, mapping=mapping)
 
 
 def test_only_admitted_recipe_is_used(backend):
@@ -38,6 +39,26 @@ def test_only_admitted_recipe_is_used(backend):
         tile_recipe(root, design, "another")
     with raises(ValueError, contains="numerical contract"):
         tile_recipe(root, design, "mxu0_matmul")
+
+
+def test_preplaced_image_cannot_bypass_recipe_admission(backend, tmp_path):
+    from merlin.common.digest import sha256_file
+    from merlin.compiler.interface.tiles import reference_recipe
+    from merlin.oot.grading.image_panel import grade_cases
+
+    checker = tmp_path / "checker.py"
+    checker.write_text("")
+    runner = tmp_path / "runner"
+    runner.write_bytes(b"pinned runner")
+    panel = tmp_path / "panel.json"
+    pins = {"design_sha256": backend.design.sha256, "runner_sha256": sha256_file(runner)}
+    panel.write_text(json.dumps(pins))
+    recipe = reference_recipe(backend.design, "mxu0_matmul")
+    cases = {"product": (tmp_path / "unread.mlir", tmp_path, "product")}
+    verdict = grade_cases(backend.root, panel, backend.spec, checker, runner, tmp_path / "out",
+                          pins, cases, lambda *_: (None, {"recipe": recipe}))
+    assert not verdict["passed"]
+    assert "numerical contract" in verdict["cases"]["product"]["summary"]
 
 
 def test_multi_design_schemes_admit_only_the_recipes_pinned_to_each_revision(backend):
