@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 UNIT = ROOT / "tests/unit"
 #: Test files that together make every checker in CHECKERS accept schedules.
 SOURCES = [
+    "compiler/pipeline/test_quantized_mean.py",
+    "compiler/pipeline/test_pipeline.py::test_transforms_run_in_plan_order_and_are_checked_each",
     "verification/test_schedule.py", "compiler/schedule/test_rolling_cli.py",
     *(f"compiler/target/test_{name}.py" for name in (
         "dense_products", "compact_dense_bias", "loop_tiling_tails", "panel_tile_loads", "dense_segmented_blocks",
@@ -30,7 +32,6 @@ SOURCES = [
         "completion_streams", "spatial_producer"))]
 #: Catalog entries whose checker gets no planted mistakes here, and why. The list may only shrink.
 NOT_PLANTED = {
-    "layout.propagate": "a pass over whole programs; the pipeline runs the program before and after it",
     "move.split_rows": "test_movement_rows.py breaks its programs and executes them",
     "contract.accumulate": "test_contraction_accumulate.py breaks its programs and executes them",
 }

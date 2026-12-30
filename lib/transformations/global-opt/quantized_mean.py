@@ -122,20 +122,30 @@ def _match(reduce):
     _map(dq, [shape, (), ()], ty, ("arith.mulf", f32, centered, (1, f32)))
     raw, scale, zero = dq.inputs
     _require(raw.type == TensorType(i8, shape) and reduce.input.has_one_use())
+    # Pointwise fusion can move the division inside the byte conversion.
+    # In either representation require the same division before scaling.
     div = _consumer(reduce.results[0])
-    _map(div, [shape[:2], shape[:2]], output, ("arith.divf", f32, (0, f32), (1, f32)))
-    _require(div.inputs[0] is reduce.results[0] and _splat(div.inputs[1]) == window)
-    q = _consumer(div.results[0])
-    _require(q.parent_block() is reduce.parent_block() and div.parent_block() is reduce.parent_block())
-    rounded = ("math.roundeven", f32, ("arith.mulf", f32, (0, f32), (1, f32)))
-    shifted = ("arith.addf", f32, rounded, ("arith.sitofp", f32, (2, i64)))
+    _require(isinstance(div, GenericOp) and div.parent_block() is reduce.parent_block())
+    quotient = ("arith.divf", f32, (0, f32), (1, f32))
+    if len(div.inputs) == 2:
+        _map(div, [shape[:2], shape[:2]], output, quotient)
+        q = _consumer(div.results[0])
+        _require(isinstance(q, GenericOp) and q.parent_block() is reduce.parent_block())
+        _require(len(q.inputs) == 3 and q.inputs[0] is div.results[0])
+        mean, scale_arg = (0, f32), 1
+    else:
+        q = div
+        mean, scale_arg = quotient, 2
+    rounded = ("math.roundeven", f32, ("arith.mulf", f32, mean, (scale_arg, f32)))
+    shifted = ("arith.addf", f32, rounded, ("arith.sitofp", f32, (scale_arg + 1, i64)))
     lower = ("arith.maximumf", f32, shifted, ("constant", f32, -128.0))
     bounded = ("arith.minimumf", f32, lower, ("constant", f32, 127.0))
     finite = ("arith.cmpf", i1, bounded, bounded)
     byte = ("arith.fptosi", i8, ("arith.select", f32, finite, bounded, ("constant", f32, 0.0)))
-    _map(q, [shape[:2], (), ()], TensorType(i8, shape[:2]), byte)
-    _require(q.inputs[0] is div.results[0] and _splat(q.inputs[2]) == 0)
-    inv = q.inputs[1].owner
+    _map(q, [shape[:2]] * scale_arg + [(), ()], TensorType(i8, shape[:2]), byte)
+    _require(div.inputs[0] is reduce.results[0] and _splat(div.inputs[1]) == window)
+    _require(_splat(q.inputs[-1]) == 0)
+    inv = q.inputs[-2].owner
     _map(inv, [()], TensorType(f32, ()), ("arith.divf", f32, ("constant", f32, 1.0), (0, f32)))
     gain = exact_gain(window, _splat(scale), _splat(zero), _splat(inv.inputs[0]))
     _require(gain is not None)

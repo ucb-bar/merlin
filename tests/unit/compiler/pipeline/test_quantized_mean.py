@@ -1,11 +1,16 @@
 """A spatial mean with nonzero input offset and a single signed output grid."""
 
+import json
+
 import numpy as np
 import pytest
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.global_opt.quantized_mean import exact_gain, rewrite_module
+from merlin.compiler.normalize import normalize
 from merlin.compiler.normalize.canonical import eliminate_dead
+from merlin.compiler.pipeline import check
 from merlin.verification import reference
 
 
@@ -95,10 +100,37 @@ def test_spatial_mean_becomes_one_biased_dot():
         np.testing.assert_array_equal(reference.evaluate(program, [x])[0], expected)
 
 
+def test_mean_after_pointwise_fusion(tmp_path):
+    prepared = FrontendProgram.from_prepared_ir("forward", MEAN)
+    normalized = normalize(prepared)
+    assert normalized.rewrites["fuse-pointwise"] == 1
+    module = normalized.module.clone()
+    assert rewrite_module(module)["rewrites"] == 1
+    eliminate_dead(ir.entry_function(module))
+    module.verify()
+
+    # Exercise both saturation and ordinary rounding on the normalized path.
+    x = np.arange(30, dtype=np.int8).reshape(2, 3, 1, 5) - 97
+    x[0, 1, 0, 0] += 4
+    x[1, 1, 0, 0] += 1
+    x[0, 0], x[1, 0] = -128, 127
+    expected = np.rint((x.astype(np.float32) + 128).mean((2, 3))).clip(-128, 127).astype(np.int8)
+    np.testing.assert_array_equal(reference.evaluate(module, [x])[0], expected)
+    np.savez(tmp_path / "inputs.npz", x=x)
+    record = {"name": "forward", "dir": ".", "arguments": [{"source": "inputs.npz", "key": "x"}]}
+    (tmp_path / "bundle.json").write_text(json.dumps({"programs": [record]}))
+    assert check(tmp_path, prepared, normalized, ir.print_generic(module))["ok"]
+
+
 @pytest.mark.parametrize("old,new", [("5.0 :", "6.0 :"), ("-128 : i64", "0 : i64"),
-                                      ("roundeven", "floor"), ("subf %i, %j", "subf %j, %i")])
+                                      ("roundeven", "floor"), ("subf %i, %j", "subf %j, %i"),
+                                      ("divf %a, %b", "divf %b, %a")])
 def test_mean_refuses_changes_to_the_scalar_law(old, new):
-    assert rewrite_module(ir.parse(MEAN.replace(old, new)))["rewrites"] == 0
+    source = MEAN.replace(old, new)
+    assert source != MEAN
+    assert rewrite_module(ir.parse(source))["rewrites"] == 0
+    normalized = normalize(FrontendProgram.from_prepared_ir("forward", source))
+    assert rewrite_module(normalized.module)["rewrites"] == 0
 
 
 def test_possible_rounding_boundary_keeps_float_reduction():
