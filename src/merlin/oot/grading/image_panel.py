@@ -134,15 +134,20 @@ def _check_facts(record, directory):
         raise ValueError("MERLIN_RTL_FACTS must match the RTL facts used to prepare the image panel")
 
 
-def create_panel(design_path, runner, cases, destination, *, facts_sha256=None, programs=False):
-    """Pin the lowering as well for programs with host operations and stored weight layouts."""
-    def options(interface):
-        if not programs:
-            return {}
-        return {"lowering_sha256": sha256_file(Path(interface).with_name("lowering.json"))}
-
-    write_panel(IMAGE_PANEL, design_path, [(name, ir, bundle, program, options(ir)) for name, ir, bundle, program in cases],
-                destination, runner_sha256=sha256_file(runner), **({"facts_sha256": facts_sha256} if facts_sha256 else {}))
+def create_panel(design_path, runner, cases, destination, *, facts_sha256=None, programs=False, split_before=None):
+    """Pin the lowering and any extra image cuts for fixed-placement program comparisons."""
+    rows, cuts = [], dict(split_before or {})
+    for name, interface, bundle, program in cases:
+        options = {}
+        if programs:
+            options["lowering_sha256"] = sha256_file(Path(interface).with_name("lowering.json"))
+            if name in cuts:
+                options["split_before"] = list(cuts.pop(name))
+        rows.append((name, interface, bundle, program, options))
+    if cuts:
+        raise ValueError("image cuts require a selected program case")
+    write_panel(IMAGE_PANEL, design_path, rows, destination, runner_sha256=sha256_file(runner),
+                **({"facts_sha256": facts_sha256} if facts_sha256 else {}))
 
 
 def write_panel(schema, design_path, cases, destination, **metadata):
@@ -280,12 +285,16 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
             if manifest.outlined_dispatches:
                 placed = outlined.adapt_tile_panel(ir.parse(text), design)
                 text = ir.print_generic(placed)
-            lowering = record.get("cases", {}).get(name, {}).get("lowering_sha256")
+            case = record.get("cases", {}).get(name, {})
+            lowering = case.get("lowering_sha256")
+            if "split_before" in case and (not lowering or not isinstance(case["split_before"], list)):
+                raise ValueError("expected a list of image cuts for a checked program")
             if lowering:
                 if not manifest.outlined_dispatches:
                     raise ValueError("program panels require a placed compiler with outlined dispatches")
                 arguments = _bound_inputs(interface, lowering, bundle, program, data.arguments)
-                results[name] = _program(text, design, destination, recipe, arguments, data.goldens, run_image)
+                results[name] = _program(text, design, destination, recipe, arguments, data.goldens, run_image,
+                                         split_before=case.get("split_before", ()))
             else:
                 results[name] = run_image(text, destination, recipe, data.arguments, data.goldens)
         except NotMeasured as exc:
@@ -313,7 +322,7 @@ def _bound_inputs(interface, digest, bundle, name, arguments):
     return bind_layouts([WeightLayout.from_record(row) for row in record["normalized"]["weight_layouts"]], arguments)
 
 
-def _program(text, design, destination, recipe, arguments, goldens, run_image):
+def _program(text, design, destination, recipe, arguments, goldens, run_image, *, split_before=()):
     """Check every image before using its exact oracle bytes. Only the device is timed here."""
     from merlin.oot.placement import PlacedProgram
     from merlin.oot.repository.dispatch_checks import verify_image_graph
@@ -321,7 +330,7 @@ def _program(text, design, destination, recipe, arguments, goldens, run_image):
     from merlin.verification import reference
 
     placed = PlacedProgram(text, design)
-    selection = placed.adjacent_images()
+    selection = placed.adjacent_images(split_before=split_before)
     if not selection:
         raise ValueError("the program has no device dispatch")
     graph, slices, hosts = placed.image_graph(selection)

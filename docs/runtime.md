@@ -188,7 +188,12 @@ placed calls ──► image slices ──► OOT compiler ──► program.bin
 1. `PlacedProgram.image_graph(selection)` groups adjacent calls on one unit.
    Each external SSA value becomes one port in first-use order. The backend
    must admit the physical footprint. `adjacent_images()` selects maximal
-   adjacent calls for a fixed comparison. `native_images(selection)` gives
+   adjacent calls for a fixed comparison. To measure a launch boundary with
+   the same dispatches, pass `split_before=[1]` to start another image at
+   dispatch 1 (zero-based). For a paired benchmark, pin the same cut with
+   `image_panel.create_panel(..., programs=True, split_before={"forward": [1]})`.
+   Host operations and changes of unit always break a run. The panel reports
+   device cycles only. `native_images(selection)` gives
    `compile_host_graph` the same image ports while keeping scalar values
    inside the host function. `bind_group` separately requires connectivity.
 2. `emit_image_call` checks source and design identities and writes a typed

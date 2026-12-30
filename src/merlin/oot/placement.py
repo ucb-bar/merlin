@@ -88,12 +88,16 @@ class PlacedProgram:
         arguments, exported = group_ports([row.call for row in rows])
         return list(dict.fromkeys(arguments)), exported
 
-    def adjacent_images(self) -> dict[tuple[int, ...], str]:
-        """A fixed comparison on maximal same-unit runs. The compiler still has to admit each image."""
+    def adjacent_images(self, *, split_before: Sequence[int] = ()) -> dict[tuple[int, ...], str]:
+        """Group maximal same-unit runs, with optional extra cuts before dispatch indices."""
+        if (any(type(i) is not int or not 0 < i < len(self.dispatches) for i in split_before)
+                or len(set(split_before)) != len(split_before)):
+            raise ValueError("image cuts must be distinct dispatch indices after the first")
+        cuts = set(split_before)
         groups = []
         for index, row in enumerate(self.dispatches):
             previous = self.dispatches[index - 1] if index else None
-            if previous is None or previous.unit != row.unit or row.call.prev_op is not previous.call:
+            if previous is None or previous.unit != row.unit or row.call.prev_op is not previous.call or index in cuts:
                 groups.append([])
             groups[-1].append(index)
         return {tuple(group): f"__merlin_image_{i}" for i, group in enumerate(groups)}
