@@ -2,92 +2,95 @@
 
 from dataclasses import replace
 
-from merlin.contracts.isa.collective import LocalBarrier
 from merlin.contracts.isa.encoding import Padding
-from merlin.contracts.isa.lane_memory import LaneFence, LaneSpace
-from merlin.contracts.isa.lane_ops import MaskOp, WarpOp
+from merlin.contracts.isa.lane_memory import (
+    AccessType,
+    LaneFence,
+    LaneMemory,
+    LaneSpace,
+)
+from merlin.contracts.isa.lane_ops import WarpControl, WarpOp
 from merlin.contracts.isa.rv32 import InstructionCatalog
 
-from .isa_encoding import MuonEncoding
+from .config import CONFIG
+from .isa_encoding import MuonEncoding, imm, offset, rd, rs1, rs2
+
+external = LaneMemory(LaneSpace("global", base=rs1.name, bits=32))
+shared = LaneMemory(LaneSpace("shared", base=rs1.name, bits=32))
+I32 = AccessType.I32
+warp = WarpControl()
+
+# SFUPipe drains pending warps before the L0 cache writes back dirty lines and invalidates clean hits.
+sweep = LaneFence(("global", "shared"), flush=("global",), acquire=("global",), coalesce=True)
 
 
 class MuonISA(InstructionCatalog):
+    configuration = CONFIG
     encoding = MuonEncoding
     padding = Padding()
 
+    class Memory:
+        LW        = rd.write(external.load(rs1 + imm, I32))
+        LW_SHARED = rd.write(shared.load(rs1 + imm, I32))
+        SW        = external.store(rs1 + offset, rs2, I32)
+        SW_SHARED = shared.store(rs1 + offset, rs2, I32)
+
+    class Branches:
+        BEQ   = WarpOp.EQ
+        BNE   = WarpOp.NE
+        BLT   = WarpOp.LT
+        BGE   = WarpOp.GE
+        BLTU  = WarpOp.LTU
+        BGEU  = WarpOp.GEU
+
+        AUIPC = WarpOp.PC_RELATIVE
+        JAL   = WarpOp.JUMP
+        JALR  = WarpOp.INDIRECT
+
+    class Warps:
+        TMC    = warp.activate(rs1)
+        WSPAWN = warp.spawn(rs1, rs2, lanes="all")
+
+        # Split and join use an internal stack. The encoded slots are unused.
+        WARP_SPLIT     = warp.split(rs1)
+        WARP_SPLIT_NOT = warp.split(rs1, invert=True)
+        WARP_JOIN      = warp.join()
+        PRED           = warp.filter(rs1, rs2)
+        PRED_NOT       = warp.filter(rs1, rs2, invert=True)
+
+        # Cyclotron uses tasks 0..7 as barriers. Higher IDs use dependency operands.
+        NU_SYNC_WARPS = warp.barrier(rs1, rs2, id_shift=0, slots=8)
+        READ_TMASK    = WarpOp.ACTIVE
+
+    class Fences:
+        FENCE_RW     = sweep
+        FENCE_I      = replace(sweep, invalidate_fetch=True)
+        FENCE_SHARED = LaneFence(("shared",))
+
     def __init__(self) -> None:
         super().__init__()
-        self.arithmetic()
-        self.memory()
-        self.branches()
-        self.warp_control()
-        self.fences()
-
-    def arithmetic(self) -> None:
         enc = self.encoding
         self.lane_arithmetic(enc, multiply=enc.multiply)
-        fp = self.family(enc.fp, note="Binary32, round to nearest even, integer registers.")
-        fp("FADD_S", "Add.")
-        fp("FSUB_S", "Subtract.")
-        fp("FMUL_S", "Multiply.")
-        fused = self.family(enc.fused)
-        fused("FMADD_S", "Binary32 product plus addend, rounded once to nearest even.")
-        fused("FMADD_S_DYN", "Binary32 fused multiply-add with rounding selected by frm.")
-
-    def memory(self) -> None:
-        enc = self.encoding
-        load, store = self.family(enc.load), self.family(enc.store)
-        external = LaneSpace("global", base="rs1", bits=32)
-        shared = LaneSpace("shared", base="rs1", bits=32)
-        load("LW", external.load(4))
-        load("LW_SHARED", shared.load(4))
-        store("SW", external.store(4))
-        store("SW_SHARED", shared.store(4))
-
-    def branches(self) -> None:
-        enc = self.encoding
-        branch = self.family(enc.branch)
-        branch("BEQ", WarpOp.EQ)
-        branch("BNE", WarpOp.NE)
-        branch("BLT", WarpOp.LT)
-        branch("BGE", WarpOp.GE)
-        branch("BLTU", WarpOp.LTU)
-        branch("BGEU", WarpOp.GEU)
-        self.family(enc.relative)("AUIPC", WarpOp.PC_RELATIVE)
-        self.family(enc.jump)("JAL", WarpOp.JUMP)
-        self.family(enc.indirect)("JALR", WarpOp.INDIRECT)
-
-    def warp_control(self) -> None:
-        enc = self.encoding
-        control = self.family(enc.control)
-        control("TMC", MaskOp.SET, operands=enc.one)
-        control("WSPAWN", "Spawn warps at the supplied entry.", operands=enc.two)
-        split = self.family(enc.split)
-        split("WARP_SPLIT", MaskOp.SPLIT)
-        split("WARP_SPLIT_NOT", MaskOp.SPLIT_NOT)
-        control("WARP_JOIN", MaskOp.JOIN, operands=enc.join)
-        pred = self.family(enc.pred)
-        pred("PRED", MaskOp.FILTER)
-        pred("PRED_NOT", MaskOp.FILTER_NOT)
-        # Cyclotron uses tasks 0..7 as barriers. Higher IDs use dependency operands.
-        self.family(enc.sync)("NU_SYNC_WARPS", LocalBarrier("rs1", "rs2", id_shift=0, slots=8))
-        self.family(enc.status)("READ_TMASK", WarpOp.ACTIVE)
-
-    def fences(self) -> None:
-        enc = self.encoding
-        fence = self.family(enc.fences)
-        # SFUPipe snapshots pending warps. The L0 data cache sweeps all valid
-        # lines with M_FLUSH, writing back dirty data and invalidating clean hits.
-        sweep = LaneFence(("global", "shared"), flush=("global",), acquire=("global",), coalesce=True)
-        fence("FENCE_RW", sweep)
-        fence("FENCE_I", replace(sweep, invalidate_fetch=True))
-        fence("FENCE_SHARED", LaneFence(("shared",)))
+        self.family(
+            enc.fp, note="Binary32, round to nearest even, integer registers.",
+            FADD_S="Add.", FSUB_S="Subtract.", FMUL_S="Multiply.",
+        )
+        self.family(
+            enc.fused,
+            FMADD_S="Binary32 product plus addend, rounded once to nearest even.",
+            FMADD_S_DYN="Binary32 fused multiply-add with rounding selected by frm.",
+        )
+        self.equations(self.Memory, enc.load, enc.store)
+        self.equations(self.Branches, enc.branch, enc.relative, enc.jump, enc.indirect)
+        self.equations(self.Warps, enc.control, enc.split, enc.join, enc.pred, enc.sync, enc.status)
+        self.equations(self.Fences, enc.fences)
 
 
 CATALOG = MuonISA()
 ISA = CATALOG.build()
 UNRESOLVED = (
     "The data sweep assumes the hardware L0 cache. Cyclotron memory only acknowledges the request.",
+    "WSPAWN covers a fresh prefix from warp zero. Warp reuse and concurrent launches remain open.",
     "Legacy BAR is unavailable. Only synchronous warp tasks with a discarded job ID are modeled.",
     "Dynamic rounding, floating flags, other precision modes and optional instruction families remain open.",
 )

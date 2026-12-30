@@ -1,33 +1,43 @@
-"""Canonical RV32 warp-control forms from vx_intrinsics.h and VX_decode.sv."""
+"""RV32 integer words with the Vortex warp-control extension."""
 
 from merlin.contracts.isa.fields import bits
-from merlin.contracts.isa.rv32 import RV32I, Commands, Match, RV32Arithmetic, signed
+from merlin.contracts.isa.rv32 import RV32I, InstructionForm, RV32Arithmetic, signed
+
+rd, rs1, rs2 = RV32I.rd, RV32I.rs1, RV32I.rs2
+imm = signed("offset", RV32I.imm)
+offset = signed("offset", *RV32I.store_bits)
+
+CUSTOM_0 = 0x0B
+f3, f7 = RV32I.funct3, RV32I.funct7
 
 
 class VortexEncoding(RV32Arithmetic):
+    # Register and immediate ALU instructions use the standard RV32I layout.
+    multiply = RV32I.alu.table(MUL=(0, 1))
+
+    # Loads and stores use the I and S displacements respectively.
+    I_TYPE = RV32I.load_word.with_operands(rd, rs1, imm)
+    S_TYPE = RV32I.store_word.with_operands(rs1, rs2, offset)
+    load  = I_TYPE.select(LB=0, LH=1, LW=2, LBU=4, LHU=5)
+    store = S_TYPE.select(SB=0, SH=1, SW=2)
+
     predecessor = bits("predecessor", 27, 24)
     successor = bits("successor", 23, 20)
-    fence = Commands.by(RV32I.custom(0x0F, predecessor, successor, selectors=(RV32I.funct3,)), "funct3", FENCE=0)
-    multiply = Commands.cases(RV32I.alu, MUL=Match(funct3=0, funct7=1))
-    load = Commands.by(
-        RV32I.load_word.with_operands(RV32I.rd, RV32I.rs1, signed("offset", RV32I.imm)),
-        "funct3", LB=0, LH=1, LW=2, LBU=4, LHU=5,
-    )
-    store = Commands.by(
-        RV32I.store_word.with_operands(RV32I.rs1, RV32I.rs2, signed("offset", *RV32I.store_bits)),
-        "funct3", SB=0, SH=1, SW=2,
-    )
-    control = Commands.by(RV32I.custom(0x0B, selectors=(RV32I.funct3, RV32I.funct7), fixed={"funct7": 0}),
-                          "funct3", TMC=0, WSPAWN=1, WARP_JOIN=3, BAR=4)
-    one = (RV32I.rs1,)
-    two = (RV32I.rs1, RV32I.rs2)
+    ORDER = RV32I.fence.with_operands(predecessor, successor)
+    fence = ORDER.select(FENCE=0)
 
-    # Inversion occupies a vacant register field. It never reads register x1.
-    split = Commands.by(RV32I.custom(
-        0x0B, RV32I.rd, RV32I.rs1, selectors=(RV32I.funct3, RV32I.funct7, bits("invert", 24, 20)),
-        fixed={"funct3": 2, "funct7": 0},
-    ), "invert", WARP_SPLIT=0, WARP_SPLIT_NOT=1)
-    pred = Commands.by(RV32I.custom(
-        0x0B, RV32I.rs1, RV32I.rs2, selectors=(RV32I.funct3, RV32I.funct7, bits("invert", 11, 7)),
-        fixed={"funct3": 5, "funct7": 0},
-    ), "invert", PRED=0, PRED_NOT=1)
+    # VX_decode.sv selects warp operations with funct3 and requires funct7 = 0.
+    WARP = InstructionForm(CUSTOM_0, selectors=(f3, f7))
+    control = WARP.select(
+        funct7=0,
+        TMC       = 0,
+        WSPAWN    = 1,
+        WARP_JOIN = 3,
+        BAR       = 4,
+    )
+
+    # Inversion occupies the unused rs2 slot for split and the rd slot for predication.
+    SPLIT     = InstructionForm(CUSTOM_0, (rd, rs1),  (f3, f7, bits("invert", 24, 20)))
+    PREDICATE = InstructionForm(CUSTOM_0, (rs1, rs2), (f3, f7, bits("invert", 11, 7)))
+    split = SPLIT.select(funct3=2, funct7=0, WARP_SPLIT=0, WARP_SPLIT_NOT=1)
+    pred = PREDICATE.select(funct3=5, funct7=0, PRED=0, PRED_NOT=1)

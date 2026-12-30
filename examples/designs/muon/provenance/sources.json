@@ -28,6 +28,7 @@
       "revision": "ff8562622c7aa3491816e10a74e10be69a9c58bc",
       "sha256": {
         "chipyard/RadianceConfigs.scala": "1a1c854b8789959f03dd107a2c50f3d04e97eb2342e9c68c3569f74a216fab78",
+        "src/main/scala/radiance/muon/Collector.scala": "5e0b3cb89b00a6ba8c19f5bbbfc3e0849ed6847d7a5799c29c40cc6f753860ed",
         "src/main/scala/radiance/muon/Decode.scala": "ca0af8726250346668dd72c647b894213407f041c3e2bdfbcee6736748fe82d0",
         "src/main/scala/radiance/muon/MuonCore.scala": "52b65c3744206379322bb53a3f876e40d72706048623dfa762f4e26d66dff007",
         "src/main/scala/radiance/muon/WarpScheduler.scala": "ce2ab802ca605516f57a4f99fe258b9f7daf2f6daac745bbf87e7ad918d88093",

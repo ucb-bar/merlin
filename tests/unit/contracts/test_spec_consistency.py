@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from examples.designs.atlas.spec.config import AtlasConfig
 from examples.designs.muon.spec.config import MuonConfig
 from examples.designs.rvv.spec.config import RvvConfig
 from examples.designs.vortex.spec.config import VortexConfig
@@ -13,6 +14,9 @@ from merlin.contracts.structure import component_specs
 
 
 @pytest.mark.parametrize(("make", "reason"), [
+    (lambda: AtlasConfig(mreg_banks=64), "two registers"),
+    (lambda: AtlasConfig(inner_product_cuts=(1, 1)), "pipeline cuts"),
+    (lambda: AtlasConfig(inner_product_cuts=(4,)), "pipeline cuts"),
     (lambda: RvvConfig(vl=0), "vl"),
     (lambda: RvvConfig(sew=24), "active slice"),
     (lambda: MuonConfig(threads=True), "threads"),
@@ -52,8 +56,12 @@ def test_fresh_catalog_includes_cross_family_rules():
     ("isa", "encoding = RvvEncoding", "encoding = object", "bind encoding"),
     ("isa", "CATALOG = RvvISA()", "local = RvvISA()\nCATALOG = local", "construct CATALOG"),
     ("nums", "def numerics()", "def numerics(width: int)", "callable numerics"),
-    ("sw", "def dataflow(", "def edges(", "expected def dataflow"),
-    ("sw", "def storage(", "def helper(self) -> None: pass\n\n    def storage(", "in order"),
+    ("sw", "def lanes(", "async def helper(self) -> None: pass\n\n    def lanes(", "asynchronous"),
+    ("sw", "port = DirectPort(", "port = object(", "expected port = DirectPort"),
+    ("sw", "def lanes(", "def storage(", "supplies storage"),
+    ("sw", "def lanes(", "def execution(", "supplies execution"),
+    ("sw", "def lanes(", "def edges(", "expected def lanes"),
+    ("sw", "def lanes(", "def helper(self) -> None: pass\n\n    def lanes(", "in order"),
     ("app", "def application()", "def application(*, extra: int)", "callable application"),
     ("sys", "def systems(", "def untyped(x): pass\n\ndef systems(", "untyped"),
     ("sys", "design: Design", "x: Design", "systems parameter"),

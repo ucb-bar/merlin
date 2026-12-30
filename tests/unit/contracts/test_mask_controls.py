@@ -16,8 +16,12 @@ from merlin.verification.warp_control import WarpTrace
 def test_compute_split_conditional_writeback_and_resume(target, first, leader, distance):
     design = load_design(f"examples/designs/{target}/spec")
     evidence = qualify_masks(design)
-    assert len(evidence) == (17 if target == "muon" else 7)
+    assert len(evidence) == (18 if target == "muon" else 8)
     assert all(case["status"] == "checked_cpu" and not case["device_executed"] for case in evidence.values())
+    one, full = evidence["WSPAWN"]["examples"]
+    assert one["masks"] == [1]
+    assert full["masks"] == ([1] + [0xFFFF] * 7 if target == "muon" else [1] * 4)
+    assert full["entry"] == distance * 4
     cpu = LaneRegisters(design)
     width = cpu.warp.width
     bank = "scalar_register"
@@ -163,3 +167,36 @@ def test_byte_relative_address_wraps_only_in_active_lanes():
         assert step.after == 3 and step.redirect is None
     assert ("scalar_register", 0) not in cpu.registers
     assert cpu.registers["scalar_register", 1] == (0xFFFFFFFF,) * 2 + (5,) * 14
+
+def test_fresh_warp_launch_uses_declared_ports_and_limit():
+    from merlin.verification.warp_block import WarpBlock
+
+    design = load_design("examples/designs/vortex/spec")
+    mode = next(m for m in design.isa["instructions"] if m["id"] == "WSPAWN")
+    mode["id"] = "START_WORKERS"
+    block = WarpBlock(design, (9,))
+    cpu = block.warps[0].cpu
+    word = encode(cpu.modes, "START_WORKERS", {"rs1": 7, "rs2": 4})
+    cpu.registers["scalar_register", 4] = (0, None, None, 0x1000)
+    for count in (0, 5):
+        cpu.registers["scalar_register", 7] = (1, None, None, count)
+        with pytest.raises(ValueError, match="occupancy"):
+            block.spawn(word)
+        assert block.masks == (9,)
+    cpu.registers["scalar_register", 7] = (1, None, None, 3)
+    start = block.spawn(word)
+    assert (start.entry, start.children, block.masks) == (0x1000, (1, 2), (9, 1, 1))
+    assert not block.warps[1].cpu.registers
+    add = encode(cpu.modes, "ADD", {"rd": 1, "rs1": 0, "rs2": 0})
+    with pytest.raises(ValueError, match="entry PC"):
+        block.issue(1, add, 0)
+    block.issue(1, add, start.entry)
+    block.issue(1, add, start.entry + 4)
+    with pytest.raises(ValueError, match="initial warp"):
+        block.spawn(word)
+
+    single = WarpBlock(design, (1,))
+    single.warps[0].cpu.registers.update(cpu.registers)
+    assert not single.spawn(word).children
+    with pytest.raises(ValueError, match="initial warp"):
+        single.spawn(word)

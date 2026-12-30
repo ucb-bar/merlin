@@ -20,7 +20,9 @@ SPEC = Path(sw.__file__).parent
 def test_active_slice_and_incremental_work(tmp_path: Path) -> None:
     design = load_design(write_design(_load_bundled(SPEC), tmp_path / "snapshot"))
     base, one, two = (load_systems(SPEC.parents[1] / name / "spec")[0][0] for name in ("saturn", "kodiak", "iris"))
-    vector, product = nums.arithmetic(config.CONFIG)[0], one.component("matrix").equations[0]
+    cfg = config.CONFIG
+    vector = nums.RvvMath.lanes(vl=cfg.vl, sew=cfg.sew)[0]
+    product = one.component("matrix").equations[0]
     assert one.candidates(vector) == ("compute0", "compute1")
     assert two.candidates(vector) == ("hart0", "hart1", "hart2")
     assert two.candidates(vector, product) == ("hart0", "hart1")
@@ -109,7 +111,8 @@ def test_selected_mode_filters_only_incompatible_indexed_equations() -> None:
     definitions: list[Design] = []
     (base, rtl), _ = load_systems(SPEC.parents[1] / "saturn/spec", components=definitions)
     unit = rtl.component("vector")
-    eq = nums.arithmetic(config.CONFIG)[0]
+    cfg = config.CONFIG
+    eq = nums.RvvMath.lanes(vl=cfg.vl, sew=cfg.sew)[0]
     for group in (1, Fraction(1, 4), 4):
         chosen = unit.vector_mode("vector", register_bits=256, element_bits=8, active=8, group=group, dlen=128)
         mode = dict(chosen.modes)["vector"]
@@ -138,6 +141,17 @@ def test_datapath_and_group_are_typed_geometry() -> None:
     (_, rtl), _ = load_systems(SPEC.parents[1] / "saturn/spec")
     unit = rtl.component("vector")
     assert dict(unit.modes)["vector"].dlen == 128
+    family = dict(unit.families)["vector"]
+    simple = Component("test", ("sum",), (), families=(("lanes", family),), unresolved=("example",))
+    with pytest.raises(ValueError, match="first vector selection"):
+        simple.vector_mode(dlen=64)
+    selected = simple.vector_mode(register_bits=128, element_bits=16, active=0, group=2, dlen=64)
+    assert selected.vector_mode(active=4) == simple.vector_mode(
+        "lanes", register_bits=128, element_bits=16, active=4, group=2, dlen=64,
+    )
+    assert dict(selected.vector_mode(dlen=None).modes)["lanes"].dlen is None
+    with pytest.raises(ValueError, match="unambiguous"):
+        replace(selected, families=(("lanes", family), ("peer", family))).vector_mode(active=1)
     for dlen in (0, True, 3, 4, 24, 512):
         with pytest.raises(ValueError, match="datapath"):
             unit.vector_mode("vector", element_bits=8, active=8, register_bits=256, dlen=dlen)

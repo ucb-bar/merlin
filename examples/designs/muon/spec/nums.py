@@ -2,15 +2,13 @@
 
 from merlin.contracts.indexed import Axis, Equation, Tensor, fma, lane_arithmetic
 from merlin.contracts.numerics import numerical_contract
-from merlin.contracts.numerics.arithmetic import signed
-from merlin.contracts.numerics.declarations import BinaryFloat
+from merlin.contracts.numerics.declarations import Float
+from merlin.contracts.numerics.integer import Int, ThreadMath
 from merlin.contracts.views import Numerics
 
 from .config import MuonConfig
 
-
-def integer(cfg: MuonConfig) -> tuple[Equation, Equation, Equation]:
-    return lane_arithmetic(Axis("thread", cfg.threads), "int32", policy="wrap")
+WORDS = ThreadMath(word=Int(32))
 
 
 def floating(cfg: MuonConfig) -> tuple[Equation, Equation, Equation]:
@@ -25,6 +23,6 @@ def multiply_add(cfg: MuonConfig, *, dynamic: bool) -> Equation:
 
 def numerics() -> Numerics:
     return numerical_contract(
-        "muon", formats={"int32": signed(32), "float32": BinaryFloat("float32", 8, 23, 127)},
+        "muon", formats={**WORDS.formats(), "float32": Float(e=8, m=23, name="float32")},
         unresolved=("Dynamic FMA needs the live rounding mode. No reduction order is assumed.",),
     )

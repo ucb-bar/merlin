@@ -1,15 +1,6 @@
 """One SIMT engine. SIMD width and logical thread count are independent."""
 
-from merlin.contracts.architecture import (
-    Architecture,
-    Compute,
-    DirectPort,
-    Execution,
-    Interface,
-    Storage,
-    Transfers,
-)
-from merlin.contracts.dataflow import Dataflow, Engine, dataflow
+from merlin.contracts.architecture import DirectPort, LaneArchitecture, Lanes
 from merlin.contracts.hardware.divergence import (
     BlockLimits,
     LanePredicate,
@@ -17,37 +8,24 @@ from merlin.contracts.hardware.divergence import (
     Warp,
 )
 from merlin.contracts.hardware.lanes import SIMD
-from merlin.contracts.kernels import Kernel
 
 from .config import VortexConfig
 from .isa import VortexISA
-from .nums import arithmetic
+from .nums import WORDS
 
 
-class VortexSoftware(Architecture[VortexConfig, VortexISA]):
+class VortexSoftware(LaneArchitecture[VortexConfig, VortexISA]):
     name = "vortex"
     unresolved = ("Operand views describe distinct registers of one warp. Issue rate and arbitration are unknown.",)
+    port = DirectPort(registers="scalar_register")
 
-    def storage(self) -> Storage:
-        return Storage.registers(self.engines.indexed, bits=32)
-
-    def compute(self) -> Compute:
-        return Compute(indexed=Kernel.words(self.isa, arithmetic(self.cfg)))
-
-    def dataflow(self) -> Dataflow:
+    def lanes(self) -> Lanes:
         cfg = self.cfg
-        pool = SharedPool(cfg.shared_bytes, alignment=cfg.shared_alignment)
-        limits = BlockLimits(cfg.warps, cfg.barrier_slots, max_participants=cfg.warps, shared=pool)
-        threads = Warp(cfg.threads, cfg.stack_depth, first="smaller", leader="last", simd=SIMD(cfg.lanes),
-                       selection=LanePredicate(bit=0, fallback=True), block=limits)
-        unit = Engine("threads", tuple(k.name for k in self.engines.indexed)).on(threads)
-        return dataflow(unit.feeds(unit))
-
-    def transfers(self) -> Transfers:
-        return Transfers(())
-
-    def execution(self) -> Execution:
-        return Execution({})
-
-    def interface(self) -> Interface:
-        return DirectPort(registers="scalar_register")
+        shared = SharedPool(cfg.shared_bytes, alignment=cfg.shared_alignment)
+        block = BlockLimits(cfg.warps, cfg.barrier_slots, max_participants=cfg.warps, shared=shared)
+        warp = Warp(
+            cfg.threads, cfg.stack_depth, block=block,
+            simd=SIMD(cfg.lanes), selection=LanePredicate(bit=0, fallback=True),
+            first="smaller", leader="last",
+        )
+        return Lanes("threads", warp, bits=WORDS.word.bits, words=WORDS.threads(warp.width), feedback=True)

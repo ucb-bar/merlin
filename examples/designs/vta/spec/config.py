@@ -1,8 +1,8 @@
 """Xilinx datapath with the tile and buffer geometry of config/vta_config.json."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
-from merlin.contracts.hardware.configuration import Dimensions, configuration_record
+from merlin.contracts.hardware.configuration import Dimensions
 from merlin.contracts.views import Configuration
 
 
@@ -43,7 +43,7 @@ UOP, ACC, INPUT, WEIGHT = CONFIG.index_widths()
 
 
 def configuration(cfg: VtaConfig) -> Configuration:
-    return configuration_record(
-        "vta", parameters=asdict(cfg), xlen=32,
+    return cfg.configuration(
+        "vta", xlen=32,
         unresolved=("Physical queue implementation and clock timing require the selected bitstream.",),
     )
