@@ -5,11 +5,14 @@ from pathlib import Path
 
 import pytest
 
+from merlin.compiler.lower.checks import check_schedules
 from merlin.compiler.schedule.commands.ir import Const
 from merlin.compiler.target.common.contraction.slots import plan, rotate_slots
-from merlin.compiler.target.common.loops.scf_commands import print_schedules, read_schedules
+from merlin.compiler.target.common.loops.scf_commands import (
+    print_schedules,
+    read_schedules,
+)
 from merlin.contracts import load_design
-from merlin.compiler.lower.checks import check_schedules
 from merlin.verification.schedule import ScheduleError
 
 ATLAS = load_design(Path(__file__).resolve().parents[3] / "examples" / "designs" / "atlas" / "spec")
@@ -90,3 +93,79 @@ def test_profile_measures_whole_register_payloads(unit):
         transfer = result["tensor_payloads"][tensor.name]
         assert transfer["direction"] == ("load" if tensor.access == "read" else "store")
         assert transfer["bytes"] >= tensor.nbytes
+
+
+def test_traversal_must_preserve_each_output_reduction():
+    from merlin.contracts.dialects.virtual import evaluate_virtual_tile
+
+    names = tuple(SCHEDULES)
+    x = bytes((0x38, 0x18, 0x18)) + bytes(1021)
+    results = [evaluate_virtual_tile(ATLAS, name, x, x) for name in names]
+    assert [int.from_bytes(y[:2], "little") for y in results] == [0x3f80, 0x3f81]
+    versions = [print_schedules({"p": plan((32, 32, 32), ATLAS, name)}) for name in names]
+    with pytest.raises(ScheduleError, match="numerical contract of an output tile"):
+        check_schedules(*versions, ATLAS)
+
+    def mixed(left, right):
+        schedule = plan((64, 32, 32), ATLAS, names[0])
+        index = 0
+        body = []
+        for call in schedule.body:
+            if call.unit is not None:
+                call = replace(call, unit=(left, right)[index])
+            body.append(call)
+            index += int(call.instr == "readout")
+        return print_schedules({"p": replace(schedule, body=tuple(body))})
+
+    forward, reverse = mixed(*names), mixed(*reversed(names))
+    first, second = [check_schedules(None, s, ATLAS)["p"]["arithmetic"] for s in (forward, reverse)]
+    assert first["contracts"] == second["contracts"]
+    assert first["placement_sha256"] != second["placement_sha256"]
+    with pytest.raises(ScheduleError, match="numerical contract"):
+        check_schedules(forward, reverse, ATLAS)
+
+
+@pytest.mark.parametrize("arg,dtype", [(0, "i8"), (1, "i8"), (2, "i16")])
+def test_a_schedule_cannot_relabel_equal_sized_operands(arg, dtype):
+    schedule = next(iter(SCHEDULES.values()))
+    args = list(schedule.args)
+    args[arg] = replace(args[arg], dtype=dtype)
+    with pytest.raises(ScheduleError, match="requires fp8 operands and a bf16 result"):
+        check(replace(schedule, args=tuple(args)))
+
+
+@pytest.mark.parametrize("index,original,direction", [(0, 7, "write"), (1, 6, "read")])
+def test_register_rename_checks_interleaved_bank(index, original, direction):
+    from merlin.compiler.target.common.contraction.slots import SlotsRefused, cycles
+
+    source = SCHEDULES[f"mxu{index}_matmul"]
+
+    def rename(reg):
+        result = source
+        for i, call in enumerate(result.body):
+            if dict(call.args).get("register") == Const(original):
+                result = changed(result, i, register=reg)
+        return result
+
+    with pytest.raises(ScheduleError, match=f"bank 9 {direction} port"):
+        check(rename(41))
+    with pytest.raises(SlotsRefused, match="before cycle"):
+        cycles(rename(41), ATLAS)
+    assert check(rename(45)) == check(source)
+
+
+def test_port_claims_depend_on_actual_bank_geometry():
+    from copy import deepcopy
+
+    design = deepcopy(ATLAS)
+    ports = design.software["programming"]["row_ports"]
+    ports["banks"] = 64
+    with pytest.raises(ValueError, match="disagree"):
+        design.validate()
+    ports["banks"] = 32
+    ports["result_write"] = -1
+    with pytest.raises(ValueError, match="offset"):
+        design.validate()
+    del design.software["programming"]["row_ports"]
+    with pytest.raises(ValueError, match="row port declaration"):
+        check_schedules(None, print_schedules({"p": next(iter(SCHEDULES.values()))}), design)

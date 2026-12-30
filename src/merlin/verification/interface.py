@@ -1,6 +1,6 @@
 """Semantics of ``merlin_iface`` dispatches for the reference interpreter.
 
-Written from the dialect's definition (``docs/lowering.md``), independently of the compiler
+Written from the dialect's definition (``docs/05-lower-a-program/README.md``), independently of the compiler
 code that emits it: a dispatch runs its body on its operands; ``matmul`` is the exact
 ``i8 x i8`` sum in ``i32`` plus an optional per-column bias with two's-complement wrap;
 ``commit`` applies its epilogue in order (``relu`` in ``i32``; ``scale`` multiplies in

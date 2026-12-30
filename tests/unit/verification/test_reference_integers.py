@@ -226,3 +226,28 @@ def test_a_matmul_with_an_unsigned_cast_is_refused(cast):
     else:
         with pytest.raises(reference.ReferenceError, match="unsigned cast is not evaluated"):
             reference.evaluate(module, values)
+
+
+@pytest.mark.parametrize("width", [8, 16, 32, 64])
+def test_signed_comparison_uses_instruction_semantics_for_unsigned_buffers(width):
+    text = f"""
+    builtin.module {{
+      func.func @forward(%x: tensor<2xi{width}>) -> tensor<2xi{width}> {{
+        %out = tensor.empty() : tensor<2xi{width}>
+        %r = linalg.generic {{
+          indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]
+        }} ins(%x : tensor<2xi{width}>) outs(%out : tensor<2xi{width}>) {{
+        ^bb0(%value: i{width}, %unused: i{width}):
+          %zero = arith.constant 0 : i{width}
+          %positive = arith.cmpi sgt, %value, %zero : i{width}
+          %chosen = arith.select %positive, %value, %zero : i{width}
+          linalg.yield %chosen : i{width}
+        }} -> tensor<2xi{width}>
+        func.return %r : tensor<2xi{width}>
+      }}
+    }}"""
+    values = np.array([(1 << width) - 1, 1], dtype=f"uint{width}")
+    for buffer in (values, values.view(f"int{width}")):
+        assert reference.evaluate(reference.parse(text), [buffer])[0].tolist() == [0, 1]
+        unsigned = reference.evaluate(reference.parse(text.replace("sgt", "ugt")), [buffer])[0]
+        assert unsigned.tobytes() == values.tobytes()

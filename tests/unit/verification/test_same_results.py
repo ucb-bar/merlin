@@ -76,7 +76,7 @@ SPARE = {"destination_row": 200, "destination_rows": 1}  # rows the program does
     (0, lambda c: [host("store", 0x1000), host("load", 0x1000)], None, ""),
 ])
 def test_what_an_attack_on_the_check_found(at, new, verdict, words):
-    """Changes that an earlier version of the check accepted, most of them wrong on the RTL, and right ones beside them."""
+    """Changes that a weaker check accepts, most of them wrong on the RTL, with right ones beside them."""
     commands, params = program()
     changed = commands[:at] + new(commands) + commands[at:]
     if verdict is None:

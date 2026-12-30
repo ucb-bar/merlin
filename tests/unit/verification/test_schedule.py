@@ -138,3 +138,26 @@ def test_what_it_accepts_the_check_on_numbers_accepts_too():
             accepted += 1
             check_matmul(GEMMINI, stream, *TENSORS)
     assert accepted > 50 and refused > 50
+
+
+def test_window_zero_fill_must_leave_all_live_taps():
+    """One padded output followed by one real pixel, using the ordinary two-row dot product."""
+    tensors = [
+        {"name": "image", "address": APART, "shape": (1, 1, 1, 1), "bytes": 1},
+        {"name": "weights", "address": 2 * APART, "shape": (1, 1, 1, 2), "bytes": 1},
+        {"name": "out", "address": 3 * APART, "shape": (2, 2), "bytes": 4},
+    ]
+    window = (1, 1, 1, 1, 1, 1, 1, 0, 0, 0)
+
+    def padded(addresses):
+        for at, name, fields in issued(plan((2, 1, 2), GEMMINI), GEMMINI):
+            if fields.get("host_address") == APART:
+                for row, address in enumerate(addresses):
+                    yield at, name, dict(fields, host_address=address, destination_row=row, destination_rows=1)
+            else:
+                yield at, name, fields
+
+    assert check_schedule(GEMMINI, padded([0, APART]), *tensors, window=window)["commands"] == 6
+    for addresses in ([0, 0], [APART, 0], [0], [0, APART + 1]):
+        with pytest.raises(ScheduleError):
+            check_schedule(GEMMINI, padded(addresses), *tensors, window=window)

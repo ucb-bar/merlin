@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from merlin.contracts.isa.operands import is_setting, references
+from merlin.contracts.isa.operands import is_setting, partial_update, references
 from merlin.verification.command_stream import Abstained, Machine, Refuted
 from merlin.verification.reorder import Footprint, Range, ReorderError, check_rewrite
 
@@ -30,6 +30,8 @@ def _steps(machine, commands):
         kind, form = machine.commands.get(name, (name, {}))
         command = name, *fields.items()
         if is_setting(form) and name.partition(".")[0] not in machine.then:
+            if (update := partial_update(form)) and fields[update[0]]:
+                raise ReorderError(f"{name} depends on a previous setting through a partial update")
             if first:
                 raise ReorderError(f"{name} comes between {first[-1][0]} and the command that completes it")
             if isinstance(problem := machine.touch(name, fields).problem, Refuted):  # it is issued even if no command uses it

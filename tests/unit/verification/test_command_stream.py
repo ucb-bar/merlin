@@ -91,10 +91,23 @@ def test_a_row_longer_than_the_data_mover_allows_is_refuted():
         check_limits(DESIGNS["gemmini"], stream)
 
 
+def test_stride_patch_restores_recorded_product_addresses():
+    stream, io = gemmini()
+    design = DESIGNS["gemmini"]
+    expected = check_matmul(design, stream, **io)
+    _, command, full = stream[0]
+    patch = full | {"strides_only": 1, "dataflow": 0}
+    full["c_stride"] = 3
+    with pytest.raises(Refuted, match="products missing"):
+        check_matmul(design, stream, **io)
+    patched = [stream[0], (1, command, patch), *((i + 1, k, row) for i, k, row in stream[1:])]
+    assert check_matmul(design, patched, **io) == expected
+
+
 def test_modes_the_spec_does_not_cover_are_undecided():
     stream, io = gemmini()
-    stream[commands(stream, "CONFIG.execute")[0]][2]["transpose_a"] = 1
-    with pytest.raises(Abstained, match="transpose_a=1"):
+    stream[commands(stream, "CONFIG.execute")[0]][2]["dataflow"] = 0
+    with pytest.raises(Abstained, match="dataflow=0"):
         check_matmul(DESIGNS["gemmini"], stream, **io)
 
 
@@ -362,4 +375,16 @@ def test_a_race_fails_the_grade():
     at = commands(stream, "MVIN.")[1]
     stream.insert(at, [0, "MVIN.move_in", {**stream[at][2], "host_address": stream[at][2]["host_address"] + 16}])
     with pytest.raises(Refuted, match="earlier load"):
+        check_matmul(DESIGNS["gemmini"], stream, **io)
+
+
+@pytest.mark.parametrize("name,field,code", [
+    ("CONFIG.store", "activation", 2),
+    ("CONFIG.store", "activation", 3),
+    *(("MVOUT", "source_norm_command", n) for n in range(1, 8)),
+])
+def test_readout_must_establish_a_plain_host_write(name, field, code):
+    stream, io = gemmini()
+    stream[commands(stream, name)[0]][2][field] = code
+    with pytest.raises(Abstained, match="not described"):
         check_matmul(DESIGNS["gemmini"], stream, **io)

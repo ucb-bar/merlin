@@ -27,6 +27,15 @@ from merlin.verification.products import Copy, Load, Product, ProductError, Stor
 LEFT, RIGHT, EXTRA = 0, 1, 2  # the inputs, in order: the last is a bias, or a row that repeats one constant
 
 
+class FillZero(NamedTuple):
+    """The spec guarantees zeros here. A partial copy's unspecified tail cannot make this claim."""
+
+    space: int
+    row: int
+    rows: int
+    cols: int
+
+
 class Add(NamedTuple):
     """A load that adds to rows of sums."""
 
@@ -131,8 +140,16 @@ class Contraction:
               op, "multiplies weights of more than one row of the window")
         steps = (1 << op.depth) - 1 << step
         for i in range(op.rows):
-            pixel, channel = divmod(input(op.left_space, op.left_row + i, LEFT, op.depth), window.channels)
             at = op.sum_space, op.sum_row + i
+            left = held.get((op.left_space, op.left_row + i))
+            if left is not None and left.cols >= op.depth and left == Row(left.cols):
+                # Zero contributes no K bits. At the store the bitset must still
+                # contain every in-bounds tap, even when its sample value was zero.
+                known = held.get(at) if op.add else Row(op.cols)
+                _need(known is not None and op.cols <= known.cols, op, "adds to an unknown row")
+                held[at] = known._replace(cols=op.cols)
+                continue
+            pixel, channel = divmod(input(op.left_space, op.left_row + i, LEFT, op.depth), window.channels)
             _need(channel == first, op, "multiplies a channel of the image with weights of another")
             _need(pixel % window.image[1] + beyond < window.image[1], op, "goes past the end of an image row")
             position, known = window.reach(pixel, tap), held.get(at) if op.add else Row(op.cols)
@@ -197,6 +214,9 @@ def check(problem, shapes, commands):
                 known = held.get((op.space, op.row + i))
                 _need(known is not None and op.cols <= known.cols, op, "copies a row that does not hold that much")
                 held[op.to_space, op.to_row + i] = known._replace(cols=op.cols)
+        elif type(op) is FillZero:
+            for i in range(op.rows):
+                held[op.space, op.row + i] = Row(op.cols)
         elif type(op) is Zero:
             for i in range(op.rows):
                 held.pop((op.space, op.row + i), None)

@@ -92,7 +92,7 @@ def _expected(design, dispatch, conv, plan, receipt, arguments, effects, exit_na
         raise ValueError("rolling trace requires one described product command")
     constants = {control["field"]: control["constant"] for control in product["controls"]
                  if control["register"] == "rs2" and "constant" in control}
-    # When B is absent, the legacy native emitter uses the entire low
+    # When B is absent, the native emitter uses the entire low
     # address word set to one. Derive its covered fields from the ISA layout,
     # including ignored normalization bits. The declared absent-B controls
     # still need to agree with the physical pattern.

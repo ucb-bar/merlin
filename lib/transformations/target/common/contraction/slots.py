@@ -26,6 +26,7 @@ from merlin.compiler.schedule.commands.ir import (
     DTYPE_BYTES, Call, CommandSchedule, Const, Ptr, TensorArg, concretize, instances,
 )
 from merlin.compiler.target.common.loops.scf_commands import map_schedules
+from merlin.contracts.hardware.ports import RowPorts
 
 #: The most commands one routine may hold; its commands are written out, not looped.
 COMMAND_LIMIT = 100_000
@@ -53,6 +54,7 @@ class Unit:
     load_waits_for_readers: bool
     issue_period: int
     timing: dict
+    ports: RowPorts
 
 
 def _known(design, mapping):
@@ -97,10 +99,13 @@ def resolve(design, mapping: str) -> Unit:
     if {m * k * DTYPE_BYTES[dtypes[0]], k * n * DTYPE_BYTES[dtypes[0]]} != {register_bytes} or (
             m * n * DTYPE_BYTES[dtypes[1]] != span * register_bytes):
         raise SlotsRefused(f"a tile of {mapping} does not fill whole registers")
+    ports = RowPorts.read(design.isa, design.software["programming"])
+    if ports.file != row["operand_storage"] or span > ports.banks:
+        raise SlotsRefused(f"not enough independent register banks for {mapping}")
     return Unit(mapping, (m, k, n), row["transpose_weights"], row["weight_slots"], state[row["result_storage"]]["count"],
                 registers["count"], register_bytes, span, dtypes, timing["transfers"][load], timing["transfers"][store],
                 operand(instructions[load], "write")["wait_for_readers"], timing["issue_period"],
-                timing["mappings"][mapping])
+                timing["mappings"][mapping], ports)
 
 
 # ---- when a command may issue ----------------------------------------------------------------------
@@ -125,10 +130,10 @@ class Clock:
         if call.instr == "tile_load":
             done = unit.load_cycles
             waits = [("transfer",), ("written", register)] + [("read", register)] * unit.load_waits_for_readers
-            holds = {("transfer",): done, ("written", register): done}
+            holds = {("transfer",): done, ("written", register): max(done, unit.ports.load_write + rows)}
         elif call.instr == "tile_store":
             done = unit.store_cycles
-            waits, holds = [("transfer",), ("written", register)], {("transfer",): done, ("read", register): done}
+            waits, holds = [("transfer",), ("written", register)], {("transfer",): done, ("read", register): max(done, unit.ports.store_read + rows)}
         elif call.instr == "weight_fill":
             port, slot, done = ("product",) if shared else ("fill",), args["weight_slot"], rows + 1
             waits = [port, ("written", register), ("refill", slot)]
@@ -141,24 +146,49 @@ class Clock:
             waits = [("product",), ("written", register), ("weights", slot), ("sums", sums)]
             holds = {("product",): launched, ("read", register): launched + 1,
                      ("refill", slot): timing["weight_read_cycles"], ("sums", sums): first}
+            if args["accumulate"] and unit.ports.shared_accumulator_read:
+                waits.append(("acc_read", sums))
+                holds["acc_read", sums] = launched
         elif call.instr == "readout":
-            done = rows + 1
+            done = rows + unit.ports.result_write
             targets = [(register + part) % unit.registers for part in range(unit.result_registers)]
             waits = [("readout",), ("sums", args["accumulator"]),
                      *((kind, target) for target in targets for kind in ("written", "read"))]
             holds = {("readout",): rows, **{("written", target): done for target in targets}}
+            if unit.ports.shared_accumulator_read:
+                key = ("acc_read", args["accumulator"])
+                waits.append(key)
+                holds[key] = rows
         else:
             raise SlotsRefused(f"{call.instr} is not a command on tiles")
         return waits, holds, done
 
+    def banks(self, call: Call):
+        """Reserve the stream on its physical port from the first through the last row."""
+        unit, ports = self.unit, self.unit.ports
+        reg = dict(call.args)["register"]
+        start = {"tile_load": ports.load_write, "tile_store": ports.store_read,
+                 "weight_fill": ports.operand_read, "product": ports.operand_read,
+                 "readout": ports.result_write}[call.instr]
+        access = "bank_write" if call.instr in ("tile_load", "readout") else "bank_read"
+        span = unit.result_registers if call.instr == "readout" else 1
+        duration = unit.timing["last_row_launch"] + 1 if call.instr == "product" else unit.timing["rows"]
+        for part in range(span):
+            yield (access, (reg + part) % ports.banks), start, duration
+
     def earliest(self, call: Call) -> int:
         at, depth = max(self.ready.get(name, 0) for name in self.effects(call)[0]), self.unit.timing["tracker_depth"]
+        for port, offset, _ in self.banks(call):
+            at = max(at, self.ready.get(port, 0) - offset)
         if call.instr == "product" and len(self.live) >= depth:
             at = max(at, sorted(self.live)[-depth])
         return at
 
     def issue(self, call: Call, at: int) -> None:
         _, holds, done = self.effects(call)
+        for port, offset, duration in self.banks(call):
+            holds[port] = offset + duration
+            done = max(done, offset + duration)
         for name, cycles in holds.items():
             self.ready[name] = max(self.ready.get(name, 0), at + cycles)
         if call.instr == "product":

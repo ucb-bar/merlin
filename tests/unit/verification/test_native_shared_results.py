@@ -60,7 +60,7 @@ def test_native_execution_of_results_sharing_a_buffer(name, tmp_path):
         for tool in ("mlir-opt", "mlir-translate", "clang"):
             resolve(tool)
     except ToolNotFound as missing:
-        pytest.skip(str(missing))
+        pytest.skip(f"needs mlir-opt, mlir-translate and clang from the LLVM that third_party/build-llvm.sh builds on PATH: {missing}")
 
     compiled = compile_program(PROGRAMS[name], tmp_path)
     x = np.arange(4, dtype=np.float32)
@@ -76,7 +76,7 @@ def test_host_phase_execution_of_results_sharing_a_buffer(name, tmp_path):
         for tool in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(tool)
     except ToolNotFound as missing:
-        pytest.skip(str(missing))
+        pytest.skip(f"needs a host C compiler (cc on PATH) and the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {missing}")
 
     source = tmp_path / "source.mlir"
     source.write_text(PROGRAMS[name])

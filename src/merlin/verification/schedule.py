@@ -31,6 +31,7 @@ class TransferProfile:
     """Logical tensor payloads in verified schedule replay, including repeated transfers."""
 
     tensors: dict[str, dict] = field(default_factory=dict)
+    product_macs: int = 0
 
     def record(self, name: str, direction: str, size: int) -> None:
         row = self.tensors.setdefault(name, {"direction": direction, "transfers": 0, "bytes": 0})
@@ -44,8 +45,9 @@ class Flat(Machine):
     """Turns each command into what it does to rows of the tensors, the last of which is the output. ``found`` holds that
     of the last command. A tensor counts as a matrix with rows as long as its last axis."""
 
-    def __init__(self, design, tensors, profile=None):
+    def __init__(self, design, tensors, profile=None, *, window_product=False):
         self.profile = profile
+        self.window_product = window_product
         super().__init__(design)
         self.tensors, self.spaces, self.found, self.readouts = tensors, {}, [], set()
 
@@ -107,6 +109,16 @@ class Flat(Machine):
                            for r, row, column, high in self.tiles(which, first + c, step, rows)]
             return
         if not source.store:
+            if source.null:
+                if not self.window_product or into.accumulate or have != (rows, columns):
+                    raise Abstained("expected a complete zero fill in a window product")
+                self.host_row("load", source, into.format, rows, columns)
+                for _, n, space, at in self.blocks(into, rows, columns):
+                    if "load" in self.unordered:
+                        for r in range(rows):
+                            self.land(into.name, at + r, 0, ("zero", n))
+                    self.found.append(windows.FillZero(space, at, rows, n))
+                return
             (which, first, step), load = self.host("load", source, into.format, rows, columns), windows.Add if into.accumulate else Load
             for c, n, space, at in self.blocks(into, rows, columns):
                 for r in range(rows if "load" in self.unordered else 0):
@@ -129,6 +141,8 @@ class Flat(Machine):
             raise Refuted("computes no rows or columns")
         if lhs.rows is not None and lhs.rows < rows:
             raise Refuted(f"has {rows} rows of sums for {lhs.rows} rows of its left operand")
+        if self.profile is not None:
+            self.profile.product_macs += rows * depth * columns
         left, right = list(self.used(lhs, rows, depth)), {c: rest for c, *rest in self.used(rhs, depth, columns)}
         for j, n, sums, first in self.used(into, rows, columns):
             if j not in right or right[j][0] < n:
@@ -174,7 +188,7 @@ def _readout(readouts, width):
     return {"scale_bits": bits[0] if len({*bits}) == 1 else bits, "relu": True in relus}
 
 
-def check_schedule(design, stream, *tensors, window=(), offset=None, profile=None) -> dict:
+def check_schedule(design, stream, *tensors, window=(), offset=None, sum_relu=False, profile=None) -> dict:
     """The commands compute the last tensor from the others: each a name, an address, a shape and the bytes of one element.
 
     With three tensors and nothing else it is their product. A convolution gives its ``window``, and may have a bias as its
@@ -184,7 +198,8 @@ def check_schedule(design, stream, *tensors, window=(), offset=None, profile=Non
     The stream is that of :func:`merlin.verification.command_stream.check_matmul`, which also checks numbers but is far
     slower. Returns how many commands there are, without settings, and the readout when stores round.
     """
-    flat, now, count, shapes = Flat(design, tensors, profile), "the schedule", 0, [tuple(tensor["shape"]) for tensor in tensors]
+    flat = Flat(design, tensors, profile, window_product=bool(window) and offset is None)
+    now, count, shapes = "the schedule", 0, [tuple(tensor["shape"]) for tensor in tensors]
 
     def commands():
         nonlocal now, count
@@ -212,6 +227,8 @@ def check_schedule(design, stream, *tensors, window=(), offset=None, profile=Non
         names = ", ".join(f"{number} is {name}" for name, number in flat.spaces.items())
         raise ScheduleError(f"{now}: {error} (memory {names})") from None
     readout = {"readout": _readout(flat.readouts, shapes[-1][-1])} if flat.readouts else {}
-    if offset is not None and readout != {"readout": {"scale_bits": scale_bits(1.0), "relu": False}}:
-        raise ScheduleError("a sum or a pool must keep its values")
+    if sum_relu and (offset is None or window):
+        raise ScheduleError("only a byte sum may request a rectified sum readout")
+    if offset is not None and readout != {"readout": {"scale_bits": scale_bits(1.0), "relu": sum_relu}}:
+        raise ScheduleError("a sum or a pool must keep its declared gain and activation")
     return {"commands": count, **(readout if offset is None else {})}

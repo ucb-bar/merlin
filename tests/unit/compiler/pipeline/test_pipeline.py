@@ -13,8 +13,9 @@ import pytest
 
 from tests.assertions import raises
 
+from merlin.contracts.structure import component_specs
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import InterfaceError, verify as verify_legacy
+from merlin.compiler.interface import InterfaceError, verify as verify_interface
 from merlin.compiler.normalize.fusion import contraction
 from merlin.compiler.pipeline import TRANSFORMS, PlanError, load_plan, lower, lower_prepared, write
 from merlin.compiler.placement import PlacementError
@@ -32,7 +33,7 @@ def _dispatches(text):
     return dispatches(ir.parse(text))
 
 
-@pytest.mark.parametrize("spec", sorted((ROOT / "examples/designs").glob("*/spec")), ids=lambda p: p.parent.name)
+@pytest.mark.parametrize("spec", component_specs(ROOT / "examples/designs"), ids=lambda p: p.parent.name)
 @pytest.mark.parametrize("fixture", ["int8", "attention-int8", "session-int8", "fp32"])
 def test_every_contraction_a_unit_admits_is_dispatched_and_the_program_is_bit_exact(spec, fixture):
     design = load_design(spec)
@@ -243,7 +244,7 @@ def _replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def test_the_legacy_verifier_refuses_invalid_archived_interfaces():
+def test_the_interface_verifier_refuses_invalid_interfaces():
     (result,) = lower(FIXTURES / "int8", [GEMMINI], check_level="none", outlined=False)
     text = result.text
     broken = {
@@ -253,7 +254,7 @@ def test_the_legacy_verifier_refuses_invalid_archived_interfaces():
     }
     for bad in broken.values():
         with pytest.raises(InterfaceError):
-            verify_legacy(ir.parse(bad))
+            verify_interface(ir.parse(bad))
 
 
 def test_the_independent_semantics_round_half_to_even_and_wrap():

@@ -7,11 +7,19 @@ from pathlib import Path
 
 import pytest
 
-from merlin.compiler.target.common.contraction.slots import SlotsRefused, cycles, plan, rotate_slots
-from merlin.compiler.target.common.loops.scf_commands import print_schedules, read_schedules
+from merlin.compiler.lower.checks import check_schedules
+from merlin.compiler.target.common.contraction.slots import (
+    SlotsRefused,
+    cycles,
+    plan,
+    rotate_slots,
+)
+from merlin.compiler.target.common.loops.scf_commands import (
+    print_schedules,
+    read_schedules,
+)
 from merlin.compiler.target.systolic.dense import products
 from merlin.contracts import load_design
-from merlin.compiler.lower.checks import check_schedules
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
 ATLAS = load_design(DESIGNS / "atlas" / "spec")
@@ -22,7 +30,7 @@ def printed(shape, design, mapping):
 
 
 @pytest.mark.parametrize("mapping, shape, expected", [
-    ("mxu0_matmul", (32, 128, 32), 482), ("mxu1_matmul", (32, 128, 32), 419), ("mxu0_matmul", (96, 32, 96), 1262),
+    ("mxu0_matmul", (32, 128, 32), 482), ("mxu1_matmul", (32, 128, 32), 447), ("mxu0_matmul", (96, 32, 96), 1262),
 ])
 def test_rotation_is_shorter_and_still_correct(mapping, shape, expected):
     before = printed(shape, ATLAS, mapping)
@@ -42,7 +50,13 @@ def test_a_product_of_one_tile_stays_as_planned():
 def invented(rng):
     """Atlas with other slot, register and cycle counts."""
     software, isa = deepcopy(ATLAS.software), deepcopy(ATLAS.isa)
-    isa["state"]["mreg"]["count"] = rng.choice((4, 7, 64))
+    count = rng.choice((4, 7, 64))
+    isa["state"]["mreg"]["count"] = count
+    # Preserve uniform bank depth even for a prime number of registers.
+    for group in isa["stream"]["lockstep_reads"]:
+        if group["file"] == "mreg":
+            group["banks"] = min(count, group["banks"])
+            software["programming"]["row_ports"]["banks"] = group["banks"]
     slots = rng.randint(1, 4)
     isa["state"]["mxu_weight_slot"]["count"] = slots
     isa["state"]["mxu_accumulator_slot"]["count"] = rng.randint(1, 3)

@@ -16,6 +16,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from merlin.common.digest import canonical_sha256
+from merlin.contracts.hardware.ports import RowPorts
+from merlin.contracts.numerics.identity import contracts
 from merlin.verification.schedule import ScheduleError
 
 #: What each command takes; those of ``ON_UNIT`` also name the unit they run on.
@@ -39,6 +42,7 @@ class SlotMachine:
     register_file: str
     registers: dict
     register_bytes: int
+    ports: RowPorts
     moves: dict            # tile_load, tile_store -> (cycles, waits for readers)
 
     @classmethod
@@ -48,6 +52,7 @@ class SlotMachine:
         _need(timing is not None, f"{design.name} needs waits but declares no timing")
         instructions = {row["id"]: row for row in design.isa["instructions"]}
         units, files = {}, set()
+        arithmetic = contracts(design)
         for name, tracker in timing["mappings"].items():
             row = software["mappings"][name]
             if row["operation"] != "matmul" or row["operand_storage"] not in state or row["result_storage"] not in state:
@@ -55,11 +60,15 @@ class SlotMachine:
             files.add(row["operand_storage"])
             stages = {stage["role"]: instructions[stage["instruction"]] for stage in row["stages"]}
             reduction = design.numerics["reductions"][row["reduction"]]
+            destinations = [use for use in stages["readout"]["register_operands"]
+                            if use["register_file"] == row["operand_storage"] and use["access"] == "write"]
+            _need(len(destinations) == 1, f"{name} requires one register group for readout")
             units[name] = {
                 "tile": row["tile"], "transposed": row["transpose_weights"], "weight_slots": row["weight_slots"],
                 "accumulators": state[row["result_storage"]]["count"], "continues": "next_product" in stages,
-                "result": [use for use in stages["readout"]["register_operands"]
-                           if use["register_file"] == row["operand_storage"] and use["access"] == "write"][0],
+                "result": destinations[0],
+                "contract": arithmetic[name]["semantics_sha256"],
+                "dtypes": tuple(formats[reduction[kind]]["name"].partition(".")[0] for kind in ("operand", "result")),
                 "bytes": [formats[reduction[kind]]["bits"] // 8 for kind in ("operand", "result")], **tracker}
         _need(len(files) == 1, f"{design.name} has no register file that feeds a timed matrix unit")
         (register_file,), moves = files, {}
@@ -70,8 +79,10 @@ class SlotMachine:
                     _need(kind not in moves, f"two instructions could be a {kind}")
                     moves[kind] = cycles, use["wait_for_readers"]
         bank = state[register_file]
+        ports = RowPorts.read(design.isa, software["programming"])
+        _need(ports.file == register_file, "register ports belong to another file")
         return cls(units, timing["issue_period"], register_file, bank,
-                   bank["rows"] * bank["lanes"] * formats[bank["format"]]["bits"] // 8, moves)
+                   bank["rows"] * bank["lanes"] * formats[bank["format"]]["bits"] // 8, ports, moves)
 
 @dataclass
 class _Tile:
@@ -94,6 +105,7 @@ class _SlotReplay:
     def __init__(self, machine, tensors, profile=None):
         self.profile = profile
         self.machine = machine
+        _need(len(tensors) == 3 and len({t.name for t in tensors}) == 3, "expected three distinct matrix tensors")
         self.lhs, self.rhs, self.out = tensors
         self.registers = [_Tile() for _ in range(machine.registers["count"])]
         self.units = {name: _UnitState([_Tile() for _ in range(unit["weight_slots"])],
@@ -101,6 +113,8 @@ class _SlotReplay:
                       for name, unit in machine.units.items()}
         self.now = self.transfer = self.idle = self.commands = 0
         self.unit, self.stored = None, set()
+        self.arithmetic: dict[tuple[int, int], str] = {}
+        self.busy: dict[tuple[str, int], int] = {}
 
     # A product's tensors are stored tile by tile; every unit used must agree with that layout.
     def layout(self, name):
@@ -116,6 +130,9 @@ class _SlotReplay:
         _need(shapes == [(tm, tk, m, k), (tk, tn, *weights), (tm, tn, m, n)] and depth == tk
               and self.out.access == "write" and self.lhs.access == self.rhs.access == "read",
               "the tensors are not those of one matrix product")
+        operand_type, result_type = unit["dtypes"]
+        _need((self.lhs.dtype, self.rhs.dtype, self.out.dtype) == (operand_type, operand_type, result_type),
+              f"{name} requires {operand_type} operands and a {result_type} result")
         sizes = [tensor.nbytes // (tensor.shape[0] * tensor.shape[1]) for tensor in (self.lhs, self.rhs, self.out)]
         operand, result = unit["bytes"]
         _need(sizes == [m * k * operand, k * n * operand, m * n * result], "the tensors have another number format")
@@ -150,12 +167,26 @@ class _SlotReplay:
         missing = self.out.shape[0] * self.out.shape[1] * parts - len(self.stored)
         _need(missing == 0, f"{missing} registers of the output are never stored")
         self.after(self.idle, "the last command still runs")
-        return {"commands": self.commands, "cycles": self.now}
+        # Commit to the exact numerical contract at each logical coordinate, independent of issue order.
+        outputs = [[i, j, digest] for (i, j), digest in sorted(self.arithmetic.items())]
+        return {"commands": self.commands, "cycles": self.now,
+                "arithmetic": {"tiles": len(outputs), "contracts": sorted(set(self.arithmetic.values())),
+                               "placement_sha256": canonical_sha256(outputs)}}
+
+    def bank(self, register, access, offset, duration):
+        index = register % self.machine.ports.banks
+        key = access, index
+        self.after(self.busy.get(key, 0) - offset, f"bank {index} {access} port is occupied")
+        end = self.now + offset + duration
+        self.busy[key] = end
+        self.idle = max(self.idle, end)
+        return end
 
     def move(self, kind, register, memory):
         cycles, waits = self.machine.moves[kind]
         tile, (base, offset) = self.slot(self.registers, register, "register"), memory
-        tensor = next(t for t in (self.lhs, self.rhs, self.out) if t.name == base)
+        tensor = next((t for t in (self.lhs, self.rhs, self.out) if t.name == base), None)
+        _need(tensor is not None, f"unknown tensor {base}")
         size = self.machine.register_bytes
         _need(offset % size == 0 and 0 <= offset and offset + size <= tensor.nbytes, f"moves no whole tile of {base}")
         self.after(self.transfer, "another transfer runs")
@@ -171,18 +202,24 @@ class _SlotReplay:
         _need(tensor is not self.out, "loads the output")
         if waits:
             self.after(tile.read, f"register {register} is still being read")
-        tile.holds, tile.written = (tensor.name, *divmod(index, tensor.shape[1])), done
+        ready = self.bank(register, "write", self.machine.ports.load_write, self.machine.registers["rows"])
+        tile.holds, tile.written = (tensor.name, *divmod(index, tensor.shape[1])), max(done, ready)
 
     def tile_store(self, register, memory):
         tile, tensor, index, done, _ = self.move("tile_store", register, memory)
         _need(tensor is self.out, "stores to an operand")
-        tile.read = max(tile.read, done)
+        ready = self.bank(register, "read", self.machine.ports.store_read, self.machine.registers["rows"])
+        tile.read = max(tile.read, done, ready)
         _need(self.unit is not None, "stores before any product")
         parts = self.machine.units[self.unit]["result"]["span"]
         position, part = divmod(index, parts)
-        _need(tile.holds == ("sums", *divmod(position, tensor.shape[1]), part),
+        coordinate = divmod(position, tensor.shape[1])
+        _need(tile.holds is not None and tile.holds[:4] == ("sums", *coordinate, part),
               f"register {register} does not hold part {part} of output tile {divmod(position, tensor.shape[1])}")
         _need(index not in self.stored, "stores an output tile twice")
+        digest = tile.holds[4]
+        _need(self.arithmetic.setdefault(coordinate, digest) == digest,
+              f"output tile {coordinate} combines different numerical contracts")
         self.stored.add(index)
 
     def weight_fill(self, register, weight_slot, unit, state):
@@ -195,6 +232,7 @@ class _SlotReplay:
             self.after(state.port["product"], "a product uses the only read port")
         _need(source.holds is not None and source.holds[0] == self.rhs.name, f"register {register} holds no weight tile")
         done = self.now + unit["rows"]
+        self.bank(register, "read", self.machine.ports.operand_read, unit["rows"])
         slot.holds, slot.written, state.port["fill"] = source.holds, done, done
         source.read = max(source.read, done + 1)
         self.idle = max(self.idle, done + 1)
@@ -223,6 +261,10 @@ class _SlotReplay:
         held = sums.holds[2] if accumulate else 0
         _need(step == held, f"adds K tile {step} where K tile {held} is next")
         launched = self.now + unit["last_row_launch"] + 1
+        self.bank(register, "read", self.machine.ports.operand_read, launched - self.now)
+        if accumulate and self.machine.ports.shared_accumulator_read:
+            self.after(sums.read, f"accumulator {accumulator} read port is occupied")
+            sums.read = launched
         last = self.now + unit["last_result_cycles"]
         sums.holds = i, j, step + 1
         # One row of sums per cycle: the next user may follow a row behind. Slower rows need the whole tile.
@@ -241,15 +283,18 @@ class _SlotReplay:
         i, j, steps = sums.holds
         _need(steps == self.depth, f"reads output tile {(i, j)} after {steps} of {self.depth} K tiles")
         done = self.now + unit["rows"]
+        if self.machine.ports.shared_accumulator_read:
+            self.after(sums.read, f"accumulator {accumulator} read port is occupied")
+            sums.read = done
         for part in range(unit["result"]["span"]):
             index = register + part
             if self.machine.registers["wraps"]:
                 index %= len(self.registers)
             tile = self.slot(self.registers, index, "register")
             self.after(max(tile.read, tile.written), f"register {index} is still in use")
-            tile.holds, tile.written = ("sums", i, j, part), done + 1
+            ready = self.bank(index, "write", self.machine.ports.result_write, unit["rows"])
+            tile.holds, tile.written = ("sums", i, j, part, unit["contract"]), ready
         sums.holds, state.port["readout"] = None, done
-        self.idle = max(self.idle, done + 1)
 
 
 def check(design, tensors, commands, *, profile=None) -> dict:

@@ -5,11 +5,22 @@ declared in the design's ISA. It never names a target. A verdict is a returned r
 """
 
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import product
 from math import prod
 
-from merlin.contracts.isa.operands import commands, is_setting, pool_inputs, references, results
+from merlin.contracts.isa.operands import (
+    commands,
+    is_setting,
+    pool_inputs,
+    references,
+    results,
+)
+from merlin.contracts.isa.plane_transfer import PlaneTransfer
+from merlin.contracts.isa.stream import read_conflict, stream_rules
+from merlin.contracts.model import Design
+from merlin.contracts.views import Record
 
 UNKNOWN, UNDESCRIBED, ZERO = ("unknown",), ("undescribed",), Counter()
 HOST_STORE = "host.store"  # the stream entry for a write by host code
@@ -42,10 +53,11 @@ class Place:
 
     def __init__(self, machine, tile, value):
         self.name, self.through = tile["memory"], None
+        self.bands = None
         self.at, self.rows, self.columns = value(tile["at"]), value(tile["rows"]), value(tile["columns"])
         self.setting = tile["at"][1] if isinstance(tile["at"], list) and tile["at"][0] == "last" else None  # that names its rows
         self.stride, self.block, self.format = value(tile["stride"]), value(tile["block_stride"]), tile["format"]
-        self.transposed, self.null = tile["transposed"], tile["null_is_zero"] and self.at == 0
+        self.transposed, self.null = bool(value(tile["transposed"])), tile["null_is_zero"] and self.at == 0
         self.accumulate, self.aligned = value(tile["accumulate"]), value(tile["aligned"])
         self.step = 1  # how many numbers of a row in host memory make one value
         self.store = store = machine.stores.get(self.name)
@@ -65,6 +77,8 @@ class Place:
     def cell(self, row, column):
         if self.transposed:
             row, column = column, row
+        if self.bands:
+            row = self.bands.offset(row)
         row = self.first + row * (1 if self.stride is None else self.stride) + column // self.width * self.block
         if row >= self.store["rows"]:
             if not self.store["wraps"]:
@@ -76,6 +90,8 @@ class Place:
         """One past the last row that `rows` x `columns` elements reach."""
         if self.transposed:
             rows, columns = columns, rows
+        if self.bands:
+            return self.first + self.bands.offset(rows - 1) + 1
         return self.first + (rows - 1) * (1 if self.stride is None else self.stride) + (columns - 1) // self.width * self.block + 1
 
 
@@ -140,12 +156,24 @@ class Touch:
         for part in self.parts:
             if part.write is place or any(p is place for p in part.reads):
                 return part.extent(place)
-        size = lambda axis: next(n for p in (place, *self.reads, self.write) if (n := getattr(p, axis)) is not None)  # noqa: E731
-        return size("rows"), size("columns")
+        places = (place, *self.reads, self.write)
+        rows = next((p.rows for p in places if p and p.rows is not None), None)
+        columns = next((p.columns for p in places if p and p.columns is not None), None)
+        if rows is None or columns is None and (not self.write or not self.write.store):
+            raise Abstained("operand has no resolvable row or column extent")
+        # Whole-row arithmetic uses the same default as Machine.extent.
+        return rows, self.write.width if columns is None else columns
 
-    def rows(self, *places):
+    def rows(self, *places: Place | None) -> list[tuple[str, range]]:
         """The rows of on-chip memory that these operands cover, by memory."""
-        return [(p.name, range(p.first, p.end(*self.extent(p)))) for p in places if p and p.store and not p.store["registers"]]
+        touched = []
+        for p in places:
+            if p and p.store and not p.store["registers"]:
+                if p.bands:
+                    touched.extend((p.name, range(lo, hi)) for lo, hi in p.bands.intervals(p.first))
+                else:
+                    touched.append((p.name, range(p.first, p.end(*self.extent(p)))))
+        return touched
 
     def meets(self, other, places):
         """Whether the other one uses some row of these operands."""
@@ -178,13 +206,15 @@ class Machine:
                 self.terms += 1
         return total
 
-    def __init__(self, design, inputs=(), output=None):
+    def __init__(self, design: Design, inputs: Sequence[Record] = (), output: Record | None = None) -> None:
+        self.stream = stream_rules(design.isa)
         self.planes, self.flags = {}, set()
         self.unavailable = {k: f["unavailable_drivers"] for k, _, _, f in commands(design.isa)
                             if "unavailable_drivers" in f}
+        self.control_events = []
         self.issue_effects = {k: f["issue_effect"] for k, _, _, f in commands(design.isa) if "issue_effect" in f}
         self.acquisitions = {r["acquire"]["setting"]: r for r in self.issue_effects.values() if r.get("acquire")}
-        self.pending_planes, self.loaded_planes, self.active_planes = {}, set(), {}
+        self.pending_planes, self.loaded_planes, self.active_planes = {}, set(), set()
         self.commands = {k: (name, form) for k, name, _, form in commands(design.isa) if "cases" in form}
         self.fixed = {row["id"]: row.get("fixed", {}) for row in design.isa["instructions"]}
         self.bits = {name: f["bits"] for name, f in design.numerics["formats"].items()}
@@ -226,6 +256,8 @@ class Machine:
                 raise Unset(f"uses {rest[-1]}, which no {self.setters.get(command[0], command[0])}{bank} has set yet")
             if isinstance(self.last[command], str):
                 raise Abstained(self.last[command])
+            if rest[-1] not in self.last[command]:
+                raise Unset(f"{command} has not set {rest[-1]} yet")
             return self.last[command][rest[-1]]
         if op == "all":
             return all(self.value(field, this) == value for field, value in rest)
@@ -244,8 +276,19 @@ class Machine:
             return
         if self.driver in self.unavailable.get(command, ()):
             raise Refuted(f"{command} unavailable on selected driver")
+        if self.stream and (conflict := read_conflict(self.stream.get(command.partition(".")[0], {}), this)):
+            raise Refuted(f"{command}: {conflict}")
         if command in self.issue_effects:
             rule = self.issue_effects[command]
+            if rule["kind"] == "counter_access":
+                from merlin.contracts.isa.control import counter_access
+
+                self.control_events.append((at, command, counter_access(rule, this, driver=self.driver)))
+            if rule["kind"] == "queue_vacancy":
+                self.control_events.append((at, command, {"free_slots_of": rule["queue"]}))
+            if rule["kind"] == "translation_flush":
+                retry = "skip" if this[rule["skip"]] else "retry"
+                self.control_events.append((at, command, {"invalidate": "translations", "fault": retry}))
             if rule["kind"] == "clear_flag":
                 self.flags.discard(rule["flag"])
             if rule["kind"] == "load_plane":
@@ -308,20 +351,17 @@ class Machine:
         return value[1] if isinstance(value, tuple) and value[0] == "constant" else None
 
     def begin_plane(self, token, command, fields):
-        """Replay a witnessed gated DMA acceptance. Issue alone cannot prove acceptance."""
+        """Replay a gated transfer once its destination bank is claimed. A prefetch may precede it."""
         rule = self.issue_effects[command]
         if not rule.get("acquire") or not fields[rule["gated"]]:
             raise Refuted("expected a gated plane transfer")
         if token in self.pending_planes:
             raise Refuted("duplicate pending transfer")
-        name, data = self._plane_bytes(rule, fields)
-        size = rule["capacity"] // rule["banks"]
-        bank = min(data) // size
-        slot = name, bank
-        if max(data) // size != bank:
-            raise Refuted("gated transfer crosses a bank")
-        if self.active_planes.get(name) == bank or slot in self.loaded_planes:
+        transfer = self._plane_transfer(rule, fields)
+        slot = transfer.plane, transfer.bank
+        if slot in self.active_planes or slot in self.loaded_planes:
             raise Abstained("bank reuse needs release evidence")
+        data = self._plane_bytes(transfer)
         self.loaded_planes.add(slot)
         self.pending_planes[token] = slot, data
 
@@ -331,8 +371,14 @@ class Machine:
         (name, _), data = self.pending_planes.pop(token)
         self.planes.setdefault(name, {}).update(data)
 
+    def release_plane(self, name: str, bank: int) -> None:
+        """Replay an observed bank release. An idle register or an issued config is insufficient."""
+        if type(bank) is not int or (name, bank) not in self.active_planes:
+            raise Refuted("release requires the active plane bank")
+        self.active_planes.remove((name, bank))
+
     def acquire_planes(self, rule, fields):
-        """Apply a configuration at its commit point, after prior readers have drained."""
+        """Commit a selection. Prior readers may still own banks until their release is observed."""
         acquire = rule["acquire"]
         managed = fields[acquire["enabled"]]
         if not managed and not fields[acquire["wait"]]:
@@ -348,33 +394,34 @@ class Machine:
             slot = plane, bank
             if slot in pending:
                 raise Abstained("waiting for transfer completion")
-            if managed and not (bypass and fields[bypass]):
-                if slot not in self.loaded_planes:
+            if managed:
+                if not (bypass and fields[bypass]) and slot not in self.loaded_planes:
                     raise Abstained("waiting for gated load")
                 selected[plane] = bank
+        # A resident input skips the load but still owns the selected bank.
         self.loaded_planes.difference_update(selected.items())
-        self.active_planes.update(selected)
+        self.active_planes.update(selected.items())
 
     def load_plane(self, rule, fields):
         """Gather strided host rows into a contiguous slice of a persistent byte plane."""
         if fields[rule["gated"]]:
             raise Abstained("gated loads need a controller completion")
-        name, data = self._plane_bytes(rule, fields)
-        if name in self.active_planes or any(slot[0] == name for slot in self.loaded_planes):
+        transfer = self._plane_transfer(rule, fields)
+        name = transfer.plane
+        if any(plane == name for plane, _ in self.active_planes | self.loaded_planes):
             raise Abstained("mixed managed and unmanaged writes need a release")
-        self.planes.setdefault(name, {}).update(data)
+        self.planes.setdefault(name, {}).update(self._plane_bytes(transfer))
 
-    def _plane_bytes(self, rule, fields):
-        group, base, start, rows, width, pitch = (fields[rule[k]] for k in
-                                                 ("selector", "base", "start", "rows", "width", "pitch"))
-        rows = rows or 1
-        if (not 0 <= group < len(rule["planes"]) or width <= 0 or rows <= 0 or start < 0
-                or min(base, pitch) < 0 or start + rows * width > rule["capacity"]
-                or any(n % rule["alignment"] for n in (base, start, width, pitch))):
-            raise Refuted("invalid plane bounds or alignment")
-        values = {start + r * width + c: self.read_host(base + r * (pitch or width) + c, 1)
-                  for r in range(rows) for c in range(width)}
-        return rule["planes"][group], values
+    @staticmethod
+    def _plane_transfer(rule, fields):
+        try:
+            return PlaneTransfer.resolve(rule, fields)
+        except ValueError as error:
+            raise Refuted(str(error)) from error
+
+    def _plane_bytes(self, transfer):
+        return {start + col: self.read_host(base + col, 1)
+                for base, start, width in transfer.spans() for col in range(width)}
 
     def _apply(self, command, op, sources, into):
         moved = [p for p in (*sources, into) if isinstance(p, Place) and (p.through or op not in ("matmul", None))]
@@ -448,7 +495,13 @@ class Machine:
                 if undescribed:
                     raise Abstained(undescribed)
                 self.flags.add(flag)
-            self.last[(name, *([this[form["bank"]]] if form["bank"] else []))] = undescribed or this
+            bank = (name, *([this[form["bank"]]] if form["bank"] else []))
+            if not undescribed and "updates" in case:
+                previous = self.last.get(bank, {})
+                if isinstance(previous, str):
+                    raise Abstained(previous)
+                this = {**previous, **{field: this[field] for field in case["updates"]}}
+            self.last[bank] = undescribed or this
             return [("config", [], None)]
         if undescribed:
             raise Abstained(undescribed)
@@ -456,11 +509,9 @@ class Machine:
         if block := case.get("block"):
             m, n = value(block["rows"]), value(block["columns"])
             groups = m * n // block["elements"]
-            if (m <= 0 or n <= 0 or n % block["elements"] or m % block["row_step"]
+            if (m <= 0 or n <= 0 or n % block.get("column_step", block["elements"]) or m % block["row_step"]
                     or groups % block["multiple"] or groups > block["limit"]):
                 raise Refuted("illegal block geometry")
-            if block.get("tile") and (m % (block["tile"] * block["packing"]) or n % block["tile"]):
-                raise Abstained("partial packed tile")
             self.block_shape = m, n
             self.codebook = None
             if block.get("mode_flag") in self.flags and not block.get("codebook"):
@@ -480,6 +531,22 @@ class Machine:
                 if into.rows > 1 and into.stride < image.columns * (self.bits[into.format] // 8):
                     raise Refuted("overlapping pooled pixels in host memory")
             effects.append((op, sources, into))
+        if block:
+            from merlin.contracts.isa.blocks import BlockWalk
+
+            _, (source,), codes = effects[0]
+            if source.name == codes.name:
+                try:
+                    walk = BlockWalk(m, n, block["elements"], source.width, codes.width, block["packing"], block["tile"])
+                except ValueError as error:
+                    raise Abstained(str(error)) from error
+                codes.bands = walk.codes
+                if (source.first < 0 or source.first + source.rows > source.store["rows"]
+                        or codes.first < 0 or codes.first + codes.bands.capacity > codes.store["rows"]):
+                    raise Abstained("block conversion exceeds local storage")
+                if conflict := walk.conflict(source.first, codes.first):
+                    row, x, y = conflict
+                    raise Abstained(f"output row {row} may overwrite unread block ({x}, {y})")
         return effects
 
     def say(self, test, this):
@@ -492,7 +559,7 @@ class Machine:
             place.through = Place(self, {**dict.fromkeys(tile), "memory": tile["through"], "at": 0}, value)
         return place
 
-    def touch(self, command, this):
+    def touch(self, command: str, this: dict[str, int]) -> Touch:
         """Where a command reads and writes, without running it."""
         try:
             return self._touch(self.effects(command, this), skip_null=True)
