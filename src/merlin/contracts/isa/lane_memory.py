@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Literal
+from enum import Enum
+from typing import TYPE_CHECKING, Literal
 
 from ..formulas import Formula, all_of, negate
 from ..views import Record
@@ -11,7 +12,10 @@ from .effect_expression import Expr
 from .effects import footprint, serialized
 from .equations import Address, Bytes, Transfer
 from .fields import OperandField
-from .lane_ops import register_layout
+from .lane_ops import PortEffect, register_layout
+
+if TYPE_CHECKING:
+    from .rv32 import RegisterOperand, SignedOperand
 
 
 @dataclass(frozen=True)
@@ -238,6 +242,48 @@ class LaneTransfer:
         if result.record() != record:
             raise ValueError("noncanonical access")
         return result
+
+
+class AccessType(Enum):
+    """Size and extension of a memory operand. Full words need no extension."""
+    I8 = (1, True)
+    I16 = (2, True)
+    I32 = (4, True)
+    I64 = (8, True)
+    U8 = (1, False)
+    U16 = (2, False)
+    U32 = (4, False)
+    U64 = (8, False)
+
+
+@dataclass(frozen=True)
+class LaneAddress:
+    base: RegisterOperand
+    offset: SignedOperand
+
+
+@dataclass(frozen=True)
+class LaneLoad:
+    address: LaneAddress
+    transfer: LaneTransfer
+
+
+@dataclass(frozen=True)
+class LaneMemory:
+    """Access the selected space using the register and displacement in the equation."""
+    space: LaneSpace
+
+    def load(self, address: LaneAddress, element: AccessType) -> LaneLoad:
+        if address.base.name != self.space.base:
+            raise ValueError("load address disagrees with the memory base")
+        size, signed = element.value
+        return LaneLoad(address, self.space.load(size, signed=signed and size * 8 < self.space.bits))
+
+    def store(self, address: LaneAddress, source: RegisterOperand, element: AccessType) -> PortEffect:
+        if address.base.name != self.space.base or source.access != "read":
+            raise ValueError("expected the memory base and a readable store source")
+        size, _ = element.value
+        return PortEffect(self.space.store(size), (address.base, source, address.offset))
 
 
 @dataclass(frozen=True)

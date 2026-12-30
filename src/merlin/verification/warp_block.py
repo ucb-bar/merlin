@@ -8,8 +8,10 @@ from merlin.contracts.hardware.divergence import Rendezvous
 from merlin.contracts.isa.collective import LocalBarrier
 from merlin.contracts.isa.encoding import decode, encode
 from merlin.contracts.isa.lane_memory import LaneFence
+from merlin.contracts.isa.lane_ops import WarpOp
 from merlin.contracts.isa.policy import require_form
 from merlin.contracts.model import Design
+from merlin.contracts.views import Record
 
 from .lane_registers import LaneRegisters, LaneUpdate
 from .visibility import PrivateView, Visibility
@@ -27,6 +29,26 @@ class Arrival:
     released: frozenset[int]
 
 
+@dataclass(frozen=True)
+class Spawn:
+    entry: int
+    children: tuple[int, ...]
+    active: int
+
+
+def _leader(warp: WarpTrace, mode: Record, fields: dict[str, int], field: str) -> int:
+    cpu = warp.cpu
+    lane = cpu.warp.leader_index(warp.active)
+    port, = (p for p in mode["register_operands"] if p["field"] == field)
+    if not fields[field] and port["hardwired_zero"]:
+        return 0
+    values = cpu.registers.get((port["register_file"], fields[field]), ())
+    value = values[lane] if len(values) == cpu.warp.width else None
+    if type(value) is not int or not 0 <= value < (1 << cpu.xlen):
+        raise ValueError(f"missing leader value for {field}")
+    return value
+
+
 class WarpBlock:
     """One barrier namespace. Specify the participants of each collective at launch.
 
@@ -38,6 +60,7 @@ class WarpBlock:
 
     def __init__(self, design: Design, masks: Sequence[int], *, cluster: System | None = None,
                  visibility: Visibility | None = None):
+        self._design = design
         self._memory = WarpMemory(design)
         limits = self._memory.warp.block
         if limits is None:
@@ -63,6 +86,8 @@ class WarpBlock:
         if not all(masks):
             raise ValueError("expected nonempty launch masks")
         self.warps = tuple(WarpTrace(LaneRegisters(design), m) for m in masks)
+        self._spawned = False
+        self._entries: dict[int, int] = {}
         self._slots: dict[tuple[int, int], Rendezvous] = {}
         self._history: dict[tuple[int, int], int] = {}
         self._sources: dict[tuple[int, int], str] = {}
@@ -137,6 +162,8 @@ class WarpBlock:
 
     def arrive(self, wid: int, context: int, slot: int, generation: int) -> Arrival:
         """Observe a completed runtime arrival, separate from an encoded synchronization instruction."""
+        if wid in self._entries:
+            raise ValueError("runtime arrival cannot establish a child entry PC")
         if wid in self._held:
             raise ValueError("outstanding encoded barrier")
         state = self._check(wid, context, slot)
@@ -150,8 +177,14 @@ class WarpBlock:
         return Arrival(context * self.limits.barrier_ids + slot, state.phase, (), frozenset(state.waiting),
                        state.participants if released else frozenset())
 
-    def barrier(self, wid: int, word: int, *, ready: Mapping[str, bool], generation: int | None = None) -> Arrival:
+    def _check_entry(self, wid: int, pc: int | None) -> None:
+        if wid in self._entries and (type(pc) is not int or pc != self._entries[wid]):
+            raise ValueError("first instruction must issue at the child entry PC")
+
+    def barrier(self, wid: int, word: int, *, ready: Mapping[str, bool], generation: int | None = None,
+                pc: int | None = None) -> Arrival:
         warp = self._running(wid)
+        self._check_entry(wid, pc)
         cpu = warp.cpu
         name, fields = decode(cpu.modes, word)
         require_form(cpu.rules, name)
@@ -165,23 +198,11 @@ class WarpBlock:
             raise ValueError("unavailable barrier")
         if ready.keys() != set(rule.drains) or any(type(v) is not bool for v in ready.values()):
             raise ValueError("incomplete or unknown barrier drain inputs")
-        lane = cpu.warp.leader_index(warp.active)
-
-        def read(field: str) -> int:
-            port, = (p for p in mode["register_operands"] if p["field"] == field)
-            if not fields[field] and port["hardwired_zero"]:
-                return 0
-            values = cpu.registers.get((port["register_file"], fields[field]), ())
-            value = values[lane] if len(values) == cpu.warp.width else None
-            if type(value) is not int or not 0 <= value < (1 << cpu.xlen):
-                raise ValueError(f"missing leader value for {field}")
-            return value
-
-        context, slot = rule.indices(read(rule.selector), self.limits, cpu.xlen)
+        context, slot = rule.indices(_leader(warp, mode, fields, rule.selector), self.limits, cpu.xlen)
         state = self._check(wid, context, slot)
         if generation is not None and (type(generation) is not int or generation != state.phase):
             raise ValueError("unexpected barrier phase")
-        if read(rule.count) != len(state.participants):
+        if _leader(warp, mode, fields, rule.count) != len(state.participants):
             raise ValueError("arrival count differs from launch participants")
         request = (context, slot, word)
         if self._held.get(wid, request) != request:
@@ -194,8 +215,39 @@ class WarpBlock:
             self._held[wid] = request
             return Arrival(context * self.limits.barrier_ids + slot, state.phase, pending,
                            frozenset(state.waiting), frozenset())
+        arrival = self._advance(wid, context, slot, state, state.phase, "encoded")
         self._held.pop(wid, None)
-        return self._advance(wid, context, slot, state, state.phase, "encoded")
+        self._entries.pop(wid, None)
+        return arrival
+
+    def spawn(self, word: int) -> Spawn:
+        """Observe the first prefix launch from warp zero. No recycling or cluster scheduling."""
+        if self._spawned or len(self.warps) != 1 or self._collective or self._slots or self._history:
+            raise ValueError("expected an isolated initial warp before barrier binding")
+        warp = self._running(0)
+        warp.finish()
+        cpu = warp.cpu
+        name, fields = decode(cpu.modes, word)
+        mode, = (m for m in cpu.modes if m["id"] == name)
+        require_form(cpu.rules, name)
+        if (mode.get("availability", "available") != "available" or "warp_operation" not in mode
+                or word != encode(cpu.modes, name, fields)):
+            raise ValueError("expected an available canonical warp launch")
+        op = WarpOp.read(mode)
+        if not op.spawns:
+            raise ValueError("expected a warp launch")
+        count, entry = (_leader(warp, mode, fields, port["field"]) for port in mode["register_operands"])
+        self.limits.check(count)
+        if entry % (mode["width"] // 8):
+            raise ValueError("unaligned entry outside fixed-word replay")
+        active = 1 if op == WarpOp.SPAWN_FIRST else (1 << cpu.warp.width) - 1
+        children = tuple(range(1, count))
+        self.warps += tuple(WarpTrace(LaneRegisters(self._design), active) for _ in children)
+        self.masks += (active,) * len(children)
+        self.warps_per_core = count
+        self._entries = dict.fromkeys(children, entry)
+        self._spawned = True
+        return Spawn(entry, children, active)
 
     def issue(self, wid: int, word: int, pc: int) -> LaneUpdate | ControlStep | tuple[Access, ...] | Fence:
         warp = self._running(wid)
@@ -203,6 +255,12 @@ class WarpBlock:
             raise ValueError("expected a byte address")
         if wid in self._held:
             raise ValueError("barrier still draining")
+        self._check_entry(wid, pc)
+        result = self._issue(wid, warp, word, pc)
+        self._entries.pop(wid, None)
+        return result
+
+    def _issue(self, wid: int, warp: WarpTrace, word: int, pc: int) -> LaneUpdate | ControlStep | tuple[Access, ...] | Fence:
         name, fields = decode(warp.cpu.modes, word)
         if name in self._fences:
             require_form(warp.cpu.rules, name)
@@ -223,6 +281,7 @@ class WarpBlock:
         return warp.issue(word, pc)
 
     def finish(self) -> None:
+        """Check the observed prefix. A launch alone provides no child completion evidence."""
         if self._held:
             raise ValueError("unfinished barrier drain")
         for view in self.views:

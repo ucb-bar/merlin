@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import overload
 
@@ -12,11 +12,11 @@ from .collective import LocalBarrier
 from .encoding import Padding, validate_modes
 from .fields import OperandField, bits
 from .issue_rules import IssueRules
-from .lane_memory import LaneFence, LaneTransfer
-from .lane_ops import LaneEquation, MaskOp, WarpOp
-from .operands import Registers, behavior
+from .lane_memory import LaneAddress, LaneFence, LaneLoad, LaneTransfer
+from .lane_ops import LaneEquation, MaskOp, PortEffect, WarpOp
+from .operands import Registers, Tile, TileWrite, Value, behavior
 from .vector_memory import StripTransfer
-from .vector_ops import MapLanes, Operation, SetLength
+from .vector_ops import LaneWrite, MapLanes, Operation, SetLength
 
 XLEN = 32
 ParallelEffect = SetLength | MapLanes | StripTransfer | LaneTransfer | LaneFence | LocalBarrier | WarpOp
@@ -62,6 +62,17 @@ class RegisterOperand:
 
     def renamed(self, name: str) -> RegisterOperand:
         return replace(self, field=self.field.renamed(name))
+
+    def __add__(self, offset: SignedOperand) -> LaneAddress:
+        """A lane address uses a base register and a signed displacement."""
+        if self.access != "read" or not isinstance(offset, SignedOperand) or offset.step != 1:
+            raise ValueError("expected a readable base and signed byte displacement")
+        return LaneAddress(self, offset)
+
+    def write(self, value: LaneLoad) -> PortEffect:
+        if self.access != "write":
+            raise ValueError("a load requires a writable destination")
+        return PortEffect(value.transfer, (self, value.address.base, value.address.offset))
 
     def read_as(self, name: str) -> RegisterOperand:
         return replace(self.renamed(name), access="read")
@@ -141,6 +152,30 @@ class InstructionForm:
 
     def with_operands(self, *operands: Operand) -> InstructionForm:
         return replace(self, operands=operands)
+
+    def table(self, **rows: tuple[int, ...]) -> Commands:
+        """Each row supplies all free selectors in field order, including repeated values."""
+        fixed = dict(self.fixed)
+        names = [field.name for field in self.selectors if field.name not in fixed]
+        if not names or len(set(names)) != len(names):
+            raise ValueError("expected distinct selectors for the table")
+        cases = {name: Match(**dict(zip(names, values, strict=True))) for name, values in rows.items()}
+        return Commands.cases(self, **cases)
+
+    def select(self, **values: int) -> Commands:
+        """Fix any common selectors and use the remaining field for the mnemonics."""
+        fixed = dict(self.fixed)
+        if len(fixed) != len(self.fixed) or fixed.keys() & values.keys():
+            raise ValueError("cannot override a fixed selector")
+        for field in self.selectors:
+            if field.name in values:
+                fixed[field.name] = values.pop(field.name)
+        remaining = [field.name for field in self.selectors if field.name not in fixed]
+        if len(remaining) != 1 or not values:
+            raise ValueError("leave one selector and supply at least one instruction")
+        selector, = remaining
+        form = replace(self, fixed=tuple(fixed.items()))
+        return Commands.cases(form, **{name: Match(**{selector: code}) for name, code in values.items()})
 
     def word(self, values: dict[str, int]) -> tuple[int, int]:
         """Mask and match for the given selector values, plus the opcode and fixed selectors.
@@ -245,6 +280,18 @@ class Commands:
                                for name, source in names.items()}), names
 
 
+class Format:
+    """An instruction layout with one variable selector after fixing a subfamily."""
+
+    def __init__(self, opcode: int, operands: tuple[Operand, ...], **selectors: OperandField) -> None:
+        if not selectors or any(key != field.name for key, field in selectors.items()):
+            raise ValueError("selector names must match their fields")
+        self.word = InstructionForm(opcode, operands, tuple(selectors.values()))
+
+    def select(self, **values: int) -> Commands:
+        return self.word.select(**values)
+
+
 class RV32Arithmetic:
     """Standard register and immediate integer operations in decode order."""
     alu = Commands(RV32I.alu, {
@@ -328,6 +375,15 @@ class InstructionFamily:
         self.encoding, self.note, self.catalog = encoding, note, catalog
         self.instructions: list[Instruction] = []
 
+    def instruction(self, operands: tuple[Operand, ...] | None = None) -> Callable[[Callable[..., None]], Instruction]:
+        """Use the function name as the mnemonic for a stateful instruction."""
+        def declare(body: Callable[..., None]) -> Instruction:
+            if body.__name__ not in self.encoding.selectors:
+                raise ValueError(f"no instruction named {body.__name__} in this encoding")
+            return self(body.__name__, operands=operands)(body)
+
+        return declare
+
     @overload
     def __call__(self, mnemonic: str, effect: None = None, *, operands: tuple[Operand, ...] | None = None
                  ) -> Callable[[Callable[..., None]], Instruction]: ...
@@ -362,6 +418,46 @@ class InstructionFamily:
         return instruction
 
 
+def _equations(table: type, layouts: tuple[Commands, ...]) -> Iterator[tuple[str, object, Commands]]:
+    entries = {key: value for key, value in vars(table).items() if not key.startswith("_")}
+    codes = {name: layout for layout in layouts for name in layout.selectors}
+    if len(codes) != sum(len(layout.selectors) for layout in layouts):
+        raise ValueError("duplicate mnemonic across layouts")
+    if not entries or entries.keys() != codes.keys():
+        raise ValueError(f"unmatched equations or encodings: {sorted(entries.keys() ^ codes.keys())}")
+    for name, value in entries.items():
+        yield name, value, codes[name]
+
+
+def _tile_ports(name: str, write: TileWrite, ports: tuple[Operand, ...]) -> None:
+    """Check direct register order, including immediates and retained settings indexed by a port."""
+    fields = {port.name: port for port in ports}
+    direct = []
+    indirect = set()
+    for source in write.value.reads:
+        if isinstance(source, Tile):
+            direct.append(source)
+            continue
+        if not isinstance(source, Value):
+            raise TypeError(f"{name}: expected a tile, immediate or retained setting")
+        match source.node:
+            case ["this", str(key)] if isinstance(fields.get(key), OperandField):
+                indirect.add(key)
+            case ["last", _, str(key), _] if isinstance((port := fields.get(key)), RegisterOperand) and port.access == "read":
+                indirect.add(key)
+            case _:
+                raise ValueError(f"{name}: unknown scalar operand")
+    tiles = (write.destination, *direct)
+    registers = [p for p in ports if p.name not in indirect]
+    if len(tiles) != len(registers) or len(fields) != len(ports):
+        raise ValueError(f"{name}: tile operands disagree with the encoding")
+    for index, (tile, port) in enumerate(zip(tiles, registers, strict=True)):
+        access = "write" if index == 0 else "read"
+        if (not isinstance(port, RegisterOperand) or port.access != access or tile.memory != port.register_file
+                or not isinstance(tile.at, Value) or tile.at.node != ["this", port.name]):
+            raise ValueError(f"{name}: wrong tile register or operand order")
+
+
 class InstructionCatalog:
     """Instructions in first-match decode order."""
 
@@ -370,17 +466,83 @@ class InstructionCatalog:
         self.instructions: list[Instruction] = []
         self.bypass: dict[str, set[str]] = {}
 
-    def family(self, encoding: Commands, *, note: str | None = None) -> InstructionFamily:
-        return InstructionFamily(encoding, note=note, catalog=self.instructions)
+    def family(self, encoding: Commands, *, note: str | None = None, **effects: str) -> InstructionFamily:
+        """Bind a complete list of descriptions in decode order, or return a registrar for bodies."""
+        if effects and effects.keys() != encoding.selectors.keys():
+            missing = sorted(effects.keys() ^ encoding.selectors.keys())
+            raise ValueError(f"unmatched effects or encodings: {missing}")
+        family = InstructionFamily(encoding, note=note, catalog=self.instructions)
+        for name, description in effects.items():
+            family(name, description)
+        return family
 
-    def vector_arithmetic(self, encoding: Commands, *, bypass: OperandField, **functions: Operation) -> None:
+    def vector_arithmetic(self, encoding: Commands, *, bypass: OperandField,
+                          **functions: Operation | LaneWrite) -> None:
         """Require one explicit function per encoded vector operation."""
         if functions.keys() != encoding.selectors.keys():
             missing = sorted(functions.keys() ^ encoding.selectors.keys())
             raise ValueError(f"unmatched vector functions or encodings: {missing}")
+        if bypass not in encoding.form.operands or bypass.width != 1:
+            raise ValueError("expected a predicate bypass bit in the encoded operands")
+        registers = tuple(port for port in encoding.form.operands if isinstance(port, RegisterOperand))
+        operations = {
+            name: value.bind(registers) if isinstance(value, LaneWrite) else value
+            for name, value in functions.items()
+        }
         family = self.family(encoding)
-        for name, operation in functions.items():
+        for name, operation in operations.items():
             family(name, MapLanes(operation, bypass.name))
+
+    def equations(self, table: type, *layouts: Commands, bypass: OperandField | None = None) -> None:
+        """Bind a class of equations in declaration order. Each selector must occur once."""
+        pending: list[Instruction] = []
+        for name, value, layout in _equations(table, layouts):
+            ports = layout.form.operands
+            family = InstructionFamily(layout, catalog=pending)
+            if isinstance(value, LaneWrite):
+                if bypass is None or bypass not in ports or bypass.width != 1:
+                    raise ValueError(f"{name}: expected an encoded predicate bypass bit")
+                registers = tuple(p for p in ports if isinstance(p, RegisterOperand))
+                family(name, MapLanes(value.bind(registers), bypass.name))
+            elif isinstance(value, PortEffect):
+                # A mask instruction may encode unused slots for an internal stack.
+                expected = ports
+                if isinstance(value.effect, MaskOp):
+                    expected = tuple(p for p in ports if not isinstance(p, OperandField))
+                if bypass is not None or (ports and expected != value.ports):
+                    raise ValueError(f"{name}: equation disagrees with encoded operands")
+                family(name, value.effect, operands=ports or value.ports)
+            elif isinstance(value, (LaneFence, WarpOp)):
+                if bypass is not None:
+                    raise ValueError(f"{name}: control instructions cannot bypass a predicate")
+                priority = len(self.instructions) + len(pending)
+                instruction = family(name, value)
+                value.read(instruction.record(priority))
+            else:
+                raise TypeError(f"{name}: expected a register equation, port effect or control instruction")
+        self.instructions.extend(pending)
+
+    def tile_equations(
+        self, table: type, *layouts: Commands, numerics: Mapping[str, Record],
+        operands: Mapping[str, tuple[Operand, ...]] | None = None,
+    ) -> dict[str, str]:
+        """Bind typed writes in decode order and expose the operations for scheduling."""
+        overrides = operands or {}
+        pending: list[Instruction] = []
+        operations: dict[str, str] = {}
+        for name, value, layout in _equations(table, layouts):
+            if not isinstance(value, TileWrite):
+                raise TypeError(f"{name}: expected a tile write")
+            ports = overrides.get(name, layout.form.operands)
+            _tile_ports(name, value, ports)
+            family = InstructionFamily(layout, catalog=pending)
+            body = value.body(numerics.get(value.operation))
+            family(name, value.description, body=body, operands=ports)
+            operations[name] = value.operation
+        if overrides.keys() - operations.keys():
+            raise ValueError("operand override has no matching tile equation")
+        self.instructions.extend(pending)
+        return operations
 
     def integer_arithmetic(self, encoding: type[RV32Arithmetic]) -> None:
         """Expand the standard arithmetic subset without assuming a PC or a memory model."""

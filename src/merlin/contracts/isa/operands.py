@@ -17,7 +17,7 @@ which is all that a checker sees. A command without a function has fields only; 
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, fields, is_dataclass, replace
 from typing import Annotated, Any, TypedDict, get_args, get_origin
 
@@ -179,9 +179,13 @@ class Tile:
     through: str | None = None     # loaded into this register first, where it stays
 
     def __matmul__(self, other): return Result("matmul", self, other)
-    def __add__(self, other): return Result("add", self, other)
+    def __add__(self, other): return Result("adds" if isinstance(other, Value) else "add", self, other)
     def __sub__(self, other): return Result("sub", self, other)
-    def __mul__(self, other): return Result("mul", self, other)
+    def __mul__(self, other): return Result("muls" if isinstance(other, Value) else "mul", self, other)
+
+    def write(self, value: Tile | Result, description: str) -> TileWrite:
+        """Declare a register equation. A tile alone is a bit-preserving move."""
+        return TileWrite(self, Result("move", value) if isinstance(value, Tile) else value, description)
 
     def __setitem__(self, everything, value):
         _way.write(self, value)
@@ -199,6 +203,59 @@ class Result:
         self.op, self.reads, self.format = op, reads, format
         self.identity, self.scaler_driver = identity, scaler_driver
         self.numerical = numerical
+
+
+def lanes(operation: str, *sources: Tile | Value) -> Result:
+    """A named tile operation. Its numerical rule is bound by the instruction table."""
+    if not operation.isidentifier() or not sources:
+        raise ValueError("expected a lane operation and its inputs")
+    return Result(operation, *sources) if operation in OPS else Result(None, *sources, identity=operation)
+
+
+@dataclass(frozen=True)
+class TileWrite:
+    """One register destination and the exact inputs to its operation."""
+
+    destination: Tile
+    value: Result
+    description: str
+
+    @property
+    def operation(self) -> str:
+        operation = self.value.identity or self.value.op
+        if not operation or not self.description.strip():
+            raise ValueError("expected a named and described tile operation")
+        return operation
+
+    def body(self, numerical: Record | None) -> Callable[[], None]:
+        if numerical is None and self.operation != "move":
+            raise ValueError(f"missing numerical rule for {self.operation}")
+        value = self.value
+        if value.numerical is not None or value.scaler_driver is not None:
+            raise ValueError("bind numerical rules once in the tile table")
+        result = Result(value.op, *value.reads, format=value.format, identity=value.identity, numerical=numerical)
+
+        def write() -> None:
+            self.destination[:] = result
+
+        return write
+
+
+def select_tile(selector: Value, codes: tuple[str, ...], table: type, *, numerics: Mapping[str, Record]) -> None:
+    """Issue one equation inside a command. An encoded selector without a body stays undescribed."""
+    equations = {name: write for name, write in vars(table).items() if not name.startswith("_")}
+    if len(set(codes)) != len(codes) or not equations or not equations.keys() <= set(codes):
+        raise ValueError("tile equations require distinct, matching selectors")
+    for index, name in enumerate(codes):
+        if name not in equations:
+            continue
+        write = equations[name]
+        if not isinstance(write, TileWrite):
+            raise TypeError(f"{name}: expected a tile write")
+        if selector == index:
+            write.body(numerics.get(write.operation))()
+            return
+    assume(False)
 
 
 def write_outputs(*pairs: tuple[Tile, Result], block: dict | None = None) -> None:

@@ -4,9 +4,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from ..hardware.channels import ChannelTrace, Handshake
 from ..views import Record
 from .encoding import decode, encode, padding, validate_modes
 from .fields import OperandField
+from .pipeline import Pipeline
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,15 @@ class InstructionCatalog:
     """A single typed packet layout shared by the encoder and the exported ISA."""
 
     port: PacketPort
+    pipeline: Pipeline
+
+    @classmethod
+    def trace(cls) -> ChannelTrace:
+        return cls.pipeline.trace()
+
+    @classmethod
+    def dependencies(cls, packet: bytes) -> Handshake:
+        return cls.pipeline.route(*cls.port.unpack(packet))[1]
 
     def family(self, port: PacketPort) -> None:
         if hasattr(self, "port"):

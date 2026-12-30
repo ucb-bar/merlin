@@ -6,11 +6,19 @@ from dataclasses import dataclass
 from enum import Enum
 from itertools import islice, product
 from math import lcm
+from typing import TYPE_CHECKING, Literal
 
 from ..numerics.arithmetic import validate_scalar
 from ..numerics.words import WordOp
 from ..views import Record
 from .fields import OperandField
+
+if TYPE_CHECKING:
+    from .collective import LocalBarrier
+    from .lane_memory import LaneTransfer
+    from .rv32 import Operand, RegisterOperand
+    from .vector_memory import StripTransfer
+    from .vector_ops import SetLength
 
 
 @dataclass(frozen=True)
@@ -201,13 +209,14 @@ class MaskOp(Enum):
                 allowed = {(1, 0), (1, 1)}
             case MaskOp.JOIN:
                 allowed = {(0, 0), (1, 0)}
-        fields = {f["name"]: (f["offset"], f["width"]) for f in mode["operands"]}
+        fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
+        names = [p["field"] for p in ports]
         if (counts not in allowed or sum(counts) != len(ports) or "lane_operation" in mode
                 or mode.get("payloads") or mode["mask_control"] != action.name.lower()
-                or len({p["field"] for p in ports}) != len(ports)
-                or any(p["span"] != 1 or fields.get(p["field"]) != (p["offset"], p["width"])
-                       or type(p["hardwired_zero"]) is not bool for p in ports)):
+                or names != [k for k in fields if k in names]):
             raise ValueError(f"{mode['id']}: invalid mask control ports")
+        if ports:
+            register_layout(ports, fields)
         return action
 
 
@@ -222,6 +231,8 @@ class WarpOp(Enum):
     GEU = "Branch on unsigned greater-than or equal at the leader."
     JUMP = "Jump relative to the PC and write the return address to active lanes."
     INDIRECT = "Jump relative to the leader's register and write the return address to active lanes."
+    SPAWN_FIRST = "Start fresh warps 1 through count - 1 at the entry PC with lane zero active."
+    SPAWN_ALL = "Start fresh warps 1 through count - 1 at the entry PC with all lanes active."
     ACTIVE = "Write the current active mask to active lanes."
     PC_RELATIVE = "Write the PC plus a signed byte displacement to active lanes."
 
@@ -231,7 +242,11 @@ class WarpOp(Enum):
 
     @property
     def conditional(self) -> bool:
-        return self not in (WarpOp.JUMP, WarpOp.INDIRECT, WarpOp.ACTIVE, WarpOp.PC_RELATIVE)
+        return self in (WarpOp.EQ, WarpOp.NE, WarpOp.LT, WarpOp.GE, WarpOp.LTU, WarpOp.GEU)
+
+    @property
+    def spawns(self) -> bool:
+        return self in (WarpOp.SPAWN_FIRST, WarpOp.SPAWN_ALL)
 
     def taken(self, left: int, right: int, bits: int) -> bool:
         if not self.conditional:
@@ -248,19 +263,22 @@ class WarpOp(Enum):
             fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
             ports = mode["register_operands"]
             register_layout(ports, fields)
-            reads = 2 if action.conditional else int(action == cls.INDIRECT)
+            reads = 2 if action.conditional or action.spawns else int(action == cls.INDIRECT)
+            writes = int(not action.conditional and not action.spawns)
             if (mode["warp_operation"] != action.name.lower() or mode["width"] % 8
-                    or len(ports) != reads + int(not action.conditional)
+                    or len(ports) != reads + writes
                     or sum(p["access"] == "read" for p in ports) != reads
-                    or sum(p["access"] == "write" for p in ports) != int(not action.conditional)
+                    or sum(p["access"] == "write" for p in ports) != writes
                     or any(k in mode for k in ("mask_control", "lane_operation", "local_barrier", "lane_transfer",
                                                "payloads", "scalar", "vector_operation", "vector_transfer"))):
                 raise ValueError("unexpected ports or conflicting effects")
             operands = [p["field"] for p in ports]
+            if operands != [key for key in fields if key in operands]:
+                raise ValueError("control ports must follow operand order")
             domains = mode["operand_domains"]
-            if action == cls.ACTIVE:
+            if action == cls.ACTIVE or action.spawns:
                 if domains:
-                    raise ValueError("unexpected mask displacement")
+                    raise ValueError("unexpected control displacement")
             else:
                 delta, = domains
                 operands.extend(delta["fields"])
@@ -285,3 +303,46 @@ def displacement(mode: Record, values: dict[str, int]) -> int:
         shift += fields[key]
     sign = 1 << (shift - 1)
     return (raw ^ sign) - sign
+
+
+@dataclass(frozen=True)
+class PortEffect:
+    """An operation paired with the operands its equation uses, in word order."""
+    effect: str | MaskOp | WarpOp | LocalBarrier | LaneTransfer | StripTransfer | SetLength
+    ports: tuple[Operand, ...]
+
+
+class WarpControl:
+    """Bind mask operations to their explicit predicate, marker and fallback ports."""
+
+    @staticmethod
+    def spawn(count: RegisterOperand, entry: RegisterOperand, *, lanes: Literal["first", "all"]) -> PortEffect:
+        """The prefix count includes the issuing warp. Only newly started warps take the entry PC."""
+        if lanes not in ("first", "all"):
+            raise ValueError("expected first or all lanes at spawn")
+        return PortEffect(WarpOp.SPAWN_FIRST if lanes == "first" else WarpOp.SPAWN_ALL, (count, entry))
+
+    @staticmethod
+    def activate(mask: RegisterOperand) -> PortEffect:
+        return PortEffect(MaskOp.SET, (mask,))
+
+    @staticmethod
+    def barrier(selector: RegisterOperand, count: RegisterOperand, *, id_shift: int,
+                contexts: int = 1, slots: int | None = None, drains: tuple[str, ...] = ()) -> PortEffect:
+        from .collective import LocalBarrier
+
+        rule = LocalBarrier(selector.name, count.name, id_shift, drains, contexts, slots)
+        return PortEffect(rule, (selector, count))
+
+    @staticmethod
+    def split(predicate: RegisterOperand, *, token: RegisterOperand | None = None, invert: bool = False) -> PortEffect:
+        ports = (predicate,) if token is None else (token, predicate)
+        return PortEffect(MaskOp.SPLIT_NOT if invert else MaskOp.SPLIT, ports)
+
+    @staticmethod
+    def join(token: RegisterOperand | None = None) -> PortEffect:
+        return PortEffect(MaskOp.JOIN, () if token is None else (token,))
+
+    @staticmethod
+    def filter(predicate: RegisterOperand, fallback: RegisterOperand, *, invert: bool = False) -> PortEffect:
+        return PortEffect(MaskOp.FILTER_NOT if invert else MaskOp.FILTER, (predicate, fallback))

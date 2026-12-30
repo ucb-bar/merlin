@@ -98,6 +98,46 @@ class OperandField:
 bits = OperandField.bits
 
 
+@dataclass(frozen=True)
+class Bits:
+    """An inclusive slice of a named register layout."""
+    high: int
+    low: int
+
+    def __post_init__(self) -> None:
+        if type(self.high) is not int or type(self.low) is not int or not 0 <= self.low <= self.high:
+            raise ValueError("expected inclusive high and low bit positions")
+
+
+def Bit(index: int) -> Bits:
+    return Bits(index, index)
+
+
+class BitLayout:
+    """Field names follow the drawing, in declaration order. Gaps are allowed."""
+
+    @classmethod
+    def fields(cls) -> tuple[OperandField, ...]:
+        result: list[OperandField] = []
+        declarations = (
+            (name, span) for layout in reversed(cls.__mro__)
+            if layout is not BitLayout and issubclass(layout, BitLayout)
+            for name, span in vars(layout).items() if not name.startswith("_")
+        )
+        for name, span in declarations:
+            if not isinstance(span, Bits):
+                raise TypeError(f"{cls.__name__}.{name} requires a bit range")
+            for field in result:
+                if name == field.name:
+                    raise ValueError(f"duplicate field {name}")
+                if span.low < field.offset + field.bit_width and field.offset <= span.high:
+                    raise ValueError(f"overlapping fields {field.name} and {name}")
+            result.append(bits(name, span.high, span.low))
+        if not result:
+            raise ValueError("a register layout needs at least one field")
+        return tuple(result)
+
+
 def packed(*names: str, width: int | None = None, offset: int = 0, **widths: int) -> tuple[OperandField, ...]:
     """Adjacent fields from low to high bits: equal-width names, then named widths."""
     fields = []
