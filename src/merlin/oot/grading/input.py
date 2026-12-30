@@ -162,7 +162,19 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             lowered.record["native_binding"] = {"adapter": adapter, "weight_packs": [asdict(p) for p in packs]}
         (out / "input.interface.mlir").write_text(text)
         (out / "input.lowering.json").write_text(json.dumps(lowered.record, indent=2) + "\n")
-        (out / "input.placement.json").write_text(json.dumps(lowered.placement, indent=2) + "\n")
+        placement = lowered.placement
+        if lowered.dispatch_search:
+            from merlin.compiler.placement.policy import fusion_activity
+            from merlin.oot.repository.forms import host_gaps
+
+            fusion = fusion_activity(lowered.dispatch_search)
+            if fusion:
+                placement = {**placement, "fusion": fusion}
+            if placement["sites_by_placement"].get("host"):
+                gaps = host_gaps(lowered.dispatch_search, cover="selected")
+                if gaps:
+                    placement = {**placement, "host_gaps": gaps}
+        (out / "input.placement.json").write_text(json.dumps(placement, indent=2) + "\n")
         if schedule is not None:
             from merlin.compiler.schedule.program import FILENAME
 

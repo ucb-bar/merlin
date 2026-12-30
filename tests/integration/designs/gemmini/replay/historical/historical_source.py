@@ -1,4 +1,8 @@
-"""Re-export the six retained Torch loaders and their frozen quantized FX graphs."""
+"""Export again, through model2MLIR, the six cases an archived Gemmini study holds as PyTorch source only.
+
+Each case has its original loader and a quantized FX graph. Neither the archive nor these inputs are
+distributed with the repository.
+"""
 
 import argparse
 import gzip
@@ -169,7 +173,7 @@ def _forward(model, args, expected, policy, design, out, store):
 def _provenance(archive, inventory, out):
     rows_path = archive / "rows.json"
     if sha256_file(rows_path) != inventory["rows_sha256"]:
-        raise ValueError("the October PyTorch replay rows changed")
+        raise ValueError("rows.json differs from the digest the index records")
     rows = json.loads(rows_path.read_text())
     by_case = {case["case"]: case for case in inventory["cases"]}
     records = []
@@ -192,7 +196,7 @@ def _provenance(archive, inventory, out):
             entry["new_source_comparison"] = row["case"] + "/result.json"
         records.append(entry)
     if len(rows) != len(by_case) or len({row["case"] for row in rows}) != len(by_case):
-        raise ValueError("historical record set differs from the roster")
+        raise ValueError("rows.json and the index list different cases")
     write_pretty_json(out / "provenance.json", {
         "rows_sha256": inventory["rows_sha256"], "counts": dict(Counter(row["producer"] for row in records)),
         "prior_model2mlir": sum(row["prior_model2mlir"] for row in records), "cases": records,
@@ -220,7 +224,7 @@ def source_replay(spec, index, inputs, runner, out, *, lean_project=None, lake=N
     with TemporaryDirectory(dir=out.parent, prefix=".source-") as staging:
         root = Path(staging) / "result"
         root.mkdir()
-        archive_path = Path(os.environ.get("MERLIN_PAPER_REPLAY", inventory["archive_hint"]))
+        archive_path = Path(os.environ.get("MERLIN_HISTORICAL_REPLAY", inventory["archive_hint"]))
         _provenance(archive_path, inventory, root)
         store = ProofStore(root, lean_project or os.environ.get("MERLIN_LEAN_PROJECT"), lake or os.environ.get("MERLIN_LAKE", "lake"))
         results = []
@@ -250,7 +254,7 @@ def source_replay(spec, index, inputs, runner, out, *, lean_project=None, lake=N
                 for raw, output in zip(gold["outputs"].values(), checked["outputs"], strict=True):
                     array = np.array(helpers["unpack"](raw, data), dtype=output["dtype"]).reshape(output["shape"])
                     if hashlib.sha256(array.tobytes()).hexdigest() != output["expected_sha256"]:
-                        raise ValueError("golden bytes differ from the October receipt")
+                        raise ValueError("expected output bytes differ from the archived receipt")
                     expected.append(array)
             policy = checked["numeric_policy"]
             quant, bound = _fx(helpers, path, args)
@@ -274,23 +278,23 @@ def source_replay(spec, index, inputs, runner, out, *, lean_project=None, lake=N
         write_pretty_json(root / "index.json", report)
         shutil.copyfile(Path(__file__).with_name("historical_source_test.py"), root / "test_source_replay.py")
         (root / "README.md").write_text(
-            "# Re-export of the six October source screens\n\n"
-            "The pinned 159-case replay used 26 original PyTorch loaders, 105 reconstructed PyTorch operation "
-            "programs and 22 reconstructed calibration cases. These 153 passed through model2MLIR. "
-            "The remaining six retained their original floating-point Python loader, plus an FX trace, "
-            "parameters, input tensors and quantized oracle. This directory freshly re-exports both forms "
+            "# Export of the six cases archived as PyTorch source\n\n"
+            "The archived study has 159 cases: 26 original PyTorch loaders, 105 PyTorch operation programs rebuilt "
+            "from their capsules and 22 rebuilt calibration cases. These 153 passed through model2MLIR. "
+            "The other six are archived as their original floating-point Python loader with an FX trace, "
+            "parameters, input tensors and quantized expected outputs. This directory exports both forms "
             "of those six programs through model2MLIR. Large e-graphs use lossless gzip and record their uncompressed SHA-256. Each per-form folder contains the serialized frontend "
             "IR, the result of Merlin's quantize lowering, candidate evidence and proof links.\n\n"
-            "[Original versus reconstructed source for all 159](provenance.json) · [Six fresh comparisons](index.json) · [Regional Lean certificates](proofs/)\n\n"
+            "[Original or rebuilt source of all 159 cases](provenance.json) · [The six comparisons](index.json) · [Regional Lean certificates](proofs/)\n\n"
             "Each eager Torch result must equal its exported PyTorch result byte for byte. Quantized FX eager "
-            "must also reproduce the frozen quantized oracle byte for byte. The independent NumPy host evaluation "
+            "must also reproduce the archived quantized outputs byte for byte. The independent NumPy host evaluation "
             "of both IR forms is compared to eager output under the recorded quantized policy or strict zero "
-            "tolerance for original FP32. The program status records any difference. Historical grades stay in "
+            "tolerance for original FP32. The program status records any difference. The archived grades stay in "
             "the [parent index](../index.json). Regional candidate proofs cover the matched parts of each program.\n\n"
-            "Run `python -m pytest tests/historical-capsules/source-replay` from the OOT root. To regenerate "
+            "Run `python -m pytest tests/historical-capsules/source-replay` from the root of the compiler repository. To regenerate "
             "with the original data, run `ATEN_CPU_CAPABILITY=default python tests/integration/designs/gemmini/"
-            "replay/historical/historical_source.py SPEC HISTORICAL_INDEX FRESH5_PRIVATE_CORPUS_PUBLIC "
-            "CAMPAIGN_MODELS_PY NEW_OUTPUT` "
+            "replay/historical/historical_source.py SPEC INDEX SOURCE_INPUTS "
+            "SOURCE_RUNNER OUT` "
             "from Merlin. The runner verifies the hashes of the original loaders, traces and tensors before use. "
             "Set `MERLIN_LEAN_PROJECT` and `MERLIN_LAKE` to kernel-check the regenerated proofs.\n")
         root.rename(out)

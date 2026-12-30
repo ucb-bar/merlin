@@ -197,7 +197,7 @@ def replay(capsule, directory, backend, llvm, chipyard, design):
         compiler = backend / "compiler/compiler.py"
         env = {**os.environ, "PYTHONPATH": str(backend / "compiler/compiler_library"),
                "PYTHONDONTWRITEBYTECODE": "1", "MERLIN_CLANG": str(llvm / "bin/clang"), "MERLIN_MLIR_INSTALL": str(llvm)}
-        # Force the donor's content-addressed cache into a task-owned fresh directory for this replay.
+        # Give the compiler's content-addressed cache a fresh directory of its own for this replay.
         with tempfile.TemporaryDirectory() as tmp, (directory / "machine.mlir").open("wb") as emitted:
             run([sys.executable, compiler, directory / "compiler-input.mlir", "--emit-target-artifact",
                  f"--emit-command-buffer={directory/'commands.json'}"], env={**env, "TMPDIR": tmp}, stdout=emitted)

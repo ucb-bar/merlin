@@ -384,7 +384,7 @@ def test_the_shipped_declarations_are_well_formed():
     assert engines.build(runnable[0]).fidelity == "cycle-accurate"
     tl100, historical = atlas["fpga-sim"].options
     assert tl100.run["region"] == "us-east-1" and tl100.run["batch"] == 1
-    assert tl100.remote["agfi"] == "agfi-01801609946571cda"
+    assert tl100.remote["agfi"] == {"env": "MERLIN_EXT_ATLAS_TL100_AGFI"}  # the host supplies the image id
     assert historical.unavailable and historical.remote is None
     mx = {lv.fidelity: lv for lv in declarations.levels(DESIGNS / "mx_gemmini" / "sims")}
     assert {f: [o.name for o in lv.options] for f, lv in mx.items()} == {

@@ -1,11 +1,11 @@
-"""Replay the original library objects in the current paper harness."""
+"""Replay the original library objects in the current historical harness."""
 
 from pathlib import Path
 
 from merlin.common import cpu_pool
 from merlin.oot.grading.archive import ARCHIVE
 from merlin.common.digest import sha256_file
-from merlin.oot.grading import measurement, paper, phase, run
+from merlin.oot.grading import historical_cases, measurement, phase, run
 from merlin.runtime.abi import Param
 from merlin.runtime.toolchain import host_link_inputs
 
@@ -16,7 +16,7 @@ INVENTORY_SHA256 = ARCHIVE["INVENTORY_SHA256"]
 
 def _adapter(arguments, order):
     if len(order) != len(arguments) or set(order) != set(arguments):
-        raise ValueError("archived library ABI differs from the checked paper case")
+        raise ValueError("archived library ABI differs from the checked historical case")
     parameters = ", ".join(f"void *p{i}" for i in range(len(arguments)))
     operands = ", ".join(f"(int64_t)(uintptr_t)p{arguments.index(name)}" for name in order)
     types = ", ".join("int64_t" for _ in arguments)
@@ -28,17 +28,17 @@ def _adapter(arguments, order):
 def replay(archive, panel, captures, out, *, names=None, jobs=None, timeout=900):
     """Link the pinned objects into the same exact-output, warm-call harness as the candidate."""
     archive, panel, captures, out = map(Path.resolve, (archive, panel, captures, out))
-    inventory = paper.pinned(archive, {"path": INVENTORY, "sha256": INVENTORY_SHA256})
+    inventory = historical_cases.pinned(archive, {"path": INVENTORY, "sha256": INVENTORY_SHA256})
     files = {row["path"]: row["sha256"] for row in measurement.read(inventory)["files"]}
     catalog = {row["case_id"]: row for row in measurement.read(panel / "cases.json")["cases"]}
-    cases = list(paper.cases(panel, captures, names=names))
+    cases = list(historical_cases.cases(panel, captures, names=names))
     selected = {case for case, _, _ in cases}
     if not selected or (names and selected != set(names)):
-        raise ValueError("requested library replay case is outside the frozen paper panel")
+        raise ValueError("requested library replay case is outside the frozen historical panel")
     tools = run.Tools.find()
     choice = run.select(ARCHIVE["target"], fidelity="cycle-approx", tools=tools)
     phase.check_runtime_evidence(choice)
-    identity = {"catalog_sha256": paper.CATALOG_SHA256, "inventory_sha256": INVENTORY_SHA256,
+    identity = {"catalog_sha256": historical_cases.CATALOG_SHA256, "inventory_sha256": INVENTORY_SHA256,
                 "programs": [case for case, _, _ in cases], "protocol": measurement.WARM_PROTOCOL,
                 "engine": choice.engine_build, "toolchain": measurement.toolchain_identity(tools),
                 "core": measurement.compiler_identity(Path(__file__).resolve().parents[2])}
@@ -52,12 +52,12 @@ def replay(archive, panel, captures, out, *, names=None, jobs=None, timeout=900)
             if cached := session.completed(system, index, name):
                 return cached
             case = catalog[name]
-            inputs, outputs = paper.tensor_order(case)
+            inputs, outputs = historical_cases.tensor_order(case)
             arguments = inputs + outputs
             prefix = f"kernels/{system}/{name}"
             receipt_path, object_path = (f"{prefix}/{leaf}" for leaf in ("result.json", "kernel.o"))
-            receipt = measurement.read(paper.pinned(archive, {"path": receipt_path, "sha256": files[receipt_path]}))
-            obj = paper.pinned(archive, {"path": object_path, "sha256": files[object_path]})
+            receipt = measurement.read(historical_cases.pinned(archive, {"path": receipt_path, "sha256": files[receipt_path]}))
+            obj = historical_cases.pinned(archive, {"path": object_path, "sha256": files[object_path]})
             if (receipt["case_id"] != name or receipt["system"] != system
                     or receipt["interface_sha256"] != case["interface_sha256"]
                     or receipt["kernel_sha256"] != files[object_path]):
@@ -87,7 +87,7 @@ def replay(archive, panel, captures, out, *, names=None, jobs=None, timeout=900)
 
         todo = [(system, index) for system in SYSTEMS for index in range(len(cases))]
         outcomes = run.ordered(run_case, todo, run.jobs_for(len(todo), jobs))
-        result = {"schema": "merlin.paper_library_replay.v1", **identity, "systems": {system: {} for system in SYSTEMS}}
+        result = {"schema": "merlin.historical_library_replay", **identity, "systems": {system: {} for system in SYSTEMS}}
         for (system, _), outcome in zip(todo, outcomes, strict=True):
             result["systems"][system][outcome.program] = {
                 "passed": outcome.passed, "cycles": outcome.cycles if outcome.passed else None,

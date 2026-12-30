@@ -24,10 +24,10 @@ from merlin.testgen.workload.study_timing import SCHEMA as STUDY_TIMING_SCHEMA
 from merlin.verification.numerical import load_program, read_npz
 
 PANEL_ENV = {"functional": "MERLIN_FUNCTIONAL_PANEL", "dense": "MERLIN_PERFORMANCE_PANEL",
-             "paper": "MERLIN_PAPER_FIXTURES", "performance": "MERLIN_STUDY_TIMING_PANEL"}
+             "historical": "MERLIN_HISTORICAL_FIXTURES", "performance": "MERLIN_STUDY_TIMING_PANEL"}
 DENSE_ENV = "MERLIN_DENSE_PANEL_BUNDLE"
 DENSE_SCHEMAS = {"merlin.measured_performance_gate.v1", "merlin.dense_panel.v1"}
-CAPTURES_ENV = "MERLIN_PAPER_CAPTURES"
+CAPTURES_ENV = "MERLIN_HISTORICAL_CAPTURES"
 RECEIPTS_ENV = "MERLIN_BASELINE_RECEIPTS"
 QUALIFIED_BASELINE = "merlin.oot.performance_baseline.v1"
 
@@ -53,8 +53,7 @@ def _publish_case(primary, index, result):
     digest = os.getenv("MERLIN_SNAPSHOT_DIGEST")
     directory = os.getenv("MERLIN_ROUND_DIR")
     if not (directory and tier and digest and result.passed and primary.engine_build.get("pinned")
-            and primary.engine.fidelity == "cycle-approx" and os.getenv("MERLIN_FINAL") != "1"
-            and os.getenv("MERLIN_FROZEN_EVALUATION") != "1"):
+            and primary.engine.fidelity == "cycle-approx" and not measurement.final_evaluation()):
         return
     path = Path(directory) / "passing" / f"{sha256_text(tier)}-{index:04d}.json"
     measurement.write(path, dict(tier=tier, digest=digest, program=result.program, completed_at=time.time()))
@@ -65,7 +64,7 @@ def _publish_timing(primary, index, result):
     tier = os.getenv("MERLIN_PROGRESS_TIER")
     digest = os.getenv("MERLIN_SNAPSHOT_DIGEST")
     directory = os.getenv("MERLIN_ROUND_DIR")
-    if not (tier and digest and directory and os.getenv("MERLIN_FINAL") != "1"
+    if not (tier and digest and directory and not measurement.final_evaluation()
             and primary.engine.fidelity == "cycle-approx" and primary.engine_build.get("pinned")
             and result.passed and measurement.genuine_cycles(result.cycles)
             and result.profile.get("timing_complete") is True
@@ -180,7 +179,7 @@ def required_inputs(argv, cwd):
     variable = argv[argv.index("--panel-env") + 1] if "--panel-env" in argv else PANEL_ENV[kind]
     catalog = argv[argv.index("--panel") + 1] if "--panel" in argv else paths.env(variable)
     public = "--development-family" in argv or "--development-case" in argv
-    catalog_file = {"paper": "cases.json", "performance": "panel.json"}.get(kind)
+    catalog_file = {"historical": "cases.json", "performance": "panel.json"}.get(kind)
     if public:
         catalog_file = None
     entries = [(variable, catalog, catalog_file)]
@@ -195,11 +194,11 @@ def required_inputs(argv, cwd):
     if "--qualified-baseline-env" in argv:
         key = argv[argv.index("--qualified-baseline-env") + 1]
         entries.append((key, paths.env(key), None))
-    if kind == "paper":
+    if kind == "historical":
         captures = argv[argv.index("--captures") + 1] if "--captures" in argv else paths.env(CAPTURES_ENV)
         entries.append((CAPTURES_ENV, captures, "summary.json"))
-        if "--paper-reference-env" in argv:
-            key = argv[argv.index("--paper-reference-env") + 1]
+        if "--historical-reference-env" in argv:
+            key = argv[argv.index("--historical-reference-env") + 1]
             entries.append((key, paths.env(key), None))
     return [(variable, (cwd / value / basename if basename else cwd / value) if value else None)
             for variable, value, basename in entries]
@@ -238,7 +237,7 @@ def _case_floor(verdict, names, floor):
 
 def missing_forms(compiled, manifest):
     """Give bounded guidance on a host fallback. Report form names only, never shapes or source data."""
-    from merlin.oot.repository.forms import accepts_form, region_form
+    from merlin.oot.repository.forms import accepts_form, accepts_mapping, required_form
 
     search = compiled / "input.dispatch-search.json"
     try:
@@ -250,9 +249,11 @@ def missing_forms(compiled, manifest):
             if row["code"] == "backend_capability" and row["unit"] == manifest.target:
                 if not row["parameters"]:
                     continue
-                form = region_form(row)
+                form = required_form(row)
                 if not accepts_form(manifest.accepts, form):
                     missing.add(form)
+                elif form == "dispatch_elementwise" and not accepts_mapping(manifest, form, row.get("mapping")):
+                    missing.add(f"{form} ({row['mapping']})")
     except (ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError):
         return ""
     if not missing:
@@ -268,6 +269,7 @@ def _dispatch_rows(compiled, requirement, expected_groups):
         "biased_direct_convolution": lambda row: (row["schedule"] == "direct_convolution" and row["scaled"]
                                                    and len(row["inputs"]) == 3),
         "scaled": lambda row: row["scaled"],
+        "shared": lambda row: row["retained"],
         "shared_scaled": lambda row: row["scaled"] and row["retained"],
     }
     if sum(map(predicates[requirement], rows)) < expected_groups:
@@ -360,7 +362,7 @@ def _fixture_io(path, inputs, outputs):
 
 
 def transfer_probes(record, spec):
-    """Exercise both contiguous operand dimensions on the nearest tail and longest single row."""
+    """Sample repeated full transfers, partial tails and long single-row products."""
     # The panel supplies shapes. The compiler's current spec supplies the limits.
     if record["target"] != spec.name or len(spec.software["transfers"]) != 1:
         raise ValueError("transfer probes require a matching target and one declared mover")
@@ -373,14 +375,18 @@ def transfer_probes(record, spec):
             continue
         memory = spec.software["memories"][mapping["operand_storage"]]
         bits = spec.numerics["formats"][memory["format"]]["bits"]
-        width = mover["load"]["max_row_bytes"] * 8 // bits
+        row_bits = mover["load"]["max_row_bytes"] * 8
+        if row_bits < bits:
+            raise ValueError("DMA row cannot hold one operand element")
         m, k, n = row["shape_mkn"]
-        # A[M,K] and B[K,N] have independent contiguous dimensions. Exercise
-        # long panels and the first available tail beyond a complete DMA row.
+        # A[M,K] and B[K,N] have independent contiguous dimensions. A legal
+        # widening may apply only when the whole row splits into full loads.
         for axis, extent in (("lhs", k), ("rhs", n)):
-            if extent <= width:
+            size = extent * bits
+            if size <= row_bits:
                 continue
-            for regime, distance in (("tail", extent - width), ("long", -extent)):
+            boundary = "tail" if size % row_bits else "aligned"
+            for regime, distance in ((boundary, size - row_bits), ("long", -size)):
                 if regime == "long" and m != 1:
                     continue
                 key = row["mapping"], axis, regime
@@ -514,7 +520,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
           fidelity, timeout_s, jobs, design=None, reuse_baseline=False, paired=False, strict_timing=False, family=None,
           require_reusable_plan=False, require_weight_reuse=False, baseline_timing_domain=False,
           baseline_receipt=None, qualify_baseline=False, require_dispatch=None, min_case_speedup=None,
-          witness=False, development_family=False, paper_reference=None, runtime_evidence=False, precheck=False, keep_artifacts=False,
+          witness=False, development_family=False, historical_reference=None, runtime_evidence=False, precheck=False, keep_artifacts=False,
           verify_command_schedule=False, word_poison=False, all_functional=False, transfer_probes_only=False,
           invocation=None, prove=False):
     """Compile all cases through the candidate's shared plan and native backend."""
@@ -529,7 +535,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         dense = dense.resolve(strict=True)
     if captures is not None:
         captures = captures.resolve(strict=True)
-    catalog_file = {"paper": "cases.json", "performance": "panel.json"}.get(kind)
+    catalog_file = {"historical": "cases.json", "performance": "panel.json"}.get(kind)
     catalog = panel / catalog_file if catalog_file else panel
     record = json.loads(catalog.read_text())
     if all_functional and kind != "functional":
@@ -540,7 +546,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         return refusal(exc)
     target = chain.manifest.target
     expected_target = record.get("target")
-    if kind == "paper":
+    if kind == "historical":
         from merlin.oot.grading.archive import ARCHIVE
         expected_target = ARCHIVE["target"]
     if expected_target != target:
@@ -608,11 +614,11 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
     strict_timing = strict_timing or performance or qualified
     if strict_timing and (fidelity != "cycle-approx" or not primary.engine_build.get("pinned")):
         raise ValueError("strict timing requires a pinned cycle-approx engine")
-    if paper_reference is not None and (not paired or baseline is not None or baseline_receipt is not None):
-        raise ValueError("a saved paper reference requires paired paper replay and no baseline compiler")
-    if paired and (kind != "paper" or (baseline is None and paper_reference is None) or fidelity != "cycle-approx"
+    if historical_reference is not None and (not paired or baseline is not None or baseline_receipt is not None):
+        raise ValueError("a saved historical reference requires paired historical replay and no baseline compiler")
+    if paired and (kind != "historical" or (baseline is None and historical_reference is None) or fidelity != "cycle-approx"
                    or primary.engine.driver != "annotated-spike" or not primary.engine_build.get("pinned")):
-        raise ValueError("paired paper replay requires a baseline and pinned Annotated Spike")
+        raise ValueError("paired historical replay requires a baseline and pinned Annotated Spike")
     policy = forbidden.load(target, design)
     if require_weight_reuse:
         from merlin.oot.grading.dispatch_measurement import host_load_encodings
@@ -632,30 +638,30 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 private.append((panel.parent / artifacts["bundle"]["path"]).resolve().parent)
             else:
                 private.extend((panel.parent / item["path"]).resolve().parent for item in artifacts.values())
-    if kind == "paper":
-        from merlin.oot.grading.paper import cases as paper_cases
+    if kind == "historical":
+        from merlin.oot.grading.historical_cases import cases as historical_cases
 
         private.append(captures)
-        cases = list(paper_cases(panel, captures, names=names, main_only=main_only))
+        cases = list(historical_cases(panel, captures, names=names, main_only=main_only))
     else:
         cases = list(load_cases(catalog, kind, dense=dense, names=names, family=family, all_functional=all_functional))
     if not cases or (names and set(names) != {row[0] for row in cases}):
         raise ValueError("no cases found or requested case is outside the fixed panel")
     if word_poison:
-        if baseline_receipt or qualify_baseline or paper_reference:
+        if baseline_receipt or qualify_baseline or historical_reference:
             raise ValueError("word poison needs a live comparator using the same harness")
         cases = [(name, replace(program, word_poison=True), load_io) for name, program, load_io in cases]
     catalog_sha256 = sha256_file(catalog)
     fixed = None
-    paper_record = None
-    paper_fixed = None
-    if paper_reference is not None:
-        from merlin.oot.grading.paper import timed_reference
+    historical_record = None
+    historical_fixed = None
+    if historical_reference is not None:
+        from merlin.oot.grading.historical_cases import timed_reference
 
-        paper_reference = paper_reference.resolve(strict=True)
-        paper_record = timed_reference(paper_reference, catalog, primary.engine_build)
-        paper_fixed = paper_record["cases"]
-        private.append(paper_reference)
+        historical_reference = historical_reference.resolve(strict=True)
+        historical_record = timed_reference(historical_reference, catalog, primary.engine_build)
+        historical_fixed = historical_record["cases"]
+        private.append(historical_reference)
     if baseline_receipt is not None:
         baseline_receipt = baseline_receipt.resolve(strict=True)
         fixed = _checked_baseline(baseline_receipt, catalog, record, family, primary.engine_build, protocol)
@@ -675,7 +681,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         private.append(receipts)
     can_reuse = (receipts is not None and primary.engine.driver == "annotated-spike"
                  and primary.engine_build.get("pinned") and primary.engine.batch == 1
-                 and "1" not in (os.getenv("MERLIN_FINAL"), os.getenv(run.FRESH_ENV)))
+                 and not measurement.fresh())
     executions = execution_receipts.directory(primary, kind) if not (paired or witness or qualify_baseline or
                                                                     require_weight_reuse or verify_command_schedule) else None
     if executions:
@@ -756,7 +762,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 result, job = run._build(*compile_args, **options)
                 if job is not None:
                     session.update(side, index, name, "queued")
-                    with primary.engine.hold(label=f"paper {name}"):
+                    with primary.engine.hold(label=f"historical {name}"):
                         session.update(side, index, name, "simulating")
                         primary.engine.execute(selected_tools, [job], timeout_s)
             elif candidate == repo and (require_dispatch or precheck or (witness and not runtime_evidence)):
@@ -782,16 +788,11 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                                 primary.engine.execute(selected_tools, [job], timeout_s)
                     except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                         result.passed, result.detail = False, f"dispatch command evidence: {exc}"
-            elif candidate == repo and executions:
-                result, job = run._build(*compile_args, **options)
-                if job is not None:
+            else:
+                if candidate == repo and executions:
                     checks = {"kind": kind, "catalog": catalog_sha256, "case": name, "runtime": runtime_evidence,
                               "warmup": program.warmup, "reusable": require_reusable_plan}
-                    try:
-                        execution_receipts.execute(job, primary, selected_tools, timeout_s, executions, checks)
-                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                        result.passed, result.cycles, result.detail = False, None, f"execution evidence: {exc}"
-            else:
+                    options["reuse"] = primary, executions, checks
                 result = run._one(*compile_args, **options)
             forbidden.fail_outcome(result, dest / "compile", policy, composition)
             if receipt is not None:
@@ -857,7 +858,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                     check = (command_checks.Check("program_result", "error", "not_run", elf) if isinstance(elf, str)
                              else command_checks.program_result_apart(proved_by, program.text, elf, timeout_s))
                 verdict = {"pass": "proved", "fail": "wrong", "not_run": "undecided"}[check.status]
-                result.profile["program_result"] = {"status": verdict, "detail": check.message}
+                result.profile["program_result"] = {"status": verdict, "detail": check.message,
+                                                    "reused": check.evidence.get("reused", False)}
                 if verdict != "proved":  # a speed counts only for a program that is proved to compute what its source says
                     result.passed, result.detail = False, f"program_result: {verdict}: {check.message}"
             if result.passed and require_weight_reuse:
@@ -919,7 +921,7 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         if paired:
             session = measurement.open_measurement(out, {
                 "protocol": measurement.WARM_PROTOCOL, "panel_sha256": catalog_sha256, "programs": descriptions,
-                "baseline": (sha256_file(paper_reference) if paper_reference is not None
+                "baseline": (sha256_file(historical_reference) if historical_reference is not None
                              else measurement.compiler_identity(baseline)),
                 "candidate": measurement.compiler_identity(repo),
                 "spec": measurement.compiler_identity(design_path(target, design)),
@@ -930,10 +932,10 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         candidate = measure(repo, out / "candidate", candidate_jail, tools, session=session)
         reference = (measure(baseline, out / "baseline", baseline_jail, baseline_tools,
                              cached=can_reuse, session=session) if baseline is not None else None)
-        if paper_fixed is not None:
+        if historical_fixed is not None:
             reference = replace(candidate, build_error=None, results=[
                 run.Outcome(name, program.family, program.shape, True, detail="historical pinned timing",
-                            cycles=paper_fixed[name]["cycles"], sha256=paper_fixed[name]["elf_sha256"])
+                            cycles=historical_fixed[name]["cycles"], sha256=historical_fixed[name]["elf_sha256"])
                 for name, program, *_ in cases
             ])
         if fixed is not None:
@@ -953,17 +955,17 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                                        engine=primary.engine_build, outcomes=candidate.results,
                                        compiler_sha256=measurement.compiler_identity(repo), protocol=protocol)
         if paired:
-            from merlin.oot.grading.paper import coverage
+            from merlin.oot.grading.historical_cases import coverage
 
             replay = coverage(candidate, reference, catalog_sha256)
-            if paper_fixed is not None:
-                replay["paper_reference"] = paper_record.get("name")
-                replay["paper_reference_sha256"] = sha256_file(paper_reference)
+            if historical_fixed is not None:
+                replay["historical_reference"] = historical_record.get("name")
+                replay["historical_reference_sha256"] = sha256_file(historical_reference)
                 for row in replay["cases"]:
-                    row["paper_firesim_cycles"] = paper_fixed[row["case"]].get("firesim_cycles")
+                    row["historical_firesim_cycles"] = historical_fixed[row["case"]].get("firesim_cycles")
             replay["measurement"] = measurement.INDEX
             replay["measurement_sha256"] = session.fingerprint
-            measurement.write(out / "paper-coverage.json", replay)
+            measurement.write(out / "historical-coverage.json", replay)
             verdict = run.verdict(candidate, reference, gate=True)
             if min_case_speedup is not None:
                 _case_floor(verdict, [name for name, *_ in cases], min_case_speedup)
@@ -976,9 +978,9 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
                 verdict["passed"] = False
                 verdict["metrics"]["speedup"] = None
                 verdict["checks"].append({"name": "paired-coverage", "passed": False,
-                                          "detail": f"{replay['paired']}/{replay['selected']} paper cases timed in both arms"})
-            verdict["paper_coverage"] = str(out / "paper-coverage.json")
-            verdict["artifacts"].extend({"path": str(out / leaf)} for leaf in ("paper-coverage.json", measurement.INDEX))
+                                          "detail": f"{replay['paired']}/{replay['selected']} historical cases timed in both arms"})
+            verdict["historical_coverage"] = str(out / "historical-coverage.json")
+            verdict["artifacts"].extend({"path": str(out / leaf)} for leaf in ("historical-coverage.json", measurement.INDEX))
             measurement.write(out / "verdict.json", verdict)
             return verdict
     paired_timing = runtime_evidence and reuse_baseline

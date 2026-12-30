@@ -1,8 +1,9 @@
-"""``merlin oot run --engine firesim`` on the real F2: one job of three tiny programs, about five minutes.
+"""``merlin oot run --engine firesim`` on a real FPGA: one job of three tiny programs, about five minutes.
 
-Skipped unless ``MERLIN_TEST_FPGA=1``: the machine has a single FPGA slot and a job holds it
-for minutes, so this never runs by default. It also needs ``fpga-run-elf``, AWS credentials
-and the RISC-V toolchain (``MERLIN_EXT_CHIPYARD``). Check ``fpga-status`` first.
+Skipped unless ``MERLIN_TEST_FPGA=1``: a job holds the FPGA slot
+for minutes, so this never runs by default. It also needs ``fpga-run-elf``, AWS credentials,
+the host's results prefix and image id (``MERLIN_EXT_FIRESIM_RESULTS``, ``MERLIN_EXT_GEMMINI_AGFI``)
+and the RISC-V toolchain (``MERLIN_EXT_CHIPYARD``).
 """
 
 import json
@@ -20,7 +21,7 @@ from merlin.oot.grading import run as execution  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("MERLIN_TEST_FPGA") != "1" or shutil.which("fpga-run-elf") is None,
-    reason="FPGA test: set MERLIN_TEST_FPGA=1 on a host with fpga-run-elf (one job holds the single F2)",
+    reason="FPGA test: set MERLIN_TEST_FPGA=1 on a host with fpga-run-elf on PATH, AWS credentials and the RISC-V toolchain (a job holds the FPGA for minutes)",
 )
 
 

@@ -37,7 +37,8 @@ def _available() -> bool:
     return tools_available()
 
 
-pytestmark = pytest.mark.skipif(not _available(), reason="no toolchain, spike-timing build or MLIR tools")
+pytestmark = pytest.mark.skipif(not _available(), reason="needs the RISC-V toolchain (set MERLIN_EXT_CHIPYARD), the spike-timing build "
+                                "(set MERLIN_EXT_SPIKE_TIMING) and the MLIR tools (set MERLIN_MLIR_INSTALL)")
 
 
 @pytest.mark.parametrize("fidelity", ["cycle-approx", "functional"])
@@ -71,7 +72,7 @@ def test_the_gemmini_fixture_refuses_the_model_families(tmp_path):
         assert not by_family[kind].passed and by_family[kind].detail.startswith("compile:"), by_family[kind].detail
 
 
-@pytest.mark.skipif(not os.environ.get("MERLIN_QUALIFY_BUNDLE"), reason="no model bundle in MERLIN_QUALIFY_BUNDLE")
+@pytest.mark.skipif(not os.environ.get("MERLIN_QUALIFY_BUNDLE"), reason="set MERLIN_QUALIFY_BUNDLE to a model bundle directory")
 def test_real_residual_blocks_at_cycle_approx(tmp_path):
     from merlin.oot.grading.blocks import qualify_blocks
 

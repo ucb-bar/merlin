@@ -11,7 +11,7 @@
       "sources": [
         {
           "name": "penguin-perfmodel",
-          "repo": "git@github.com:ucb-ee194-tapeout/penguin-perfmodel.git",
+          "repo": "https://github.com/ucb-ee194-tapeout/penguin-perfmodel.git",
           "commit": "6184baa9c659e76b5cc6c053dfd2dac0b04f77b9",
           "env": "MERLIN_EXT_PENGUIN_PERFMODEL"
         }

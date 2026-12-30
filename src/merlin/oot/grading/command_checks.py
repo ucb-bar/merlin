@@ -41,8 +41,10 @@ from merlin.common.digest import canonical_sha256, sha256_file, sha256_text
 from merlin.contracts.isa import decode, decode_payload
 from merlin.contracts.isa.operands import commands as forms
 from merlin.contracts.isa.operands import tiles
+from merlin.contracts.isa.transitions import Controllers
 from merlin.oot import designs
-from merlin.oot.grading import execution_receipts, forbidden
+from merlin.infra import phase_usage
+from merlin.oot.grading import execution_receipts, forbidden, measurement
 from merlin.oot.grading.forbidden import spec_dir
 from merlin.verification import binary, proofs, whole_program
 from merlin.verification.command_stream import (
@@ -81,6 +83,11 @@ class Command:
 
     def __str__(self):
         return f"{self.name or 'command'} #{self.index}"
+
+    def checked_name(self):
+        if self.error or self.name is None:
+            raise Refuted(f"command {self.event} at {self.pc:#x} does not decode: {self.error}")
+        return f"{self.name}.{self.form}"
 
 
 def load(target, design=None):
@@ -129,9 +136,7 @@ def stream(design, events):
             yield at, None, {}
         elif at in issued:
             command = issued[at]
-            if command.name is None:
-                raise Refuted(f"command {at} does not decode: {command.error}")
-            yield at, f"{command.name}.{command.form}", command.fields
+            yield at, command.checked_name(), command.fields
 
 
 def footprints(design, events):
@@ -167,6 +172,17 @@ def command_available(design, trace, commands):
         return Check("command_available", "error", "fail",
                      f"{len(bad)} command(s) this design does not have, first {bad[0]}: {missing[bad[0].name, bad[0].form]}",
                      expected="commands the design has", got=where(bad), fix_hint="use only available commands")
+    if any("progress" in rule for rule in design.isa.get("controllers", {}).values()):
+        controller = Controllers(design.isa)
+        for cmd in commands:
+            if cmd.name not in controller.progress or cmd.error:
+                continue
+            try:
+                controller.check_progress(cmd.name, cmd.fields)
+            except ValueError as error:
+                return Check("command_available", "error", "fail", f"{cmd} {error}",
+                             expected=controller.progress[cmd.name].text, got=where([cmd]),
+                             fix_hint="select a launch that can start or omit the command")
     return Check("command_available", "error", "pass", "every command is one the design has")
 
 
@@ -361,10 +377,23 @@ def _receipt(design, source, elf, own) -> Path | None:
     compiler under test can write. ``own`` is what the check reads of the linker's map, which names folders as well.
     None when verdicts are not reused, as for final results."""
     root = os.environ.get(execution_receipts.ENV)
-    if not root or "1" in (os.getenv("MERLIN_FINAL"), os.getenv("MERLIN_OOT_FRESH")):
+    if not root or measurement.fresh() or not proofs.installed():
         return None
     key = canonical_sha256([sha256_text(source), sha256_file(elf), own, design.sha256, _checker()])
     return Path(root) / "proofs" / f"{key}.json"
+
+
+def _read_proof(path: Path) -> whole_program.Verdict | None:
+    """Bind a successful proof to its inputs, even if receipts get moved or damaged."""
+    try:
+        record = measurement.read(path)
+        verdict = whole_program.Verdict(**record["verdict"])
+        if (verdict.status == "proved" and isinstance(verdict.detail, str)
+                and record["sha256"] == canonical_sha256([path.stem, asdict(verdict)])):
+            return verdict
+    except (OSError, TypeError, ValueError, KeyError):
+        pass
+    return None
 
 
 def program_result(design, source, elf):
@@ -376,15 +405,15 @@ def program_result(design, source, elf):
     elf = elf.absolute()
     own = binary.own_data(elf.with_suffix(".map").read_text(), elf.with_suffix(".o"))
     receipt = _receipt(design, source, elf, own)
-    if receipt and receipt.is_file():
-        found = whole_program.Verdict(**json.loads(receipt.read_text()))
-    else:
+    found = _read_proof(receipt) if receipt else None
+    reused = found is not None
+    if found is None:
         found = whole_program.verify(source, elf.read_bytes(), design, own)
-        if receipt and proofs.installed():
-            receipt.parent.mkdir(parents=True, exist_ok=True)
-            (draft := receipt.with_suffix(f".{os.getpid()}")).write_text(json.dumps(asdict(found)))
-            draft.replace(receipt)
-    return Check("program_result", "error", {"proved": "pass", "wrong": "fail", "undecided": "not_run"}[found.status], found.detail)
+        if receipt and found.status == "proved":
+            verdict = asdict(found)
+            measurement.write(receipt, {"verdict": verdict, "sha256": canonical_sha256([receipt.stem, verdict])})
+    status = {"proved": "pass", "wrong": "fail", "undecided": "not_run"}[found.status]
+    return Check("program_result", "error", status, found.detail, evidence={"reused": reused})
 
 
 def program_result_apart(spec: Path, source: str, elf: Path, timeout_s: float) -> Check:
@@ -393,7 +422,8 @@ def program_result_apart(spec: Path, source: str, elf: Path, timeout_s: float) -
         text.write(source)
         text.flush()
         try:
-            done = subprocess.run([sys.executable, "-m", __name__, str(spec), text.name, str(elf)], capture_output=True, text=True, timeout=timeout_s)
+            command = [sys.executable, "-m", __name__, str(spec), text.name, str(elf)]
+            done = phase_usage.run("verify", command, text=True, timeout=timeout_s)
             done.check_returncode()
             return Check(**json.loads(done.stdout.splitlines()[-1]))
         except subprocess.TimeoutExpired:

@@ -2,7 +2,7 @@
   "schema": "merlin.oot.sims",
   "target": "gemmini",
   "fidelity": "cycle-accurate",
-  "about": "The elaborated GemminiRocketConfig RTL, cycle by cycle, with SimDRAM's mm_magic memory. Both options report identical cycles for the same ELF: gsim first (about 12% faster on the fixture programs), verilator as its fallback.",
+  "about": "The elaborated GemminiRocketConfig RTL, cycle by cycle, with SimDRAM's mm_magic memory. Both options report identical cycles for the same ELF: gsim first because it runs faster, verilator as its fallback.",
   "options": [
     {
       "name": "gsim",
@@ -11,9 +11,10 @@
       "sources": [
         {
           "name": "gsim",
-          "repo": "git@github.com:copparihollmann/gsim.git",
+          "repo": "https://github.com/copparihollmann/gsim.git",
           "commit": "f38de1704dac25b540d1552fbe1d23fc48463212",
-          "env": "MERLIN_EXT_GSIM"
+          "env": "MERLIN_EXT_GSIM",
+          "note": "copparihollmann/gsim is a public fork of the gsim emulator. It adds the Chipyard test harness this option links: TSI loader, UART and the mm_magic memory model."
         }
       ],
       "build": {
@@ -65,13 +66,13 @@
       "sources": [
         {
           "name": "chipyard",
-          "repo": "git@github.com:ucb-bar/chipyard.git",
+          "repo": "https://github.com/ucb-bar/chipyard.git",
           "commit": "0acc1e1de2d3284bcd4d876956932a013ffe1949",
           "env": "MERLIN_EXT_CHIPYARD"
         },
         {
           "name": "gemmini",
-          "repo": "git@github.com:ucb-bar/gemmini.git",
+          "repo": "https://github.com/ucb-bar/gemmini.git",
           "commit": "8c3f9923a44a2fe2c7930587be297d6d4f8c09ca",
           "env": "MERLIN_EXT_CHIPYARD",
           "path": "generators/gemmini"

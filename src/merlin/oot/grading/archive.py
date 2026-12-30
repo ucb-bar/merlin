@@ -2,6 +2,7 @@
 import json
 
 from merlin.contracts.authored import _DESIGNS, bundled_designs
+from merlin.oot import designs
 
 
 def _study_path(file):
@@ -17,12 +18,29 @@ def _study_path(file):
 
 
 def _read(path):
-    return json.loads(path.read_bytes()) | {"target": path.parents[1].name}
+    design = path.parents[1]
+    record = json.loads(path.read_bytes()) | {"target": design.name}
+    return {key: _configured(value, design) for key, value in record.items()}
+
+
+def _configured(value, design):
+    """A value only the host knows (``{"env": NAME}``, see ``merlin.oot.engines.declarations.configured``).
+
+    Unset, it stays as declared, which equals nothing a platform reports.
+    """
+    if isinstance(value, dict) and set(value) == {"env"}:
+        return designs.env(value["env"], design) or value
+    return value
 
 
 def study(file):
     return _read(_study_path(file))
 
 
-ARCHIVE_PATH = _study_path("benchmark-inputs")
-ARCHIVE = _read(ARCHIVE_PATH)
+def __getattr__(name):
+    """``ARCHIVE_PATH`` and ``ARCHIVE``, found and read on first use and then kept."""
+    if name not in ("ARCHIVE_PATH", "ARCHIVE"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    path = _study_path("benchmark-inputs")
+    globals().update(ARCHIVE_PATH=path, ARCHIVE=_read(path))
+    return globals()[name]

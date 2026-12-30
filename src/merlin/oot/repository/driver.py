@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -28,6 +29,10 @@ from merlin.runtime.artifact import check_artifact
 COMPILE_SCHEMA = "merlin.oot.compile"
 
 
+class SandboxLaunchError(Exception):
+    """The grader could not start its sandbox. No compiler result is available."""
+
+
 def _followed(path: Path):
     """Each link followed on the way to what ``path`` names, then what it names."""
     while link := next((part for part in (*reversed(path.parents), path) if part.is_symlink()), None):
@@ -49,10 +54,12 @@ def confined(read=(), write=(), deny=(), environment=None) -> dict[str, str]:
     hidden = {form for path in map(Path, deny) for form in (path.absolute(), path.resolve())}
     ways = (list(_followed(path.absolute())) for path in (*readable_roots(environment), *helper, *map(Path, read)) if path.exists())
     roots = {form for way in ways if not any(hidden.intersection((form, *form.parents)) for form in way) for form in way}
+    writable = {Path(path).resolve() for path in write}
     table = {":minimal": "read", ":project_roots": "write"}
-    # A path inside a readable folder needs no entry of its own, and the sandbox cannot mount one over a link.
-    table.update((str(path), "read") for path in sorted(roots) if not roots.intersection(path.parents))
-    table.update((str(Path(path).resolve()), "write") for path in write)
+    # A nested read mount would turn part of the compiler's scratch directory read-only.
+    mounted = roots | writable
+    table.update((str(path), "read") for path in sorted(roots) if not mounted.intersection(path.parents))
+    table.update((str(path), "write") for path in sorted(writable))
     table.update((str(path), "deny") for path in sorted(hidden))
     return table
 
@@ -170,12 +177,26 @@ def run_command(
               _compile_env(repo, values, env, temporary_parent=jail and jail.writable[-1]) as environment,
               _context(argv, repo, values, environment, temporary_parent=jail and jail.writable[-1]) as supplied,
               _command_design_context(repo, supplied, environment, jail and jail.writable[-1]) as invocation):
-            handed = {path if path.is_dir() else path.parent for path in map(Path, invocation.values()) if path.is_absolute()}
             command = [a.format(**invocation) if "{" in a else a for a in argv]
             if jail is not None:
+                # The jail already holds the resolved exclusions. Passing the
+                # launcher's path lists again leaks private filenames and can
+                # exhaust execve's per-string budget on large studies.
+                environment.pop("MERLIN_LOOP_DENY", None)
+                environment.pop("MERLIN_AGENT_DENY", None)
+                handed = {path for path in map(Path, invocation.values()) if path.is_absolute() and path.exists()}
+                for key in ("MERLIN_OOT_DESIGN", "MERLIN_DISPATCH_CANDIDATES"):
+                    if path := environment.get(key):
+                        handed.add(Path(path).resolve())
                 # Codex lists the placeholders it mounts over a folder's missing protected names in its temporary folder.
                 # Sandboxes that share a working folder must share that list, so only the command is told its own folder.
-                command = [*jail.argv(handed, environment), "env", f"TMPDIR={environment['TMPDIR']}", *command]
+                # Keep sandbox startup errors separate from compiler stderr.
+                # Only this fixed wrapper is shell text. Pass all user arguments
+                # unchanged, including quotes and whitespace, through "$@".
+                marker = "merlin-compiler-started\n"
+                wrapper = 'printf "%s" "$1" >&2; shift; exec "$@"'
+                command = [*jail.argv(handed, environment), "env", f"TMPDIR={environment['TMPDIR']}",
+                           "/bin/sh", "-c", wrapper, "merlin-compile", marker, *command]
                 environment = {**environment, "TMPDIR": tempfile.gettempdir()}
             with phase_usage.launch("compile", command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, env=environment, start_new_session=True) as proc:
@@ -187,7 +208,14 @@ def run_command(
     except subprocess.TimeoutExpired:
         return f"timed out after {timeout_s:.0f}s"
     except (OSError, ValueError) as exc:
+        if jail is not None and isinstance(exc, OSError) and exc.errno == errno.E2BIG:
+            raise SandboxLaunchError("compiler sandbox exceeded the OS argument limit") from exc
         return f"could not invoke {argv[0]}: {exc}"
+    if jail is not None:
+        startup, started, compiler_stderr = stderr.partition(marker)
+        if not started:
+            raise SandboxLaunchError(f"compiler sandbox failed to start (exit {proc.returncode}): {startup[-512:]}")
+        stderr = compiler_stderr
     if proc.returncode != 0:
         lines = (stderr or stdout).strip().splitlines()
         errors = [line.strip() for line in lines if "error" in line.lower()]

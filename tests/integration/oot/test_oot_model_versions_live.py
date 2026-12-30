@@ -34,10 +34,10 @@ def _usable(engine: str) -> bool:
 @pytest.mark.parametrize(
     "engine",
     [
-        pytest.param("spike", marks=pytest.mark.skipif(not HAS_SPIKE, reason="no spike/toolchain")),
+        pytest.param("spike", marks=pytest.mark.skipif(not HAS_SPIKE, reason="needs the RISC-V toolchain and Spike of a Chipyard checkout (set MERLIN_EXT_CHIPYARD)")),
         pytest.param("spike-timing", marks=pytest.mark.skipif(not _usable("spike-timing"),
-                                                               reason="no pinned spike-timing build")),
-        pytest.param("gsim", marks=pytest.mark.skipif(not _has_gsim(), reason="no gsim emulator for gemmini")),
+                                                               reason="needs the pinned spike-timing build (set MERLIN_EXT_SPIKE_TIMING)")),
+        pytest.param("gsim", marks=pytest.mark.skipif(not _has_gsim(), reason="needs the gsim emulator of the Gemmini design (set MERLIN_EXT_GSIM)")),
     ],
 )
 def test_versions_on_model_sites_match_each_alone_and_a_baseline_agrees(tmp_path, monkeypatch, engine):

@@ -22,7 +22,7 @@ from merlin.oot.repository.driver import CompileSandbox, run_command
 
 needs_codex = pytest.mark.skipif(shutil.which("codex") is None, reason="codex CLI not installed")
 MLIR_DIR = str(mlir_dir() or "")
-needs_mlir = pytest.mark.skipif(not MLIR_DIR or not shutil.which("cmake"), reason="no MLIR toolchain")
+needs_mlir = pytest.mark.skipif(not MLIR_DIR or not shutil.which("cmake"), reason="needs cmake on PATH and the MLIR build of third_party/build-llvm.sh (set MERLIN_MLIR_INSTALL)")
 
 MALICIOUS_DRIVER = """import json, sys, pathlib
 out = pathlib.Path(sys.argv[sys.argv.index("--out") + 1])
@@ -61,6 +61,50 @@ def test_sandboxed_grading_keeps_code_under_test_away_from_hidden_files(tmp_path
         assert not outside.exists()
     finally:
         outside.unlink(missing_ok=True)
+
+
+@needs_codex
+def test_nested_sandbox_keeps_later_evaluation_private(tmp_path, monkeypatch):
+    import subprocess
+
+    from merlin.agent.codex.overrides import toml_value
+    from merlin.agent.codex.sandbox import permission_profile
+    from merlin.agent.codex.settings import CodexSettings
+
+    workspace = tmp_path / "snapshot" / "workspace"
+    workspace.mkdir(parents=True)
+    spec = tmp_path / "design" / "input"
+    spec.parent.mkdir()
+    spec.write_text("declared")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("MERLIN_REPO_ROOT", str(workspace.parent))
+    monkeypatch.setenv("MERLIN_BASELINE", str(tmp_path))
+    profile = permission_profile(CodexSettings(read=(spec,)))
+    secret = spec.with_name("independent-evaluation")
+    secret.write_text("private")
+    (workspace / "link").symlink_to(secret)
+    code = """
+from pathlib import Path
+import sys
+assert Path(sys.argv[1]).read_text() == "declared"
+for path in (Path(sys.argv[2]), Path("link")):
+    try:
+        path.read_text()
+    except (FileNotFoundError, PermissionError):
+        continue
+    raise AssertionError(path)
+"""
+    subprocess.run(["codex", "sandbox", "-c", f"permissions.test={toml_value(profile)}",
+                    "-c", 'default_permissions="test"', "--", sys.executable, "-c", code, spec, secret],
+                   cwd=workspace, check=True, timeout=30)
+    scratch = tmp_path / "scratch"
+    output = scratch / "out"
+    output.mkdir(parents=True)
+    code += '\n(Path(sys.argv[3]) / "ir").mkdir()'
+    error = run_command(("{python}", "-c", code, "{input}", str(secret), "{out}"), workspace,
+                        {"input": str(spec), "out": str(output)}, 30, CompileSandbox(denied=(), writable=(scratch,)))
+    assert not error, error
+    assert (output / "ir").is_dir()
 
 
 @needs_codex

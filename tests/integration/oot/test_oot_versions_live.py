@@ -63,8 +63,8 @@ def _versions(root: Path) -> tuple[Path, Path]:
 @pytest.mark.parametrize(
     ("engine", "count", "max_dim"),
     [
-        pytest.param("spike", 3, 32, marks=pytest.mark.skipif(not HAS_SPIKE, reason="no spike/toolchain")),
-        pytest.param("gsim", 2, 8, marks=pytest.mark.skipif(not _has_gsim(), reason="no gsim emulator for gemmini")),
+        pytest.param("spike", 3, 32, marks=pytest.mark.skipif(not HAS_SPIKE, reason="needs the RISC-V toolchain and Spike of a Chipyard checkout (set MERLIN_EXT_CHIPYARD)")),
+        pytest.param("gsim", 2, 8, marks=pytest.mark.skipif(not _has_gsim(), reason="needs the gsim emulator of the Gemmini design (set MERLIN_EXT_GSIM)")),
     ],
 )
 def test_versions_graded_together_match_each_graded_alone(tmp_path, monkeypatch, engine, count, max_dim):

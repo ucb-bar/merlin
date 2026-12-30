@@ -259,7 +259,24 @@ def test_the_verdict_states_each_programs_share_of_the_hardware_peak():
         result.peak_cycles = 100
     metrics = execution.verdict(report)["metrics"]
     assert metrics["peak_percent_by_program"] == {"a": 25.0}
-    assert metrics["peak_percent"] == pytest.approx((25 * execution.PEAK_FLOOR) ** 0.5, abs=1e-3)  # "b" failed
+    assert "peak_percent" not in metrics
+
+
+def test_small_measured_peak_shares_remain_distinct_and_cannot_lose_to_a_timeout():
+    report = _report({"first": 1_000_000, "second": 2_000_000})
+    report.fidelity = "cycle-approx"
+    first, second = report.results
+    first.peak_cycles = second.peak_cycles = 4
+    before = execution.verdict(report)["metrics"]
+    assert before["peak_percent_by_program"] == {"first": 0.0004, "second": 0.0002}
+    first.cycles //= 2
+    after = execution.verdict(report)["metrics"]
+    assert after["peak_percent"] / before["peak_percent"] == pytest.approx(2 ** 0.5)
+    second.cycles = None
+    incomplete = execution.verdict(report)["metrics"]
+    assert incomplete["peak_percent_by_program"] == {"first": 0.0008}
+    assert "peak_percent" not in incomplete
+    assert incomplete["untimed"] == ["second"]
 
 
 def test_elfs_go_to_the_run_directory(tmp_path, monkeypatch):
@@ -436,7 +453,7 @@ def test_connected_program_preserves_both_results_through_saturation():
 
 def test_gemmini_experiment_starts_with_generated_isa_and_grades_connected_programs(tmp_path):
     from merlin.agent.config import load_config
-    from merlin.contracts.machine_check import check
+    from merlin.contracts.dialects.machine_check import check
 
     root = Path(__file__).resolve().parents[3]
     config = load_config(root / "tests/fixtures/agent/gemmini/compiler/run.yaml", run_dir=tmp_path)

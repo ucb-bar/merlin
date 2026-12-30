@@ -48,7 +48,7 @@ from merlin.common import cpu_pool
 from merlin.common.digest import canonical_sha256, sha256_file
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.residuals import Residual, dependency_slice, producer, residuals
-from merlin.oot.grading import measurement
+from merlin.oot.grading import execution_receipts, measurement
 from merlin.oot.grading import phase
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail, _run, eval_seed
@@ -242,11 +242,12 @@ def _block_roster(bundle, *, program, count, seed, max_macs):
     return admitted, modules, found, chosen, skipped
 
 
-def _block_baseline(path, bundle, chosen, engine):
+def _block_baseline(path, bundle, chosen, engine, protocol):
     from merlin.oot.grading.panel import qualified_baseline
 
     roster = block_roster_digest(bundle, (block.name for block in chosen))
-    cases = qualified_baseline(Path(path), panel_sha256=roster, family="residual-blocks", engine=engine)
+    cases = qualified_baseline(Path(path), panel_sha256=roster, family="residual-blocks", engine=engine,
+                               protocol=protocol)
     if set(cases) != {b.name for b in chosen}:
         raise ValueError("qualified block baseline must cover every selected block")
     return cases
@@ -258,10 +259,11 @@ def block_roster_digest(bundle, names):
                              "blocks": list(names)})
 
 
-def check_qualified_baseline(bundle, receipt, *, count, seed, program=None, max_macs=None, target, design=None):
+def check_qualified_baseline(bundle, receipt, *, count, seed, program=None, max_macs=None, target, design=None,
+                             protocol=measurement.WARM_PROTOCOL):
     admitted, _, _, chosen, _ = _block_roster(bundle, program=program, count=count, seed=seed, max_macs=max_macs)
     engine = execution.select(target, fidelity="cycle-approx", tools=execution.Tools.find(), design=design)
-    return _block_baseline(receipt, admitted, chosen, engine.engine_build)
+    return _block_baseline(receipt, admitted, chosen, engine.engine_build, protocol)
 
 
 def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, count: int = 2, seed: int | None = None,
@@ -269,10 +271,11 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
                    sandbox: bool = False, out: Path | None = None, timeout_s: float = 1800.0, isa: str | None = None,
                    tools=None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
                    jobs: int | None = None, priority: int | None = None, baseline: Path | None = None,
-                   baseline_receipt=None, qualify_baseline=False, runtime_evidence=False) -> dict:  # fmt: skip
+                   baseline_receipt=None, qualify_baseline=False, runtime_evidence=False, invocation=None) -> dict:  # fmt: skip
     """Compile and execute ``count`` of the bundle's residual blocks on the chosen engine; return a verdict.
 
-    The engine defaults to ``cycle-approx``: a block is a whole layer group, sized for Annotated Spike.
+    Annotated Spike defaults to one complete warmup. Use ``invocation="first"`` to
+    measure the first call instead. Both modes include device completion.
     """
     manifest = load(repo)
     fixed = baseline_receipt is not None or qualify_baseline
@@ -285,6 +288,11 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
         fidelity = "cycle-approx"
     choice = execution.select(manifest.target, fidelity=fidelity, engine=engine, tools=candidate_tools, unpinned=unpinned,
                               sims=sims, design=design)  # raises ToolsMissing before any work  # fmt: skip
+    timed = choice.engine.fidelity == "cycle-approx"
+    if invocation is not None and (not timed or unpinned or choice.engine.driver != "annotated-spike"
+                                   or not choice.engine_build.get("pinned")):
+        raise ValueError("explicit block invocation requires pinned Annotated Spike")
+    protocol = measurement.invocation_protocol(invocation, default_warm=True) if timed else None
     if runtime_evidence:
         phase.check_runtime_evidence(choice)
     seed = eval_seed(seed)
@@ -293,7 +301,7 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
     if fixed and (not chosen or unpinned or not choice.engine_build.get("pinned")
                   or choice.engine.driver != "annotated-spike" or choice.engine.fidelity != "cycle-approx"):
         raise ValueError("qualified block timing requires selected blocks and pinned Annotated Spike")
-    cases = _block_baseline(baseline_receipt, admitted, chosen, choice.engine_build) if baseline_receipt else None
+    cases = _block_baseline(baseline_receipt, admitted, chosen, choice.engine_build, protocol) if baseline_receipt else None
     for name, module in modules.items():
         mine = [b for b in chosen if b.program == name]
         if not mine:
@@ -312,13 +320,24 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
                     b.text, _ = cut(module, b)
                     params = execution.signature(b.text)
                     b.inputs, b.data = execution.inputs_for(params, seed, i), "random"
+                    if timed:
+                        # The ordinary seeded harness has no warmup or completion boundary.
+                        b.golden, = reference.evaluate(reference.parse(b.text), b.inputs)
     out = (out or execution.default_out(f"blocks-{choice.engine.name}", seed)).resolve()
+    receipts = None
+    if sandbox and not fixed and baseline is None and not unpinned:
+        receipts = execution_receipts.directory(choice, "residual-blocks")
+    if receipts:
+        roster_digest = block_roster_digest(admitted, (b.name for b in chosen))
+
     def measure(source, dest, selected_tools, other=None):
         plan = resolve(source)
         report = execution.RunReport.chosen(choice, seed, [b.describe() for b in chosen], str(dest))
         private = (admitted.path, out) + ((other.resolve(),) if other and other.resolve() != source.resolve() else ())
         if baseline_receipt:
             private += (Path(baseline_receipt).resolve(),)
+        if receipts:
+            private += (receipts,)
         jail = _jail(private) if sandbox else None
         env = selected_tools.compile_env()
         if plan.manifest.build:
@@ -328,11 +347,17 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
         def one(item):
             index, block = item
             case = Program(block.name, block.text, {"macs": block.macs}, "block", design=design, bundle=admitted,
-                           warmup=choice.engine.fidelity == "cycle-approx")
+                           warmup=protocol == measurement.WARM_PROTOCOL, complete=timed)
+            reuse = None
+            if receipts:
+                checks = {"kind": "residual-blocks", "catalog": roster_digest, "case": block.name,
+                          "seed": seed, "warmup": case.warmup, "runtime": runtime_evidence}
+                reuse = choice, receipts, checks
             row = execution._one(source, plan.manifest.compile, plan, case, index, seed, dest / block.name,
                                  tools=selected_tools, engine=choice.engine, target=manifest.target, timeout_s=timeout_s,
                                  jail=jail, env=env, isa=isa, inputs=block.inputs,
-                                 goldens=[block.golden] if block.golden is not None else None, priority=priority)
+                                 goldens=[block.golden] if block.golden is not None else None, priority=priority,
+                                 reuse=reuse)
             if runtime_evidence:
                 phase.require_device_work(row)
             row.detail = f"{block.shortcut} block, {'x'.join(map(str, block.shape))} ({block.data} operands): {row.detail}"
@@ -351,13 +376,15 @@ def qualify_blocks(repo: Path, bundle: Path, *, program: str | None = None, coun
         roster = [block.name for block in chosen]
         publish_baseline(out / "baseline.json", roster_sha256=block_roster_digest(admitted, roster), family="residual-blocks",
                          roster=roster, engine=choice.engine_build, outcomes=report.results,
-                         compiler_sha256=measurement.compiler_identity(repo))
+                         compiler_sha256=measurement.compiler_identity(repo), protocol=protocol)
     if cases is not None:
         reference_report = replace(report, build_error=None, results=[
             execution.Outcome(block.name, "block", {}, True, cycles=cases[block.name]["cycles"],
                               sha256=cases[block.name]["elf_sha256"]) for block in chosen
         ])
     result = execution.verdict(report, reference_report, gate=bool(cases), require_full_timing=fixed)
+    if protocol:
+        result["metrics"]["invocation_protocol"] = protocol
     if baseline_receipt:
         result["metrics"]["qualified_baseline_sha256"] = sha256_file(Path(baseline_receipt))
     if reference_report is not None:

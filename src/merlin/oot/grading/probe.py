@@ -196,7 +196,7 @@ def kinds_for(families, manifest) -> tuple[str, ...]:
 
 
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
-         unit: str = "unit", manifest=None, design=None, profile=None) -> list[Program]:
+         unit: str = "unit", manifest=None, design=None, profile=None, declared_only=False) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
     ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
     tile_mappings = getattr(manifest, "tile_mappings", ())
@@ -231,7 +231,13 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
     if "dispatch_elementwise" in kinds:
         if selected is None:
             raise ValueError("elementwise probes require an outlined target design")
-        for name, row in selected.software.get("elementwise_mappings", {}).items():
+        mappings = selected.software.get("elementwise_mappings", {})
+        requested = getattr(manifest, "elementwise_mappings", ()) if declared_only else ()
+        if selected.name != unit or not set(requested) <= mappings.keys():
+            raise ValueError("elementwise probe targets a mapping outside the selected design")
+        for name, row in mappings.items():
+            if requested and name not in requested:
+                continue
             semantics = selected.numerics["elementwise"][row["semantics"]]
             elementwise.extend((name, row, operation) for operation in semantics["operations"])
         if not elementwise:
@@ -384,7 +390,7 @@ def probe(
     seed = eval_seed(seed)
     kinds = kinds_for(families, manifest)
     programs = draw(count, seed, kinds=kinds, unit=manifest.target,
-                    manifest=manifest, design=design)
+                    manifest=manifest, design=design, declared_only=not families)
     report = ProbeReport(seed, programs=[p.describe() for p in programs],
                          not_drawn=[form for form in manifest.accepts if form not in {p.family for p in programs}])
     jail = _jail(deny) if sandbox else None

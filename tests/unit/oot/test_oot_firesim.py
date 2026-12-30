@@ -15,18 +15,27 @@ from merlin.oot.grading import run as execution
 
 SIMS = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/sims"
 OPTION = declarations.option(SIMS, "firesim")
+RESULTS = "s3://example-bucket/firesim-runs/"
+AGFI = "agfi-0123456789abcdef0"
 
 BUCKET = "s3://bucket"
 TS = "20261129T080000Z"
 PREFIX = f"{BUCKET}/firesim-runs/{TS}/"
 STARTED = datetime(2026, 11, 29, 7, 50, tzinfo=timezone.utc)
-HW = "RuntimeHWConfig: firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3\nAGFI: agfi-09268e63eac5f1c08\n"
+HW = "RuntimeHWConfig: firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3\nAGFI: agfi-0123456789abcdef0\n"
+
+
+@pytest.fixture(autouse=True)
+def host_settings(monkeypatch):
+    """The account's results prefix and image id, which the declaration leaves to the host."""
+    monkeypatch.setenv("MERLIN_EXT_FIRESIM_RESULTS", RESULTS)
+    monkeypatch.setenv("MERLIN_EXT_GEMMINI_AGFI", AGFI)
 
 
 def uartlog(slot: int, file: str, body: str, *, end: str = "*** PASSED *** after 44104832 cycles") -> str:
     return (
         f'Script started [COMMAND="sudo ./FireSim-f2 +permissive +prog0=elf-run{slot}-{file}"]\n'
-        "AFI ID for Slot  0: agfi-09268e63eac5f1c08\nCommencing simulation.\n"
+        "AFI ID for Slot  0: agfi-0123456789abcdef0\nCommencing simulation.\n"
         f"{body}\nSimulation complete.\n{end}\n\nEmulation Performance Summary\n"
         "Wallclock Time Elapsed: 0.4 s\nHost Frequency: 110.000 MHz\nEffective Target Frequency: 109.657 MHz\n"
     )
@@ -85,6 +94,8 @@ def passing(slot, file, cycles=678):
 def engine_with(make_log, monkeypatch, *, hw=HW, watchdog=None, returncode=0, results=True):
     """A FireSim engine whose wrapper and bucket are fakes; ``make_log(slot, file)`` gives each ELF's uartlog."""
     monkeypatch.setenv("MERLIN_FINAL", "1")
+    monkeypatch.setenv("MERLIN_EXT_FIRESIM_RESULTS", RESULTS)  # for callers outside this module's fixture
+    monkeypatch.setenv("MERLIN_EXT_GEMMINI_AGFI", AGFI)
     holder = {}
 
     def logs_for(files):
@@ -112,7 +123,18 @@ def test_firesim_is_gemminis_fpga_sim_option_with_batches_of_three():
     engine = engines.build(OPTION)
     assert (engine.fidelity, engine.batch, engine.driver) == ("fpga-sim", 3, "firesim")
     assert OPTION.file.name == "fpga-sim.json" and OPTION.binaries == {}
-    assert OPTION.remote["hw_config"].startswith("firesim_") and OPTION.run["wrapper"] == "fpga-run-elf"
+    assert OPTION.remote["hw_config"].startswith("firesim_") and engine.wrapper == "fpga-run-elf"
+    assert OPTION.run["results"] == {"env": "MERLIN_EXT_FIRESIM_RESULTS"}  # no account data in the declaration
+    assert OPTION.remote["agfi"] == {"env": "MERLIN_EXT_GEMMINI_AGFI"} and OPTION.pins()["agfi"] == AGFI
+
+
+def test_unset_host_settings_stop_the_run_before_submission(monkeypatch):
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    engine = firesim.FireSim(OPTION, which=lambda name: f"/bin/{name}", aws_check=lambda: None, s3=object())
+    for unset in ("MERLIN_EXT_GEMMINI_AGFI", "MERLIN_EXT_FIRESIM_RESULTS"):  # in no environment and no .env
+        monkeypatch.setattr(declarations.designs, "env", lambda name, design, unset=unset: None if name == unset else "x")
+        with raises(engines.ToolsMissing, contains=f"${unset} is not set (environment, gemmini/.env or root .env)"):
+            engine.command(None, Path("a.elf"))
 
 
 def test_it_refuses_outside_final_tiers(monkeypatch):
@@ -175,7 +197,7 @@ def test_up_to_three_elfs_go_in_one_submission_and_each_finds_its_uartlog(tmp_pa
     assert (first.passed, first.cycles) == (True, 600) and batch[2].outcome.cycles == 602
     assert first.profile["s3_prefix"] == PREFIX and first.profile["job"] == "merlin-final-firesim-seed1"
     assert first.profile["hw_config"] == "firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3"
-    assert first.profile["agfi"] == "agfi-09268e63eac5f1c08" and first.profile["pinned"] is True
+    assert first.profile["agfi"] == "agfi-0123456789abcdef0" and first.profile["pinned"] is True
     assert first.profile["target_cycles"] == 44104832 and first.profile["ssm_command"] == "1234-abcd"
     assert first.profile["uartlog"].endswith("/elf-run0/uartlog")
     log = (batch[0].dest / "firesim.log").read_text()
@@ -188,7 +210,7 @@ def test_the_results_prefix_is_found_when_the_wrapper_output_lost_it(tmp_path, m
     batch = jobs(tmp_path, 2)
     engine.execute(None, batch, 300)
     assert all(j.outcome.passed for j in batch) and batch[1].outcome.profile["s3_prefix"] == PREFIX
-    assert engine.s3.listed == "s3://mb-artifacts-366258938248-usw2/firesim-runs/"  # runs before submission ignored
+    assert engine.s3.listed == RESULTS  # runs before submission ignored
 
 
 @pytest.mark.parametrize("code", [3, 4, 75])
@@ -248,7 +270,7 @@ def test_uartlogs_are_read_strictly():
     timeout = uartlog(0, "f", "", end="*** FAILED *** simulation timed out after 5000 cycles")
     assert "--max-cycles 5000" in firesim.interpret(timeout, watchdog=False, limit=5000)[2]
     assert firesim.reported(ok, HW) == {"hw_config": "firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3",
-                                         "agfi": "agfi-09268e63eac5f1c08", "host_mhz": 110.0}  # fmt: skip
+                                         "agfi": "agfi-0123456789abcdef0", "host_mhz": 110.0}  # fmt: skip
 
 
 def test_the_host_clock_matches_its_pin_within_its_jitter():
@@ -258,10 +280,10 @@ def test_the_host_clock_matches_its_pin_within_its_jitter():
 
 
 def test_a_platform_other_than_the_pinned_one_is_a_grader_error(tmp_path, monkeypatch):
-    other = HW.replace("agfi-09268e63eac5f1c08", "agfi-0ffffffffffffffff")
+    other = HW.replace("agfi-0123456789abcdef0", "agfi-0ffffffffffffffff")
     engine, _ = engine_with(passing, monkeypatch, hw=other)
     batch = jobs(tmp_path / "a", 1)
-    with raises(firesim.PinMismatch, contains="agfi: pinned 'agfi-09268e63eac5f1c08'"):
+    with raises(firesim.PinMismatch, contains="agfi: pinned 'agfi-0123456789abcdef0'"):
         engine.execute(None, batch, 300)
     assert batch[0].outcome.profile["pinned"] is False and engine.engine_build()["pinned"] is False
     engine, _ = engine_with(passing, monkeypatch, hw=other)
@@ -302,7 +324,7 @@ def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_co
 
 def test_a_pinned_platform_can_require_reported_identity(tmp_path, monkeypatch):
     engine, _ = engine_with(
-        lambda slot, file: passing(slot, file).replace("AFI ID for Slot  0: agfi-09268e63eac5f1c08", ""),
+        lambda slot, file: passing(slot, file).replace("AFI ID for Slot  0: agfi-0123456789abcdef0", ""),
         monkeypatch,
         hw="",
     )

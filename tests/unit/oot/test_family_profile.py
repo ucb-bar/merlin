@@ -14,7 +14,7 @@ from merlin.compiler.frontend import ir
 from merlin.contracts import load_design, write_design
 from merlin.oot.grading import families
 from merlin.oot.grading.probe import draw, probe
-from merlin.testgen.family_profile import _source_pattern, _residual_patterns, workload_profile
+from merlin.testgen.workload.families import _source_pattern, _residual_patterns, workload_profile
 from oot_fixtures import make_compiler
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -108,8 +108,8 @@ def test_residual_patterns_follow_shared_ssa_and_real_stride(kind, stride):
         ("residual", (kind, stride)), ("block", (kind, stride))]
 
 
-def test_legacy_bundle_profile_rejects_mismatched_access_map(tmp_path):
-    from merlin.testgen.family_ir import _convolution
+def test_bundle_profile_rejects_mismatched_access_map(tmp_path):
+    from merlin.testgen.workload.geometry import _convolution
     # One im2col column gather with true NCHW coordinates and a 1x1 OIHW weight.
     text = """module {
       func.func @f(%x: tensor<1x2x4x4xf32>, %w: tensor<3x2x1x1xf32>) -> tensor<3x4xf32> {

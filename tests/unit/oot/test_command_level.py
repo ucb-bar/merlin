@@ -171,19 +171,35 @@ def test_scaled_commands_check_the_placed_readout_and_emit_it(tmp_path, form, sc
                                       record["program_bindings"], changed, design)
 
 
-@pytest.mark.parametrize("offset", [0, -128])
-def test_a_sum_compiles_to_loads_that_add_and_one_saturating_store(repo, tmp_path, offset):
+@pytest.mark.parametrize("offset,relu", [(0, False), (-128, False), (0, True), (-9, True)])
+def test_a_sum_compiles_to_loads_that_add_and_one_saturating_store(repo, tmp_path, offset, relu):
+    from dataclasses import replace
+
     from merlin.compiler.interface.elementwise import sum_witness
+    from merlin.compiler.lower.checks import check_schedules
+    from merlin.compiler.target.common.loops.scf_commands import map_schedules, read_schedules
+    from merlin.verification.schedule import ScheduleError
 
     source = tmp_path / "source.mlir"
-    source.write_text(sum_witness(load_design(GEMMINI), "byte_sum", (3, 5, 40), offset))
+    design = load_design(GEMMINI)
+    source.write_text(sum_witness(design, "byte_sum", (3, 5, 40), offset, relu=relu))
     out = tmp_path / "compile"
     record = probe.compile(repo, source, out, design=GEMMINI)
-    routine, = json.loads((out / command_level.RECEIPT).read_text())["routines"].values()
+    receipt = json.loads((out / command_level.RECEIPT).read_text())
+    routine, = receipt["routines"].values()
     # Nine rows of 64 bytes and one of 24, then a wait. The offset fills four tiles and two, and both operands are added.
     assert routine == {"commands": (4 + 3) + (2 + 3) if offset else 2 * 3}
     (_, device), = [(level, out / row["ir"]) for row in record["stages"] if (level := row["level"]) == "llvm"]
     assert ("mlir.global" in device.read_text()) == bool(offset)
+    commands = (out / receipt["commands"]).read_text()
+    schedule, = read_schedules(commands).values()
+    assert schedule.sum_relu is relu
+    changed = map_schedules(commands, lambda item: replace(item, sum_relu=not relu))
+    with pytest.raises(ScheduleError, match="changed which products"):
+        check_schedules(commands, changed, design)
+    with pytest.raises(ScheduleError, match="host ABI disagree"):
+        command_level.verify_products(source.read_text(), (out / record["host_graph"]).read_text(),
+                                      record["program_bindings"], changed, design)
 
 
 def test_a_sum_of_a_sum_keeps_the_layout_of_the_first(repo, tmp_path):

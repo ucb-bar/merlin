@@ -2,12 +2,12 @@
   "schema": "merlin.oot.sims",
   "target": "gemmini",
   "fidelity": "fpga-sim",
-  "about": "The Gemmini SoC on an FPGA, with that platform's memory system (4 MB LLC, DDR3). Final grader tiers only: the machine has one F2 and a job holds it for minutes. Cycle counts do not compare with cycle-accurate ones.",
+  "about": "The Gemmini SoC on an FPGA, with that platform's memory system (4 MB LLC, DDR3). Final grader tiers only: a job holds the FPGA for minutes. Cycle counts do not compare with cycle-accurate ones.",
   "options": [
     {
       "name": "firesim",
       "driver": "firesim",
-      "about": "FireSim on the host's single AWS F2 slot, through the fpga-run-elf wrapper, which owns launch and teardown.",
+      "about": "FireSim on an AWS F2 FPGA, through the host's launch command, which owns launch and teardown. The host supplies the results bucket and the image id (sims/README.md).",
       "sources": [],
       "build": {
         "platform": "f2.6xlarge",
@@ -15,15 +15,14 @@
       },
       "binaries": {},
       "run": {
-        "wrapper": "fpga-run-elf",
         "region": "us-west-2",
-        "results": "s3://mb-artifacts-366258938248-usw2/firesim-runs/",
+        "results": {"env": "MERLIN_EXT_FIRESIM_RESULTS"},
         "batch": 3,
         "max_cycles": 2000000000
       },
       "remote": {
         "hw_config": "firesim_rocket_singlecore_gemmini_no_nic_l2_llc4mb_ddr3",
-        "agfi": "agfi-09268e63eac5f1c08",
+        "agfi": {"env": "MERLIN_EXT_GEMMINI_AGFI"},
         "host_mhz": 110.0
       }
     }

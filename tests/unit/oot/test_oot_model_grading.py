@@ -18,8 +18,8 @@ from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
 from merlin.oot import cli, engines
 from merlin.oot.engines import base
-from merlin.oot.grading import measurement, panel, paper, paper_figures, phase, qualify, versions
-from merlin.oot.grading.paper_libraries import _adapter
+from merlin.oot.grading import historical_cases, historical_series, measurement, panel, phase, qualify, versions
+from merlin.oot.grading.historical_libraries import _adapter
 from merlin.oot.grading import run as execution
 
 
@@ -57,18 +57,18 @@ def test_paired_resume_preserves_only_completed_side_and_refuses_changed_inputs(
         assert session.completed("baseline", 0, "forward") is None
 
 
-def test_paper_coverage_includes_failed_and_untimed_cases():
+def test_historical_coverage_includes_failed_and_untimed_cases():
     cases = [{"name": "T05", "family": "main16"}, {"name": "T06", "family": "main16"},
              {"name": "QK_q8c8", "family": "qk10"}]
     baseline = execution.RunReport("engine", 0, cases, [
-        base.Outcome(case["name"], "paper", {}, True, cycles=30) for case in cases
+        base.Outcome(case["name"], "historical", {}, True, cycles=30) for case in cases
     ])
     candidate = execution.RunReport("engine", 0, cases, [
-        base.Outcome("T05", "paper", {}, True, cycles=20),
-        base.Outcome("T06", "paper", {}, False, detail="unsupported result"),
-        base.Outcome("QK_q8c8", "paper", {}, True),
+        base.Outcome("T05", "historical", {}, True, cycles=20),
+        base.Outcome("T06", "historical", {}, False, detail="unsupported result"),
+        base.Outcome("QK_q8c8", "historical", {}, True),
     ])
-    report = paper.coverage(candidate, baseline, "catalog")
+    report = historical_cases.coverage(candidate, baseline, "catalog")
     assert report["selected"] == 3 and report["paired"] == 1
     assert report["status_counts"]["candidate"] == {"timed": 1, "failed": 1, "untimed": 1}
     assert report["paired_speedup"] == 1.5
@@ -81,27 +81,27 @@ def test_paper_coverage_includes_failed_and_untimed_cases():
     assert report["cases"][1]["candidate"]["detail"] == "unsupported result"
 
 
-def test_paper_figures_bind_hardware_results_to_the_frozen_elf(tmp_path):
+def test_historical_series_bind_hardware_results_to_the_frozen_elf(tmp_path):
     dest = tmp_path / "G01"
     dest.mkdir()
     receipt = dest / "elf-replay.json"
     measurement.write(receipt, {"elf_sha256": "frozen", "runs": [{
         "fidelity": "fpga-sim", "passed": True, "timed_cycles": 20,
-        "profile": {"pinned": True, "agfi": paper_figures.PAPER_AGFI, "hw_config": paper_figures.PAPER_HW_CONFIG},
+        "profile": {"pinned": True, "agfi": historical_series.REFERENCE_AGFI, "hw_config": historical_series.REFERENCE_HW_CONFIG},
     }]})
     candidates = {"G01": {"elf_sha256": "frozen"}}
-    rows, digests = paper_figures._firesim_receipts(tmp_path, candidates)
+    rows, digests = historical_series._firesim_receipts(tmp_path, candidates)
     assert rows["G01"]["cycles"] == 20 and digests["G01"] == sha256_file(receipt)
     with raises(ValueError, contains="differs from the frozen candidate ELF"):
-        paper_figures._firesim_receipts(tmp_path, {"G01": {"elf_sha256": "different"}})
+        historical_series._firesim_receipts(tmp_path, {"G01": {"elf_sha256": "different"}})
     saved = json.loads(receipt.read_text())
     saved["runs"][0]["profile"].pop("agfi")
     measurement.write(receipt, saved)
-    with raises(ValueError, contains="did not identify the paper hardware"):
-        paper_figures._firesim_receipts(tmp_path, candidates)
+    with raises(ValueError, contains="did not identify the reference hardware"):
+        historical_series._firesim_receipts(tmp_path, candidates)
 
 
-def test_paper_firesim_replays_both_exact_elfs_and_reuses_receipts(tmp_path, monkeypatch):
+def test_historical_firesim_replays_both_exact_elfs_and_reuses_receipts(tmp_path, monkeypatch):
     from merlin.runtime import elf
     from merlin.runtime.toolchain import Tools
 
@@ -112,16 +112,16 @@ def test_paper_firesim_replays_both_exact_elfs_and_reuses_receipts(tmp_path, mon
     control.write_bytes(b"control")
     candidate_row = {"passed": True, "elf_sha256": sha256_file(candidate)}
     control_row = {"passed": True, "elf_sha256": sha256_file(control)}
-    catalog = {"catalog_sha256": paper.CATALOG_SHA256}
+    catalog = {"catalog_sha256": historical_cases.CATALOG_SHA256}
     protocol = {"protocol": measurement.WARM_PROTOCOL}
-    coverage, libraries, output = (tmp_path / name for name in ("paper-coverage.json", "libraries.json", "hardware"))
-    measurement.write(coverage, catalog | {"schema": "merlin.paper_replay.v1", "measurement_sha256": "paper",
+    coverage, libraries, output = (tmp_path / name for name in ("historical-coverage.json", "libraries.json", "hardware"))
+    measurement.write(coverage, catalog | {"schema": "merlin.historical_replay", "measurement_sha256": "historical",
                                            "cases": [{"case": "G01", "candidate": candidate_row}]})
-    measurement.write(tmp_path / measurement.INDEX, {"sha256": "paper", "identity": protocol})
-    measurement.write(libraries, catalog | protocol | {"schema": "merlin.paper_library_replay.v1",
+    measurement.write(tmp_path / measurement.INDEX, {"sha256": "historical", "identity": protocol})
+    measurement.write(libraries, catalog | protocol | {"schema": "merlin.historical_library_replay",
                                                         "systems": {"gemmini-fsm": {"G01": control_row}}})
     measurement.write(tmp_path / "receipts" / "candidate" / "0000.json", {
-        "measurement_sha256": "paper", "case": "G01", "outcome": {"elf": str(candidate)},
+        "measurement_sha256": "historical", "case": "G01", "outcome": {"elf": str(candidate)},
     })
 
     calls = []
@@ -131,22 +131,22 @@ def test_paper_firesim_replays_both_exact_elfs_and_reuses_receipts(tmp_path, mon
         calls.append((path, sha256))
         measurement.write(out / "elf-replay.json", {"elf_sha256": sha256, "runs": [{
             "fidelity": "fpga-sim", "passed": True, "timed_cycles": 200,
-            "profile": {"pinned": True, "agfi": paper_figures.PAPER_AGFI, "hw_config": paper_figures.PAPER_HW_CONFIG},
+            "profile": {"pinned": True, "agfi": historical_series.REFERENCE_AGFI, "hw_config": historical_series.REFERENCE_HW_CONFIG},
         }]})
 
     monkeypatch.setattr(Tools, "find", lambda: None)
     monkeypatch.setattr(elf, "replay_elf", replay)
-    assert paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"], plan=True) == {}
+    assert historical_series.replay_firesim(coverage, libraries, output, cases=["G01"], plan=True) == {}
     assert not calls and (output / "plan.json").is_file()
-    assert paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
-    assert paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
+    assert historical_series.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
+    assert historical_series.replay_firesim(coverage, libraries, output, cases=["G01"]) == {}
     assert calls == [(candidate, candidate_row["elf_sha256"]), (control, control_row["elf_sha256"])]
     control.write_bytes(b"changed")
     with raises(ValueError, contains="exact passing frozen ELF is unavailable"):
-        paper_figures.replay_firesim(coverage, libraries, output, cases=["G01"])
+        historical_series.replay_firesim(coverage, libraries, output, cases=["G01"])
 
 
-def test_paper_library_adapter_preserves_the_archived_argument_order():
+def test_historical_library_adapter_preserves_the_archived_argument_order():
     source = _adapter(["A", "W", "Y"], ["W", "A", "Y"])
     assert "kernel_entry((int64_t)(uintptr_t)p1, (int64_t)(uintptr_t)p0, (int64_t)(uintptr_t)p2);" in source
     assert "kernel_complete();" in source
@@ -191,6 +191,15 @@ def test_phase_requires_eligible_placement_and_compute_from_the_same_elf():
               "feature_counts": {"target.class.compute_ws": 4, "target.useful_shape_macs": 24}}
     evidence = phase._placement_evidence({"sites": [site]}, timing, "elf")
     assert evidence["passed"] and evidence["observed_device_computes"] == 4
+    native = site | {"shape": [1, 3, 4, 5, 2, 3, 2, 2], "output_shape": [1, 2, 3, 4]}
+    batched = site | {"shape": [3, 2, 3, 3, 3, 4]}
+    for row, expected in ((native, 288), (batched, 72)):
+        short = phase._placement_evidence({"sites": [row]}, timing, "elf")
+        assert not short["passed"] and short["expected_contraction_macs"] == expected
+        full = timing | {"feature_counts": dict(timing["feature_counts"], **{"target.useful_shape_macs": expected})}
+        assert phase._placement_evidence({"sites": [row]}, full, "elf")["passed"]
+    unknown = phase._placement_evidence({"sites": [site, native | {"output_shape": None}]}, timing, "elf")
+    assert not unknown["passed"] and unknown["expected_contraction_macs"] is None
     assert not phase._placement_evidence({"sites": [site]}, timing, "other-elf")["passed"]
     assert not phase._placement_evidence({"sites": [site]}, timing | {"counter_windows": []}, "elf")["passed"]
     assert not phase._placement_evidence(
@@ -683,3 +692,66 @@ def test_a_program_the_engine_gives_no_result_is_judged_on_another_fidelity(tmp_
     assert escalated.profile["escalated"]["fidelity"] == "cycle-accurate" and escalated.profile["escalated"]["cycles"]
     assert not again.results[2].passed  # wrong outputs are not escalated
     assert execution.verdict(again)["metrics"]["untimed"] == [crashed.program]
+
+
+def test_placement_can_replay_a_completed_invocation_without_crediting_refused_cycles(tmp_path, monkeypatch):
+    from merlin.oot.engines.drivers.annotated_spike import REPORT_SCHEMA, summarize
+    from merlin.oot.grading import dispatch_trace, window_evidence
+
+    path = tmp_path / "report.json"
+    scope = dict(elf_sha256="elf", begin_pc=8, end_pc=32)
+    refusal = "typed masked-write source epoch intersects unsupported external shared-cache service before full fence"
+    timing = dict(schema=REPORT_SCHEMA, execution_completed=True, functional_status="PASS",
+                  scope_binding=scope, counter_windows=[dict(scope, estimated_cycles=200)],
+                  timing_complete=False, estimated_cycles=None, unresolved=[refusal],
+                  model_sha256="model", elf_sha256="elf")
+    outcome = engines.Outcome("program", "whole", {}, True, sha256="elf", profile=summarize(timing, path))
+    choice = SimpleNamespace(engine=SimpleNamespace(driver="annotated-spike"),
+                             engine_build={"pinned": True, "sha256": {"model": "model"}})
+    seen = []
+    monkeypatch.setattr(dispatch_trace, "replay", lambda _, binding, *a, **kw: seen.append(binding))
+
+    def check(**change):
+        measurement.write(path, timing | change)
+        window_evidence._placement_calls(outcome, [], None, "device", None, timeout=1, choice=choice)
+
+    check()
+    assert seen == [scope] and outcome.cycles is None and not outcome.profile["timing_complete"]
+    with pytest.raises(ValueError, match="complete, digest-bound timing"):
+        dispatch_trace.capture(outcome, [], None, "device", None, timeout=1, choice=choice)
+    for change in (dict(model_sha256="other"), dict(elf_sha256="other"), dict(execution_completed=False),
+                   dict(counter_windows=[]), dict(scope_binding=dict(scope, end_pc=88)), dict(estimated_cycles=200),
+                   dict(functional_status="FAIL"), dict(unresolved=[refusal, "missing commands"]), dict(unresolved=[])):
+        with pytest.raises(ValueError, match="placement replay"):
+            check(**change)
+    assert seen == [scope]
+
+
+def test_only_a_bound_window_can_explain_a_phase_mac_shortfall(monkeypatch):
+    from merlin.oot.grading import window_evidence
+
+    geometry = dict(input_shape=[1, 1, 2, 1], kernel=[1, 2], stride=[1, 1], dilation=[1, 1],
+                    padding=[0, 1, 0, 0], filters=2)
+    route = dict(unit="device", variant=1, parameters={"direct_convolution": geometry})
+    site = dict(site="padded", placed="device", variant=1, alternatives=[route],
+                kind="integer", shape=[2, 2, 2, 2])
+    placement = {"sites": [site]}
+    # The second, unpadded contraction still owes all 12 of its MACs.
+    native = site | {"shape": [1, 1, 1, 3, 2, 1, 1, 2], "output_shape": [1, 2, 1, 2]}
+    assert window_evidence.selected_windows({"sites": [native]}) == window_evidence.selected_windows(placement)
+    with pytest.raises(ValueError, match="output dimensions disagree"):
+        window_evidence.selected_windows({"sites": [native | {"output_shape": [1, 2, 2, 1]}]})
+    original = dict(passed=False, eligible_on_host=[], observed_device_computes=4,
+                    expected_contraction_macs=20, observed_device_macs=18, elf_sha256="measured")
+    proof = dict(elf_sha256="measured", calls=[dict(dense_macs=8, executed_macs=6, computes=3)])
+    monkeypatch.setattr(window_evidence, "verify", lambda *args: proof)
+    result = original.copy()
+    window_evidence.reconcile(result, placement, None, None)
+    assert result["passed"] and result["omitted_padding_macs"] == 2
+    for change in (dict(elf_sha256="stale"), dict(observed_device_computes=2), dict(eligible_on_host=["other"]),
+                   dict(observed_device_macs=17), dict(observed_device_macs=19)):
+        result = original | change
+        window_evidence.reconcile(result, placement, None, None)
+        assert not result["passed"]
+    with pytest.raises(ValueError, match="dimensions disagree"):
+        window_evidence.selected_windows({"sites": [site | {"shape": [2, 3, 3, 2]}]})

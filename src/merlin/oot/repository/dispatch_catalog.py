@@ -163,6 +163,7 @@ def read_catalog(repository, catalog, design, *, bundle=None):
 
 
 def _file(directory, record, field):
+    directory = directory.resolve(strict=True)
     path = (directory / record[field]).resolve(strict=True)
     if not path.is_relative_to(directory):
         raise ValueError(f"{field} must stay within the dispatch catalog")

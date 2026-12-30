@@ -1,30 +1,43 @@
 # Gemmini replay tools
 
-- [Historical study](historical/) rebuilds candidate and proof evidence for the frozen October 26 roster. Run `historical_capsules.py --help` for the pinned archive inputs. `historical_source.py` re-exports the six source-screen cases when the retained inputs are available. The sibling test files become replay tests in the generated output directory.
-- [Validation examples](validation/) cover padded convolution equivalence, calibrated readout, and execution of a capsule on Spike. Run `eqsat_convolution.py --help` or `spike_capsule.py --help` from an environment with the relevant dependencies. Run the tests with `python -m pytest tests/integration/designs/gemmini/replay/validation`. [Equality saturation and Lean replay](../../../../../docs/equality-saturation.md)
+Two separate sets of tools live here.
 
-For an existing historical index, pass the portable spec snapshot identified by its `design_sha256`. For new runs, prepare a fresh snapshot from the current Gemmini spec with Notebook 02.
+- [`validation/`](validation/) holds three tests and two helper scripts: padded convolution equivalence by [equality saturation](../../../../../docs/04-derive-tests-and-proofs/find-equivalent-forms-by-equality-saturation.md), a calibrated readout, and a capsule executed on Spike. Run them with `python -m pytest tests/integration/designs/gemmini/replay/validation`. `eqsat_convolution.py --help` and `spike_capsule.py --help` describe the scripts.
+- [`historical/`](historical/) replays an archived benchmark study of the Gemmini design with the current compiler and timing engine.
 
-## Rebuild the no-reference timing comparison
+## The archived study
 
-Use the extracted paper archive containing `kernel-reproducibility-inventory.json`,
-`kernels/` and `measurements/`. Set the fixture and capture variables to the
-frozen paper inputs. Use an empty destination path and the same pinned
-Annotated Spike installation as the study.
+The archive holds the cases of an earlier Gemmini benchmark study. For each case it has a receipt, the program captured from PyTorch, the kernel objects the compilers of that study produced, and their measurements.
+
+The archive is not distributed with this repository, so nothing in `historical/` runs without it. Each script takes the archive directory as an argument and refuses files whose SHA-256 differs from the digests it pins.
+
+| Script | What it checks |
+| --- | --- |
+| `historical_capsules.py SPEC ARCHIVE OUT` | Runs region discovery on every archived program and writes the candidates, their proof obligations and `index.json` to `OUT`. `--lean-project` also checks the proofs with Lean. |
+| `historical_source.py` | Exports again, through model2MLIR, the six cases archived as PyTorch source only, and compares the results with PyTorch and with the archived outputs. |
+| `timing_reference.py` | Links the archived kernel objects of one compiler into the current harness and times them. |
+
+`historical_replay_test.py` and `historical_source_test.py` are templates. Each script copies one beside the `index.json` it writes, where it runs as an ordinary pytest file. In this folder they skip.
+
+The copied tests read these variables:
+
+| Variable | Set it to |
+| --- | --- |
+| `MERLIN_HISTORICAL_REPLAY` | The archive directory, when it is no longer at the path `index.json` records as `archive_hint`. |
+| `MERLIN_DESIGN_SPEC` | Optional. The design specification whose digest `index.json` records as `design_sha256`; the test then repeats discovery. For a new index, prepare the specification from the current Gemmini design with the [experiment preparation notebook](../../../../../examples/tutorials/02-experiment-prep.ipynb). |
+| `MERLIN_LEAN_PROJECT`, `MERLIN_LAKE` | Optional. A Lean project and the `lake` executable; the test then checks every certificate. |
+
+<a id="rebuild-the-no-reference-timing-comparison"></a>
+## Rebuild the timing reference
+
+`timing_reference.py` needs the extracted archive (`kernel-reproducibility-inventory.json`, `kernels/`, `measurements/`), the directory with the study's `cases.json` (`MERLIN_HISTORICAL_FIXTURES`), the directory with its `summary.json` (`MERLIN_HISTORICAL_CAPTURES`), a destination that does not exist yet, and the Annotated Spike build pinned in [`sims/cycle-approx.json`](../../../../../examples/designs/gemmini/sims/cycle-approx.json).
 
 ```sh
 python tests/integration/designs/gemmini/replay/historical/timing_reference.py \
-    --archive "$MLSYS_ARCHIVE" --fixtures "$MERLIN_PAPER_FIXTURES" \
-    --captures "$MERLIN_PAPER_CAPTURES" --jobs 8 --out out/paper/no-reference
+    --archive path/to/archive --fixtures "$MERLIN_HISTORICAL_FIXTURES" \
+    --captures "$MERLIN_HISTORICAL_CAPTURES" --jobs 8 --out out/historical/timing-reference
 ```
 
-The replay checks the inventory, objects, interfaces and tensor hashes for
-`F10-FULL-NOREF-NOCCA`. It binds each argument by tensor name, links the frozen
-object into the current harness, runs one complete warmup and measures one
-complete invocation. The harness checks the outputs against the archived goldens.
-Each case directory contains the adapter, executable and counter report.
+The script checks the inventory, objects, interfaces and tensor hashes of the archived compiler that `SYSTEM` names in the script. It binds each argument by tensor name, links the archived object into the current harness, runs one complete warm-up and measures one complete invocation. The harness compares the outputs with the archived expected outputs. Each case directory holds the adapter, the executable and the counter report.
 
-Use the resulting `paper-reference.json` as `MERLIN_PAPER_TIMING_REFERENCE`.
-The paired score uses the new modeled cycles. The optional `firesim_cycles`
-field records the median of archived warm hardware medians for context. These
-historical objects are evaluator inputs only.
+Pass the resulting `historical-reference.json` as `MERLIN_HISTORICAL_TIMING_REFERENCE`. The paired score uses the newly modeled cycles. The optional field `firesim_cycles` holds the median of the archived FPGA measurements, for context. Only the evaluator reads the archived objects.

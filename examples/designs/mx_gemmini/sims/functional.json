@@ -11,28 +11,28 @@
       "sources": [
         {
           "name": "chipyard",
-          "repo": "git@github.com:ucb-bar/chipyard.git",
+          "repo": "https://github.com/ucb-bar/chipyard.git",
           "commit": "0acc1e1de2d3284bcd4d876956932a013ffe1949",
           "env": "MERLIN_EXT_CHIPYARD"
         },
         {
           "name": "riscv-isa-sim",
-          "repo": "git@github.com:riscv-software-src/riscv-isa-sim.git",
+          "repo": "https://github.com/riscv-software-src/riscv-isa-sim.git",
           "commit": "9c190a07c6838f6392bafa4ad83acea462c7f759",
           "env": "MERLIN_EXT_CHIPYARD",
           "path": "toolchains/riscv-tools/riscv-isa-sim"
         },
         {
           "name": "gemmini",
-          "repo": "git@github.com:grammy117/gemmini.git",
+          "repo": "https://github.com/grammy117/gemmini.git",
           "commit": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
           "branch": "mx-gem-patched",
           "env": "MERLIN_EXT_MX_GEMMINI",
-          "note": "grammy117/gemmini branch mx-gem-patched: ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect in program order with them). Not on ucb-bar/gemmini yet: when both land there, re-pin to that commit (merlin oot sims --repin)."
+          "note": "grammy117/gemmini branch mx-gem-patched: ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect in program order with them). The fork is public."
         },
         {
           "name": "libgemmini",
-          "repo": "git@github.com:ucb-bar/libgemmini.git",
+          "repo": "https://github.com/ucb-bar/libgemmini.git",
           "commit": "0b6b830027c71491e5b357c5fcf578801f75b9db",
           "env": "MERLIN_EXT_MX_GEMMINI",
           "path": "software/libgemmini"

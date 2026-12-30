@@ -63,7 +63,7 @@
   "targeted_ablation": {"start": "same-frozen-functional-compiler", "control": "optimization-tools-disabled", "treatment": "optimization-tools-enabled", "authoring_seconds": 3600},
   "fixed_comparators": ["historical-merlin-no-reference", "gemmini-software-no-fsm", "gemmini-stock-fsm", "matched-adapted-compiler"],
   "frozen_evaluation": {
-    "paper_cases": 89,
+    "historical_cases": 89,
     "model_phases": {"resnet50": ["model"], "tiny_llama": ["prefill", "decode"], "smolvla": ["prefix_encode", "flow_denoise", "action_decode"]}
   }
 }

@@ -1,4 +1,7 @@
-"""OOT tests for original source and frozen quantized FX re-export receipts."""
+"""Template: historical_source.py copies this file beside the index.json it writes.
+
+There it checks the exported programs and their comparisons against that index.
+"""
 
 from functools import cache
 import gzip
@@ -16,7 +19,7 @@ file_digest = cache(sha256_file)
 
 ROOT = Path(__file__).resolve().parent
 if not (ROOT / "index.json").is_file():
-    pytest.skip("run in the generated source replay", allow_module_level=True)
+    pytest.skip("template: runs as test_source_replay.py in the output directory of historical_source.py, beside the index.json it writes", allow_module_level=True)
 INDEX = json.loads((ROOT / "index.json").read_text())
 
 

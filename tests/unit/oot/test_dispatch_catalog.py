@@ -246,11 +246,49 @@ def test_rv64_runner_binds_the_selected_repo_and_engine_without_mutating_environ
 
     monkeypatch.setenv("MERLIN_DISPATCH_OOT", "old-compiler")
     monkeypatch.setenv("MERLIN_DISPATCH_ENGINE", "old-engine")
-    runner = DispatchRunner.rv64(repository=tmp_path, engine="verilator-mx")
+    runner = DispatchRunner.rv64(repository=tmp_path, engine="verilator-mx", invocation="first")
+    assert runner.invocation == "first"
+    with pytest.raises(ValueError, match="first or warm"):
+        DispatchRunner.rv64(repository=tmp_path, invocation="mixed")
     assert runner.environment["MERLIN_DISPATCH_OOT"] == str(tmp_path.resolve())
     assert runner.environment["MERLIN_DISPATCH_ENGINE"] == "verilator-mx"
     assert os.environ["MERLIN_DISPATCH_OOT"] == "old-compiler"
     assert os.environ["MERLIN_DISPATCH_ENGINE"] == "old-engine"
+
+
+def test_runner_pins_the_invocation_in_each_trial_and_rejects_mixed_samples(tmp_path):
+    from merlin.compiler.placement.experiment import DispatchRunner
+
+    # Return the same execution context even if the requested protocol changes.
+    # A mismatched protocol must be detected independently of the adapter digest.
+    counter = tmp_path / "counter"
+    counter.write_text("""#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+from merlin.oot.grading.measurement import invocation_protocol
+r = json.loads(Path(sys.argv[1]).read_text())
+protocol = invocation_protocol(r["invocation"], default_warm=False)
+if r["program"] == "misreported":
+    protocol = "unrelated"
+print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256=r["trial_sha256"],
+                      exact=True, context_sha256="a"*64, protocol=protocol, cycles=5)))
+""")
+    counter.chmod(0o755)
+    runner = DispatchRunner.rv64(invocation="first")
+    runner.command = [str(counter)]
+
+    def sample(program="forward"):
+        return runner.measure(BUNDLE, program, {}, "interface", {}, "prepared", [])
+
+    first = sample()
+    with pytest.raises(ValueError, match="different invocation"):
+        sample("misreported")
+    runner.invocation = "warm"
+    with pytest.raises(ValueError, match="context changed"):
+        sample()
+    runner = DispatchRunner.rv64(invocation="warm")
+    runner.command = [str(counter)]
+    assert sample()["trial_sha256"] != first["trial_sha256"]
 
 
 def test_replay_composes_disjoint_covers(tmp_path):
@@ -342,3 +380,27 @@ def test_program_tool_lists_all_tile_residency_edges(tmp_path, capsys):
             break
     assert not report["has_next_page"]
     assert seen == edges
+
+
+def test_development_summary_counts_only_host_sites_without_a_device_route(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from merlin.agent.nodes.tools.development import _choices
+
+    monkeypatch.chdir(tmp_path)
+    host = dict(id="host", sites=["first", "second", "third"], unit="host", signature={})
+    device = dict(id="legal", sites=["third"], unit="other", signature={"parameters": {}})
+    blocked = dict(code="backend_capability", unit="unit", mapping="lane", ops=[1],
+                   parameters={"elementwise": {"operation": "add"}})
+    refusals = [dict(blocked, sites=[site]) for site in ("first", "second", "first", "third")]
+    search = dict(program_key="capture", components=[], alternatives=[host, device], baseline=["host"],
+                  trial_queue=[], refusals=refusals)
+    path = Path("search.json")
+    path.write_text(json.dumps(search))
+    entry = dict(program_key="capture", source_sites=3, search=path.name, sha256={"search": sha256_file(path)})
+    catalog = Path("catalog.json")
+    catalog.write_text(json.dumps({"programs": {"entry": entry}}))
+    assert _choices(SimpleNamespace(program=None, site=None, catalog=catalog)) == 0
+    result = json.loads(capsys.readouterr().out)["entry"]
+    assert result["host_gaps"] == [dict(unit="unit", mapping="lane", form="dispatch_elementwise",
+                                       operation="add", sites=2, example="first")]

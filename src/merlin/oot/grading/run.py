@@ -65,6 +65,8 @@ import json
 import math
 import os
 import shutil
+import statistics
+import subprocess
 import tempfile
 import time
 from collections.abc import Callable
@@ -92,6 +94,7 @@ from merlin.oot.engines import (
     select,
 )
 from merlin.oot.grading.input import compile_case
+from merlin.oot.grading.measurement import FRESH_ENV as FRESH_ENV, fresh, genuine_cycles
 from merlin.oot.grading.probe import (
     ABIS,
     Program,
@@ -580,7 +583,6 @@ def expected_costs(programs: list[Program]) -> list[float]:
     return [float(math.prod(v for v in p.shape.values() if isinstance(v, int)) or 1) for p in programs]
 
 
-FRESH_ENV = "MERLIN_OOT_FRESH"
 #: Files whose code decides what a program's harness checks and how it is built.
 _HARNESS_CODE = ("run.py", "probe.py", "phase.py", "../repository/driver.py",
                  "../../runtime/abi.py", "../../runtime/artifact.py", "../../runtime/toolchain.py",
@@ -597,7 +599,7 @@ def _identity(repo: Path, manifest, report: RunReport, tools: Tools, isa: str | 
     """
     build = report.engine_build or {}
     if (getattr(manifest, "input", None) in PLACED_INPUTS or batch != 1 or not build.get("pinned")
-            or "1" in (os.environ.get("MERLIN_FINAL"), os.environ.get(FRESH_ENV))):
+            or fresh()):
         return None
     from merlin.oot.repository.versions import SNAPSHOT_IGNORE
 
@@ -725,13 +727,23 @@ def _one(repo, command, plan, program: Program, index: int, seed: int, dest: Pat
          target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None = None,
          goldens: list[np.ndarray] | None = None, priority: int | None = None,
          expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = (),
-         load_io: LoadIO | None = None) -> Outcome:  # fmt: skip
+         load_io: LoadIO | None = None, reuse: tuple[Choice, Path, dict] | None = None) -> Outcome:  # fmt: skip
     """Build ``program`` (:func:`_build`), then execute it under the engine's share of the CPU pool."""
     level = cpu_pool.priority() if priority is None else priority
     outcome, job = _build(repo, command, plan, program, index, seed, dest, tools=tools, engine=engine, target=target,
                           timeout_s=timeout_s, jail=jail, env=env, isa=isa, inputs=inputs, goldens=goldens,
                           priority=level, expected=expected, private=private, load_io=load_io)  # fmt: skip
-    if job is not None:
+    if job is not None and reuse is not None:
+        from merlin.oot.grading import execution_receipts
+
+        choice, directory, checks = reuse
+        if engine is not choice.engine:
+            raise ValueError("execution receipt must use the selected engine")
+        try:
+            execution_receipts.execute(job, choice, tools, timeout_s, directory, checks, priority=level)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            outcome.passed, outcome.cycles, outcome.detail = False, None, f"execution evidence: {exc}"
+    elif job is not None:
         with engine.hold(priority=level, label=f"{engine.name} {program.name}"):
             start = time.monotonic()
             engine.execute(tools, [job], timeout_s)
@@ -872,10 +884,6 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
 # ---- the verdict ------------------------------------------------------------------------------
 
 
-#: The share of the hardware peak, in percent, that a wrong or untimed program scores.
-PEAK_FLOOR = 0.1
-
-
 def geomean(values) -> float | None:
     values = [v for v in values if v and v > 0]
     return round(math.exp(sum(math.log(v) for v in values) / len(values)), 3) if values else None
@@ -939,12 +947,13 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
     if report.engine_choice is not None:
         metrics["engine_choice"] = report.engine_choice
     if report.fidelity != "functional" and any(r.peak_cycles for r in report.results):
-        shares = {r.program: round(100 * r.peak_cycles / r.cycles, 2) for r in report.results
-                  if r.passed and r.cycles and r.peak_cycles}
-        # Every program counts, so the score never rises because one stopped being timed.
-        metrics["peak_percent"] = geomean(max(PEAK_FLOOR, shares.get(r.program, 0)) for r in report.results
-                                          if r.peak_cycles or not r.passed)
+        # A small measured share is still meaningful, especially for a mixed
+        # host/device graph. Round for display only, after ranking candidates.
+        shares = {r.program: 100 * r.peak_cycles / r.cycles for r in report.results
+                  if r.passed and genuine_cycles(r.cycles) and r.peak_cycles}
         metrics["peak_percent_by_program"] = shares
+        if shares and all(r.passed and genuine_cycles(r.cycles) for r in report.results):
+            metrics["peak_percent"] = statistics.geometric_mean(shares.values())
     if profiles:
         metrics["profile_by_program"] = profiles
     if untimed:
@@ -954,8 +963,6 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
         metrics["speedup"], metrics["speedup_by_program"] = geomean(speedups.values()), speedups
         metrics["baseline_cycles_by_program"], metrics["baseline_failed"] = base_cycles, base_failed
     if require_full_timing or require_candidate_timing:
-        from merlin.oot.grading.measurement import genuine_cycles
-
         paired_required = require_full_timing and baseline is not None
         candidate_timed = {name for name, value in cycles.items() if genuine_cycles(value)}
         paired_timed = candidate_timed & {name for name, value in base_cycles.items() if genuine_cycles(value)}

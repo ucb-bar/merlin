@@ -22,6 +22,33 @@ GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"])
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 
 
+def test_partial_elementwise_support_agrees_at_discovery_and_dispatch():
+    from merlin.oot.repository import forms, hooks
+
+    design = DESIGNS / "gemmini/spec"
+    implemented, other = load_design(design).software["elementwise_mappings"]
+    raw = scaffold.manifest_for("gemmini", "xdsl", ["isa"], input="merlin.placed")
+    raw.update(outlined_dispatches=True, accepts=["dispatch_elementwise"], elementwise_mappings=[implemented])
+    manifest = parse(raw)
+    assert hooks.check_families(manifest, design) == ([], [])
+    for name in (implemented, other):
+        region = dict(mapping=name, parameters={"elementwise": {}})
+        assert forms.supports_region(manifest, region) == (name == implemented)
+        row = dict(form="dispatch_elementwise", mapping=name, body="outlined")
+        assert hooks.refused_forms(manifest, [row]) == ([] if name == implemented else [row])
+
+    options = dict(kinds=manifest.accepts, manifest=manifest, design=design, unit=manifest.target)
+    own = probe.draw(2, 11, declared_only=True, **options)
+    fixed = probe.draw(2, 11, **options)
+    assert all(implemented in p.name for p in own)
+    assert any(other in p.name for p in fixed)
+    for bad in ([], [implemented, implemented], "invalid"):
+        with pytest.raises(ManifestError, match="elementwise_mappings"):
+            parse(dict(raw, elementwise_mappings=bad))
+    unknown = parse(dict(raw, elementwise_mappings=["absent"]))
+    assert hooks.check_families(unknown, design)[0]
+
+
 def test_the_scaffold_manifest_is_valid_and_chains_every_level():
     m = parse(GOOD)
     assert m.chain == ["input", "tile", "isa", "llvm"]
@@ -194,6 +221,18 @@ def test_kernel_library_signs_and_forbidden_names(tmp_path):
     codes = [(f.severity, f.code) for f in report.findings]
     assert ("warning", "library") in codes and ("error", "forbidden") in codes
     assert sum(f.code == "library" for f in report.findings) == 2
+
+
+def test_toolchain_path_warning_only_for_compiler_literals(tmp_path):
+    repo = make_compiler(tmp_path / "r")
+    tool = repo / "tools" / "paths.py"
+    tool.write_text("from pathlib import Path\nbin_dir = Path('/opt/local/toolchain/bin')\n")
+    (repo / "tests" / "paths.py").write_text("example = '/opt/tools/clang'\n")
+    report = layout.check(repo)
+    warning, = [f for f in report.findings if f.code == "portability"]
+    assert report.ok and "tools/paths.py:2" in warning.message and "LLVM_BIN" in warning.message
+    tool.write_text("import os\n# formerly /opt/local/toolchain/bin\nbin_dir = os.environ['LLVM_BIN']\n")
+    assert not any(f.code == "portability" for f in layout.check(repo).findings)
 
 
 def test_missing_global_opt_parts_are_errors(tmp_path):

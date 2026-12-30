@@ -24,8 +24,8 @@ def directory(choice, kind: str) -> Path | None:
     path = os.environ.get(ENV)
     if (
         not path
-        or kind not in {"dense", "performance", "functional"}
-        or "1" in (os.getenv("MERLIN_FINAL"), os.getenv("MERLIN_OOT_FRESH"))
+        or kind not in {"dense", "performance", "functional", "residual-blocks"}
+        or measurement.fresh()
         or choice.engine.driver != "annotated-spike"
         or choice.engine.batch != 1
         or not choice.engine_build.get("pinned")
@@ -51,7 +51,7 @@ def _valid(report, log, binding, model, engine):
     )
 
 
-def execute(job, choice, tools, timeout_s, root, policy):
+def execute(job, choice, tools, timeout_s, root, policy, *, priority=None):
     """Serialize identical jobs before taking CPU slots. Publish validated successes atomically."""
     engine, outcome = choice.engine, job.outcome
     binding = engine.bind(tools, job)
@@ -120,7 +120,7 @@ def execute(job, choice, tools, timeout_s, root, policy):
         except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
             pass  # Missing or corrupt evidence requires fresh execution.
 
-        with engine.hold(label=f"{engine.name} {outcome.program}"):
+        with engine.hold(priority=priority, label=f"{engine.name} {outcome.program}"):
             start = time.monotonic()
             engine.execute(tools, [job], timeout_s)
             seconds = time.monotonic() - start

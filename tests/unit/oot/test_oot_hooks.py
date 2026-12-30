@@ -238,8 +238,8 @@ def test_separate_pipeline_and_policy_use_the_same_compile_contract(tmp_path):
     manifest = load(repo)
     actual = hooks.load(repo, manifest)
     assert actual.problems == []
-    legacy = _iface_compiler(tmp_path / "legacy")
-    assert actual.plan == hooks.load(legacy, load(legacy)).plan
+    combined = _iface_compiler(tmp_path / "combined")
+    assert actual.plan == hooks.load(combined, load(combined)).plan
 
     _write(repo / hooks.PLAN, {"schema": "merlin.plan"})
     assert any(code == "plan" and "both" in message for code, message in hooks.load(repo, manifest).problems)
@@ -333,7 +333,7 @@ def test_oot_pipeline_runs_named_transform_on_native_payload(tmp_path):
     try:
         llvm_tool("mlir-opt")
     except ToolNotFound as exc:
-        pytest.skip(str(exc))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {exc}")
     repo = _iface_compiler(tmp_path / "oot with spaces")
     path = repo / "conversion/input_to_tile/__init__.py"
     path.write_text(r"""

@@ -14,7 +14,7 @@ Roles a declaration names:
 
 ``spike``      the observer build (``timing/build.py``)
 ``provider``   the target's timing provider library
-``model``      the timing profile (``merlin.annotated_spike_model``)
+``model``      the timing profile (a JSON file)
 ``extension``  the functional extension the profile was bound to
 
 and ``run``: ``extension`` (its ``--extension`` name), ``memory`` (Spike's ``-m`` memory map of
@@ -167,6 +167,8 @@ def summarize(report: dict[str, Any], path: Path | None = None, *, model_path=No
         # may include grader paths. Full and partial writes share this epoch.
         if "typed masked-write source epoch intersects unsupported external shared-cache service before full fence" in unresolved:
             profile["timing_refusal"] = "write_epoch_shared_cache"
+        elif "posted LOAD requires source-bound local packet mapping" in unresolved:
+            profile["timing_refusal"] = "load_packet_mapping"
     return profile
 
 

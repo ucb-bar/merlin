@@ -15,7 +15,7 @@ from merlin.compiler.interface.tiles import PINS, SOURCE, TILE, reference_recipe
 from merlin.compiler.pipeline import lower_prepared
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
-from merlin.contracts.machine import isa_digest
+from merlin.contracts.dialects.machine import isa_digest
 from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository.dispatch_checks import verify_image_graph
 from merlin.runtime.device_image import link_image_calls, link_runtime_calls

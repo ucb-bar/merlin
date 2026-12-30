@@ -8,7 +8,7 @@ import pytest
 
 from merlin.oot.engines.base import MARKER
 from merlin.oot.grading import execution_receipts as receipts
-from merlin.oot.grading import measurement
+from merlin.oot.grading import command_checks, measurement
 
 
 @pytest.fixture
@@ -109,8 +109,49 @@ def test_timeout_cannot_score(runner, monkeypatch):
     assert run(3).passed
 
 
-@pytest.mark.parametrize("flag", ["MERLIN_FINAL", "MERLIN_OOT_FRESH"])
+@pytest.mark.parametrize("flag", ["MERLIN_FINAL", "MERLIN_OOT_FRESH", "MERLIN_FROZEN_EVALUATION"])
 def test_fresh_and_final_bypass(runner, monkeypatch, flag):
-    _, choice, *_ = runner
+    _, choice, _, _, root = runner
+    monkeypatch.delenv("MERLIN_FROZEN_EVALUATION", raising=False)
+    assert receipts.directory(choice, "residual-blocks") == root
     monkeypatch.setenv(flag, "1")
     assert receipts.directory(choice, "performance") is None
+    assert receipts.directory(choice, "residual-blocks") is None
+
+
+def test_only_intact_positive_proofs_for_identical_inputs_are_reused(tmp_path, monkeypatch):
+    elf = tmp_path / "program.elf"
+    elf.write_bytes(b"binary")
+    elf.with_suffix(".map").write_text("")
+    monkeypatch.setenv(receipts.ENV, str(tmp_path))
+    monkeypatch.setattr(command_checks.proofs, "installed", lambda: "lake")
+    monkeypatch.setattr(command_checks, "_checker", lambda: "checker")
+    design = SimpleNamespace(sha256="spec")
+    attempts = []
+
+    def verify(source, *args):
+        attempts.append(source)
+        return command_checks.whole_program.Verdict(source, "checked")
+
+    monkeypatch.setattr(command_checks.whole_program, "verify", verify)
+
+    def run(source="proved"):
+        return command_checks.program_result(design, source, elf)
+
+    assert run().status == "pass" and run().evidence["reused"]
+    assert attempts == ["proved"]
+    proof, = (tmp_path / "proofs").glob("*.json")
+    other = command_checks._receipt(design, "wrong", elf, [])
+    other.write_bytes(proof.read_bytes())
+    assert run("wrong").status == "fail"
+    proof.write_text("{")
+    assert not run().evidence["reused"]
+    assert run().evidence["reused"]
+    assert run("undecided").status == run("undecided").status == "not_run"
+    assert attempts == ["proved", "wrong", "proved", "undecided", "undecided"]
+    for flag in ("MERLIN_FINAL", "MERLIN_FROZEN_EVALUATION", measurement.FRESH_ENV):
+        with monkeypatch.context() as env:
+            env.setenv(flag, "1")
+            assert not run().evidence["reused"]
+    monkeypatch.setattr(command_checks.proofs, "installed", lambda: None)
+    assert not run().evidence["reused"]

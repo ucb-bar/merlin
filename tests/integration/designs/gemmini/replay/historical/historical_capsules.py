@@ -1,4 +1,7 @@
-"""Re-derive candidate evidence on the frozen October 26 core-suite PyTorch replay."""
+"""Run region discovery and its proofs on the programs of an archived Gemmini benchmark study.
+
+ARCHIVE is the extracted archive of that study. It is not distributed with the repository.
+"""
 
 import argparse
 from collections import Counter
@@ -16,7 +19,7 @@ from merlin.compiler.frontend import ir
 from merlin.contracts import load_design
 from merlin.testgen.capsules.proofs import ProofStore, program_proofs
 
-# The two experiment rosters, 159 replay results and their frozen per-case receipts.
+# SHA-256 of the archive's rows.json and summary.json, and of the sorted "<case> <receipt digest>" lines.
 ROWS = "617d602a1f225e810063d29688536a13a770846ae1f14fd013cd8b2751251996"
 SUMMARY = "58dcd6076b3dca92de84bc8f16a6028333f8097ac67850eda486dcedf794a462"
 RECEIPTS = "a27405f3f1a14f2e0c80e5fc6276cc5ea33ae8b52a893e9949e1d1d4d11c7060"
@@ -24,10 +27,10 @@ RECEIPTS = "a27405f3f1a14f2e0c80e5fc6276cc5ea33ae8b52a893e9949e1d1d4d11c7060"
 
 def source_replay_details(enabled):
     if enabled:
-        return ("[Fresh model2MLIR comparison of the six source screens](source-replay/README.md) · "
+        return ("[model2MLIR comparison of the six cases archived as PyTorch source](source-replay/README.md) · "
                 "[Source provenance for all 159 cases](source-replay/provenance.json)\n")
     return ("To generate the six source comparisons alongside these results, supply "
-            "`--source-inputs FRESH5_PRIVATE_CORPUS_PUBLIC --source-runner CAMPAIGN_MODELS_PY` to "
+            "`--source-inputs SOURCE_INPUTS --source-runner SOURCE_RUNNER` to "
             "`tests/integration/designs/gemmini/replay/historical/historical_capsules.py` "
             "when rebuilding the suite.\n")
 
@@ -40,13 +43,13 @@ def index_core(spec, archive, out, lean_project=None, lake="lake", jobs=1, *, so
     if out.exists() or out.is_symlink():
         raise FileExistsError(out)
     if sha256_file(archive / "rows.json") != ROWS or sha256_file(archive / "summary.json") != SUMMARY:
-        raise ValueError("historical roster identity differs")
+        raise ValueError("rows.json or summary.json differs from the pinned archive")
     rows = json.loads((archive / "rows.json").read_text())
     historical = json.loads((archive / "summary.json").read_text())
     receipts = {r["case"]: sha256_file(archive / r["receipt"]) for r in rows}
     stamp = "\n".join(f"{key} {receipts[key]}" for key in sorted(receipts))
     if hashlib.sha256(stamp.encode()).hexdigest() != RECEIPTS:
-        raise ValueError("historical capsule receipt set differs")
+        raise ValueError("the per-case receipts differ from the pinned archive")
     design = load_design(spec)
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix=".history-") as staging:
@@ -112,15 +115,15 @@ def index_core(spec, archive, out, lean_project=None, lake="lake", jobs=1, *, so
         shutil.copyfile(Path(__file__).with_name("historical_replay_test.py"), root / "test_historical.py")
         (root / "README.md").write_text(
             "# Historical capsule derivations\n\n"
-            f"The original two experiment rosters contain {len(cases)} cases. Current core discovery found "
+            f"The archived study contains {len(cases)} cases. Region discovery found "
             f"device regions in {counts['matched_region']} programs. {counts['no_matching_region']} prepared "
-            f"programs have no matching region, and {counts['source_screen_only']} archived source screens "
-            "have no prepared MLIR in this replay. A match establishes the linked regional obligations. "
-            "The historical grades are preserved per case.\n\n"
+            f"programs have no matching region, and {counts['source_screen_only']} cases are archived as PyTorch "
+            "source only, without prepared MLIR. A match establishes the linked regional obligations. "
+            "The archived grades are preserved per case.\n\n"
             "[Coverage, original identities and proof statuses](index.json) · [Per-case candidates and graphs](cases/) · "
             "[Lean certificates](proofs/)\n\n"
-            "Run `python -m pytest tests/historical-capsules` in the OOT. Set `MERLIN_PAPER_REPLAY` when "
-            "relocating the retained archive. Set `MERLIN_DESIGN_SPEC` to re-run candidate discovery.\n\n"
+            "Run `python -m pytest tests/historical-capsules` in the compiler repository. Set `MERLIN_HISTORICAL_REPLAY` "
+            "to the archive directory when it has moved. Set `MERLIN_DESIGN_SPEC` to repeat candidate discovery.\n\n"
             + source_replay_details(source_inputs is not None))
         root.rename(out)
     return index
@@ -134,8 +137,8 @@ if __name__ == "__main__":
     parser.add_argument("--lean-project", type=Path)
     parser.add_argument("--lake", default="lake")
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--source-inputs", type=Path, help="retained fresh5 private_corpus_input/public directory")
-    parser.add_argument("--source-runner", type=Path, help="pinned campaign_models.py from the backend experiments")
+    parser.add_argument("--source-inputs", type=Path, help="directory with one folder per case archived as PyTorch source only (loader, FX trace, weights, expected outputs)")
+    parser.add_argument("--source-runner", type=Path, help="Python file that defines the helpers argument, operation and unpack for the archived FX graphs; pinned by SHA-256")
     args = parser.parse_args()
     print(index_core(args.spec, args.archive, args.out, args.lean_project, args.lake, args.jobs,
                      source_inputs=args.source_inputs, source_runner=args.source_runner)["counts"])

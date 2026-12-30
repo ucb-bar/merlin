@@ -31,7 +31,7 @@ def _tools():
 
 
 TOOLS = _tools()
-needs_spike = pytest.mark.skipif(TOOLS is None or not (TOOLS.bin / "spike").is_file(), reason="no spike/toolchain")
+needs_spike = pytest.mark.skipif(TOOLS is None or not (TOOLS.bin / "spike").is_file(), reason="needs the RISC-V toolchain and Spike of a Chipyard checkout (set MERLIN_EXT_CHIPYARD)")
 
 
 def _has_simulator() -> bool:
@@ -60,7 +60,7 @@ def test_wrong_numbers_fail_on_model_sites(tmp_path):
     assert not result["passed"] and "output elements wrong" in result["checks"][0]["detail"]
 
 
-@pytest.mark.skipif(not _has_simulator(), reason="no Verilator simulator for gemmini")
+@pytest.mark.skipif(not _has_simulator(), reason="needs the Verilator simulator of the Gemmini design (examples/designs/gemmini/sims/cycle-accurate.json)")
 def test_a_model_site_runs_on_verilator(tmp_path):
     result = qualify.qualify(make_compiler(tmp_path / "r"), BUNDLE, count=1, seed=1, engine="verilator",
                              max_macs=300, out=tmp_path / "out", timeout_s=300)  # fmt: skip
@@ -68,7 +68,7 @@ def test_a_model_site_runs_on_verilator(tmp_path):
     assert result["metrics"]["cycles"] > 0
 
 
-@pytest.mark.skipif(not os.environ.get("MERLIN_QUALIFY_BUNDLE"), reason="MERLIN_QUALIFY_BUNDLE not set")
+@pytest.mark.skipif(not os.environ.get("MERLIN_QUALIFY_BUNDLE"), reason="set MERLIN_QUALIFY_BUNDLE to a model bundle directory")
 @needs_spike
 def test_a_real_model_bundle_qualifies_on_spike(tmp_path):
     bundle = Path(os.environ["MERLIN_QUALIFY_BUNDLE"])

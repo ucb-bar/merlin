@@ -33,7 +33,9 @@ identical code moves with its address alone (instruction-cache lines), so an A/B
 smaller difference as no difference. ``remote`` holds the identifiers of an engine with no local binary
 (FireSim), which the engine compares with what its platform reports. ``unavailable`` (a reason) declares an option whose
 build does not exist yet (an FPGA image not built): it is listed with that reason and never
-chosen, like an option with no driver.
+chosen, like an option with no driver. A value in ``run``, ``remote`` or ``build`` that only the host knows
+(an account's results bucket, an FPGA image id) is written ``{"env": "MERLIN_EXT_..."}`` and read from that
+config variable when the engine runs (:func:`configured`); unset, the run stops with an error naming the variable.
 
 The pin is the declaration itself. A source with ``env`` (and an optional ``path`` inside it)
 names a local checkout: its ``HEAD`` must be ``commit`` and its tree clean (untracked
@@ -133,6 +135,14 @@ class Option:
     @property
     def where(self) -> str:
         return f"{self.file.parent.name}/{self.file.name}#{self.name}"
+
+    def setting(self, key: str, default: Any = None) -> Any:
+        """``run[key]`` on this host: the declared value, or that of the config variable it names."""
+        return configured(self.run.get(key, default), self.design, f"{self.where} run.{key}")
+
+    def pins(self) -> dict[str, Any]:
+        """``remote`` on this host, each value read like :meth:`setting`; empty for an option with none."""
+        return {k: configured(v, self.design, f"{self.where} remote.{k}") for k, v in (self.remote or {}).items()}
 
     def locate(self, role: str) -> Path | None:
         """The file ``role`` names on this host; None for an absent optional role, else raises ToolsMissing."""
@@ -241,6 +251,21 @@ def _from_config(entry: dict[str, Any], design: Path | None) -> tuple[Path | Non
         where = f"{design.name}/.env" if design is not None else "design .env"
         return None, f"${variable} is not set (environment, {where} or root .env)"
     return (Path(base) / relative if relative else Path(base)), ""
+
+
+def configured(value: Any, design: Path | None, what: str) -> Any:
+    """A declared value, or the host's value of the config variable it names (``{"env": NAME}``).
+
+    Identifiers of one account (a results bucket, an FPGA image id) stay out of the tracked declaration: the host
+    sets them like every other binding (:func:`merlin.oot.designs.env`). Unset is a ``ToolsMissing`` naming ``what``.
+    """
+    if not (isinstance(value, dict) and set(value) == {"env"}):
+        return value
+    found = designs.env(value["env"], design)
+    if not found:
+        where = f"{design.name}/.env" if design is not None else "design .env"
+        raise ToolsMissing(f"{what}: ${value['env']} is not set (environment, {where} or root .env)")
+    return found
 
 
 def checkout(source: dict[str, Any], design: Path | None) -> Path | None:
@@ -480,6 +505,6 @@ def repin(engine: Engine, tools) -> dict[str, Any]:
     return raw
 
 
-__all__ = ["SCHEMA", "Choice", "Level", "Option", "PinMismatch", "Status", "bindings", "check", "choose", "engine",
-           "git_state", "level", "levels", "option", "repin", "sha256", "sims_dir", "status", "survey",
+__all__ = ["SCHEMA", "Choice", "Level", "Option", "PinMismatch", "Status", "bindings", "check", "choose", "configured",
+           "engine", "git_state", "level", "levels", "option", "repin", "sha256", "sims_dir", "status", "survey",
            "usable"]  # fmt: skip

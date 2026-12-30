@@ -74,13 +74,13 @@ def test_publication_replays_actual_scf_and_binds_the_placed_abi(tmp_path):
         verify(bad)
 
     schedule = tmp_path / row["ir"]["path"]
-    legacy = module.clone()
-    call, = [op for op in legacy.walk() if isinstance(op, func.CallOp)]
+    retyped = module.clone()
+    call, = [op for op in retyped.walk() if isinstance(op, func.CallOp)]
     call.attributes[SCHEMA] = StringAttr(json.dumps({
         "instruction": "MVIN", "operands": ["host"], "pointers": {"host": "lhs"},
         "unit": None, "produces": None, "awaits": [], "stages": [],
     }))
-    schedule.write_text(ir.print_generic(legacy))
+    schedule.write_text(ir.print_generic(retyped))
     row["ir"]["sha256"] = sha256_file(schedule)
     with raises(ValueError, contains="unexpected SCF command attribute type"):
         verify()

@@ -1,7 +1,8 @@
-"""FireSim: a SoC bitstream on an AWS F2 FPGA, through this host's ``fpga-run-elf`` wrapper.
+"""FireSim: a SoC bitstream on an AWS F2 FPGA, through a wrapper command you provide.
 
-The machine has one F2 slot and no queue. ``fpga-run-elf [-n NAME] [--max-cycles N]
-ELF [ELF2] [ELF3]`` holds a local lock, refuses while another FireSim command is active
+Merlin does not ship the wrapper. It is a command on ``PATH`` (``fpga-run-elf`` unless the
+declaration names another) that serves one F2 slot without a queue. ``WRAPPER [-n NAME]
+[--max-cycles N] ELF [ELF2] [ELF3]`` holds a local lock, refuses while another FireSim command is active
 (exit 3, 4 or 75), uploads each ELF to ``s3://<bucket>/firesim-elfs/<NAME>-<TS>-<i>.elf``,
 starts the manager, runs up to three ELFs on one FPGA each, stops the manager and prints
 ``results -> s3://<bucket>/firesim-runs/<TS>/``. That prefix holds every run the manager
@@ -10,7 +11,7 @@ has kept; this run's ELFs are the ``<date>-elf-run/elf-run<slot>/`` directories 
 with a ``uartlog`` (the harness's output and FireSim's ``*** PASSED/FAILED ***`` line) and
 a ``HW_CFG_SUMMARY`` (hardware config and AGFI).
 
-The declaration's ``run`` names the ``wrapper``, the AWS ``region``, the ``results`` prefix,
+The declaration's ``run`` names the ``wrapper``, the AWS ``region`` (default ``us-west-2``), the ``results`` prefix,
 ``batch`` (ELFs per submission) and ``max_cycles``; ``remote`` the platform identifiers a run
 must report (hardware config, AGFI, host clock).
 
@@ -312,7 +313,7 @@ class FireSim(Engine):
 
     @property
     def wrapper(self) -> str:
-        return self.option.run.get("wrapper", WRAPPER)
+        return self.option.setting("wrapper", WRAPPER)
 
     def limit(self) -> int | None:
         return max_cycles(self.option.run.get("max_cycles"))
@@ -329,11 +330,13 @@ class FireSim(Engine):
             )
         wrapper = self.which(self.wrapper)
         if wrapper is None:
-            raise ToolsMissing(f"no {self.wrapper} on PATH: this host cannot reach the FPGA")
+            raise ToolsMissing(f"no {self.wrapper} on PATH: provide the wrapper command that runs an ELF on the FPGA")
         if self._aws_problem is False:
             self._aws_problem = self._aws_check()
         if self._aws_problem:
             raise ToolsMissing(f"firesim: {self._aws_problem}")
+        self.option.pins()  # the host's settings must be there before a job holds the FPGA
+        self.option.setting("results")
         return wrapper
 
     def command(self, tools, elf: Path, *, isa: str | None = None) -> list[str]:
@@ -387,7 +390,7 @@ class FireSim(Engine):
             outcome.passed, outcome.cycles, outcome.detail = interpret(uartlog, watchdog=fired, limit=limit)
             found = reported(uartlog, summary)
             self.last_reported = found
-            remote = self.option.remote or {}
+            remote = self.option.pins()
             mismatches += [
                 f"{k}: pinned {v!r}, reported {found.get(k)!r}" for k, v in remote.items() if not same(found.get(k, self._missing_pin_default(v)), v)
             ]
@@ -413,7 +416,7 @@ class FireSim(Engine):
             if marker and slash and root.startswith("s3://") and run_id:
                 candidates = [f"{root}{marker}{run_id}/"]
         if not candidates:
-            root = self.option.run.get("results", "")
+            root = self.option.setting("results", "")
             stamp = run.started.strftime("%Y%m%dT%H%M%SZ")
             candidates = sorted(p for p in self.s3.prefixes(root) if p.rstrip("/").rsplit("/", 1)[-1] >= stamp) if root else []
         for prefix in candidates:
@@ -433,7 +436,7 @@ class FireSim(Engine):
 
     def engine_build(self) -> dict[str, Any]:
         """The identifiers a verdict's engine build carries for this engine: the pin and what the last run reported."""
-        remote = self.option.remote or {}
+        remote = self.option.pins()
         pinned = all(same(self.last_reported.get(k, self._missing_pin_default(v)), v) for k, v in remote.items())
         return {"pinned": pinned, "sources": list(self.option.sources), "remote": remote,
                 "reported": dict(self.last_reported)}  # fmt: skip

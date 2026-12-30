@@ -15,8 +15,14 @@ from functools import partial
 from itertools import islice
 from multiprocessing import get_context
 from pathlib import Path
+from typing import Literal
 
-from merlin.contracts.isa.encoding import encode, encode_payload, unnamed
+from merlin.contracts.isa.encoding import (
+    decode_payload,
+    encode,
+    encode_payload,
+    unnamed,
+)
 from merlin.oot.engines import MARKER, Job, Outcome, select
 from merlin.runtime.toolchain import Tools
 from merlin.verification.command_cases import Case, Generator, altered
@@ -59,21 +65,27 @@ class Result:
     detail: str = ""
 
 
-def words(isa, command, fields, *, perturb_unused=True):
-    """Encode valid payloads. Only the explicit diagnostic arm may perturb reserved positions."""
+def words(isa, command, fields, *, perturb_unused: bool | Literal["ignored"] = True):
+    """The qualification arm flips only declared don't-care bits. The default stress may include unclassified bits."""
     name, _, form = command.partition(".")
     row = next(r for r in isa["instructions"] if r["id"] == name)
     if not form:
         raise ValueError(f"{command}: only commands that take host registers can be issued by a host program")
     registers = next(p for p in row["payloads"] if p["name"] == form)["registers"]
     values = encode_payload(row, form, {r["register"]: {f["name"]: fields[f["name"]] for f in r["fields"]} for r in registers})
-    if perturb_unused:
+    if perturb_unused == "ignored":
+        baseline = decode_payload(row, values)
+        for register in registers:
+            values[register["register"]] ^= register.get("padding", {}).get("ignored", 0)
+        if decode_payload(row, values) != baseline:
+            raise ValueError(f"{command}: ignored bits changed the decoded payload")
+    elif perturb_unused is True:
         noise = random.Random(repr((command, sorted(fields.items()))))
         for r in registers:
-            mask = unnamed(r)
-            if perturb_unused != "including_reserved":
-                mask &= ~r.get("padding", {}).get("reserved_zero", 0)
+            mask = unnamed(r) & ~r.get("padding", {}).get("reserved_zero", 0)
             values[r["register"]] |= noise.getrandbits(r["width"]) & mask
+    elif perturb_unused is not False:
+        raise ValueError("expected a boolean or 'ignored' for payload perturbation")
     operands = {o["name"]: 0 for o in row["operands"]}
     for i, name in enumerate(sorted(values)):
         operand = next(o for o in row["register_operands"] if o["field"] == name)

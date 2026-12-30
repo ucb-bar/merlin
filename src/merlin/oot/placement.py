@@ -9,11 +9,13 @@ from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 from xdsl.rewriter import Rewriter
 
+from merlin.common.digest import canonical_json
 from merlin.compiler.frontend import ir
 from merlin.compiler.placement import outlined
 from merlin.compiler.schedule import program
 from merlin.contracts import Design
-from merlin.runtime.device_calls import bind_dispatch, bind_group as bind_group_calls, group_ports, typed_call
+from merlin.runtime.device_calls import bind_dispatch, group_ports, typed_call
+from merlin.runtime.device_calls import bind_group as bind_group_calls
 from merlin.runtime.host_phase import outline_host
 
 
@@ -148,6 +150,23 @@ class PlacedProgram:
         """Describe the checked dispatches for a compiler running in a separate sandbox."""
         return [self._contract(index, dispatch) for index, dispatch in enumerate(self.dispatches)]
 
+    def verify_contracts(self, rows: Sequence[dict]) -> None:
+        """Replay the ordered dispatch ABI after a JSON round trip.
+
+        Operands and grouped scales travel as JSON arrays. Comparing the wire
+        representation preserves their order and distinguishes booleans,
+        integers and floating-point literals even when Python equates them.
+        """
+        if not isinstance(rows, (tuple, list)) or len(rows) != len(self.dispatches):
+            raise ValueError("expected one contract per placed dispatch")
+        for index, (dispatch, row) in enumerate(zip(self.dispatches, rows, strict=True)):
+            expected = self._contract(index, dispatch)
+            if not isinstance(row, dict) or row.keys() != expected.keys():
+                raise ValueError(f"dispatch {index} has missing or unexpected ABI fields")
+            for key, value in expected.items():
+                if canonical_json(row[key]) != canonical_json(value):
+                    raise ValueError(f"dispatch {index} disagrees with placed {key}")
+
     @staticmethod
     def _contract(index, dispatch):
         row = {"index": index, "function": dispatch.function.sym_name.data, "unit": dispatch.unit,
@@ -176,7 +195,8 @@ def _check_products(dispatch, row):
     """Fail before target codegen if the exported ABI lost an output or its arithmetic."""
     products = row.get("projections", ())
     fields = {"operands", "bias", "scale", "relu"}
-    if len(products) != len(dispatch.call.results) or any(not fields <= p.keys() for p in products):
+    if (not isinstance(products, (tuple, list)) or len(products) != len(dispatch.call.results)
+            or any(not isinstance(p, dict) or not fields <= p.keys() for p in products)):
         raise ValueError("each contraction result requires a complete projection")
     if dispatch.schedule:
         # Compare the wire representation to the actual window body, independently
@@ -184,7 +204,7 @@ def _check_products(dispatch, row):
         expected = asdict(dispatch.window_readout()) | {
             "operands": (0, 1), "bias": 2 if len(dispatch.call.operands) == 3 else None,
         }
-        if products != [expected]:
+        if canonical_json(products) != canonical_json([expected]):
             raise ValueError("exported window projection disagrees with placed arithmetic")
 
 

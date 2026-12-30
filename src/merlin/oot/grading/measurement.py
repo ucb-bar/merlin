@@ -1,8 +1,4 @@
-"""Resume a named measurement from its evaluator-owned case receipts.
-
-Adapted from the paired-measurement identity and liveness rules at
-mlsys27/megaphase@06967fa7c.
-"""
+"""Resume a named measurement from its evaluator-owned case receipts."""
 
 import json
 import math
@@ -20,6 +16,7 @@ from merlin.common.digest import canonical_sha256
 from merlin.oot.engines import Outcome
 
 INDEX = "measurement.json"
+FRESH_ENV = "MERLIN_OOT_FRESH"
 SCHEMA = "merlin.oot.measurement.v1"
 PENDING_METRIC = "measurement_incomplete"
 FIRST_PROTOCOL = "merlin.first_complete_measure_once.v1"
@@ -58,6 +55,15 @@ def toolchain_identity(tools):
         return {"tools": {str(path): cache.sha256(path) for path in binaries},
                 "startup": [compiler_identity(tools.tests / name) if (tools.tests / name).is_dir()
                             else cache.sha256(tools.tests / name) for name in paths]}
+
+
+def final_evaluation() -> bool:
+    return "1" in (os.getenv("MERLIN_FINAL"), os.getenv("MERLIN_FROZEN_EVALUATION"))
+
+
+def fresh() -> bool:
+    """Bypass persistent development receipts. Final evaluations also isolate lanes."""
+    return final_evaluation() or os.getenv(FRESH_ENV) == "1"
 
 
 def read(path):

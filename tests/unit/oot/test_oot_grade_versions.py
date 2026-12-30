@@ -156,6 +156,17 @@ def test_versions_share_programs_one_pool_and_identical_elfs(tmp_path, fake):
     assert comparison["differences"] == {}
 
 
+@pytest.mark.parametrize("flag", ["MERLIN_FINAL", "MERLIN_FROZEN_EVALUATION"])
+def test_final_evaluation_runs_identical_binaries_independently(tmp_path, fake, monkeypatch, flag):
+    monkeypatch.delenv(execution.FRESH_ENV)
+    monkeypatch.setenv(flag, "1")
+    for index in range(2):
+        grading = versions.grade([str(tmp_path / n) for n in ("fast", "fast_copy")], fidelity="functional",
+                                 count=2, seed=5, out=tmp_path / str(index), sims=tmp_path / "sims")
+        assert grading.passed and (grading.simulations, grading.shared) == (4, 0)
+    assert len(fake["executed"]) == 8
+
+
 def test_the_costliest_programs_of_every_version_start_first(tmp_path, fake, monkeypatch):
     order = []
 

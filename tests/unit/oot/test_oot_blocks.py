@@ -1,12 +1,14 @@
 """Residual blocks as model sites: finding them in a prepared program, cutting them out, their operands."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from oot_fixtures import fake_sims, make_compiler
 
-from merlin.oot.grading import blocks, families
+from merlin.oot.grading import blocks, families, measurement, panel
 from merlin.oot.grading import run as execution
 from merlin.verification import reference
 
@@ -179,7 +181,8 @@ def test_paired_blocks_check_the_same_capture_on_both_sides(tmp_path, monkeypatc
     monkeypatch.setattr(blocks, "load_program", lambda *_, **__: SimpleNamespace(arguments=arguments))
     observed = {}
 
-    def measure(repo, *_, inputs, goldens, **__):
+    def measure(repo, command, plan, case, *_, inputs, goldens, **__):
+        assert case.warmup and case.complete
         observed[repo.name] = (inputs, goldens[0])
         cycles = 50 if repo.name == "candidate" else 75
         return execution.Outcome("forward.block0", "block", {}, True, cycles=cycles)
@@ -191,5 +194,40 @@ def test_paired_blocks_check_the_same_capture_on_both_sides(tmp_path, monkeypatc
                                    baseline=make_compiler(tmp_path / "baseline"), out=tmp_path / "out",
                                    count=1, tools=tools, sims=sims)
     assert result["passed"] and result["metrics"]["speedup"] == 1.5
+    assert result["metrics"]["invocation_protocol"] == measurement.WARM_PROTOCOL
     assert observed["baseline"][0] is observed["candidate"][0]
     assert observed["baseline"][1] is observed["candidate"][1]
+
+
+def test_seeded_block_uses_the_same_timed_harness(tmp_path, monkeypatch):
+    monkeypatch.setattr(blocks, "prepare", lambda _: [SimpleNamespace(name="forward", prepared_text=_network())])
+    monkeypatch.setattr(blocks, "load_program", lambda *_, **__: SimpleNamespace(arguments=None))
+    sims = fake_sims(tmp_path / "sims", monkeypatch, "cycle-approx")
+    tools = SimpleNamespace(bin=tmp_path, compile_env=lambda: {})
+
+    def measure(repo, command, plan, case, *_, inputs, goldens, **__):
+        assert case.warmup and case.complete
+        expected, = reference.evaluate(reference.parse(case.text), inputs)
+        assert len(goldens) == 1 and np.array_equal(goldens[0], expected)
+        return execution.Outcome(case.name, "block", {}, True, cycles=50)
+
+    monkeypatch.setattr(execution, "_one", measure)
+    repo = make_compiler(tmp_path / "candidate")
+    options = dict(out=tmp_path / "out", count=1, seed=3, tools=tools, sims=sims)
+    result = blocks.qualify_blocks(repo, BUNDLE, **options)
+    assert result["passed"] and result["metrics"]["invocation_protocol"] == measurement.WARM_PROTOCOL
+    with pytest.raises(ValueError, match="pinned Annotated Spike"):
+        blocks.qualify_blocks(repo, BUNDLE, invocation="first", **options)
+
+
+def test_block_receipt_binds_invocation_protocol(tmp_path):
+    bundle = SimpleNamespace(path=BUNDLE)
+    block = SimpleNamespace(name="forward.block0")
+    path = tmp_path / "baseline.json"
+    cases = {block.name: dict(passed=True, elf_sha256="a" * 64, timing_sha256="b" * 64, cycles=42)}
+    path.write_text(json.dumps(dict(schema=panel.QUALIFIED_BASELINE, family="residual-blocks",
+                                    panel_sha256=blocks.block_roster_digest(bundle, [block.name]),
+                                    engine={}, protocol=measurement.FIRST_PROTOCOL, cases=cases)))
+    assert blocks._block_baseline(path, bundle, [block], {}, measurement.FIRST_PROTOCOL) == cases
+    with pytest.raises(ValueError, match="protocol"):
+        blocks._block_baseline(path, bundle, [block], {}, measurement.WARM_PROTOCOL)

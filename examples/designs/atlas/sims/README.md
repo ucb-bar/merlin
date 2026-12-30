@@ -1,62 +1,49 @@
 # Atlas simulators
 
-One file per fidelity level. Each file lists every simulator for that level in preference order (`merlin.oot.sims`; see `../../gemmini/sims/README.md` for how a level is chosen). Option names are unique across designs, so `--engine` names one simulator anywhere. An option with `"driver": null` is declared but not runnable: Merlin lists it with its pin state and never chooses it. An option with `unavailable` has a driver but no build yet (an FPGA image not built); it is listed with that reason and never chosen either.
+One file declares each fidelity level and lists its simulators in order of preference. The [Gemmini simulators page](../../gemmini/sims/README.md) explains how Merlin chooses one and what a pin is.
 
-| level | file | options, in order | availability |
+| Level | File | Simulator | State |
 |---|---|---|---|
-| functional | `functional.json` | `penguin-functional`: Penguin's result words on a raw image | declaration only |
-| cycle-approx | `cycle-approx.json` | `penguin-perfmodel`: Penguin's timing on a raw image, through the image grader below | Penguin qualified on checked native images |
-| cycle-accurate | `cycle-accurate.json` | 1. `verilator-atlas`: the full SoC, bringup-chipyard `EE290SimConfig` (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu `main`; 2. `atlas-arc`: a circt-arc (arcilator) model of AtlasCore alone | `verilator-atlas` has a driver; `atlas-arc` is declaration only |
-| fpga-sim | `fpga-sim.json` | `firesim-atlas-tl100`: Penguin26 and its bring-up host on a shared F2 image. `firesim-atlas`: historical untethered recipe | TL100 requires the image owner’s manager or a compatible manager with image load permissions |
+| Functional | `functional.json` | `penguin-functional`: the result words of Penguin on a raw image | Declared without a driver |
+| Cycle approximate | `cycle-approx.json` | `penguin-perfmodel`: the timing of Penguin on a raw image | Declared without a driver |
+| Cycle accurate | `cycle-accurate.json` | `verilator-atlas`: the whole SoC, a Shuttle core with the Saturn vector unit and the Atlas tile | Runnable once built |
+| | | `atlas-arc`: an arcilator model of the Atlas core alone | Declared without a driver |
+| FPGA simulation | `fpga-sim.json` | `firesim-atlas-tl100`: the Penguin26 configuration and its bring-up host on FireSim | Runnable with access to its image |
+| | | `firesim-atlas`: the `EE290SimConfigFast` SoC on FireSim | No image built, never chosen |
 
-`verilator-atlas` declares `"concurrency": 4, "cpus": 1` in its `run`: at most four of its runs at once on the host, across every Merlin process, each holding one slot of the host's CPU pool. The SoC is larger than Gemmini's, so the cap is lower (`docs/cpu-pool.md`).
+Merlin lists a simulator without a driver, shows whether its pin matches, and never chooses it. `--engine NAME` selects one simulator by name.
 
-## Native image timing with Penguin
+`verilator-atlas` declares `"concurrency": 4, "cpus": 1`: at most four runs at once on a host, each holding [one CPU slot](../../../../docs/12-output-directories-and-cache/cpu-slots-shared-between-runs.md).
 
-The Atlas image compiler publishes raw `program.bin` and a typed DRAM ABI.
-`merlin oot grade-images` feeds the image directly to the pinned
-Penguin executable with the capture's original tensors. It checks the
-whole guarded memory frame and uses the device timing only after an exact
-result and halt. The checked mode enforces the compiler's issue spacing.
-`--interlocked` selects a distinct model mode and needs its own comparison
-baseline. See the [compiler pilot](../../../experiments/pilots/compiler-smoke.yaml) and run its preview with --design atlas --expanded to inspect the runner and panel inputs.
+## Build Penguin
 
-## cycle-accurate: the Verilator simulation
-
-The RTL comes from two repositories. [atlas-npu](https://github.com/ucb-bar/atlas-npu) holds the Atlas tile, and its README says it is used only as a generator inside Chipyard. [bringup-chipyard](https://github.com/ucb-ee194-tapeout/bringup-chipyard) (`main`, `245f2a9`) holds the SoC configurations in `generators/chipyard/src/main/scala/config/AtlasConfigs.scala`. `EE290SimConfig` is the one atlas-npu's baremetal tests run on (`baremetal/Makefile`, `CONFIG ?= EE290SimConfig`). bringup-chipyard pins atlas-npu `0079c054`; the build checks out atlas-npu `main` (`eee27e2`) instead. `src/` and `chipyard/` are identical between the two, and the only commits in between change the baremetal assembler and bump npu-model.
-
-Building it once, with the chipyard-1.14.0 conda environment (Verilator 5.022, firtool 1.75.0) and no change to that shared checkout:
+Penguin is [penguin-perfmodel](https://github.com/ucb-ee194-tapeout/penguin-perfmodel), the performance model of Atlas. Check out the commit that `functional.json` pins, set `NPU_CONFIG=atlas` and build with the arithmetic of the RTL:
 
 ```sh
-git clone https://github.com/ucb-ee194-tapeout/bringup-chipyard.git atlas-chipyard && cd atlas-chipyard
-git submodule update --init generators/{testchipip,rocket-chip,boom,rocket-chip-blocks,rocket-chip-inclusive-cache,icenet,constellation,bar-fetchers,shuttle,rerocc,hardfloat,diplomacy,tacit,atlas-npu} \
-    tools/{cde,firrtl2,dsptools,rocket-dsp-utils,fixedpoint,DRAMSim2} sims/firesim
-git submodule update --init --recursive generators/saturn
-git -C generators/atlas-npu checkout main && git -C generators/atlas-npu submodule update --init dependencies/fpex dependencies/sp26-fp-units npu-model
-PATH=$CHIPYARD/.conda-env/bin:$CHIPYARD/.conda-env/riscv-tools/bin:$PATH RISCV=$CHIPYARD/.conda-env/riscv-tools \
-    make -C sims/verilator CONFIG=EE290SimConfig -j12
+NPU_CONFIG=atlas cargo build --release --features rtl-numerics
 ```
 
+Set `MERLIN_EXT_PENGUIN_PERFMODEL` to the checkout. A compiler for Atlas writes a raw `program.bin` and a typed DRAM layout. `merlin oot grade-images` feeds that image to Penguin with the original tensors of the capture. It checks the whole guarded memory frame and uses the timing only after an exact result and a halt. The checked mode enforces the issue spacing of the compiler. `--interlocked` selects another timing mode of the model, which needs a baseline of its own.
+
+To see the runner and the inputs of a study, preview the [smoke pilot](../../../experiments/pilots/compiler-smoke.yaml):
+
+```sh
+merlin agent describe examples/experiments/pilots/compiler-smoke.yaml --design atlas --expanded
+```
+
+The result tables under `provenance/tables/` were read from a later Penguin revision, which `provenance/sources.json` records. Both revisions have the same `rtl-math` files.
+
+## The arcilator model
+
+`atlas-arc` has no driver and Merlin ships no build script for it. The declaration records the sources and tool versions of one model: atlas-npu, sp26-fp-units and fpEX at the pinned commits, Chisel 6.7.0, firtool 1.75 and CIRCT `267e183e0`. If you build one, set `MERLIN_EXT_ATLAS_ARC` to a directory that holds `mlc-overlay/runs/circt-arc/atlas/native_run/libatlas_model.so` and `AtlasCore_model.h` beside it.
 
 ## FPGA simulation
 
-The FireSim option in [fpga-sim.json](fpga-sim.json) requires a compatible manager, the declared hardware image, and permission to load it. The deployment scripts check the driver and platform pins and record the ELF identity and UART result. See `prepare_tl100.py --help` and `check_tl100_run.py --help` for their inputs.
+`firesim-atlas-tl100` needs three things that Merlin does not distribute: a FireSim manager, the FPGA image the declaration describes, and permission to load that image. The image ids and the launch command belong to an AWS account, so [fpga-sim.json](fpga-sim.json) names variables instead of values.
 
-## What a host sets
+Two scripts beside this page prepare and check a run. `prepare_tl100.py` verifies the image archive and stages the pinned driver. `check_tl100_run.py` verifies the platform, the completion and the output hashes of a run. Both print their arguments with `--help`.
 
-| variable | used by | points to |
-|---|---|---|
-| `MERLIN_EXT_ATLAS_CHIPYARD` | `verilator-atlas`, `firesim-atlas` (source check) | the bringup-chipyard checkout above |
-| `MERLIN_ATLAS_VERILATOR` | `verilator-atlas` (optional) | the simulator binary itself, overriding the checkout's `sims/verilator/simulator-chipyard.harness-EE290SimConfig` |
-| `MERLIN_EXT_PENGUIN_PERFMODEL` | `penguin-functional`, `penguin-perfmodel` | a penguin-perfmodel checkout at the pinned commit |
-| `MERLIN_EXT_ATLAS_ARC` | `atlas-arc` | the arc build directory (`mlc-overlay/runs/circt-arc/atlas/native_run/` holds the model) |
+## More pages
 
-Each variable is looked up in the process environment first, then in `examples/designs/atlas/.env`, then in the repository's root `.env`. The design's `.env` is untracked and holds this host's paths for the variables below; `.env.example` beside it is the tracked template that lists each one with what it points to. Shared host tools (`MERLIN_EXT_CHIPYARD`, LLVM, Python environments, `MERLIN_EXT_SEARCH`) stay in the root `.env`. A tracked file cannot be committed once and then hold local edits: git shows it as modified from then on, and `skip-worktree` holds only in one clone and breaks on pull. That is why the bindings live in a template plus an ignored copy.
-
-`merlin oot sims --setup --design examples/designs/atlas` fills that `.env` from what the host already has, so nothing is cloned or rebuilt twice. For each variable it reports `ok` (set, and the checkout is at the pinned commit or the file has the pinned sha256), `found` (an existing checkout or build under `$MERLIN_EXT_SEARCH` matches; it is written to the design's `.env`), `missing` (the clone command, or the build to run) or `conflict`. `--dry-run` only prints. `--clone DIR` clones what is missing into `DIR`, never inside `$MERLIN_EXT_READONLY`. `merlin oot sims` shows where each option's variables came from (`environment`, `design .env`, `root .env` or `unset`).
-
-The `atlas-arc` model is a fresh elaboration (`5a0e200a`). It was built from atlas-npu `0079c054` (the same RTL as `main`), sp26-fp-units `9a0cc09c` and fpEX `ab0cf6f5` with Chisel 6.7.0, firtool 1.75 and CIRCT `267e183e0`. It is not the pinned gold AtlasCore dialect (`d0b4135a`). Record its results as "fresh elaboration 5a0e200a".
-
-Both Penguin options pin `6184baa`. The compiler pilot's `2bfb6b41` is 10 commits ahead of it and changes no `rtl-math` file.
-
-Run `merlin oot sims --check` to see each option and its pin state.
+- [Build the Verilator simulation](build-the-verilator-simulation.md): the pinned sources, the build commands and the check
+- [Variables a host sets](variables-a-host-sets.md): where Merlin finds each build

@@ -1,4 +1,4 @@
-"""The no-reference paper compiler uses a distinct multi-output bare-pointer ABI."""
+"""The adapter binds the multi-output bare-pointer interface of the archived kernel objects."""
 
 import pytest
 
@@ -22,6 +22,6 @@ def test_shared_input_is_bound_once_and_both_outputs_complete():
     {"caller_intermediates": ["workspace"]},
     {"abi": ["W", "X", "A", "X", "B"]},
 ])
-def test_unmatched_paper_abi_is_refused(change):
+def test_unmatched_historical_abi_is_refused(change):
     with pytest.raises(ValueError, match="unsupported archive ABI"):
         adapter_source(CASE, SLOT | change)

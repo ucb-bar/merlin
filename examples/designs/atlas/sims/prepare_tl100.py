@@ -7,9 +7,9 @@ import os
 import shutil
 import tarfile
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-from merlin.common.digest import PurePosixPath, is_sha256
+from merlin.common.digest import is_sha256
 
 PROFILE = Path(__file__).with_name("fpga-sim.json")
 PREFIX = "share-rpmu-tl100/"
@@ -35,6 +35,11 @@ def members(archive):
 
 def prepare(source, out, *, manager_driver=None):
     profile = next(row for row in json.loads(PROFILE.read_text())["options"] if row["name"] == "firesim-atlas-tl100")
+    from merlin.oot.engines.declarations import configured
+
+    for section in ("build", "run", "remote"):  # the host's image ids and launch command: MERLIN_EXT_ATLAS_TL100_*
+        profile[section] = {key: configured(value, PROFILE.parent.parent, f"{PROFILE.name} {section}.{key}")
+                            for key, value in profile[section].items()}
     build = profile["build"]
     pinned = build["bundle_sha256"]
     out = out.resolve()
