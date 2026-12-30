@@ -1,14 +1,20 @@
 """A rectangular product with differently banked inputs and a four-lane array."""
 
+from dataclasses import replace
+
 import pytest
 
 from merlin.contracts.controllers import (
+    ElementWidths,
     Matmul,
+    MatrixLayout,
+    PackedPanel,
     PackedTable,
     PanelFormat,
     PanelRead,
     PitchedPlane,
     ProductStages,
+    Rows,
     ScalePlane,
 )
 from merlin.contracts.formulas import Formula, Symbols
@@ -38,7 +44,7 @@ def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank()
         rocc = word(0x0B)
 
     isa = InstructionCatalog(encoding=Encoding())
-    fields = SourceRegisters(rs1=packed(id=2, pitch=8))
+    fields = SourceRegisters(rs1=packed(id=2, pitch=8, compact=1))
     config = Form("mode", "select pitch", fields, {"bank": "id"})
     isa.instructions.append(Instruction("SET", Encoding.rocc, 0, [config]))
     for name, slot in (("FETCH", 3), ("FILL", 1), ("INITIAL", 2)):
@@ -46,10 +52,13 @@ def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank()
         read = Form("read", "fetch", SourceRegisters(), {"cases": [{"reads": [host]}]})
         isa.instructions.append(Instruction(name, Encoding.rocc, slot, [read]))
     fmt = PanelFormat(n(2), n(3))
-    left = PanelRead(v.input, via=LoadPort.resolve(isa, "FETCH"), format=fmt)
-    right = PanelRead(v.weights, via=LoadPort.resolve(isa, "FILL"), format=fmt, trim=False)
-    seed = PanelRead(v.initial, via=LoadPort.resolve(isa, "INITIAL"), format=fmt)
-    loads = domain.loads(lhs=left, rhs=right, seed=seed)
+    fetch, fill, initial = (LoadPort.resolve(isa, name) for name in ("FETCH", "FILL", "INITIAL"))
+    left = PackedPanel(v.input, fmt).via(fetch)
+    right = PackedPanel(v.weights, fmt).via(fill, trim=False)
+    seed = PanelRead(v.initial, via=initial, format=fmt)
+    loads = domain.loads(left @ right + seed)
+    with pytest.raises(ValueError, match="declare the matrix operands once"):
+        domain.loads(left @ right, seed=seed)
     for key, role, pitch in (("FETCH", "lhs", 3), ("FILL", "rhs", 1), ("INITIAL", "out", 2)):
         operand, panel, _ = loads.ports[key]
         assert operand == role
@@ -59,10 +68,46 @@ def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank()
     with pytest.raises(ValueError, match="distinct load commands"):
         domain.loads(lhs=left, rhs=left)
 
+    widths = ElementWidths(16, 64)
+    grid = MatrixLayout(
+        widths=widths, tile=4, offset_bits=16, burst_bytes=64,
+        bounds={"y": v.rows, "x": v.cols, "depth": v.inner}, padding=domain.tails,
+    )
+    x = grid.input("X", v.src, v.dx, v.skip_x).via(fetch)
+    y = grid.input("Y", v.weights, v.dy, v.skip_y).via(fill, trim=False)
+    z = grid.input("Z", v.initial, v.dz, v.skip_z, narrow_when="compact")
+    out = grid.output("R", v.dest, v.dr, v.skip_r).via(v.pitch, full=v.wide)
+    product = out.write(x @ y + z.via(initial, spacing=widths.narrow_if(v.packed)))
+    assert product.lhs.element == 2 and not product.rhs.trim
+    assert str(product.seed.element) == str(widths.narrow_if(v.SET.mode.id2.compact))
+    assert str(product.seed.spacing) == str(widths.narrow_if(v.packed))
+    assert evaluate(product.result.element, wide=1) == 8
+    other = replace(grid, tile=8)
+    with pytest.raises(ValueError, match="same grid"):
+        out.write(x @ other.input("Y", v.weights, v.dy, v.skip_y).via(fill))
+    with pytest.raises(ValueError, match="one-bit control"):
+        grid.input("Z", v.src, v.dz, v.skip_z, narrow_when="pitch").via(initial)
+
 
 @pytest.mark.parametrize(("stationary", "first"), [("lhs", 15), ("rhs", 35), ("out", 21)])
 def test_one_projection_derives_all_stationary_counts(stationary, first):
-    counts = domain.stationary(stationary, ProductStages("INIT", "USE", "REUSE"), enabled=v.execute).counts
+    grid = replace(domain, stationary=stationary)
+    counts = grid.issue(ProductStages("INIT", "USE", "REUSE"), enabled=v.execute).counts
+    panels = grid.resident("cache", left_base=v.begin, right_end=v.limit)
+    left, right = panels.reads(requires=v.ready)
+    assert panels.ports == {"left_base": "begin", "right_end": "limit"}
+    assert list(panels.bind(v.ptr, v.limit_reg)) == ["begin", "limit"]
+    with pytest.raises(ValueError, match="repeated controller"):
+        grid.resident("cache", left_base=v.begin, right_end=v.begin)
+    out = grid.write("cache", start=Rows(42), per_tile=n(8), when=v.store, requires=v.ready)
+    assert str(left.visits) == ("1" if stationary == "lhs" else "x")
+    assert str(right.visits) == ("1" if stationary == "rhs" else "y")
+    assert evaluate(right.start.value, limit=256, x=7, depth=5) == 116
+    assert evaluate(out.count.value, x=7, y=3) == 168
+    with pytest.raises(ValueError, match="one row start"):
+        grid.read("rhs", "cache", start=Rows(1), end=Rows(2), requires=v.ready)
+    with pytest.raises(ValueError, match="stationary operand"):
+        domain.read("lhs", "cache", start=Rows(0), requires=v.ready)
     for enabled in (0, 1):
         actual = [evaluate(expr, y=3, x=7, depth=5, execute=enabled) for expr in counts.values()]
         assert actual == [enabled * value for value in (105, first, 105 - first)]

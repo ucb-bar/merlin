@@ -7,17 +7,21 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from functools import cached_property
-from typing import Generic, Protocol
+from typing import Generic, Protocol, TypeVar, final
 
-from .dataflow import Dataflow, Engine
-from .hardware.completion import WritebackPool
-from .hardware.configuration import BankedMemory
-from .hardware.lanes import SIMD, Vector
+from .dataflow import Dataflow, Engine, dataflow
 from .hardware.bank_ports import BankPort
+from .hardware.completion import WritebackPool
+from .hardware.configuration import DMA, BankedMemory
+from .hardware.families import LaneFamily, MatrixProduct
+from .hardware.lanes import SIMD, Vector
 from .hardware.ports import RowPorts
 from .hardware.profile import Selection
+from .hardware.read_packets import GreedyReads
 from .hardware.schedule import Resource
-from .isa import rocc, rv32
+from .hardware.storage import SRAM
+from .indexed import Equation
+from .isa import packets, rocc, rv32
 from .isa.effects import binding, footprint
 from .isa.equations import Transfer
 from .isa.lane_memory import AccessBinding
@@ -30,9 +34,11 @@ from .programming import (
     AddressSpace,
     CatalogT,
     ConfigT,
+    ElementFormat,
     MatrixCapability,
     MatrixOperands,
     Memory,
+    MemoryOptions,
     Move,
     Mover,
     RowTransfer,
@@ -87,6 +93,16 @@ class Storage:
                     raise ValueError(f"inconsistent register view {name}")
         return cls(tuple(views.values()))
 
+    @property
+    def rtl(self) -> dict[str, str]:
+        """Bind each software memory to its physical store in declaration order."""
+        stores = {}
+        for view in self.memories:
+            if not view.rtl_fact:
+                raise ValueError(f"{view.name}: missing physical store")
+            stores[view.name] = view.rtl_fact
+        return stores
+
     def __getitem__(self, name: str) -> Memory:
         for memory in self.memories:
             if memory.name == name:
@@ -96,9 +112,21 @@ class Storage:
 
 @dataclass(frozen=True)
 class Transfers:
-    movers: tuple[Mover, ...]
+    """An empty transfer section declares no separate data mover."""
+
+    movers: tuple[Mover, ...] = ()
     moves: dict[str, Move] = field(default_factory=dict)
     cycles: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def greedy_dma(
+        cls, name: str, bus: DMA, *, unordered: tuple[str, ...], minimum_bytes: int = 0,
+    ) -> Transfers:
+        """One symmetric mover. The bus limits read packets even when a row spans several."""
+        return cls((Mover.symmetric(
+            name, bus, unordered=unordered, minimum_bytes=minimum_bytes,
+            read_packets=GreedyReads.from_dma(bus),
+        ),))
 
     def __post_init__(self) -> None:
         if len({m.name for m in self.movers}) != len(self.movers):
@@ -174,9 +202,8 @@ class MatrixEngine:
     def bind(
         self,
         name: str,
-        tile: tuple[int, int, int],
+        product: MatrixProduct,
         *,
-        math: str,
         retained: tuple[str, ...] = (),
         state: dict[str, rocc.Instruction] | None = None,
         settings: dict[str, rocc.Instruction] | None = None,
@@ -195,10 +222,11 @@ class MatrixEngine:
         )
         return MatrixCapability(
             name,
-            tile,
+            product.tile,
             self.operands,
-            math,
+            product.arithmetic,
             self.result,
+            family=product.family,
             retained=retained,
             loop=inputs,
             indexing=PRODUCT_INDEXING,
@@ -218,6 +246,28 @@ class Compute:
             raise ValueError("duplicate indexed mapping")
         if len({m.name for m in self.matrix}) != len(self.matrix):
             raise ValueError("duplicate matrix mapping")
+
+    def standalone(self, name: str) -> Dataflow:
+        """One engine with no declared handoffs. Separate units need an explicit path."""
+        if bool(self.matrix) == bool(self.indexed) or self.vector.execution is not None:
+            raise ValueError("expected a single matrix or indexed engine")
+        return dataflow(self.matrix_engine(name) if self.matrix else self.indexed_engine(name))
+
+    def matrix_engine(self, name: str) -> Engine:
+        """Several arithmetic modes share the same hardware."""
+        families = {mode.family for mode in self.matrix}
+        if len(families) != 1 or None in families:
+            raise ValueError("expected one declared matrix family")
+        return Engine(name, tuple(mode.name for mode in self.matrix), self.matrix[0].family)
+
+    def register_loop(self, name: str, family: LaneFamily) -> Dataflow:
+        """An active lane can read the registers written by a previous instruction."""
+        unit = self.indexed_engine(name).on(family)
+        return unit.feeds(unit)
+
+    def indexed_engine(self, name: str) -> Engine:
+        """Group all indexed kernels on one unit in declaration order."""
+        return Engine(name, tuple(kernel.name for kernel in self.indexed))
 
 
 @dataclass(frozen=True)
@@ -285,7 +335,9 @@ class RowEvent(Enum):
 
 @dataclass(frozen=True)
 class Execution:
-    protocol: Record
+    """An empty section gives no completion or timing guarantee."""
+
+    protocol: Record = field(default_factory=dict)
     issue_period: int | None = None
     extensions: tuple[str, ...] = ()
     resources: tuple[Resource, ...] = ()
@@ -400,9 +452,7 @@ class PacketStream:
     """Packets are supplied by an instruction stream with no implicit host registers."""
 
     def project(self, target: SoftwareTarget) -> Record:
-        from .isa.packets import InstructionCatalog
-
-        if not isinstance(target.isa, InstructionCatalog):
+        if not isinstance(target.isa, packets.InstructionCatalog):
             raise TypeError("expected a packet catalog")
         return binding(host_registers="none", roles={}, command_effects={}, memory_reads={}, memory_writes={})
 
@@ -478,8 +528,12 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
     @abstractmethod
     def compute(self) -> Compute: ...
 
-    @abstractmethod
-    def dataflow(self) -> Dataflow | None: ...
+    engine: str | None = None
+
+    def dataflow(self) -> Dataflow | None:
+        if self.engine is None:
+            raise ValueError("declare an engine or supply dataflow()")
+        return self.engines.standalone(self.engine)
 
     @abstractmethod
     def transfers(self) -> Transfers: ...
@@ -551,3 +605,145 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
 
     def traffic(self) -> Record:
         return self.interface().project(self.device)
+
+
+class ArrayGeometry(Protocol):
+    @property
+    def scratchpad(self) -> SRAM: ...
+
+    @property
+    def accumulator(self) -> SRAM: ...
+
+    @property
+    def dma(self) -> DMA: ...
+
+
+ArrayConfig = TypeVar("ArrayConfig", bound=ArrayGeometry)
+
+
+class SystolicArchitecture(Architecture[ArrayConfig, CatalogT]):
+    """One scratchpad, a separate accumulator and symmetric DMA with greedy reads."""
+
+    scratchpad_format: tuple[str, ElementFormat | int]
+    accumulator_format: tuple[str, ElementFormat | int]
+    scratchpad_mapping: str | None = None
+    dma_unordered: tuple[str, ...]
+    whole_rows: bool = False
+
+    @property
+    def managed(self) -> tuple[tuple[str, BankedMemory], ...]:
+        return ()
+
+    @final
+    def storage(self) -> Storage:
+        def view(name: str, memory: SRAM, layout: tuple[str, ElementFormat | int], mapping: str | None = None) -> Memory:
+            fmt, element = layout
+            options: MemoryOptions = {}
+            if mapping is not None:
+                options["bank_mapping"] = mapping
+            bits = element if isinstance(element, int) else element.bits
+            return Memory.view(name, memory, format=fmt, bits=bits, **options)
+
+        inputs = view("scratchpad", self.cfg.scratchpad, self.scratchpad_format, self.scratchpad_mapping)
+        sums = view("accumulator", self.cfg.accumulator, self.accumulator_format)
+        managed = dict(self.managed)
+        if len(managed) != len(self.managed):
+            raise ValueError("duplicate managed memory")
+        return Storage((inputs, sums), managed=managed)
+
+    @final
+    def transfers(self) -> Transfers:
+        minimum = max(mem.row_bytes for mem in self.memory.memories) if self.whole_rows else 0
+        return Transfers.greedy_dma("dma", self.cfg.dma, minimum_bytes=minimum, unordered=self.dma_unordered)
+
+
+PacketCatalog = TypeVar("PacketCatalog", bound=packets.InstructionCatalog)
+
+
+class PacketArchitecture(Architecture[ConfigT, PacketCatalog]):
+    """The packet pipeline owns DMA routes, queue depths and dependencies."""
+
+    @final
+    def transfers(self) -> Transfers:
+        return Transfers()
+
+    @final
+    def execution(self) -> Execution:
+        return Execution.packet_queues(self.isa.pipeline)
+
+    @final
+    def interface(self) -> Interface:
+        return PacketStream()
+
+
+class RegisterArchitecture(Architecture[ConfigT, CatalogT]):
+    """Instructions access registers and host memory directly, with no separate mover or issue protocol."""
+
+    port: DirectPort
+
+    @final
+    def transfers(self) -> Transfers:
+        return Transfers()
+
+    @final
+    def execution(self) -> Execution:
+        return Execution()
+
+    @final
+    def interface(self) -> Interface:
+        if not isinstance(self.port, DirectPort):
+            raise TypeError("expected a direct port for register instructions")
+        if not isinstance(self.port.registers, str) or not self.port.registers.isidentifier():
+            raise ValueError("expected a direct port with a named address register file")
+        return self.port
+
+
+@dataclass(frozen=True)
+class Lanes:
+    """A single register engine. Feedback declares a result-to-input handoff."""
+
+    name: str
+    family: LaneFamily
+    bits: int
+    words: tuple[Equation, ...]
+    feedback: bool
+    prefix: str = ""
+    suffix: str = ""
+    extra: tuple[Kernel, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.family, LaneFamily) or type(self.feedback) is not bool:
+            raise TypeError("expected a lane family and explicit register feedback")
+        if not self.words and not self.extra:
+            raise ValueError("expected lane operations")
+
+
+WordCatalog = TypeVar("WordCatalog", bound=rv32.InstructionCatalog)
+
+
+class LaneArchitecture(RegisterArchitecture[ConfigT, WordCatalog]):
+    """Project the same lane equations onto register storage, instructions and dataflow."""
+
+    @abstractmethod
+    def lanes(self) -> Lanes: ...
+
+    @cached_property
+    def unit(self) -> Lanes:
+        return self.lanes()
+
+    @final
+    def storage(self) -> Storage:
+        return Storage.registers(self.engines.indexed, bits=self.unit.bits)
+
+    @final
+    def compute(self) -> Compute:
+        unit = self.unit
+        words = Kernel.words(self.isa, unit.words, prefix=unit.prefix, suffix=unit.suffix)
+        return Compute(indexed=words + unit.extra)
+
+    @final
+    def dataflow(self) -> Dataflow:
+        unit = self.unit
+        if unit.feedback:
+            return self.engines.register_loop(unit.name, unit.family)
+        return dataflow(self.engines.indexed_engine(unit.name).on(unit.family))

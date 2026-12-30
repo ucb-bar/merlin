@@ -56,12 +56,13 @@ def test_spec_rejects_extra_evaluator_files(tmp_path, entry):
         ("isa.py", "from .isa_encoding", "from .config", "import GemminiEncoding"),
         ("isa.py", "ISA = CATALOG.build()", "ISA = []", "export ISA"),
         ("isa.py", "UNRESOLVED = (", "UNRESOLVED = 'missing comma'\nOTHER = (", "tuple of nonempty strings"),
-        ("isa.py", "@command.behavior(tiles.MVOUT)", "@command.behavior(tiles.MVOUT, funct=3)", "function codes"),
+        ("isa.py", "@command.instruction(tiles)", "@command.instruction(tiles, funct=3)", "function codes"),
         ("isa.py", "ISA = CATALOG.build()", "ISA = CATALOG.build()\nISA.reverse()", "final catalog"),
         ("app.py", "def application()", "def other()", "application"),
         ("isa_encoding.py", "class GemminiEncoding", "class Other", "GemminiEncoding"),
+        ("sw.py", 'engine = "array"', 'engine = ""', "named engine"),
         ("sw.py", "self.cfg.mesh_dim", "self.isa.build()", "assembles catalogs"),
-        ("sw.py", "def transfers(self)", "def traffic(self)", "derives traffic"),
+        ("sw.py", "def execution(self)", "def traffic(self)", "derives traffic"),
         ("sw.py", "def compute(self)", "def compute(isa, cfg)", "compute"),
         ("sw.py", "def interface(self)", "def interface(self, cfg: GemminiConfig)", "interface"),
         ("sw.py", "Architecture[GemminiConfig, GemminiISA]", "Architecture[GemminiConfig, OtherISA]", "GemminiSoftware"),
@@ -108,7 +109,7 @@ def test_banks_ports_and_controller_match_the_authored_config():
 
 
 def test_signed_ports_and_each_reduction_boundary():
-    arithmetic = nums.GemminiNumerics(16)
+    arithmetic = nums.GemminiMath(16)
     assert arithmetic.dot([127] * 16, [-128] * 16) == 16 * 127 * -128
     assert arithmetic.mac(1, 1, 2**19 - 1) == -(2**19)
     assert arithmetic.accumulator_add(-(2**31), -1) == 2**31 - 1
@@ -133,7 +134,7 @@ def test_readout_against_host_binary32(scale):
         for relu in (True, False):
             value = max(0, acc) if relu else acc
             rounded = round(f32(f32(value) * scale))
-            assert nums.GemminiNumerics.narrow_readout(acc, bits, relu) == max(-128, min(127, rounded))
+            assert nums.GemminiMath.narrow_readout(acc, bits, relu) == max(-128, min(127, rounded))
 
 
 def test_equations_reject_missing_widths_and_implicit_branches():

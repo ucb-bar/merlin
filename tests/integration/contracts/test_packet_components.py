@@ -5,9 +5,8 @@ from pathlib import Path
 import pytest
 
 from merlin.contracts.applications import Capture, pending_accuracy, workloads
-from merlin.contracts.architecture import Execution
+from merlin.contracts.architecture import Compute, PacketArchitecture, Storage
 from merlin.contracts.authored import load_systems
-from merlin.contracts.dataflow import Engine, dataflow
 from merlin.contracts.hardware.components import System
 from merlin.contracts.hardware.configuration import configuration_record
 from merlin.contracts.indexed import Axis, Equation, Tensor
@@ -20,7 +19,7 @@ from merlin.contracts.kernels import Kernel, Writeback
 from merlin.contracts.model import Design, assemble
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.arithmetic import signed
-from merlin.contracts.programming import Memory, SoftwareTarget
+from merlin.contracts.programming import Memory
 from merlin.testgen.qualification.systems import qualify_component
 from merlin.testgen.support.writeback import probe_updates
 
@@ -34,7 +33,7 @@ def subtractor(endianness):
         ),
     )
     work = (*flags, *packed(offset=7, start=6, stop=6, count=3, aa=3, bb=3, zero_after=1, constant=1, q=8))
-    port = PacketPort(
+    layout = PacketPort(
         64,
         endianness,
         bits("op", 2, 0),
@@ -45,8 +44,6 @@ def subtractor(endianness):
             Packet("SYNC", 7, flags),
         ),
     )
-    isa = InstructionCatalog()
-    isa.family(port)
     pipe = Pipeline(
         engines=("stage_a", "stage_b"),
         waits=("from_left", "from_right"),
@@ -91,17 +88,27 @@ def subtractor(endianness):
         Memory("vectors", 5120, 20, 5, "wide", banks=1),
         Memory("sink", 2560, 10, 5, "short", banks=1),
     )
-    sw = SoftwareTarget(
-        "gale",
-        isa,
-        memories,
-        (),
-        (),
-        Execution.packet_queues(pipe).protocol,
-        (),
-        indexed=(op,),
-        flow=dataflow(Engine("stage_b", ("difference",))),
-    )
+
+    class GaleISA(InstructionCatalog):
+        port = layout
+        pipeline = pipe
+
+    class GaleSoftware(PacketArchitecture):
+        name = "gale"
+        engine = "stage_b"
+
+        def storage(self):
+            return Storage(memories)
+
+        def compute(self):
+            return Compute(indexed=(op,))
+
+    isa = GaleISA()
+    idle = {flag.name: 0 for flag in flags}
+    assert isa.dependencies(layout.pack("SYNC", idle)).engine == "stage_a"
+    with pytest.raises(ValueError, match="outside pipeline"):
+        isa.dependencies(layout.pack("SYNC", {**idle, "from_left": 1}))
+    sw = GaleSoftware(None, isa).device
     d = assemble(
         config=configuration_record("gale", parameters={"lanes": 5}, xlen=32, unresolved=()),
         instructions=isa.build(),

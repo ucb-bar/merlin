@@ -36,6 +36,9 @@ def test_capture_presets_are_independent_and_require_a_policy():
     assert Capture.standard()[0]["phases"] == ["forward"]
     with pytest.raises(ValueError, match="acceptance"):
         workloads("test", probes=Capture.standard(), unresolved=())
+    assert Capture.unqualified("test", "Untested.")["acceptance"]["kind"] == "unresolved"
+    with pytest.raises(ValueError, match="nonempty"):
+        Capture.unqualified("test", "")
     assert workloads("test", unresolved=())["acceptance"] == {}
 
 

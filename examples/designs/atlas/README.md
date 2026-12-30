@@ -10,7 +10,7 @@ On MXU0 a zero product preserves the partial, negative zero included, and exact 
 python -m pytest tests/unit/contracts/test_atlas_stages.py
 ```
 
-[`AtlasSoftware`](spec/sw.py) binds both arrays to their shared register interface. Its `.feeds()` declaration lets either array feed the vector unit. The compiler chooses which operations to group. Merlin checks the engine selectors and slot accesses against the ISA and derives the register and DMA effects.
+[`AtlasSoftware`](spec/sw.py) binds both arrays to their shared register interface. Matrix transfers can start at odd register indices. The VPU aligns BF16 pairs. Only `SELI` and `SELD` write the scale file. Its `.feeds()` declaration lets either array feed the vector unit. The compiler chooses which operations to group. Merlin checks the engine selectors and slot accesses against the ISA and derives the register and DMA effects.
 
 ## Generate and verify the dialects
 

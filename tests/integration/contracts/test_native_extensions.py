@@ -46,7 +46,7 @@ def scaled(tmp_path_factory):
 
 
 def test_readout_rounding_and_saturation(tmp_path):
-    from examples.designs.gemmini.spec.nums import GemminiNumerics
+    from examples.designs.gemmini.spec.nums import GemminiMath
 
     root = pinned("MERLIN_TEST_GEMMINI_MODEL", "gemmini", "libgemmini")
     so = tmp_path / "scale.so"
@@ -60,7 +60,7 @@ def test_readout_rounding_and_saturation(tmp_path):
     extra = ((rng.randrange(-(1 << 31), 1 << 31), rng.randrange(1, 0x44000000), bool(rng.getrandbits(1)))
              for _ in range(16384))
     for args in itertools.chain(cases, extra):
-        assert GemminiNumerics.narrow_readout(*args) == scale(*args), args
+        assert GemminiMath.narrow_readout(*args) == scale(*args), args
 
 
 def test_row_sentinel_accumulation_and_seed_context(tmp_path):

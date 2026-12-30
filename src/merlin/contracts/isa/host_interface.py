@@ -9,6 +9,7 @@ from ..programming import Step
 from ..views import Record
 from .effects import action, footprint, requires
 from .equations import Address, Bytes, Equations, Rows, Transfer
+from .operands import partial_update
 from .packing import DualReadout, InterleavedRows, PackedTable
 from .plane_transfer import PlaneGeometry
 from .projections import LoadPort, RowDMA, cases
@@ -38,6 +39,16 @@ class Retained:
         if len(selectors) != 1 or selectors[0].width != 1:
             raise ValueError("a retained setting needs one Boolean update flag")
 
+    @classmethod
+    def from_catalog(cls, isa: InstructionCatalog, name: str, form: str) -> Retained:
+        """The ISA determines the full-write flag and the physical name of the setting."""
+        payload, = (p for p in isa[name].payloads if p.name == form)
+        update = partial_update(payload.behavior)
+        if update is None or payload.availability in ("disabled", "reserved"):
+            raise ValueError(f"{name}.{form} needs an available partial update")
+        command = next((alias for alias, key in isa.aliases.items() if key == name), name)
+        return cls(command, form, payload.registers, preserve_when=update[0])
+
     @property
     def fields(self) -> Fields:
         return Fields(self.registers, scope=f"{self.command}.{self.form}.{self.preserve_when}0")
@@ -45,7 +56,7 @@ class Retained:
     def full_update(self, isa: InstructionCatalog) -> Step:
         """The retained fields change only when the partial-update flag is clear."""
         instruction = isa[isa.aliases.get(self.command, self.command)]
-        if not any(f.name == self.form and f.registers == self.registers for f in instruction.payloads):
+        if self != self.from_catalog(isa, instruction.name, self.form):
             raise ValueError("retained setting does not match the selected command and layout")
         return isa.step(instruction.name, self.form, **{self.preserve_when: 0})
 
@@ -143,8 +154,7 @@ class BlockPort:
         command, name = self.command(instruction), instruction.name
         retain = {}
         for bank in retained:
-            (payload,) = (form for form in instruction.payloads if form.name == bank.form)
-            if bank.command != command or bank.form in retain or payload.registers != bank.registers:
+            if bank.form in retain or bank != Retained.from_catalog(self.isa, name, bank.form):
                 raise ValueError("retained setting does not match the selected command and layout")
             retain[bank.form] = bank.preserve_when
         forms = {

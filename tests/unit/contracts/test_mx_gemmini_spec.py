@@ -1,7 +1,7 @@
 """MX-Gemmini's standalone spec: the Rocket VPU profile binding and native loop contracts."""
 
-from copy import deepcopy
 import hashlib
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -54,6 +54,25 @@ def test_rocket_vpu_profile_rejects_mismatches(path, value, message):
     target[path[-1]] = value
     with pytest.raises(ValueError, match=message):
         _load_bundled(SPEC, profile=profile)
+
+
+def test_loop_launch_checks_both_mask_words_and_preserves_rejected_slot():
+    from merlin.contracts.isa.transitions import (
+        Controllers,
+        InvalidSettings,
+        NoProgress,
+    )
+
+    state = Controllers(load_design(SPEC).isa)
+    state.issue(0, "LOOP_WS_CONFIG_KMIX", {"b": 0, "stride": 0, "alt": 0, "direct_fp6": 0})
+    state.issue(1, "LOOP_WS_CONFIG_KMASK", {"low64": 65535, "high64": 1})
+    with pytest.raises(InvalidSettings):
+        state.issue(2, "LOOP_WS", {"skip_stages": 30})
+    state.issue(3, "LOOP_WS_CONFIG_KMASK", {"low64": 65535, "high64": 0})
+    with pytest.raises(NoProgress):
+        state.issue(4, "LOOP_WS", {"skip_stages": 31})
+    result = state.issue(5, "LOOP_WS", {"skip_stages": 30})
+    assert result["slot"] == 0 and result["writers"]["LOOP_WS_CONFIG_KMIX"] == 0
 
 
 def test_native_loop_capabilities_and_tile_packing_are_separate():
@@ -111,6 +130,11 @@ def test_store_visibility_and_binding_across_mesh_sizes():
     for dim in (4, 8, 16, 32):
         cfg = MxGemminiConfig(dim)
         model = MxGemminiSoftware(cfg, MxGemminiISA(cfg))
+        with pytest.raises(ValueError, match="different hardware configurations"):
+            MxGemminiSoftware(MxGemminiConfig(8 if dim == 16 else 16), model.isa)
+        output = model.isa.encoding.MVOUT
+        assert model.cfg.scale_memory.row_bytes == dim
+        assert output.registers["mx_chunk_id"].offset == 48 + (2 * dim).bit_length()
         updates = model.execution().protocol["store_updates"]
         assert "6ef699ba" in updates["source"]
         assert updates["ordered"]["output_format"] == [
@@ -119,6 +143,9 @@ def test_store_visibility_and_binding_across_mesh_sizes():
         assert updates["ordered"]["scale_output"][0]["instruction"] == "CONFIG_SCALE_MEM"
         if dim == 32:
             assert not updates["dispatched"]
+            assert [product.name for product in model.compute().matrix] == ["projection"]
+            assert all(case["block"]["packing"] == 1 for case in model.isa["SPAD_REQUANT"].payloads[0].behavior["cases"])
+            assert model.isa["MX_LOAD_LUT"].payloads[0].availability == "disabled"
         else:
             enable, disable = updates["dispatched"]["codebook_enabled"]
             assert (enable["instruction"], enable["when"]) == ("MX_LOAD_LUT", {"gated": 0})

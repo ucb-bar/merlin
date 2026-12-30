@@ -10,7 +10,15 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, Generic, ParamSpec, TypedDict, TypeVar, Unpack
+from typing import (
+    TYPE_CHECKING,
+    Generic,
+    ParamSpec,
+    Protocol,
+    TypedDict,
+    TypeVar,
+    Unpack,
+)
 
 from .dataflow import Dataflow, Engine
 from .hardware.configuration import DMA, BankedMemory
@@ -23,11 +31,17 @@ from .numerics.declarations import ScalarArithmetic
 from .views import Record, requirements
 
 if TYPE_CHECKING:
+    from .hardware.families import Matrix
     from .isa import rocc, rv32
     from .isa.operands import Registers
     from .kernels import Kernel
 
 P = ParamSpec("P")
+
+
+class ElementFormat(Protocol):
+    @property
+    def bits(self) -> int: ...
 
 
 class MemoryOptions(TypedDict, total=False):
@@ -57,9 +71,15 @@ class Memory:
     rtl_fact: str | None = None
 
     @classmethod
-    def view(cls, name: str, memory: SRAM, *, format: str, bits: int,
-             **options: Unpack[MemoryOptions]) -> Memory:
-        """Expose a densely packed logical format over a physical store."""
+    def view(cls, name: str, memory: SRAM, *, format: str, element: ElementFormat | None = None,
+             bits: int | None = None, **options: Unpack[MemoryOptions]) -> Memory:
+        """Use the arithmetic element width, or the raw container width for packed data."""
+        if element is not None:
+            if bits is not None:
+                raise ValueError("specify the element or the container width once")
+            bits = element.bits
+        if bits is None:
+            raise ValueError("a memory view requires an element or container width")
         if memory.banks is None and "bank_mapping" in options:
             raise ValueError("a bank mapping requires a known partition")
         if "unit_bytes" in options:
@@ -224,9 +244,10 @@ class MatrixCapability:
     transpose_weights: bool = False
     retained: tuple[str, ...] | None = None  # operands that may stay loaded between tiles
     indexing: Record | None = None
+    family: Matrix | None = None
 
     def engine(self, name: str) -> Engine:
-        return Engine(name, (self.name,))
+        return Engine(name, (self.name,), self.family)
 
     @property
     def domain(self) -> Domain[int]:
@@ -670,6 +691,11 @@ class Software(ABC, Generic[ConfigT, CatalogT]):
 
     cfg: ConfigT
     isa: CatalogT
+
+    def __post_init__(self) -> None:
+        # Width-independent catalogs may be shared across several geometries.
+        if getattr(self.isa, "configuration", self.cfg) != self.cfg:
+            raise ValueError("instruction catalog and software select different hardware configurations")
 
     @abstractmethod
     def target(self) -> SoftwareTarget:

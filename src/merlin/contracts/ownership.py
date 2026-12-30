@@ -63,7 +63,7 @@ def _owner(name: str) -> tuple[str, str] | None:
 
 
 class Declarations(ast.NodeVisitor):
-    """Check constructor calls, class bases and decorators. Type references are free."""
+    """Check signatures, constructor calls, class bases and decorators. Type references are free."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -124,19 +124,24 @@ class Declarations(ast.NodeVisitor):
             self._check(base)
         self._scope(node)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scope(node)
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        raise ValueError(f"{self.path}:{node.lineno}: asynchronous declarations are unsupported")
 
-    def _scope(self, node: ast.ClassDef | ast.FunctionDef) -> None:
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        args = node.args
+        params = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+        if node.returns is None or any(p and p.arg not in ("self", "cls") and p.annotation is None for p in params):
+            raise ValueError(f"{self.path}:{node.lineno}: annotate all parameters and the return of {node.name}")
+        self._scope(node, params)
+
+    def _scope(self, node: ast.ClassDef | ast.FunctionDef, params: tuple[ast.arg | None, ...] = ()) -> None:
         for decorator in node.decorator_list:
             self._check(decorator)
         outer = self.names
         self.names = outer.copy()
-        if isinstance(node, ast.FunctionDef):
-            args = node.args
-            for param in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg):
-                if param:
-                    self.names.pop(param.arg, None)
+        for param in params:
+            if param:
+                self.names.pop(param.arg, None)
         self.generic_visit(node)
         self.names = outer
         outer.pop(node.name, None)

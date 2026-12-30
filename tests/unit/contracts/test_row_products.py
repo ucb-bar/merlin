@@ -4,8 +4,10 @@ from dataclasses import replace
 
 import pytest
 
+from merlin.contracts.hardware.families import BlockScaledArray, SystolicArray
 from merlin.contracts.isa.operands import Registers
 from merlin.contracts.isa.rocc import (
+    Command,
     Form,
     Instruction,
     InstructionCatalog,
@@ -21,9 +23,9 @@ from merlin.contracts.programming import Memory, signed_result
 def test_latched_product_uses_its_own_operand_constraints():
     class Encoding:
         rocc = word(0x0B)
+        KEEP = Command(2, rtl="REPEAT")
 
     isa = InstructionCatalog(encoding=Encoding())
-    stage = ProductStages("CAPTURE", "DOT", "KEEP")
     case = {
         "op": "matmul",
         "when": [
@@ -58,11 +60,23 @@ def test_latched_product_uses_its_own_operand_constraints():
             "issue",
             (bits("ld", 5, 0), bits("st", 11, 6), bits("g", 16, 12), bits("fixed", 17)),
         ),
-        form("ingress", (bits("pitch", 8, 0), bits("rep", 12, 9))),
+        form("ingress", (bits("pitch", 8, 0), bits("rep", 12, 9), bits("port", 14, 13))),
         form("emit", (bits("pitch", 8, 0), bits("g", 16, 12), bits("act", 19, 18))),
     )
     op("RESET", form("reset", ()))
     op("READ", form("read", ()))
+    setup = isa["CAPTURE"].payloads[0].behavior
+    setup.update(then=["KEEP", "DOT"], cases=[{"op": "config", "reads": [], "writes": []}])
+    reuse = {"memory": "weights"}
+    isa["KEEP"].payloads[0].behavior["cases"] = [{**case, "reads": [case["reads"][0], reuse]}]
+    stage = ProductStages.resident(isa, "CAPTURE")
+    reuse["memory"] = "elsewhere"
+    with pytest.raises(ValueError, match="resident tile"):
+        ProductStages.resident(isa, "CAPTURE")
+    reuse["memory"] = "weights"
+    assert stage.order == ("CAPTURE", "DOT", "REPEAT")
+    with pytest.raises(ValueError, match="unknown product instruction"):
+        ProductStages.bind(isa, "CAPTURE", "DOT", "REPEAT")
     array = PreloadedRows(
         isa=isa,
         stages=stage,
@@ -72,20 +86,26 @@ def test_latched_product_uses_its_own_operand_constraints():
         destination_flag="wide",
     )
 
-    def mapping(unit):
+    def mapping(unit, stationary="rhs"):
         return unit.mapping(
             "dot",
-            tile=(2, 2, 2),
+            product=SystolicArray(tile=2, arithmetic="dot", stationary=stationary),
             registers=Registers(1, 2, 2, "byte"),
             operand=Memory("ram", 64, 2, 2, "byte"),
             accumulator=Memory("sum", 64, 4, 2, "wide"),
-            equation="dot",
             result=signed_result(16),
             accumulate="merge",
             readout=isa.step("READ"),
         )
 
     product = mapping(array)
+    assert product.engine("filter").family.stationary == "rhs"
+    with pytest.raises(ValueError, match="stationary"):
+        mapping(array, "out")
+    packed = BlockScaledArray(tile=3, block=8, packing=(2, 1))
+    assert packed.packed("sum").tile == (6, 3, 8)
+    with pytest.raises(ValueError, match="packing"):
+        BlockScaledArray(tile=3, block=8, packing=(0, 1))
     assert product.load_weights.controls == {"add": "merge", "wide": 1}
     assert product.first_product.controls == {"aux_index": 5, "aux_empty": 1}
     assert product.operands.W.name == "weights"
@@ -130,6 +150,12 @@ def test_latched_product_uses_its_own_operand_constraints():
     assert linked.transfer(flush="RESET", repeat="rep") == rows
     assert str(linked.store_pitch) == "SET.emit.pitch"
     assert str(linked.load_pitch("FILL")) == "SET.ingress.port2.pitch"
+    port, = linked.load_ports("FILL")
+    assert str(port.fields.rep) == "SET.ingress.port2.rep"
+    host_read["stride"] = ["last", "ingress", 2, "rep"]
+    with pytest.raises(ValueError, match="shared host pitch"):
+        linked.load_ports("FILL")
+    host_read["stride"] = ["last", "ingress", 2, "pitch"]
     second = {"memory": "host", "stride": ["last", "ingress", 1, "pitch"]}
     isa["FILL"].payloads[0].behavior["cases"].append({"reads": [second]})
     with pytest.raises(ValueError, match="single load context"):

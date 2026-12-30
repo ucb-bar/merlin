@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import Generic, Literal, Self, TypeVar
 
 from ..formulas import Formula, all_of, any_of, maximum, negate
 from ..iteration import MATMUL, Operand
 from ..views import Record
 from .effects import footprint
 from .equations import Address, Bytes, ConditionalTransfer, Equations, Scalar
+from .projections import LoadPort
 from .sequence import Stage
 from .traversal import Bursts, ProductLoop, ProductStages, TileGrid, TilePort
 
@@ -43,8 +44,66 @@ class ElementWidths:
         return self.narrow + (self.full - self.narrow) * bit
 
 
+class MatrixOperand:
+    """A panel's position in a product determines its two traversal axes."""
+
+    def __matmul__(self, rhs: Self) -> PanelProduct[Self]:
+        return PanelProduct(self, rhs)
+
+
+_P = TypeVar("_P", bound=MatrixOperand)
+
+
 @dataclass(frozen=True)
-class Panel:
+class PanelProduct(Generic[_P]):
+    """Ordered panel reads, independent of the numerical reduction policy."""
+
+    lhs: _P
+    rhs: _P
+    seed: _P | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.lhs, MatrixOperand) or type(self.rhs) is not type(self.lhs):
+            raise TypeError("expected two matrix operands of the same kind")
+        if self.seed is not None and type(self.seed) is not type(self.lhs):
+            raise TypeError("expected a seed of the same kind as the operands")
+
+    def __add__(self, seed: _P) -> PanelProduct[_P]:
+        if self.seed is not None:
+            raise ValueError("a matrix product has at most one seed")
+        if seed is None:
+            raise TypeError("expected a seed panel")
+        return PanelProduct(self.lhs, self.rhs, seed)
+
+
+@dataclass(frozen=True)
+class PanelPort:
+    """The launch provides a matrix view. The transfer supplies its row pitch and element size."""
+
+    name: str
+    base: Formula
+    stride: Formula
+    skip: Formula
+
+    def via(
+        self,
+        pitch: Formula,
+        element: Scalar,
+        *,
+        transpose: Formula | None = None,
+        trim: bool = True,
+        requires: Formula | None = None,
+        spacing: Formula | None = None,
+        layout: MatrixLayout | None = None,
+    ) -> Panel:
+        return Panel(
+            self.name, self.base, self.stride, pitch, self.skip, element,
+            transpose=transpose, trim=trim, requires=requires, spacing=spacing, layout=layout,
+        )
+
+
+@dataclass(frozen=True)
+class Panel(MatrixOperand):
     """One matrix port. A null base or a skip bit suppresses the transfer."""
 
     name: str
@@ -57,6 +116,7 @@ class Panel:
     trim: bool = True
     requires: Formula | None = None
     spacing: Formula | None = None
+    layout: MatrixLayout | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.spacing is not None and not isinstance(self.spacing, Formula):
@@ -67,6 +127,24 @@ class Panel:
             raise TypeError("expected symbolic address, stride, pitch and skip flag")
         if not isinstance(self.element, Formula) and (type(self.element) is not int or self.element < 1):
             raise ValueError("expected a positive element byte width")
+
+    def write(
+        self,
+        product: PanelProduct[Panel],
+        *,
+        tile: int,
+        bounds: dict[str, Formula],
+        padding: tuple[Formula, Formula, Formula],
+        offset_bits: int,
+        burst_bytes: int | None = None,
+    ) -> TiledProduct:
+        """Bind the panel equation to the loop's geometry and address limits."""
+        if not isinstance(product, PanelProduct) or not isinstance(product.lhs, Panel):
+            raise TypeError("expected a product of bound panels")
+        return TiledProduct(
+            lhs=product.lhs, rhs=product.rhs, seed=product.seed, result=self,
+            tile=tile, bounds=bounds, padding=padding, offset_bits=offset_bits, burst_bytes=burst_bytes,
+        )
 
     @property
     def enabled(self) -> Formula:
@@ -84,6 +162,69 @@ class Panel:
             transpose=self.transpose,
             trim=self.trim,
             requires=self.requires,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class MatrixLayout:
+    """The launch sets one grid for all panels. A load selects its own configuration bank."""
+
+    widths: ElementWidths
+    tile: int
+    bounds: dict[str, Formula]
+    padding: tuple[Formula, Formula, Formula]
+    offset_bits: int
+    burst_bytes: int | None = None
+
+    def input(
+        self, name: str, base: Formula, stride: Formula, skip: Formula, *, narrow_when: str | None = None,
+    ) -> PanelInput:
+        return PanelInput(PanelPort(name, base, stride, skip), self, narrow_when)
+
+    def output(self, name: str, base: Formula, stride: Formula, skip: Formula) -> PanelOutput:
+        return PanelOutput(PanelPort(name, base, stride, skip), self)
+
+
+@dataclass(frozen=True)
+class PanelInput:
+    """Operands use the narrow format. A configurable input can also carry full elements."""
+
+    port: PanelPort
+    layout: MatrixLayout
+    narrow_when: str | None
+
+    def via(
+        self, load: LoadPort, *, transpose: Formula | None = None, trim: bool = True, spacing: Formula | None = None,
+    ) -> Panel:
+        element: Scalar = self.layout.widths.narrow
+        if self.narrow_when is not None:
+            element = self.layout.widths.narrow_if(load.flag(self.narrow_when))
+        return self.port.via(load.pitch, element, transpose=transpose, trim=trim, spacing=spacing, layout=self.layout)
+
+
+@dataclass(frozen=True)
+class PanelOutput:
+    port: PanelPort
+    layout: MatrixLayout
+
+    def via(self, pitch: Formula, *, full: Formula) -> PanelWrite:
+        panel = self.port.via(pitch, self.layout.widths.full_if(full))
+        return PanelWrite(panel, self.layout)
+
+
+@dataclass(frozen=True)
+class PanelWrite:
+    panel: Panel
+    layout: MatrixLayout
+
+    def write(self, product: PanelProduct[Panel]) -> TiledProduct:
+        grid = self.layout
+        for source in (product.lhs, product.rhs, product.seed):
+            if source is not None and (not isinstance(source, Panel) or source.layout is not grid):
+                raise ValueError("all matrix panels must belong to the same grid")
+        return self.panel.write(
+            product, tile=grid.tile, bounds=grid.bounds, padding=grid.padding,
+            offset_bits=grid.offset_bits, burst_bytes=grid.burst_bytes,
         )
 
 

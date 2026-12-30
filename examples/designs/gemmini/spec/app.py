@@ -1,12 +1,22 @@
 """Gemmini workloads, observable outputs and numerical acceptance criteria."""
 
 from merlin.contracts.applications import (
-    Calibration, Dataset, Matmul, Metric, Model, Phase, Tensor, attention, exact_integer, quality, workloads,
+    Calibration,
+    Dataset,
+    Matmul,
+    Metric,
+    Model,
+    Phase,
+    Tensor,
+    attention,
+    exact_integer,
+    quality,
+    workloads,
 )
 from merlin.contracts.views import Application
 
 from .config import TARGET
-from .nums import ACCUMULATOR_BITS, OPERAND_BITS
+from .nums import Accumulator, Element
 
 # Each evaluation supplies its own copy of the pinned roster.
 DATASET = Dataset(
@@ -19,7 +29,7 @@ def resnet50() -> Model:
     image = Tensor("image", "f32", (1, 3, 224, 224))
     logits = Tensor("logits", "f32", (1, 1000))
     forward = Phase("model", inputs=(image,), outputs=(logits,), capture="forward")
-    labels = dict(field="label", namespace="ImageNet_1k")
+    labels = {"field": "label", "namespace": "ImageNet_1k"}
     return Model(
         "resnet50",
         revision="IMAGENET1K_V2",
@@ -29,7 +39,7 @@ def resnet50() -> Model:
         quality=quality(
             "logits", outputs=(forward.observe(logits),), topk=[1, 5],
             admission=(Metric("top1_agree", min=0.9375), Metric("cosine", min=0.99)),
-            reporting=dict(labels=labels),
+            reporting={"labels": labels},
         ),
     )
 
@@ -44,10 +54,10 @@ def tiny_llama() -> Model:
     outputs = (logits, kv, positions)
     prefill = Phase("prefill", inputs=(tokens,), outputs=outputs)
     decode = Phase("decode", inputs=(token, kv, positions), outputs=outputs, invocations=32)
-    perplexity = dict(
-        score_tokens="decode_steps", targets="teacher_forced_continuation",
-        exclude_final_decode_logit=True, padding="none", threshold="report_only",
-    )
+    perplexity = {
+        "score_tokens": "decode_steps", "targets": "teacher_forced_continuation",
+        "exclude_final_decode_logit": True, "padding": "none", "threshold": "report_only",
+    }
     return Model(
         "tiny_llama",
         revision="fe8a4ea1ffedaf415f4da2f062534de366a451e6",
@@ -60,7 +70,7 @@ def tiny_llama() -> Model:
         quality=quality(
             "next_token_distribution", outputs=(prefill.observe(logits), decode.observe(logits)),
             admission=(Metric("kl_mean", max=0.075), Metric("top1_agree", min=0.9)),
-            reporting=dict(perplexity=perplexity),
+            reporting={"perplexity": perplexity},
         ),
     )
 
@@ -102,9 +112,9 @@ def smolvla() -> Model:
             min_cosine=0.999165, max_relative_rmse=0.057791,
         ),
         quality=quality(
-            "per_channel", outputs=(decode.observe(actions),), channels=dict(first=0, last=5), channel_axis=-1,
+            "per_channel", outputs=(decode.observe(actions),), channels={"first": 0, "last": 5}, channel_axis=-1,
             admission=(error("mean"), error("p90"), error("max", report_only=True)),
-            reference=dict(baseline="native", precision="float32", seeds=dict(count=4, input="noise")),
+            reference={"baseline": "native", "precision": "float32", "seeds": {"count": 4, "input": "noise"}},
         ),
     )
 
@@ -119,7 +129,7 @@ def application() -> Application:
     )
     probe = attention(
         queries=32, keys=64, head_dim=64, seed=1,
-        operand=("sint", OPERAND_BITS), score=("sint", ACCUMULATOR_BITS), result="fp32.raw",
+        operand=("sint", Element.bits), score=("sint", Accumulator.bits), result="fp32.raw",
         maximum_absolute_error="Supply an allowed absolute error at the workload output.",
     )
     return workloads(

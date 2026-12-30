@@ -5,8 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from merlin.contracts.structure import component_specs
-from merlin.contracts.architecture import Halt, Storage, Transfers
+from merlin.contracts.architecture import (
+    Compute,
+    Halt,
+    Storage,
+    SystolicArchitecture,
+    Transfers,
+)
 from merlin.contracts.authored import _call_bundled
 from merlin.contracts.dataflow import (
     Engine,
@@ -17,6 +22,8 @@ from merlin.contracts.dataflow import (
     parallel,
 )
 from merlin.contracts.formulas import Formula, Symbols
+from merlin.contracts.hardware.configuration import DMA
+from merlin.contracts.hardware.storage import SRAM
 from merlin.contracts.isa.block_stream import Retained
 from merlin.contracts.isa.effects import action
 from merlin.contracts.isa.equations import Address, Bytes, Equations
@@ -27,6 +34,7 @@ from merlin.contracts.isa.traversal import Bursts, TileGrid
 from merlin.contracts.isa.word_stream import ordered_commands
 from merlin.contracts.iteration import MATMUL
 from merlin.contracts.programming import Memory
+from merlin.contracts.structure import component_specs
 
 DESIGNS = Path(__file__).parents[3] / "examples/designs"
 
@@ -54,12 +62,48 @@ def test_issue_permissions_are_independent_of_permitted_handoffs():
 def test_ports_share_the_same_verified_layout():
     ram = Memory("ram", 128, 8, 8, "byte", banks=2)
     assert Storage((ram,))["ram"] is ram
+    assert Storage((replace(ram, rtl_fact="buf.cells"),)).rtl == {"ram": "buf.cells"}
+    with pytest.raises(ValueError, match="physical store"):
+        _ = Storage((ram,)).rtl
+    with pytest.raises(ValueError, match="single matrix or indexed"):
+        Compute().standalone("empty")
     with pytest.raises(ValueError, match="unique"):
         Storage((ram, ram))
     with pytest.raises(ValueError, match="positive cycle"):
         Transfers((), cycles={"copy": 0})
     with pytest.raises(ValueError, match="halt"):
         Halt(0, 0, "read")
+
+
+def test_row_limit_does_not_widen_physical_read_packets():
+    bus = DMA(max_bytes=16, address_bits=24, beat_bytes=4, aligned_to=8)
+    mover, = Transfers.greedy_dma("stream", bus, minimum_bytes=32, unordered=("load",)).movers
+    assert mover.load == mover.store and mover.load.max_row_bytes == 32
+    assert mover.read_packets.sizes == (8, 16)
+    with pytest.raises(ValueError, match="power-of-two"):
+        Transfers.greedy_dma("stream", replace(bus, beat_bytes=3), unordered=())
+
+    class Geometry:
+        dma = bus
+        scratchpad = SRAM(256, 2, 8, "x")
+        accumulator = SRAM(512, None, 32, "y")
+
+    class Pair(SystolicArchitecture):
+        scratchpad_format = "packed", 4
+        accumulator_format = "sum", 32
+        dma_unordered = ("load",)
+        whole_rows = True
+
+        def compute(self): ...
+        def execution(self): ...
+        def interface(self): ...
+
+    device = Pair(Geometry(), None)
+    assert device.links.movers[0].load == mover.load
+    assert [m.row_elements for m in device.memory.memories] == [16, 8]
+    Pair.scratchpad_format = "packed", 3
+    with pytest.raises(ValueError, match="lane width"):
+        Pair(Geometry(), None).storage()
 
 
 def test_retained_bits_and_protocol_fields_are_checked_against_encoding():
@@ -108,7 +152,9 @@ def test_tile_ports_have_one_source_for_burst_counts_and_ranges():
 def test_derived_architecture_has_one_identity_for_every_role_and_effect(spec):
     report, sources = _call_bundled(spec, "architecture")
     assert set(sources) == {p.name for p in spec.glob("*.py")}
-    assert report["commands"].keys() == report["effects"].keys()
+    design, _ = _call_bundled(spec, "build")
+    words = {mode["id"] for mode in design["isa"]["instructions"]}
+    assert report["commands"].keys() == report["effects"].keys() == words
     assert report["commands"] and report["paths"]
     if "indexed" in report["commands"].values():
         for key, role in report["commands"].items():

@@ -17,7 +17,6 @@ REVISION = "0079c0541111197741a231c002e3843fa6f545b2"
 PROFILE = "atlas-native-default-0079c054"
 MATRIX_ENGINES = (0, 1)
 TILE_WIDTHS = (16, 32)
-REGISTER_BANKS = (32, 64)
 REGISTERS_PER_BF16_ROW = 2
 
 # Address map seen by the host and the scalar core.
@@ -77,8 +76,13 @@ class AtlasConfig:
     def __post_init__(self) -> None:
         if type(self.tile) is not int or self.tile not in TILE_WIDTHS:
             raise ValueError("Atlas tile width must be 16 or 32")
-        if type(self.mreg_banks) is not int or self.mreg_banks not in REGISTER_BANKS:
-            raise ValueError("64 architectural registers occupy 32 or 64 physical banks")
+        # MregParams pairs registers i and i + numMregBanks in the same SRAM.
+        if type(self.mreg_banks) is not int or 2 * self.mreg_banks != self.matrix_registers:
+            raise ValueError("each matrix register bank holds exactly two registers")
+        cuts = self.inner_product_cuts
+        if (not isinstance(cuts, tuple) or any(type(c) is not int or not 0 <= c <= 3 for c in cuts)
+                or len(set(cuts)) != len(cuts)):
+            raise ValueError("tree pipeline cuts must be distinct positions from 0 through 3")
         if type(self.pe_rows_per_stage) is not int or self.pe_rows_per_stage < 1:
             raise ValueError("PE rows per stage must be a positive integer")
         if self.vmem_bank_bytes < self.vmem.row_bytes or self.vmem_bank_bytes & (self.vmem_bank_bytes - 1):
@@ -111,12 +115,12 @@ CONFIG = AtlasConfig()
 def configuration(cfg: AtlasConfig) -> Configuration:
     return cfg.geometry().export(
         IMAGE.namespace, platform=asdict(PLATFORM), revision=REVISION, profile=PROFILE, xlen=XLEN,
-        domains=dict(
-            tile=TILE_WIDTHS,
-            mreg_banks=Domain("microarchitectural", REGISTER_BANKS),
-            inner_product_cuts=Domain("microarchitectural"),
-            vmem_line_bytes=Domain("derived"),
-        ),
+        domains={
+            "tile": TILE_WIDTHS,
+            "mreg_banks": Domain("derived"),
+            "inner_product_cuts": Domain("microarchitectural"),
+            "vmem_line_bytes": Domain("derived"),
+        },
         imem_base=IMEM_BASE, vmem_base=VMEM_BASE, csr_base=CSR_BASE,
         csr_bytes=CSR_BYTES, csr_implemented_bytes=CSR_IMPLEMENTED_BYTES,
         mregs=cfg.matrix_registers, last_tile_row=cfg.tile - 1, mreg_pair_size=REGISTERS_PER_BF16_ROW,

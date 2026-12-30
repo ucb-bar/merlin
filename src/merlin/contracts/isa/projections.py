@@ -60,8 +60,17 @@ class LoadPort:
     pitch: Formula
     fields: Fields
 
+    def flag(self, name: str) -> Formula:
+        """A width or mode selector belongs to the same retained bank as the pitch."""
+        field = self.form.registers[name]
+        if field.bit_width != 1 or field.step != 1:
+            raise ValueError(f"{self.command}: expected a one-bit control for {name}")
+        return self.fields[name]
+
     @classmethod
-    def resolve(cls, isa: InstructionCatalog, command: str) -> LoadPort:
+    def resolve(
+        cls, isa: InstructionCatalog, command: str, *, shared_pitch: tuple[Form, str] | None = None,
+    ) -> LoadPort:
         aliases = isa.aliases
         physical = {name: alias for alias, name in aliases.items()}
         load = isa[aliases.get(command, command)]
@@ -76,6 +85,8 @@ class LoadPort:
         if len(settings) != 1:
             raise ValueError(f"expected one active banked setting for {command}")
         ((config, form),) = settings
+        if shared_pitch is not None and (form is not shared_pitch[0] or field != shared_pitch[1]):
+            raise ValueError("expected the shared host pitch in a load context")
         selector = form.behavior["bank"]
         if not form.registers[selector].accepts(slot, xlen=config.form.xlen):
             raise ValueError("invalid load context index")
@@ -228,6 +239,8 @@ class BlockOutputs:
         paired = tuple(v["block"]["packing"] == 2 for v in self.variants)
         flags = [flag for col, flag in independent.items()
                  if all(not x or y for x, y in zip(col, paired, strict=True))]
+        if not any(paired):
+            flags = [Formula.constant(0)]
         if tiled not in independent or not flags:
             raise ValueError("expected a tile selector and independent packing flags")
         return self.paired_rows(memory=memory, group=group, width=width, input_bytes=input_bytes,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from json import dumps
 
 from ..views import Configuration, requirements
@@ -18,6 +18,10 @@ class Dimensions:
             size = getattr(self, field.name)
             if type(size) is not int or size <= 0:
                 raise ValueError(f"{field.name} must be a positive integer")
+
+    def configuration(self, target: str, *, xlen: int, unresolved: tuple[str, ...]) -> Configuration:
+        """Use all declared dimensions as the hardware parameters of a single build."""
+        return configuration_record(target, parameters=asdict(self), xlen=xlen, unresolved=unresolved)
 
 
 @dataclass(frozen=True)
