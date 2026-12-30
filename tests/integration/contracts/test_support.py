@@ -31,7 +31,7 @@ def test_registry_search_and_design_obligations(tmp_path):
     assert tails["m_tail"] == (17, 16, 16)
     assert tails["k_tail"] == (16, 18, 16)
     assert tails["n_tail"] == (16, 16, 19)
-    assert set(mapping["unbound_readouts"]) == {"requant_half_up", "shift_rne"}
+    assert set(mapping["unbound_readouts"]) == {"rectified", "requant_half_up", "shift_rne", "wrapped"}
     (floor,) = [o for o in mapping["obligations"] if o["form"] == "floor"]
     case = report["cases"][floor["case"]]
     space = json.loads((out / case["directory"] / "placement.json").read_text())
@@ -74,6 +74,7 @@ def test_registry_search_and_design_obligations(tmp_path):
 
     without_readouts = deepcopy(design)
     without_readouts.software.pop("readout_bindings")
+    without_readouts.software.pop("region_mappings")
     refused = generate_support(without_readouts, tmp_path / "gap")
     (gap,) = refused["mappings"]
     case = refused["cases"][gap["operator_family_cases"]["aten.conv2d.default"]]

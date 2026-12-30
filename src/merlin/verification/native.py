@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from merlin.infra.mlir import tensor_to_llvm
+from merlin.infra.mlir import separate_results, tensor_to_llvm
 from merlin.infra.processes import run
 from merlin.infra.toolchains import resolve
 from merlin.verification import reference
@@ -86,6 +86,7 @@ def _with_c_interface(prepared_text: str, *, anchor: bool = False
 
     module = reference.parse(prepared_text)
     kinds = _anchor(module) if anchor else []
+    separate_results(module)
     function = next(op for op in module.walk() if op.name == "func.func" and op.body.blocks)
     function.attributes["llvm.emit_c_interface"] = UnitAttr()
     arguments = [str(t.element_type) for t in function.function_type.inputs.data]

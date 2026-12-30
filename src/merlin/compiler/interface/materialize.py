@@ -347,10 +347,10 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     position = {op: i for i, op in enumerate(ops)}
 
     def computation(region):
-        if not region["parameters"].keys() & {"elementwise", "moves"}:
+        if not region["parameters"].keys() & {"elementwise", "moves"} and region.get("kind") != "region":
             return contraction_boundary(ops, region)
         if module is None:
-            raise OutlineError("elementwise and move dispatches require the placed-function representation")
+            raise OutlineError("elementwise, move and region dispatches require the placed-function representation")
         members = [ops[index] for index in region["ops"]]
         if "moves" in region["parameters"]:
             from merlin.compiler.discovery.moves import marked_outputs
@@ -402,6 +402,14 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
                                        sha256=region["parameters"]["moves"]["sha256"])
             Rewriter.insert_op(dispatch, point)
             results = dispatch.results
+        elif region.get("kind") == "region":
+            from merlin.compiler.discovery.regions import computation as clone
+            from merlin.compiler.placement.outlined import insert_boundary
+
+            sources, body, _ = clone(members)
+            dispatch = insert_boundary(module, sources, Region(body), unit, region["mapping"], "region", sites, names=names)
+            Rewriter.insert_op(dispatch, point)
+            results = dispatch.results
         elif region["parameters"].keys() & PACKING:
             dispatch, results = _group_products(unit, region, sites, products, outputs, kinds, point, module=module,
                                                   names=names)
@@ -449,7 +457,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
     if block is entry:
         eliminate_dead(function)
     attrs = {dispatch: dispatch.attributes for dispatch in dispatches}
-    definitions, boundaries = {}, (StringAttr("elementwise"), StringAttr("move"))
+    definitions, boundaries = {}, tuple(map(StringAttr, ("elementwise", "move", "region")))
     if module is not None:
         from merlin.compiler.placement.outlined import PLACEMENT, dispatches as outlined_dispatches
 

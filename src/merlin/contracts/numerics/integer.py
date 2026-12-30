@@ -14,7 +14,7 @@ from ..views import Numerics, requirements
 from . import numerical_contract
 from .arithmetic import ScalarEvaluator, signed, signed_bounds
 from .quantizer import SymmetricQuantization
-from .readout import INTEGER_SHIFTS, SCALED
+from .readout import INTEGER_SHIFTS, RECTIFIED, SCALED, WRAPPED
 
 
 @dataclass(frozen=True, eq=False)
@@ -197,9 +197,11 @@ class Readout(Enum):
     SHIFT_EVEN = tuple(INTEGER_SHIFTS[0])
     SHIFT_HALF_UP = tuple(INTEGER_SHIFTS[1])
     SCALED_F32 = tuple(SCALED)
+    WRAPPED = tuple(WRAPPED)
+    RECTIFIED = tuple(RECTIFIED)
 
     def record(self):
-        output = "result" if self is Readout.RAW else "operand"
+        output = "result" if self in (Readout.RAW, Readout.RECTIFIED) else "operand"
         return dict(input="accumulator", output=output, steps=list(self.value))
 
 

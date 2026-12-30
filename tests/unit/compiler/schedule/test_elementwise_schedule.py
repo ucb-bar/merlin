@@ -1156,7 +1156,7 @@ def test_a_sum_is_outlined_before_fusion_and_bound_in_the_layout_its_operands_sh
     }} }}"""
     design = load_design(GEMMINI)
     lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
-                             supports_region=lambda region: True, outlined=True)
+                             supports_region=lambda region: region.get("kind") != "region", outlined=True)
     placed = PlacedProgram(lowered.text, design)
     contract, = placed.contracts()
     assert contract["elementwise"] == {"operation": "saturating_sum", "offset": 0, "shape": (1, 3, 4, 5), "relu": False}
@@ -1255,7 +1255,7 @@ def test_a_pool_captured_on_widened_integers_becomes_a_dispatch(transpose):
             return %out : tensor<1x3x3x2xi8>""")
     plan = {"schema": "merlin.plan", "transforms": [{"pass": "layout.propagate"}] if transpose else []}
     lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design], plan,
-                             supports_region=lambda region: True, outlined=True)
+                             supports_region=lambda region: region.get("kind") != "region", outlined=True)
     if transpose:
         decision, = lowered.record["transforms"]
         assert decision["status"] == "declined" and decision["lost_routes"] == {"max_pool": 1}

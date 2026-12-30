@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from xdsl.dialects.builtin import IntegerAttr, i64
 
 from tests.assertions import raises
 
@@ -33,6 +34,15 @@ def test_round_to_float_before_subtracting_zero_point():
             np.array(0.5, np.float32), np.array(16777216, np.int64)]
     actual, = reference.evaluate(program(element="i32"), args)
     np.testing.assert_array_equal(actual, np.array([[0, 0], [1, 2]], np.float32))
+
+
+@pytest.mark.parametrize("high,expected", [(127, [-64., -0.5]), (255, [64., 127.5])])
+def test_quant_max_states_the_sign_of_byte_codes(high, expected):
+    module = program()
+    op = next(op for op in module.walk() if op.name == "builtin.unregistered")
+    op.properties["quant_max"] = IntegerAttr(high, i64)
+    args = [np.array([[-128, -1]] * 2, np.int8), np.array(0.5, np.float32), np.array(0, np.int64)]
+    np.testing.assert_array_equal(reference.evaluate(module, args)[0], [expected] * 2)
 
 
 @pytest.mark.parametrize("kwargs", [{"element": "f32"}, {"scale_type": "2xf32"}, {"result_type": "f16"}])

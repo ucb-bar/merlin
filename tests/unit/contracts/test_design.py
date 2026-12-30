@@ -1,6 +1,7 @@
 """Public views, typed arithmetic and transfer words without private dependencies."""
 
 from copy import deepcopy
+from dataclasses import replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -196,6 +197,16 @@ def test_conflicting_views_and_equation_types_are_rejected(tmp_path):
     design.numerics["functions"]["mac"]["result"] = [32, True]
     with raises(ValueError, contains="types"):
         design.validate()
+
+
+@pytest.mark.parametrize("stated", [
+    {}, [1.0], None, {"arithmetic": 2}, {"arithmetic_per_element": -1}, {"float_per_element": True},
+    {"data_bytes_per_output_byte": "0.5"}, {"arithmetic_per_element": float("inf")},
+])
+def test_malformed_host_work_limits_are_rejected(stated):
+    design = load_design(DESIGNS / "atlas" / "spec")
+    with raises(ValueError, contains="host_work_limits"):
+        replace(design, software={**design.software, "host_work_limits": stated})
 
 
 def test_no_site_packages_are_needed(tmp_path):

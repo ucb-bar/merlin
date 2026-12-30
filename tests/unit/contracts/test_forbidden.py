@@ -71,7 +71,9 @@ def test_absent_and_allowed_both_mean_a_compiler_may_emit_it():
 
 def test_uses_say_where_each_instruction_is_named():
     uses = instruction_uses(design())
-    assert uses["PRELOAD"] == ["software.mappings.matmul.stages[0] (load_weights)"]
+    assert uses["PRELOAD"] == ["software.mappings.matmul.stages[0] (load_weights)",
+                               "software.region_mappings.weighted.stages[0] (load_weights)",
+                               "software.region_mappings.weighted_wide.stages[1] (load_weights)"]
     assert "software.readout_bindings.matmul.raw.bias_preload" in uses["MVIN"]
     scaled = instruction_uses(design(), "matmul", "scaled")
     assert "MVIN" not in scaled and "CONFIG" in scaled

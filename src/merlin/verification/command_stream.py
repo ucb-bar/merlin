@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import product
-from math import prod
+from math import gcd, prod
 
 from merlin.contracts.isa.operands import (
     commands,
@@ -782,9 +782,36 @@ class Machine:
                 self.write_host(at, HOST)
 
 
+class Order(Machine):
+    """Values here only tell two loads apart, so a computed one is a new name: its terms would grow with each addition.
+    A command that loads nothing waits by whole rows, and one lane stands for each."""
+
+    def name(self, *_):
+        self.terms += 1
+        return "computed", self.terms
+
+    missing = plus = name
+
+    def _apply(self, command, op, sources, into):
+        self.lanes = self.loads(sources)
+        super()._apply(command, op, sources, into)
+
+    def across(self, columns, *places):
+        local = [p for p in places if isinstance(p, Place) and p.store]
+        whole = not self.lanes and not any(p.transposed for p in local)
+        return range(0, columns, gcd(*(p.width for p in local)) or 1) if whole else range(columns)
+
+    def products(self, lhs, rhs, rows, columns, depth):
+        for place, height, width in (lhs, rows, depth), (rhs, depth, columns):
+            read = self.reader(place, None, height, width)
+            for r, c in product(range(height), self.across(width, place)):
+                read(r, c)
+        return {at: self.name() for at in product(range(rows), range(columns))}
+
+
 def check_limits(design, stream):
     """Every command stays inside the declared memories and data-mover limits, and no two loads race."""
-    machine = Machine(design)
+    machine = Order(design)
     for at, command, fields in stream:
         machine.issue(at, command, fields)
 

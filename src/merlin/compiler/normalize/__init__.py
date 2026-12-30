@@ -70,7 +70,7 @@ def _labels(function: Any, key: str) -> dict[int, str]:
     return {index: row.data[key].data for index, row in enumerate(function.arg_attrs or ()) if key in row.data}
 
 
-def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=()) -> Normalized:
+def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), supports_region=None) -> Normalized:
     """Normalize a prepared program; ``prepared`` and its module are not modified."""
     module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
@@ -92,10 +92,11 @@ def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=()) -> 
         elif name == "narrow-max-pools":
             count = narrow_max_pools(function)
         elif name == "fuse-pointwise":
-            from merlin.compiler.discovery.elementwise import preserved
+            from merlin.compiler.discovery import elementwise, regions
 
-            count = fuse_pointwise(function, trace_origins=trace_origins,
-                                   preserve=preserved(function, elementwise_designs))
+            preserve = (elementwise.preserved(function, elementwise_designs)
+                        | regions.preserved(module, elementwise_designs, supports_region))
+            count = fuse_pointwise(function, trace_origins=trace_origins, preserve=preserve)
         else:
             count = eliminate_dead(function)
         rewrites[name] = rewrites.get(name, 0) + count

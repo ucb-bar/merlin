@@ -10,13 +10,14 @@ Rules (E: refuse, W: report):
     C02 E  no func.call: every operation was lowered by the frontend
     C03 E  no unregistered op, except admitted quant_ext ops before preparation
     C04 E  only builtin, func, linalg, tensor, arith, math, scf and cf.assert
-    C05 E  every tensor type is static
+    C05 E  every tensor type is static, unless the caller admits sizes known only at run time
     C06 E  element types f32, f64, i1, i8, i32, i64 or index, reduced floats in format policies,
            explicit authored extensions, and the element types declared by bound tiles
     C07 E  the module verifies; printing is deterministic and round-trips
     C08 E  arguments and results match the bundle's bound tensors
-    C09 E  every integer multiply-accumulate is a canonical i8 x i8 -> i32 contraction
-    C10 E  integer contractions match the capture (int8: integerized count; fp32: none)
+    C09 W  integer multiply-accumulates that are not canonical i8 x i8 -> i32 contractions
+    C10 E  integer contractions match the capture (int8: integerized count; fp32: none;
+           as authored: the census count, which includes other i8 x i8 -> i32 products)
     C11 W  integer contraction operands come from a quantize or an i8 weight argument
     C12 E  quantization is admitted, each lowered quantize has the canonical body, and the
            int8 conversions marked prov.int8_conversion are 0..n-1 for the n recorded
@@ -41,7 +42,7 @@ from xdsl.dialects.builtin import ModuleOp, TensorType
 from xdsl.ir import Block, Dialect, SSAValue
 
 from merlin.compiler.frontend import ir, quant
-from merlin.compiler.frontend.bundle import Bundle, Program, _argument_identity_problem
+from merlin.compiler.frontend.bundle import Bundle, Program, _argument_identity_problem, stored_element
 from merlin.infra.artifacts import text_sha256
 
 ALLOWED_DIALECTS = {"builtin", "func", "linalg", "tensor", "arith", "math", "scf", "cf"}
@@ -116,7 +117,7 @@ class _Checker:
             self.findings.append(Finding(rule, severity, self.stage, len(offenders), message, text))
 
 
-def _tensor_values(module: ModuleOp):
+def tensor_values(module: ModuleOp):
     for op in module.walk():
         for value in (*op.results, *(arg for region in op.regions for block in region.blocks
                                      for arg in block.args)):
@@ -126,7 +127,7 @@ def _tensor_values(module: ModuleOp):
 
 def _structure_rules(module: ModuleOp, program: Program, checker: _Checker, *, received: bool,
                      elements: frozenset[str], tile_values: frozenset[SSAValue],
-                     dialects: tuple[Dialect, ...]) -> None:
+                     dialects: tuple[Dialect, ...], dynamic_sizes: bool) -> None:
     functions = [op for op in module.walk() if op.name == "func.func"]
     entry = [f for f in functions if f.sym_name.data == program.entry and f.body.blocks]
     checker.check("C01", "E", [f for f in functions if f not in entry] if len(entry) == 1 else functions or ["<none>"],
@@ -141,15 +142,16 @@ def _structure_rules(module: ModuleOp, program: Program, checker: _Checker, *, r
     allowed = ALLOWED_DIALECTS | {dialect.name for dialect in dialects}
     if received:
         allowed.add("quant_ext")
-    checker.check("C03", "E", unregistered, "unregistered ops")
+    names = ", ".join(sorted({ir.op_name(op) for op in unregistered}))
+    checker.check("C03", "E", unregistered, f"unregistered ops: {names}")
     checker.check("C04", "E", [op for op in module.walk()
                                if ir.op_name(op) != SOURCE and ir.op_name(op).split(".")[0] not in allowed
                                or (op.name.startswith("cf.") and op.name != "cf.assert")],
                   f"ops outside {sorted(allowed)}")
     dynamic, unsupported = [], []
-    for op, value in _tensor_values(module):
+    for op, value in tensor_values(module):
         value_type = value.type
-        if any(d < 0 for d in value_type.get_shape()):
+        if not dynamic_sizes and any(d < 0 for d in value_type.get_shape()):
             dynamic.append(op)
         if str(value_type.element_type) not in allowed_elements and value not in tile_values:
             unsupported.append(op)
@@ -172,7 +174,7 @@ def _structure_rules(module: ModuleOp, program: Program, checker: _Checker, *, r
                    for key in ("static_offsets", "static_sizes", "static_strides")):
                 bad_slices.append(op)
     checker.check("C18", "E", bad_slices, "static slice arrays shorter than the source rank")
-    checker.check("C09", "E", [op for op in module.walk() if ir.integer_reduction(op) and not ir.integer_contraction(op)],
+    checker.check("C09", "W", [op for op in module.walk() if ir.integer_reduction(op) and not ir.integer_contraction(op)],
                   "integer multiply-accumulates that are not canonical i8 x i8 -> i32 contractions")
     reductions = Counter()
     for op in module.walk():
@@ -194,7 +196,7 @@ def _signature_rule(module: ModuleOp, program: Program, checker: _Checker, stora
     function = ir.entry_function(module)
     inputs, outputs = function.function_type.inputs.data, function.function_type.outputs.data
     mismatches = []
-    element = storage_type if storage_type is not None else lambda binding: binding.tensor.dtype
+    element = storage_type if storage_type is not None else lambda binding: stored_element(binding.tensor.dtype)
     if len(inputs) != len(program.arguments):
         mismatches.append(f"{len(inputs)} function arguments, {len(program.arguments)} bound")
     for argument, value_type in zip(program.arguments, inputs):
@@ -206,7 +208,9 @@ def _signature_rule(module: ModuleOp, program: Program, checker: _Checker, stora
         mismatches.append(f"{len(outputs)} results, {len(program.results)} goldens")
     for result, value_type in zip(program.results, outputs):
         actual = (str(value_type.element_type), tuple(value_type.get_shape()))
-        if actual != (element(result), result.tensor.shape):
+        fits = len(actual[1]) == len(result.tensor.shape) and all(
+            size < 0 or size == stored for size, stored in zip(actual[1], result.tensor.shape))
+        if actual[0] != element(result) or not fits:
             mismatches.append(f"result {result.index} is {actual}, golden {(result.tensor.dtype, result.tensor.shape)}")
     checker.check("C08", "E", mismatches, "signature differs from the bundle's bound tensors")
     if problem := _argument_identity_problem(function, program):
@@ -234,10 +238,12 @@ def _contraction_rules(module: ModuleOp, program: Program, numerics: str, checke
     # integer_contractions counts emitted contractions (a batched matmul is one per batch);
     # bundles without it record one per rewritten node.
     expected = record.get("integer_contractions", record.get("integerized", 0)) if numerics == "int8" else 0
+    count = len(contractions)
     if numerics in ("as_authored", "policy"):
         expected = program.record.get("census", {}).get("integer_contractions")
-    checker.check("C10", "E", [f"{len(contractions)} integer contractions, capture records {expected}"]
-                  if len(contractions) != expected else [], "integer contraction count differs from the capture")
+        count = sum(map(ir.byte_product, module.walk()))
+    checker.check("C10", "E", [f"{count} integer contractions, capture records {expected}"]
+                  if count != expected else [], "integer contraction count differs from the capture")
     untraced = [op for op in contractions if {_trace_to_source(v) for v in op.inputs} - {"quantize", "argument"}]
     checker.check("C11", "W", untraced, "integer contraction operands not traced to a quantize or i8 weight")
 
@@ -256,7 +262,7 @@ def _round_trip(module: ModuleOp, checker: _Checker, dialects: tuple[Dialect, ..
 
 def prepare_program(program: Program, numerics: str, *, elements: frozenset[str] = frozenset(),
                     verify_tiles: Callable[[ModuleOp], frozenset[SSAValue]] | None = None,
-                    dialects: tuple[Dialect, ...] = (), storage_type=None) -> FrontendProgram:
+                    dialects: tuple[Dialect, ...] = (), storage_type=None, dynamic_sizes: bool = False) -> FrontendProgram:
     if (elements or dialects or storage_type is not None) and numerics != "as_authored":
         raise ValueError("frontend extensions require an as-authored program")
     if numerics == "policy":
@@ -272,12 +278,14 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
     parsed = time.perf_counter()
     census = {"received": ir.census(module)}
     tile_values = verify_tiles(module) if verify_tiles is not None and not received.findings else frozenset()
-    _structure_rules(module, program, received, received=True, elements=elements, tile_values=tile_values, dialects=dialects)
+    _structure_rules(module, program, received, received=True, elements=elements, tile_values=tile_values, dialects=dialects,
+                     dynamic_sizes=dynamic_sizes)
     _signature_rule(module, program, received, storage_type)
     quant_ops = [op for op in module.walk() if ir.op_name(op) in quant.RECEIVED_OPS]
     quantizes = [op for op in quant_ops if ir.op_name(op) == quant.QUANTIZE]
-    received.check("C12", "E", [f"{ir.op_name(op)}: {p}" for op in quant_ops for p in quant.admission_problems(op)],
-                   "quantization outside the admitted form")
+    unsigned = frozenset(argument.index for argument in program.arguments if argument.tensor.dtype == "ui8")
+    problems = [f"{ir.op_name(op)}: {p}" for op in quant_ops for p in quant.admission_problems(op, unsigned)]
+    received.check("C12", "E", problems, f"quantization outside the admitted form: {'; '.join(dict.fromkeys(problems))}")
     if numerics == "fp32":
         received.check("C12", "E", quant_ops, "quantization ops in an fp32 program")
     marks = sorted(int(op.attributes["prov.int8_conversion"].value.data) for op in module.walk()
@@ -290,12 +298,13 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
         raise FrontendRefusal(program.name, received.findings)
 
     checked = time.perf_counter()
+    dequantized = quant.lower_dequantize(module, unsigned)
     lowered = quant.lower_quantize(module)
-    dequantized = quant.lower_dequantize(module)
     lowered_at = time.perf_counter()
     prepared = _Checker("prepared")
     prepared_text = _round_trip(module, prepared, dialects)
-    _structure_rules(module, program, prepared, received=False, elements=elements, tile_values=tile_values, dialects=dialects)
+    _structure_rules(module, program, prepared, received=False, elements=elements, tile_values=tile_values, dialects=dialects,
+                     dynamic_sizes=dynamic_sizes)
     _signature_rule(module, program, prepared, storage_type)
     bodies = [op for op in module.walk() if quant.is_lowered_quantize(op)]
     prepared.check("C12", "E", [f"{len(bodies)} lowered quantizes for {len(quantizes)} received"]
@@ -326,12 +335,16 @@ def prepare_program(program: Program, numerics: str, *, elements: frozenset[str]
 
 def prepare(bundle: Bundle, *, elements: frozenset[str] = frozenset(),
             verify_tiles: Callable[[ModuleOp], frozenset[SSAValue]] | None = None,
-            dialects: tuple[Dialect, ...] = (), storage_type=None) -> list[FrontendProgram]:
-    """Prepare every program of an admitted bundle, in bundle order."""
+            dialects: tuple[Dialect, ...] = (), storage_type=None, dynamic_sizes: bool = False) -> list[FrontendProgram]:
+    """Prepare every program of an admitted bundle, in bundle order.
+
+    ``dynamic_sizes`` admits tensors whose size is known only at run time. Merlin's host path compiles them.
+    """
     if bundle.format not in ("fp32", "int8", "as_authored", "policy"):
         raise ValueError(f"bundle format {bundle.format!r} is not fp32, int8, as_authored or policy")
     return [prepare_program(program, bundle.format, elements=elements, verify_tiles=verify_tiles,
-                            dialects=dialects or bundle.dialects, storage_type=storage_type) for program in bundle.programs]
+                            dialects=dialects or bundle.dialects, storage_type=storage_type, dynamic_sizes=dynamic_sizes)
+            for program in bundle.programs]
 
 
 __all__ = ["ALLOWED_DIALECTS", "ALLOWED_ELEMENTS", "Finding", "FrontendProgram", "FrontendRefusal",

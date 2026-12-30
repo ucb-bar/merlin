@@ -13,7 +13,7 @@ from math import prod
 from typing import Any
 
 from xdsl.context import Context
-from xdsl.dialects.arith import Arith
+from xdsl.dialects.arith import Arith, FloatingPointLikeBinaryOperation
 from xdsl.dialects.builtin import Builtin, ModuleOp, SymbolRefAttr, TensorType
 from xdsl.dialects.cf import Cf
 from xdsl.dialects.func import CallOp, Func, FuncOp
@@ -22,17 +22,27 @@ from xdsl.dialects.math import Math
 from xdsl.dialects.scf import Scf
 from xdsl.dialects.tensor import Tensor
 from xdsl.ir import Dialect, ErasedSSAValue
+from xdsl.irdl import irdl_op_definition, traits_def
 from xdsl.printer import Printer
-from xdsl.traits import SymbolTable
+from xdsl.traits import Pure, SymbolTable
 from xdsl.utils.symbol_table import SymbolTableCollection
 
 from merlin.common.xdsl_parse import DenseFloatParser
+
+
+@irdl_op_definition
+class RemfOp(FloatingPointLikeBinaryOperation):
+    """MLIR's ``arith.remf``, which xDSL does not define. The result has the sign of the dividend, as C's ``fmod``."""
+
+    name = "arith.remf"
+    traits = traits_def(Pure())
 
 
 def context(*, dialects: tuple[Dialect, ...] = ()) -> Context:
     ctx = Context(allow_unregistered=True)
     for dialect in (Builtin, Func, Arith, Math, Linalg, Tensor, Scf, Cf, *dialects):
         ctx.load_dialect(dialect)
+    ctx.load_op(RemfOp)
     return ctx
 
 
@@ -199,6 +209,11 @@ def _fp32_product(op, *, rank):
             and tuple(end.operands) == (add.result,))
 
 
+def has_matmul_maps(op: Any) -> bool:
+    return (op.name == "linalg.generic" and _maps(op) in _MATMUL_MAPS
+            and _iterators(op) == ["parallel"] * (len(_iterators(op)) - 1) + ["reduction"])
+
+
 def matrix_shape(op: Any) -> tuple[int, ...]:
     """``([batch,] m, k, n)`` of an integer contraction. A whole convolution multiplies its positions by its filters."""
     lhs, rhs = (value.type.get_shape() for value in op.inputs)
@@ -220,13 +235,8 @@ def integer_contraction_derivation(op: Any) -> dict | None:
         return None
     if [element_type(v.type) for v in (*op.inputs, op.outputs[0])] != ["i8", "i8", "i32"]:
         return None
-    rank = len(_iterators(op))
-    window = _maps(op)[1:] == _WINDOW_MAPS
-    reductions = 3 if window else 1
-    if (not window and _maps(op) not in _MATMUL_MAPS
-            or _iterators(op) != ["parallel"] * (rank - reductions) + ["reduction"] * reductions):
-        return None
-    if not is_zero_splat(op.outputs[0]):
+    window = _maps(op)[1:] == _WINDOW_MAPS and _iterators(op) == ["parallel"] * 4 + ["reduction"] * 3
+    if not (window or has_matmul_maps(op)) or not is_zero_splat(op.outputs[0]):
         return None
     equation = _signed_dot_body(op.body.block)
     if equation is None:
@@ -284,10 +294,16 @@ def float_contraction(op: Any) -> bool:
 
 
 def integer_reduction(op: Any) -> bool:
-    """A reduction generic accumulating with integer multiplication (must be a contraction)."""
+    """A reduction generic accumulating with integer multiplication."""
     if op.name != "linalg.generic" or "reduction" not in _iterators(op):
         return False
     return "arith.muli" in {o.name for o in op.body.block.ops}
+
+
+def byte_product(op: Any) -> bool:
+    """An ``i8 x i8 -> i32`` multiply-accumulate of any sign, map or start: what a capture's census counts."""
+    return (integer_reduction(op) and "arith.addi" in {o.name for o in op.body.block.ops}
+            and {element_type(v.type) for v in op.inputs} == {"i8"} and element_type(op.outputs[0].type) == "i32")
 
 
 def census(module: ModuleOp) -> dict[str, Any]:

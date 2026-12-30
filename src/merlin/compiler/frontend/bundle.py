@@ -36,6 +36,11 @@ _NUMPY_DTYPES = {"float64": "f64", "float32": "f32", "float16": "f16", "int64": 
                  "int32": "i32", "int16": "i16", "int8": "i8", "uint8": "ui8", "bool": "i1"}
 
 
+def stored_element(dtype: str) -> str:
+    """The MLIR element type that holds a bundle's ``dtype``. MLIR integers state no sign."""
+    return "i8" if dtype == "ui8" else dtype
+
+
 class BundleError(ValueError):
     """The bundle cannot be admitted; the message lists every problem found."""
 

@@ -511,13 +511,16 @@ def _index_of(space: Sequence[int]) -> Callable[[int], np.ndarray]:
 def _map_view(value: np.ndarray, amap, extents: list[int | None]) -> np.ndarray:
     """``value`` laid over the iteration space through ``amap``: a view broadcastable to it.
 
-    A map of bare dims and constants is a transpose-and-reshape (no copy); a map with a compound
-    result (a window's ``stride * out + tap``) is a gather over index arrays built from the map."""
+    A map of distinct dims and constants is a transpose-and-reshape (no copy); a map with a compound
+    result (a window's ``stride * out + tap``) or a repeated dim (a diagonal) is a gather over index
+    arrays built from the map."""
     from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr
 
     n = int(amap.num_dims)
     array = np.asarray(value)
-    if any(not isinstance(e, (AffineDimExpr, AffineConstantExpr)) for e in amap.results):
+    named = [int(e.position) for e in amap.results if isinstance(e, AffineDimExpr)]
+    if (len(set(named)) != len(named)
+            or any(not isinstance(e, (AffineDimExpr, AffineConstantExpr)) for e in amap.results)):
         if any(e is None for e in extents):
             raise ReferenceError(f"a gathering map {amap} reads dims no other operand bounds")
         index = tuple(np.asarray(_inside(_affine(e, _index_of(extents)), size))
@@ -528,8 +531,6 @@ def _map_view(value: np.ndarray, amap, extents: list[int | None]) -> np.ndarray:
     for axis, expr in enumerate(amap.results):
         if isinstance(expr, AffineDimExpr):
             d = int(expr.position)
-            if d in dims:
-                raise ReferenceError("an indexing map that names one dim twice is not evaluated")
             dims.append(d)
             size = array.shape[axis] if array.ndim else 1
             if extents[d] is None:
@@ -1214,6 +1215,14 @@ def _view(op, env) -> np.ndarray:
 # ------------------------------------------------------------------------------ quantization
 
 
+def _codes(op, value: np.ndarray) -> np.ndarray:
+    """The integers a dequantize reads. ``i8`` states no sign, so a ``quant_max`` above its maximum means unsigned."""
+    high = op.properties.get("quant_max", op.attributes.get("quant_max"))
+    if high is not None and int(high.value.data) > np.iinfo(value.dtype).max:
+        return _unsigned(value, _elem(op.operands[0].type))
+    return value
+
+
 def _dequantize_per_tensor(op, env) -> np.ndarray:
     """Cast to f32 before subtracting the scalar zero point and multiplying the scalar scale."""
     if len(op.operands) != 3 or len(op.results) != 1:
@@ -1228,7 +1237,7 @@ def _dequantize_per_tensor(op, env) -> np.ndarray:
     if (value.dtype != storage_dtype(_elem(x.type)) or factor.shape or zero_point.shape
             or factor.dtype != np.float32 or zero_point.dtype != storage_dtype(_elem(zp.type))):
         raise ReferenceError("per-tensor dequantize operands disagree with their declared types")
-    centered = value.astype(np.float32) - zero_point.astype(np.float32)
+    centered = _codes(op, value).astype(np.float32) - zero_point.astype(np.float32)
     return _contiguous(centered * factor)
 
 
@@ -1241,7 +1250,7 @@ def _dequantize_per_channel(op, env) -> np.ndarray:
             or value.dtype not in (np.int8, np.int32) or zero_points.dtype not in (np.int32, np.int64)):
         raise ReferenceError("unsupported per-channel dequantization signature")
     shape = [extent if dim == axis % value.ndim else 1 for dim in range(value.ndim)]
-    centered = value.astype(zero_points.dtype) - zero_points.reshape(shape)
+    centered = _codes(op, value).astype(zero_points.dtype) - zero_points.reshape(shape)
     return _contiguous(centered.astype(np.float32) * scales.reshape(shape))
 
 
@@ -1252,8 +1261,8 @@ def quantize_per_tensor(op, env) -> np.ndarray:
     PyTorch's integer cast does.
     """
     value, scale, zero_point = (env[id(o)] for o in op.operands)
-    low = int((op.properties.get("quant_min") or op.attributes["quant_min"]).value.data)
-    high = int((op.properties.get("quant_max") or op.attributes["quant_max"]).value.data)
+    low = int(op.properties.get("quant_min", op.attributes.get("quant_min")).value.data)
+    high = int(op.properties.get("quant_max", op.attributes.get("quant_max")).value.data)
     element = _elem(op.results[0].type)
     with np.errstate(all="ignore"):
         inverse = np.float32(1.0) / np.asarray(scale, np.float32)
@@ -1261,10 +1270,15 @@ def quantize_per_tensor(op, env) -> np.ndarray:
         shifted = np.rint(scaled) + np.float32(np.asarray(zero_point).astype(np.float64))
         clamped = np.clip(shifted, np.float32(low), np.float32(high))
     clamped = np.where(np.isnan(clamped), np.float32(0), clamped)
-    return _contiguous(clamped.astype(storage_dtype(element)))
+    return _contiguous(clamped.astype(np.int64).astype(storage_dtype(element)))
 
 
 # ------------------------------------------------------------------------------------ programs
+
+
+def _signless(value, typ):
+    """uint8 data as the ``i8`` words that hold it."""
+    return value.view(np.int8) if getattr(value, "dtype", None) == np.uint8 and _elem(typ) == "i8" else value
 
 
 def last_uses(block) -> dict[int, int]:
@@ -1311,7 +1325,7 @@ def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, place
                     share_runs=False):
     if len(arguments) != len(block.args):
         raise ReferenceError(f"the function takes {len(block.args)} arguments, {len(arguments)} were given")
-    env: dict[int, Any] = {id(arg): value for arg, value in zip(block.args, arguments, strict=True)}
+    env: dict[int, Any] = {id(arg): _signless(value, arg.type) for arg, value in zip(block.args, arguments, strict=True)}
     released: dict[int, list[int]] = {}
     for key, index in last_uses(block).items():
         released.setdefault(index, []).append(key)

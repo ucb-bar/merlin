@@ -337,13 +337,13 @@ def component_specs(directory: Path) -> list[Path]:
 
 
 def system_only(root: Path) -> bool:
-    return {p.name for p in root.iterdir()} - {"__pycache__"} == {"sys.py"}
+    return {p.name for p in root.iterdir()} - {"__pycache__", ".claude"} == {"sys.py"}
 
 
 def check_structure(directory: Path | str, sources: Mapping[str, bytes] | None = None) -> str:
     """Lint the exact bytes used by the trusted importer or read them for standalone lint."""
     root = Path(directory)
-    entries = {p.name for p in root.iterdir()} - {"__pycache__"}
+    entries = {p.name for p in root.iterdir()} - {"__pycache__", ".claude"}
     if "sys.py" in entries:
         path = root / "sys.py"
         if path.is_symlink() or not path.is_file():

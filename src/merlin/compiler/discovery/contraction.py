@@ -314,8 +314,10 @@ def dispatch_candidates(design, ops, *, limit, regions_only):
             and shape[-1] == rhs[-2]
             and out == (*shape[:-1], rhs[-1])
         ) and all(d > 0 for v in op.inputs for d in v.type.get_shape()):
-            bound = design.software.get("readout_bindings", {})
-            unbound = [mapping for mapping in design.software.get("mappings", {}) if mapping not in bound]
+            declared = design.software.get("mappings", {})
+            readouts = design.software.get("readout_bindings", {})
+            bound = {mapping: readouts[mapping] for mapping in declared if mapping in readouts}
+            unbound = [mapping for mapping in declared if mapping not in bound]
             if unbound or not bound:
                 refusals.append({"root": index, "mappings": unbound, "code": "no_readout_binding"})
             for mapping, bindings in bound.items():

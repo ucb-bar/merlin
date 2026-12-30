@@ -35,6 +35,7 @@ from .programming import (
     CatalogT,
     ConfigT,
     ElementFormat,
+    LinearRegion,
     MatrixCapability,
     MatrixOperands,
     Memory,
@@ -238,6 +239,7 @@ class Compute:
     matrix: tuple[MatrixCapability, ...] = ()
     vector: VectorUnit = field(default_factory=lambda: VectorUnit({}))
     readouts: dict[str, Record] = field(default_factory=dict)
+    regions: dict[str, LinearRegion] = field(default_factory=dict)
 
     indexed: tuple[Kernel, ...] = ()
 
@@ -579,6 +581,7 @@ class Architecture(Software[ConfigT, CatalogT], Generic[ConfigT, CatalogT]):
             dot=self.engines.matrix,
             indexed=self.engines.indexed,
             readouts=self.engines.readouts,
+            regions=self.engines.regions,
             lanes=self.engines.vector.mappings,
             references=self.engines.vector.references,
             programming=self.issue.protocol,

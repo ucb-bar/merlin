@@ -151,6 +151,9 @@ def test_layer_tier_counts_only_declared_readouts(monkeypatch):
         engines[unit] = ["product" if name == "matmul" else name for name in bindings]
     for case in design.application["matmuls"]:
         case["mapping"] = "product"
+    for row in sw["region_mappings"].values():
+        if row.get("products") == "matmul":
+            row["products"] = "product"
     bindings = sw["readout_bindings"].pop("matmul")
     sw["readout_bindings"]["product"] = {"raw": {"control": bindings["raw"]["control"]}}
     assert families.layer_forms(design) == families.layer_forms() == [

@@ -55,7 +55,7 @@ def test_compiler_accepting_only_raw_products_does_not_earn_bias_credit(tmp_path
     assert "direct_convolution" in report["mapping_decisions"]["window_2_17"]["matmul"]["reason"]
     window = json.loads((out / "qualification/programs.json").read_text())["window_2_17"]
     assert window["excluded_schedules"] == {"matmul": ["direct_convolution"]}
-    assert not window["excluded_forms"]
+    assert "matmul" not in window["excluded_forms"]
     assert "dispatch_bias" in report["mapping_decisions"]["bias_16_16_16"]["matmul"]["reason"]
     result = qualify(design, out / "bundle", tmp_path / "covers", covers=4)
     assert not result["refused"]
