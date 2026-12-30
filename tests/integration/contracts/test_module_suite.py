@@ -76,6 +76,9 @@ def test_each_matmul_mapping_runs_on_numbers_that_it_admits(tmp_path, monkeypatc
     assert len(cases) == 2
     assert {program for _, _, program in cases.values()} == {"matmul_edges"}
     assert {bundle.parent.name for _, bundle, _ in cases.values()} == set(report["modules"])
+    for interface, _, _ in cases.values():
+        final = json.loads(interface.with_name("lowering.json").read_text())["check"]["final"]
+        assert final["rewrite_words"]["capture"] != final["rewrite_words"]["placed"]
 
 
 @pytest.mark.parametrize("limits", [{}, {"projection": 2.0**-10}])
@@ -182,7 +185,8 @@ def test_program_panel_requires_complete_dispatch_and_pins_the_lowering(tmp_path
     with pytest.raises(ValueError, match="selected program"):
         create_panel(source, runner, selected, split, programs=True, split_before={"missing": [1]})
     data = load_program(bundle, program, io_only=True)
-    args_bound = _bound_inputs(interface, digest, bundle, program, data.arguments)
+    args_bound, rewrite = _bound_inputs(interface, digest, bundle, program, data.arguments)
+    assert rewrite is None
     assert args_bound[0].shape == data.arguments[0].T.shape
     with pytest.raises(ValueError, match="lowering changed"):
         _bound_inputs(interface, "0" * 64, bundle, program, data.arguments)

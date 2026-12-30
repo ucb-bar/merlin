@@ -292,9 +292,9 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
             if lowering:
                 if not manifest.outlined_dispatches:
                     raise ValueError("program panels require a placed compiler with outlined dispatches")
-                arguments = _bound_inputs(interface, lowering, bundle, program, data.arguments)
+                arguments, rewrite = _bound_inputs(interface, lowering, bundle, program, data.arguments)
                 results[name] = _program(text, design, destination, recipe, arguments, data.goldens, run_image,
-                                         split_before=case.get("split_before", ()))
+                                         split_before=case.get("split_before", ()), rewrite=rewrite)
             else:
                 results[name] = run_image(text, destination, recipe, data.arguments, data.goldens)
         except NotMeasured as exc:
@@ -319,15 +319,16 @@ def _bound_inputs(interface, digest, bundle, name, arguments):
     if (record["program"] != name or record["interface"]["sha256"] != sha256_file(interface)
             or record["source"]["model.mlir"] != files["model.mlir"]["sha256"] or not record["check"]["final"]["ok"]):
         raise ValueError("the checked lowering does not match the program and interface")
-    return bind_layouts([WeightLayout.from_record(row) for row in record["normalized"]["weight_layouts"]], arguments)
+    layouts = [WeightLayout.from_record(row) for row in record["normalized"]["weight_layouts"]]
+    return bind_layouts(layouts, arguments), record["check"]["final"].get("rewrite_words")
 
 
-def _program(text, design, destination, recipe, arguments, goldens, run_image, *, split_before=()):
+def _program(text, design, destination, recipe, arguments, goldens, run_image, *, split_before=(), rewrite=None):
     """Check every image before using its exact oracle bytes. Only the device is timed here."""
     from merlin.oot.placement import PlacedProgram
     from merlin.oot.repository.dispatch_checks import verify_image_graph
     from merlin.runtime.device_image import link_runtime_calls
-    from merlin.testgen.qualification.panel import evaluate_device
+    from merlin.testgen.qualification.panel import evaluate_device, tensor_digest
     from merlin.verification import reference
 
     placed = PlacedProgram(text, design)
@@ -347,7 +348,10 @@ def _program(text, design, destination, recipe, arguments, goldens, run_image, *
         if not row["ok"]:
             raise ValueError(f"{row['mapping']} exceeds the declared device error at {row['sites']}")
     captured = reference.evaluate(placed.module, arguments) if checks else expected_graph
-    check_words(captured, goldens, "quantized PyTorch capture")
+    if rewrite is None:
+        check_words(captured, goldens, "quantized PyTorch capture")
+    elif recipe is not None or rewrite != {"capture": tensor_digest(goldens), "placed": tensor_digest(captured)}:
+        raise ValueError("the PyTorch capture or checked rewrite changed")
 
     def call(op, env):
         symbol = op.callee.root_reference.data

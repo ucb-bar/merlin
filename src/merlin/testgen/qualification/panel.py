@@ -39,8 +39,8 @@ from merlin.verification.numerical import (
 from merlin.verification.tile_numerics import evaluate, matrix_product
 
 
-def _arguments(values):
-    """Fingerprint argument tensors independent of the program name and container metadata."""
+def tensor_digest(values):
+    """Fingerprint tensors independent of the program name and container metadata."""
     return canonical_sha256([[str(v.dtype), list(v.shape), sha256_bytes(v.tobytes())] for v in values])
 
 
@@ -52,7 +52,7 @@ def _index(bundle):
         values = load_program(bundle.path, program.name, io_only=True).arguments
         index[program.name] = {
             "model_sha256": program.file_sha256("model.mlir"),
-            "arguments_sha256": _arguments(values) if values else None,
+            "arguments_sha256": tensor_digest(values) if values else None,
             "arguments": [{"dtype": str(v.dtype), "shape": list(v.shape)} for v in values],
             "captured_aten": program.record.get("aten_ops", {}),
         }
@@ -240,7 +240,12 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
     module = reference.parse(result.text, dialects=bundle.dialects)
     layouts = map(WeightLayout.from_record, result.record["normalized"]["weight_layouts"])
     data = load_program(bundle.path, program.name, io_only=True)
-    _, device_arithmetic = evaluate_device(design, module, bind_layouts(list(layouts), data.arguments))
+    outputs, device_arithmetic = evaluate_device(design, module, bind_layouts(list(layouts), data.arguments))
+    # A legal narrowing can round a product before adding its bias. Pin both sides
+    # of this checked rewrite so execution never needs to pick a tolerance.
+    final = result.record["check"]["final"]
+    if recipe is None and row["exact"] and final["ok"] and not all(final["outputs_bit_exact"]):
+        final["rewrite_words"] = {"capture": tensor_digest(data.goldens), "placed": tensor_digest(outputs)}
     if device_arithmetic:
         row["device_arithmetic"] = device_arithmetic
     result.record["bundle"] = None  # The report binds the manifest, independent of the local path.

@@ -483,6 +483,7 @@ def test_program_panel_checks_intermediate_images_and_the_connected_golden(progr
     import numpy as np
 
     from merlin.oot.grading.image_panel import _program
+    from merlin.testgen.qualification.panel import tensor_digest
 
     design, text = program
     inputs = np.ones((32, 32), dtype=ml_dtypes.bfloat16)
@@ -517,3 +518,15 @@ def test_program_panel_checks_intermediate_images_and_the_connected_golden(progr
         _program(text, design, tmp_path / "bad", {}, [inputs], [outputs], wrong)
     with pytest.raises(ValueError, match="quantized PyTorch capture"):
         _program(text, design, tmp_path / "wrong", {}, [inputs], [inputs], simulate)
+
+    # Only the exact pair checked before compilation may cross a rounding boundary.
+    rounded = outputs.copy()
+    rounded[0, 0] = 2.015625
+    rewrite = {"capture": tensor_digest([rounded]), "placed": tensor_digest([outputs])}
+    (tmp_path / "rounded").mkdir()
+    _program(text, design, tmp_path / "rounded", None, [inputs], [rounded], simulate, rewrite=rewrite)
+    for invalid in (dict(rewrite, placed="0" * 64), dict(rewrite, capture="0" * 64)):
+        with pytest.raises(ValueError, match="checked rewrite changed"):
+            _program(text, design, tmp_path, None, [inputs], [rounded], simulate, rewrite=invalid)
+    with pytest.raises(ValueError, match="checked rewrite changed"):
+        _program(text, design, tmp_path, {}, [inputs], [rounded], simulate, rewrite=rewrite)
