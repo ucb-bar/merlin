@@ -29,6 +29,33 @@ def test_raw_image_is_little_endian_and_requires_complete_words(tmp_path):
     assert load_image(path).words == [0x73]
 
 
+def test_shape_specific_ports_bind_logical_and_transfer_bytes():
+    from xdsl.dialects.builtin import FunctionType, TensorType, i16, i32
+
+    from merlin.contracts.hardware.images import ImageLayout, TileFrame
+
+    frame = TileFrame(base=0, size=1024, guard=16, window=256, register_bytes=64, result_registers=2,
+                      mapping_fields={}, shaped_ports={
+                          ("i16", (8,)): ImageLayout("short", "row", 2),
+                          ("i32", (1,)): ImageLayout("word", "linear", 4, transfer_bytes=16),
+                      })
+    image = SimpleNamespace(namespace="plain", layouts={"i16": ImageLayout("short", "columns", 2)})
+    layout = frame.bind(image, 4096, 8)
+    abi = {"namespace": image.namespace, "tile": 8, "abi": layout}
+    signature = FunctionType.from_lists([TensorType(i16, (8,))], [TensorType(i32, (1,))])
+    row = dict(address=0, index=0, dtype="short", layout="row", bytes=16)
+    value = dict(address=128, index=0, dtype="word", layout="linear", bytes=16, logical_bytes=4)
+    ports = dict(schema=layout["schema"], inputs=[row], outputs=[value])
+    assert atlas._ports(ports, signature, abi)["outputs[0]"]["bytes"] == 16
+    for wrong in ({"logical_bytes": 16}, {"bytes": 4}, {"address": 8}):
+        with pytest.raises(ValueError, match="placed ABI|disjoint"):
+            atlas._ports({**ports, "outputs": [value | wrong]}, signature, abi)
+    with pytest.raises(ValueError, match="no image layout"):
+        atlas._ports(ports, FunctionType.from_lists([TensorType(i16, (2, 4))], []), abi)
+    with pytest.raises(ValueError, match="large enough"):
+        replace(frame, register_bytes=4).bind(image, 4096, 8)
+
+
 def test_only_executed_compute_commands_witness_a_selected_mapping():
     def stages(engine):
         return {"stages": [{"role": role, "instruction": engine + role}

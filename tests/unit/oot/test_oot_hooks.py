@@ -402,6 +402,8 @@ def test_placed_image_starter_exposes_the_design_abi_without_a_backend(tmp_path)
     image = binding_document(spec)["word_image"]
     assert abi == image["abi"] and abi["geometry"]["imem_bytes"] == image["capacity"]
     assert abi["ports"]["bf16"]["bytes"] == abi["slot_bytes"] == 2 * image["tile"] ** 2
+    assert abi["ports"][f"tensor<{image['tile']}xbf16>"]["layout"] == "bf16_row"
+    assert abi["ports"]["tensor<1x1xi32>"] == dict(dtype="i32", layout="row_major", bytes=32, logical_bytes=4)
     assert abi["mapping_fields"]["mxu0_matmul"]["mxu0_operands"]["exponent_range"] == [1, 15]
     other = tmp_path / "other"
     scaffold.create(other, target="independent", flavor="xdsl", levels=["isa"], input=IFACE,

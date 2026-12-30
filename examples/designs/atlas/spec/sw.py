@@ -5,7 +5,7 @@ from dataclasses import replace
 from merlin.contracts.architecture import Architecture, Compute, Execution, Halt, Interface, Storage, Transfers, VectorUnit, result
 from merlin.contracts.dataflow import Dataflow
 from merlin.contracts.formulas import Symbols
-from merlin.contracts.hardware.images import TileFrame
+from merlin.contracts.hardware.images import ImageLayout, TileFrame
 from merlin.contracts.isa.registers import RegisterProducts
 from merlin.contracts.isa.word_stream import LinePort, RegisterSpace, TaggedChannel, WordStream, ordered_commands
 from merlin.contracts.numerics.lanes import LaneOps
@@ -157,6 +157,10 @@ def tile_frame(cfg: AtlasConfig) -> TileFrame:
     return TileFrame(
         base=0x90000000, size=cfg.frame_bytes, guard=cfg.frame_guard_bytes, window=cfg.vmem_bank_bytes,
         register_bytes=cfg.tile * cfg.vmem.row_bytes, result_registers=config.REGISTERS_PER_BF16_ROW,
+        shaped_ports={
+            ("bf16", (cfg.tile,)): ImageLayout("bf16", "bf16_row", 2),
+            ("i32", (1, 1)): ImageLayout("i32", "row_major", 4, transfer_bytes=PLATFORM.system_bytes),
+        },
         mapping_fields={"mxu0_matmul": {"mxu0_operands": {
             "inputs": "indices of external FP8 product operands", "packs": "indices of internal packs",
             "exponent_range": list(nums.MXU0_RAW_OPERAND_EXPONENT_RANGE),
