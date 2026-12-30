@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from merlin.common import paths
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.frontend import open_bundle
 from merlin.compiler.interface.tiles import reference_recipe
@@ -36,19 +35,10 @@ def _inputs(design, directory, row):
         return SimpleNamespace(arguments=read("arg"), goldens=read("out")), recipe
 
 
-def _timing_facts(design):
-    if design.software.get("timing", {}).get("register_holds"):
-        facts = paths.env("MERLIN_RTL_FACTS")
-        if not facts:
-            raise ValueError("a timed image panel requires MERLIN_RTL_FACTS")
-        return sha256_file(Path(facts) / "facts.json")
-    return None
-
-
 def run(spec, compiler, out, *, seed, runner, pin, checker):
     design = load_design(spec)
     pins = {"design_sha256": design.sha256, "runner_sha256": pin}
-    if facts := _timing_facts(design):
+    if facts := image_panel.timing_facts(design):
         pins["facts_sha256"] = facts
     report = generate(design, out, seed=seed, compiler=compiler)
     cases = {}
@@ -106,7 +96,7 @@ def pin_programs(spec, design, runner, folders, panel, *, exclude=()):
             if sha256_file(interface) != row["interface_sha256"]:
                 raise ValueError(f"{program} interface changed after qualification")
             cases.append((program, interface, bundle, program))
-    image_panel.create_panel(spec, runner, cases, panel, facts_sha256=_timing_facts(design), programs=True)
+    image_panel.create_panel(spec, runner, cases, panel, programs=True)
 
 
 def grade_probes(spec, compiler, root, out):
@@ -183,15 +173,14 @@ def _runner():
 def grade_bound(spec, compiler, root, out, engine):
     from merlin.oot.grading import rv64_panel
 
-    design = load_design(spec)
-    cases = list(bound_cases(design, root))
+    cases = list(bound_cases(load_design(spec), root))
     out.mkdir(parents=True)
     panel = out / "panel.json"
     if engine:
         rv64_panel.create_panel(spec, [(*case, engine) for case in cases], panel)
         return rv64_panel.grade(compiler, panel, spec.parent / "sims", out / "execution", design=spec)
     runner = _runner()
-    image_panel.create_panel(spec, runner, cases, panel, facts_sha256=_timing_facts(design))
+    image_panel.create_panel(spec, runner, cases, panel)
     return image_panel.grade(compiler, panel, spec, os.environ["MERLIN_IMAGE_CHECKER"], runner, out / "execution")
 
 

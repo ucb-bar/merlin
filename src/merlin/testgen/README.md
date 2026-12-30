@@ -73,6 +73,8 @@ Set `MERLIN_RTL_FACTS` before both commands and `MERLIN_IMAGE_CHECKER` before gr
 
 For plain ATen probes, reuse one capture and placement across image compilers.
 Use the same evaluator settings and set `MERLIN_IMAGE_RUNNER_SHA256` to the pinned runner digest.
+If the design declares register holds, set `MERLIN_RTL_FACTS` for both preparation and grading.
+Rebuild any image panel prepared without a facts digest. The grader rejects missing or changed pins.
 
 ```sh
 python -m merlin.testgen.qualification.probes "$SPEC" --connected --seed 7 --out "$OUT/probes"

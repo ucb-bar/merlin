@@ -93,8 +93,12 @@ def test_matrix_consumer_needs_a_route_and_exact_word_semantics(tmp_path, monkey
 def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeypatch):
     pytest.importorskip("m2m.api")
     pytest.importorskip("torchao.float8.float8_utils")
+    from merlin.common.digest import sha256_file
     from merlin.oot.grading.image_panel import check_split, create_panel
 
+    facts = tmp_path / "facts.json"
+    facts.write_text("{}")
+    monkeypatch.setenv("MERLIN_RTL_FACTS", str(tmp_path))
     monkeypatch.setenv("MERLIN_CACHE", str(tmp_path / "cache"))
     monkeypatch.setenv("MERLIN_EVAL_SEED", "72")
     design = load_design(SPEC)
@@ -130,6 +134,7 @@ def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeyp
                     assert data.goldens[0][0, 0] == 0
                 cases.append((name, folder / "lowered" / name / "interface.mlir", bundle, name))
         create_panel(SPEC, Path(__file__), cases, folder / "images.json")
+        assert json.loads((folder / "images.json").read_text())["facts_sha256"] == sha256_file(facts)
     check_split(public / "images.json", private / "images.json")
     from merlin.testgen.workload.saved_pytorch_workload import load_programs
 

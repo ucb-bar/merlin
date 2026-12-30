@@ -41,7 +41,7 @@ def test_only_admitted_recipe_is_used(backend):
         tile_recipe(root, design, "mxu0_matmul")
 
 
-def test_preplaced_image_cannot_bypass_recipe_admission(backend, tmp_path):
+def test_preplaced_image_cannot_bypass_facts_or_recipe_admission(backend, tmp_path, monkeypatch):
     from merlin.common.digest import sha256_file
     from merlin.compiler.interface.tiles import reference_recipe
     from merlin.oot.grading.image_panel import grade_cases
@@ -55,8 +55,20 @@ def test_preplaced_image_cannot_bypass_recipe_admission(backend, tmp_path):
     panel.write_text(json.dumps(pins))
     recipe = reference_recipe(backend.design, "mxu0_matmul")
     cases = {"product": (tmp_path / "unread.mlir", tmp_path, "product")}
-    verdict = grade_cases(backend.root, panel, backend.spec, checker, runner, tmp_path / "out",
-                          pins, cases, lambda *_: (None, {"recipe": recipe}))
+
+    def grade():
+        return grade_cases(backend.root, panel, backend.spec, checker, runner, tmp_path / "out",
+                           pins, cases, lambda *_: (None, {"recipe": recipe}))
+
+    with pytest.raises(ValueError, match="pin its RTL facts"):
+        grade()
+    facts = tmp_path / "facts.json"
+    facts.write_text("{}")
+    monkeypatch.setenv("MERLIN_RTL_FACTS", str(tmp_path))
+    monkeypatch.setattr("merlin.contracts.isa.command_binding.load_command_binding", lambda *_: object())
+    pins["facts_sha256"] = sha256_file(facts)
+    panel.write_text(json.dumps(pins))
+    verdict = grade()
     assert not verdict["passed"]
     assert "numerical contract" in verdict["cases"]["product"]["summary"]
 
