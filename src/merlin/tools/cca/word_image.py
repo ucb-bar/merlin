@@ -60,12 +60,6 @@ def _native_graph(root, binary, abi):
             or canonical_sha256(source) != manifest["request_digest"]
             or source["target_identity"] != manifest["target_identity"]):
         raise ValueError("request or single-launch execution plan differs from the manifest")
-    # Legacy v2 kernels stored input order in the physical plan.
-    if source["schema"] == "merlin.semantic_kernel.v2":
-        if source.keys() & {"input_order", "physical_extents", "boundary_layouts", "output_layouts"}:
-            raise ValueError("ambiguous legacy request layout")
-        source = dict(source, schema="merlin.semantic_kernel", input_order=[r["node"] for r in plan["inputs"]],
-                      physical_extents={}, boundary_layouts={}, output_layouts=[])
     request = KernelRequest.from_record(source)
     if ([row["node"] for row in plan["inputs"]] != [key for key, _ in request.input_storages]
             or [row["node"] for row in plan["outputs"]] != list(request.outputs)):
@@ -153,6 +147,9 @@ def _control(pc, word, machine):
 
 
 def _verify_map(word_map, physical, words, target, design):
+    from merlin.contracts.isa.stream import read_conflict, stream_rules
+
+    rules = stream_rules(design.isa)
     abi = target.spec["word_image"]
     prefix = abi["namespace"]
     count = len(words)
@@ -167,6 +164,8 @@ def _verify_map(word_map, physical, words, target, design):
     rows, slot = [], None
     for pc, (word, source, op) in enumerate(zip(words, word_map["operations"], physical["instructions"], strict=True)):
         name, fields = isa.decode(design.isa["instructions"], word)
+        if conflict := read_conflict(rules.get(name, {}), fields):
+            raise ValueError(f"{name} at word {pc}: {conflict}")
         command = target.classify(word)
         if (command is None or target.layouts[command.name].spec != name
                 or source["word_index"] != pc or source["byte_offset"] != pc * 4 or op["word_index"] != pc
@@ -194,6 +193,34 @@ def _verify_map(word_map, physical, words, target, design):
     if slot is not None:
         raise ValueError("program ends before the last control-transfer delay slot")
     return rows
+
+
+def _load_timing(design, words, rows):
+    """Check the issue distances implied by a straight-line image and its encoded delays.
+
+    This projection cannot turn an unobserved wait or a taken branch into a known issue cycle.
+    The external verifier remains responsible for physical timing.
+    """
+    from merlin.contracts.isa.setting_effects import schedule_words
+
+    ports = {mode["id"]: mode["load_port"] for mode in design.isa["instructions"] if "load_port" in mode}
+    if not ports:
+        return {}
+    if any(row["control"]["kind"] != "sequential" for row in rows[:-1]) or (
+            rows and rows[-1]["control"]["kind"] not in ("trap", "sequential")):
+        return {"load_timing": {"status": "unresolved", "reason": "requires dynamic control path"}}
+    checks = []
+    for pc, stamp in enumerate(schedule_words(design.isa, words, interlocked=True)):
+        name = stamp["instruction"]
+        if port := ports.get(name):
+            stamp["port"] = port["name"]
+            stamp["response"] = stamp["issue"] + port["writeback"]
+        if port or stamp["stalls"]:
+            checks.append({"pc": pc, **stamp})
+    return {"load_timing": {
+        "status": "requires_stalls" if any(check["stalls"] for check in checks) else "no_conflict",
+        "scope": "single_issue_with_encoded_delays_and_no_external_stalls", "checks": checks,
+    }}
 
 
 def _dma_schedule(events, buffers, abi):
@@ -296,6 +323,7 @@ def bind(lifted, target, directory, *, emitter, compile_input=None):
             "physical_program_sha256": canonical_sha256(physical), "word_map_sha256": canonical_sha256(word_map),
             "events": occurrences, "words": rows, "dma": dma, "verified_register_stream": True,
             "timing": {"provider": physical["timing_provider"], "scope": physical["timing_scope"],
+                       **_load_timing(design, image.words, rows),
                        "assumptions": physical.get("timing_assumptions", []),
                        "dram_contract": physical.get("input_dram_contract"),
                        "static_control": dict(Counter(row["control"]["kind"] for row in rows)),

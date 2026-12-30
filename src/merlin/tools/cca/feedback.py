@@ -11,10 +11,12 @@ from pathlib import Path
 from merlin import library
 from merlin.common.digest import is_sha256, sha256_bytes, sha256_file, sha256_text
 from merlin.contracts import load_design
+from merlin.contracts.views import Record
 from merlin.oot.grading.measurement import counter_scope, genuine_cycles
 from merlin.runtime.rolling import EVIDENCE, SCOPE
 from merlin.tools.cca import api, citations, compiler
 from merlin.tools.cca.analysis import analyze
+from merlin.tools.cca.outcomes import checked_cycles
 
 
 def _need(condition, reason):
@@ -210,17 +212,14 @@ def _mechanism(hint, a, b):
             "direction_observed": y["known_bytes"] < x["known_bytes"]}
 
 
-def _rtl(path, arm):
+def _rtl(path: str | Path, arm: Record) -> Record:
     data = Path(path).read_bytes()
     report = json.loads(data)
-    run = _one(report["runs"])
-    engine = run["engine_build"]
-    _need(report["elf_sha256"] == arm["elf_sha256"] and run["engine"] == "gsim"
-          and run["fidelity"] == "cycle-accurate" and run["passed"] is True and engine["pinned"] is True
-          and engine["state"] == "match" and genuine_cycles(run["timed_cycles"])
-          and is_sha256(engine["sha256"]["emulator"]), "a pinned passing RTL replay of the graded ELF")
-    return {"receipt_sha256": sha256_bytes(data), "emulator": engine["sha256"]["emulator"],
-            "call_cycles": run["timed_cycles"]}
+    cycles, (name, hashes) = checked_cycles(report, arm["elf_sha256"])
+    engine = report["runs"][0]["engine_build"]
+    _need(name == "gsim" and engine.get("pinned") is True and engine.get("state") == "match"
+          and is_sha256(hashes.get("emulator")), "a pinned passing RTL replay of the graded ELF")
+    return {"receipt_sha256": sha256_bytes(data), "emulator": hashes["emulator"], "call_cycles": cycles}
 
 
 def qualify(*, analysis, broker_log, citation, candidate, before, before_grade, after, after_grade, target, facts,

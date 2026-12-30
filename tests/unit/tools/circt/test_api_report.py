@@ -48,7 +48,7 @@ def test_configured_extract_accepts_explicit_hw_and_declared_commands(tmp_path, 
 def test_configured_hw_wins_over_a_previous_firrtl_run(tmp_path, monkeypatch):
     design = tmp_path / "test_accel"
     design.mkdir()
-    (design / "config.py").write_text('CIRCT = {"name":"accel","top":"Top","env_target":"test_legacy"}')
+    (design / "config.py").write_text('CIRCT = {"name":"accel","top":"Top","env_target":"test_previous"}')
     facts = tmp_path / "facts"
     facts.mkdir()
     fir = tmp_path / "old.fir"
@@ -56,7 +56,7 @@ def test_configured_hw_wins_over_a_previous_firrtl_run(tmp_path, monkeypatch):
     FactSet("accel", "Top", {"firrtl": {"path": str(fir)}}).write(facts / "facts.json")
     hw = tmp_path / "current.generic.mlir"
     hw.touch()
-    monkeypatch.setenv("MERLIN_TEST_LEGACY_FACTS", str(facts))
+    monkeypatch.setenv("MERLIN_TEST_PREVIOUS_FACTS", str(facts))
     monkeypatch.setenv("MERLIN_TEST_ACCEL_GENERIC_HW", str(hw))
 
     options = extraction_options("test_accel", design=design)

@@ -63,6 +63,11 @@ def test_branch_slot_and_stalls_are_checked_against_words():
         with pytest.raises(ValueError, match=f"word {row}"):
             atlas._verify_map(word_map, physical, words, target, design)
         entries[row][key] -= 1
+
+    # A word can be encodable but impossible to issue even with interlocks.
+    words[2] = isa.encode(catalog, "VADD_BF16", {"destination": 0, "lhs": 12, "rhs": 44})
+    with pytest.raises(ValueError, match="VADD_BF16 at word 2: .*read bank 12"):
+        atlas._verify_map(word_map, physical, words, target, design)
     physical["timing_state"] = "untimed"
     with pytest.raises(ValueError, match="timed"):
         atlas._verify_map(word_map, physical, words, target, design)
@@ -100,3 +105,37 @@ def test_raw_register_edges_do_not_prove_completion_or_cross_a_clobber():
     assert result["timing"] == "unverified" and result["limitations"]["unresolved_register_reads"] == 2
     hazard, = result["reader_bypasses"]
     assert (hazard["readers"], hazard["writer"]) == ([3], 4)
+
+
+def test_completion_obligations_distinguish_issue_from_observed_writes():
+    from merlin.testgen.qualification.resources import describe
+
+    resources = describe(load_design(DESIGN))
+    spec = {"names": {"column": "VREDSUM_BF16"}, "semantics": resources}
+    events = [{"seq": i, "name": name, "effects": {"local_reads": [], "local_writes": []}}
+              for i, name in enumerate(("column", "VEXP", "VEXP2", "VADD_BF16"))]
+    r = register_dependencies({"target": {"spec": spec}, "events": events})["completion"]
+    col = r["instructions"]["VREDSUM_BF16"]
+    assert col["responses"] == [128] and col["writes"] == [64] and col["first"] == 0
+    assert r["observed_writebacks"] is None and r["row_ports"]["banks"] == 32
+    assert r["required_releases_between_adjacent_pool_issues"] == {"shared_logic": 1, "insufficient_slots": 1}
+    assert [(row["prior"], row["issue"]) for row in r["examples"]] == [(1, 2), (2, 3)]
+
+
+def test_load_projection_uses_encoded_gaps_and_abstains_at_branches():
+    design = load_design(DESIGN)
+    rows = [{"control": {"kind": "sequential"}} for _ in range(3)]
+
+    def timing(gap):
+        commands = [("SELD", dict(scale_register=1, rs1=0, immediate=0)), ("DELAY", dict(cycles=gap)),
+                    ("ADDI", dict(rd=3, rs1=0, immediate=1))]
+        words = [isa.encode(design.isa["instructions"], *item) for item in commands]
+        return atlas._load_timing(design, words, rows)["load_timing"]
+
+    assert timing(0)["status"] == timing(2)["status"] == "no_conflict"
+    assert timing(1)["checks"] == [
+        dict(pc=0, instruction="SELD", port="scalar", issue=0, response=3, stalls=0),
+        dict(pc=2, instruction="ADDI", issue=4, stalls=1),
+    ]
+    rows[1]["control"]["kind"] = "conditional_direct"
+    assert timing(1)["status"] == "unresolved"

@@ -19,10 +19,14 @@ from merlin.compiler.lower.checks import check_schedules
 from merlin.compiler.target.systolic.dense.products import resolve
 
 
-def _project(schedule, machine, limit, *, bank_rows=None):
+def _project(schedule, design, limit, *, bank_rows=None):
+    from .read_traffic import ReadTraffic, shared_rule
     from .schedule import band_sequence
     from .inverse import traversal
 
+    machine = resolve(design)
+    rule = shared_rule(design.software["transfers"])
+    traffic = ReadTraffic(rule) if rule else None
     trace = Products()
     owners, sums = {}, {}
     positions, points = {}, []
@@ -62,6 +66,8 @@ def _project(schedule, machine, limit, *, bank_rows=None):
             for i in range(op["rows"]):
                 lo = pointer.offset + i * stride
                 views[tensor.name].add((lo, lo + width))
+                if traffic and tensor.access == "read":
+                    traffic.add(tensor.name, lo, width, prefix=first is None)
         if name in ("lhs_load", "weight_load"):
             trace.load(index)
             lanes = machine.tile[1 if name == "lhs_load" else 2]
@@ -134,6 +140,7 @@ def _project(schedule, machine, limit, *, bank_rows=None):
         "products": trace.summary(),
         "product_order": traversal(points, ["m", "k", "n"]),
         "by_tensor": dict(transfers),
+        **({"read_traffic": traffic.describe()} if traffic else {}),
         "first_compute": first,
         "dependencies": {"counts": dict(edges), "examples": examples},
     }
@@ -167,7 +174,7 @@ def inspect(
     from merlin.compiler.target.systolic.dense.weight_staging import geometry
 
     layout = geometry(design)
-    plan = _project(schedule, resolve(design), max_events, bank_rows=layout[1] if layout else None)
+    plan = _project(schedule, design, max_events, bank_rows=layout[1] if layout else None)
     result = {
         "schema": "merlin.cca_counted.v1",
         "scope": "checked_command_ir",

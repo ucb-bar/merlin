@@ -1,7 +1,4 @@
-"""Read generic CIRCT HW IR into modules, ports and instances, keeping every op's source location.
-
-Generic parsing with xDSL follows merlin@2451b813:src/merlin/target/rtl/hw/graph.py.
-"""
+"""Read generic CIRCT HW IR into modules, ports and instances, keeping every op's source location."""
 
 from __future__ import annotations
 

@@ -13,7 +13,8 @@ def register_dependencies(lifted):
     """
     compiler = lifted.get("compiler", {})
     checked = compiler.get("verified_register_stream", False)
-    storage = (lifted.get("target", {}).get("spec") or {}).get("register_storage", {})
+    spec = lifted.get("target", {}).get("spec") or {}
+    storage = spec.get("register_storage", {})
     excluded = set(storage.get("excluded", ()))
     ranges = storage.get("scalar_writable", {})
     # A scalar CSR write can change a scale without issuing a command. Only
@@ -70,7 +71,44 @@ def register_dependencies(lifted):
                 readers.pop(key, None)
     return {"scope": "architectural_issue_order", "timing": compiler["timing"]["provider"] if checked else "unverified",
             "excluded_register_files": sorted(hidden), "resolved_reads": dict(counts), "examples": dict(evidence),
-            "limitations": dict(gaps), "reader_bypasses": bypasses}
+            "limitations": dict(gaps), "reader_bypasses": bypasses,
+            **completion_requirements(spec, lifted["events"])}
+
+
+def completion_requirements(spec, events):
+    """Name required prior releases. Architectural issue order cannot observe their cycles."""
+    sem = spec.get("semantics", {})
+    claims = sem.get("completion", {})
+    if not claims:
+        return {}
+    counts, pairs = Counter(), Counter()
+    first, previous, examples = {}, {}, []
+    for event in events:
+        name = spec.get("names", {}).get(event["name"], event["name"])
+        claim = claims.get(name)
+        if not claim:
+            continue
+        seq, pool = event["seq"], claim["pool"]
+        counts[name] += 1
+        first.setdefault(name, seq)
+        if pool in previous:
+            origin, old = previous[pool]
+            reason = None
+            if old["logic"] == claim["logic"]:
+                reason = "shared_logic"
+            elif old["slots"] + claim["slots"] > claim["capacity"]:
+                reason = "insufficient_slots"
+            if reason:
+                pairs[reason] += 1
+                if len(examples) < 16:
+                    examples.append({"pool": pool, "prior": origin, "issue": seq, "reason": reason})
+        previous[pool] = seq, claim
+    return {"completion": {
+        "scope": "required_by_declaration", "observed_writebacks": None,
+        "instructions": {name: {"issued": n, "first": first[name], **claims[name]} for name, n in counts.items()},
+        "required_releases_between_adjacent_pool_issues": dict(pairs), "examples": examples,
+        "row_ports": sem.get("row_ports"),
+    }}
 
 
 def compare_schedules(a, b):

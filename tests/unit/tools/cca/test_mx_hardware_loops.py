@@ -17,9 +17,14 @@ import pytest
 
 from merlin.contracts.io import load_design
 from merlin.contracts.isa.command_binding import binding_document
-from merlin.tools.cca.command_effects import command_effects
+from merlin.contracts.isa.command_effects import command_effects
 from merlin.tools.cca.effects import LocalMemory, constants, footprints
-from merlin.tools.cca.lifting import _bank_names, _hardware_loops, _loop_env, _spec_layout
+from merlin.tools.cca.lifting import (
+    _bank_names,
+    _hardware_loops,
+    _loop_env,
+    _spec_layout,
+)
 from tests.assertions import raises
 
 MX = Path(__file__).resolve().parents[4] / "examples" / "designs" / "mx_gemmini"
@@ -53,6 +58,15 @@ def test_requant_tiles_report_rows_and_scales_with_partial_scope(mx):
         "scales [group][row]", 2, 64, 64,
     )
     assert "exceeds storage depth" in command.evaluate(env | {"dst": 16383}, set(), None, scale)["unknown"]
+    narrow = env | {"m": 8, "n": 128}
+    assert command.evaluate(narrow, set(), None, scale)["local_writes"][0]["rows"] == [128, 192]
+    for packed in (0, 1):
+        sparse = command.evaluate(narrow | {"tiled": 1, "fp4": packed}, set(), None, scale)
+        assert [w["rows"] for w in sparse["local_writes"]] == [
+            [row, row + (4 if packed else 8)] for row in range(128, 256, 16)
+        ]
+    for change in ({"n": 64}, {"m": 4, "n": 256}):
+        assert "unknown" in command.evaluate(narrow | change, set(), None, scale)
     for mode in ({"fp4": 1}, {"fp6": 1, "lut": 1}):
         for tiled in (0, 1):
             packed = command.evaluate(env | mode | {"tiled": tiled}, set(), None, scale)

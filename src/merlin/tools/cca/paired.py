@@ -1,4 +1,4 @@
-"""Publish paired evidence only through the selected specification."""
+"""Check a before-and-after pair of compilations of one program and record what the optimization changed."""
 import json
 from pathlib import Path
 

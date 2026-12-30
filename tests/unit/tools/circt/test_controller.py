@@ -19,6 +19,10 @@ def test_renamed_stream_and_unresolved_refusals():
     record = dict(status=dict(reason="returned from the entry", assumptions=[], truncated=False, commands=1),
                   events=[dict(pc=64, operands=operands)], sites=[dict(pc=64, word="0x0520")])
     assert _inputs(record, PINS) == [[5, 6, 7]]
+    with pytest.raises(ValueError, match="complete"):
+        _inputs({**record, "status": {**record["status"], "external_calls": {"helper": 1}}}, PINS)
+    with pytest.raises(ValueError, match="ambiguous"):
+        _inputs({**record, "sites": record["sites"] * 2}, PINS)
     operands["left"]["value"] = None
     with pytest.raises(ValueError, match="payload"):
         _inputs(record, PINS)

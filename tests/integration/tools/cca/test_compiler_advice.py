@@ -1,4 +1,4 @@
-"""Replay a pinned seed, development candidate and same-shape Figure 10 expert."""
+"""Replay a pinned seed, development candidate and same-shape expert."""
 
 import json
 import os
@@ -14,10 +14,10 @@ def experiment():
     root = os.getenv("MERLIN_CCA_ADVICE_ROOT")
     facts = os.getenv("MERLIN_GEMMINI_FACTS")
     if not root or not facts:
-        pytest.skip("set MERLIN_CCA_ADVICE_ROOT and MERLIN_GEMMINI_FACTS for retained dense grades")
+        pytest.skip("set MERLIN_CCA_ADVICE_ROOT to a directory of saved dense grade verdicts with bank/catalog.json and MERLIN_GEMMINI_FACTS to the Gemmini CIRCT facts")
     target = Path(__file__).resolve().parents[4] / "examples/designs/gemmini/spec"
     return Path(root), dict(target=target, facts=Path(facts), expert_catalog=Path(root) / "bank/catalog.json",
-                            expert_id="paper")
+                            expert_id="reference")
 
 
 def test_development_seed_refusal_and_checked_alternative(experiment, tmp_path):
@@ -67,7 +67,7 @@ def test_development_seed_refusal_and_checked_alternative(experiment, tmp_path):
 
 def test_matched_expert_only_on_bound_workload(experiment, tmp_path):
     root, inputs = experiment
-    grade = json.loads((root / "figure10/seed/verdict.json").read_bytes())
+    grade = json.loads((root / "single-shape/seed/verdict.json").read_bytes())
     case = "matmul:16x2048x2048"
     seed = advice.diagnose(grade=grade, case=case, out=tmp_path / "seed", admission=False, **inputs)
     assert seed["expert"]["scope"] == "matched_workload"

@@ -4,8 +4,6 @@
 keeps the Chisel ``@[file line:col]`` locators as MLIR locations. ``circt-opt`` then prints the
 generic form with every location inline, which is the only form ``ir.py`` reads. Only the top
 module and the modules it instantiates are kept.
-
-Adapted from merlin@2451b813:src/merlin/target/rtl/extraction/{source_selection,extract_module}.py.
 """
 
 from __future__ import annotations

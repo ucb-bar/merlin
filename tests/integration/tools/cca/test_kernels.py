@@ -41,7 +41,7 @@ def test_cca_binds_the_placed_schedule_and_generated_isa_to_the_object(tmp_path)
         for tool in ("mlir-opt", "mlir-translate", "clang"):
             llvm_tool(tool)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     spec = DESIGNS / "gemmini" / "spec"
     repo, build = tmp_path / "oot", tmp_path / "compile"
     scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["commands", "isa"],

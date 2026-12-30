@@ -517,7 +517,7 @@ def query(*, expert_catalog, expert_id, facet="schedule", offset=0, limit=5, con
             if len(json.dumps(item)) > 2048:
                 item = {"status":"oversized_record"}
         page.append({"index": i, "record_sha256": canonical_sha256(row), "excerpt": item})
-    return {"schema": "merlin.cca_query.v1", "expert_id": expert_id, "catalog_sha256": digest,
+    return {"schema": "merlin.cca_query", "expert_id": expert_id, "catalog_sha256": digest,
             "analysis_sha256": selected["analysis_sha256"], "program_sha256": selected["program_sha256"],
             "path_complete": record["path"]["complete"], "basis": record["path"].get("basis", "unestablished"),
             "facet": facet, "available_records": len(rows), "records": page}

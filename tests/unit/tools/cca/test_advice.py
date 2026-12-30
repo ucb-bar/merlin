@@ -43,7 +43,7 @@ def test_probe_changed_coverage_never_earns_a_reduction():
 def test_expert_rejects_ambiguous_execution_and_distinguishes_scopes():
     contract = dict(operation="matmul", readout="full")
     checked = dict(target="gemmini", contract=contract)
-    row = dict(id="paper", analysis_sha256="a", program_sha256="b")
+    row = dict(id="reference", analysis_sha256="a", program_sha256="b")
     ref = dict(path=dict(complete=True, basis="scalar_interpretation"), target="gemmini",
                schedule=dict(first_compute={"loads": 1}, coverage=dict(unknown_operands=0)))
 
@@ -88,7 +88,7 @@ def test_automatic_brief_uses_public_audited_measurement_and_seed_focus(tmp_path
     state = SimpleNamespace(seed={"verdict": verdict(0)}, rounds=rounds)
     ctx = SimpleNamespace(config=cfg, state=state, run_dir=tmp_path)
     calls = []
-    monkeypatch.setattr(api, "expert_ids", lambda _: ["paper"])
+    monkeypatch.setattr(api, "expert_ids", lambda _: ["reference"])
     monkeypatch.setattr(advice, "focus", lambda seed, *_: f"case-{seed['index']}")
     monkeypatch.setattr(advice, "diagnose", lambda **kw: calls.append(kw) or {})
     monkeypatch.setattr(advice, "render", lambda _: "brief")

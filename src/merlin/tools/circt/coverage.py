@@ -42,10 +42,10 @@ def rtl_coverage(
     candidates = []
     for fact in rtl.of_kind("storage"):
         value = fact.value
-        if not value["authored"]:
-            continue
         name = checked_memories.get(fact.id)
         resource_name = checked_resources.get(fact.id)
+        if not value["authored"] and name is None and resource_name is None:
+            continue
         observation = {key: value[key] for key in (
             "total_bytes", "width", "depth", "instances", "banks", "slices",
             "mask_bits", "read_latency", "write_latency", "ports_per_bank",
@@ -72,6 +72,7 @@ def rtl_coverage(
             "fact": fact.id,
             "kind": fact.kind,
             "comparison": comparison,
+            "source_resolved": value["authored"],
             "value": observation,
             "spec": spec,
             "locations": sorted({str(ref) for evidence in fact.evidence for ref in evidence.rtl}),

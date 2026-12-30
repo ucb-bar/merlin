@@ -223,17 +223,28 @@ class Lifetimes:
         self.reads = Counter()
         self.examples = []
         self.ends = Counter()
+        self.parts = {}
+
+    def split(self, row):
+        """Several writer intervals may occupy one physical row at the same time."""
+        self.parts.setdefault(row, [])
+
+    def _count(self, memory, first, last):
+        self.delta[memory, first] += 1
+        self.delta[memory, last + 1] -= 1
 
     def finish(self, key, overwrite):
         if key not in self.last:
             return
         first, last = self.last.pop(key)
-        memory, row = key
+        memory, row = key[:2]
         if first == last:
             self.ends[memory] += 1
             return
-        self.delta[memory, first] += 1
-        self.delta[memory, last + 1] -= 1
+        if (memory, row) in self.parts:
+            self.parts[memory, row].append((first, last))
+        else:
+            self._count(memory, first, last)
         self.reads[memory] += 1
         if len(self.examples) < 16:
             if (
@@ -257,6 +268,18 @@ class Lifetimes:
     def clear(self):
         for key in list(self.last):
             self.finish(key, None)
+        for (memory, _), intervals in self.parts.items():
+            if not intervals:
+                continue
+            intervals.sort()
+            first, last = intervals[0]
+            for a, b in intervals[1:]:
+                if a > last:
+                    self._count(memory, first, last)
+                    first = a
+                last = max(last, b)
+            self._count(memory, first, last)
+        self.parts.clear()
 
     def report(self):
         self.clear()

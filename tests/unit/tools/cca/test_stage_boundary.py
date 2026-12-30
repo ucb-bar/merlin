@@ -109,7 +109,7 @@ def test_vector_evidence_requires_unique_observed_case():
     assert not list(vectors(spec, [event]))
 
 
-def test_bundled_designs_have_no_legacy_analysis_providers():
+def test_bundled_designs_have_no_separate_analysis_providers():
     from pathlib import Path
 
     designs = Path(__file__).resolve().parents[4] / "examples/designs"

@@ -18,6 +18,7 @@ from array import array
 from dataclasses import dataclass, field
 
 from merlin.contracts.isa.host import HostMachine as Machine
+from merlin.contracts.numerics.words import WORD_OPS
 from merlin.tools.cca import fp
 
 REG_NAMES = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
@@ -549,23 +550,27 @@ def _alu(name: str, a: int, b: int, xlen: int) -> int | None:
     mask = (1 << xlen) - 1
     if name in BITS:
         return BITS[name](lambda op, x, y: _alu(op, x, y & mask, xlen), a, b)
-    sa, sb = sext(a, xlen), sext(b, xlen)
+    if op := WORD_OPS.get(name):
+        return op.evaluate(a, b, xlen)
     if name.endswith("w"):
-        a32, b32 = a & 0xFFFFFFFF, b & 0xFFFFFFFF
-        s32a, s32b = sext(a32, 32), sext(b32, 32)
         base = name[:-1]
-        res = {"add": a32 + b32, "sub": a32 - b32, "sll": a32 << (b32 & 31), "srl": a32 >> (b32 & 31),
-               "sra": s32a >> (b32 & 31), "mul": a32 * b32,
-               "div": (int(s32a / s32b) if s32b else -1), "divu": (a32 // b32 if b32 else mask),
-               "rem": (s32a - s32b * int(s32a / s32b) if s32b else s32a), "remu": (a32 % b32 if b32 else a32)}.get(base)
-        return None if res is None else sext(res, 32) & mask
-    shift = b & (xlen - 1)
-    res = {"add": a + b, "sub": a - b, "sll": a << shift, "slt": int(sa < sb), "sltu": int(a < b), "xor": a ^ b,
-           "srl": a >> shift, "sra": sa >> shift, "or": a | b, "and": a & b, "mul": a * b,
-           "mulh": (sa * sb) >> xlen, "mulhsu": (sa * b) >> xlen, "mulhu": (a * b) >> xlen,
-           "div": (int(sa / sb) if sb else -1), "divu": (a // b if b else mask),
-           "rem": (sa - sb * int(sa / sb) if sb else sa), "remu": (a % b if b else a),
-           "min": min(sa, sb), "max": max(sa, sb), "minu": min(a, b), "maxu": max(a, b)}.get(name)
+        if base not in {"add", "sub", "sll", "srl", "sra", "mul", "div", "divu", "rem", "remu"}:
+            return None
+        value = _alu(base, a & 0xFFFFFFFF, b & 0xFFFFFFFF, 32)
+        return None if value is None else sext(value, 32) & mask
+    sa, sb = sext(a, xlen), sext(b, xlen)
+    if name in ("div", "rem"):
+        if not sb:
+            return mask if name == "div" else a
+        # Truncate toward zero without rounding a 64-bit quotient through binary64.
+        quotient = abs(sa) // abs(sb)
+        if (sa < 0) != (sb < 0):
+            quotient = -quotient
+        return (quotient if name == "div" else sa - sb * quotient) & mask
+    res = {
+        "mulh": (sa * sb) >> xlen, "mulhsu": (sa * b) >> xlen, "mulhu": (a * b) >> xlen,
+        "divu": a // b if b else mask, "remu": a % b if b else a,
+    }.get(name)
     return None if res is None else res & mask
 
 

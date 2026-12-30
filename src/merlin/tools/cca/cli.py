@@ -54,6 +54,7 @@ def _stages(args) -> int:
 
 def _program(args) -> int:
     from merlin.contracts import load_design
+
     from .placed import publish
 
     publish(args.out, args.placed, [load_design(path) for path in args.target],
@@ -74,7 +75,7 @@ def register(commands) -> None:
     p.add_argument("--no-probes", action="store_true")
     p.set_defaults(func=_program)
 
-    p = commands.add_parser("stages", help="check and index retained stages of a bound command compilation")
+    p = commands.add_parser("stages", help="check and index the stage outputs kept from one compilation")
     for key in ("phase", "lift", "compile-dir", "out"):
         p.add_argument("--" + key, required=True, type=Path)
     for key in ("program-dir", "lower-dir", "binary"):
@@ -179,7 +180,14 @@ def register(commands) -> None:
     p.add_argument("--event", type=int)
     p.set_defaults(func=lambda a: print(api.show(a.out, a.event)))
 
-    from . import calibration, panel
+    from . import calibration, forecast, panel
+    from .outcomes import DEFAULT_PARITY_BPS
+
+    p = commands.add_parser("freeze-panel", help="record pre-emission decisions for a complete panel")
+    for name in ("panel", "commands-index", "target", "facts", "out"):
+        p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--transformation", action="append", required=True, help="repeat in execution order")
+    p.set_defaults(func=forecast.run)
 
     p = commands.add_parser("screen-panel", help="screen exact command rewrites on paired public grades")
     for name in ("before", "after", "target", "out"):
@@ -187,12 +195,16 @@ def register(commands) -> None:
     p.add_argument("--transformation", required=True)
     p.add_argument("--rtl-index", type=Path, help="JSON mapping each case to before/after RTL replay paths")
     p.add_argument("--facts", type=Path, help="also retain pre-emission cost features for calibration")
+    p.add_argument("--forecast", type=Path, help="pre-emission decisions saved by freeze-panel")
+    p.add_argument("--forecast-sha256", help="independently retained digest printed by freeze-panel")
     p.set_defaults(func=panel.run)
 
     p = commands.add_parser("calibrate", help="qualify a static estimator on separate measured panels")
     for option in ("train", "validate"):
         p.add_argument("--" + option, type=Path, action="append", required=True)
     p.add_argument("--rtl", action="store_true", help="use only paired RTL labels")
+    p.add_argument("--parity-bps", type=int, default=DEFAULT_PARITY_BPS,
+                   help="inclusive speedup parity band in basis points (default 100)")
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=calibration.run)
 
@@ -202,7 +214,7 @@ def register(commands) -> None:
     p.set_defaults(func=_rolling)
 
     for name in ("image-dma", "scale-residency"):
-        p = commands.add_parser(name, help="recheck a matched target-specific pair of publications")
+        p = commands.add_parser(name, help="recheck a before-and-after pair of compilations of one program")
         for option in ("before", "after", "facts", "target", "out"):
             p.add_argument("--" + option, type=Path, required=True)
         if name == "image-dma":
@@ -221,11 +233,11 @@ def register(commands) -> None:
 
     p = commands.add_parser("graph", help="verify lexical host/device dispatch coverage of a mixed compilation")
     p.add_argument("--source", type=Path, required=True)
-    p.add_argument("--compile-dir", type=Path, help="optional mixed backend publication")
+    p.add_argument("--compile-dir", type=Path, help="directory written by a compilation with host and device code (optional)")
     p.add_argument("--design", help="design identifier for a checked compilation")
     p.add_argument("--facts", type=Path, help="probe direct convolution object entries using design RTL facts")
     p.add_argument("--probe-steps", type=int, default=48_000, help="scalar instructions per direct entry")
-    p.add_argument("--replay", type=Path, help="optional bound device lift with retained execution evidence")
+    p.add_argument("--replay", type=Path, help="lift of the device program with its recorded execution (optional)")
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=_graph)
 

@@ -49,6 +49,28 @@ def test_alternating_slots_need_overlapping_lifetimes_and_intact_reads():
     assert record["local_dependencies"]["unresolved_reads"] == 1
 
 
+def test_unresolved_read_evidence_distinguishes_coverage_from_completion():
+    from merlin.tools.cca.schedule import storage_history
+
+    first = _event(0, read=True)
+    pending = _event(1, load=True)
+    pending["effects"]["issues"] = "port"
+    narrow = _event(3, load=True, row=24)
+    narrow["effects"]["local_writes"][0]["columns"] = 2
+    unknown = _event(5, read=True, row=24)
+    del unknown["effects"]["local_reads"][0]["columns"]
+    stream = [first, pending, _event(2, read=True), narrow, _event(4, read=True, row=24), unknown]
+    stream.extend(_event(i, read=True, row=32) for i in range(6, 27))
+    evidence = storage_history(stream)["local_dependencies"]
+    assert evidence["unresolved_reads"] == 25 and not evidence["producer_read_pairs"]
+    examples = evidence["unresolved_examples"]
+    assert len(examples) == 16
+    assert [(item["consumer"], item["reason"]) for item in examples[:4]] == [
+        (0, "missing_producer"), (2, "completion_unproved"), (4, "width_unproved"), (5, "unknown_footprint"),
+    ]
+    assert examples[2]["read"]["rows"] == [24, 28]
+
+
 def tensor(name, shape, dtype="i8", access="read", **extra):
     return dict(name=name, shape=shape, dtype=dtype, access=access, **extra)
 
@@ -296,3 +318,32 @@ def test_load_windows_distinguish_equal_band_histograms_and_bound_queries(tmp_pa
     assert not analyze(grouped)["schedule"]["load_windows"]
     del striped["target"]["spec"]["local_memories"]["banked"]["rows"]
     assert not analyze(striped)["schedule"]["load_windows"]
+
+
+def test_shifted_producers_share_one_live_row_and_require_full_coverage():
+    from merlin.tools.cca.schedule import storage_history
+
+    def write(start, width, channel=None):
+        region = dict(memory="bank", rows=[0, 1], column_start=start, columns=width)
+        return {"effects": {"local_writes": [region], "issues": channel}}
+
+    read = {"effects": {"local_reads": [dict(memory="bank", rows=[0, 1], columns=9)]}}
+    wait = {"effects": {"completes": "dma"}}
+    stream = [write(0, 3), write(3, 3, "dma"), write(6, 3), read, wait, read]
+    report = storage_history(stream)
+    deps = report["local_dependencies"]
+    assert deps["unresolved_reads"] == 1
+    assert deps["unresolved_examples"][0]["reason"] == "completion_unproved"
+    assert [(e["producer"], e["completion"], e["consumer"]) for e in deps["examples"]] == [
+        (0, None, 5), (1, 4, 5), (2, None, 5),
+    ]
+    assert report["lifetimes"]["row_versions_read"] == {"bank": 3}
+    assert report["lifetimes"]["peak_live_rows"] == {"bank": 1}
+    missing = storage_history([stream[0], stream[2], read])["local_dependencies"]
+    assert missing["unresolved_examples"][0]["reason"] == "width_unproved"
+    assert not missing["producer_read_pairs"]
+    # A partial overwrite preserves both ends, without counting the earlier writer twice.
+    split = storage_history([write(0, 9), write(3, 2), read])["local_dependencies"]
+    assert split["producer_read_pairs"] == {"bank": 2}
+    collision = storage_history([write(0, 9, "dma"), write(3, 2), wait, read])
+    assert collision["local_dependencies"]["unresolved_reads"] == 1

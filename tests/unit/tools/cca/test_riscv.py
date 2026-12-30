@@ -109,3 +109,16 @@ def test_forgotten_memory_reads_unknown_except_kept_ranges_and_later_writes():
     assert state.load(0x2000, 4)[0] == 0x13  # kept: the code
     state.store(0x1010, 1, 7, state.new_write(16, (), 7, "store"))
     assert state.load(0x1010, 1)[0] == 7
+
+
+@pytest.mark.parametrize("a,b,q,r", [
+    (2**63 - 1, 3, 3074457345618258602, 1),
+    (1 - 2**63, 3, -3074457345618258602, -1),
+    (2**63 - 1, -3, -3074457345618258602, 1),
+    (-2**63, -1, -2**63, 0),
+    (-19, 0, -1, -19),
+])
+def test_signed_division_keeps_all_integer_bits(a, b, q, r):
+    # div x3, x1, x2 and rem x4, x1, x2
+    state, _ = run([0x0220C1B3, 0x0220E233], regs={1: a, 2: b})
+    assert state.regs[3:5] == [q & RV64.mask, r & RV64.mask]
