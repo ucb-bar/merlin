@@ -8,66 +8,64 @@ from merlin.contracts.formulas import Formula, maximum, minimum, select
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.arithmetic import word_equation
 from merlin.contracts.numerics.declarations import (
-    BinaryFloat, bf16_tables, external_reduction, lane, lane_function,
+    BF16_LUT,
+    Float,
+    external_reduction,
+    lane,
+    lane_function,
 )
 from merlin.contracts.numerics.dot import NarrowDot, Vertical, direct_lanes
-from merlin.contracts.numerics.rows import ClampedExp, Normalization, TanhGELU, phase, residual_add
+from merlin.contracts.numerics.rows import (
+    ClampedExp,
+    Normalization,
+    TanhGELU,
+    phase,
+    residual_add,
+)
 from merlin.contracts.views import Numerics, Record
 
-from .config import CONFIG
+from .config import CONFIG, TILE_WIDTHS
 
-E4M3 = BinaryFloat("fp8.e4m3.raw", exponent_bits=4, fraction_bits=3, bias=7)
-FP32 = BinaryFloat("fp32.raw", exponent_bits=8, fraction_bits=23, bias=127)
-BF16 = BinaryFloat("bf16.raw", exponent_bits=8, fraction_bits=7, bias=127)
+E4M3 = Float(e=4, m=3, name="fp8.e4m3.raw")
+FP32 = Float(e=8, m=23, name="fp32.raw")
+BF16 = Float(e=8, m=7, name="bf16.raw")
 
-# Encoded BF16 constants. Clamp exp inputs at -128 to prevent wrap on masked lanes.
-EXP = ClampedExp(floor=0xc300, zero=0, one=0x3f80, max_identity=0xff80)
-GELU = TanhGELU(cubic=0x3d37, scale=0x3f4c, one=0x3f80, half=0x3f00)  # 0.044715 and sqrt(2/pi)
-NORM = Normalization(zero=0)
-# Numerical witnesses for checking a row result. The compiler chooses its implementation.
-ROW_EQUATIONS = (phase, EXP.sigmoid, EXP.silu, GELU.gelu_tanh, residual_add,
-                 NORM.rms_norm, NORM.layer_norm, EXP.softmax)
-
+SYSTOLIC = "fp8_bf16_systolic"
+TREE = "anchored_dot"
 EXPONENT = signed(32)
 
 # MXU0 admits normal operand exponents 1–15 and signed zeros, flushing subnormals. Field 15 reaches
 # ±448, and the E4M3FN NaN codes 0x7F and 0xFF stay outside. The multiplier decodes every nonzero
 # field alike (sp26-fp-units 9a0cc09 E4M3Mul.scala, under atlas-npu 0079c054), so 0x7F would multiply as 480.
-DOT = NarrowDot(operand=E4M3, accumulator=BF16, readout=FP32, max_code=0x7e, scale_bits=8,
-                pack_exponents=(-6, 7))
-MXU0_RAW_OPERAND_EXPONENT_RANGE = (1, E4M3.exponent(DOT.max_code))
-MXU0_FLUSH_SUBNORMAL_OPERANDS = True
-MXU0_PRESERVE_SIGNED_ZERO = True
-
-# VFP8PACK packs a BF16 value exactly when its exponent minus the scale lies in [-6, 7]
-# and the four fraction bits E4M3 cannot hold are zero.
-PACK_EXPONENT_RANGE = DOT.pack_exponents
-PACK_DROPPED_FRACTION_BITS = DOT.dropped
+DOT = NarrowDot(
+    operand=E4M3, accumulator=BF16, readout=FP32,
+    max_code=0x7e, scale_bits=8, pack_exponents=(-6, 7),
+)
+E8M0_ONE = BF16.bias
 E8M0_MAX_FINITE = DOT.max_scale
-# A pack scale of 2^e saturates in this range, which an E8M0 byte holds as e + 127.
-SCALE_EXPONENT_RANGE = DOT.scale_range
 # The exponent of the largest E4M3 binade. A pack that is scaled at run time takes its peak exponent less this.
-SCALED_PACK_HEADROOM = 8
+FP8_MAX_EXP = (1 << E4M3.exponent_bits) - 1
+SCALED_PACK_HEADROOM = FP8_MAX_EXP - E4M3.bias
 ABSENT = -1 << 31  # the exponent of a tile with no finite nonzero lane
 
 
 @dataclass(frozen=True)
 class AtlasMath:
-    """Instruction arithmetic for one tile."""
+    """Both engines consume E4M3 tiles and return BF16 sums.
+
+    MXU0 rounds once per processing element. MXU1 aligns all products
+    and the seed to a common exponent before integer addition.
+    """
     tile: int
 
-    @staticmethod
-    def relu_bf16(x: int) -> int:
-        return 0 if x & 0x8000 else x
+    def __post_init__(self) -> None:
+        if type(self.tile) is not int or self.tile not in TILE_WIDTHS:
+            raise ValueError("no numerical profile for this tile width")
 
-    @staticmethod
-    def exact_pack(value: int, scale: int) -> bool:
-        """BF16 values that pack exactly into the compiler's normal E4M3 range."""
-        return DOT.exact_pack(value, scale)
-
-    @staticmethod
-    def readout_fp32(value: int) -> int:
-        return DOT.widen(value)
+    @property
+    def mxu0(self) -> Record:
+        """Round the running sum at every MXU0 PE."""
+        return DOT.rounded_mac(flush_subnormals=True, signed_zero=True)
 
     @property
     def mxu1(self) -> Record:
@@ -77,22 +75,24 @@ class AtlasMath:
         the anchor is seven bits above the largest nonzero exponent. Restore
         the scale only after the last readout.
         """
-        return DOT.anchored_sum(instruction_k=self.tile, wrap_bits=32, version=47)
+        # InnerProductTreeParams and E4M3ProdFmt include the leading product bit.
+        product_bits = 2 * (1 + E4M3.fraction_bits)
+        headroom = (self.tile + 1).bit_length() + 1
+        width = product_bits + headroom + 17
+        return DOT.anchored_sum(instruction_k=self.tile, headroom_bits=headroom, wrap_bits=width, version=47)
 
-    @property
-    def policy(self) -> Record:
-        """Round the running sum at every MXU0 PE."""
-        return DOT.rounded_mac(flush_subnormals=MXU0_FLUSH_SUBNORMAL_OPERANDS, signed_zero=MXU0_PRESERVE_SIGNED_ZERO)
-
-
-# VMUL_BF16 restores the scale after the last readout. VADD_BF16 adds bias
-# in f32 after the output cast, then keeps bits 31:16. Both canonicalize
-# every NaN result, including negative NaNs, and preserve signed zeros.
-NAN = 0x7fc0
 
 Byte = Annotated[Formula, unsigned(8)]
 Word = Annotated[Formula, unsigned(16)]
 Exponent = Annotated[Formula, EXPONENT]
+
+
+# Magnitudes exclude the sign. The exponent field of all ones marks BF16 specials.
+BF16_SPECIAL = (1 << BF16.exponent_bits) - 1
+BF16_UNIT = 1 << BF16.fraction_bits
+BF16_INFINITY = BF16_SPECIAL * BF16_UNIT
+BF16_MAX_FINITE = BF16_INFINITY - 1
+FP8_UNIT = 1 << E4M3.fraction_bits
 
 
 @word_equation
@@ -100,17 +100,27 @@ def relu(x: Word) -> Word:
     return select(x >= 0x8000, 0, x)
 
 
-def _pack(x: Formula, scale: Formula, keep_480: bool = False) -> Formula:
+def _pack(x: Formula, scale: Formula, *, keep_480: bool = False) -> Formula:
     """Round BF16 to E4M3, ties to even. Flush underflow and clamp overflow."""
-    exponent, fraction = BF16.exponent(x), BF16.fraction(x)
+    exponent = BF16.exponent(x)
     rounded = BF16.round_significand(x, E4M3, rounding="rne")
-    packed = exponent - scale + (rounded == 1 << (E4M3.fraction_bits + 1)) + E4M3.bias
-    nan = (exponent == 255) & (fraction != 0)
-    underflow = (exponent != 255) & (packed < 1)
-    finite = packed * (1 << E4M3.fraction_bits) | E4M3.fraction(rounded)
-    finite = select(packed > 15, DOT.max_code, finite) if keep_480 else minimum(finite, DOT.max_code)
-    code = select(exponent == 255, DOT.max_code, finite)
-    return select((exponent == 0) | nan | underflow, 0, (x >> 8 & 128) | code)
+    carry = rounded == 2 * FP8_UNIT
+    biased = exponent - scale + carry + E4M3.bias
+    code = biased * FP8_UNIT | E4M3.fraction(rounded)
+
+    # Narrowing keeps the top binade intact. Packing also clamps its last code.
+    if keep_480:
+        finite = select(biased > FP8_MAX_EXP, DOT.max_code, code)
+    else:
+        finite = minimum(code, DOT.max_code)
+
+    special = exponent == BF16_SPECIAL
+    nan = special & (BF16.fraction(x) != 0)
+    underflow = (exponent != BF16_SPECIAL) & (biased < 1)
+    zero = (exponent == 0) | nan | underflow
+    sign = (x >> 8) & 0x80
+    magnitude = select(special, DOT.max_code, finite)
+    return select(zero, 0, sign | magnitude)
 
 
 @word_equation
@@ -125,27 +135,31 @@ def narrow(x: Word, code: Byte) -> Byte:
 
 @word_equation
 def unpack(x: Byte, code: Byte) -> Word:
-    sign = (x & 128) * 256
+    sign = (x & 0x80) * 256
     exponent, fraction = E4M3.exponent(x), E4M3.fraction(x)
     biased = exponent - E4M3.bias + minimum(code, E8M0_MAX_FINITE)
-    zero = (exponent == 0) | ((exponent == 15) & (fraction == 7)) | (biased <= 0)
-    return sign | select(zero, 0, select(biased >= 255, 0x7f7f, (biased * 128) | (fraction * 16)))
+    nan = (exponent == FP8_MAX_EXP) & (fraction == FP8_UNIT - 1)
+    zero = (exponent == 0) | nan | (biased <= 0)
+    magnitude = biased * BF16_UNIT | fraction * (1 << DOT.dropped)
+    finite = select(biased >= BF16_SPECIAL, BF16_MAX_FINITE, magnitude)
+    return sign | select(zero, 0, finite)
 
 
 @word_equation
 def pack_scaled(x: Word, exponent: Exponent) -> Byte:
-    low, high = SCALE_EXPONENT_RANGE
-    return _pack(x, minimum(maximum(exponent, low), high) + 127)
+    low, high = DOT.scale_range
+    return _pack(x, minimum(maximum(exponent, low), high) + BF16.bias)
 
 
 @word_equation
 def exponent(x: Word) -> Exponent:
     """Find the leading one. Ignore zero, infinity and NaN in maximum reductions."""
-    magnitude, field = x & 32767, BF16.exponent(x)
-    leading = field + 7
-    for bit in range(7, 0, -1):
+    magnitude, field = x & 0x7fff, BF16.exponent(x)
+    leading = field + BF16.fraction_bits
+    for bit in range(BF16.fraction_bits, 0, -1):
         leading = select(magnitude < 1 << bit, bit, leading)
-    return select((field == 255) | (magnitude == 0), ABSENT, leading - (134 + SCALED_PACK_HEADROOM))
+    bias = BF16.bias + BF16.fraction_bits + SCALED_PACK_HEADROOM
+    return select((field == BF16_SPECIAL) | (magnitude == 0), ABSENT, leading - bias)
 
 
 @word_equation
@@ -154,18 +168,22 @@ def power(left: Exponent, right: Exponent) -> Word:
     a = select(left == ABSENT, 0, left)
     b = select(right == ABSENT, 0, right)
     total = ((a + b + (1 << 31)) & 0xffffffff) - (1 << 31)
-    word = select(total < (Formula.constant(0) - 133), 0, (total + 127) * 128)
-    for bit in range(7):
-        word = select(total == (Formula.constant(0) - (133 - bit)), 1 << bit, word)
-    return select(total > 127, 0x7f80, word)
+    # The least subnormal is 2^-133. Each higher subnormal moves its one bit left.
+    depth = BF16.bias + BF16.fraction_bits - 1
+    zero = Formula.constant(0)
+    word = select(total < zero - depth, 0, (total + BF16.bias) * BF16_UNIT)
+    for bit in range(BF16.fraction_bits):
+        word = select(total == zero - (depth - bit), 1 << bit, word)
+    return select(total > BF16.bias, BF16_INFINITY, word)
 
 
 FUNCTIONS = {row["name"]: row for row in (relu, pack, pack_scaled, exponent, power, narrow, unpack)}
 
 
-# Penguin rtl-math 6184baa. The square and square-root tables give the same
-# word for both signs of every input, including negative zero and NaN words.
-TABLES = bf16_tables(
+# Penguin rtl-math 6184baa. Each reference records final outputs for all BF16 inputs.
+# Square and sqrt ignore the sign even for zero and NaN. Inside the VPU the
+# Q1.16 coefficients have just 32 entries for exp and 128 each for reciprocal and sqrt.
+TABLES = BF16_LUT.references(
     sign_insensitive=("square", "sqrt"),
     exp="2a7c2926e33679d733be4da69c15e9bdd790c9399dcefdbfaa4bc5059a34b59c",
     reciprocal="c61286dc1754fcd6be2cb578042df5162395050ae300f064206863060e2c0109",
@@ -179,6 +197,10 @@ TABLES = bf16_tables(
     log2="0a375259239eacf82dfb86f7ff3ecd258e6ac41402adacfe28347dbb4aea7a6a",
 )
 
+# VMUL_BF16 restores the scale after the last readout. VADD_BF16 adds bias
+# in FP32 after the output cast, then keeps bits 31:16. Both canonicalize
+# every NaN result, including negative NaNs, and preserve signed zeros.
+NAN = 0x7fc0
 ELEMENTWISE = dict(
     relu=lane_function("clear_negative_bf16", "relu", "result"),
     pack_fp8=lane_function("scaled_e4m3_rne", "pack", "operand"),
@@ -212,8 +234,13 @@ DIRECT = direct_lanes(
 )
 
 
-SYSTOLIC = "fp8_bf16_systolic"
-TREE = "anchored_dot"
+# Encoded BF16 constants. Clamp exp inputs at -128 to prevent wrap on masked lanes.
+EXP = ClampedExp(floor=0xc300, zero=0, one=0x3f80, max_identity=0xff80)
+GELU = TanhGELU(cubic=0x3d37, scale=0x3f4c, one=0x3f80, half=0x3f00)  # 0.044715 and sqrt(2/pi)
+NORM = Normalization(zero=0)
+# Numerical witnesses for checking a row result. The compiler chooses its implementation.
+ROW_EQUATIONS = (phase, EXP.sigmoid, EXP.silu, GELU.gelu_tanh, residual_add,
+                 NORM.rms_norm, NORM.layer_norm, EXP.softmax)
 
 
 def numerics(tile: int = CONFIG.tile) -> Numerics:
@@ -231,7 +258,7 @@ def numerics(tile: int = CONFIG.tile) -> Numerics:
             TREE: external_reduction(
                 policy=math.mxu1, unsupported="Uses the anchored instruction oracle supplied by the backend."),
         },
-        policy=math.policy,
+        policy=math.mxu0,
         elementwise=ELEMENTWISE,
         unresolved=("Other vector numerics and application quality limits are not migrated.",),
     )

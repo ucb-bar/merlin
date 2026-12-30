@@ -19,9 +19,15 @@ def test_lane_and_reduction_boundaries():
 
 
 def test_independent_codebook_with_an_alternate_grid():
-    from merlin.contracts.numerics.declarations import Codebook
+    from merlin.contracts.numerics.declarations import LUT, Codebook
 
-    layout = Codebook(8, 5, group_size=4, activation_fit="group", weight_fit="tensor", max_iterations=12)
+    table = LUT(8, 5)
+    assert (table.index_bits, table.table_bytes) == (3, 5)
+    with pytest.raises(ValueError, match="exhaustive BF16"):
+        table.references(magnitude="0" * 64)
+    with pytest.raises(ValueError, match="whole bytes"):
+        _ = LUT(4, 3).table_bytes
+    layout = table.codebook(group_size=4, activation_fit="group", weight_fit="tensor", max_iterations=12)
     assert layout.storage(16) == 20
     assert layout == Codebook.from_record(layout.record())
     for field, value in (("group_size", 3), ("entries", 7), ("weight_fit", "column"), ("max_iterations", False)):

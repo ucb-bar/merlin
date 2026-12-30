@@ -30,7 +30,7 @@ def test_unary_data_is_optional_until_evaluation_and_always_verified(tmp_path, m
 
 
 def test_sign_equivalence_is_checked_before_publication(tmp_path, monkeypatch):
-    from merlin.contracts.numerics.declarations import bf16_tables
+    from merlin.contracts.numerics.declarations import BF16_LUT
 
     cache = tmp_path / "cache"
     monkeypatch.setenv("MERLIN_NUMERICS_DIR", str(cache))
@@ -38,7 +38,7 @@ def test_sign_equivalence_is_checked_before_publication(tmp_path, monkeypatch):
     data[-1] = 1
     digest = sha256(data).hexdigest()
     (tmp_path / "source").write_bytes(data)
-    tables = bf16_tables(sign_insensitive=("magnitude",), magnitude=digest)
+    tables = BF16_LUT.references(sign_insensitive=("magnitude",), magnitude=digest)
     design = SimpleNamespace(numerics={"elementwise": tables})
     with pytest.raises(ValueError, match="sign bit"):
         import_numerics(design, tmp_path)

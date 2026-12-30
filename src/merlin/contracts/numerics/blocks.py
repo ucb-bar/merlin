@@ -65,6 +65,11 @@ Axis = Literal["rows", "columns"]
 Index = TypeVar("Index", int, Formula)
 
 
+def E8M0(*, block: int, minimum_absmax: float) -> BlockScale:
+    """Eight exponent bits, bias 127 and a reserved all-ones code."""
+    return BlockScale(elements=block, bias=127, minimum_absmax=minimum_absmax, nonfinite_code=255)
+
+
 @dataclass(frozen=True, kw_only=True)
 class PackedLayout:
     """Adjacent elements on each chosen axis share a byte, low bits first."""
@@ -145,7 +150,7 @@ class PackedFormat:
             raise ValueError("indexed operands require both native and tile layouts")
         for layout in (self.native, self.tile):
             if layout and (
-                layout.entry_bits != self.operand.bits or layout.entries != 1 << (8 // self.elements_per_byte)
+                layout.entry_bits != self.operand.bits or layout.index_bits != 8 // self.elements_per_byte
             ):
                 raise ValueError("codebook disagrees with the operand or index width")
 

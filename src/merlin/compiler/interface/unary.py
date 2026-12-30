@@ -4,7 +4,15 @@ from dataclasses import dataclass
 from functools import reduce
 
 from xdsl.dialects import arith, builtin, func, tensor
-from xdsl.dialects.builtin import AffineMapAttr, Float8E4M3FNType, TensorType, bf16, f32, i16, i32
+from xdsl.dialects.builtin import (
+    AffineMapAttr,
+    Float8E4M3FNType,
+    TensorType,
+    bf16,
+    f32,
+    i16,
+    i32,
+)
 from xdsl.dialects.linalg.attrs import IteratorTypeAttr
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir import Block, Region
@@ -14,8 +22,15 @@ from merlin.common.digest import sha256_bytes
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError
 from merlin.compiler.lower.quant.anchored import Scalar
-from merlin.contracts.numerics.elementwise import EXACT, NODES, PREDICATES, ROWS, UNARY, table_operation
-
+from merlin.contracts.numerics.declarations import BF16_LUT
+from merlin.contracts.numerics.elementwise import (
+    EXACT,
+    NODES,
+    PREDICATES,
+    ROWS,
+    UNARY,
+    table_operation,
+)
 
 SOURCES = {"transpose_e4m3": Float8E4M3FNType()}  # every other operation reads BF16
 
@@ -93,11 +108,11 @@ def emit(source, operation, *, table=None, nan=None):
         if table is not None or nan is not None and operation not in ROWS:
             raise InterfaceError("unexpected unary table or parameter")
         return _transpose(source) if operation == "transpose_e4m3" else _row(source, operation, nan)
-    if not table_operation(operation) or not isinstance(table, bytes) or len(table) != 131072:
+    if not table_operation(operation) or not isinstance(table, bytes) or len(table) != BF16_LUT.table_bytes:
         raise InterfaceError("named unary operation needs all BF16 reference words")
     block = Block(arg_types=[bf16, bf16])
     e = Scalar(block).emit
-    words = builtin.DenseIntOrFPElementsAttr(TensorType(i16, [65536]), builtin.BytesAttr(table))
+    words = builtin.DenseIntOrFPElementsAttr(TensorType(i16, [BF16_LUT.entries]), builtin.BytesAttr(table))
     data = e(arith.ConstantOp, words)
     bits = e(arith.ExtUIOp, e(arith.BitcastOp, block.args[0], i16), i32)
     index = e(arith.IndexCastOp, bits, builtin.IndexType())
@@ -130,7 +145,7 @@ def match(block, operation):
                                            else 3 * NODES if table_operation(operation) else 0))
     if table_operation(operation):
         tables = [op.value.data.data for op in graph.walk() if isinstance(op, arith.ConstantOp)
-                  and isinstance(op.value, builtin.DenseIntOrFPElementsAttr) and op.value.type.get_shape() == (65536,)]
+                  and isinstance(op.value, builtin.DenseIntOrFPElementsAttr) and op.value.type.get_shape() == (BF16_LUT.entries,)]
         if not tables:
             return match_function(block, graph, operation)
         if len(tables) == len(block.args) == 1 and same_lanes(_body(block.arg_types, operation, tables[0]), graph):

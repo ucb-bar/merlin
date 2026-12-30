@@ -16,6 +16,15 @@ def _dtype(fmt: BinaryFloat) -> str:
     return fmt.name.removesuffix(".raw")
 
 
+def _precision(fmt: BinaryFloat | tuple[int, int]) -> tuple[int, int]:
+    """The reduction record stores field widths and implies the conventional exponent bias."""
+    if isinstance(fmt, BinaryFloat):
+        if fmt.bias != (1 << (fmt.exponent_bits - 1)) - 1:
+            raise ValueError("field widths cannot represent a custom exponent bias")
+        return fmt.exponent_bits, fmt.fraction_bits
+    return fmt
+
+
 @dataclass(frozen=True)
 class Truncate:
     """Truncate the product significand, then optionally flush and clamp."""
@@ -75,6 +84,44 @@ class LaneSchedule:
                 raise ValueError("the last lane must use accumulator precision")
             prefix.extend([(exponent, fraction)] * count)
         return tuple(prefix) + (lane_bits,) * (mesh - len(prefix))
+
+
+@dataclass(frozen=True)
+class _LaneGroup:
+    placement: str
+    count: int
+    format: BinaryFloat
+
+
+def first(count: int, fmt: BinaryFloat) -> _LaneGroup:
+    return _LaneGroup("first", count, fmt)
+
+
+def next_(count: int, fmt: BinaryFloat) -> _LaneGroup:
+    return _LaneGroup("next", count, fmt)
+
+
+def remaining(fmt: BinaryFloat) -> _LaneGroup:
+    return _LaneGroup("remaining", 0, fmt)
+
+
+class LanePrecision:
+    """An ordered prefix of lane formats followed by accumulator precision."""
+
+    def __init__(self, *groups: _LaneGroup) -> None:
+        if (len(groups) < 2 or groups[0].placement != "first" or groups[-1].placement != "remaining"
+                or any(g.placement != "next" for g in groups[1:-1])):
+            raise ValueError("expected first, optional intermediate groups and remaining lanes")
+        self.prefix = tuple((g.count, *_precision(g.format)) for g in groups[:-1])
+        self.tail = groups[-1].format
+
+    def schedule(self, *meshes: int, accumulator: BinaryFloat) -> LaneSchedule:
+        if accumulator != self.tail:
+            raise ValueError("remaining lanes must use the accumulator format")
+        result = LaneSchedule(meshes, self.prefix)
+        for mesh in meshes:
+            result.expand(mesh, accumulator)
+        return result
 
 
 @dataclass(frozen=True)
@@ -192,7 +239,7 @@ class ScaledDot:
     lanes: tuple[LaneSchedule, ...]
     direct: BlockProduct
     pairs: tuple[BlockProduct, ...] = ()
-    intermediate: tuple[int, int] | None = None
+    intermediate: BinaryFloat | tuple[int, int] | None = None
     mixed_with: PackedFormat | None = None
     alternate_codecs_require: str | None = None
     conversion: Mapping[str, BlockRounding] | None = None
@@ -222,7 +269,7 @@ class ScaledDot:
             for mesh in row.meshes:
                 row.expand(mesh, self.accumulator)
         if self.intermediate is not None:
-            e, m = self.intermediate
+            e, m = _precision(self.intermediate)
             if type(e) is not int or type(m) is not int or e < 1 or m < 0 or e + m + 1 >= self.accumulator.bits:
                 raise ValueError("invalid intermediate precision")
         if self.mixed_with is not None and self.mixed_with not in self.formats:
@@ -320,7 +367,7 @@ class ScaledDot:
                     "ties to the lowest original index"
                 )
             elif self.intermediate is not None:
-                e, m = self.intermediate
+                e, m = _precision(self.intermediate)
                 policy[f"{fmt.name}_rounding"] = (
                     f"Round {output} to E{e}M{m} ties-to-even, then pack to saturating {fmt.operand.layout}"
                 )

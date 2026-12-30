@@ -157,6 +157,11 @@ def bits(value: Formula | int, low: int, width: int) -> Formula:
     return _call("bits", value, low, width)
 
 
+def popcount(value: Formula) -> Formula:
+    """Count set bits in an unsigned operand."""
+    return _call("popcount", value)
+
+
 def sext(value: Formula | int, width: int) -> Formula:
     return _call("sext", value, width)
 

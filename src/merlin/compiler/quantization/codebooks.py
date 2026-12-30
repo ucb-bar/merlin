@@ -48,6 +48,8 @@ class PairedCodebooks:
         self.block = block.BlockScaledOperand
         if (policy.get("layout") != "codes_then_e8m0_then_codebook" or policy.get("activation_pairs") != "rows"
                 or policy.get("weight_pairs") != "columns" or not 1 <= self.bits <= 8
+                or self.book.group_size != 2 or 2 * self.book.index_bits != 8 or self.book.entry_bits != self.bits
+                or self.book.activation_fit != "group" or self.book.weight_fit != "group"
                 or policy.get("codebook_bytes_per_pair", 0) != self.book.table_bytes
                 or scale["exponent_shift"] or scale["codec"] != "E8M0"):
             raise ValueError("expected paired nibble indices with unshifted scales and 16-entry codebooks")
@@ -72,7 +74,7 @@ class PairedCodebooks:
                                 iterations=self.book.max_iterations, tail=depth < k)
                            for group in samples.transpose(1, 0, 2)])
         indices = np.abs(samples[..., None] - tables[:, None, :]).argmin(-1).astype(np.uint8)
-        nibbles = indices[..., 0] | (indices[..., 1] << 4)
+        nibbles = indices[..., 0] | (indices[..., 1] << self.book.index_bits)
         payload = (nibbles.T if axis else nibbles).tobytes()
         factors = scales.movedim(axis, 0).numpy().tobytes()
         words = encode(torch.from_numpy(tables).float(), self.element).numpy().astype(np.uint8)
