@@ -1,6 +1,6 @@
 # Quantization and its effect on fusion
 
-Quantization fixes the arithmetic a compiled program must preserve, and with it which operations a dispatch may absorb. After this page you can derive a recipe from a design and explain why a narrower grid blocks a fusion.
+**Quantization** fixes the arithmetic a compiled program must preserve, and with it which operations a dispatch may absorb. After this page you can derive a recipe from a design and explain why a narrower grid blocks a fusion.
 
 ## Derive a recipe
 
@@ -29,6 +29,6 @@ merlin design capture "$spec" --mapping matmul --workload resnet50 \
   --format W4A4 --observer minmax --m2m-python "$M2M_PYTHON" --out out/resnet-w4a4
 ```
 
-`merlin design quant-section` computes the reference for one section of a model from the design, so the compiler under test never provides its own. Name the mapping you mean, because two mappings of one design can round differently ([example](conversion-of-regions-into-dispatches.md#tiles-with-their-own-arithmetic)). A passing section covers its operands only, so measure accuracy on the full workload. [Notebook 04](../../examples/tutorials/04-fusion-and-dispatches.ipynb) follows a capture through placement.
+`merlin design quant-section` computes the reference for one section of a model from the design, so the **compiler under test** never provides its own. Name the mapping you mean, because two mappings of one design can round differently ([example](conversion-of-regions-into-dispatches.md#tiles-with-their-own-arithmetic)). A passing section covers its operands only, so measure accuracy on the full workload. [Notebook 04](../../examples/tutorials/04-fusion-and-dispatches.ipynb) follows a capture through placement.
 
 Next: [Select dispatches](../06-select-dispatches/README.md)

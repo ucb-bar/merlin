@@ -2,7 +2,7 @@
 
 The [activity tables](export-the-activity-of-a-grade.md) report fractions and limits. After this page you can recompute each of them and say what it does and does not show.
 
-Throughout, C is the number of modeled cycles of one program.
+Throughout, C is the number of **modeled cycles** of one program.
 
 ## Fractions of one unit
 
@@ -18,7 +18,7 @@ For host and device work that ran at the same time, the report gives bounds on t
 
 ## The roof
 
-The roof asks how fast an ideal schedule could serve the work that was executed. With W the executed MACs, P the peak MACs per cycle of the model, B and D the bytes read from and written to DRAM, and R and S the DRAM service rates in bytes per cycle:
+The roof asks how fast an ideal schedule could serve the work that was executed. With W the executed MACs, P the peak MACs per cycle of the model, B and D the **bytes read** from and written to DRAM, and R and S the DRAM service rates in bytes per cycle:
 
 ```text
 L = max(W / P, B / R, D / S)      ideal service cycles

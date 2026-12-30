@@ -1,6 +1,6 @@
 # Check a design against hardware
 
-After this page you know how much each kind of check proves about a design, and you can generate one exact test.
+After this page you know how much each kind of check proves about a design, and you can generate one **exact test**.
 
 A design that loads agrees with itself. That says nothing about the chip. Each further step proves less than it seems to:
 

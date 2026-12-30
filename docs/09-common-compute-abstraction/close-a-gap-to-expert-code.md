@@ -1,6 +1,6 @@
 # Close a gap to expert code
 
-A [CCA](README.md) finding is a hypothesis: the expert does less of something than your compiler. After this page you can turn one into a pass and check the gain.
+A [CCA](README.md) finding is a **hypothesis**: the expert does less of something than your compiler. After this page you can turn one into a pass and check the gain.
 
 ## Find the pass
 

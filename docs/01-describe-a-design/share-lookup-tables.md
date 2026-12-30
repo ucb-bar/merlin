@@ -15,7 +15,7 @@ TILE_BOOK = replace(NATIVE_BOOK, group_size=2, activation_fit="group")
 ```
 
 The activation index groups rows and the weight index groups columns.
-The controller can transfer several tables in one request. It rounds the
+The controller can **transfer** several tables in one request. It rounds the
 request to whole beats once. These tables feed the matrix path.
 
 Atlas uses `BF16_LUT.references` to pin the complete BF16 output tables by digest in
@@ -52,7 +52,7 @@ root into reciprocal. The intermediate square root has no standalone selector.
 These are source comparisons against the bundled reference data. The
 MX immediate-row contract covers only ADDS and MULS. Both round to BF16
 with ties to even. Atlas VADD and VSUB take bits 31 through 16 of the FP32
-result (`AddSubSumVec.scala`). Its multiply rounds to nearest even.
+result (`AddSubSumVec.scala`). Its **multiply** rounds to nearest even.
 
 See [reduction order](../03-check-a-design-against-hardware/check-rounding-when-sums-are-split.md) for the generated continuation checks.
 

@@ -1,0 +1,7 @@
+{% extends "main.html" %}
+{% block htmltitle %}<title>Page not found · Merlin</title>{% endblock %}
+{% block content %}
+  <h1>Page not found</h1>
+  <p>Try the <a href="{{ 'docs/' | url }}">guide index</a>, open the
+    <a href="{{ 'docs/get-started/' | url }}">CPU quickstart</a>, or search for a command above.</p>
+{% endblock %}

@@ -1,6 +1,6 @@
 # Derive a team from a design
 
-In a team study several authors work on one compiler: a lead keeps it correct and each specialist tunes one family of programs. After this page you can let Merlin derive the specialists from a design and its public tests, and say how many of them write at once.
+In a team study several authors work on one compiler: a lead keeps it correct and each specialist tunes one family of programs. After this page you can let Merlin derive the specialists from a design and its **public tests**, and say how many of them write at once.
 
 ## What the planner reads
 
@@ -12,7 +12,7 @@ $ merlin agent workflow examples/designs/gemmini/spec
   "elementwise": ["byte_pool", "byte_sum"]
 ```
 
-This is what the design declares (output shortened). Preparation adds the public tests: which programs exist per family, their operand formats and shapes, and how often each occurs in the applications. With RTL facts it also records where the geometry of the compute array matches. A matching shape says nothing about throughput.
+This is what the design declares (output shortened). Preparation adds the public tests: which programs exist per family, their operand formats and shapes, and how often each occurs in the applications. With **RTL** facts it also records where the geometry of the compute array matches. A matching shape says nothing about throughput.
 
 ```text
 design + public tests + RTL facts

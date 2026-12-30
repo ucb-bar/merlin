@@ -1,6 +1,6 @@
 # Extend another OOT compiler
 
-When a system adds a hardware unit to a design that already has a compiler, its compiler can extend that one. After this page you can create such an extension.
+When a system adds a **hardware unit** to a design that already has a compiler, its compiler can extend that one. After this page you can create such an extension.
 
 ## Create the extension
 

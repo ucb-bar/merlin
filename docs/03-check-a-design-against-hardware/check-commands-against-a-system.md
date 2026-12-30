@@ -12,7 +12,7 @@ $ jq -c '.gateway | {status, examples}' "$OUT/system.json"
  "limit":8192,"rows":[0,8196],"store":"scratchpad"}]}
 ```
 
-The second command writes rows up to 8,196. The standalone design has 16,384 scratchpad rows, this instance 8,192. The command succeeds either way, so read `gateway.status`. A command the checker cannot resolve makes it forget the settings seen so far, and the status becomes `partial`. A clean status shows the packets stay in bounds, not that live buffers stay disjoint.
+The second command writes rows up to 8,196. The standalone design has 16,384 **scratchpad rows**, this instance 8,192. The command succeeds either way, so read `gateway.status`. A command the checker cannot resolve makes it forget the settings seen so far, and the status becomes `partial`. A clean status shows the packets stay in bounds, not that live buffers stay disjoint.
 
 ## Commands the instance lacks
 
@@ -43,7 +43,7 @@ The repositories must contain the commits pinned in the design's `provenance/sou
 
 For a shared receiver bank, [check posted writes against destination visibility](check-when-written-data-becomes-readable.md) before reusing rows.
 
-For a transfer between warps, [check arrival, publication and acquisition](check-memory-shared-between-hardware-threads.md)
+For a **transfer between warps**, [check arrival, publication and acquisition](check-memory-shared-between-hardware-threads.md)
 before treating a completed barrier as evidence of visibility.
 
 ## Replay a linked entry point

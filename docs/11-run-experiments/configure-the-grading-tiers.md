@@ -1,6 +1,6 @@
 # Configure the grading tiers
 
-A grader is a list of tiers. Each tier is a command that judges a snapshot of the author's workspace and prints a verdict. After this page you can write a tier, choose its kind and run independent tiers side by side.
+A **grader** is a list of tiers. Each tier is a command that judges a snapshot of the author's workspace and prints a verdict. After this page you can write a tier, choose its kind and run independent tiers side by side.
 
 ## A tier
 

@@ -1,6 +1,6 @@
 # Start tuning before all checks pass
 
-A compiler seldom passes every check at once. After this page you can let specialists tune the families that already work while the lead repairs the rest, and say what such early work may and may not decide.
+A compiler seldom **passes every check** at once. After this page you can let specialists tune the families that already work while the lead repairs the rest, and say what such early work may and may not decide.
 
 ## The setting
 
@@ -26,7 +26,7 @@ Each family has a list of gates it needs, `readiness` in `workflow.json` ([Deriv
 - every gate the family shares with others has passed on that same snapshot, and
 - its own gate has passed, or one public device case of its own gate has.
 
-In the last case the specialist checks that one case after each edit. The same execution gives its score, one million divided by modeled cycles, and a timing that is incomplete cannot win. A sweep that tests several families together never admits a specialist. It stays a gate for promotion.
+In the last case the specialist checks that one case after each edit. The same execution gives its score, one million divided by **modeled cycles**, and a timing that is incomplete cannot win. A sweep that tests several families together never admits a specialist. It stays a gate for promotion.
 
 The lead keeps repairing in the meantime. If only one author can run, the repair happens first and the specialists start from its settled gates.
 

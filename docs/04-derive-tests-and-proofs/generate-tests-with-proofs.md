@@ -1,6 +1,6 @@
 # Generate tests with proofs
 
-After this page you can put runnable evidence into a compiler repository: programs with inputs, expected results, regions and proofs.
+After this page you can put runnable evidence into a compiler repository: programs with inputs, **expected results**, regions and proofs.
 
 A capsule links one program to everything needed to recheck a decision about it. Merlin writes capsules into the repository of an OOT compiler as tests.
 

@@ -1,6 +1,6 @@
 # Export the activity of a grade
 
-A verdict with modeled cycles also holds what the host, the device and the memory ports did during each program. After this page you can export that as tables and know which table answers which question.
+A **verdict** with modeled cycles also holds what the host, the device and the memory ports did during each program. After this page you can export that as tables and know which table answers which question.
 
 ## Export
 
@@ -29,6 +29,6 @@ MAC stands for one multiply-accumulate.
 - `sites`, `host_sites`, `dispatches` and the `static_integer_*` columns count each recognized placement once. They say nothing about how often a site runs, or about scalar work on the host.
 - Host activity has its own columns. `host_exceeds_service` marks a program whose busiest CPU resource was reserved for longer than the largest device or memory demand would take. That is a hint to look at host work. The reservation can overlap device work, so it is not the time the host alone cost.
 
-The rates behind the roof columns belong to the timing model the engine was built with. Bandwidth of real silicon, and how many compute lanes were busy, need a [hardware counter trace](add-a-hardware-counter-trace.md).
+The rates behind the roof columns belong to the **timing model** the engine was built with. Bandwidth of real silicon, and how many compute lanes were busy, need a [hardware counter trace](add-a-hardware-counter-trace.md).
 
 Next: [Utilization and service limit formulas](utilization-and-service-limit-formulas.md)

@@ -1,6 +1,6 @@
 # Scope of the generated proofs
 
-After this page you can say what each proof in a capsule covers and reuse one for a shorter reduction.
+After this page you can say what each **proof** in a capsule covers and reuse one for a shorter reduction.
 
 | Claim | What is proved, and under which condition |
 | --- | --- |
@@ -13,7 +13,7 @@ Model accuracy, physical execution and timing are outside all four.
 
 ## A proof for a shorter reduction
 
-With operand magnitudes bounded by `A` and `W`, a dot product over `L` terms is at most `L × A × W`. For signed bytes a 16-term panel is bounded by `16 × 128² = 262,144`, inside a signed 20-bit partial sum. The bound covers every shorter prefix, so the proof for K = 64 also serves K = 15:
+With operand magnitudes bounded by `A` and `W`, a **dot product** over `L` terms is at most `L × A × W`. For signed bytes a 16-term panel is bounded by `16 × 128² = 262,144`, inside a signed 20-bit partial sum. The bound covers every shorter prefix, so the proof for K = 64 also serves K = 15:
 
 ```sh
 merlin design prove-prefix "$SPEC" --mapping matmul \

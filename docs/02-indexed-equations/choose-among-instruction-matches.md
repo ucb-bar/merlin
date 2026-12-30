@@ -1,6 +1,6 @@
 # Choose among instruction matches
 
-After this page you can read the ways the matched instructions cover a program, and pass your choice on.
+After this page you can read the ways the **matched instructions** cover a program, and pass your choice on.
 
 Matches overlap: one instruction may cover two operations that two others could cover separately. The `extraction` section of a match report lists every cover that supplies the results the program returns.
 
@@ -36,6 +36,6 @@ When an evaluator has archived two builds with their measurements, recheck the p
 merlin design qualify-dispatch "$spec" "$measurement" --out "$out/replay.json"
 ```
 
-The directory holds a baseline and a candidate build of each program with their receipts. For each side Merlin checks the receipt against the measurement identity and the workload, recomputes the binding proofs from the saved compile directory and reads the counters. Both sides must share harness, inputs and toolchain, and the timing model must be pinned. A case ends as `paired` with a cycle ratio, `identical_binary` or `refused` with a reason, and any refusal makes the command exit nonzero. No candidate code runs. The ratio compares two archived compilers. It does not show that one extracted plan caused the difference.
+The directory holds a baseline and a candidate build of each program with their receipts. For each side Merlin checks the receipt against the measurement identity and the workload, recomputes the binding proofs from the saved compile directory and reads the counters. Both sides must share harness, inputs and toolchain, and the **timing model** must be pinned. A case ends as `paired` with a cycle ratio, `identical_binary` or `refused` with a reason, and any refusal makes the command exit nonzero. No candidate code runs. The ratio compares two archived compilers. It does not show that one extracted plan caused the difference.
 
 Next: [Limits of indexed equation matching](limits-of-indexed-equation-matching.md)

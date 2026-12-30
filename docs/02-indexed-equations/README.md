@@ -1,6 +1,6 @@
 # Indexed equations
 
-After this page you can describe an instruction that computes a whole tensor.
+After this page you can describe an instruction that computes a **whole tensor**.
 
 An indexed equation states which tensor values one instruction produces: the output element at each index, as a formula over input elements. It says nothing about how the hardware gets there. [A design with one computation](../01-describe-a-design/example-design-with-one-computation.md) is the smallest complete example.
 

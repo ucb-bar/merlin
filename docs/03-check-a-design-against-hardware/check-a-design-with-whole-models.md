@@ -17,7 +17,7 @@ For the signed integer route, see [replaying projected readouts](check-binaries-
 
 The test verifies the capture's files against the authenticated bundle and
 runs the original FP32 model first. The CPU capability setting pins the
-host reduction order. A different host path can change operand bytes even
+host **reduction order**. A different host path can change operand bytes even
 when top-1 agrees.
 
 ```text
@@ -58,7 +58,7 @@ MERLIN_TEST_ROW_RTL=/path/to/EE290SimConfig/gen-collateral \
   pytest -q tests/integration/contracts/test_native_packing.py
 ```
 
-The 16-lane RTL takes two requests per output. The test alternates
+The 16-lane **RTL** takes two requests per output. The test alternates
 consecutive requests with a one-cycle gap, checks response validity
 and compares all 65,536 BF16 words at each exponent from −127 to +127.
 The signed-exponent and encoded-byte equations and an independent
@@ -77,7 +77,7 @@ calibrated TorchAO encoder already accounts for this distinction.
 A source product can span several physical calls. A physical call can
 itself launch several images. [The interval checker](../../src/merlin/verification/phase_calls.py)
 derives region inputs from first reads and outputs from downstream uses,
-including values returned to the caller. It checks the program order,
+including values returned to the caller. It checks the **program order**,
 device placement, result shapes, physical call ranges and launch counts.
 The archive represents the right operand as rows of weights. For a
 shared weight it flattens the leading input axes into rows. For batched

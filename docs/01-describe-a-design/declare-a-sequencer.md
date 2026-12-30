@@ -1,6 +1,6 @@
 # Declare a sequencer
 
-Setup commands write the loop registers. A launch tells the hardware to
+Setup commands write the **loop registers**. A launch tells the hardware to
 issue loads, products and stores using those registers.
 
 ## The launch in `isa.py`

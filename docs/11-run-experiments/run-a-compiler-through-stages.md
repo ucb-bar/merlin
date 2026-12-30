@@ -1,6 +1,6 @@
 # Run a compiler through stages
 
-A staged run carries one compiler from an easier goal to a harder one: first correct, then fast, then whole models. After this page you can read the `stages` list of a run and find what each stage left behind.
+A **staged run** carries one compiler from an easier goal to a harder one: first correct, then fast, then whole models. After this page you can read the `stages` list of a run and find what each stage left behind.
 
 ## A stage list
 

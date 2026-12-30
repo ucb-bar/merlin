@@ -1,6 +1,6 @@
 # Optimize across dispatches
 
-Some optimizations involve more than one dispatch: they keep a value on the device between two dispatches, or place a dispatch inside a loop. After this page you can find out where that is possible.
+Some optimizations involve more than one dispatch: they **keep a value on the device** between two dispatches, or place a dispatch inside a loop. After this page you can find out where that is possible.
 
 ## Connected groups
 

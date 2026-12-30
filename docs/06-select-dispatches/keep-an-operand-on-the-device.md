@@ -1,6 +1,6 @@
 # Keep an operand on the device
 
-Two tiles that follow each other often share a weight, or the second continues the sum of the first. Tile reuse asks the device to keep that value instead of loading it again. After this page you can list the legal reuse edges of a program and select some.
+Two tiles that follow each other often share a weight, or the second continues the sum of the first. **Tile reuse** asks the device to keep that value instead of loading it again. After this page you can list the legal reuse edges of a program and select some.
 
 ## Where it applies
 
@@ -10,7 +10,7 @@ Reuse works on bound tiles: products that a capture ties to a mapping of the des
 REUSE_KINDS = ("retain_weight", "retain_rounded_partial")
 ```
 
-`retain_weight` keeps the weight both tiles read. `retain_rounded_partial` keeps the rounded partial sum that the second tile continues, and is legal only when nothing else reads that sum.
+`retain_weight` keeps the weight both tiles read. `retain_rounded_partial` keeps the rounded **partial sum** that the second tile continues, and is legal only when nothing else reads that sum.
 
 ## List and select
 

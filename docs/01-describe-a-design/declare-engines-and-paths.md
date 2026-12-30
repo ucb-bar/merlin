@@ -1,6 +1,6 @@
 # Declare engines and paths
 
-After this page you can say which hardware unit can hand a value to which without going through the host.
+After this page you can say which **hardware unit** can hand a value to which without going through the host.
 
 An engine is the hardware unit that executes a group of mappings. A path says one engine can produce a value another reads directly, and one value passed that way is a handoff. Test generation uses paths to build connected probes, and [CCA](../09-common-compute-abstraction/README.md) to count the handoffs an expert binary performs.
 

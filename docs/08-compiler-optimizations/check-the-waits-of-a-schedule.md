@@ -4,7 +4,7 @@ A device works while the host goes on issuing commands, so a schedule must say w
 
 ## What a wait orders
 
-Devices offer several synchronization instructions, and they are not interchangeable. The machine model of a design declares for each one what it orders ([machine.py](../../src/merlin/compiler/schedule/machine.py)):
+Devices offer several **synchronization** instructions, and they are not interchangeable. The machine model of a design declares for each one what it orders ([machine.py](../../src/merlin/compiler/schedule/machine.py)):
 
 ```python
 SYNC_ORDERS: tuple[str, ...] = ("completion", "issue", "visibility", "arrival")
@@ -18,7 +18,7 @@ Only `completion` may stand between a producer and a consumer of its result. The
 
 A wait also declares what it covers: one unit, one memory, or everything. `require_completion` in the same file decides whether a wait covers a given launch. The wait must order completion and drain fully, on the same scope as the producer, such as the same channel, and the design must qualify the launch for these operands.
 
-A partial drain waits until a given number of transfers remain outstanding. It completes no particular transfer, so a consumer of one that remains still needs its own wait.
+A partial drain waits until a given number of **transfer**s remain outstanding. It completes no particular transfer, so a consumer of one that remains still needs its own wait.
 
 ## What the checker says
 
@@ -30,7 +30,7 @@ return f"{call.instr}: no qualified completion scope"
 f"{producer.instr}: produces token {token!r} that nothing awaits. ..."
 ```
 
-The second message appears when the RTL facts leave the scope of a completion unknown, and the proof stops there.
+The second message appears when the **RTL** facts leave the scope of a completion unknown, and the proof stops there.
 
 The checker reports a missing or wrong wait and never a redundant one, because advice to remove a wait is the one edit that can make a schedule wrong. A passing check establishes order on the device. That the host sees the final stores is a separate obligation.
 

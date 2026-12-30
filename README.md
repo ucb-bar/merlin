@@ -1,18 +1,37 @@
+<p align="center">
+  <img src="docs/assets/merlin_transparent.png" width="340" alt="Merlin (MLIR-in) — ML Compiler Infrastructure for UCB-BAR">
+</p>
+
+<p align="center">
+  <a href="https://ucb-bar.github.io/merlin/"><strong>Documentation</strong></a> ·
+  <a href="docs/get-started.md">Quickstart</a> ·
+  <a href="docs/README.md">All guides</a> ·
+  <a href="https://colab.research.google.com/github/ucb-bar/merlin/blob/main/examples/tutorials/00-placement.ipynb">Try in Colab</a> ·
+  <a href="docs/commands.md">Commands</a> ·
+  <a href="examples/tutorials/README.md">Notebooks</a>
+</p>
+
 # Merlin
 
-Merlin builds and evaluates accelerator compilers. It imports model2MLIR captures, applies shared transformations, and outlines legal regions as standard MLIR functions with placement metadata. An out-of-tree compiler lowers those calls into its target dialects and executable code. Merlin also extracts RTL facts, lifts compiled kernels, and checks compiler output against independently generated numerical references.
+Merlin helps you build and evaluate compilers for machine learning accelerators. Give it a **hardware description** and a captured model. Merlin finds the parts the accelerator can compute, outlines them as MLIR functions, and checks the results against **independent numerical references**. A separate compiler for each target turns those functions into device code. You can also [compare a design with RTL](docs/03-check-a-design-against-hardware/compare-a-design-with-elaborated-rtl.md) and [compare compiled kernels with expert code](docs/09-common-compute-abstraction/compare-a-binary-with-expert-code.md).
 
-The repository describes eleven accelerators under [examples/designs](examples/designs/README.md). [Gemmini](examples/designs/gemmini/README.md), [Atlas](examples/designs/atlas/README.md) and [MX-Gemmini](examples/designs/mx_gemmini/README.md) also declare simulators and kernel collections.
+The repository describes eleven accelerators and systems under [examples/designs](examples/designs/README.md). [Gemmini](examples/designs/gemmini/README.md), [Atlas](examples/designs/atlas/README.md) and [MX-Gemmini](examples/designs/mx_gemmini/README.md) also declare simulators and kernel collections.
 
-## Install and try it
+## Try Merlin on the CPU
 
-Use Python 3.11 or newer. From the repository root:
+[Run in Google Colab](https://colab.research.google.com/github/ucb-bar/merlin/blob/main/examples/tutorials/00-placement.ipynb) with **Runtime → Run all**, or run this from the repository root with [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```sh
-uv venv .venv
-uv pip install --python .venv/bin/python -e '.[test]'
-export PATH="$PWD/.venv/bin:$PATH"
+uv run examples/quickstart.py
+```
 
+Move a **convolution** from Gemmini to the **host CPU** and check that both placements match the original model bit for bit. The model and hardware description ship with Merlin. You need no accelerator, simulator or PyTorch installation.
+
+The [quickstart](docs/get-started.md) covers Linux, macOS, Windows through WSL, and installation with pip. [Install the CLI](docs/get-started.md#install-merlin) before following the command examples below.
+
+## Explore a hardware design
+
+```sh
 merlin design inspect examples/designs/gemmini/spec
 merlin design generate examples/designs/gemmini/spec \
   --case three_panels --out out/scratch/gemmini-three-panels
@@ -20,7 +39,9 @@ merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec
   --out out/scratch/gemmini-interface
 ```
 
-The first command validates the design. The second writes MLIR, inputs, and an exact reference result for a Gemmini matrix product. The third lowers a checked-in capture and writes the interface, placement, and numerical comparison. These examples run on the CPU.
+The first command validates the design. The second writes MLIR, inputs, and an exact reference result for a Gemmini matrix product. The third lowers a checked-in capture and writes the interface, placement, and numerical comparison. These examples run on the CPU. The [quickstart](docs/get-started.md) shows how to check the output and trace the first placement decision.
+
+## Optional toolchains
 
 To capture new models, initialize the pinned [model2MLIR submodule](https://github.com/ucb-bar/model2MLIR) with `git submodule update --init third_party/model2MLIR`. Set `MERLIN_M2M_DIR` to use a separate checkout. Native compilation and simulator replay use the toolchains declared by the target. See [lowering](docs/05-lower-a-program/README.md), [runtime](docs/10-run-programs/README.md), and [example configuration](.env.example). `merlin setup` can reuse an already configured checkout.
 
@@ -57,7 +78,11 @@ The first command lists the tools of each level. The second prints the resolved 
 
 ## Notebooks
 
-Sixteen notebooks under [examples/tutorials](examples/tutorials/README.md) walk through the compiler in order, from a PyTorch model to a program on a simulator. That page lists them and says how to install the kernels and the backend compilers they call.
+Try [placement](https://colab.research.google.com/github/ucb-bar/merlin/blob/main/examples/tutorials/00-placement.ipynb) or [compiler transformations](https://colab.research.google.com/github/ucb-bar/merlin/blob/main/examples/tutorials/06-transformations-lib.ipynb) in Google Colab on a CPU. The [notebook guide](examples/tutorials/README.md) lists all 17 notebooks, including the toolchains and inputs needed for local runs.
+
+## Documentation
+
+[Build the site locally](docs/site/README.md) or [browse the guides on GitHub](docs/README.md).
 
 ## License
 

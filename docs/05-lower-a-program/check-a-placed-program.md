@@ -4,7 +4,7 @@ Lowering checks its result twice, numerically and structurally. After this page 
 
 ## The numerical check
 
-The check phase runs the original and the placed program in a [reference interpreter](../../src/merlin/verification/reference.py) on the inputs of the bundle. It compares every output bit for bit, and every conversion to INT8 that contributes to one. No accelerator runs. The result of the [lowering example](README.md) is in `lowering.json`:
+The check phase runs the original and the placed program in a [reference interpreter](../../src/merlin/verification/reference.py) on the inputs of the bundle. It compares every output **bit for bit**, and every conversion to INT8 that contributes to one. No accelerator runs. The result of the [lowering example](README.md) is in `lowering.json`:
 
 ```json
 "check": {"transforms": [],

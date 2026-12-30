@@ -1,6 +1,6 @@
 # Calibrate service rates from measurements
 
-The [service limit](utilization-and-service-limit-formulas.md#the-service-limit) uses the rates the timing model declares. After this page you can replace them with rates that a set of development programs reached, and read the second set of columns this adds.
+The [service limit](utilization-and-service-limit-formulas.md#the-service-limit) uses the rates the **timing model** declares. After this page you can replace them with rates that a set of development programs reached, and read the second set of columns this adds.
 
 ## Add a calibration grade
 
@@ -9,7 +9,7 @@ python -m merlin.agent activity evaluation/verdict.json --out analysis \
   --calibrate-from development/verdict.json --plot
 ```
 
-The second verdict comes from a development grade with the same timing model. For each stream, Merlin takes the rate per cycle that every program of that grade reached over its whole window and keeps the 95th percentile (nearest rank). A stream needs positive rates from at least five different executables, and the compute stream must be among them.
+The second **verdict** comes from a development grade with the same timing model. For each stream, Merlin takes the rate per cycle that every program of that grade reached over its whole window and keeps the 95th percentile (nearest rank). A stream needs positive rates from at least five different executables, and the compute stream must be among them.
 
 ## What is refused
 

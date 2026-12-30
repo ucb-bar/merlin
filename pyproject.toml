@@ -59,7 +59,7 @@ zstd = ["zstandard; python_version < '3.14'"]
 
 [project.urls]
 Repository = "https://github.com/ucb-bar/merlin"
-Documentation = "https://github.com/ucb-bar/merlin/tree/main/docs"
+Documentation = "https://ucb-bar.github.io/merlin/"
 
 [project.scripts]
 merlin = "merlin.cli:main"

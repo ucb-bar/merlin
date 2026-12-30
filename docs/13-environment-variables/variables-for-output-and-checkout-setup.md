@@ -1,6 +1,6 @@
 # Variables for output and checkout setup
 
-These variables say where a checkout writes and how `merlin setup` prepares one. After this page you can move the output of a checkout and set up a second checkout that reuses the first.
+These variables say where a checkout writes and how **`merlin setup`** prepares one. After this page you can move the output of a checkout and set up a second checkout that reuses the first.
 
 ## Where Merlin writes
 

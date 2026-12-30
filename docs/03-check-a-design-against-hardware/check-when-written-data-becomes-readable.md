@@ -3,7 +3,7 @@
 A command can return when a bank accepts the last row. A reader can still
 see the old value while that row waits to leave the queue. In a system
 with one non-bypassing FIFO per contiguous bank, declare the queue alongside
-the shared store in [sys.py](../../examples/designs/radiance/spec/sys.py).
+the **shared store** in [sys.py](../../examples/designs/radiance/spec/sys.py).
 
 ```python
 shared_store="scratchpad",

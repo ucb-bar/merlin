@@ -1,6 +1,6 @@
 # Check consecutive starts of a sequencer
 
-A configuration slot selects latched parameters. A stage can have a separate
+A **configuration slot** selects latched parameters. A stage can have a separate
 position in a row store. To check operand retention across launches, inspect
 both. Two different configuration slots can select the same rows.
 
@@ -30,7 +30,7 @@ The [ISA replay](../../src/merlin/contracts/isa/transitions.py) and
 [CCA lift](../../src/merlin/tools/cca/lifting.py) report the base before each
 launch. In CCA, look at `hardware_loop_launches[].rotation`. The report
 describes positions conditional on execution from reset. A base for an
-inactive stage does not establish a transfer. Equal bases alone establish
+inactive stage does not establish a **transfer**. Equal bases alone establish
 neither a shared value nor completion.
 
 ## Exercise it

@@ -11,7 +11,7 @@ FP32 = Float(e=8, m=23, name="fp32.raw")
 BF16 = Float(e=8, m=7, name="bf16.raw")
 ```
 
-The systolic array rounds a running sum after each multiply-add. The tree
+The systolic array rounds a running sum after each **multiply-add**. The tree
 aligns products to a common exponent, sums integers and rounds once.
 The two rules appear together in `AtlasMath.mxu0` and `AtlasMath.mxu1`.
 A push from FP8 uses the E8M0 encoding of one. A pop to FP8 reads the scale

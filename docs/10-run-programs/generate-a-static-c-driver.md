@@ -1,6 +1,6 @@
 # Generate a static C driver
 
-A static driver is one C function that runs a linked graph of host regions and device calls without a heap. After this page you can generate one and give it buffers it accepts.
+A **static driver** is one C function that runs a linked graph of host regions and device calls without a heap. After this page you can generate one and give it buffers it accepts.
 
 ## Generate it
 

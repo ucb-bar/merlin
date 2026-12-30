@@ -1,6 +1,6 @@
 # Output directories and cache
 
-Everything Merlin writes goes under one output tree, `out/` in the repository by default. After this page you can find any output and archive what you are done with.
+Everything Merlin writes goes under one **output tree**, `out/` in the repository by default. After this page you can find any output and archive what you are done with.
 
 ## The output tree
 
@@ -45,7 +45,7 @@ A finished run may compress its `.log` and `.jsonl` files of 64 KiB or more. Rea
 
 ## Archive, restore and gc
 
-All three commands take `--dry-run`. Start with it:
+All three commands take **`--dry-run`**. Start with it:
 
 ```sh
 merlin out archive gemmini/el3-optimizer --dry-run

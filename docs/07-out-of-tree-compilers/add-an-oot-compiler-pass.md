@@ -4,7 +4,7 @@ A target pass is a rewrite your [OOT compiler](README.md) applies at one of its 
 
 ## Add an entry
 
-Passes are listed in `dialect/transforms/pipeline.json`. A pass runs after the conversion that produces its `after` level, in list order. The reference compiler of the [transfer example](../08-compiler-optimizations/count-the-transfers-of-a-dispatch.md) has four entries, among them:
+Passes are listed in `dialect/transforms/pipeline.json`. A pass runs after the conversion that produces its `after` level, **in list order**. The reference compiler of the [transfer example](../08-compiler-optimizations/count-the-transfers-of-a-dispatch.md) has four entries, among them:
 
 ```json
 {"name": "widen-loads", "after": "commands", "library": "dense.widen_loads"}

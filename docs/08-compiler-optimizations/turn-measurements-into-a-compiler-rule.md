@@ -4,7 +4,7 @@ A frozen preference is a rule in a compiler that selects one schedule for a clas
 
 ## What a rule needs
 
-[freeze](../../src/merlin/compiler/placement/timing_policy.py) turns the receipts of timing trials into rules and drops every class of shapes whose evidence falls short. For one shape it wants a comparison and a later confirmation on the same pinned runner, each with at least two paired samples per side. The two sides must be different programs:
+[freeze](../../src/merlin/compiler/placement/timing_policy.py) turns the receipts of **timing trials** into rules and drops every class of shapes whose evidence falls short. For one shape it wants a comparison and a later confirmation on the same pinned runner, each with at least two paired samples per side. The two sides must be different programs:
 
 ```python
 for field in ("elf_sha256", "program_schedule_lowering_sha256"):

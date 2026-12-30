@@ -2,7 +2,7 @@
 
 ## Register machines
 
-Use `LaneArchitecture` for one register engine. Declare the address
+Use `LaneArchitecture` for one **register engine**. Declare the address
 registers, lane family, storage width and arithmetic. Merlin binds the
 equations to instructions and derives the register views. `feedback=True`
 allows a result to feed another operation on the same engine. The

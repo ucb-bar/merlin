@@ -1,6 +1,6 @@
 # Bound rounds, time and cost
 
-The `budget` section of a run says when authoring stops. After this page you can bound a run by rounds, by time or by tokens, and say what happens when an author stops making progress.
+The **`budget`** section of a run says when authoring stops. After this page you can bound a run by rounds, by time or by tokens, and say what happens when an author stops making progress.
 
 ## The limits
 
@@ -21,7 +21,7 @@ A study file sets `authoring_seconds` instead, and its protocol turns that into 
 
 ## An author without progress
 
-With `stagnation_rounds: 5`, two decisions in a row that are blocked, or two snapshots in a row that are identical, add a "Change strategy" section to the next brief. It asks for a new hypothesis and a test on a public counterexample.
+With `stagnation_rounds: 5`, two decisions in a row that are blocked, or two snapshots in a row that are identical, add a "Change strategy" section to the next brief. It asks for a new **hypothesis** and a test on a public counterexample.
 
 Five identical snapshots, or five blocked decisions without progress, stop the author with the reason `stagnated`. In a stage with [early tuning](start-tuning-before-all-checks-pass.md), rounds that repeat the same failing checks count as well, even when each edit changes the source. Grades that are still pending are collected before the run hands its compiler on.
 

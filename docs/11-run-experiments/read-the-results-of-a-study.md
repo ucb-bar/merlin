@@ -1,6 +1,6 @@
 # Read the results of a study
 
-After this page you can find the records of a run and score the frozen compiler.
+After this page you can find the records of a run and score the **frozen compiler**.
 
 ## Follow a revision
 
@@ -28,7 +28,7 @@ Four records answer most questions. `grant.json` says what this author could acc
 | Performance | Control cycles divided by treatment cycles per paired, correct case; geometric mean with failures and timeouts |
 | Peak score | Ideal matrix cycles divided by whole-program cycles per case; geometric mean within each tier, then across tiers |
 
-Coverage counts the rules that were tested, so report untested rules separately. The peak score measures throughput against the peak of the matrix unit, host time included. It is not the occupancy of the hardware, which only hardware counters give. Keep modeled cycles apart from RTL measurements. Before you trust results, check the references. With saved PyTorch outputs, this compares the natural outputs against a tolerance:
+Coverage counts the rules that were tested, so report untested rules separately. The peak score measures throughput against the peak of the matrix unit, host time included. It is not the occupancy of the hardware, which only hardware counters give. Keep **modeled cycles** apart from RTL measurements. Before you trust results, check the references. With saved PyTorch outputs, this compares the natural outputs against a tolerance:
 
 ```sh
 merlin verify "$bundle" --require-unanchored --json "$receipt"

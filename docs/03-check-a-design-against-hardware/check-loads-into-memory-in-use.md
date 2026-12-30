@@ -1,6 +1,6 @@
 # Check loads into memory in use
 
-A transfer can fetch the next tensor before the last reader has finished.
+A **transfer** can fetch the next tensor before the last reader has finished.
 The checker therefore distinguishes three observations. A destination
 claim reserves a bank, the final write makes the data available and a
 reader release permits reuse. A configuration that selects a different

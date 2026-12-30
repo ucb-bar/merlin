@@ -1,6 +1,6 @@
 # Example design with one computation
 
-After this page you have written a design whose one instruction computes a tensor, and matched a PyTorch program against it.
+After this page you have written a design whose one instruction **computes a tensor**, and matched a PyTorch program against it.
 
 The device computes the largest signed byte in each row of a local buffer. One lane per column or a serial scan would give the same answer, so the equation leaves the implementation open. This teaching device has no simulator: the checks start with data in local storage and end with the local result.
 

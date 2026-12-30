@@ -21,7 +21,7 @@ Each compile and each link takes one slot. A simulator declares its own needs in
 {"concurrency": 8, "cpus": 2}
 ```
 
-`cpus` reserves two slots per launch and `concurrency` allows at most eight launches at once. In a pool of 15 slots that gives seven simultaneous simulations. `merlin oot sims` fails on a malformed declaration, and with `--check` it also exits with status 1 when an installed simulator differs from its pin.
+`cpus` reserves two slots per launch and `concurrency` allows at most eight launches at once. In a pool of 15 slots that gives seven simultaneous simulations. `merlin oot sims` fails on a malformed declaration, and with **`--check`** it also exits with status 1 when an installed simulator differs from its pin.
 
 A grading run works on several programs at once. `--jobs`, or `MERLIN_OOT_JOBS`, caps that number, and the pool remains the real limit.
 

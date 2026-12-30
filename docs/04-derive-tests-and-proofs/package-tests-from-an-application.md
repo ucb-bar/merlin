@@ -1,6 +1,6 @@
 # Package tests from an application
 
-A test that comes from a real model exercises the shapes and values a compiler meets in practice. After this page you can cut such tests out of a captured application, each with an expected result that was computed on the CPU.
+A test that comes from a real model exercises the shapes and values a compiler meets in practice. After this page you can cut such tests out of a captured application, each with an **expected result** that was computed on the CPU.
 
 All commands on this page run in the environment that has PyTorch and model2MLIR installed.
 

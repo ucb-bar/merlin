@@ -1,6 +1,6 @@
 # Compare a binary with expert code
 
-A lift recovers the accelerator commands of a compiled program with their operands. After this page you can lift a build and compare it with an expert program.
+A lift recovers the **accelerator commands** of a compiled program with their operands. After this page you can lift a build and compare it with an expert program.
 
 ## Lift, then analyze
 
@@ -14,7 +14,7 @@ merlin cca analyze "$work/lift" --expert-catalog "$bank" --expert-id "$expert" \
   --out "$work/comparison"
 ```
 
-Each `--buffer` names the tensor behind an argument register and its size in bytes. CCA matches two programs by ranges of named buffers, not by addresses.
+Each **`--buffer`** names the tensor behind an argument register and its size in bytes. CCA matches two programs by ranges of named buffers, not by addresses.
 
 ## Read the result
 

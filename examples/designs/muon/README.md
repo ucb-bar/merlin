@@ -36,6 +36,6 @@ python -m pytest -q tests/unit/contracts/test_wide_simt.py tests/unit/compiler/t
   tests/unit/compiler/test_fused_equations.py
 ```
 
-`support/tests/case-003/` is the binary32 addition: the captured program, its operands and reference results, the MLIR and the placement. `support/fused/fmadd_s/` holds the fused multiply-add. `FMADD_S_DYN` takes its rounding from a live register, so the generator reports `requires_live_rounding` for it.
+`support/tests/case-003/` is the binary32 addition: the captured program, its operands and **reference results**, the MLIR and the placement. `support/fused/fmadd_s/` holds the fused multiply-add. `FMADD_S_DYN` takes its rounding from a live register, so the generator reports `requires_live_rounding` for it.
 
 None of this runs the device. The sources of the instruction layout, the simulator and the callback are pinned in [`provenance/sources.json`](provenance/sources.json): [radiance](https://github.com/ucb-bar/radiance), [muon-mlir](https://github.com/ucb-bar/muon-mlir) and [cyclotron](https://github.com/hansungk/cyclotron), the simulator of the Muon core, a public repository in its author's account. See [declare lane arithmetic and mask updates](../../../docs/01-describe-a-design/declare-lane-arithmetic-and-mask-updates.md) for the declarations this design uses.

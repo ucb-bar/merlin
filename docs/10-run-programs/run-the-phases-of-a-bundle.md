@@ -1,6 +1,6 @@
 # Run the phases of a bundle
 
-A session executes the phases of a bundle in order and connects their ports. After this page you can run one and feed it your own inputs.
+A session executes the **phases of a bundle** in order and connects their ports. After this page you can run one and feed it your own inputs.
 
 ## Bindings
 

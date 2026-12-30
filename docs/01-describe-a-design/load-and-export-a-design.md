@@ -4,7 +4,7 @@ After this page you can load a design in Python and hand it to another tool as d
 
 ## Load
 
-Merlin combines the six files into five validated views: configuration, ISA, numerics, software and application. A field that `sw.py` reads but `isa_encoding.py` never declared fails here.
+Merlin combines the six files into five validated views: configuration, ISA, numerics, software and application. A field that `sw.py` reads but **`isa_encoding.py`** never declared fails here.
 
 ```python
 from merlin.contracts import load_design

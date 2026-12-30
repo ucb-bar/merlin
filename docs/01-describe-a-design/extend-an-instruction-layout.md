@@ -46,7 +46,7 @@ bounds = SourceRegisters(rs1=prefixed("pad", counts), rs2=prefixed("max", counts
 ```
 
 MX uses the unprefixed counts. The launch adds two controls in the
-unused bits below the scratchpad row.
+unused bits below the **scratchpad** row.
 
 ```python
 counts = halfwords("i", "j", "k")

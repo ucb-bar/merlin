@@ -29,7 +29,7 @@ Two engines side by side imply no handoff. Use `.feeds()` only for a physical ro
 
 ## Select a mode of a scalable vector
 
-A scalable vector has no capacity until a register width and an element width are chosen:
+A scalable vector has no capacity until a **register width** and an element width are chosen:
 
 ```python
 vector = ScalableVector(registers=32)
@@ -44,7 +44,7 @@ assert mode.activity(5, start=1, predicate=0b10111).active == 0b10110
 
 ## Probe the lanes
 
-Use `--qualify` to probe the lanes of a selected vector mode at lengths zero, one, capacity minus one and capacity. For example, inspect Kodiak's first compute core at length one.
+Use **`--qualify`** to probe the lanes of a selected vector mode at lengths zero, one, capacity minus one and capacity. For example, inspect Kodiak's first compute core at length one.
 
 ```sh
 $ merlin design system examples/designs/kodiak/spec --qualify | jq -c '.systems.kodiak.qualification.components["compute0/vector"].lanes.vector.cases[1] | {case, active, simd_groups}'

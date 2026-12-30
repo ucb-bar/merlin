@@ -40,7 +40,7 @@ $ jq -c '.cases[0] | {overload, mapping, eager_exact, export_exact, mlir_exact, 
 {"overload":"aten.amax.default","mapping":"row_peak","eager_exact":true,"export_exact":true,"mlir_exact":true,"status":"checked"}
 ```
 
-The three `exact` fields are the eager, exported and lowered results. `numerical_contracts` in the same file pins the arithmetic of each mapping, and the generated tests fail when the design has changed. A matched region is only a candidate. A product recognized inside a convolution can still leave packing on the host, so check an execution trace before you count device work.
+The three `exact` fields are the eager, exported and lowered results. `numerical_contracts` in the same file pins the arithmetic of each mapping, and the generated tests fail when the design has changed. A matched region is only a candidate. A product recognized inside a **convolution** can still leave packing on the host, so check an execution trace before you count device work.
 
 ## Pages in reading order
 

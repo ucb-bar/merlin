@@ -1,6 +1,6 @@
 # Variables internal to the test suite
 
-The variables on this page are hooks of the test suite. They switch groups of tests on, size a test run or connect a test to its helper program. They are not settings of Merlin and no command reads them. After this page you can recognise them in the workflow and in a test log.
+The variables on this page are hooks of the **test suite**. They switch groups of tests on, size a test run or connect a test to its helper program. They are not settings of Merlin and no command reads them. After this page you can recognise them in the workflow and in a test log.
 
 ## Switches for a provisioned host
 
@@ -41,6 +41,6 @@ The `PLANTED_` variables belong to [planted_mistakes.py](../../tests/planted_mis
 
 ## What the suite sets for every test
 
-[conftest.py](../../tests/conftest.py) gives each test its own `MERLIN_CACHE` in a temporary folder and sets `MERLIN_MIN_FREE=0`. A test therefore never writes into your cache and never stops for lack of disk space. Values you export for these two variables are replaced while tests run.
+[conftest.py](../../tests/conftest.py) gives each test its own `MERLIN_CACHE` in a temporary folder and sets `MERLIN_MIN_FREE=0`. A test therefore never writes into your cache and never stops for lack of **disk space**. Values you export for these two variables are replaced while tests run.
 
 Next: [Vector figures](../figures/README.md)

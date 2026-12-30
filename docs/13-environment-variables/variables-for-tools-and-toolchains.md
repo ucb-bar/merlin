@@ -1,6 +1,6 @@
 # Variables for tools and toolchains
 
-Merlin calls compilers, RTL tools and provers that you install yourself. After this page you can point Merlin at each of them.
+Merlin calls compilers, **RTL tools** and provers that you install yourself. After this page you can point Merlin at each of them.
 
 ## One executable
 
@@ -20,7 +20,7 @@ Merlin looks for a tool in this order:
 
 The names Merlin reads are `MERLIN_MLIR_OPT`, `MERLIN_MLIR_TRANSLATE`, `MERLIN_OPT`, `MERLIN_LLC`, `MERLIN_LLVM_OBJDUMP`, `MERLIN_LLVM_NM`, `MERLIN_FIRTOOL` and `MERLIN_CIRCT_OPT`. A tool that is missing is named in the error together with its variable.
 
-`MERLIN_CLANG`, `MERLIN_CLANG_INSTALL` and `MERLIN_OBJDUMP` are not read by Merlin itself. They are passed on to the compiler under test, and the paths they hold are readable in its sandbox.
+`MERLIN_CLANG`, `MERLIN_CLANG_INSTALL` and `MERLIN_OBJDUMP` are not read by Merlin itself. They are passed on to the **compiler under test**, and the paths they hold are readable in its sandbox.
 
 ## Toolchains
 
@@ -42,7 +42,7 @@ An [OOT compiler](../10-run-programs/configure-the-host-code-build.md#your-own-t
 
 ## Inputs that belong to one design
 
-The upper-case name of the design directory forms the variable. A design's `.env` file is the natural place for them.
+The upper-case name of the design directory forms the variable. A design's **`.env`** file is the natural place for them.
 
 | Variable | Meaning |
 | --- | --- |

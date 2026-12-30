@@ -1,6 +1,6 @@
 # Gemmini
 
-The [design](spec/) declares 27 RoCC instructions, their [bit layouts](spec/isa_encoding.py), signed int8 matrix products with int32 accumulation, and which instructions a compiler can emit.
+The [design](spec/) declares 27 RoCC instructions, their [bit layouts](spec/isa_encoding.py), signed int8 **matrix products** with int32 accumulation, and which instructions a compiler can emit.
 
 ```sh
 SPEC=examples/designs/gemmini/spec
@@ -30,7 +30,7 @@ After an edit, run `merlin design lint`, `merlin design inspect` and `python -m 
 
 ## Which instructions a compiler emits
 
-The matrix and convolution sequencers in [isa.py](spec/isa.py) tag 15 entries, setup commands included. A [study](../../experiments/README.md#hardware-control) with `compiler.hardware_control: forbidden` requires the compiler to issue primitive commands instead. The hardware description stays the same under either policy. CCA still recognizes the opcodes of the hardware loops and stops inferring effects at a controller it cannot follow.
+The matrix and convolution sequencers in [isa.py](spec/isa.py) tag 15 entries, setup commands included. A [study](../../experiments/README.md#hardware-control) with `compiler.hardware_control: forbidden` requires the compiler to issue primitive commands instead. The **hardware description** stays the same under either policy. CCA still recognizes the opcodes of the hardware loops and stops inferring effects at a controller it cannot follow.
 
 ## Evaluation inputs of the models
 

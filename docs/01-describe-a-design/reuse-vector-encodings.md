@@ -47,7 +47,7 @@ pred = PREDICATE.select(funct3=5, funct7=0, PRED=0, PRED_NOT=1)
 The `invert` field occupies a different register slot in each form.
 
 Use `table` when each row gives every selector value in field order.
-Muon's floating-point rows list `(funct3, funct7)`. The two multiply-add
+Muon's floating-point rows list `(funct3, funct7)`. The two **multiply-add**
 instructions differ only in their rounding selector.
 
 ```python

@@ -1,6 +1,6 @@
 # Variables for undistributed test inputs
 
-Many integration tests compare Merlin with something the repository cannot ship: the RTL of a design, a vendor simulator, a trained model, a recorded trace. Each of these tests reads the location of its input from a variable and skips when the variable is unset. After this page you can find the variable a skipped test wants and what to put there.
+Many **integration tests** compare Merlin with something the repository cannot ship: the RTL of a design, a vendor simulator, a trained model, a recorded trace. Each of these tests reads the location of its input from a variable and skips when the variable is unset. After this page you can find the variable a skipped test wants and what to put there.
 
 ## Find what a skipped test wants
 

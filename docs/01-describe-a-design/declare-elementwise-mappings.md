@@ -2,7 +2,7 @@
 
 After this page you can declare operations that act on each element or each row, and mark copies that a device can do in whole tiles.
 
-A matrix mapping multiplies and accumulates. An elementwise mapping covers the rest of a datapath: a saturating sum, a pooling window, a rounded lane operation, a lookup table. You name the arithmetic in `nums.py` and bind it to instructions in `sw.py`.
+A matrix mapping multiplies and accumulates. An **elementwise mapping** covers the rest of a datapath: a saturating sum, a pooling window, a rounded lane operation, a lookup table. You name the arithmetic in `nums.py` and bind it to instructions in `sw.py`.
 
 ## Sums and pools
 

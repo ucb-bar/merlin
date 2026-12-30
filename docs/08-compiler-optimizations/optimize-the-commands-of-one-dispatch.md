@@ -29,7 +29,7 @@ A strategy is an entry point of the [library](library-of-reusable-compiler-parts
 merlin lib transforms examples/designs/gemmini/spec --strategies systolic
 ```
 
-[windows.py](../../lib/transformations/target/systolic/dense/windows.py) plans matrix products and whole convolutions. [shared_rhs.py](../../lib/transformations/target/systolic/shared_operands/shared_rhs.py) handles products that share a weight. [sums.py](../../lib/transformations/target/systolic/elementwise/sums.py) and [pools.py](../../lib/transformations/target/systolic/elementwise/pools.py) move residual addition and pooling to the unit.
+[windows.py](../../lib/transformations/target/systolic/dense/windows.py) plans **matrix products** and whole convolutions. [shared_rhs.py](../../lib/transformations/target/systolic/shared_operands/shared_rhs.py) handles products that share a weight. [sums.py](../../lib/transformations/target/systolic/elementwise/sums.py) and [pools.py](../../lib/transformations/target/systolic/elementwise/pools.py) move residual addition and pooling to the unit.
 
 The window planner picks its block size by an estimate measured on one machine. Elsewhere it may select a slower block, never a wrong one.
 

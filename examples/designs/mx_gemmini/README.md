@@ -1,6 +1,6 @@
 # MX-Gemmini
 
-MX-Gemmini is Gemmini with a floating-point mesh for the MX formats: FP8, FP6 and FP4 values that share one scale per block of 32. The [design](spec/) keeps all 27 Gemmini commands and adds 15: scale memory, codebooks, loop controls for mixed precision, queue status, BF16 vector execution and requantization in the scratchpad. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
+MX-Gemmini is Gemmini with a floating-point mesh for the MX formats: FP8, FP6 and FP4 values that share one scale per block of 32. The [design](spec/) keeps all 27 Gemmini commands and adds 15: scale memory, codebooks, loop controls for mixed precision, queue status, BF16 vector execution and requantization in the **scratchpad**. The selected configuration is a 16-lane mesh with FP8 projections and the `tiny` decoder layer.
 
 ```sh
 merlin design inspect examples/designs/mx_gemmini/spec

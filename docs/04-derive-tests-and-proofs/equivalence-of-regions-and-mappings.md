@@ -2,7 +2,7 @@
 
 After this page you can explain why Merlin admitted or refused a region of a program for a mapping.
 
-A region may run on the device only when its indexing, arithmetic and observable results agree with a mapping. The example is the signed-byte matrix product of the bundled Gemmini design: 8-bit operands, a 20-bit partial sum over 16 terms and a 32-bit accumulator.
+A region may run on the device only when its indexing, arithmetic and observable results agree with a mapping. The example is the signed-byte **matrix product** of the bundled Gemmini design: 8-bit operands, a 20-bit partial sum over 16 terms and a 32-bit accumulator.
 
 ## One multiply-accumulate
 
@@ -32,6 +32,6 @@ A batch dimension adds the same index to A, B and C. Broadcasting changes the in
 
 ## On your design
 
-`merlin design support` writes one directory per case, as [deriving tests](README.md) shows. Its `candidates.json` holds the proof under `regions[].derivation` and each refusal with its reason. A witness checks its own inputs. The equation and the bounds cover the whole domain.
+`merlin design support` writes one directory per case, as [deriving tests](README.md) shows. Its `candidates.json` holds the **proof** under `regions[].derivation` and each refusal with its reason. A witness checks its own inputs. The equation and the bounds cover the whole domain.
 
 Next: [Output rounding order and product grouping](output-rounding-order-and-product-grouping.md)

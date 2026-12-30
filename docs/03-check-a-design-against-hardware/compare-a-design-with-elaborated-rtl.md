@@ -1,6 +1,6 @@
 # Compare a design with elaborated RTL
 
-After this page you can see which declarations of your design the RTL confirms.
+After this page you can see which declarations of your design the **RTL** confirms.
 
 Merlin reads elaborated RTL through CIRCT and collects facts: memories with their geometry, selector comparisons in the decoder, command ports. It then joins them to the names you gave in `config.py` and `isa_encoding.py`.
 

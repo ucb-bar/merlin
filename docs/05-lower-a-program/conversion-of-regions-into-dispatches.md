@@ -4,7 +4,7 @@ The last rewriting phase of [lowering](README.md) replaces each placed region by
 
 ## Outlining
 
-Merlin puts the call where the last operation of the region stood. The arguments are the values the region reads from outside, and the results are the values the rest of the program reads. The body states the computation exactly: a direct convolution keeps its stride, dilation and padding, a scaled projection its rounding and saturation.
+Merlin puts the call where the last operation of the region stood. The arguments are the values the region reads from outside, and the results are the values the rest of the program reads. The body states the computation exactly: a direct **convolution** keeps its stride, dilation and padding, a scaled projection its rounding and saturation.
 
 That move is exact only under two conditions, and [materialize.py](../../src/merlin/compiler/interface/materialize.py) refuses the region before it changes anything when one fails:
 

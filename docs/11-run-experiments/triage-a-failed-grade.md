@@ -1,6 +1,6 @@
 # Triage a failed grade
 
-A round can fail because the compiler is wrong or because the grader broke. After this page you can tell the two apart and turn a real failure into a regression test.
+A round can fail because the compiler is wrong or because the **grader** broke. After this page you can tell the two apart and turn a real failure into a regression test.
 
 ## 1. Freeze the round
 

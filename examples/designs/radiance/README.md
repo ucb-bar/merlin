@@ -1,6 +1,6 @@
 # Radiance
 
-Two [Muon](../muon/README.md) cores and a matrix unit they command through memory-mapped registers. The directory holds only [`spec/sys.py`](spec/sys.py), a profile of the single-cluster simulator.
+Two [Muon](../muon/README.md) cores and a matrix unit they command through **memory-mapped registers**. The directory holds only [`spec/sys.py`](spec/sys.py), a profile of the single-cluster simulator.
 
 | Part | Declared |
 |---|---|

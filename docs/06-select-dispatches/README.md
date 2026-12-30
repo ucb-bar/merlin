@@ -1,6 +1,6 @@
 # Select dispatches
 
-A product and its bias can run as two dispatches or as one. Either version may be faster once host work, copies and waits count. Automatic selection derives every legal choice from the computation and the design and measures whole programs. By default it keeps the baseline until a measurement confirms a better plan. This guide is for compiler authors who tune placement and for evaluators who replay a selection. It builds on [lowering](../05-lower-a-program/README.md).
+A product and its bias can run as two dispatches or as one. Either version may be faster once **host work**, copies and waits count. Automatic selection derives every legal choice from the computation and the design and measures whole programs. By default it keeps the baseline until a measurement confirms a better plan. This guide is for compiler authors who tune placement and for evaluators who replay a selection. It builds on [lowering](../05-lower-a-program/README.md).
 
 ## List the choices
 
@@ -41,7 +41,7 @@ Pass the file with `--plan` to reproduce the selection on the same bundle and de
  "device_op_delta": 0, "device_dispatch_delta": 0, "fusion_modes": ["direct_convolution"]}
 ```
 
-This trial would replace the plain product of `matmul_0` by a whole convolution. It changes neither the number of device operations nor the number of dispatches, so only a measurement can rank it.
+This trial would replace the plain product of `matmul_0` by a whole **convolution**. It changes neither the number of device operations nor the number of dispatches, so only a measurement can rank it.
 
 [How the search proceeds](order-of-the-dispatch-search.md) explains the order of this queue. The record also lists `components` (alternatives that compete for the same sites), `refusals` ([why a candidate is not legal](legal-dispatch-candidates.md)) and `host_reductions`, the reductions left on the host. Check the last even when every site has a device alternative: the example has three. A program with bound tiles also lists [reuse edges](keep-an-operand-on-the-device.md).
 
@@ -72,7 +72,7 @@ merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec
   --plan out/platform.json --out out/placement
 ```
 
-Inspect `out/placement/forward/dispatch-search.json` under `cost_search`. The planner walks the live SSA dependencies, charges host work and packing, and models a host round trip for each device call. Each compute event takes the larger of local memory time and arithmetic time. Each link transfer takes latency plus bytes divided by bandwidth. Units processing FP32 products require `fp32_macs_per_ns`.
+Inspect `out/placement/forward/dispatch-search.json` under `cost_search`. The planner walks the live SSA dependencies, charges host work and packing, and models a host round trip for each device call. Each compute event takes the larger of local memory time and arithmetic time. Each link **transfer** takes latency plus bytes divided by bandwidth. Units processing FP32 products require `fp32_macs_per_ns`.
 
 ```text
 host launch → copy in → device product → copy out ─┐

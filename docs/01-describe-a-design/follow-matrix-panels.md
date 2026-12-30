@@ -27,7 +27,7 @@ product = C.write(A @ B + D)
 ```
 
 The grid binds the loop bounds, tail padding and DMA limits once. Each
-panel supplies a base address, tile stride and skip bit. The load command
+panel supplies a base address, **tile stride** and skip bit. The load command
 selects a configuration bank, which supplies the pitch and any width bit.
 
 ```python

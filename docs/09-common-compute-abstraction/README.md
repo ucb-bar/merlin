@@ -1,6 +1,6 @@
 # Common compute abstraction (CCA)
 
-CCA reads accelerator programs. It lifts the device commands out of a binary or a planned schedule, traces every operand back to the transfer that supplied it, and compares two programs on that basis. After this page you know what a finding is and where CCA gets its knowledge of a device.
+CCA reads accelerator programs. It lifts the **device commands** out of a binary or a planned schedule, traces every operand back to the transfer that supplied it, and compares two programs on that basis. After this page you know what a finding is and where CCA gets its knowledge of a device.
 
 ```text
 expert program ─────► lift ──┐
@@ -29,7 +29,7 @@ assert result["opportunities"][0]["logical_ranges"] == (("weight", 0, 16),)
 assert result["opportunities"][0]["status"] == "hypothesis"
 ```
 
-CCA reports one opportunity: commands 0 and 3 of the candidate load what the expert loads once. Addresses differ between the two programs, so the match is by logical range, bytes 0 to 16 of the buffer `weight`. The status stays `hypothesis` until a rewritten program is graded.
+CCA reports one opportunity: commands 0 and 3 of the candidate load what the expert loads once. Addresses differ between the two programs, so the match is by logical range, bytes 0 to 16 of the buffer `weight`. The status stays **`hypothesis`** until a rewritten program is graded.
 
 The next test in the file puts a host write or an unknown effect between the two loads, and CCA reports nothing. An effect CCA cannot resolve breaks the chain. That holds for every finding.
 

@@ -1,6 +1,6 @@
 # VTA
 
-The tensor accelerator of TVM, driven by instruction packets. The design follows the Xilinx implementation with the sizes of the simulator configuration.
+The tensor accelerator of TVM, driven by **instruction packets**. The design follows the Xilinx implementation with the sizes of the simulator configuration.
 
 | Fact | Value |
 |---|---|

@@ -6,7 +6,7 @@ configuration and instruction catalog.
 
 ## Storage
 
-Use `SystolicArchitecture` for an array with a scratchpad, a separate
+Use `SystolicArchitecture` for an array with a **scratchpad**, a separate
 accumulator and symmetric DMA with greedy reads. The configuration
 provides both physical memories and the bus. Each format pairs the
 software view name with an arithmetic element or a raw container width
@@ -50,7 +50,7 @@ the row limit at the DMA limit. Enabling it widens the row bound when
 necessary. Physical packet sizes still come from the bus. Other memory
 organizations can supply their own `transfers()` on `Architecture`.
 
-When an instruction itself touches host memory, describe the bytes with a typed `Transfer`, as [a design with one transfer](example-design-with-one-transfer.md#swpy) does. Addresses, byte counts and row counts are different types, so mixing them fails when the design loads.
+When an instruction itself touches host memory, describe the bytes with a typed **`Transfer`**, as [a design with one transfer](example-design-with-one-transfer.md#swpy) does. Addresses, byte counts and row counts are different types, so mixing them fails when the design loads.
 
 ## Completion and timing
 

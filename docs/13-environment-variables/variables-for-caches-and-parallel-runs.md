@@ -1,6 +1,6 @@
 # Variables for caches and parallel runs
 
-These variables bound the disk space and the processors Merlin uses, and control what a grading run keeps. After this page you can fit Merlin to a small disk or a shared host.
+These variables bound the **disk space** and the processors Merlin uses, and control what a grading run keeps. After this page you can fit Merlin to a small disk or a shared host.
 
 ## Disk space
 

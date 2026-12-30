@@ -1,6 +1,6 @@
 # Atlas
 
-The [design](spec/) describes the scalar, DMA, vector and matrix instruction words of Atlas. Merlin reads the six files in `spec/` directly.
+The [design](spec/) describes the scalar, DMA, vector and matrix **instruction words** of Atlas. Merlin reads the six files in `spec/` directly.
 
 Atlas has two matrix arrays. MXU0 multiplies FP8 operands and adds the products in order, rounding to BF16 after each addition. MXU1 reduces around an anchor. Both accept a third operand that holds the BF16 result of the previous K32 tile, so a long reduction runs as a chain of tiles. The numerical declarations in [nums.py](spec/nums.py) say where rounding happens and when a continuation consumes a BF16 partial.
 

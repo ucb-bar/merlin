@@ -1,6 +1,6 @@
 # Check memory fit and schedule feasibility
 
-After this page you can ask whether rows fit in a memory, whether a schedule is feasible and whether a command has completed.
+After this page you can ask whether **rows fit in a memory**, whether a schedule is feasible and whether a command has completed.
 
 ## Fit rows in a memory
 
@@ -31,7 +31,7 @@ Both live sets leave four of eight rows free. Only the first leaves them contigu
     assert layout.lifetimes["data"] == range(1, 7)
 ```
 
-A buffer stays live from the first issue that uses it to the last completion. `place` raises `ValueError` when the schedule cannot work and `TimeoutError` when its search budget runs out. `load_target(spec).place(issues, buffers)` checks against a design.
+A buffer stays live from the first issue that uses it to the last completion. `place` raises `ValueError` when the schedule cannot work and `TimeoutError` when its search **budget** runs out. `load_target(spec).place(issues, buffers)` checks against a design.
 
 ## Tell when a command has finished
 

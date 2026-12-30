@@ -2,7 +2,7 @@
 
 A compiler author needs three separate answers for a load. When can it
 issue? When can another instruction use its data? Which write supplied the
-operand that the compute instruction actually consumed?
+operand that the **compute instruction** actually consumed?
 
 ## From a spec to a schedule check
 
@@ -37,7 +37,7 @@ investigate. An intentionally unused input is possible.
 ## Reproduce the comparison
 
 The [source pins](../../examples/designs/atlas/provenance/sources.json) cover
-the model archive, the evaluator executable, the memory RTL and the
+the model archive, the evaluator executable, the memory **RTL** and the
 full-chip executable separately. Run from the checkout with the matching
 inputs available.
 

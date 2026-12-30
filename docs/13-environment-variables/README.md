@@ -1,10 +1,10 @@
 # Environment variables
 
-Merlin takes everything that differs from host to host from environment variables: where tools and simulators are installed, where output goes, which inputs a study uses. After these pages you can tell what a variable means, where to set it, and whether it is a setting of yours or a value Merlin passes to a program it starts.
+Merlin takes everything that differs from host to host from **environment variables**: where tools and simulators are installed, where output goes, which inputs a study uses. After these pages you can tell what a variable means, where to set it, and whether it is a setting of yours or a value Merlin passes to a program it starts.
 
 ## Start from the template
 
-The root [.env.example](../../.env.example) lists the settings most hosts need, and each bundled design has its own template beside its `spec/` folder:
+The root [.env.example](../../.env.example) lists the settings most hosts need, and each bundled design has its own template beside its **`spec/`** folder:
 
 ```sh
 cp .env.example .env

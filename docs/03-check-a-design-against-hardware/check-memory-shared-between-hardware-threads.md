@@ -25,7 +25,7 @@ for variant in core["warp_visibility"]["global"]["variants"]:
 PY
 ```
 
-The generator pairs an ordinary load and store of equal width and byte
+The generator pairs an ordinary **load and store** of equal width and byte
 order. It exercises one active lane with a cold or warm reader, and a
 prompt or delayed external write. The report gives the words and each
 predicted value. Its scope is `hypothetical_private_views`. An absent
@@ -53,7 +53,7 @@ Use the [Vortex source revision](../../examples/designs/vortex/provenance/source
 and the [Radiance build environment](check-commands-against-a-system.md#row-guards-on-isolated-rtl).
 
 The [two-cache probe](../../tests/integration/contracts/test_cache_visibility.py)
-compares all 256 canonical RV32 fence masks with the SimX and RTL
+compares all 256 canonical RV32 fence masks with the SimX and **RTL**
 decoder fragments. They select 28 releases, 16 acquires, 196 combined
 operations and 16 I/O-only cases. These are implementation effects for
 this revision. Other RISC-V cores can implement different behavior.

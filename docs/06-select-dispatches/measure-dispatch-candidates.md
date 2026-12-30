@@ -4,7 +4,7 @@ Legality tells you which candidates are allowed, not which is faster. After this
 
 ## Run the built-in runner
 
-The runner compiles each candidate with an OOT compiler and times a full call of `forward` on an engine, host work included:
+The runner compiles each candidate with an OOT compiler and times a full call of `forward` on an engine, **host work** included:
 
 ```sh
 merlin lower BUNDLE --design SPEC --dispatch-rv64 --dispatch-oot OOT --dispatch-engine ENGINE \

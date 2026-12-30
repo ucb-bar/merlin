@@ -1,7 +1,7 @@
 # Bind scale and codebook transfers
 
 [MX-Gemmini](../../examples/designs/mx_gemmini/spec/sw.py) keeps the same
-stationary operand. It adds scale configuration between fetch and compute.
+stationary operand. It adds **scale configuration** between fetch and compute.
 
 ```python
 domain = ctrl.Matmul(v.I, v.J, v.K, tile=v.DIM, stationary="rhs", offset_limit=OFFSET_LIMIT)

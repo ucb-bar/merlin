@@ -1,6 +1,6 @@
 # Summarize CPU and subprocess time
 
-A study with a CPU budget should use it. After this page you can sample the CPU use of a staged run, and split its subprocess time into compiling, linking, simulating and verifying.
+A study with a **CPU budget** should use it. After this page you can sample the CPU use of a staged run, and split its subprocess time into compiling, linking, simulating and verifying.
 
 ## Turn sampling on
 

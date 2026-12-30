@@ -1,6 +1,6 @@
 # Complete device calls asynchronously
 
-By default a device call returns when its results are written. A platform that can run several device images at once may return earlier and complete later. After this page you know what such a platform must provide and how the runtime keeps buffers safe meanwhile.
+By default a **device call** returns when its results are written. A platform that can run several device images at once may return earlier and complete later. After this page you know what such a platform must provide and how the runtime keeps buffers safe meanwhile.
 
 ## What the platform provides
 

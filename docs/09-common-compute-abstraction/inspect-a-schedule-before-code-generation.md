@@ -4,7 +4,7 @@ With [CCA](README.md) you can look at a schedule before any binary exists, while
 
 ## From a placed program
 
-This runs on the placed program of the [lowering example](../05-lower-a-program/README.md) and needs no RTL facts:
+This runs on the placed program of the [lowering example](../05-lower-a-program/README.md) and needs no **RTL** facts:
 
 ```sh
 merlin cca program --placed out/placed/forward/interface.mlir \
