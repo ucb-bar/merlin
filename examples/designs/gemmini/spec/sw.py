@@ -14,11 +14,11 @@ from merlin.contracts.architecture import (
 from merlin.contracts.controllers import ElementWidths, MatrixLayout, ProductLoop
 from merlin.contracts.formulas import Symbols, all_of, negate, select
 from merlin.contracts.hardware.families import SystolicArray
-from merlin.contracts.programming import signed_result
+from merlin.contracts.programming import LinearRegion, MatrixCapability, signed_result
 
 from .config import HOST, POOL_BITS, TARGET, GemminiConfig
 from .isa import LOCAL, GemminiISA
-from .nums import LANES, MATRIX, Accumulator, Element
+from .nums import ACCUMULATOR_RANGE, LANES, MATRIX, OPERAND_RANGE, Accumulator, Element
 
 WIDTH = ElementWidths(Element.bits, Accumulator.bits)
 narrow_if = WIDTH.narrow_if
@@ -48,7 +48,15 @@ class GemminiSoftware(SystolicArchitecture[GemminiConfig, GemminiISA]):
             result=signed_result(Accumulator.bits), readout=rows.raw,
         )
         vector = VectorUnit.local(accumulator, *LANES)
-        return Compute((matmul,), vector, readouts={matmul.name: rows.scaled(matmul)})
+        scaled = rows.scaled(matmul)
+        narrow = {"control": scaled["scaled"]["control"]}
+        return Compute(
+            (matmul,), vector, regions=self.regions(matmul),
+            readouts={name: scaled for name in (matmul.name, "accumulate", "weighted")}
+            # One read writes the 32-bit value unchanged, or activates and scales it, then saturates to 8 bits.
+            # No single read wraps a value or returns a rectified one that is wider than 8 bits.
+            | {"weighted_wide": {"raw": scaled["raw"], "wrapped": narrow, "rectified": narrow}},
+        )
 
     def execution(self) -> Execution:
         return Execution.reserved(
@@ -71,6 +79,21 @@ class GemminiSoftware(SystolicArchitecture[GemminiConfig, GemminiISA]):
             controls=("FLUSH_CMD", "CLKGATE_EN", "COUNTER_OP"), moves=("STORE_SPAD_CMD",),
             controllers={"LOOP_WS": self.matrix(), "LOOP_CONV_WS": self.convolution()},
         )
+
+    def regions(self, unit: MatrixCapability) -> dict[str, LinearRegion]:
+        """A weight that no operand holds is the sum of several commands, so a wide row takes any accumulator value."""
+        step = self.isa.step
+        load, store = step("MVIN", destination_is_accumulator=0), step("MVOUT", source_is_accumulator=0)
+        add = step("MVIN", destination_accumulate="accumulate_destination", destination_is_accumulator=1)
+        read = step("MVOUT", source_is_accumulator=1)
+        either = ("operand", "accumulator")
+        return {
+            "transfer": LinearRegion((("load", load), ("store", store))),
+            "accumulate": LinearRegion((("load", add), ("readout", read)), either, "accumulator"),
+            "weighted": LinearRegion(unit.steps, ("operand",), "accumulator", OPERAND_RANGE),
+            "weighted_wide": LinearRegion((("load", load), *unit.steps[:-1], ("reload", add), ("readout", read)),
+                                          either, "accumulator", ACCUMULATOR_RANGE, products=unit.name),
+        }
 
     @cached_property
     def rows(self) -> ctrl.ScaledRows:

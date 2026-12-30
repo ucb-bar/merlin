@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field as dataclass_field
 
 from .applications import validate_acceptance, validate_workloads
@@ -28,6 +29,7 @@ SCHEMA = "merlin.design"
 UNIT_TIMING = ("rows", "row_ii", "first_result_cycles", "last_row_launch", "last_result_cycles", "weight_read_cycles",
                "tracker_depth", "read_ports")
 VIEWS = {"sw": "SOFTWARE", "nums": "NUMERICS", "isa": "ISA", "app": "APPLICATION"}
+HOST_WORK_LIMITS = {"arithmetic_per_element", "float_per_element", "data_bytes_per_output_byte"}
 
 
 def configuration_digest(config):
@@ -65,6 +67,32 @@ def canonical(value) -> bytes:
 def _positive(value, label):
     if type(value) is not int or value < 1:
         raise ValueError(f"{label}: expected a positive integer")
+
+
+def _validate_stages(name, stages, instructions):
+    for stage in stages:
+        if stage["instruction"] not in instructions:
+            raise ValueError(f"{name}: stage references an unknown instruction")
+        for control in stage["controls"]:
+            if (set(control) - {"field", "constant", "selector", "payload", "register"}
+                    or ("constant" in control) == ("selector" in control)):
+                raise ValueError("a stage control requires one constant or selector")
+            instruction = instructions[stage["instruction"]]
+            candidates = instruction["operands"]
+            if control.get("payload"):
+                form = next((p for p in instruction.get("payloads", ()) if p["name"] == control["payload"]), None)
+                register = next((r for r in form["registers"] if r["register"] == control.get("register")), None) if form else None
+                candidates = register["fields"] if register else []
+            field = next((f for f in candidates if f["name"] == control["field"]), None)
+            if field is None:
+                raise ValueError("stage control refers to an unknown instruction field")
+            if "constant" in control:
+                value = control["constant"]
+                if (type(value) is not int or not field.get("minimum", 0) <= value <= field.get("maximum", (1 << field["width"]) - 1)
+                        or value % field.get("step", 1)):
+                    raise ValueError("stage control constant does not fit its field")
+            elif not isinstance(control["selector"], str) or not control["selector"]:
+                raise ValueError("stage selector must name a scheduling parameter")
 
 
 @dataclass(frozen=True)
@@ -115,7 +143,7 @@ class Design:
         }
         optional = {
             "sw": {"readout_bindings", "storage_resources", "resources", "elementwise_mappings", "timing", "host", "move_mappings",
-                   "row_programs", "dataflow", "indexed"},
+                   "row_programs", "dataflow", "indexed", "region_mappings", "host_work_limits"},
             "app": {"reference_kernels"},
             "isa": {"stream", "configuration_sha256", "state", "controllers"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
@@ -241,6 +269,13 @@ class Design:
                 raise ValueError(f"{name}: expected a storage fact id")
             if resource["bytes"] % (resource["banks"] * resource["row_bytes"]):
                 raise ValueError(f"{name}: inconsistent physical bank/row geometry")
+        if "host_work_limits" in self.software:
+            limits = self.software["host_work_limits"]
+            if not isinstance(limits, dict) or not limits or not set(limits) <= HOST_WORK_LIMITS:
+                raise ValueError(f"host_work_limits must state one or more of {sorted(HOST_WORK_LIMITS)}")
+            for name, limit in limits.items():
+                if type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0:
+                    raise ValueError(f"host_work_limits.{name} must be a finite number of at least 0")
         check_storage_ids(self.software)
         transfers = self.software["transfers"]
         if not isinstance(transfers, dict):
@@ -349,30 +384,7 @@ class Design:
                 raise ValueError(f"{name}: unknown physical storage")
             if mapping["reduction"] in packed and "native_projection" in self.software["configuration"]:
                 launch_storage(self, name, tuple(mapping["tile"]))
-            for stage in mapping["stages"]:
-                if stage["instruction"] not in instructions:
-                    raise ValueError(f"{name}: stage references an unknown instruction")
-                for control in stage["controls"]:
-                    if (set(control) - {"field", "constant", "selector", "payload", "register"}
-                            or ("constant" in control) == ("selector" in control)):
-                        raise ValueError("a stage control requires one constant or selector")
-                    instruction = instructions[stage["instruction"]]
-                    candidates = instruction["operands"]
-                    if control.get("payload"):
-                        form = next((p for p in instruction.get("payloads", ()) if p["name"] == control["payload"]), None)
-                        register = next((r for r in form["registers"] if r["register"] == control.get("register")), None) if form else None
-                        candidates = register["fields"] if register else []
-                    operand = next((f for f in candidates if f["name"] == control["field"]), None)
-                    if operand is None:
-                        raise ValueError("stage control refers to an unknown instruction field")
-                    if "constant" in control:
-                        value = control["constant"]
-                        lower = operand.get("minimum", 0)
-                        upper = operand.get("maximum", (1 << operand["width"]) - 1)
-                        if type(value) is not int or not lower <= value <= upper or value % operand.get("step", 1):
-                            raise ValueError("stage control constant does not fit its field")
-                    elif not isinstance(control["selector"], str) or not control["selector"]:
-                        raise ValueError("stage selector must name a scheduling parameter")
+            _validate_stages(name, mapping["stages"], instructions)
         self._validate_timing(instructions)
         host = self.software.get("host", {"extensions": []})
         if (not isinstance(host, dict) or set(host) != {"extensions"} or not isinstance(host["extensions"], list)
@@ -385,10 +397,14 @@ class Design:
             validate_row_programs,
         )
         from .numerics.readout import validate_readouts
+        from .numerics.regions import validate_regions
 
         validate_vector_modes(self.isa, self.software)
         validate_issue(self.isa, memories)
         validate_operands(self.isa, memories, self.numerics["formats"], self.numerics)
+        validate_regions(self)
+        for name, region in self.software.get("region_mappings", {}).items():
+            _validate_stages(name, region["stages"], instructions)
         validate_readouts(self)
         validate_elementwise(self, instructions)
         validate_row_programs(self, instructions)

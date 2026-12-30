@@ -77,8 +77,8 @@ PREPARED, IFACE, PLACED = "merlin.prepared", "merlin_iface", "merlin.placed"
 PLACED_INPUTS = (IFACE, PLACED)
 INPUTS = (PREPARED, *PLACED_INPUTS)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "elementwise_mappings", "dispatch_schedules", "structured_dispatches", "outlined_dispatches",
-        "extends", "units", "operations", "kernels", "summary",
+        "families", "tile_mappings", "elementwise_mappings", "region_mappings", "dispatch_schedules",
+        "structured_dispatches", "outlined_dispatches", "extends", "units", "operations", "kernels", "summary",
         "target_pipeline", "host_compilation", "output"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
@@ -162,6 +162,7 @@ class Manifest:
     kernels: tuple[Kernel, ...] = ()
     tile_mappings: tuple[str, ...] = ()
     elementwise_mappings: tuple[str, ...] = ()
+    region_mappings: tuple[str, ...] = ()
     dispatch_schedules: tuple[str, ...] = ()
     host_compilation: str = "backend"
     structured_dispatches: bool = False
@@ -272,7 +273,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         pipeline = global_opt["pipeline"]
         if not isinstance(pipeline, str) or not pipeline.strip() or Path(pipeline) == Path("."):
             raise ManifestError("global_opt.pipeline must name a file")
-    for field in ("tile_mappings", "elementwise_mappings"):
+    for field in ("tile_mappings", "elementwise_mappings", "region_mappings"):
         mappings = raw.get(field, [])
         if (not isinstance(mappings, list)
                 or any(not isinstance(m, str) or not _name(m) for m in mappings)
@@ -313,6 +314,7 @@ def parse(raw: dict[str, Any]) -> Manifest:
         families=_families(raw.get("families", ())),
         tile_mappings=tuple(raw.get("tile_mappings", ())),
         elementwise_mappings=tuple(raw.get("elementwise_mappings", ())),
+        region_mappings=tuple(raw.get("region_mappings", ())),
         dispatch_schedules=tuple(schedules),
         host_compilation=host_compilation,
         structured_dispatches=structured,
@@ -327,7 +329,9 @@ def parse(raw: dict[str, Any]) -> Manifest:
         raise ManifestError("dispatch_tile requires the supported tile_mappings")
     if manifest.elementwise_mappings and "dispatch_elementwise" not in manifest.accepts:
         raise ManifestError("elementwise_mappings requires dispatch_elementwise")
-    for form in ("dispatch_elementwise", "dispatch_move"):
+    if bool(manifest.region_mappings) != ("dispatch_region" in manifest.accepts):
+        raise ManifestError("dispatch_region requires the supported region_mappings")
+    for form in ("dispatch_elementwise", "dispatch_move", "dispatch_region"):
         if form in manifest.accepts and not manifest.outlined_dispatches:
             raise ManifestError(f"{form} requires outlined placed input")
     _check_chain(manifest)

@@ -11,6 +11,7 @@ from xdsl.rewriter import Rewriter
 
 from merlin.common.digest import canonical_json
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface import regions
 from merlin.compiler.placement import outlined
 from merlin.compiler.schedule import program
 from merlin.contracts import Design
@@ -30,7 +31,8 @@ class PlacedProgram:
     def __init__(self, source: str | builtin.ModuleOp, design: Design | Sequence[Design], *, dialects=(),
                  schedule: str | None = None):
         self.module = source.clone() if isinstance(source, builtin.ModuleOp) else ir.parse(source, dialects=dialects)
-        designs = [design] if isinstance(design, Design) else design
+        designs = [design] if isinstance(design, Design) else list(design)
+        self._designs = {row.name: row for row in designs}
         outlined.verify(self.module, designs)
         self.schedule = (program.build(self.module, verified=True) if schedule is None
                          else program.read(schedule, self.module, verified=True))
@@ -148,7 +150,8 @@ class PlacedProgram:
 
     def contracts(self) -> list[dict]:
         """Describe the checked dispatches for a compiler running in a separate sandbox."""
-        return [self._contract(index, dispatch) for index, dispatch in enumerate(self.dispatches)]
+        return [self._contract(index, dispatch, self._designs[dispatch.unit])
+                for index, dispatch in enumerate(self.dispatches)]
 
     def verify_contracts(self, rows: Sequence[dict]) -> None:
         """Replay the ordered dispatch ABI after a JSON round trip.
@@ -168,7 +171,7 @@ class PlacedProgram:
                     raise ValueError(f"dispatch {index} disagrees with placed {key}")
 
     @staticmethod
-    def _contract(index, dispatch):
+    def _contract(index, dispatch, design=None):
         row = {"index": index, "function": dispatch.function.sym_name.data, "unit": dispatch.unit,
                "mapping": dispatch.mapping, "sites": dispatch.sites, "schedule": dispatch.schedule,
                "retained_operand": dispatch.retained_operand, "bound_tile": dispatch.is_tile,
@@ -183,13 +186,24 @@ class PlacedProgram:
             }
         if dispatch.is_elementwise:
             row["elementwise"] = asdict(dispatch.elementwise())
+        elif dispatch.is_region:
+            if design is not None:
+                row["region"] = [{"exit": result.exit, "scale": _scale(result.scale), "relu": result.relu}
+                                 for result in regions.decode(design, dispatch.block)]
         elif dispatch.is_move:
             row["moves"] = asdict(dispatch.moves())
         elif not dispatch.is_tile:
             row["projections"] = [asdict(product) for product in dispatch.projections()]
-        if not (dispatch.is_tile or dispatch.is_elementwise or dispatch.is_move):
+        if "kind" not in dispatch.attributes:
             _check_products(dispatch, row)
         return row
+
+
+def _scale(scale):
+    if scale is None:
+        return None
+    values = scale.ravel().tolist()
+    return values[0] if len(set(values)) == 1 else values
 
 
 def _check_products(dispatch, row):

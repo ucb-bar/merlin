@@ -5,6 +5,11 @@ means ``clamp(round_half_even(x * f32(1 / scale)) + zero_point, quant_min, quant
 TorchAO's operation order, reciprocal first. It lowers to two ``linalg.generic`` ops,
 the rank-0 reciprocal and the elementwise quantization; a NaN input becomes 0, as
 PyTorch's integer cast does, instead of LLVM's poison ``fptosi``.
+
+``quant_ext.dequantize_per_tensor(x, scale, zero_point)`` means ``(f32(x) - f32(zero_point)) * scale``.
+``quant_ext.dequantize_per_channel`` subtracts in integers first. MLIR's ``i8`` states no sign, so a
+dequantize reads unsigned codes exactly when its ``quant_max`` is above the signed maximum. A program
+whose codes can disagree with that is refused.
 """
 
 from __future__ import annotations
@@ -22,7 +27,9 @@ from xdsl.dialects.builtin import (
     StringAttr,
     TensorType,
     f32,
+    i32,
 )
+from xdsl.dialects.func import FuncOp
 from xdsl.dialects.linalg import ops as linalg
 from xdsl.ir import Block, Region
 from xdsl.ir.affine import AffineMap
@@ -34,7 +41,9 @@ QUANTIZE = "quant_ext.quantize_per_tensor"
 DEQUANTIZE = "quant_ext.dequantize_per_tensor"
 DEQUANTIZE_CHANNELS = "quant_ext.dequantize_per_channel"
 RECEIVED_OPS = {QUANTIZE, DEQUANTIZE, DEQUANTIZE_CHANNELS}
-_OUTPUTS = {"int8": ("i8", -128, 127)}
+_OUTPUTS = {"int8": ("i8", -128, 127), "uint8": ("i8", 0, 255)}
+_LAYOUT_OPS = {"linalg.transpose", "tensor.expand_shape", "tensor.collapse_shape", "tensor.extract_slice",
+               "tensor.insert_slice", "tensor.concat"}
 _ZERO_POINT_TYPES = ("i32", "i64")
 
 
@@ -45,10 +54,10 @@ def _integer_property(op: Any, name: str) -> int | None:
     return int(attribute.value.data)
 
 
-def admission_problems(op: Any) -> list[str]:
-    """Return errors for the supported quantization signatures."""
+def admission_problems(op: Any, unsigned: frozenset[int] = frozenset()) -> list[str]:
+    """Return errors for the supported quantization signatures. ``unsigned`` lists the arguments that hold uint8."""
     if op_name(op) in (DEQUANTIZE, DEQUANTIZE_CHANNELS):
-        return _dequantize_problems(op)
+        return _dequantize_problems(op, unsigned)
     if op_name(op) != QUANTIZE:
         return [f"{op_name(op)} is not {QUANTIZE}"]
     problems = []
@@ -77,7 +86,7 @@ def admission_problems(op: Any) -> list[str]:
     return problems
 
 
-def _dequantize_problems(op):
+def _dequantize_problems(op, unsigned):
     if len(op.operands) != 3 or len(op.results) != 1:
         return ["dequantization needs values, scales, zero points and one result"]
     value, scale, zp, result = [v.type for v in (*op.operands, *op.results)]
@@ -94,24 +103,63 @@ def _dequantize_problems(op):
         channels = (shape[axis],)
     if result.get_shape() != shape or scale.get_shape() != channels or zp.get_shape() != channels:
         return ["dequantization requires one scale and zero point per tensor or channel, with unchanged result shape"]
-    bounds = [_integer_property(op, name) for name in ("quant_min", "quant_max")]
-    if any(bound is not None for bound in bounds):
-        low, high = bounds
-        maximum = (1 << (value.element_type.width.data - 1)) - 1
-        if low is None or high is None or not -maximum - 1 <= low < high <= maximum:
-            return ["quant_min and quant_max must be ordered bounds for the input type"]
+    return _code_problems(op, unsigned)
+
+
+def _signed_maximum(op):
+    return (1 << (op.operands[0].type.element_type.width.data - 1)) - 1
+
+
+def _reads_unsigned(op) -> bool:
+    high = _integer_property(op, "quant_max")
+    return high is not None and high > _signed_maximum(op)
+
+
+def _code_signs(value, arguments) -> set[str]:
+    """How the codes in ``value`` were written: signed, unsigned, either (they fit both) or unknown."""
+    owner = value.owner
+    if isinstance(owner, Block):
+        if not isinstance(owner.parent_op(), FuncOp):
+            return {"unknown"}
+        return {"unsigned" if value.index in arguments else "signed"}
+    if owner.name == "tensor.empty":
+        return set()
+    if op_name(owner) == QUANTIZE:
+        low, high = _integer_property(owner, "quant_min"), _integer_property(owner, "quant_max")
+        if low is None or high is None:
+            return {"unknown"}
+        return {"unsigned" if high > _OUTPUTS["int8"][2] else "signed" if low < 0 else "either"}
+    if owner.name in _LAYOUT_OPS:
+        return set().union(*(_code_signs(v, arguments) for v in owner.operands if isinstance(v.type, TensorType)))
+    return {"unknown"}
+
+
+def _code_problems(op, arguments):
+    """Check the range, and that the sign it states is the sign of the codes."""
+    low, high = (_integer_property(op, name) for name in ("quant_min", "quant_max"))
+    byte = op.operands[0].type.element_type.width.data == 8
+    signs = _code_signs(op.operands[0], arguments) if byte else {"signed"}  # wider codes are always signed
+    if low is None and high is None:
+        return ["the codes are unsigned, but no quant_max states it"] if "unsigned" in signs else []
+    unsigned = byte and _reads_unsigned(op)
+    maximum = _signed_maximum(op)
+    floor, ceiling = (0, 2 * maximum + 1) if unsigned else (-maximum - 1, maximum)
+    if low is None or high is None or not floor <= low < high <= ceiling:
+        return ["quant_min and quant_max must be ordered bounds for the input type"]
+    if unsigned and "signed" in signs or not unsigned and ("unsigned" in signs or low >= 0 and "unknown" in signs):
+        return [f"quant_min and quant_max {low}, {high} do not state the sign of the codes"]
     return []
 
 
-def lower_dequantize(module):
+def lower_dequantize(module, unsigned=frozenset()) -> int:
     """Compute ``(value - zero_point) * scale`` in the order TorchAO rounds it.
 
     Per channel, the subtraction is an integer one and its result is cast to f32. Per tensor, both
-    terms are cast first.
+    terms are cast first. Call before ``lower_quantize``: the sign check reads the quantize ops.
     """
     operations = [op for op in module.walk() if op_name(op) in (DEQUANTIZE, DEQUANTIZE_CHANNELS)]
     for op in operations:
-        if problems := _dequantize_problems(op):
+        if problems := _dequantize_problems(op, unsigned):
             raise ValueError(f"unadmitted {op_name(op)}: {problems}")
         channels = op_name(op) == DEQUANTIZE_CHANNELS
         value, scale, zp = op.operands
@@ -121,14 +169,15 @@ def lower_dequantize(module):
         x, factor, offset, _ = body.args
         if channels:
             if x.type != offset.type:
-                extend = arith.ExtSIOp(x, offset.type)
+                extend = (arith.ExtUIOp if _reads_unsigned(op) else arith.ExtSIOp)(x, offset.type)
                 body.add_op(extend)
                 x = extend.result
             centered = arith.SubiOp(x, offset)
             floating = arith.SIToFPOp(centered.result, f32)
             steps = [centered, floating]
         else:
-            terms = [arith.SIToFPOp(term, f32) for term in (x, offset)]
+            convert = arith.UIToFPOp if _reads_unsigned(op) else arith.SIToFPOp
+            terms = [convert(x, f32), arith.SIToFPOp(offset, f32)]
             floating = arith.SubfOp(*(term.result for term in terms))
             steps = [*terms, floating]
         scaled = arith.MulfOp(floating.result, factor)
@@ -195,9 +244,14 @@ def lower_quantize(module: ModuleOp) -> int:
         ordered = arith.CmpfOp(bounded.result, bounded.result, "ord")
         zero = arith.ConstantOp(FloatAttr(0.0, f32))
         defined = arith.SelectOp(ordered.result, bounded.result, zero.result)
-        converted = arith.FPToSIOp(defined.result, out_type.element_type)
-        body.add_ops([scaled, rounded, zp_float, shifted, lower_bounded, bounded, ordered, zero, defined,
-                      converted, linalg.YieldOp(converted.result)])
+        body.add_ops([scaled, rounded, zp_float, shifted, lower_bounded, bounded, ordered, zero, defined])
+        if quant_max > _OUTPUTS["int8"][2]:  # unsigned codes: the low byte of the i32 value
+            converted = arith.FPToSIOp(defined.result, i32)
+            body.add_op(converted)
+            converted = arith.TruncIOp(converted.result, out_type.element_type)
+        else:
+            converted = arith.FPToSIOp(defined.result, out_type.element_type)
+        body.add_ops([converted, linalg.YieldOp(converted.result)])
         identity, broadcast = AffineMap.identity(rank), AffineMap(rank, 0, ())
         init = tensor.EmptyOp((), out_type)
         quantize = linalg.GenericOp(
@@ -229,6 +283,8 @@ def lowered_quantize_problems(op: Any) -> list[str]:
     expected = ["arith.mulf", "math.roundeven", "arith.sitofp", "arith.addf", "arith.maximumf",
                 "arith.minimumf", "arith.cmpf", "arith.constant", "arith.select", "arith.fptosi", "linalg.yield"]
     names = [inner.name for inner in op.body.block.ops]
+    if "arith.trunci" in names:
+        expected.insert(-1, "arith.trunci")
     return [] if names == expected else [f"lowered quantize body {names} differs from {expected}"]
 
 

@@ -119,7 +119,7 @@ def test_a_captured_convolution_keeps_its_bias_and_exit_on_the_device(exit_, lay
                      body, [(value, out, element)])
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
     lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
-                             {"schema": "merlin.plan"}, outlined=True)
+                             {"schema": "merlin.plan"}, outlined=True, supports_region=lambda region: True)
     placed = ir.parse(lowered.text)
     dispatch, = outlined.dispatches(placed)
     assert dispatch.schedule == "direct_convolution" and dispatch.window().window.stride == (2, 1)

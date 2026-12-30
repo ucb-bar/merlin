@@ -428,7 +428,7 @@ def layer_forms(design=None, mapping: str | None = None) -> list[tuple]:
 
     forms = []
     for name, bindings in design.software.get("readout_bindings", {}).items():
-        if mapping is not None and name != mapping:
+        if name not in design.software["mappings"] or mapping not in (None, name):
             continue
         report = mapping_formats(design, name)
         roles = report["roles"]

@@ -28,6 +28,7 @@ from .hardware.schedule import Buffer, Issue, Placement, Reservation, Resource, 
 from .hardware.storage import SRAM
 from .iteration import MATMUL, Contraction, Domain, Operand
 from .numerics.declarations import ScalarArithmetic
+from .numerics.regions import OPAQUE
 from .views import Record, requirements
 
 if TYPE_CHECKING:
@@ -378,6 +379,23 @@ class Move:
 
 
 @dataclass(frozen=True)
+class LinearRegion:
+    """Each output is a weighted sum of inputs plus a constant. Without ``inputs`` it is one unchanged element."""
+    stages: tuple[tuple[str, Step], ...]
+    inputs: tuple[str, ...] = ()
+    result: str = OPAQUE
+    weights: tuple[int, int] = (1, 1)
+    terms: int | None = None        # None: only the result format bounds them
+    products: str | None = None     # the matrix unit whose products of two inputs it can also sum
+
+    def record(self) -> Record:
+        return {"inputs": list(self.inputs) or OPAQUE, "terms": self.terms if self.inputs else 1,
+                "weights": list(self.weights), "result": self.result,
+                **({"products": self.products} if self.products else {}),
+                "stages": [step.record(role) for role, step in self.stages]}
+
+
+@dataclass(frozen=True)
 class SoftwareTarget:
     """What a compiler may use of one design. ``dot`` lists its matrix units."""
     name: str
@@ -400,6 +418,7 @@ class SoftwareTarget:
     lanes: dict[str, Record] = field(default_factory=dict)
     references: dict[str, Record] = field(default_factory=dict)
     moves: dict[str, Move] = field(default_factory=dict)
+    regions: dict[str, LinearRegion] = field(default_factory=dict)
 
     indexed: tuple[Kernel, ...] = ()
 
@@ -408,9 +427,11 @@ class SoftwareTarget:
         if self.indexed:
             result["indexed"] = {k.name: k.record() for k in self.indexed}
         if self.readouts:
-            if self.readouts.keys() - {unit.name for unit in self.dot}:
-                raise ValueError("readout names an unknown matrix unit")
+            if self.readouts.keys() - {unit.name for unit in self.dot} - self.regions.keys():
+                raise ValueError("readout names an unknown matrix unit or region")
             result["readout_bindings"] = self.readouts
+        if self.regions:
+            result["region_mappings"] = {name: region.record() for name, region in self.regions.items()}
         if self.storage:
             if self.storage.keys() & {m.name for m in self.memories}:
                 raise ValueError("duplicate managed and directly addressed storage")

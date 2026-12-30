@@ -139,6 +139,8 @@ def load_program(bundle_dir: str | Path, program: str, *, io_only: bool = False)
 def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> dict[str, Any]:
     """Agreement of one output: exact for integer/boolean values, metrics and policy for floats."""
     actual, expected = np.asarray(actual), np.asarray(expected)
+    if (actual.dtype, expected.dtype) == (np.int8, np.uint8):  # signless i8 words of a uint8 result
+        actual = actual.view(np.uint8)
     row: dict[str, Any] = {"dtype": str(expected.dtype), "shape": list(expected.shape)}
     if actual.shape != expected.shape or actual.dtype != expected.dtype:
         return {**row, "ok": False, "error": f"got {actual.dtype}{list(actual.shape)}"}

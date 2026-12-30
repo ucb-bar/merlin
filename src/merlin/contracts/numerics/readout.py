@@ -4,10 +4,13 @@ import math
 import struct
 from dataclasses import dataclass
 
+from .arithmetic import wrap
 from .recipes import ACTIVATION_OBSERVERS, recipe  # Published import path.
 
 SCALED = ["convert_f32_rne", "multiply_f32_rne", "round_even", "saturate"]
-
+WRAPPED = ["wrap"]
+RECTIFIED = ["rectify"]
+UNSCALED = ([], WRAPPED, RECTIFIED)
 
 INTEGER_SHIFTS = (["right_shift_rne", "saturate"], ["right_shift_half_up", "saturate"])
 
@@ -124,28 +127,30 @@ def validate_readouts(design):
         if (
             path.get("input") not in formats
             or path.get("output") not in formats
-            or path.get("steps") not in ([], SCALED, *INTEGER_SHIFTS)
+            or path.get("steps") not in (*UNSCALED, SCALED, *INTEGER_SHIFTS)
             or (path["steps"] and any(formats[path[k]]["kind"] != "signed_integer"
                                       for k in ("input", "output")))
             or formats[path["input"]]["kind"] not in ("signed_integer", "floating")
-            or not path["steps"]
+            or path["steps"] in ([], RECTIFIED)
             and formats[path["input"]] != formats[path["output"]]
         ):
             raise ValueError(f"{name}: invalid typed readout")
+    accumulators = {
+        name: design.numerics["reductions"][row["reduction"]]["accumulator"]
+        for name, row in design.software["mappings"].items()
+    } | {name: row["result"] for name, row in design.software.get("region_mappings", {}).items()}
     for mapping, bindings in design.software.get("readout_bindings", {}).items():
-        if mapping not in design.software["mappings"]:
+        if mapping not in accumulators:
             raise ValueError("unknown readout mapping")
-        reduction = design.numerics["reductions"][
-            design.software["mappings"][mapping]["reduction"]
-        ]
         for name, binding in bindings.items():
-            if name not in paths or paths[name]["input"] != reduction["accumulator"]:
+            if name not in paths or paths[name]["input"] != accumulators[mapping]:
                 raise ValueError(f"{name}: missing arithmetic for physical readout")
-            required = {"control", "scale"} if paths[name]["steps"] else {"control"}
+            steps = paths[name]["steps"]
+            required = {"control"} if steps in UNSCALED else {"control", "scale"}
             allowed = required | (
                 {"scale_columns", "relu_after_narrow"}
-                if paths[name]["steps"]
-                else {"bias_preload"}
+                if steps not in UNSCALED
+                else set() if steps else {"bias_preload"}
             )
             if set(binding) - allowed:
                 raise ValueError("unknown physical readout binding")
@@ -239,10 +244,12 @@ def evaluate(design, name, value, *, scale=None, shift=None):
         return max(-limit, min(limit - 1, quotient + int(increment)))
     if shift is not None:
         raise ValueError("this readout has no integer shift")
-    if not path["steps"]:
+    if path["steps"] in UNSCALED:
         if scale is not None:
-            raise ValueError("raw readout has no scale")
-        return value
+            raise ValueError("this readout has no scale")
+        if path["steps"] == RECTIFIED:
+            return max(value, 0)
+        return wrap(value, formats[path["output"]]["bits"], True)
 
     if scale is None:
         raise ValueError("requires a finite scale")

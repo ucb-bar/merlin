@@ -49,9 +49,14 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
             continue
         if definition is not None and not definition.requires_command_proof:
             continue
-        if definition is not None and (definition.is_elementwise or definition.is_move):
-            key = "moves" if definition.is_move else "elementwise"
-            computed, axes = getattr(definition, key)(), None
+        if definition is not None and (definition.is_elementwise or definition.is_move or definition.is_region):
+            axes = None
+            if definition.is_region:
+                contract = {"region": True}
+            else:
+                key = "moves" if definition.is_move else "elementwise"
+                computed = getattr(definition, key)()
+                contract = {key: asdict(computed)}
             if definition.is_elementwise:
                 axes = SHARED
                 if computed.operation != SUM and (axes := native_axes(dispatch, computed.operation)):
@@ -61,7 +66,7 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
             outputs = [(value.type, axes, None) for value in dispatch.results]
             found[index] = (inputs, outputs, None, False, False)
             if contracts is not None:
-                contracts[index] = {"mapping": definition.mapping, key: asdict(computed)}
+                contracts[index] = {"mapping": definition.mapping, **contract}
             continue
         standard = definition is not None or "body" in attrs
         commits = [op for op in body.ops if op_name(op) == COMMIT]

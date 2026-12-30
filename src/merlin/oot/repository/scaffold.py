@@ -18,6 +18,7 @@ from merlin.oot.repository.forms import DIRECT_CONVOLUTION, accepts_form, parse_
 from merlin.oot.repository.manifest import (
     DEVICE_IMAGE,
     FLAVORS,
+    PLACED,
     PLACED_INPUTS,
     SHARED_COMMANDS,
     INPUT,
@@ -233,6 +234,12 @@ def create(
                 generated.update(_tile_import(spec, mappings, raw_dispatch))
     elif tile_mappings is not None:
         raise ValueError("tile_mappings requires a generated tile dialect and placed compiler input")
+    if design is not None and author_lowering and raw.get("outlined_dispatches", input == PLACED):
+        from .forms import legal_regions
+
+        if rows := legal_regions(spec):
+            raw["accepts"].append("dispatch_region")
+            raw["region_mappings"] = rows
     if "commands" in levels:
         if design is None or levels != ["commands", "isa"] or input not in PLACED_INPUTS or output != OUTPUT:
             raise ValueError("the commands level comes with a design, placed input and the levels commands, isa")

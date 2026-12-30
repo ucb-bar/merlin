@@ -49,6 +49,28 @@ def _ops(normalized, name):
     return [op for op in ir.entry_function(normalized.module).body.block.ops if op.name == name]
 
 
+@pytest.mark.parametrize("factors,products", [(("0.1", "-2.65"), 0), (("3.0e+38", "10.0"), 1), (("0.1", "%i"), 1)])
+def test_a_finite_product_of_two_literals_folds(factors, products):
+    left, right = factors
+    literal = "" if right == "%i" else f"%k = arith.constant {right} : f32\n    "
+    body = f"""
+  %l = arith.constant {left} : f32
+  %s = tensor.splat %l : tensor<4x4xf32>
+  %e = tensor.empty() : tensor<4x4xf32>
+  %y = linalg.generic {{indexing_maps = [{ID}, {ID}, {ID}], iterator_types = ["parallel", "parallel"]}}
+      ins(%x, %s : tensor<4x4xf32>, tensor<4x4xf32>) outs(%e : tensor<4x4xf32>) {{
+  ^bb0(%i: f32, %f: f32, %o: f32):
+    {literal}%p = arith.mulf %f, {"%i" if right == "%i" else "%k"} : f32
+    %r = arith.addf %i, %p : f32
+    linalg.yield %r : f32
+  }} -> tensor<4x4xf32>
+  return %y : tensor<4x4xf32>"""
+    prepared = _program(body, "%x: tensor<4x4xf32>", "tensor<4x4xf32>", ["input"])
+    normalized = normalize(prepared)
+    assert normalized.text.count('"arith.mulf"') == products
+    assert _same_values(prepared, normalized, [np.random.default_rng(0).normal(size=(4, 4)).astype(np.float32)])
+
+
 def test_identity_reshapes_and_whole_slices_fold():
     body = """
   %a = tensor.expand_shape %x [[0, 1], [2]] output_shape [2, 2, 4] : tensor<4x4xf32> into tensor<2x2x4xf32>

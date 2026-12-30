@@ -76,7 +76,7 @@ def test_a_narrow_result_wraps_at_its_width(expression, a, b, expected):
 
 
 @pytest.mark.parametrize("expression, value, expected", [
-    ("arith.trunci %a : i32 to i4", 9, -7), ("arith.index_cast %a : index to i4", 17, 1),
+    ("arith.trunci %a : i32 to i1", 2, False), ("arith.trunci %a : i32 to i4", 9, -7), ("arith.index_cast %a : index to i4", 17, 1),
     ("arith.extui %a : i4 to i6", -1, 15), ("arith.extsi %a : i4 to i6", -1, -1),
 ])
 def test_a_conversion_to_a_narrow_type_wraps(expression, value, expected):

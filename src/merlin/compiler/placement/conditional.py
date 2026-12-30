@@ -6,6 +6,7 @@ from xdsl.dialects.scf import ForOp, IfOp
 
 from merlin.compiler.discovery.contraction import dispatch_candidates
 from merlin.compiler.discovery.elementwise import regions as elementwise_regions
+from merlin.compiler.discovery.regions import linear_regions
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.materialize import contraction_boundary, outline
 from merlin.compiler.normalize.canonical import eliminate_dead_block
@@ -40,11 +41,15 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
     def admit(block, path, *, in_loop):
         ops = tuple(block.ops)
         menus = defaultdict(list)
+        reports = {design.name: {"regions": dispatch_candidates(design, ops, limit=256, regions_only=True)["regions"],
+                                 "elementwise": () if in_loop else elementwise_regions(design, ops)}
+                   for design in order}
+        linear = {} if in_loop else linear_regions(order, ops, reports.values(), supports_region)
         for design in order:
-            products = dispatch_candidates(design, ops, limit=256, regions_only=True)["regions"]
-            scalar = () if in_loop else elementwise_regions(design, ops)
+            found = reports[design.name]
             prohibited = forbidden(design)
-            options = [row for row in (*products, *scalar) if ("retain" not in row["parameters"]
+            candidates = (*found["regions"], *found["elementwise"], *linear.get(design.name, ()))
+            options = [row for row in candidates if ("retain" not in row["parameters"]
                        and prohibited.keys().isdisjoint(instruction_uses(design, row["mapping"], row["exit"]))
                        and (supports_region is None or supports_region(row)))]
             for row in sorted(options, key=lambda row: len(row["ops"]), reverse=largest):
@@ -58,7 +63,7 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                     if not supports_device_scope(members[0], entry.body.block, inputs=inputs, results=outputs,
                                                  tensor_loops=plan.get("tensor_loops", False)):
                         continue
-                root = row["ops"][-1] if "elementwise" in row["parameters"] else row["ops"][0]
+                root = row["ops"][-1 if "elementwise" in row["parameters"] or row.get("kind") == "region" else 0]
                 menus[root].append((design.name, row))
         selected, used = [], set()
         for index, choices in sorted(menus.items()):

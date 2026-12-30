@@ -12,7 +12,7 @@ intake          admit and prepare the bundle (``merlin.compiler.frontend``)     
 normalize       exact cleanup every program receives (``merlin.compiler.normalize``)  Merlin
 transform       exact library passes from ``TRANSFORMS``                        the plan: which, order, options
 cleanup         unread values, duplicate work and loop-invariant host scalars   Merlin
-place           legal alternatives per contraction site, per unit               Merlin (legality), the plan (choice)
+place           legal alternatives per site, per unit                           Merlin (legality), the plan (choice)
 materialize     each placed region becomes a dispatch; residency intent         Merlin
 emit            the interface rules (``merlin.compiler.interface.verify``)             Merlin
 check           independent interpreter: bit-exact with the prepared program    Merlin
@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from xdsl.dialects.builtin import ArrayAttr, DictionaryAttr
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.fusion import live_contractions
@@ -445,8 +446,10 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
         admit_region = supports_region
 
         def supports_region(region):
-            return (region.get("kind") != "bound_tile" or region["mapping"] in tile_mappings) and (
-                admit_region is None or admit_region(region))
+            kind = region.get("kind")
+            if kind == "bound_tile" and region["mapping"] not in tile_mappings:
+                return False
+            return kind != "region" if admit_region is None else admit_region(region)
 
     return _lower_programs(programs, bundle, designs, plan, intake_s=intake_s,
                            check_level=check_level, keep_stages=keep_stages, dispatch_runner=dispatch_runner,
@@ -462,6 +465,16 @@ def lower_prepared(prepared, designs, plan=None, *, bundle=None, tile_recipe=Non
                            check_level="none", keep_stages=False, dispatch_runner=None, tile_recipe=tile_recipe,
                            dialects=prepared.dialects, supports_region=supports_region, structured=structured,
                            outlined=not structured if outlined is None else outlined)[0]
+
+
+def _drop_argument_identities(function):
+    """Remove the captured argument names. Intake checks them, and a compiler that adds an argument would have to
+    extend the list."""
+    if function.arg_attrs is None:
+        return
+    kept = [{key: value for key, value in entry.data.items() if not key.startswith("prov.arg_")}
+            for entry in function.arg_attrs]
+    function.arg_attrs = ArrayAttr([DictionaryAttr(entry) for entry in kept]) if any(kept) else None
 
 
 def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, keep_stages,
@@ -494,7 +507,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         elementwise_designs = [design for design in designs if outlined and design.name in units]
         # A plan may ask that a fused or shared operation names every site that came into it.
         trace_origins = plan["placement"].get("trace_origins", False)
-        normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs)
+        normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs,
+                               supports_region=supports_region)
         lap("normalize")
         if keep_stages:
             stages["normalized"] = normalized.text
@@ -642,6 +656,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                 placement.search["tile_reuse_candidates"] = options
                 placement.search["selected_tile_reuse"] = selected_reuse
                 placement.search["tile_reuse_search"] = study
+        _drop_argument_identities(ir.entry_function(module))
         if not outlined:
             module.verify()
         lap("materialize")

@@ -1,5 +1,6 @@
 """Signed mesh arithmetic. Each cast marks a wrap boundary."""
 
+from merlin.contracts.numerics.arithmetic import signed_bounds
 from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 from merlin.contracts.numerics.integer import (
     Int,
@@ -19,6 +20,8 @@ IDENTITY_SCALE = 0x3F800000  # Binary32.
 Element     = Int(8)
 Partial     = Int(20)
 Accumulator = Int(32)
+
+OPERAND_RANGE, ACCUMULATOR_RANGE = signed_bounds(Element.bits), signed_bounds(Accumulator.bits)
 
 
 class GemminiMath(SerialDot):
@@ -61,6 +64,8 @@ EXITS = {
     "scaled": Readout.SCALED_F32,
     "shift_rne": Readout.SHIFT_EVEN,
     "requant_half_up": Readout.SHIFT_HALF_UP,
+    "wrapped": Readout.WRAPPED,
+    "rectified": Readout.RECTIFIED,
 }
 LANES = {"byte_sum": SUM, "byte_pool": MAX_POOL}
 

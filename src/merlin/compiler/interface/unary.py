@@ -141,7 +141,7 @@ def match(block, operation):
     typ = block.args[0].type
     # A row body holds at most five operations for each lane it reads. An operation that the design names may hold a record,
     # whose body has at most three for each node.
-    graph = lane_graph(block, budget=80 + (5 * typ.get_shape()[-1] if operation in ROWS and isinstance(typ, TensorType)
+    graph = lane_graph(block, budget=80 + (5 * (typ.get_shape() or (1,))[-1] if operation in ROWS and isinstance(typ, TensorType)
                                            else 3 * NODES if table_operation(operation) else 0))
     if table_operation(operation):
         tables = [op.value.data.data for op in graph.walk() if isinstance(op, arith.ConstantOp)

@@ -112,12 +112,13 @@ def instruction_uses(design: Design, mapping: str | None = None, exit: str | Non
     for name, row in sw.get("indexed", {}).items():
         if mapping is None or name == mapping:
             uses.setdefault(row["instruction"].partition(".")[0], []).append(f"software.indexed.{name}")
-    for name, row in (sw.get("mappings") or {}).items():
-        if mapping is not None and name != mapping:
-            continue
-        for index, stage in enumerate(row.get("stages") or ()):
-            uses.setdefault(stage["instruction"], []).append(
-                f"software.mappings.{name}.stages[{index}] ({stage.get('role', '?')})")
+    for table in ("mappings", "region_mappings"):
+        for name, row in (sw.get(table) or {}).items():
+            if mapping is not None and name != mapping:
+                continue
+            for index, stage in enumerate(row.get("stages") or ()):
+                uses.setdefault(stage["instruction"], []).append(
+                    f"software.{table}.{name}.stages[{index}] ({stage.get('role', '?')})")
     for name, row in (sw.get("elementwise_mappings") or {}).items():
         if "instruction" in row and (mapping is None or name == mapping):
             uses.setdefault(row["instruction"]["id"], []).append(f"software.elementwise_mappings.{name}")
