@@ -176,6 +176,7 @@ class PlacedProgram:
         if dispatch.schedule:
             conv = dispatch.window()
             row["window"] = asdict(conv.window) | {
+                "padding_by_side": dict(zip(("top", "left", "bottom", "right"), conv.window.padding, strict=True)),
                 "output_spatial": conv.window.output_spatial, "filters": conv.filters,
                 "image_permutation": conv.image_permutation, "weight_permutation": conv.weight_permutation,
                 "transpose_output": conv.transpose_output,

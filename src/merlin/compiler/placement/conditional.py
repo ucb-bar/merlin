@@ -7,7 +7,7 @@ from xdsl.dialects.scf import ForOp, IfOp
 from merlin.compiler.discovery.contraction import dispatch_candidates
 from merlin.compiler.discovery.elementwise import regions as elementwise_regions
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface.materialize import _computation, outline
+from merlin.compiler.interface.materialize import contraction_boundary, outline
 from merlin.compiler.normalize.canonical import eliminate_dead_block
 from merlin.compiler.placement.loop import eligible_loop, removable_loop_setup
 from merlin.compiler.placement.outlined import scalar_loop, supports_device_scope
@@ -51,7 +51,7 @@ def place_branches(module, designs, plan, kinds, *, supports_region=None):
                 if in_loop:
                     if row["parameters"] or len(row["ops"]) != 1:
                         continue
-                    products, outputs, members = _computation(ops, row)
+                    products, outputs, members = contraction_boundary(ops, row)
                     if len(products) != 1:
                         continue
                     inputs = [value for product in products for value in product[:3] if value is not None]

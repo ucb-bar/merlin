@@ -1,12 +1,13 @@
 """Compare alternative placements and replay a compatible selection on its exact program."""
 
 
-def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, refusals):
+def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, refusals, designs):
     from merlin.common.digest import canonical_sha256, sha256_text
 
     from . import HOST, Placement, PlacementError
     from .experiment import compare_choices
     from .families import build_alternatives
+    from .geometry import annotate
     from .selection import comparisons
 
     units = result.units
@@ -27,6 +28,7 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
         )
 
     rows = [r for r in rows if allowed(r)]
+    annotate(rows, ops, sites, designs)
     by_id = {r["id"]: r for r in rows}
     selected_regions = {id(region) for _, region, _ in regions}
     on_host = {s.site for s in result.sites if s.unit == HOST}
@@ -99,6 +101,11 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
                 for c, o in zip(components, cost_report["options"], strict=True)
                 for rid in c["options"][o]
             ]
+    if "platform" in auto and selections is None:
+        from .timeline import propose
+
+        cost_report = propose(ops, by_id, components, auto["platform"])
+        model_proposal = cost_report.get("proposal")
     selected, study = compare_choices(
         components, baseline, measure, budget, repeats, model_proposal=model_proposal,
         alternatives=by_id, priority=auto.get("priority", "round_robin"),
@@ -107,6 +114,9 @@ def select(text, ops, sites, menus, groups, plan, result, benchmark, identity, r
     if selections is not None and key in selections:
         selected = selections[key]
         study["status"] = "replayed"
+    elif benchmark is None and model_proposal and "platform" in auto and not auto["platform"]["parallel"]:
+        selected = model_proposal
+        study["status"] = "analytical_serial"
     elif benchmark is None and auto.get("fusion", {}).get("prefer"):
         from .policy import choose
 

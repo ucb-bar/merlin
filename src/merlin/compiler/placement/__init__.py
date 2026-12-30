@@ -128,9 +128,15 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         if any(plan.get(key) for key in ("conditional", "loops", "tensor_loops")):
             raise PlacementError("structured placement does not yet support automatic timing search")
         if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "covers", "cost_models", "priority",
-                                                     "tile_reuse", "unmatched", "fusion", "residency"}:
+                                                     "tile_reuse", "unmatched", "fusion", "residency", "platform"}:
             raise PlacementError("automatic accepts limit, selections, covers, cost_models, priority, tile_reuse, "
-                                 "unmatched, fusion and residency")
+                                 "unmatched, fusion, residency and platform")
+        if "platform" in auto:
+            from .timeline import validate
+
+            validate(auto["platform"])
+            if any(k in auto for k in ("cost_models", "fusion")):
+                raise PlacementError("choose one of platform, cost_models or fusion")
         from .policy import validate, validate_residency
 
         validate(auto.get("fusion", {}))
@@ -345,7 +351,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     from .automatic import select
     from merlin.compiler.discovery.connections import connections, uncovered_reductions
 
-    placed = select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
+    placed = select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals, designs)
     placed.search["source_connections"] = connections(ops, sites, discovered, supports_region)
     placed.search["host_reductions"] = uncovered_reductions(ops, placed.search)
     return placed

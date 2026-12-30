@@ -59,6 +59,57 @@ class Window2D:
             (width + left + right - dw * (kw - 1) - 1) // sw + 1,
         )
 
+    @property
+    def interior(self):
+        """Output coordinates for which every dilated tap lies inside the source."""
+        axes = []
+        for size, outputs, kernel, stride, dilation, pad in zip(
+            self.input_shape[1:3], self.output_spatial, self.kernel, self.stride,
+            self.dilation, self.padding[:2], strict=True,
+        ):
+            # 0 <= out * stride - pad <= size - 1 - dilation * (kernel - 1)
+            start = min(outputs, (pad + stride - 1) // stride)
+            stop = min(outputs, (size - 1 + pad - dilation * (kernel - 1)) // stride + 1)
+            axes.append(range(start, max(start, stop)))
+        return tuple(axes)
+
+    def channel_partition(self, tile_k: int) -> dict[str, int]:
+        """Count complete and partial channel fragments independently for every tap."""
+        if type(tile_k) is not int or tile_k <= 0:
+            raise ValueError("expected a positive channel tile")
+        taps = prod(self.kernel)
+        channels = self.input_shape[-1]
+        full, tail = divmod(channels, tile_k)
+        # Bounds describe logical geometry only. A real schedule must prove
+        # contiguous storage, movement, reduction semantics and completion.
+        group = self.kernel[1] if self.dilation[1] == 1 else 1
+        grouped = (channels * group + tile_k - 1) // tile_k
+        rows, columns = self.interior
+        height, width = self.output_spatial
+        positions = height * width
+        inside = len(rows) * len(columns)
+        per_tap = taps * (full + bool(tail))
+        per_row = (taps // group) * grouped
+        return {
+            "taps": taps,
+            "mapping_tile_k": tile_k,
+            "full_tiles_per_tap": full,
+            "tail_channels_per_tap": tail,
+            "total_tiles": per_tap,
+            "useful_depth": channels * taps,
+            "contiguous_padded_nhwc_tiles": per_row,
+            "packed_lower_bound": (channels * taps + tile_k - 1) // tile_k,
+            "interior_y_start": rows.start,
+            "interior_y_stop": rows.stop,
+            "interior_x_start": columns.start,
+            "interior_x_stop": columns.stop,
+            "interior_positions_per_image": inside,
+            "boundary_positions_per_image": positions - inside,
+            # Sum over output positions, before any grouping along M or N.
+            "per_tap_fragments_per_image": positions * per_tap,
+            "nhwc_interior_only_fragments_per_image": inside * per_row + (positions - inside) * per_tap,
+        }
+
     def emit_row_run(self, builder, row, rows, ky, kx, channel, columns):
         """Emit an exact same-output-row run predicate through a 64-bit builder.
 

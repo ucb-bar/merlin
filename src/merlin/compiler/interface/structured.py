@@ -130,29 +130,11 @@ def _window(block, conv, *, rectified=False, scale=None):
     compute = _signed_reduction(block, image, weight, init, maps, parallel=4, reduction=3)
     groups = ((0,), (1, 2, 3)) if conv.transpose_output else ((0, 1, 2), (3,))
     result = _collapse(block, compute, groups)
-    if bias and scale == 1.0 and not rectified:
-        return _narrow_window(block, result, bias[0])
     if bias:
         result = bias_add(block, result, bias[0])
     if scale is None:
         return result
     return scaled_readout(block, relu(block, result) if rectified else result, scale)
-
-
-def _narrow_window(block, result, bias):
-    """Add per-filter bias, clamp and narrow to signed INT8."""
-    result = bias_add(block, result, bias)
-
-    def compute(body):
-        acc, _ = body.args
-        lower = arith.ConstantOp.from_int_and_width(-128, i32)
-        upper = arith.ConstantOp.from_int_and_width(127, i32)
-        bounded_below = arith.MaxSIOp(acc, lower)
-        bounded = arith.MinSIOp(bounded_below, upper)
-        narrow = arith.TruncIOp(bounded, i8)
-        body.add_ops([lower, upper, bounded_below, bounded, narrow, YieldOp(narrow.result)])
-
-    return _tensor_map(block, [result], i8, compute)
 
 
 def bias_add(block, result, bias):
@@ -176,7 +158,38 @@ def relu(block, result):
     return _tensor_map(block, [result], i32, compute)
 
 
+def canonicalize_projection_exits(block):
+    """Use the same proved signed-byte exit for dense, batched and spatial products.
+
+    Re-match the cloned SSA chain before replacing it. An observable intermediate,
+    a different clamp or an unproved cast must keep its original semantics.
+    """
+    for dot in tuple(block.ops):
+        if not ir.integer_contraction(dot):
+            continue
+        start = _accumulator_consumer(dot, block, bias=True) or dot
+        start = _accumulator_consumer(start, block, bias=False) or start
+        try:
+            chain, scale, proof = _scaled_exit(start, 8)
+        except _CutRefused:
+            continue
+        if proof["identity"] != "binary32_rne_fixes_signed_byte_interval":
+            continue
+        old = chain[-1].results[0]
+        # Only replace a terminal result. Keep the original provenance on its new owner.
+        if not old.uses or any(use.operation is not block.last_op for use in old.uses):
+            continue
+        terminator = block.detach_op(block.last_op)
+        new = scaled_readout(block, start.results[0], scale)
+        new.owner.attributes.update(old.owner.attributes)
+        block.add_op(terminator)
+        old.replace_all_uses_with(new)
+        for op in reversed(chain):
+            block.erase_op(op)
+
+
 def scaled_readout(block, result, scale):
+    """Canonical binary32 multiply, round-to-nearest-even and signed-byte saturation."""
     inputs, maps = [result], None
     if isinstance(scale, GroupedScale):
         shape = result.type.get_shape()

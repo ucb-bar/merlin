@@ -34,3 +34,26 @@ def static_contractions(sites):
             return {}
         work[site["placed"]] += math.prod(lhs) * rhs[-1]
     return dict(work)
+
+
+def selected_readouts(sites):
+    """Count the scale contracts in selected device regions, without exposing coefficients.
+
+    A static selection can still lower to a scalar loop. Count only the exact
+    (unit, variant) chosen at the site, never its rejected alternatives.
+    """
+    counts = Counter()
+    for site in sites:
+        unit, variant = site.get("placed"), site.get("variant")
+        if not unit or unit == "host" or variant is None:
+            continue
+        choices = [a for a in site.get("alternatives", ())
+                   if a.get("unit") == unit and a.get("variant") == variant]
+        if len(choices) != 1:
+            continue
+        scale = choices[0].get("parameters", {}).get("scale")
+        if type(scale) in (float, int):
+            counts["uniform"] += 1
+        elif isinstance(scale, dict) and type(scale.get("columns")) is int and scale["columns"] > 0:
+            counts["per_column" if scale["columns"] == 1 else "grouped"] += 1
+    return dict(counts)

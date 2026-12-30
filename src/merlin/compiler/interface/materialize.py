@@ -64,12 +64,12 @@ def _strings(values: list[str]) -> ArrayAttr:
     return ArrayAttr([StringAttr(v) for v in values])
 
 
-def _computation(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]], list[Any], list[Any]]:
+def contraction_boundary(ops: list[Any], region: dict[str, Any]) -> tuple[list[list[Any]], list[Any], list[Any]]:
     """Per product (lhs, rhs, bias or None, epilogue, scale, anchor), the region's outputs, and its operations."""
     members = [ops[i] for i in region["ops"]]
     parameters = region["parameters"]
     if "products" in region:
-        entries = [_computation(ops, product) for product in region["products"]]
+        entries = [contraction_boundary(ops, product) for product in region["products"]]
         return [entry[0][0] for entry in entries], [entry[1][0] for entry in entries], members
     if parameters.keys() & (PACKING | {"retain"}):
         products = [[m.inputs[0], m.inputs[1], None, [], None, None] for m in members]
@@ -178,7 +178,8 @@ def _column_constant(value):
 
 def _structured_dispatch(unit, region, sites, products, outputs, result_types, members, kinds, convolution, *,
                          module=None, names=None):
-    from merlin.compiler.interface.structured import window_body
+    from merlin.compiler.interface.structured import canonicalize_projection_exits, window_body
+    from merlin.compiler.normalize.canonical import eliminate_dead_block, pure
 
     operands = list(dict.fromkeys(v for product in products for v in product[:3] if v is not None))
     block = Block(arg_types=[v.type for v in operands])
@@ -220,6 +221,9 @@ def _structured_dispatch(unit, region, sites, products, outputs, result_types, m
             if any(value not in mapper for value in member.results):
                 clone(member)
         block.add_op(end([mapper[value] for value in outputs]))
+        if any(product[4] == 1.0 for product in products):
+            canonicalize_projection_exits(block)
+            eliminate_dead_block(block, pure)
     if module is not None:
         from merlin.compiler.placement.outlined import insert
 
@@ -344,7 +348,7 @@ def outline(function: Any, placed: list[tuple[str, dict[str, Any], list[str]]], 
 
     def computation(region):
         if not region["parameters"].keys() & {"elementwise", "moves"}:
-            return _computation(ops, region)
+            return contraction_boundary(ops, region)
         if module is None:
             raise OutlineError("elementwise and move dispatches require the placed-function representation")
         members = [ops[index] for index in region["ops"]]

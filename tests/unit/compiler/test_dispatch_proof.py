@@ -16,6 +16,8 @@ from merlin.testgen import generate_matmul
 
 @pytest.mark.parametrize(("bound", "scaled"), [(127, True), (126, False)])
 def test_integer_saturating_narrowing_matches_only_the_exact_readout(bound, scaled):
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.pipeline import lower_prepared
     from merlin.oot.grading.probe import matmul_program
     from merlin.oot.repository.forms import region_form
 
@@ -37,6 +39,12 @@ def test_integer_saturating_narrowing_matches_only_the_exact_readout(bound, scal
     func.return %ret : tensor<2x4xi8>""")
     found = discover(design, source, regions_only=True)
     assert [region_form(r) for r in found["regions"]] == (["dispatch", "dispatch_scale"] if scaled else ["dispatch"])
+
+    placed = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
+                            {"schema": "merlin.plan"}, outlined=True)
+    names = {op.name for op in ir.parse(placed.text).walk()}
+    assert ("math.roundeven" in names) == scaled
+    assert ("arith.trunci" in names) != scaled
 
 
 def test_shared_products_and_partitions_have_source_bound_witnesses():
