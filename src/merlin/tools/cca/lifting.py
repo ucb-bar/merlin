@@ -39,6 +39,7 @@ from pathlib import Path
 from string import ascii_letters
 
 from merlin.common.text import identifier
+from merlin.contracts.hardware.bank_ports import BankPort
 from merlin.contracts.isa.command_binding import (
     CommandBindingError as LiftError,
     HardwareLoop as HardwareLoop,
@@ -466,6 +467,22 @@ def _entry_pc(program: Program, entry) -> int:
     return program.symbols[name]
 
 
+def _scalar_access(target, port, pc, inst, address, size, value):
+    """Bind a scalar register value to a byte slice only on a declared shared port."""
+    try:
+        pattern = target.classify(inst.word)
+        layout = target.layouts.get(pattern.name) if pattern else None
+        if not layout or layout.spec not in port.uses or address is None:
+            raise ValueError(f"unresolved {port.memory} access")
+        row, offset = port.scalar_location(address)
+        if offset + size > port.row_bytes or address % size:
+            raise ValueError("unaligned or split scalar access")
+    except ValueError as error:
+        return {"pc": pc, "unknown": str(error)}
+    return {"pc": pc, "name": pattern.name, "memory": port.memory, "row": row, "offset": offset, "width": port.row_bytes,
+            "size": size, "kind": inst.kind, "value": value}
+
+
 def lift(program: Program, target: Target, *, entry: str | int | None = None, registers: dict | None = None,
          budget: int = 1_000_000_000, objdump: dict | None = None, max_events: int = 5_000,
          assume_branches: dict | None = None, assume_jumps: dict | None = None,
@@ -487,8 +504,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     if type(max_events) is not int or max_events < 0:
         raise ValueError("max_events must be a nonnegative integer")
     m = target.machine
+    port = BankPort.read(target.spec["semantics"]["bank_port"]) if program.kind == "words" and target.timing_isa else None
     state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32,
-                  image=program.segments, reg_identities=list(range(32)) if explore_branches else None)
+                  image=program.segments, reg_identities=list(range(32)) if explore_branches or port else None)
     stack_top = None
 
     def setup(reg: int, value: int, why: str, relative: bool = False) -> None:
@@ -520,6 +538,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     events, sites, skipped, clobbers = [], {}, {}, {}
     linear = True
     scalar_bytes = {}
+    scalar_accesses = []
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
     decisions = Decisions(assume_branches, assume_jumps, path, count_visits=explore_branches)
     predicates = BranchConstraints() if explore_branches else None
@@ -585,6 +604,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                                                       sites, events, max_events)
             if event is not None and program.kind == "words":
                 event["step"] = steps - 1
+                if scalar_accesses:
+                    event["scalar_accesses_since_previous"] = scalar_accesses
+                    scalar_accesses = []
             if event is not None and target.effects:
                 event["host_writes_since_previous"] = host_writes
                 host_writes = []
@@ -714,11 +736,19 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     continue
             visit = decisions.visit(pc) if inst.kind in ("branch", "jalr") else 0
             base = state.reg_ids[inst.rs1]  # before a jalr links over it
-            if target.timing_isa and linear and inst.kind in ("load", "store"):
-                value = state.regs[inst.rs1]
-                if value is not None and not state.relative(base):
-                    scalar_bytes[pc] = (value + inst.imm) & m.mask
             result = execute(state, pc, inst)
+            if port and inst.kind in ("load", "store"):
+                address, size = result.memory_read or result.memory_write
+                if state.relative(base):
+                    address = None
+                if linear and address is not None:
+                    scalar_bytes[pc] = address
+                if len(events) < max_events and len(scalar_accesses) < 4096:
+                    # Keep dynamic identities: one loop PC can copy many different values.
+                    reg = inst.rd if result.memory_read else inst.rs2
+                    scalar_accesses.append(_scalar_access(target, port, pc, inst, address, size, state.reg_identities[reg]))
+                elif len(scalar_accesses) == 4096:
+                    scalar_accesses.append({"pc": pc, "unknown": "too many scalar accesses between commands"})
             if target.effects and len(events) < max_events and result.memory_write is not None:
                 address, size = result.memory_write
                 if address is None or address + size > m.mask + 1:
@@ -805,12 +835,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     commands = sum(site["count"] for site in sites.values())
     entry_name = entry if isinstance(entry, str) and entry else program.symbol_at(entry_pc)
     timing = {}
-    if target.timing_isa and program.kind == "words":
-        from merlin.contracts.hardware.bank_ports import BankPort
-
+    if port:
         from .bank_timing import bank_timing
 
-        port = BankPort.read(target.spec["semantics"]["bank_port"])
         if linear and commands == len(events) and stop["reason"] in ("ecall", "ebreak", "ran past the last instruction"):
             timing["bank_timing"] = bank_timing(target.timing_isa, port, events, program.words[:steps], scalar_bytes)
         else:

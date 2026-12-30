@@ -419,7 +419,7 @@ class State:
     machine: Machine
     regs: list = field(default_factory=lambda: [0] * 32)
     reg_ids: list = field(default_factory=lambda: [0] * 32)  # write id of each register's value
-    reg_identities: list[int] | None = None  # dynamic identity for symbolic branch exploration
+    reg_identities: list[int] | None = None  # dynamic identity survives register copies
     fregs: list = field(default_factory=lambda: [None] * 32)  # raw bits; binary32 values are NaN-boxed
     freg_ids: list = field(default_factory=lambda: [0] * 32)
     frm: int = 0  # dynamic rounding mode: round to nearest, ties to even
@@ -544,6 +544,7 @@ class Step:
     call: bool = False
     ret: bool = False
     memory_write: tuple[int | None, int] | None = None
+    memory_read: tuple[int | None, int] | None = None
 
 
 def _alu(name: str, a: int, b: int, xlen: int) -> int | None:
@@ -641,13 +642,15 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
     elif k == "load":
         base = regs[inst.rs1]
         name, size, signed = _LOAD[{"lb": 0, "lh": 1, "lw": 2, "ld": 3, "lbu": 4, "lhu": 5, "lwu": 6}[inst.name]]
-        if base is None:
+        address = None if base is None else (base + inst.imm) & m.mask
+        if address is None:
             write(None, ids[inst.rs1], note="load from an unknown address")
         else:
-            value, sources = state.load((base + inst.imm) & m.mask, size)
+            value, sources = state.load(address, size)
             if value is not None and signed:
                 value = sext(value, 8 * size)
             write(value, *sources, note="" if value is not None or any(sources) else "memory the program did not write")
+        return Step(nxt, memory_read=(address, size))
     elif k in ("store", "fp_store", "amo"):
         base = regs[inst.rs1]
         size = {"sb": 1, "sh": 2, "sw": 4, "sd": 8, "fsw": 4, "fsd": 8}.get(inst.name, 8)

@@ -46,13 +46,18 @@ class BankPort:
                    **uses: Occupancy) -> BankPort:
         return cls(memory, geometry.banks, geometry.bank_rows, geometry.row_bytes, uses, wrap_scalar)
 
-    def scalar_bank(self, address: int) -> int:
-        """Select by byte address. An encoded address can still be outside installed storage."""
+    def scalar_location(self, address: int) -> tuple[int, int]:
+        """Return the physical row and byte within it, honoring scalar address wrapping."""
         if self.wrap_scalar:
             capacity = self.banks * self.bank_rows * self.row_bytes
             address &= (1 << (capacity - 1).bit_length()) - 1
-        row = address // self.row_bytes
-        return self.bank(row, row + 1)
+        row, offset = divmod(address, self.row_bytes)
+        self.bank(row, row + 1)  # Some encodable addresses fall outside installed storage.
+        return row, offset
+
+    def scalar_bank(self, address: int) -> int:
+        row, _ = self.scalar_location(address)
+        return row // self.bank_rows
 
     @classmethod
     def read(cls, raw: Record) -> BankPort:

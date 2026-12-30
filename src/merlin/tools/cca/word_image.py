@@ -245,8 +245,22 @@ def _dma_schedule(events, buffers, abi, controller):
     transfers, pending, logical = [], {}, []
     ring = controller.get("ring_slots")
     field = controller["channel"]
+
+    def check_rows(pc, start, end, read):
+        for channel, transfer in pending.items():
+            if read and transfer["direction"] == "write":
+                continue
+            lo, hi = transfer["local_rows"]
+            if start < hi and lo < end:
+                raise ValueError(f"word {pc} uses local rows before DMA wait on channel {channel}")
+
     for event in events:
         name, pc = event["name"], event["pc"]
+        for access in event.get("scalar_accesses_since_previous", ()):
+            if "unknown" in access:
+                raise ValueError(f"word {access['pc']}: {access['unknown']}")
+            if access["memory"] == abi["local"]:
+                check_rows(access["pc"], access["row"], access["row"] + 1, access["kind"] == "load")
         if name == abi["wait"]:
             channel = event["fields"][field]
             if channel in pending:
@@ -256,13 +270,7 @@ def _dma_schedule(events, buffers, abi, controller):
             for access in event["effects"].get(side, ()):
                 if access["memory"] != abi["local"]:
                     continue
-                start, end = access["rows"]
-                for channel, transfer in pending.items():
-                    if side == "local_reads" and transfer["direction"] == "write":
-                        continue
-                    lo, hi = transfer["local_rows"]
-                    if start < hi and lo < end:
-                        raise ValueError(f"word {pc} uses local rows before DMA wait on channel {channel}")
+                check_rows(pc, *access["rows"], side == "local_reads")
         if name not in (abi["load"], abi["store"]):
             continue
         read = name == abi["load"]
@@ -342,21 +350,57 @@ def _check_mappings(software, mappings, issued):
             raise ValueError(f"no executed instruction for placed mapping {key}")
 
 
-def _output_commands(events, transfers, abi, outputs):
+def _row_copy(case, memory):
+    """A direct local transfer with no permutation, conversion or accumulation."""
+    if (case.get("op") != "move" or case.get("when")
+            or len(case.get("reads", ())) != 1 or len(case.get("writes", ())) != 1):
+        return False
+    endpoints = case["reads"] + case["writes"]
+    return (all(isinstance(p, dict) for p in endpoints) and any(p.get("memory") == memory for p in endpoints)
+            and not any(p.get(k) for p in endpoints for k in ("transposed", "format", "accumulate", "stride", "block_stride")))
+
+
+def _scalar_copy(access, local, values):
+    """Snapshot a load at its issue point. Arithmetic and constants carry no copy evidence."""
+    key = access["memory"], access["row"]
+    offset, size, value = access["offset"], access["size"], access["value"]
+    row = local.get(key, frozenset())
+    if isinstance(row, frozenset):
+        row = (row,) * access["width"]
+    if access["kind"] == "load":
+        if value:  # A load into the zero register discards the result.
+            values[value] = tuple(commands | {access["name"]} for commands in row[offset:offset + size])
+    else:
+        source = values.get(value, ())
+        copied = tuple(commands | {access["name"]} for commands in source[:size])
+        if len(copied) != size:
+            copied = (frozenset(),) * size
+        local[key] = row[:offset] + copied + row[offset + size:]
+
+
+def _output_commands(events, transfers, abi, outputs, *, row_copies=()):
     """Propagate reaching commands through local rows, retained weights and DMA.
 
     Dependencies are conservative within a command. A later write replaces the previous
     producer, including a second store to the same output. Simulation still checks each byte.
     """
-    local, slots, host = {}, {}, {}
+    local, slots, host, values = {}, {}, {}, {}
     dma = {row["event"]: row for row in transfers}
     width = None
 
     def rows(regions):
         return ((r["memory"], i) for r in regions for i in range(*r["rows"]))
 
+    def commands_for(row):
+        # A partial scalar overwrite must not leave an old producer credited for the row.
+        return row if isinstance(row, frozenset) else frozenset.intersection(*row)
+
     for event in events:
         name, effect = event["name"], event["effects"]
+        if "unknown" in effect:
+            raise ValueError(f"cannot attribute {name}: {effect['unknown']}")
+        for access in event.get("scalar_accesses_since_previous", ()):
+            _scalar_copy(access, local, values)
         for write in event.get("host_writes_since_previous", ()):
             if "range" not in write:
                 raise ValueError("cannot attribute an unresolved host write")
@@ -376,7 +420,13 @@ def _output_commands(events, transfers, abi, outputs):
                 else:
                     host[address] = local.get(key, frozenset())
             continue
-        reads = (local.get(key, ()) for key in rows(effect["local_reads"]))
+        if name in row_copies:
+            # A block copy does not mix neighboring rows. Snapshot first in case they overlap.
+            source = [local.get(key, frozenset()) for key in rows(effect["local_reads"])]
+            for key, row in zip(rows(effect["local_writes"]), source, strict=True):
+                local[key] = commands_for(row) | {name}
+            continue
+        reads = (commands_for(local.get(key, frozenset())) for key in rows(effect["local_reads"]))
         commands = frozenset((name,)).union(*reads)
         if name in abi["weight_reads"]:
             key = abi["weight_reads"][name], event["fields"][abi["slot"]]
@@ -395,7 +445,7 @@ def _output_commands(events, transfers, abi, outputs):
         for address in range(start, start + size, width):
             if address not in host:
                 raise ValueError(f"output {index} has unwritten rows")
-            yield index, host[address]
+            yield index, commands_for(host[address])
 
 
 def _required_mappings(schedule):
@@ -420,6 +470,8 @@ def check_image(program, target, design, *, mappings=(), interlocked=False, port
     transfers, _ = _dma_schedule(lifted["events"], None, abi, controller)
     if mappings:
         issued = {target.layouts[event["name"]].spec for event in lifted["events"]}
+        issued.update(target.layouts[access["name"]].spec for event in lifted["events"]
+                      for access in event.get("scalar_accesses_since_previous", ()))
         _check_mappings(design.software, mappings, issued)
     if program_schedule is not None:
         _ports(ports, signature, abi)
@@ -427,7 +479,10 @@ def check_image(program, target, design, *, mappings=(), interlocked=False, port
         outputs = ports["outputs"]
         if not outputs or len(required) != len(outputs):
             raise ValueError("image output ports differ from the placed schedule")
-        for index, commands in set(_output_commands(lifted["events"], transfers, abi, outputs)):
+        copies = {mode["id"] for mode in design.isa["instructions"]
+                  if len(mode.get("cases", ())) == 1 and _row_copy(mode["cases"][0], abi["local"])}
+        row_copies = {name for name, layout in target.layouts.items() if layout.spec in copies}
+        for index, commands in set(_output_commands(lifted["events"], transfers, abi, outputs, row_copies=row_copies)):
             visible = {target.layouts[name].spec for name in commands}
             _check_mappings(design.software, required[index], visible)
 

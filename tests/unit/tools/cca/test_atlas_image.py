@@ -105,18 +105,58 @@ def test_only_reaching_writes_can_justify_each_live_output():
     with pytest.raises(ValueError, match="scalar store"):
         list(atlas._output_commands(events, transfers, abi, outputs))
 
+    # A neighboring live row cannot justify a missing consumer on a block copy.
+    move = event(3, "copy", reads=[0, 1], writes=[1, 2])
+    dma = [dict(event=4, bytes=[4, 12], local_rows=[1, 3], direction="write")]
+    reaches = atlas._output_commands([*events[:3], move, events[4]], dma, abi, outputs, row_copies={"copy"})
+    assert dict(reaches) == {0: product | {"copy"}, 1: product | {"limit", "copy"}}
+
+
+def test_local_copy_uses_the_loaded_bytes_and_the_value_that_reached_the_store():
+    from dataclasses import asdict
+
+    from merlin.contracts.hardware.bank_ports import BankPort, Occupancy
+    from merlin.contracts.isa.command_binding import Layout, Pattern, Target
+    from merlin.tools.cca.lifting import Program, lift
+
+    port = BankPort("scratch", 2, 3, 4, {"read": Occupancy(1), "write": Occupancy(1)}, wrap_scalar=True)
+    patterns = [Pattern("get", 0x7f, 3, "", None), Pattern("put", 0x7f, 0x23, "", None)]
+    target = Target("tiny", HostMachine(32, "word", 0, ""), patterns,
+                    {"get": Layout(spec="read"), "put": Layout(spec="write")}, {}, {}, (), (), {}, "", "",
+                    spec={"semantics": {"bank_port": asdict(port)}}, timing_isa={"instructions": []})
+    abi = dict(local="scratch", weight_reads={}, weight_writes={})
+    transfer = dict(event=2, direction="write", bytes=[64, 68], local_rows=[1, 2])
+    outputs = [dict(address=64, bytes=4)]
+    row = dict(memory="scratch", rows=[0, 1])
+
+    def copy(update, *extra):
+        # Load x1 at wrapped address 32, overwrite the source, store x2 at byte 4.
+        words = [0x0000000f, 0x02002083, 0x0000000f, update, 0x00202223, *extra, 0x0000000f, 0x73]
+        events = lift(Program("copy", "", "words", [], {}, words), target)["events"]
+        for event, name in zip(events, ("compute", "clobber", "send"), strict=True):
+            event.update(name=name, effects={"local_reads": [], "local_writes": [row]})
+        return dict(atlas._output_commands(events, [transfer], abi, outputs))[0]
+
+    assert copy(0x00008113) == {"compute", "get", "put"}  # mv x2, x1
+    assert not copy(0x00108113)  # addi x2, x1, 1
+    assert not copy(0x00008113, 0x00000223)  # sb x0, 4(x0) overwrites one byte
+    with pytest.raises(ValueError, match="invalid row"):
+        port.scalar_location(24)
+
 
 def test_transfer_completion_protects_local_rows_and_cyclic_command_slots():
     abi = dict(load="in", store="out", wait="sync", local="scratch")
     controller = dict(channel="tag", ring_slots=2)
 
-    def check(*commands):
+    def check(*commands, before_wait=()):
         events = []
         for pc, (name, channel, row) in enumerate(commands):
             access = dict(memory="scratch", rows=[row, row + 1], columns=4)
             effects = {"local_writes" if name == "in" else "local_reads": [access]}
             events.append(dict(seq=pc, pc=pc, name=name, fields={"tag": channel}, effects=effects,
                                reads={"ranges": [[0, 4]]}))
+            if name == "sync":
+                events[-1]["scalar_accesses_since_previous"] = before_wait
         return atlas._dma_schedule(events, None, abi, controller)[0]
 
     load = "in", 0, 2
@@ -125,6 +165,11 @@ def test_transfer_completion_protects_local_rows_and_cyclic_command_slots():
     assert check(wait, load, ("read", 0, 3), wait, reader)[0]["wait"] == 3
     with pytest.raises(ValueError, match="before DMA wait"):
         check(load, ("sync", 1, 0), reader, wait)
+    access = dict(pc=7, memory="scratch", row=2, kind="load")
+    with pytest.raises(ValueError, match="word 7 .*before DMA wait"):
+        check(load, wait, before_wait=[access])
+    with pytest.raises(ValueError, match="unresolved"):
+        check(load, wait, before_wait=[{"pc": 7, "unknown": "unresolved address"}])
     with pytest.raises(ValueError, match="pending DMA"):
         check(load)
     with pytest.raises(ValueError, match="command slot"):
