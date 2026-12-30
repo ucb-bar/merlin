@@ -127,7 +127,9 @@ def test_an_architectural_rename_can_alias_a_physical_port(tmp_path, index, old,
             check_schedules(None, text, DESIGN)
     else:
         assert result == bytes.fromhex("8042") * 2048
-        assert check_schedules(None, text, DESIGN)["p"]["cycles"] in (518, 485)
+        expected = (487, 485)[index]  # MXU0 can consume the first row during a weight fill.
+        assert check_schedules(None, text, DESIGN)["p"]["cycles"] == expected
+        assert status["cycles"] == expected + 1  # native() appends ECALL.
 
 
 def test_rotated_continuation_chain_against_native(tmp_path):
