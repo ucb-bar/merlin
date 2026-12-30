@@ -500,7 +500,7 @@ def captured(function, *inputs):
 
 
 def narrowed(x):
-    import torch
+    torch = pytest.importorskip("torch")
 
     return (x.round() if x.is_floating_point() else x).clamp(-128, 127).to(torch.int8)
 
@@ -561,7 +561,7 @@ def every_pair_or_many_rows(terms):
 def spread(window, stride=(1, 1), padding=(0, 0), counted=True, divisor=None, gain=1.0):
     """The gradient of an average pool, which adds each input over its window after dividing it, then a rescale."""
     def compute(x):
-        import torch
+        torch = pytest.importorskip("torch")
 
         size = [(n - 1) * s + w - 2 * p for n, s, w, p in zip(x.shape[2:], stride, window, padding)]
         return narrowed(gain * torch.ops.aten.avg_pool2d_backward.default(
@@ -571,7 +571,7 @@ def spread(window, stride=(1, 1), padding=(0, 0), counted=True, divisor=None, ga
 
 def differences(function, shape):
     """The decoded region of one row of inputs, and in how many of many rows PyTorch disagrees with it."""
-    import torch
+    torch = pytest.importorskip("torch")
 
     x = every_pair_or_many_rows(prod(shape))
     region, = decode(GEMMINI, captured(function, x[:1].reshape(1, *shape))[0])
@@ -622,7 +622,7 @@ UNDECIDED = {
 
 @pytest.mark.parametrize("name", UNDECIDED)
 def test_a_sum_whose_result_rounding_could_change_is_refused(name):
-    import torch
+    torch = pytest.importorskip("torch")
 
     code, function, shape, divisor = UNDECIDED[name]
     with pytest.raises(RegionRefused) as refusal:
@@ -632,3 +632,135 @@ def test_a_sum_whose_result_rounding_could_change_is_refused(name):
         x = every_pair_or_many_rows(2)
         eager = function(torch.from_numpy(x.reshape(-1, 1, *shape))).numpy()[:, 0, 1, 0]
         assert (np.clip(np.rint(np.float32(x.sum(1, dtype=np.int64)) * np.float32(1 / divisor)), -128, 127) != eager).any()
+
+
+def loop(inputs, output, steps):
+    """A program with one loop over four elements. ``steps`` yields ``%y`` from the inputs ``%x0``, ``%x1`` and so on."""
+    names = [f"%a{i}: tensor<4x{t}>" for i, t in enumerate(inputs)]
+    maps = ", ".join(["affine_map<(d0) -> (d0)>"] * (len(inputs) + 1))
+    return f"""func.func @forward({", ".join(names)}) -> tensor<4x{output}> {{
+  %e = tensor.empty() : tensor<4x{output}>
+  %r = linalg.generic {{indexing_maps = [{maps}], iterator_types = ["parallel"]}}
+      ins({", ".join(f"%a{i}" for i in range(len(inputs)))} : {", ".join(f"tensor<4x{t}>" for t in inputs)})
+      outs(%e : tensor<4x{output}>) {{
+  ^bb0({", ".join(f"%x{i}: {t}" for i, t in enumerate(inputs))}, %o: {output}):
+{steps}
+    linalg.yield %y : {output} }} -> tensor<4x{output}>
+  func.return %r : tensor<4x{output}> }}"""
+
+
+def masked_product(step):
+    """A matrix product with a boolean factor, and ``step`` on each sum ``%x0``."""
+    after = loop(["i32"], "i32", f"    %c = arith.constant 0 : i32\n    %y = arith.{step} %x0, %c : i32")
+    return """func.func @forward(%m: tensor<1x4xi1>, %b: tensor<4x4xi8>) -> tensor<4xi32> {
+  %z = arith.constant 0 : i32
+  %i = tensor.splat %z : tensor<1x4xi32>
+  %s = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d2, d1)>,
+      affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"]}
+      ins(%m, %b : tensor<1x4xi1>, tensor<4x4xi8>) outs(%i : tensor<1x4xi32>) {
+  ^bb0(%p: i1, %q: i8, %o: i32):
+    %u = arith.extui %p : i1 to i32
+    %v = arith.extsi %q : i8 to i32
+    %w = arith.muli %u, %v : i32
+    %t = arith.addi %o, %w : i32
+    linalg.yield %t : i32 } -> tensor<1x4xi32>
+  %a0 = tensor.collapse_shape %s [[0, 1]] : tensor<1x4xi32> into tensor<4xi32>
+""" + after.split("\n", 1)[1]
+
+
+LOW = -2**31
+BELOW = {  # Every program needs a value that the accumulator cannot hold, or a step that no exit has.
+    "scaled": (["i32"], "i8", """    %c = arith.constant 1 : i64
+    %k = arith.constant 1.0e-06 : f32
+    %lo = arith.constant -128.0 : f32
+    %hi = arith.constant 127.0 : f32
+    %p = arith.extsi %x0 : i32 to i64
+    %s = arith.subi %p, %c : i64
+    %f = arith.sitofp %s : i64 to f32
+    %m = arith.mulf %f, %k : f32
+    %n = math.roundeven %m : f32
+    %h = arith.maximumf %n, %lo : f32
+    %d = arith.minimumf %h, %hi : f32
+    %y = arith.fptosi %d : f32 to i8"""),
+    "rectified": (["i8"], "i32", f"""    %c = arith.constant {LOW} : i64
+    %z = arith.constant 0 : i64
+    %p = arith.extsi %x0 : i8 to i64
+    %s = arith.addi %p, %c : i64
+    %m = arith.maxsi %s, %z : i64
+    %y = arith.trunci %m : i64 to i32"""),
+    "equality": (["i8", "i8"], "i8", """    %w = arith.constant 16384 : i32
+    %c = arith.constant -8388608 : i32
+    %h = arith.constant 100.0 : f32
+    %p = arith.extsi %x0 : i8 to i32
+    %q = arith.extsi %x1 : i8 to i32
+    %v = arith.muli %p, %w : i32
+    %s = arith.addi %v, %q : i32
+    %t = arith.addi %s, %c : i32
+    %b = arith.cmpi eq, %t, %c : i32
+    %f = arith.sitofp %b : i1 to f32
+    %m = arith.mulf %f, %h : f32
+    %y = arith.fptosi %m : f32 to i8"""),
+}
+
+
+@pytest.mark.parametrize("name", BELOW)
+def test_a_result_that_the_accumulator_cannot_give_is_refused(name):
+    inputs, output, steps = BELOW[name]
+    with pytest.raises(RegionRefused):
+        decode(GEMMINI, body(loop(inputs, output, steps)))
+
+
+@pytest.mark.parametrize("step,exits", [("addi", ["raw"]), ("maxsi", ["rectified"]), ("minsi", None)])
+def test_a_step_after_a_product_with_a_boolean_factor_is_not_lost(step, exits):
+    block = body(masked_product(step))
+    if exits is None:
+        with pytest.raises(RegionRefused):
+            decode(GEMMINI, block)
+        return
+    regions = decode(GEMMINI, block)
+    assert [region.exit for region in regions] == exits
+    inputs = [np.array([[True, False, True, True]]), np.array([[63, -1, 92, 33]] * 4, np.int8) - 40]
+    assert value(regions[0], inputs) == evaluated(block, inputs)[0].ravel().tolist()
+
+
+def test_the_size_of_a_tensor_is_not_one_of_its_elements():
+    text = """func.func @forward(%x: tensor<2x1x1xi8>) -> tensor<2x1x1xi32> {
+      %z = arith.constant 0 : index
+      %d = tensor.dim %x, %z : tensor<2x1x1xi8>
+      %n = arith.index_cast %d : index to i32
+      %e = tensor.empty() : tensor<2x1x1xi32>
+      %y = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1, d2)>],
+          iterator_types = ["parallel", "parallel", "parallel"]} ins(%x : tensor<2x1x1xi8>) outs(%e : tensor<2x1x1xi32>) {
+        ^bb0(%a: i8, %o: i32):
+          %p = arith.extsi %a : i8 to i32
+          %r = arith.addi %p, %n : i32
+          linalg.yield %r : i32 } -> tensor<2x1x1xi32>
+      func.return %y : tensor<2x1x1xi32> }"""
+    with pytest.raises(RegionRefused) as refusal:
+        decode(GEMMINI, body(text))
+    assert refusal.value.code == "unsupported_operation"
+
+
+LOST = {  # The inputs drop out of both sums before the last steps.
+    "fraction": ("i8", """    %t = arith.constant true
+    %h = arith.constant 0.5 : f32
+    %f = arith.sitofp %x0 : i8 to f32
+    %s = arith.select %t, %h, %f : f32
+    %n = math.roundeven %s : f32
+    %y = arith.fptosi %n : f32 to i8"""),
+    "wrapped": ("i32", """    %c = arith.constant 300 : i32
+    %p = arith.extsi %x0 : i8 to i32
+    %d = arith.subi %p, %p : i32
+    %s = arith.addi %d, %c : i32
+    %n = arith.trunci %s : i32 to i8
+    %y = arith.extsi %n : i8 to i32"""),
+}
+
+
+@pytest.mark.parametrize("name", LOST)
+def test_a_sum_without_inputs_keeps_its_value(name):
+    output, steps = LOST[name]
+    block = body(loop(["i8"], output, steps))
+    region, = decode(GEMMINI, block)
+    inputs = [np.array([8, -90, 89, 0], np.int8)]
+    assert value(region, inputs) == evaluated(block, inputs)[0].ravel().tolist()

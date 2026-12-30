@@ -202,6 +202,14 @@ def _known(constant):
     return _Value(np.zeros((4, 0), np.int64), np.ravel(constant))
 
 
+def _plain(value, element):
+    """A sum that lost all its terms as a constant of its own type. Any other value stays as it is."""
+    if not value.known or not (value.shift or value.wraps):
+        return value
+    constant = np.ldexp(value.constant.astype(np.float64), -value.shift) if value.shift else value.constant
+    return _known(constant.astype(_storage(element)))
+
+
 def _merge(terms):
     """Sort terms, add up repeated ones and drop zero weights."""
     _bounded(terms.shape[1])
@@ -423,11 +431,14 @@ def _is_monotone(value, ends, side=0):
     """Whether every step of the tail is monotone in the sum between its two extreme values."""
     values = _run(value, ends, side)
     for node in _steps(value.tail).values():
-        if not isinstance(node, _Step) or node.op is None or node.op.name in _ORDERED:
+        if not isinstance(node, _Step) or node.op is None:
             continue
         name = node.op.name
         varying = [arg for arg in node.args if not isinstance(arg, np.ndarray)]
-        if name == "arith.select":
+        if name in _ORDERED:
+            predicate = node.op.predicate.value.data
+            monotone = predicate in _ORDERED[name] or name == "arith.cmpf" and predicate == ORDERED
+        elif name == "arith.select":
             monotone = _is_clamp(node) or _is_nan_guard(node, values)
         elif name == "arith.trunci":
             monotone = np.array_equal(values[id(node)], values[id(node.args[0])])
@@ -480,7 +491,7 @@ def _scale(case, input_bits, bits, relu):
     sign = -1 if relu and case.gain < 0 else 1
     for unit, sums in ((case.unit, case.sums), (1, case.unit * case.sums)):
         divisor, sums = sign * unit, sign * sums
-        if sums.max() > signed_bounds(input_bits)[1]:
+        if not _within(sums, signed_bounds(input_bits)):
             continue
         near = np.float32(case.gain * divisor)
         for scale in (near, np.nextafter(near, np.float32(0)), np.nextafter(near, np.float32(np.inf))):
@@ -519,7 +530,8 @@ class _Decoder:
             terms = np.stack((rows, np.full_like(rows, operand), rows, np.ones_like(rows)))
             self.env[arg] = _Value(terms, np.zeros(rows.size, _storage(self.inputs[operand])))
         self.sizes = np.array([_size(arg.type) for arg in block.args], np.int64)
-        largest = np.multiply.outer(self.low, self.low).ravel()
+        most = np.maximum(-self.low, self.high)
+        largest = np.multiply.outer(most, most).ravel()
         self.low, self.high = np.append(self.low, -largest), np.append(self.high, largest)
 
     def interval(self, value):
@@ -545,6 +557,7 @@ class _Decoder:
     def scalar(self, op, args):
         if len(op.results) != 1 or op.regions or op.name in _SEES_SIGN_OF_ZERO:
             raise RegionRefused("unsupported_operation", op)
+        args = [_plain(arg, _element(value.type)) for arg, value in zip(args, op.operands)]
         if all(arg.known for arg in args):
             return _known(_evaluate(op, [arg.constant for arg in args]))
         summed = self.summed(op, args) if all(arg.tail is None for arg in args) else None
@@ -833,7 +846,7 @@ class _Decoder:
             return [self.widened(op.operands[0], sizes[-1], op)]
         if isinstance(op, tensor.ExtractOp):
             return [self.extract(op, *args[:1], args[1:])]
-        if op.name.startswith("tensor."):
+        if op.name.startswith("tensor.") and op.name not in ("tensor.dim", "tensor.rank"):
             return [self.moved(op)]
         if op.name.startswith(("arith.", "math.")):
             return [self.scalar(op, args)]
@@ -913,7 +926,7 @@ class _Decoder:
             row, operand, column, weight = value.terms
             constant = _integers(value.constant)
             if readout["steps"] in UNSCALED:
-                if self.reads(value, cases, readout["steps"]):
+                if self.reads(value, cases, readout):
                     linear = Linear(constant.size, row, operand, column, weight, constant)
                     return Region(linear, result, name, None, False)
             elif not value.wraps or value.wraps in self.sums:
@@ -930,11 +943,14 @@ class _Decoder:
             code = "tail_mismatch"
         raise RegionRefused(code, getattr(value.tail, "op", None), element)
 
-    def reads(self, value, cases, steps):
+    def reads(self, value, cases, readout):
         """Whether an exit without a scale returns this value."""
+        steps = readout["steps"]
         if steps == RECTIFIED:
+            accumulator = signed_bounds(_bits(self.design, readout["input"]))
             return cases is not None and not value.shift and all(
-                np.array_equal(np.maximum(case.unit * case.sums, 0), case.values) for case in cases)
+                _within(case.unit * case.sums, accumulator)
+                and np.array_equal(np.maximum(case.unit * case.sums, 0), case.values) for case in cases)
         return value.tail is None and (steps == WRAPPED) == (value.wraps not in (None, *self.sums))
 
     def copies(self, value, element):
