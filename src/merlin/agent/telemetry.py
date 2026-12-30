@@ -14,7 +14,7 @@ from pathlib import Path
 from merlin.agent.codex.accounting import reconcile_rounds, saved_reading
 from merlin.agent.state import STATE_FILE
 from merlin.common import cpu_pool
-from merlin.common.digest import sha256_file
+from merlin.common.digest import is_sha256, sha256_file
 
 log = logging.getLogger("merlin.agent")
 
@@ -150,6 +150,10 @@ def phase_totals(root: Path) -> dict:
                             group["wait_s"] += wait
                             group["max_wait_s"] = max(group["max_wait_s"], wait)
                             group["held_cpu_s"] += held
+                            if row.get("integration"):
+                                group["integration_count"] = group.get("integration_count", 0) + 1
+                                group["integration_wait_s"] = group.get("integration_wait_s", 0.) + wait
+                                group["integration_cpu_s"] = group.get("integration_cpu_s", 0.) + held
                             continue
                         if phase not in ("compile", "link", "simulate", "verify"):
                             continue
@@ -195,10 +199,112 @@ def _measurement_summary(result: dict) -> dict:
     return row
 
 
+def _milestones(record, candidates):
+    """Use the grader's clock for a result and the controller's clock for feedback and promotion."""
+    result = {}
+    for stage in record.get("stages", []):
+        name = stage["name"]
+        start = stage.get("authoring_started_at") or stage.get("started_at")
+        if start is None:
+            continue
+        values = {"first_gate_pass": None, "first_score": None, "promoted_s": None}
+        provisional = {}
+        for candidate in candidates:
+            if candidate["worker"].split("/", 1)[0] != name:
+                continue
+            for tier, row in candidate.get("first_cases", {}).items():
+                elapsed = row["completed_at"] - start
+                if elapsed < 0 or (tier in provisional and elapsed >= provisional[tier]["elapsed_s"]):
+                    continue
+                provisional[tier] = dict(worker=candidate["worker"], round=candidate["round"],
+                                         program=row["program"], elapsed_s=round(elapsed, 3))
+        if provisional:
+            values["first_provisional_case"] = provisional
+        if stage.get("promoted_at") and stage.get("commit"):
+            values["promoted_s"] = round(stage["promoted_at"] - start, 3)
+        rows = [c for c in candidates if c["worker"].split("/", 1)[0] == name
+                and c["qualified"] and c["grader_finished_at"] is not None and c["grader_finished_at"] >= start]
+        if rows:
+            def gate_time(row):
+                return row["gates_finished_at"] or row["grader_finished_at"]
+
+            first = min(rows, key=gate_time)
+            values["first_gate_pass"] = {
+                "worker": first["worker"], "round": first["round"], "commit": first["commit"],
+                "elapsed_s": round(gate_time(first) - start, 3), "upper_bound": first["gates_finished_at"] is None,
+            }
+        scored = [c for c in rows if c["objective_score"] is not None]
+        if scored:
+            first = min(scored, key=lambda row: row["grader_finished_at"])
+            values["first_score"] = {
+                "worker": first["worker"], "round": first["round"], "commit": first["commit"],
+                "elapsed_s": round(first["grader_finished_at"] - start, 3), "score": first["objective_score"],
+                "feedback_delay_s": first["feedback_delay_s"],
+            }
+        result[name] = values
+    return result
+
+
+def _first_cases(worker, row):
+    """An individual timing can arrive before any complete, promotable grade."""
+    from merlin.agent.nodes.steps.brief import _progress_rows
+    from merlin.oot.grading.measurement import genuine_cycles
+
+    cases = {}
+    if row.get("digest"):
+        folder = worker / "rounds" / f"{row['index']:03d}"
+        for timing in _progress_rows(folder, row["digest"]):
+            tier, stamp = timing["tier"], timing.get("completed_at")
+            if genuine_cycles(stamp) and (tier not in cases or stamp < cases[tier]["completed_at"]):
+                cases[tier] = dict(completed_at=stamp, program=timing["program"])
+    return cases
+
+
+def development_work(root: Path) -> dict | None:
+    """Completed broker sessions. Replay elapsed times can overlap and are not CPU usage."""
+    from merlin.common.disk import open_text
+
+    counts = Counter()
+    for pattern in ("*/gen-*/*/broker", "*/gen-*/recovery/*/broker"):
+        for folder in (root / "stages").glob(pattern):
+            for extension in ("", ".gz", ".zst"):
+                path = folder / ("author.development.jsonl" + extension)
+                if not path.is_file() or path.is_symlink():
+                    continue
+                try:
+                    with open_text(path) as stream:
+                        for line in stream:
+                            if not line.endswith("\n"):
+                                continue
+                            batch = json.loads(line)
+                            counts["sessions"] += 1
+                            for job in batch["jobs"]:
+                                counts["submitted"] += 1
+                                counts["queue_seconds"] += job["queued_s"]
+                                counts["job_seconds"] += job["running_s"]
+                                counts["speculative"] += int(job["speculative"])
+                                if job["finished"] is None:
+                                    counts["cancelled" if job["started"] is not None else "never_started"] += 1
+                                    counts["cancelled_seconds"] += job["running_s"]
+                                else:
+                                    counts["finished"] += 1
+                                    counts["collected"] += int(job["collected"])
+                                    counts["nonzero_exit"] += int(job["exit_code"] != 0)
+                except (OSError, EOFError, ValueError, KeyError, TypeError, RuntimeError):
+                    counts["incomplete_logs"] += 1
+    return dict(counts) or None
+
+
 def summarize(root: Path, *, session_home: Path | None = None, state_file: str = STATE_FILE) -> dict:
     """Read live or completed study evidence. Keep local scores separate from promotions."""
+    from merlin.agent.config import _objective
+    from merlin.agent.nodes.steps.decide import objective_value
+    from merlin.agent.nodes.steps.grade import Verdict
+
     record = json.loads((root / "stages.json").read_text())
+    stages = {s["name"]: s for s in record.get("stages", [])}
     candidates = []
+    overruns = []
     calls = Counter()
     usage = Counter()
     complete = True
@@ -212,7 +318,30 @@ def summarize(root: Path, *, session_home: Path | None = None, state_file: str =
         complete &= state.get("usage_complete", True)
         usage.update(state.get("usage", {}))
         worker = path.parents[len(Path(state_file).parts) - 1]
+        relative = worker.relative_to(root / "stages")
+        stage = stages.get(relative.parts[0], {})
+        plan = stage.get("plan", {})
+        objective = _objective(plan.get("objective") or None)
+        gates = set(stage.get("gates") or ())
         readings = reconcile_rounds(session_home, state) if session_home is not None else {}
+        # A speculative turn after a stop still spends tokens. The aggregate state
+        # already charges it, but it can never contribute a grade or milestone.
+        occurrences = Counter()
+        for row in state.get("overrun", ()):
+            index = row["index"]
+            occurrences[index] += 1
+            reading = saved_reading(worker, row, overrun=occurrences[index])
+            confirmed = row.get("usage") is not None and row.get("usage_complete", False)
+            complete &= confirmed
+            calls.update(row.get("tool_calls", {}))
+            overruns.append({
+                "worker": str(relative), "round": index, "occurrence": occurrences[index],
+                "turn_status": row.get("turn_status"), "author_s": row.get("duration_s"),
+                "usage": row.get("usage"), "usage_complete": confirmed,
+                "counter_reconciled": bool(reading and reading.reconciled),
+                "responses": [{"timestamp": stamp, **delta.to_dict()} for stamp, delta in reading.responses]
+                    if reading else [],
+            })
         for row in state["rounds"]:
             reading = readings.get(row["index"]) or saved_reading(worker, row)
             tokens = row.get("usage")
@@ -225,9 +354,22 @@ def summarize(root: Path, *, session_home: Path | None = None, state_file: str =
             complete &= tokens is not None and row.get("usage_complete", False)
             verdict = row.get("verdict") or {}
             checks = verdict.get("checks", [])
+            finished, collected = row.get("grader_finished_at"), row.get("graded_at")
+            checked = {c["name"].partition("/")[0] for c in checks if c.get("name")}
+            qualified = bool(gates and gates <= checked and not row.get("pending") and row.get("commit")
+                             and (row.get("audit") or {}).get("clean") is True
+                             and verdict.get("passed") is True and not verdict.get("error")
+                             and all(c["passed"] is True for c in checks))
+            score = objective_value(Verdict.from_dict(verdict), objective) if qualified and objective else None
             candidates.append(
                 {
-                    "worker": str(worker.relative_to(root / "stages")),
+                    "worker": str(relative),
+                    "first_cases": _first_cases(worker, row),
+                    "qualified": qualified,
+                    "objective_score": score,
+                    "gates_finished_at": verdict.get("gates_finished_at"),
+                    "feedback_delay_s": round(collected - finished, 3) if finished is not None
+                        and collected is not None and collected >= finished else None,
                     "round": row["index"],
                     "commit": row.get("commit"),
                     "digest": row.get("digest"),
@@ -290,10 +432,13 @@ def summarize(root: Path, *, session_home: Path | None = None, state_file: str =
         "authoring_deadline": record.get("authoring_deadline"),
         "cpu_seconds": cpu_seconds if runs else None,
         "subprocesses": phase_totals(root),
+        "background_replays": development_work(root),
         "cpu_fraction": round(cpu_seconds / total, 5) if total else None,
         "pool_samples": dict(pressure) or None,
         "latest_sample": runs[-1] if runs else None,
         "attempts": candidates,
+        "overruns": overruns,
+        "stage_milestones": _milestones(record, candidates),
         "usage": dict(usage),
         "usage_complete": bool(candidates) and complete,
         "tool_calls": dict(calls),
@@ -316,37 +461,69 @@ def _measurements(root: Path, stage: dict, commit: str) -> tuple[dict, list[str]
         raise ValueError(f"{commit} lacks independent correctness evidence")
     if not grade.get("checks") or not all(check["passed"] for check in grade["checks"]):
         raise ValueError(f"{commit} lacks passing checks")
+    return _timing_domains(stage["plan"], grade, commit), sorted(check["name"] for check in grade["checks"])
+
+
+def _timing_domains(plan, grade, commit):
+    """A single compiler can score directly or against a second, fixed baseline."""
+    from merlin.oot.grading.measurement import FIRST_PROTOCOL, WARM_PROTOCOL
+
+    objective = plan["objective"]
+    names = [objective["tier"], *objective.get("also", ())]
+    assignments = {name for group in plan.get("case_tiers", ()) for name in group}
+    if len(set(names)) != len(names) or assignments - set(names):
+        raise ValueError("timing assignments differ from the objective")
     families = {}
-    for group in stage["plan"]["case_tiers"]:
-        for name in group:
-            result = grade.get("measured", {}).get(name) or {}
-            metrics = result.get("metrics") or {}
-            build = metrics.get("engine_build") or {}
-            cycles = metrics.get("cycles_by_program") or {}
-            if (
-                not result.get("passed")
-                or result.get("error")
-                or not build.get("pinned")
-                or not build.get("sha256")
-                or not cycles
-                or not metrics.get("qualified_baseline_sha256")
-                or metrics.get("baseline_failed")
-                or metrics.get("lost_timing")
-                or metrics.get("paired_timing_count") != len(cycles)
-                or cycles.keys() != metrics.get("baseline_cycles_by_program", {}).keys()
-                or any(type(n) is not int or n <= 0 for n in cycles.values())
-            ):
-                raise ValueError(f"{commit} has incomplete timing for {name}")
-            families[name] = {
-                "engine": metrics["engine"],
-                "fidelity": metrics["fidelity"],
-                "identity": build["sha256"],
-                "baseline": metrics["qualified_baseline_sha256"],
-                "cycles": cycles,
-            }
-    if not families:
-        raise ValueError(f"{commit} lacks assigned timing families")
-    return families, sorted(check["name"] for check in grade["checks"])
+    for name in names:
+        result = grade.get("measured", {}).get(name) or {}
+        metrics = result.get("metrics") or {}
+        build = metrics.get("engine_build") or {}
+        cycles = metrics.get("cycles_by_program") or {}
+        baseline = metrics.get("baseline_cycles_by_program")
+        paired = baseline is not None or any(key in metrics for key in (
+            "qualified_baseline_sha256", "paired_timing_count", "paired_count"))
+        if (
+            result.get("passed") is not True
+            or result.get("error")
+            or build.get("pinned") is not True or not build.get("sha256")
+            or not is_sha256(metrics.get("workload_sha256"))
+            or metrics.get("invocation_protocol") not in (FIRST_PROTOCOL, WARM_PROTOCOL)
+            or not cycles or any(type(n) is not int or n <= 0 for n in cycles.values())
+            or metrics.get("candidate_timed_count", len(cycles)) != len(cycles)
+            or metrics.get("baseline_failed") or metrics.get("lost_timing")
+            or (paired and (
+                metrics.get("paired_timing_count") != len(cycles)
+                or not baseline or baseline.keys() != cycles.keys()
+                or any(type(n) is not int or n <= 0 for n in baseline.values())
+            ))
+        ):
+            raise ValueError(f"{commit} has incomplete timing for {name}")
+        families[name] = {
+            "engine": metrics["engine"],
+            "fidelity": metrics["fidelity"],
+            "identity": build["sha256"],
+            "protocol": metrics["invocation_protocol"],
+            "workload": metrics["workload_sha256"],
+            "baseline": metrics.get("qualified_baseline_sha256"),
+            "baseline_cycles": baseline,
+            "cycles": cycles,
+        }
+    return families
+
+
+def _prepared_prompts(prep, record):
+    """Resolve the recorded run variant without assuming a single-config recipe."""
+    if "run_configs" in prep:
+        key = Path(record["config"]).name
+        if variant := record.get("config_variant"):
+            key += "#" + variant
+        pin = prep["run_configs"].get(key)
+        if not pin or pin["sha256"] != record["config_sha256"]:
+            raise ValueError(f"run does not match prepared variant {key}")
+        return pin["prompts"]
+    if prep["run_config_sha256"] != record["config_sha256"]:
+        raise ValueError("run differs from prepared configuration")
+    return prep["prompt_sha256s"]
 
 
 def _author_settings(root: Path) -> dict:
@@ -370,6 +547,14 @@ def _author_settings(root: Path) -> dict:
         raise ValueError(f"missing or inconsistent Codex model and effort in {root}")
     model, effort = settings.pop()
     return {"model": model, "effort": effort}
+
+
+def _source_pin(run: Path) -> str | None:
+    """Resolve a run manifest or the enclosing snapshot's source/out/<study> layout."""
+    manifest = run / "sources.sha256"
+    if not manifest.is_file() and run.parent.name == "out":
+        manifest = run.parent.parent / "files.sha256"
+    return sha256_file(manifest) if manifest.is_file() else None
 
 
 def compare_continuations(roots: list[Path]) -> dict:
@@ -397,11 +582,11 @@ def compare_continuations(roots: list[Path]) -> dict:
         prep = json.loads((run / "prep.json").read_text())
         if not summary["latest_sample"]:
             raise ValueError(f"missing CPU telemetry in {root}")
-        manifest = run / "sources.sha256"
         protocol = {
             "author": _author_settings(root),
-            "sources": sha256_file(manifest) if manifest.is_file() else None,
-            "prompts": prep["prompt_sha256s"],
+            "sources": _source_pin(run),
+            "evaluation": record.get("evaluation"),
+            "prompts": _prepared_prompts(prep, record),
             "phase_inputs": prep["phase_input_sha256s"],
             "checks": checks,
             "drain_s": round(record["grading_deadline"] - record["authoring_deadline"]),
@@ -440,6 +625,7 @@ def compare_continuations(roots: list[Path]) -> dict:
         results.append(
             {
                 "run": run.name,
+                "configuration": root.parent.name,
                 "commit": final,
                 "authors": stage["plan"]["arms"],
                 "seed_qualification_s": round(

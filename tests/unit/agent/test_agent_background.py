@@ -111,6 +111,10 @@ def outcome(result):
     state = result.state
     rounds = json.loads(json.dumps([(r.index, r.digest, r.verdict, r.audit, r.report) for r in state.rounds]))
     final = json.loads(json.dumps((state.final or {}).get("verdict")))
+    # Compare the decision separately from the observed gate completion time.
+    for verdict in [*(row[2] for row in rounds), final]:
+        if verdict and "gates_finished_at" in verdict:
+            assert 0 < verdict.pop("gates_finished_at") <= time.time()
     plateau = (state.best_progress, state.stalled_rounds)
     return result.reason, rounds, state.best_round, final, plateau, state.next_round
 

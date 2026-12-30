@@ -92,6 +92,16 @@ class GradeTier:
     # Consecutive correctness tiers in one group all run after earlier gates pass.
     gate_group: str | None = None
 
+    @property
+    def historical(self) -> bool:
+        """An archive comparison must never influence authoring or selection."""
+        return any(
+            arg.partition("=")[0] == "--historical-reference-env"
+            or arg == "--kind=historical"
+            or (arg == "--kind" and i + 1 < len(self.argv) and self.argv[i + 1] == "historical")
+            for i, arg in enumerate(self.argv)
+        )
+
 
 @dataclass(frozen=True)
 class GradeSchedule:
@@ -172,8 +182,15 @@ class Objective:
         return {k: v for k, v in record.items() if v or k not in ("minimums", "also")}
 
 
-# Optional feedback treatments: extra lines in the brief. One that is on is named in the grant id.
+PRIORITY_FEEDBACK = {
+    "cycles-only": "rank measured programs by elapsed cycles",
+    "nominal-utilization": "rank measured programs by share of nominal peak",
+    "roofline": "rank measured programs by service gaps and demand sensitivity",
+}
+
+# Optional feedback treatments are named in the grant id.
 FEEDBACK = {
+    **PRIORITY_FEEDBACK,
     "cca-brief": "compare the latest checked binary with a pinned development expert",
     "cca-admission": "add pass decisions and independently checked catalog proposals to cca-brief",
     "unused-tools": "list the granted Merlin tools the author did not call last round",
@@ -203,6 +220,8 @@ def validate_feedback(
         raise ConfigError("cca-brief requires checks or higher and bound CCA expert_catalog, target and facts")
     if unknown:
         raise ConfigError(f"unknown experiment.feedback {unknown}; known: {', '.join(FEEDBACK)}")
+    if PRIORITY_FEEDBACK.keys() & set(feedback) and (len(feedback) != 1 or feedback_level != "performance"):
+        raise ConfigError("priority feedback requires a single treatment and performance feedback_level")
     if {"diagnosis", "library"} & set(feedback) and (
         not design_input or feedback_level not in ("performance", "profile")
     ):
@@ -360,8 +379,16 @@ class RunConfig:
     early_gates: tuple[tuple[str, ...], ...] = ()
     # The stage controller watches the grader while the original author continues repair.
     concurrent_tuning: bool = False
+    # Assigned only by the stage driver. Sibling workspaces remain private.
+    team_slot: Path | None = None
     # Internal only. A provisional worker scores its own gate execution, never a release grade.
     tuning_witness: tuple[str, str] | None = None
+
+    @property
+    def live_feedback(self) -> bool:
+        """Allow pending development results without requiring a second team stage."""
+        return (self.grading.background and self.experiment.feedback_level in ("performance", "profile")
+                and (self.early_tuning or self.objective is not None))
 
     def bound(self, tool: str) -> dict[str, Path]:
         """The parameters of ``tool`` the run supplies, by name (resolved ones only)."""
@@ -395,6 +422,8 @@ class RunConfig:
         if len(set(concurrent)) != len(concurrent):
             raise ConfigError("parallel grader tiers need unique names")
         for tier in self.tiers:
+            if tier.historical and not tier.final:
+                raise ConfigError("historical comparisons require a final tier after compiler selection")
             if (tier.gate_group or tier.measure) and not _stage_name(tier.name):
                 raise ConfigError("parallel grader tiers require filesystem-safe names")
             if tier.gate_group is not None and (
@@ -868,11 +897,14 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
             private_inputs.append(resolved)
     for tier in grader.get("tiers", ()):
         argv = tier.get("argv", ())
-        for option in ("--qualified-baseline-env", "--historical-reference-env", "--bundle-env", "--panel-env"):
-            if option in argv:
-                binding = argv[argv.index(option) + 1]
-                if value := config_env(binding):
-                    private_inputs.append(rel(value))
+        for i, arg in enumerate(argv):
+            option, inline, value = arg.partition("=")
+            if option in ("--qualified-baseline-env", "--historical-reference-env", "--bundle-env", "--panel-env"):
+                binding = value if inline or i + 1 == len(argv) else argv[i + 1]
+                if not binding or binding.startswith("-"):
+                    raise ConfigError(f"{option} requires an environment variable")
+                if path_value := config_env(binding):
+                    private_inputs.append(rel(path_value))
     prompt = text(task, "prompt")
     if raw.get("loop") == "compiler" and not prompt:
         from .prompts import text as template

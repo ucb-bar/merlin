@@ -13,8 +13,9 @@ qualify_seed_before_authoring: true
 sample_seconds: 5
 run:
   codex: {helpers: 0}
-  budget: {max_total_tokens: 2000000, round_timeout_s: 150}
+  budget: {round_timeout_s: 420}
   grader:
+    replay_objective: true
     tiers:
       dense-speed:
         argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense, --fidelity, cycle-approx,
@@ -33,5 +34,4 @@ run:
       repair: false
       integration: false
       integration_lanes: 2
-      experiment: {feedback_level: profile}
       objective: {metric: peak_percent, min_gain: 0.02}

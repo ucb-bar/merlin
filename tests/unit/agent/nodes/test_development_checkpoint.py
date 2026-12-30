@@ -65,11 +65,13 @@ def test_new_family_is_driven_by_roster(tmp_path):
     }
     assert checkpoint.witnesses(assignment) == ["a", "kv", "relu", "b", "kv-tail"]
     assert checkpoint.witnesses(assignment, "vector") == ["relu"]
+    assignment["functional"] = {x: {"family": "attention-decode"} for x in ("s", "m", "l")}
+    assert checkpoint.witnesses(assignment, "attention-decode") == ["s", "kv", "m", "kv-tail", "l"]
     with pytest.raises(ValueError):
         checkpoint.witnesses(assignment, "held-out")
 
 
-def test_checkpoint_comparisons_are_isolated_and_deduplicated(tmp_path):
+def test_checkpoint_comparisons_are_isolated_and_deduplicated(tmp_path, monkeypatch):
     repo = tmp_path / "workspace"
     scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"])
     path = repo / hooks.KNOBS
@@ -142,6 +144,16 @@ def test_checkpoint_comparisons_are_isolated_and_deduplicated(tmp_path):
             text, error = broker.jobs.result(row["job"], wait_s=10)
             assert not error
             assert json.loads(text.split("\n", 1)[1])["values"]["slots"] == row["value"]
+        (repo / "edit").write_text("new interactive snapshot")
+        monkeypatch.setattr(broker.jobs, "available_exploration", lambda: 3)
+        monkeypatch.setattr(cpu_pool, "status", lambda: dict(queued=0, held_cpus=0, capacity=3))
+        auto = checkpoint.submit(broker, TOOLS["development"], {}, requested="a")
+        assert [job["value"] for job in auto["jobs"]] == [2, 1, 3]
+        for row in auto["jobs"]:
+            text, error = broker.jobs.result(row["job"], wait_s=10)
+            assert not error
+            assert json.loads(text.split("\n", 1)[1])["values"]["slots"] == row["value"]
+        assert json.loads(path.read_text())["values"] == {"slots": 2}
     finally:
         broker.close()
 
@@ -357,3 +369,174 @@ def test_broker_matches_both_published_operands_and_source(tmp_path, monkeypatch
     gate.write_text("{}")
     with pytest.raises(ValueError, match="changed after assignment"):
         selected({"functional": cases}, "sample")
+
+
+def test_batch_collect_preserves_job_details_and_turn_deadline(tmp_path, monkeypatch):
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    public = tmp_path / "panel"
+    public.write_text("{}")
+    bindings = {"development": {"assignment": public, "panel": public, "bundle": tmp_path}}
+    broker = Broker([TOOLS["development"]], repo, [], None, bindings)
+    result = {"case": "public", "passed": True, "estimated_cycles": 123, "activity": {"loads": 5}}
+    jobs = Jobs(tmp_path / "jobs", 2, command=lambda tool, argv: [sys.executable, "-c", argv[0]])
+    broker._jobs = jobs
+    try:
+        good = jobs.submit("development", repo, lambda p: [f"print({json.dumps(result)!r})"])
+        failed = jobs.submit("development", repo, lambda p: ["print('invalid report')"])
+        ids = [good.id, failed.id]
+        text, error = broker.call("development_results", {"jobs": ids, "wait_s": 5})
+        assert not error
+        a, b = json.loads(text)
+        assert a["estimated_cycles"] == 123 and "activity" not in a
+        assert "error" in b and "passed" not in b
+        assert "activity" in broker.call("development_result", {"job": good.id})[0]
+        assert broker.call("development_results", {"jobs": [good.id] * 2})[1]
+        assert broker.call("development_results", {"jobs": ["unknown-1"]})[1]
+        waiting = jobs.submit("development", repo, lambda p: ["import time; time.sleep(30)"])
+        broker.deadline = 1
+        reply = broker.handle({"id": 1, "method": "tools/call", "params": {
+            "name": "development_results", "arguments": {"jobs": [waiting.id]}}})
+        payload, note = reply["result"]["content"]
+        assert json.loads(payload["text"])[0]["state"] in {"running", "queued"}
+        assert "Finish and report" in note["text"]
+    finally:
+        jobs.close()
+
+
+def test_tied_provisional_score_retains_one_audited_alternative():
+    from merlin.agent.state import RoundRecord, RunState
+
+    run = RunState("experiment", best_round=0, decided=5)
+    for i, (program, cycles) in enumerate([("a", 40), ("a", 40), ("b", 40), ("a", 50), ("a", 40)]):
+        measured = {"speed": {"passed": True, "metrics": {
+            "provisional": True, "cycles_by_program": {program: cycles}}}}
+        verdict = Verdict(True, (), measured=measured)
+        run.rounds.append(RoundRecord(i, "completed", None, verdict.to_dict(), {"clean": i != 4}, None,
+                                      None, 1, commit=f"commit{i}", digest=f"digest{i}"))
+    assert [x.index for x in recovery._proposals(run, ["speed"])] == [0, 1]
+    run.rounds[1].digest = run.rounds[0].digest
+    assert [x.index for x in recovery._proposals(run, ["speed"])] == [0]
+
+
+def test_speculative_processes_share_one_admission_limit(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setenv("MERLIN_CPUS", "2")
+    monkeypatch.setenv("MERLIN_CPU_POOL", str(tmp_path / "pool"))
+    repo = tmp_path / "ws"
+    repo.mkdir()
+    release = tmp_path / "finish"
+    script = f"import time, pathlib\nwhile not pathlib.Path({str(release)!r}).exists(): time.sleep(0.01)"
+    workers = [Jobs(tmp_path / str(i), 3, command=lambda *_: [sys.executable, "-c", script]) for i in range(2)]
+    try:
+        tasks = [(worker, worker.submit("probe", repo, lambda _: [], speculative=True))
+                 for _ in range(2) for worker in workers]
+        until = time.monotonic() + 5
+        while sum(t.started is not None for _, t in tasks) < 2 and time.monotonic() < until:
+            time.sleep(0.01)
+        time.sleep(0.3)
+        assert sum(t.state == "running" for _, t in tasks) == 2
+        release.touch()
+        for worker, task in tasks:
+            assert not worker.result(task.id, wait_s=5)[1]
+            assert task.state == "done"
+    finally:
+        for worker in workers:
+            worker.close()
+
+
+def test_worker_intent_and_promotions_are_pull_based_and_scoped(tmp_path):
+    from merlin.agent import coordination
+
+    repo = tmp_path / "compiler"
+    repo.mkdir()
+    first, second = coordination.assign(tmp_path, ["general", "specialist"])
+    binding = {"development": {"assignment": tmp_path / "public"}}
+    tools = [TOOLS["development"]]
+    for slot, inputs in ((None, binding), (first, {})):
+        assert "development_team" not in Broker(tools, repo, [], None, inputs, team_slot=slot).actions
+    a, b = [Broker(tools, repo, [], None, binding, team_slot=slot) for slot in (first, second)]
+    assert a.call("development_team", {"worker": 1})[1]
+    assert a.call("development_team", {"topic": "private/path", "phase": "testing"})[1]
+    assert not a.call("development_team", {"topic": "movement", "phase": "editing"})[1]
+    assert not second.exists()
+    coordination.integrated(tmp_path, "a" * 40, [
+        {"arm": 0, "status": state, "commit": key * 40, "score": 9}
+        for key, state in [("b", "accepted"), ("c", "discarded")]
+    ])
+    message = {"method": "tools/call", "id": 1, "params": {"name": "development_status"}}
+    try:
+        content = b.handle(message)["result"]["content"]
+        change = json.loads(content[1]["text"].removeprefix("Team update "))
+        assert change["worker"] == 1
+        peer, = change["peers"]
+        assert (peer["worker"], peer["topic"], peer["phase"]) == (0, "movement", "editing")
+        assert change["integration"] == {"incumbent": "a" * 12, "changes": [
+            {"worker": 0, "status": "accepted", "proposal": "b" * 12}]}
+        assert len(b.handle(message)["result"]["content"]) == 1
+        other, = coordination.assign(tmp_path / "other", ["general"])
+        assert coordination.exchange(other)["peers"] == []
+    finally:
+        a.close()
+        b.close()
+
+
+def test_automatic_replays_respect_priority_idle_capacity_and_snapshot(tmp_path, monkeypatch):
+    from merlin.agent import coordination
+
+    repo = tmp_path / "compiler"
+    repo.mkdir()
+    source = repo / "lower.py"
+    source.write_text("# original")
+    panel_file = tmp_path / "panel"
+    panel_file.write_text("{}")
+    assignment = tmp_path / "assigned"
+    assignment.write_text(json.dumps({"cases": list("abcde"), "panel_sha256": sha256_file(panel_file)}))
+    binding = {"development": {"assignment": assignment, "panel": panel_file, "bundle": tmp_path}}
+    slot, = coordination.assign(tmp_path, ["general"])
+    log = tmp_path / "stages/opt/gen-1/arm-2/broker/author.jsonl"
+    broker = Broker([TOOLS["development"]], repo, [], log, binding, job_limit=5, team_slot=slot)
+    broker._jobs = jobs = Jobs(tmp_path / "jobs", 5, command=lambda *_: [sys.executable, "-c", "pass"])
+    pool = {"capacity": 4, "held_cpus": 0, "queued": 0}
+    monkeypatch.setattr(cpu_pool, "status", lambda: pool)
+
+    def replay(case):
+        text, error = broker.call("development_replay", {"case": case, "wait": False})
+        assert not error, text
+        return json.loads(text)
+
+    try:
+        assert broker.call("development_replay", {"case": "hidden", "wait": False})[1]
+        assert not jobs.jobs
+        # Hold the launcher while checking exact job ordering.
+        with jobs._cond:
+            batch = replay("e")
+            a, b, c = batch["also_submitted"]
+            assert [a["case"], b["case"], c["case"]] == list("abc")
+            assert replay("c")["job"] == c["job"]
+            assert jobs.queue == [batch["job"], c["job"], a["job"], b["job"]]
+            assert not jobs.jobs[c["job"]].speculative
+            assert replay("d")["also_submitted"] == []
+            assert len(jobs.jobs) == 5
+        for job in list(jobs.jobs):
+            assert jobs.collect(job, 10)[0]["exit_code"] == 0
+        source.write_text("# revised")
+        pool["queued"] = 1
+        revised = replay("e")
+        assert revised["snapshot"] != batch["snapshot"] and not revised["also_submitted"]
+        assert jobs.collect(revised["job"], 10)[0]["exit_code"] == 0
+        source.write_text("# final")
+        pool["queued"] = 0
+        broker.deadline = 1
+        assert not replay("a")["also_submitted"]
+    finally:
+        broker.close()
+    stats = telemetry.development_work(tmp_path)
+    assert stats["submitted"] == 7 and stats["collected"] == 6
+    assert stats["speculative"] == 2 and stats["sessions"] == 1
+    assert sum(stats.get(k, 0) for k in ("finished", "cancelled", "never_started")) == 7
+    from merlin.common.disk import compress
+
+    compress(log.with_suffix(".development.jsonl"))
+    assert telemetry.development_work(tmp_path) == stats

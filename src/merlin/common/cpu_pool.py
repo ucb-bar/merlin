@@ -60,6 +60,7 @@ AGENT, GRADE, PREPARE, CHECK = 0, 1, 2, 3
 NAMES = {"agent": AGENT, "grade": GRADE, "prepare": PREPARE, "check": CHECK}
 CPUS_ENV, POOL_ENV, PRIORITY_ENV, HELD_ENV = "MERLIN_CPUS", "MERLIN_CPU_POOL", "MERLIN_CPU_PRIORITY", "MERLIN_CPU_HELD"
 CANDIDATE_ENV = "MERLIN_CPU_CANDIDATE"
+INTEGRATION_ENV = "MERLIN_CPU_INTEGRATION"
 PRIORITY_FILE_ENV = "MERLIN_CPU_PRIORITY_FILE"
 BACKGROUND_RESERVE_ENV = "MERLIN_CPU_BACKGROUND_RESERVE"
 #: How often a waiter re-checks for slots other processes freed: at the front of the queue, and deeper in it.
@@ -201,7 +202,16 @@ class _Gate:
             finally:
                 os.close(fd)
             found.append((_key(path.name), int(parts[3]), path.name))
-        return _interleave(found)
+        # Recompute from active grants. At saturation just one slot may
+        # reopen per poll, so restarting the split at zero can starve authors.
+        if self.root.name not in {"cpus", "background-cpus"} or self.size == 1:
+            return _interleave(found, balance=None)
+        classes = {key[2].endswith(".integrate") for key, _, _ in found if key[0] == GRADE}
+        balance = 0
+        if len(classes) == 2:
+            balance = sum(h["cpus"] * (3 if h.get("integration") else -2)
+                          for h in self.holders() if h["priority"] == GRADE)
+        return _interleave(found, balance=balance)
 
     def enqueue(self, name: str) -> tuple[Path, int]:
         """The waiter file ``name``, locked before it is visible so no one mistakes it for a dead owner's."""
@@ -216,11 +226,14 @@ class _Gate:
         mine = f"w-{level}-{time.time_ns():020d}-{cpus}-{os.getpid()}-{next(_seq):06d}{secrets.token_hex(3)}"
         if candidate := os.environ.get(CANDIDATE_ENV):
             mine += "." + hashlib.sha256(candidate.encode()).hexdigest()[:24]
+        if level == GRADE and self.root.name in {"cpus", "background-cpus"} and os.environ.get(INTEGRATION_ENV) == "1":
+            mine += ".integrate" if candidate else f".{os.getpid()}.integrate"
         key, entry = _key(mine), None
         try:
             while True:
                 queue = self.queue()
                 if entry is None:
+                    # A newcomer must join the same ordering as queued workers.
                     ahead = sum(n for k, n, _ in queue if k < key)
                 else:
                     ahead = sum(n for _, n, _ in itertools.takewhile(lambda row: row[2] != mine, queue))
@@ -254,11 +267,13 @@ class _Gate:
                 raw = {}
             row = rows.setdefault(raw.get("hold", path.name), {"pid": raw.get("pid"), "priority": raw.get("priority"),
                                                                "label": raw.get("label") or ""})  # fmt: skip
+            if raw.get("integration"):
+                row["integration"] = True
             row["cpus"] = row.get("cpus", 0) + 1
         return list(rows.values())
 
 
-def _interleave(waiters: list[tuple[tuple, int, str]]) -> list[tuple[tuple, int, str]]:
+def _interleave(waiters: list[tuple[tuple, int, str]], *, balance: int | None = 0) -> list[tuple[tuple, int, str]]:
     """Share each priority class across candidates, then across each candidate's tiers."""
     tiers, ranked = {}, []
     for row in sorted(waiters):
@@ -275,7 +290,38 @@ def _interleave(waiters: list[tuple[tuple, int, str]]) -> list[tuple[tuple, int,
         wave = waves.get(owner, 0)
         waves[owner] = wave + 1
         result.append(((level, wave, arrival, tie), row))
-    return [row for _, row in sorted(result)]
+    ordered = [row for _, row in sorted(result)]
+    return ordered if balance is None else list(_share_grades(ordered, balance))
+
+
+def _share_grades(ordered, balance):
+    """Give independent grades two of five CPU admissions under contention.
+
+    Preserve other priority classes and candidate order inside each group.
+    No capacity stays reserved when only one group has work. Account for
+    multi-CPU requests in slot units, without splitting a request.
+    """
+    for level, group in itertools.groupby(ordered, key=lambda row: row[0][0]):
+        if level != GRADE:
+            yield from group
+            continue
+        integration, authors = [], []
+        for row in group:
+            (integration if row[0][2].endswith(".integrate") else authors).append(row)
+        i = j = 0
+        cost = balance
+        while i < len(integration) and j < len(authors):
+            if cost <= 0:
+                row = integration[i]
+                cost += 3 * row[1]
+                i += 1
+            else:
+                row = authors[j]
+                cost -= 2 * row[1]
+                j += 1
+            yield row
+        yield from integration[i:]
+        yield from authors[j:]
 
 
 def _key(name: str) -> tuple[int, int, str]:
@@ -290,7 +336,10 @@ def _gate(*parts: str, size: int) -> _Gate | None:
 
 
 def _note(level: int, label: str) -> str:
-    return json.dumps({"hold": secrets.token_hex(6), "pid": os.getpid(), "priority": level, "label": label})
+    note = {"hold": secrets.token_hex(6), "pid": os.getpid(), "priority": level, "label": label}
+    if level == GRADE and os.environ.get(INTEGRATION_ENV) == "1":
+        note["integration"] = True
+    return json.dumps(note)
 
 
 # ---- the interface ------------------------------------------------------------------------------
@@ -319,7 +368,7 @@ def slot(cpus: int = 1, *, priority: int | None = None, label: str = "",
         return
     queued = time.monotonic()
     cpus, level = max(1, min(int(cpus), gate.size)), _priority() if priority is None else priority
-    reserve = int(os.environ.get(BACKGROUND_RESERVE_ENV, 0)) if level != AGENT else 0
+    reserve = int(os.environ.get(BACKGROUND_RESERVE_ENV, "0")) if level != AGENT else 0
     # Broad grades take a shared cap first, leaving slots available to interactive checks.
     background = _gate("background-cpus", size=max(1, gate.size - reserve)) if reserve > 0 and gate.size > 1 else None
     if background is not None:
@@ -335,8 +384,9 @@ def slot(cpus: int = 1, *, priority: int | None = None, label: str = "",
             _HELD.reset(token)
             gate.release(fds)
             if log := os.environ.get("MERLIN_PHASE_LOG"):
-                event = dict(phase="slot", wait_s=acquired - queued, cpus=cpus,
-                             held_s=time.monotonic() - acquired, priority=level)
+                event = {"phase": "slot", "wait_s": acquired - queued, "cpus": cpus,
+                         "held_s": time.monotonic() - acquired, "priority": level,
+                         "integration": os.environ.get(INTEGRATION_ENV) == "1"}
                 try:
                     with Path(log).open("a") as stream:
                         stream.write(json.dumps(event) + "\n")

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from merlin.agent.config import ConfigError, GradeTier
+from merlin.agent.priorities import service_window
 from merlin.common.digest import sha256_file
 from merlin.common.paths import env
 from merlin.contracts import load_design
@@ -343,16 +344,24 @@ def derive(base, items):
     tiers = list(base.tiers)
     roles, early = {}, {}
     for name, details in groups.items():
-        if name not in measures:
+        if name not in measures or (peak and name != "dense"):
             tier = _measurement(name, reference, peak=peak)
-            tiers.append(tier)
+            if name in measures:
+                tiers[tiers.index(measures[name])] = tier
+            else:
+                tiers.append(tier)
             measures[name] = tier
-        if not dedicated.get(name):
-            if name == "dense":
-                raise ConfigError("a dense readiness gate is required")
+        if name == "dense" and not dedicated.get(name):
+            raise ConfigError("a dense readiness gate is required")
+        # A functional probe can start tuning, but it cannot certify the
+        # public timing panel's layouts, shape range or reusable policy.
+        if name != "dense" and not any(
+            t.name in dedicated.get(name, ()) and _arg(t, "--kind") == "performance"
+            and "--development-family" in t.argv for t in tiers
+        ):
             gate = _public_gate(name, reference)
             tiers.append(gate)
-            dedicated[name] = [gate.name]
+            dedicated.setdefault(name, []).append(gate.name)
         early[name] = shared + dedicated[name]
         details.update(
             evidence_tiers=dedicated[name],
@@ -436,7 +445,80 @@ def protocol(path):
     return study
 
 
-def pin(config, environment):
+def _timing_roster(directory, catalog):
+    """Bind each case to one family and to its actual MLIR and operand bytes."""
+    manifest = directory / "bundle" / "bundle.json"
+    if sha256_file(manifest) != catalog.get("bundle_sha256"):
+        raise ConfigError("timing manifest changed")
+    programs = json.loads(manifest.read_text())["programs"]
+    names = [name for rows in catalog["families"].values() for name in rows]
+    if (len(names) != len(set(names)) or len(names) != len(programs)
+            or set(names) != {row["name"] for row in programs}):
+        raise ConfigError("every timing program must belong to exactly one family")
+    identities = set()
+    for row in programs:
+        folder = (manifest.parent / row["dir"]).resolve()
+        if not folder.is_relative_to(manifest.parent.resolve()):
+            raise ConfigError("timing program outside the pinned bundle")
+        identity = []
+        for filename in ("model.mlir", "inputs.npz"):
+            path = (folder / filename).resolve()
+            digest = row["files"][filename]["sha256"]
+            if not path.is_relative_to(folder) or sha256_file(path) != digest:
+                raise ConfigError(f"timing program {filename} changed")
+            identity.append(digest)
+        identities.add(tuple(identity))
+    if len(identities) != len(names):
+        raise ConfigError("duplicate timing program and inputs")
+    return set(names), identities
+
+
+def _timing_split(public_path, directory, scored):
+    public = json.loads(public_path.read_text())
+    if public.get("study_panel_sha256") != scored.get("study_panel_sha256"):
+        raise ConfigError("timing panels derive from different application plans")
+    visible, examples = _timing_roster(public_path.parent, public)
+    hidden, tests = _timing_roster(directory, scored)
+    # A new operand draw still exposes the same compiled program to the author.
+    if visible & hidden or {ir for ir, _ in examples} & {ir for ir, _ in tests}:
+        raise ConfigError("public and scored timing cases overlap. Regenerate both timing panels.")
+    return {name: len(rows) for name, rows in scored["families"].items()}
+
+
+def _exposure(plan, counts):
+    """Describe possible feedback. Only the run logs establish actual exposure."""
+    witnesses = {k: row["witnesses"] for k, row in plan.workflow["families"].items()}
+    scored = dict(counts)
+    if "dense" in witnesses:
+        scored["dense"] = witnesses["dense"]
+    objectives = {n for stage in plan.stages if stage.objective for n in stage.objective.tiers}
+    replays = {f"replay-{n}" for n in objectives} if plan.replay_objective else set()
+    return {
+        "development_witnesses": witnesses,
+        "timing_feedback": scored,
+        "selection_objectives": sorted(objectives),
+        "selection_confirmations": sorted({n for stage in plan.stages for n in stage.confirm}),
+        "frozen_objective_replays": sorted(replays),
+        "final_only_tiers": [t.name for t in plan.held_out() if t.name not in replays],
+    }
+
+
+def _gate_overlap(gate):
+    """Count exact IR reuse without inferring novelty from different case names."""
+    cases = gate["full_cases"]
+    selected = set(gate["selected"])
+    remaining = cases.keys() - selected
+    digests = {n: c["artifacts"].get("interface", {}).get("sha256") for n, c in cases.items()}
+    known = {digests[n] for n in selected} - {None}
+    return {
+        "selected_count": len(selected),
+        "additional_count": len(remaining),
+        "additional_same_interface": sum(digests[n] in known for n in remaining),
+        "missing_interface_digests": sum(not digest for digest in digests.values()),
+    }
+
+
+def pin(config, environment, *, experiment=None):
     """Pin the public plan and validate the corresponding private score ledger."""
     import os
     from unittest.mock import patch
@@ -451,6 +533,9 @@ def pin(config, environment):
         return None
     with patch.dict(os.environ, environment):
         base = load_config(config.path, variant=config.variant)
+        if experiment is not None:
+            # Validate the permissions used at execution, including early tuning.
+            base = dataclasses.replace(base, experiment=experiment)
         plan = stages.load(config.path, base)
         report = plan.workflow
         directory = Path(environment["MERLIN_STUDY_TIMING_PANEL"])
@@ -465,6 +550,7 @@ def pin(config, environment):
             raise ConfigError(
                 "public and scored timing families must match the selected spec"
             )
+        counts = _timing_split(Path(environment["MERLIN_DEVELOPMENT_TIMING_WITNESSES"]), directory, catalog)
         pins = {}
         for name, details in report["families"].items():
             tier = plan.tier(details["measure"])
@@ -473,20 +559,29 @@ def pin(config, environment):
                 mode = measurement.invocation_protocol(_arg(tier, "--invocation"), default_warm=True)
                 panel.check_qualified_baseline(directory, name, path, protocol=mode)
                 pins[name] = sha256_file(path)
-        result = {"workflow": report, "catalog_baselines": pins}
-        if "MERLIN_FUNCTIONAL_PANEL" in environment:
+        result = {"workflow": report, "catalog_baselines": pins, "scored_cases": counts}
+        result["exposure"] = _exposure(plan, counts)
+        for variable, label in (("MERLIN_FUNCTIONAL_PANEL", "functional_coverage"),
+                                ("MERLIN_BIASED_CONVOLUTION_PANEL", "biased_coverage")):
+            if variable not in environment:
+                continue
             from collections import Counter
 
-            gate = json.loads(Path(environment["MERLIN_FUNCTIONAL_PANEL"]).read_text())
-            if gate["target"] != report["target"]:
-                raise ConfigError("functional panel target mismatch")
+            from merlin.testgen.workload.functional_gate import require_complete
+
+            gate = json.loads(Path(environment[variable]).read_text())
+            require_complete(gate)
+            if gate["target"] != report["target"] or gate.get("design_sha256") != report["design_sha256"]:
+                raise ConfigError(f"{variable} does not match the selected spec")
             coverage = {}
             for name in gate["selected"]:
                 case = gate["full_cases"][name]
                 coverage.setdefault(case["family"], Counter())[case["placement"]] += 1
-            result["functional_coverage"] = {
+            result[label] = {
                 "design_sha256": gate["design_sha256"],
                 "selected": coverage,
+                "full_count": len(gate["full_cases"]),
+                **_gate_overlap(gate),
             }
         return result
 
@@ -496,24 +591,29 @@ def priority(workflow, metrics):
     result = {}
     for name, details in workflow["families"].items():
         gaps = []
+        sensitivities = []
         tiers = details["evidence_tiers"]
         timed = details.get("measure")
         if timed and metrics.get(timed, {}).get("profile_by_program"):
             tiers = [timed]
         for tier in tiers:
-            for profile in metrics.get(tier, {}).get("profile_by_program", {}).values():
+            tier_metrics = metrics.get(tier, {})
+            cycles = tier_metrics.get("cycles_by_program")
+            lost = set(tier_metrics.get("lost_timing", ())) | set(tier_metrics.get("untimed", ()))
+            for program, profile in tier_metrics.get("profile_by_program", {}).items():
+                if program in lost or profile.get("timing_complete") is False:
+                    continue
                 row = profile.get("activity") or {}
-                roof = row.get("roofline")
-                if roof:
-                    demand = (row.get("service") or {}).get("service_cycles") or roof[
-                        "service_lower_bounds"
-                    ]
-                    gaps.append(max(0, row["cycles"] - max(demand.values())))
+                elapsed = cycles.get(program) if cycles is not None else row.get("cycles")
+                if window := service_window(elapsed, row):
+                    gaps.append(window.gap)
+                    sensitivities.append(window.sensitivity)
         frequency = details.get("application_occurrences")
         weight = max(1, frequency or 0)
         result[name] = {
             "application_occurrences": frequency,
             "weighted_slack_cycles": weight * sum(gaps) / len(gaps) if gaps else None,
+            "weighted_sensitivity_cycles": weight * sum(sensitivities) / len(gaps) if gaps else None,
             "witnesses": len(gaps),
             "mean_slack_cycles": sum(gaps) / len(gaps) if gaps else None,
         }
@@ -524,9 +624,12 @@ def order(names, scores):
     """Unprofiled work gets a discovery slot. Ties keep the declared order."""
 
     def key(name):
-        score = scores[name].get(
-            "weighted_slack_cycles", scores[name]["mean_slack_cycles"]
-        )
+        family = scores[name]
+        score = family.get("weighted_slack_cycles", family["mean_slack_cycles"])
+        # A family can warrant attention for either reason. Never credit a
+        # hypothetical demand reduction as an additional measured saving.
+        if score is not None:
+            score = max(score, family.get("weighted_sensitivity_cycles") or 0)
         return (score is not None, -(score or 0))
 
     return sorted(names, key=key)

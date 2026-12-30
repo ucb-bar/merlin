@@ -262,12 +262,17 @@ def _catalog(catalog: Path):
 
 def expert_ids(catalog: Path, *, contract_spec: Path | None = None) -> list[str]:
     """Validate the pinned evidence before advertising just the IDs to the author."""
+    return sorted(expert_programs(catalog, contract_spec=contract_spec))
+
+
+def expert_programs(catalog: Path, *, contract_spec: Path | None = None) -> dict[str, str]:
+    """Return each expert's ELF identity after verifying the analysis and its pins."""
     experts, _ = _catalog(catalog)
     for name, row in experts.items():
         if not name.strip() or name.startswith("-"):
             raise ValueError("CCA expert IDs must be nonempty command-line values")
         _checked_expert(catalog, name, row, contract_spec)
-    return sorted(experts)
+    return {name: row["program_sha256"] for name, row in experts.items()}
 
 
 def _catalog_expert(catalog: Path, expert_id: str, contract_spec=None):

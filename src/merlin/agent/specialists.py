@@ -80,6 +80,9 @@ def ownership(names):
 def conflicts(owners, author, changed, removed):
     """Pass cross-owner patches and shared module moves to the integration lead."""
     def owns(name, path):
+        parts = path.split("/")
+        if len(parts) == 4 and parts[0] == "conversion" and parts[2] == "rules":
+            return parts[3] == name.replace("-", "_") + ".py"
         return any(path.startswith(root) if root.endswith("/") else path == root for root in owners[name])
 
     for path in changed:

@@ -690,3 +690,22 @@ def test_public_witnesses_require_same_capture_programs_and_backend(tmp_path, mo
         catalog.write_text(json.dumps(record | change))
         with pytest.raises(ValueError, match="MERLIN_DEVELOPMENT_WITNESS_CATALOG"):
             preflight._check_public_catalogs(environment, [config])
+
+
+def test_failed_study_is_terminal_but_not_successful(tmp_path):
+    from merlin.agent.study import PlannedRun
+
+    study = _study(tmp_path, [{"level": 1}])
+    run = PlannedRun("example", 0, study.arms[0], tmp_path, full_stages=True)
+    path = tmp_path / "stages.json"
+    path.write_text(json.dumps({"status": "failed"}))
+    assert run.status == "done" and not run.succeeded
+    record = {"status": "done", "incumbent": {"commit": "one"}, "stages": [{"status": "done"}]}
+    for state in ("cutoff", "failed", "pending"):
+        path.write_text(json.dumps(dict(record, stages=[*record["stages"], {"status": state}])))
+        assert not run.succeeded
+    path.write_text(json.dumps(record))
+    assert run.succeeded
+    for final in ({"passed": True, "commit": "two"}, {"passed": False, "commit": "one"}):
+        path.write_text(json.dumps(dict(record, final=final)))
+        assert not run.succeeded

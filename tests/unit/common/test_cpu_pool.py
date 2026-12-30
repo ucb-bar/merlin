@@ -229,3 +229,49 @@ def test_shared_pool_interleaves_candidates_before_tiers():
         name = f"w-{level}-{index}-1-{pid}-t.{owner}"
         rows.append((cpu_pool._key(name), 1, pid))
     assert [pid for _, _, pid in cpu_pool._interleave(rows)] == [41, 10, 31, 22, 31, 10]
+
+
+def test_integration_shares_cpu_admissions_and_borrows_idle_capacity():
+    def requests(n, group):
+        return [((cpu_pool.GRADE, i, f"{i}-token.{group}"), 1, group) for i in range(n)]
+
+    rows = [((cpu_pool.AGENT, 99, "99-ui"), 1, "interactive"),
+            *requests(12, "author"), *requests(10, "integrate"),
+            ((cpu_pool.CHECK, 1, "1-tail"), 1, "speculative")]
+    order = [row[2] for row in cpu_pool._interleave(rows)]
+    assert order[0] == "interactive" and order[-1] == "speculative"
+    assert order[1:16].count("integrate") == 6
+    assert order[21:23] == ["integrate", "integrate"]
+    for group in ("author", "integrate"):
+        assert cpu_pool._interleave(requests(12, group)) == requests(12, group)
+
+
+def test_one_released_slot_goes_to_the_underrepresented_group():
+    rows = [((cpu_pool.GRADE, 1, "4-token.integrate"), 1, "integration"),
+            ((cpu_pool.GRADE, 2, "5-token"), 1, "author")]
+    assert cpu_pool._interleave(rows, balance=6 * 3 - 8 * 2)[0][2] == "author"
+    assert cpu_pool._interleave(rows, balance=5 * 3 - 9 * 2)[0][2] == "integration"
+
+
+def test_busy_pool_tracks_both_classes_in_live_slot_files(tmp_path, monkeypatch):
+    monkeypatch.setenv(cpu_pool.POOL_ENV, str(tmp_path / "pool"))
+    monkeypatch.setenv(cpu_pool.CPUS_ENV, "5")
+    monkeypatch.delenv(cpu_pool.BACKGROUND_RESERVE_ENV, raising=False)
+    code = "with cpu_pool.slot(2, label='held'):\n    print('ready',flush=True)\n    sys.stdin.readline()\n"
+    group = _spawn(code, {cpu_pool.INTEGRATION_ENV: "1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    jobs = []
+    try:
+        assert group.stdout.readline().strip() == "ready"
+        assert cpu_pool.status()["holders"][0]["integration"]
+        gate = cpu_pool._Gate(cpu_pool.directory() / "cpus", 5)
+        with cpu_pool.slot(3, priority=cpu_pool.AGENT):
+            for flag in ("1", "0"):
+                jobs.append(_spawn("with cpu_pool.slot(timeout=15):\n    pass\n", {cpu_pool.INTEGRATION_ENV: flag}))
+                _until(lambda: len(gate.queue()) == len(jobs))
+            # With two integration slots held, the next freed slot belongs to an author.
+            assert [key[2].endswith(".integrate") for key, _, _ in gate.queue()] == [False, True]
+        assert all(job.wait(timeout=20) == 0 for job in jobs)
+    finally:
+        group.communicate("done\n", timeout=5)
+        for job in jobs:
+            job.wait(timeout=20)

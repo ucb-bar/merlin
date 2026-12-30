@@ -43,6 +43,41 @@ def fetch_sources(pins, out):
     return write_json(out / "provenance.json", pins)
 
 
+def read_sources(directory: Path, *, catalog: Path | None = None):
+    """Verify the published source subset. A paired lift must cover the same binaries."""
+    def read(name):
+        if not isinstance(name, str) or not name or name in (".", "..") or Path(name).name != name:
+            raise ValueError("expected a source basename")
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{name}: expected a regular source file")
+        return path.read_bytes()
+
+    def checked(name, digest):
+        data = read(name)
+        if not data or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"{name}: source digest differs")
+        return name, data.decode("utf-8"), digest
+
+    pins = json.loads(read("provenance.json"))
+    if not isinstance(pins, dict) or pins.get("schema") != "merlin.cca_collection.v1":
+        raise ValueError("expected a pinned expert collection")
+    variants = pins.get("variants")
+    if not isinstance(variants, dict) or not variants or not isinstance(pins.get("license_file"), str):
+        raise ValueError("expected source variants and a license")
+    license_file = checked(Path(pins["license_file"]).name, pins.get("license_sha256"))
+    files = {}
+    for name, row in variants.items():
+        if not name.strip() or name.startswith("-") or not isinstance(row, dict):
+            raise ValueError("invalid source variant")
+        files[name] = checked(row.get("source"), row.get("source_sha256"))
+    if catalog is not None:
+        programs = api.expert_programs(catalog)
+        if programs != {name: row.get("elf_sha256") for name, row in variants.items()}:
+            raise ValueError("expert IDs or binaries differ between sources and CCA")
+    return files, license_file
+
+
 def _file(root, name):
     path = (root / name).resolve()
     if not path.is_relative_to(root.resolve()) or path == root.resolve():

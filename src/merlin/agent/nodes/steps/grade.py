@@ -116,6 +116,8 @@ class Verdict:
     advisory: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Measure tiers' verdicts (as dicts), by tier name: run only on a passing ladder; an objective scores them.
     measured: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Evaluator clock, before waiting for performance jobs or collecting feedback.
+    gates_finished_at: float | None = None
 
     @property
     def n_passed(self) -> int:
@@ -132,6 +134,8 @@ class Verdict:
         data = asdict(self)
         if not self.measured:  # only runs with measure tiers record them, so other records read as before
             del data["measured"]
+        if self.gates_finished_at is None:
+            del data["gates_finished_at"]
         return data
 
     @classmethod
@@ -148,6 +152,7 @@ class Verdict:
             metrics_by_tier={str(k): dict(v) for k, v in (data.get("metrics_by_tier") or {}).items()},
             advisory={str(k): dict(v) for k, v in (data.get("advisory") or {}).items()},
             measured={str(k): dict(v) for k, v in (data.get("measured") or {}).items()},
+            gates_finished_at=data.get("gates_finished_at"),
         )
 
 
@@ -385,6 +390,7 @@ class Ladder:
         if verdict.error:
             return verdict
         if verdict.passed and self.measure:
+            verdict = replace(verdict, gates_finished_at=time.time())
             measured = (self._witness_score(verdict) if self.tuning_witness
                         else self._measure(workspace, round_index, run_dir))
             verdict = replace(verdict, measured=measured)

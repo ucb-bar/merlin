@@ -135,11 +135,12 @@ def reconcile_rounds(home: Path, state: dict) -> dict[int, MeteredTurn]:
     return matched
 
 
-def saved_reading(worker: Path, row: dict) -> MeteredTurn | None:
+def saved_reading(worker: Path, row: dict, *, overrun: int = 0) -> MeteredTurn | None:
     """Read one lead-only receipt. Missing or ambiguous evidence stays unknown."""
     if row.get("helper_threads") or not row.get("thread_id"):
         return None
-    directory = worker / "rounds" / f"{row['index']:03d}"
+    suffix = "" if not overrun else ".overrun" if overrun == 1 else f".overrun-{overrun}"
+    directory = worker / "rounds" / f"{row['index']:03d}{suffix}"
     files = list(directory.glob("*/attempt-*/meter.json"))
     if len(files) != 1:
         return None

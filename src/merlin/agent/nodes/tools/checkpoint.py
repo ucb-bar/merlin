@@ -2,10 +2,12 @@
 
 import json
 import tempfile
+import time
 from collections import defaultdict
 from itertools import zip_longest
 from pathlib import Path
 
+from merlin.agent import priorities
 from merlin.agent.nodes.steps.snapshot import IGNORE, digest
 from merlin.common import cache
 from merlin.common.digest import sha256_file
@@ -14,15 +16,68 @@ from merlin.oot.repository import hooks, manifest
 MAX_REPLAYS = 12
 
 
+def collect(jobs, arguments):
+    """Summarize one concurrent batch. Detailed job outputs remain available."""
+    from merlin.agent.nodes.tools.jobs import MAX_WAIT_S
+
+    ids = arguments.get("jobs")
+    wait = arguments.get("wait_s", 60)
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_REPLAYS
+            or any(not isinstance(j, str) or not j.startswith("development-") for j in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("expected 1 to 12 distinct development job IDs")
+    if type(wait) is not int or not 0 <= wait <= MAX_WAIT_S:
+        raise ValueError(f"wait_s must be between zero and {MAX_WAIT_S}")
+    for job in ids:
+        jobs.status(job)  # Reject unknown IDs before collecting any results.
+    deadline = time.monotonic() + wait
+    summaries = []
+    for job in ids:
+        status, output = jobs.collect(job, wait_s=max(0, deadline - time.monotonic()))
+        if output is None:
+            summaries.append(status)
+            continue
+        try:
+            row = json.loads(output)
+            if not isinstance(row, dict) or type(row.get("passed")) is not bool:
+                raise ValueError
+        except ValueError:
+            summaries.append({"job": job, "state": "done", "error": "Inspect development_result for this job."})
+            continue
+        summary = {k: row[k] for k in ("case", "passed", "estimated_cycles", "guest_instructions",
+                                        "target_commands") if k in row}
+        activity = row.get("activity")
+        if isinstance(activity, dict):
+            summary.update(priorities.locality(activity))
+            for group, keys in (("issue", ("instructions_per_mac",)),
+                                ("movement", ("loads", "bytes_per_load", "device_read_per_requested_byte",
+                                              "read_admission_wait_cycles", "fences", "fence_wait_cycles")),
+                                ("service", ("fraction", "limit"))):
+                if isinstance(data := activity.get(group), dict):
+                    summary.update({group + "_" + k: data[k] for k in keys if k in data})
+            for key in ("shape_efficiency", "unused_mac_slots"):
+                if key in activity:
+                    summary[key] = activity[key]
+        if status["exit_code"] or not row["passed"]:
+            summary["passed"] = False
+            summary["failure"] = next((str(c.get("detail", c.get("name")))[:300]
+                                       for c in row.get("checks") or () if isinstance(c, dict) and not c.get("passed")),
+                                      "Inspect development_result for this job.")
+        summaries.append({"job": job, "state": "done", **summary})
+    return summaries
+
+
 def witnesses(assignment, family=None):
-    """Round robin over public families, keeping the assignment order within each."""
+    """Rotate across families and interleave correctness and timing within each."""
     groups = defaultdict(list)
     for case in assignment["cases"]:
         groups["dense"].append(case)
-    for case, row in assignment.get("functional", {}).items():
-        groups[row["family"]].append(case)
-    for case, row in assignment.get("timing", {}).items():
-        groups[row["family"]].append(case)
+    panels = defaultdict(lambda: ([], []))
+    for index, panel in enumerate(("functional", "timing")):
+        for case, row in assignment.get(panel, {}).items():
+            panels[row["family"]][index].append(case)
+    for name, pair in panels.items():
+        groups[name].extend(c for batch in zip_longest(*pair) for c in batch if c is not None)
     if family is not None:
         if family not in groups:
             raise ValueError("choose a family assigned to this worker")
@@ -53,7 +108,33 @@ def alternatives(compiler, name):
     return values
 
 
-def submit(broker, tool, arguments):
+def _idle_comparison(tree, room):
+    """Select one complete, declared axis on a copy of an interactive replay."""
+    if room < 1:
+        return None
+    path = tree / hooks.KNOBS
+    metadata = tree / manifest.MANIFEST
+    if (not path.is_file() or path.resolve() != path.absolute()
+            or metadata.is_symlink() or not metadata.is_file()):
+        return None
+    try:
+        compiler = hooks.load_knobs(tree, manifest.load(tree))
+        if compiler.problems:
+            return None
+        for knob in compiler.knobs:
+            try:
+                values = alternatives(compiler, knob.name)
+            except ValueError:
+                continue
+            if len(values) - 1 <= room:
+                return knob.name, values, json.loads(path.read_text())
+    except (OSError, ValueError, KeyError, TypeError):
+        # An unfinished declaration must not prevent checking the original tree.
+        return None
+    return None
+
+
+def submit(broker, tool, arguments, *, requested=None):
     """Snapshot once, then let the existing job pool replay isolated copies."""
     if set(arguments) - {"family", "knob", "limit", "explore"}:
         raise ValueError("checkpoint accepts only family, knob, explore and limit")
@@ -79,6 +160,8 @@ def submit(broker, tool, arguments):
     ):
         raise ValueError("the assigned timing panel changed")
     cases = witnesses(assignment, family)
+    if requested is not None and requested not in cases:
+        raise ValueError("choose a case assigned to this worker")
     if not cases:
         raise ValueError("no public witnesses assigned")
     jobs = broker.jobs
@@ -129,8 +212,23 @@ def submit(broker, tool, arguments):
             return fingerprint, case, knob, value
 
         # Prefer untested witnesses of this exact compiler. Keep a comparison complete.
-        cases = [c for c in cases if not all(key(c, v) in previous for v in values)]
-        cases = cases[: limit // len(values)]
+        unseen = [c for c in cases if not all(key(c, v) in previous for v in values)]
+        idle = None
+        if requested is None:
+            cases = unseen[: limit // len(values)]
+        else:
+            # One opportunistic batch per tree. A later explicit request for one of
+            # its witnesses takes priority, even if the pool is busy by then.
+            identity = key(requested, None)
+            if identity in previous and not jobs.request_existing(previous[identity]):
+                del previous[identity]
+            room = 0
+            if len(unseen) == len(cases) and (not broker.deadline or broker.deadline - time.time() > 60):
+                room = max(0, min(MAX_REPLAYS, jobs.available_exploration()) - 1)
+            idle = _idle_comparison(tree, room)
+            if idle:
+                room -= len(idle[1]) - 1
+            cases = [requested] + [c for c in unseen if c != requested][:room]
         if not cases:
             return {
                 "snapshot": fingerprint,
@@ -152,12 +250,28 @@ def submit(broker, tool, arguments):
                         return replay.argv({**bound, "case": case, "repo": str(snap)})
 
                     label = f"checkpoint {case}" + (f" {knob}={value}" if knob else "")
-                    job = jobs.submit(tool.name, tree, argv, label, speculative=True)
+                    job = jobs.submit(tool.name, tree, argv, label, speculative=case != requested)
                     previous[identity] = job.id
                 rows.append({"case": case, "value": value, "job": previous[identity]})
+        if idle:
+            axis, domain, document = idle
+            previous[fingerprint, requested, axis, domain[0]] = rows[0]["job"]
+            rows[0].update(knob=axis, value=domain[0])
+            for value in domain[1:]:
+                identity = fingerprint, requested, axis, value
+                if identity not in previous:
+                    document.setdefault("values", {})[axis] = value
+                    path = tree / hooks.KNOBS
+                    path.unlink()
+                    path.write_text(json.dumps(document, indent=2) + "\n")
+                    job = jobs.submit(tool.name, tree, lambda snap: replay.argv({
+                        **bound, "case": requested, "repo": str(snap)
+                    }), f"checkpoint {requested} {axis}={value}", speculative=True)
+                    previous[identity] = job.id
+                rows.append({"case": requested, "knob": axis, "value": value, "job": previous[identity]})
         return {
             "snapshot": fingerprint,
             "knob": knob,
             "jobs": rows,
-            "note": "Collect development_result before ending this turn. Only independent grading can promote a change.",
+            "note": "Use development_results(jobs=[...]) for the batch before ending this turn. Only independent grading can promote a change.",
         }

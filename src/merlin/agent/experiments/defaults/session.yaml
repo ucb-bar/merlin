@@ -1,0 +1,11 @@
+preparation:
+  files:
+    MERLIN_EVALUATION_SESSION: null
+
+run:
+  grader:
+    tiers:
+      model-session:
+        timeout_s: 28800
+        argv: ["{python}", -m, merlin.oot, grade-session, --verdict]
+        final: true

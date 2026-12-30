@@ -1,0 +1,19 @@
+# SAME convolution with bias and signed saturation. BxHxWxCin xCout xKernel.
+# Supply the same qualified compiler with --continue-from for both configurations.
+experiment: convolution-library
+start: frozen
+compiler:
+  hardware_control: forbidden
+development:
+  - matmul:4x28x28x128x128x3
+held_out:
+  - matmul:2x28x28x128x128x3
+  - matmul:4x29x29x128x128x3
+  - matmul:4x28x28x128x129x3
+configurations:
+  - {level: 2, with: [ablation, schedule], feedback_level: profile}
+  - {level: 2, with: [ablation, schedule, transformations], run: library, feedback: [library], feedback_level: profile}
+cpu_budget: 15
+authoring_seconds: 1800
+repeats: 1
+output: {version: 1}

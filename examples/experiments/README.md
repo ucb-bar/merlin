@@ -22,13 +22,20 @@ The experiment levels EL1 to EL4 are [defined in the experiments guide](../../do
 | [Can the compiler build and run?](pilots/compiler-smoke.yaml) | Fresh | 15 |
 | [Do RTL facts and diagnosis help?](pilots/el2-rtl-diagnosis.yaml) Compare with EL2 | Fresh | 30 |
 | [Does dispatch exploration help?](pilots/el2-dispatch.yaml) Compare with EL2 plus RTL | Fresh | 30 |
+| [Which performance feedback helps EL3?](pilots/utilization-feedback.yaml) Cycles, nominal utilization or roofline | Fresh | 60 |
+| [Which ranking helps an author improve a working compiler?](pilots/feedback-from-seed.yaml) | Same frozen compiler | 15 |
 | [Time to 10% fewer cycles](pilots/scheduling-single-shape.yaml) | Generated, one public shape | 30 |
 | [Does scheduling generalize?](pilots/scheduling-multi-shape.yaml) | Generated, four public shapes | 30 |
 | [Do scheduling and the library reinforce each other?](pilots/transformation-library.yaml) | Generated, four tool combinations | 30 |
-| [Does CCA help?](pilots/cca-on-vs-off.yaml) | Frozen EL3 compiler | 10 |
-| [Solo](pilots/coordination-solo.yaml), [delegated](pilots/coordination-delegated.yaml) or [specialists](pilots/coordination-specialists.yaml) | Same frozen compiler | 3 |
+| [Does library access improve biased convolution?](pilots/convolution-library.yaml) | Same frozen compiler, one public shape and three withheld variants | 30 |
+| [Does CCA help?](pilots/cca-on-vs-off.yaml) | No experts, source only, source with CCA | 30 |
+| [Solo](pilots/coordination-solo.yaml), [delegated](pilots/coordination-delegated.yaml) or [specialists](pilots/coordination-specialists.yaml) | Same frozen compiler | 15 |
 
-Use the same `--continue-from RUN COMMIT` for both sides of a frozen comparison. Generated pilots derive PyTorch inputs from M×K×N triples and keep the held-out shapes private. CCA requires a verified `MERLIN_EXPERT_CATALOG`.
+Use the same `--continue-from RUN COMMIT` for all configurations in a frozen comparison. Generated dense pilots derive PyTorch inputs from M×K×N triples and keep the held-out shapes private. CCA requires a verified `MERLIN_EXPERT_CATALOG`. The three-way pilot also takes `MERLIN_EXPERT_SOURCES`, a licensed source directory with a pinned `provenance.json`. Source and lift must name the same binaries.
+
+The fresh feedback pilot includes the cost of building the compiler. The frozen pilot starts each author with the same dense and readout measurements. Tools, checks, cycle reports and the aggregate score stay fixed within each pilot. Record the first usable timing, time from that grade to a verified improvement, final coverage, held-out cycles and tokens. A run without a usable timing never tested the advice.
+
+Roofline feedback shows both the gap at current demand and the point where reducing one demand would shift the bottleneck. Required traffic can make that point unreachable. Compare elapsed cycles at fixed inputs and warmup even when the percentage of the roofline falls.
 
 ## Team experiments
 
@@ -49,6 +56,8 @@ prep=$(merlin agent prepare "$study" --design gemmini --reuse-inputs "$PREVIOUS_
 merlin agent study "$study" --design gemmini --prepared-inputs "$prep" --plan
 ```
 
+For scheduling, library, coordination and [expert refinement](full/expert-refinement.yaml) studies, replace `--plan` with `--qualify-seed` to grade the starting compiler before spending an authoring budget. For a frozen start, also pass `--continue-from RUN COMMIT`. A failed qualification blocks authoring. Compare the timing receipts and compiler identity across configurations.
+
 Remove `--plan` to launch. Use `--evaluate-frozen` after authoring for deferred final grades. The [agent reference](../../src/merlin/agent/README.md) covers continuation and grading.
 
 ## Replay of an earlier study
@@ -62,6 +71,8 @@ historical_comparison: reference
 ```
 
 Prepare the study with its usual inputs plus `MERLIN_HISTORICAL_FIXTURES` (the directory with `cases.json`), `MERLIN_HISTORICAL_CAPTURES` (the directory with `summary.json`) and the [pinned timing reference](../../tests/integration/designs/gemmini/replay/README.md#rebuild-the-no-reference-timing-comparison) in `MERLIN_HISTORICAL_TIMING_REFERENCE`. The `historical` tier runs only during frozen evaluation. Without the setting a study needs none of these inputs.
+
+To defer whole-session execution to the FPGA, set `session_evaluation: fpga` and supply the sealed session in `MERLIN_EVALUATION_SESSION`. The frozen evaluation links an executable with an output checker. A successful link says nothing about measured performance. Review the promoted compiler and its workloads with `merlin oot frozen-fpga`. Execution requires a separate evaluator step.
 
 ## Hardware control
 

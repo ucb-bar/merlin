@@ -17,6 +17,7 @@ run:
     ignore_user_config: true
   budget: {round_timeout_s: 420}
   grader:
+    replay_objective: true
     background: true
     lanes: 2
     ahead: 1

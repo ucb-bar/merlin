@@ -1,0 +1,25 @@
+# All compiler levels receive source programs. Prove the result without
+# requiring any one framework's intermediate dispatch representation.
+preparation:
+  files:
+    MERLIN_BIASED_CONVOLUTION_PANEL: null
+run:
+  grader:
+    tiers:
+      small-rtl:
+        gate_group: correctness
+        timeout_s: 600
+        argv: ["{python}", -m, merlin.oot, run, --fidelity, cycle-approx, --confirm-engine, "@rtl",
+               --families, "matmul,matmul_bias,residual,conv", --count, "4",
+               --max-dim, "16", --sandbox, --timeout, "90", --verdict]
+      transfer-boundaries:
+        gate_group: correctness
+        timeout_s: 600
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --transfer-probes, --runtime-evidence, --fidelity, cycle-approx, --timeout, "90", --verdict]
+      biased-convolution:
+        gate_group: correctness
+        timeout_s: 600
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, functional,
+               --panel-env, MERLIN_BIASED_CONVOLUTION_PANEL, --fidelity, cycle-approx,
+               --prove, --runtime-evidence, --timeout, "90", --verdict]

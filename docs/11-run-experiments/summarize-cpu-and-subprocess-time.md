@@ -44,6 +44,8 @@ The per-phase counters are collected on Linux with CPython. Elapsed seconds of p
 
 Tiers that run side by side write their counters to `telemetry/gates/round-NNN/<tier>/phase-usage.jsonl` (or `measure/`) in the run directory, so the counters outlive the build directories. Tiers that run in sequence write `phase-usage.jsonl` at the top of the run directory.
 
+`background_replays` counts individual development jobs at broker shutdown, including uncollected and cancelled work. Its elapsed seconds can overlap. A killed broker that cannot finish its log contributes no session.
+
 Each measure tier of an attempt reports how many programs were timed and, under `executions` and `proofs`, how many results were [reused](reuse-simulations-within-a-run.md). Only a tier that passed reports a score.
 
 `usage_source` of an attempt says where its token counts come from: `worker` is the author's own report, `session` the local counter of the agent runtime. Token counts and their recovery after an interruption are covered in [Read the records of a run](read-the-records-of-a-run.md#tokens).

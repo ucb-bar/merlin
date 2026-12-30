@@ -128,10 +128,13 @@ class BrokerLaunch:
     exclude_hw_ctrl: bool = False
     prioritize_checks: bool = False
     progress: Path | None = None
+    team_slot: Path | None = None
 
     def server(self, tools: Sequence[ToolSpec]) -> McpServer:
         command = [self.python, "-m", "merlin.agent.nodes.tools.broker", "--workspace", str(self.workspace)]
         command += ["--tools", ",".join(t.name for t in tools), "--log", str(self.log), "--jobs", str(self.jobs)]
+        if self.team_slot and any(t.name == "development" for t in tools):
+            command += ["--team-slot", str(self.team_slot)]
         for path in self.deny:
             command += ["--deny", str(path)]
         for tool in tools:
@@ -162,7 +165,9 @@ class BrokerLaunch:
             command=tuple(command),
             env=cpu_pool.child_env(env),
             cwd=self.workspace,
-            tools=tuple(a.name for t in tools for a in t.served(self.bindings.get(t.name, {}))),
+            tools=tuple(a.name for t in tools for a in t.served(
+                set(self.bindings.get(t.name, {})) | ({"_team"} if self.team_slot else set())
+            )),
             timeout_s=600.0,
         )
 

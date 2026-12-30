@@ -265,7 +265,15 @@ def test_each_level_preserves_the_common_grader_and_only_its_own_tools():
         assert "runs" not in study and len(study["arms"]) == 1
         assert study["arms"][0]["level"] == level
         assert (study["repeats"], study["authoring_seconds"], study["cpu_budget"]) == (3, 14400, 15)
-        assert study["run"]["grader"] == runs[0]["grader"]
+        # Private input bindings include the two public development catalogs
+        # only when this level actually grants the development tool.
+        catalogs = {"$MERLIN_DEVELOPMENT_DISPATCH_CATALOG", "$MERLIN_DEVELOPMENT_WITNESS_CATALOG"}
+        grader = study["run"]["grader"]
+        assert catalogs.intersection(grader["private_inputs"]) == (catalogs if level >= 3 else set())
+        assert {k[1:] for k in catalogs if k[1:] in study["preparation"]["files"]} == (
+            {k[1:] for k in catalogs} if level >= 3 else set())
+        common = [path for path in grader["private_inputs"] if path not in catalogs]
+        assert dict(grader, private_inputs=common) == runs[0]["grader"]
         full, = (tier for tier in study["run"]["grader"]["tiers"] if "--all-functional" in tier["argv"])
         assert full["final"] and full["name"] not in study["run"]["stages"][0]["tiers"]
         assert study["run"]["stages"] == runs[0]["stages"]

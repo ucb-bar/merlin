@@ -65,6 +65,14 @@ def test_finish_run_compresses_large_logs_only(tmp_path):
     assert disk.finish_run(tmp_path / "missing").files == 0
 
 
+def test_no_default_reserve_preserves_disk_telemetry(tmp_path, monkeypatch):
+    monkeypatch.setattr(disk, "config_env", lambda key: None)
+    monkeypatch.setattr(disk, "free_bytes", lambda path: 1 << 30)
+    assert disk.min_free() == 0
+    assert disk.guard(tmp_path) == 1 << 30
+    assert disk.check_free(tmp_path, cap=disk.size(disk.GRADE_FLOOR)) == 1 << 30
+
+
 def test_the_guard_refuses_a_full_disk(tmp_path, monkeypatch):
     monkeypatch.setattr(disk, "report_archive_candidates", lambda: [])
     monkeypatch.setenv(disk.MIN_FREE_ENV, "1000T")

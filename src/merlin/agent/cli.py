@@ -163,10 +163,15 @@ def _activity(args: argparse.Namespace) -> int:
 
     try:
         result = export(args.verdict, args.out, calibration=args.calibrate_from, traces=args.counter_trace)
-        if args.plot:
+        if args.plot or args.plot_measured:
             from merlin.agent.activity_plot import render
             try:
-                render(args.out)
+                tiers = None
+                if args.plot_measured:
+                    tiers = set(json.loads(args.verdict.read_text()).get("measured", {}))
+                    if not tiers:
+                        raise ConfigError("--plot-measured requires a grade with measurement tiers")
+                render(args.out, tiers=tiers)
             except ImportError as exc:
                 raise ConfigError("install matplotlib for --plot") from exc
         print(json.dumps(result, indent=2))
@@ -211,10 +216,10 @@ def _study(args: argparse.Namespace) -> int:
             elif args.report or args.evaluate_frozen:
                 raise ConfigError("select a prepared launch with --prepared-inputs or --out")
         if args.prepared_inputs is None and roles is not None:
-            if "dense_cases" in roles or (not args.report and not args.plan):
+            if roles.keys() & {"dense_cases", "window_cases"} or (not args.report and not args.plan):
                 raise ConfigError("this study requires --prepared-inputs from agent prepare")
         environment = prepared_environment(args.study, args.prepared_inputs) if args.prepared_inputs is not None else None
-        if not args.plan and not args.report:
+        if not args.report and (not args.plan or environment is not None):
             for config in load_study(args.study).run_configs:
                 require_timing_baselines(config.path, environment or {}, variant=config.variant)
     except (OSError, TypeError, ValueError, KeyError) as exc:
@@ -255,14 +260,15 @@ def _prepare(args: argparse.Namespace) -> int:
         if args.reuse_inputs:
             supplied = reusable_inputs(study, args.reuse_inputs) | supplied
         generated = {}
-        if dense := (declared_inputs(study) or {}).get("dense_cases"):
-            from merlin.agent.dense_inputs import generated_files, materialize
+        from merlin.agent.case_inputs import case_inputs, generated_files, materialize
 
-            if generated_files(dense).keys() & supplied.keys():
-                raise ConfigError("generated dense test panels do not take --input overrides")
-            if (args.out / "dense").exists():
-                raise ConfigError("dense preparation requires a fresh --out directory")
-            generated = materialize(dense, study, args.out.resolve() / "dense")
+        if cases := case_inputs(declared_inputs(study) or {}):
+            kind, _ = cases
+            if generated_files(*cases).keys() & supplied.keys():
+                raise ConfigError("generated test panels do not take --input overrides")
+            if (args.out / kind).exists():
+                raise ConfigError(f"{kind} preparation requires a fresh --out directory")
+            generated = materialize(*cases, study, args.out.resolve() / kind)
             supplied.update(generated)
         if args.refresh_dispatch:
             from merlin.agent.preflight import publish_dispatch_catalogs
@@ -323,6 +329,17 @@ def _run_study(args: argparse.Namespace) -> int:
             raise ConfigError("the continuation source must be a staged run with oot.git")
         commit = versions.head(history, f"{args.continue_from[1]}^{{commit}}")
         continuation = Seed(root, commit)
+    if args.qualify_seed:
+        from merlin.agent.study import qualify_seed
+
+        if args.plan or args.report or args.evaluate_frozen or blocking(problems):
+            raise ConfigError("use --qualify-seed alone on a valid prepared study")
+        for run in selected:
+            report = qualify_seed(study, runs, run, continuation)
+            print(json.dumps(report, indent=2))
+            if not report["passed"]:
+                return 3
+        return 0
     if args.plan:
         scope = " (all stages)" if study.full_stages else ""
         if continuation is not None:
@@ -348,7 +365,7 @@ def _run_study(args: argparse.Namespace) -> int:
         return 3 if failures else 0
     run_study(study, only=args.only, repeat=args.repeat, parallel=args.parallel, continuation=continuation)
     print((study.out / "results.md").read_text())
-    return 0 if all(run.status == "done" for run in selected) else 3
+    return 0 if selected and all(run.succeeded for run in selected) else 3
 
 
 @_command
@@ -505,6 +522,8 @@ def register(commands) -> None:
     study = commands.add_parser("study", help="run every configuration of a study, resuming where it stopped")
     study.add_argument("study", type=Path)
     study.add_argument("--plan", action="store_true", help="list the runs and check the study; run nothing")
+    study.add_argument("--qualify-seed", action="store_true",
+                       help="run the generated or frozen seed checks and timing probes without starting agents")
     study.add_argument("--continue-from", nargs=2, metavar=("RUN", "REF"),
                        help="run only the performance stage from a pinned functional compiler")
     study.add_argument("--prepared-inputs", type=Path, help="use the pinned environment from a passing prep.json")
@@ -520,7 +539,9 @@ def register(commands) -> None:
     prepare = commands.add_parser("prepare", help="check and pin a study's declared inputs without launching agents")
     activity = commands.add_parser("activity", help="export per-program host, device, traffic and roofline data")
     activity.add_argument("verdict", type=Path)
-    activity.add_argument("--plot", action="store_true", help="write activity.pdf and activity.png with matplotlib")
+    plots = activity.add_mutually_exclusive_group()
+    plots.add_argument("--plot", action="store_true", help="plot activity and rated rooflines as PDF and PNG")
+    plots.add_argument("--plot-measured", action="store_true", help="plot only measurement tiers, keeping all CSV rows")
     activity.add_argument("--counter-trace", type=Path, action="append", default=[], help="scope-bound RTL or board JSONL")
     activity.add_argument("--calibrate-from", type=Path, help="disjoint development grade with the same timing model")
     activity.add_argument("--out", type=Path, required=True)

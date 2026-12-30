@@ -568,3 +568,47 @@ def test_snapshot_marker_does_not_hide_public_design(tmp_path):
     design = REPO / "examples/designs/gemmini/spec"
     assert doctor._probe_design(design, (design.parent,)).status == "fail"
     assert doctor._probe_design(design, (design.parent / "experiments",)).status == "ok"
+
+
+def test_expert_source_access_requires_pins_and_never_exposes_lift(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from merlin.tools.cca import api, experts
+
+    folder = tmp_path / "hidden"
+    folder.mkdir()
+    source = folder / "program.py"
+    source.write_text("a" * 8000 + "last line")
+    digest = sha256(source.read_bytes()).hexdigest()
+    (folder / "COPYING").write_text("example license")
+    license_hash = sha256((folder / "COPYING").read_bytes()).hexdigest()
+    pins = {
+        "schema": "merlin.cca_collection.v1",
+        "license_file": "licenses/COPYING",
+        "license_sha256": license_hash,
+        "variants": {"case": {"source": source.name, "source_sha256": digest, "elf_sha256": "d" * 64}},
+    }
+    (folder / "provenance.json").write_text(json.dumps(pins))
+    bindings = {"expert_sources": {"collection": folder}}
+    assert "expert_source" not in _listing(_broker(tmp_path, "expert_sources"))
+    broker = _broker(tmp_path, "expert_sources", bindings=bindings)
+    actions = _listing(broker)
+    assert set(actions) == {"expert_source"} and "collection" not in actions["expert_source"]["properties"]
+    listing, failed = broker.call("expert_source", {})
+    assert not failed and "case" in listing and "elf_sha256" not in listing and str(folder) not in listing
+    excerpt, failed = broker.call("expert_source", {"expert_id": "case", "offset": 8000})
+    assert not failed and excerpt.endswith("last line\n[end 8009]")
+    evidence = json.loads((tmp_path / "broker.jsonl").read_text().splitlines()[-1])["evidence"]
+    assert evidence == {"file": "program.py", "sha256": digest, "start": 8000, "end": 8009}
+    assert broker.call("expert_source", {"collection": "other"})[1]
+    assert broker.call("expert_source", {"expert_id": "../secret"})[1]
+    assert "example license" in broker.call("expert_source", {"license": True})[0]
+    monkeypatch.setattr(api, "expert_programs", lambda _: {"case": "e" * 64})
+    with pytest.raises(ValueError, match="binaries differ"):
+        experts.read_sources(folder, catalog=tmp_path / "experts.json")
+    source.write_text("changed")
+    assert broker.call("expert_source", {"expert_id": "case"})[1]
+    source.unlink()
+    source.symlink_to(folder / "COPYING")
+    with pytest.raises(ValueError, match="regular source file"):
+        experts.read_sources(folder)

@@ -18,11 +18,13 @@ _STARTS = {
     "compiler": "fresh",
     "team": "fresh",
     "levels": "fresh",
+    "refinement": "frozen",
     "smoke": "fresh",
     "coordination": "frozen",
     "scheduling": "generated",
     "scheduling-ablation": "generated",
     "library": "generated",
+    "convolution-library": "frozen",
 }
 _CONTROLS = {"configurations", "cpu_budget", "authoring_seconds", "repeats", "output"}
 
@@ -32,13 +34,18 @@ def _validate(raw):
     if not isinstance(kind, str) or kind not in _STARTS:
         raise ConfigError(f"unknown experiment {kind!r}. Choose from {', '.join(_STARTS)}")
     required = _CONTROLS | {"experiment", "start"}
-    if _STARTS[kind] == "generated":
+    if _STARTS[kind] == "generated" or kind == "convolution-library":
         required.update(("development", "held_out"))
-    optional = {"team": {"allocation", "score"}, "coordination": {"authors"}}.get(kind, set())
+    optional = {"team": {"allocation", "score", "max_concurrent_authors"}, "coordination": {"authors"}}.get(kind, set())
     optional.add("compiler")
+    if "session_evaluation" in raw:
+        value = raw["session_evaluation"]
+        if kind not in ("compiler", "team", "levels", "refinement") or (type(value) is not bool and value != "fpga"):
+            raise ConfigError("session_evaluation requires a boolean or fpga on a compiler study")
+        optional.add("session_evaluation")
     if "historical_comparison" in raw:
-        if kind not in ("compiler", "team", "levels") or raw["historical_comparison"] != "reference":
-            raise ConfigError("historical_comparison requires reference on a compiler, team or levels experiment")
+        if kind not in ("compiler", "team", "levels", "refinement") or raw["historical_comparison"] != "reference":
+            raise ConfigError("historical_comparison requires reference on a compiler study")
         optional.add("historical_comparison")
     excludes_hardware_control(raw)
     if missing := required - raw.keys():
@@ -50,6 +57,10 @@ def _validate(raw):
     for field in ("cpu_budget", "authoring_seconds", "repeats"):
         if type(raw[field]) is not int or raw[field] < 1:
             raise ConfigError(f"{field} must be a positive integer")
+    if "max_concurrent_authors" in raw:
+        limit = raw["max_concurrent_authors"]
+        if type(limit) is not int or not 1 <= limit <= raw["cpu_budget"]:
+            raise ConfigError("max_concurrent_authors must be a positive integer within cpu_budget")
     if not isinstance(raw["configurations"], list) or not raw["configurations"]:
         raise ConfigError("configurations must be a nonempty list")
     for arm in raw["configurations"]:
@@ -62,7 +73,9 @@ def _validate(raw):
                 raise ConfigError(f"{field} must be a list of names")
             if len(set(values)) != len(values):
                 raise ConfigError(f"duplicate name in configuration.{field}")
-        if kind == "levels":
+        if kind in ("levels", "refinement"):
+            if kind == "refinement" and arm["level"] < 3:
+                raise ConfigError("refinement requires a shared optimized compiler profile")
             if arm["level"] not in LEVELS:
                 raise ConfigError(f"unknown level {arm['level']}")
             if arm["level"] >= 3 and arm.get("run") != "optimized":
@@ -150,27 +163,29 @@ def _coordination(run, design, authors):
     stage["objective"].update(tier=measures[0], also=measures[1:])
     groups = [[name] for name in measures] if authors == "specialists" else [measures]
     stage.update(arms=len(groups), case_tiers=groups, focus=[f"Improve {', '.join(group)}." for group in groups])
-    run["budget"]["max_total_tokens"] //= len(groups)
 
 
 def _configure_authors(run, raw):
-    if "allocation" in raw:
-        policy = "auto-fixed" if raw["allocation"] == "fixed" else "auto"
-        stage = {"specialists": policy, "max_concurrent_authors": 3}
+    if "allocation" in raw or "max_concurrent_authors" in raw:
+        # The normal study admits one independent owner per ready family,
+        # bounded by the shared CPU pool. Limit width only in controlled comparisons.
+        stage = {"specialists": "auto-fixed" if raw.get("allocation") == "fixed" else "auto"}
+        if "max_concurrent_authors" in raw:
+            stage["max_concurrent_authors"] = raw["max_concurrent_authors"]
         return _merge_settings(run, {"stages": {"performance": stage}})
     if raw.get("authors") == "delegated":
         run["codex"]["helpers"] = 2
     return run
 
 
-def _dense(settings, raw, spec):
-    from merlin.agent.dense_inputs import validate_dense_inputs
+def _explicit_cases(settings, raw, spec):
+    from merlin.agent.case_inputs import case_inputs, validate_cases
     from merlin.contracts import load_design
 
-    cases = settings["preparation"]["dense_cases"]
+    kind, cases = case_inputs(settings["preparation"])
     for split in ("development", "held_out"):
         cases[split]["cases"] = raw[split]
-    validate_dense_inputs(cases, load_design(spec))
+    validate_cases(kind, cases, load_design(spec))
     for tier in settings["run"]["grader"]["tiers"]:
         argv = tier["argv"]
         if "@anchor" in argv:
@@ -221,6 +236,7 @@ def preview(settings):
                 for s in run["stages"]
             },
             "final": [tier["name"] for tier in tiers if tier.get("final")],
+            "replay_objective": run["grader"].get("replay_objective", False),
         })
     from merlin.contracts import load_design
     from merlin.contracts.isa.policy import restrictions
@@ -248,12 +264,18 @@ def preview(settings):
 def expand(path, raw):
     kind = _validate(raw)
     target, file, evaluation = _evaluator(kind)
-    template = "full" if kind == "compiler" else kind
+    template = {"compiler": "full", "refinement": "levels"}.get(kind, kind)
     if evaluation["suite"] != "compiler-panels":
         template = "pilot"
     peak_team = template == "team" and raw.get("score") == "peak_percent"
     name = "team-peak" if peak_team else template
     settings, sources = _settings_stack(_DEFAULTS / f"{name}.yaml")
+    if kind == "refinement":
+        # Inherit the entire construction objective, including application-derived
+        # families. Only the starting compiler and the clock boundary change.
+        stage, = settings["run"]["stages"]
+        stage.update(name="performance", grade_seed=True)
+        settings["qualify_seed_before_authoring"] = True
     if template == "coordination":
         # A focused continuation grades only its declared stage. Inherited full-study
         # tiers would otherwise require unrelated reference compilers and timings.
@@ -270,6 +292,17 @@ def expand(path, raw):
         for stage in settings["run"]["stages"]:
             if "objective" in stage:
                 stage["objective"].pop("minimums", None)
+    if (template == "levels" or peak_team) and evaluation.get("rtl"):
+        # Evidence for a dispatch must be independent of which historical
+        # comparisons the evaluator will perform after the compiler is frozen.
+        checks = _DEFAULTS / "comparison-checks.yaml"
+        overlay = _read_settings(checks)
+        settings = _merge_settings(settings, overlay)
+        private = settings["run"]["grader"]["private_inputs"]
+        private.extend("$" + key for key in overlay["preparation"]["files"] if "$" + key not in private)
+        for stage in settings["run"]["stages"]:
+            stage["tiers"].extend(name for name in overlay["run"]["grader"]["tiers"] if name not in stage["tiers"])
+        sources = (*sources, checks)
     if "historical_comparison" in raw:
         try:
             from merlin.oot.grading.archive import ARCHIVE_PATH
@@ -282,6 +315,21 @@ def expand(path, raw):
         settings = _merge_settings(settings, overlay)
         settings["run"]["grader"]["private_inputs"].extend("$" + key for key in overlay["preparation"]["files"])
         sources = (*sources, historical, ARCHIVE_PATH)
+        if template == "levels" and not evaluation.get("rtl"):
+            raise ConfigError("the comparison requires an RTL confirmation engine")
+    if raw.get("session_evaluation"):
+        if template == "pilot":
+            raise ConfigError("session evaluation requires the compiler panel evaluator")
+        session = _DEFAULTS / "session.yaml"
+        overlay = _read_settings(session)
+        if raw["session_evaluation"] == "fpga":
+            tiers = overlay["run"]["grader"]["tiers"]
+            link = tiers.pop("model-session")
+            link["argv"] = [*link["argv"], "--link-only"]
+            tiers["session-link"] = link
+        settings = _merge_settings(settings, overlay)
+        settings["run"]["grader"]["private_inputs"].extend("$" + key for key in overlay["preparation"]["files"])
+        sources = (*sources, session)
     spec = os.path.relpath(file.parents[1] / "spec", path.parent)
     bindings = {"@spec": spec, "@library": os.path.relpath(repo_root() / "lib/transformations", path.parent),
                 "@compiler_interface": os.path.relpath(
@@ -334,14 +382,27 @@ def expand(path, raw):
     task.setdefault("paths", {})["DESIGN"] = spec
     if template == "pilot":
         settings["preparation"], run["grader"] = _panel(evaluation, spec)
-    if raw["start"] == "generated":
-        _dense(settings, raw, file.parents[1] / "spec")
+    if "development" in raw:
+        _explicit_cases(settings, raw, file.parents[1] / "spec")
     settings["start"] = raw["start"]
     if "rtl" not in evaluation and template in ("team", "full", "smoke", "coordination"):
         raise ConfigError("the evaluator must name an RTL confirmation engine")
-    for _, grant in treatments(settings):
+    grants_used = [grant for _, grant in treatments(settings)]
+    if not any("development" in grant.names for grant in grants_used):
+        # An experiment without catalog inspection has no development backend
+        # from which to publish choices. Its graders still use the same tests.
+        unused = {"MERLIN_DEVELOPMENT_DISPATCH_CATALOG", "MERLIN_DEVELOPMENT_WITNESS_CATALOG"}
+        for key in unused:
+            settings["preparation"]["files"].pop(key, None)
+        grader = run["grader"]
+        unused_inputs = {"$" + key for key in unused}
+        grader["private_inputs"] = [path for path in grader.get("private_inputs", []) if path not in unused_inputs]
+    for grant in grants_used:
         if "design" in grant.names:
             task.setdefault("tool_inputs", {})["design"] = {"spec": spec}
+        if "expert_sources" in grant.names:
+            task.setdefault("tool_inputs", {})["expert_sources"] = {"collection": "$MERLIN_EXPERT_SOURCES"}
+            settings["preparation"]["files"]["MERLIN_EXPERT_SOURCES"] = None
         if "cca" in grant.names:
             inputs = task.setdefault("tool_inputs", {})
             inputs["cca"] = dict(target=spec, facts="$MERLIN_RTL_FACTS", expert_catalog="$MERLIN_EXPERT_CATALOG")

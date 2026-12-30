@@ -56,6 +56,40 @@ def alternate(run_dir, label):
     return stages.Candidate(f"{label}-round-{row.index}", str(run_dir), row.commit)
 
 
+def _proposals(run, assigned):
+    """An exact tie on a provisional witness can hide a repair on other inputs.
+
+    Keep at most one distinct challenger. Both must pass the same independent
+    family comparison and the full promotion gates before replacing the winner.
+    """
+    if run.best_round is None or run.stop_reason == "audit_failed":
+        return []
+
+    def eligible(row):
+        verdict = row.verdict_obj
+        return (row.commit and not row.pending and row.audit.get("clean", True)
+                and verdict.passed and not verdict.error
+                and all(verdict.measured.get(t, {}).get("passed") for t in assigned))
+
+    def witness(row):
+        metrics = row.verdict_obj.measured[assigned[0]].get("metrics", {})
+        cycles = metrics.get("cycles_by_program")
+        if metrics.get("provisional") is True and isinstance(cycles, dict) and len(cycles) == 1:
+            value = next(iter(cycles.values()))
+            if type(value) in (float, int) and value > 0:
+                return cycles
+
+    best = run.round(run.best_round)
+    if not eligible(best):
+        return []
+    if len(assigned) == 1 and best.digest and (trigger := witness(best)):
+        for row in reversed(run.rounds[:run.decided]):
+            if (row.digest and row.digest != best.digest and row.commit != best.commit
+                    and eligible(row) and witness(row) == trigger):
+                return [best, row]
+    return [best]
+
+
 def _smoke_gate(tier, program):
     """Check the triggering witness after each edit, retaining its original evidence contract."""
     argv = tier.argv
@@ -100,6 +134,7 @@ def _worker(driver, stage, team, seed, path, name, *, trigger=None):
         brief = (
             f"Provisional tuning only. {team.focus[index]} Own dialect/transforms/passes/{owner}/ "
             f"and tests/{owner}/. Keep shared interfaces stable. Verify {', '.join(assigned)}. "
+            "Put new implementation in the owned module and keep any shared entry-point edit minimal. "
             "Only independent integration can qualify the complete compiler."
             + (f" Start from {trigger['program']}. This one execution passed. Other checks are still independent. "
                "Each edit rechecks the same case and ranks complete timings by inverse cycles. Try adjacent shapes too." if trigger else "")
@@ -116,7 +151,8 @@ def _worker(driver, stage, team, seed, path, name, *, trigger=None):
     if assignment:
         public = json.loads(assignment.read_text())
         cases = [*public.get("functional", ()), *public.get("cases", ()), *public.get("timing", ())]
-        brief += " Checkpoint working changes with development_checkpoint(). Use development_replay on these public witnesses: " + ", ".join(cases)
+        brief += (" Checkpoint with development_checkpoint() and collect with development_results(jobs=[...]). "
+                  "Use development_replay on these public witnesses: " + ", ".join(cases))
     config = dataclasses.replace(
         config,
         stage_brief=brief,
@@ -217,45 +253,71 @@ def recover(driver, stage, st, gen, winner=None):
         if name == "repair" or driver._grading_expired() or name in incomplete:
             continue
         run = RunState.load(path)
-        if run.best_round is None or run.stop_reason == "audit_failed":
-            continue
-        row = run.round(run.best_round)
         assigned = team.case_tiers[team.specialists.index(name)]
-        if not row.commit or not row.audit.get("clean", True) or not row.verdict_obj.passed:
+        rows = _proposals(run, assigned)
+        if not rows:
             continue
-        if not all(row.verdict_obj.measured.get(t, {}).get("passed") for t in assigned):
-            continue
-        proposal = log["proposals"].setdefault(name, {"commit": row.commit})
-        versions.git(history, "fetch", "--quiet", "--no-tags", str(path / "oot.git"), row.commit)
         base = early[name]["base"] if name in early else seed.commit
         if not run.seed or run.seed["commit"] != base:
             raise stages.RunError(f"{name} proposal does not match the recorded development base")
-        proposal["base"] = base
-        combined, reason = versions.combine(history, base, winner.commit, row.commit)
-        if not combined:
-            proposal["reason"] = reason
+        proposal = log["proposals"][name] = {"commit": rows[0].commit, "base": base, "trials": []}
+        comparisons = []
+        for row in rows:
+            attempt = {"commit": row.commit, "round": row.index}
+            proposal["trials"].append(attempt)
+            versions.git(history, "fetch", "--quiet", "--no-tags", str(path / "oot.git"), row.commit)
+            combined, reason = versions.combine(history, base, winner.commit, row.commit)
+            if not combined:
+                attempt["reason"] = reason
+                continue
+            versions.git(history, "update-ref", f"refs/merlin/recovery/{combined}", combined)
+            attempt["combined"] = combined
+            comparisons.append((stages.Candidate(name, str(driver.top), combined), attempt))
+        if not comparisons:
+            proposal["reason"] = proposal["trials"][0]["reason"]
             continue
-        versions.git(history, "update-ref", f"refs/merlin/recovery/{combined}", combined)
-        candidate = stages.Candidate(name, str(driver.top), combined)
-        # Isolate the grades from the subsequent team's baseline and the functional cache.
+        # Qualify each exact integrated commit once on the complete release
+        # ladder. Only compare timings for commits that passed that ladder.
         measures = [*assigned, *protected]
-        trial = dataclasses.replace(team, tiers=(*stage.tiers, *measures))
+        measurements = [t for t in driver.plan.base.tiers if t.name in measures]
+        split = (not stage.objective
+                 and not any(t.measure for t in driver.plan.base.tiers if t.name in stage.tiers)
+                 and {t.name for t in measurements if t.measure and not (t.final or t.advisory)} == set(measures))
+        if split:
+            trees = [tree.relabel(f"{name}-{i}") for i, (tree, _) in enumerate(comparisons)]
+            proofs = driver._grades(stage, st, trees)
+            if driver._grader_error(stage, proofs):
+                return winner if driver._grading_expired() else "interrupted"
+            ready = []
+            for tree, comparison in zip(trees, comparisons, strict=True):
+                _, attempt = comparison
+                proof = proofs[tree.label]
+                attempt["release_passed"] = proof.passed
+                if proof.passed:
+                    ready.append(comparison)
+                else:
+                    attempt["reason"] = "failed full stage recheck"
+            if not ready:
+                proposal["reason"] = proposal["trials"][0]["reason"]
+                driver._save()
+                continue
+            comparisons = ready
+        # Both sides share the same baseline and selection seed. Never reuse
+        # provisional timings or populate the next team's baseline cache.
+        trial = dataclasses.replace(team, tiers=tuple(measures) if split else (*stage.tiers, *measures))
         tiers = [t for t in driver.plan.base.tiers if t.name in trial.tiers and not (t.final or t.advisory)]
         folder = root / "comparisons" / name
         ladder = driver._ladder(trial, dict(st, seed=repair.to_dict()), tiers, folder, baseline_root=root)
         objective = team.objective.for_tier(assigned[0])
         scores = []
-        if winner.commit == candidate.commit:
-            proposal["reason"] = "no compiler change"
-            continue
-        pair = (winner, candidate)
+        pair = (winner, *(candidate for candidate, _ in comparisons))
 
         def compare(tree):
             peers = (folder / "trees" / other.commit[:12] for other in pair if other != tree)
             return driver._grade(ladder, tree, folder, deny=tuple(peers))
 
         lanes = integration_width(team, root / "baseline")
-        with ThreadPoolExecutor(max_workers=min(2, lanes)) as pool:
+        with ThreadPoolExecutor(max_workers=min(len(pair), lanes)) as pool:
             grades = list(pool.map(compare, pair))
         for tree, verdict in zip(pair, grades, strict=True):
             stages.write_json(folder / f"{tree.commit}.json", verdict.to_dict())
@@ -267,23 +329,36 @@ def recover(driver, stage, st, gen, winner=None):
                     for t in measures
                 ]
             )
-        if driver._grader_error(trial, dict(zip(("before", "after"), grades, strict=True))):
+        if driver._grader_error(trial, {tree.commit: v for tree, v in zip(pair, grades, strict=True)}):
             return winner if driver._grading_expired() else "interrupted"
-        before, after = scores
-        proposal.update(combined=combined, measures=measures, before=before, after=after)
-        if reason := lost_cases(*grades):
-            proposal["reason"] = reason
-            continue
-        if (
-            any(x is None for x in before + after)
-            or any(y < x for x, y in zip(before, after, strict=True))
-            or not any(stages.improves(after[i], before[i], objective.min_gain) for i in range(len(assigned)))
-        ):
-            proposal["reason"] = "no independently verified gain without regression"
-            continue
-        proof = driver._grades(stage, st, [candidate])[name]
-        if proof.passed and not proof.error:
-            proposal["accepted"] = True
-            protected.extend(assigned)
-            winner = candidate
+        before = scores[0]
+        proposal.update(measures=measures, before=before)
+        qualified = []
+        for (candidate, attempt), grade, after in zip(comparisons, grades[1:], scores[1:], strict=True):
+            attempt["after"] = after
+            if reason := lost_cases(grades[0], grade):
+                attempt["reason"] = reason
+            elif (
+                any(x is None for x in before + after)
+                or any(y < x for x, y in zip(before, after, strict=True))
+                or not any(stages.improves(after[i], before[i], objective.min_gain) for i in range(len(assigned)))
+            ):
+                attempt["reason"] = "no independently verified gain without regression"
+            else:
+                qualified.append((candidate, attempt))
+        for candidate, attempt in sorted(qualified, key=lambda item: item[1]["after"][0], reverse=True):
+            # On split ladders the proof is already bound to this exact commit.
+            proof = driver._stored(stage, candidate.commit) if split else driver._grades(stage, st, [candidate])[name]
+            if proof.error:
+                return winner if driver._grading_expired() else "interrupted"
+            if proof.passed:
+                proposal.update(attempt, accepted=True)
+                protected.extend(assigned)
+                winner = candidate
+                break
+            attempt["reason"] = "failed full stage recheck"
+        else:
+            proposal["reason"] = proposal["trials"][0]["reason"]
+    log["winner"] = winner.commit
+    driver._save()
     return winner

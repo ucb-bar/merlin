@@ -289,7 +289,19 @@ def _probe_development(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
     if response.get("isError"):
         return Check(name, "fail", payload)
     models = json.loads(payload)
-    return Check(name, "ok" if models else "fail", ", ".join(sorted(models)))
+    if not models:
+        return Check(name, "fail", "empty development catalog")
+    # Verify the detailed lookup too. Listing counts does not read the
+    # referenced search graph or validate its digest.
+    first = next(iter(models))
+    _, detail = _broker_calls("development", bound, deny, [("development_choices", {"program": first})])
+    text = detail["content"][0]["text"]
+    if detail.get("isError"):
+        return Check(name, "fail", text)
+    program = json.loads(text).get(first, {})
+    if "device_alternatives" not in program:
+        return Check(name, "fail", "missing program details")
+    return Check(name, "ok", f"verified {first}, {len(models)} programs on first page")
 
 
 PROBES: dict[str, Callable[[dict[str, Path], tuple[Path, ...]], Check]] = {

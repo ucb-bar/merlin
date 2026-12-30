@@ -1,0 +1,1 @@
+Call `expert_source` without arguments to list the available source files. Pass an `expert_id` to read a file and the returned end offset to continue. Use `license=true` to inspect its terms. Cite the file and the idea you used. Implement reusable compiler changes and check them on your own workloads.

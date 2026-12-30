@@ -1,0 +1,93 @@
+# Start both configurations from the same measured compiler. Change library access only.
+parallel: 1
+balance_arms: true
+full_stages: true
+sample_seconds: 5
+defer_final: true
+eval_seed: 2027
+grading_drain_seconds: 1800
+qualify_seed_before_authoring: true
+preparation:
+  files: {}
+  window_cases:
+    spec: &spec "@spec"
+    development:
+      panel_env: MERLIN_WINDOW_PANEL
+      bundle_env: MERLIN_WINDOW_BUNDLE
+      seed: 410
+    held_out:
+      panel_env: MERLIN_WINDOW_HELD_OUT_PANEL
+      bundle_env: MERLIN_WINDOW_HELD_OUT_BUNDLE
+      seed: 411
+run:
+  compiler_profile: planner
+  loop: compiler
+  task:
+    public_tests_env: MERLIN_PUBLIC_STUDY_TESTS
+    paths:
+      DESIGN: *spec
+    tool_inputs:
+      design: {spec: *spec}
+      transformations: {spec: *spec}
+  oot:
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    levels: [isa]
+    author_lowering: true
+    host_compilation: merlin
+    outlined_dispatches: true
+    accepts: [dispatch, dispatch_bias, dispatch_scales, dispatch_relu_scales, dispatch_bias_scales,
+              dispatch_bias_relu_scales, dispatch_batched]
+    dispatch_schedules: [direct_convolution]
+  codex:
+    runner: exec
+    model: gpt-6.1-sol
+    effort: high
+    thread: continue
+    cli_version: "0.178.0"
+    ignore_user_config: true
+    helpers: 0
+  budget:
+    max_rounds: 32
+    round_timeout_s: 420
+    plateau_rounds: 0
+    accept_author_stop: false
+  grader:
+    snapshot: true
+    background: true
+    lanes: 2
+    ahead: 1
+    private_inputs:
+      - $MERLIN_WINDOW_PANEL
+      - $MERLIN_WINDOW_HELD_OUT_PANEL
+    tiers:
+      - name: offload
+        timeout_s: 180
+        argv: ["{python}", -m, merlin.oot, offload, --families, conv,
+               --count, "1", --max-dim, "33", --sandbox, --verdict]
+      - name: convolution-speed
+        measure: true
+        timeout_s: 1600
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --family, convolution,
+               --panel-env, MERLIN_WINDOW_PANEL, --fidelity, cycle-approx, --runtime-evidence,
+               --require-reusable-plan, --timeout, "1400", --verdict]
+      - name: convolution-held-out
+        final: true
+        timeout_s: 3200
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, performance, --family, convolution,
+               --panel-env, MERLIN_WINDOW_HELD_OUT_PANEL, --fidelity, cycle-approx, --runtime-evidence,
+               --baseline-from-env, --reuse-baseline, --require-reusable-plan, --keep-artifacts,
+               --jobs, "3", --timeout, "1400", --verdict]
+  stages:
+    - name: performance
+      tiers: [offload, convolution-speed]
+      grade_seed: true
+      reuse_executions: true
+      objective: {tier: convolution-speed, metric: peak_percent}
+      repair: false
+runs:
+  library:
+    compiler_profile: optimized
+    task:
+      paths: {TRANSFORMATIONS: "@library"}

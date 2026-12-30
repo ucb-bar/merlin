@@ -1,0 +1,13 @@
+# Same compiler tools, objective and budget. Vary the advice after each grade.
+experiment: levels
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 3, run: optimized, feedback: [cycles-only], feedback_level: performance}
+  - {level: 3, run: optimized, feedback: [nominal-utilization], feedback_level: performance}
+  - {level: 3, run: optimized, feedback: [roofline], feedback_level: performance}
+cpu_budget: 15
+authoring_seconds: 3600
+repeats: 1
+output: {version: 1}

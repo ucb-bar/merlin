@@ -130,6 +130,7 @@ class Job:
     speculative: bool = False
     collected: bool = False
     proc: subprocess.Popen | None = None
+    admission: contextlib.ExitStack = field(default_factory=contextlib.ExitStack, repr=False)
 
     @property
     def state(self) -> str:
@@ -181,6 +182,25 @@ class Jobs:
             self._cond.notify_all()
         return job
 
+    def available_exploration(self) -> int:
+        """Budget for an interactive replay and its followers. Never grow a backlog."""
+        with self._cond:
+            return 0 if self.queue else self._spare_capacity()
+
+    def request_existing(self, job_id: str) -> bool:
+        """Raise the priority of a queued witness, or reuse its uncollected result."""
+        with self._cond:
+            job = self._get(job_id)
+            if job.collected or (job.finished is not None and job.exit_code):
+                return False
+            if job.state == "queued" and job.speculative:
+                self.queue.remove(job_id)
+                pos = next((i for i, k in enumerate(self.queue) if self.jobs[k].speculative), len(self.queue))
+                self.queue.insert(pos, job_id)
+                job.speculative = False
+                self._cond.notify_all()
+            return True
+
     def status(self, job_id: str | None = None) -> dict[str, Any]:
         """One job's state (with its queue position), or every job's, with the session's and machine's load."""
         with self._cond:
@@ -188,21 +208,28 @@ class Jobs:
                 return self._describe(self._get(job_id))
             return {"jobs": [self._describe(j) for j in self.jobs.values()], **self._load()}
 
-    def result(self, job_id: str, wait_s: float = 60.0) -> tuple[str, bool]:
-        """The job's output once done (waiting up to ``wait_s``, at most :data:`MAX_WAIT_S`), else its status."""
+    def collect(self, job_id: str, wait_s: float) -> tuple[dict, str | None]:
+        """Wait for one job and return structured status and its unformatted output."""
         deadline = time.monotonic() + max(0.0, min(float(wait_s), MAX_WAIT_S))
         with self._cond:
             job = self._get(job_id)
             while job.finished is None and not self._closed and time.monotonic() < deadline:
                 self._cond.wait(min(1.0, max(0.01, deadline - time.monotonic())))
             if job.finished is None:
-                note = "not done yet; keep working and call again (or wait longer with wait_s)"
-                return json.dumps({**self._describe(job), "note": note}, indent=1), False
+                return self._describe(job), None
             job.collected = True
-            took = job.finished - (job.started or job.finished)
-            head = (f"job {job.id}: done in {took:.0f} s, exit {job.exit_code}; it ran on the repository as it was "
-                    f"when submitted ({job.what or job.tool})")  # fmt: skip
-            return f"{head}\n{job.output}".strip(), job.exit_code != 0
+            status = self._describe(job)
+            status["seconds"] = job.finished - (job.started or job.finished)
+            return status, job.output
+
+    def result(self, job_id: str, wait_s: float = 60.0) -> tuple[str, bool]:
+        status, output = self.collect(job_id, wait_s)
+        if output is None:
+            status["note"] = "not done yet; keep working and call again (or wait longer with wait_s)"
+            return json.dumps(status, indent=1), False
+        head = (f"job {job_id}: done in {status['seconds']:.0f} s, exit {status['exit_code']}; it ran on the repository as it was "
+                f"when submitted ({status['what']})")
+        return f"{head}\n{output}".strip(), status["exit_code"] != 0
 
     def close(self) -> None:
         """Kill every running job with its process group, drop the queue and remove the session's scratch."""
@@ -214,6 +241,8 @@ class Jobs:
         for job in running:
             _kill(job.proc)
         self._thread.join(timeout=5)
+        for job in running:
+            job.admission.close()
         shutil.rmtree(self.root, ignore_errors=True)
 
     # ---- bookkeeping ----------------------------------------------------------------------
@@ -258,18 +287,29 @@ class Jobs:
                     return
                 spare = None
                 while self.queue and self._running() < self.limit:
-                    if self.jobs[self.queue[0]].speculative:
+                    job = self.jobs[self.queue[0]]
+                    if job.speculative:
                         if spare is None:
                             spare = self._spare_capacity()
                         if spare <= 0:
                             break
-                        # A just-started child may not have taken its CPU lease yet.
+                        # Brokers can all see idle CPUs before any child has
+                        # started. Bound speculative processes across brokers,
+                        # independent of the CPU leases taken by their children.
+                        try:
+                            job.admission.enter_context(cpu_pool.limit(
+                                "development-workers", cpu_pool.capacity(), priority=cpu_pool.CHECK, timeout=0
+                            ))
+                        except TimeoutError:
+                            break
                         spare -= 1
                     self._start(self.jobs[self.queue.pop(0)])
                 live = [j for j in self.jobs.values() if j.state == "running"]
             for job in live:
                 self._reap(job)
             with self._cond:
+                if self.queue and any(job.finished is not None for job in live):
+                    continue
                 if not self._closed:
                     self._cond.wait(0.2)
 
@@ -295,6 +335,7 @@ class Jobs:
                                         stdin=subprocess.DEVNULL, env=cpu_pool.child_env(env), cwd=job.dir,
                                         start_new_session=True)  # fmt: skip
         except OSError as exc:
+            job.admission.close()
             job.started = job.finished = time.time()
             job.exit_code, job.output = 1, f"error: could not start the job: {exc}"
             return
@@ -310,6 +351,7 @@ class Jobs:
             code = job.proc.wait()
         if code is None:
             return
+        job.admission.close()
         output = (job.dir / "output.txt").read_text(errors="replace").strip()
         if late:
             output += f"\nerror: the job was killed after {self.timeout_s:.0f} s"

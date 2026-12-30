@@ -72,7 +72,7 @@ from fcntl import LOCK_EX, flock
 from pathlib import Path
 from typing import Any
 
-from merlin.agent import prompts
+from merlin.agent import priorities, prompts
 from merlin.agent.architect import Architect, RunError, hidden_paths, resolve_grant
 from merlin.agent.codex.transcript import clip, write_json
 from merlin.agent.config import (
@@ -156,6 +156,7 @@ class Plan:
     base: RunConfig
     stages: tuple[Stage, ...]
     workflow: dict | None = None
+    replay_objective: bool = False
 
     @property
     def run_dir(self) -> Path:
@@ -163,6 +164,11 @@ class Plan:
 
     def tier(self, name: str) -> GradeTier:
         return next(t for t in self.base.tiers if t.name == name)
+
+    def held_out(self) -> list[GradeTier]:
+        """Ordered, independent checks that cannot affect promotion."""
+        confirmed = {name for stage in self.stages for name in stage.confirm}
+        return [tier for tier in self.base.tiers if tier.final and tier.name not in confirmed]
 
     def gates(self, stage: Stage) -> list[str]:
         """The stage's gating tiers, in the grader's order: those of its tiers that are not final, advisory or measure."""
@@ -211,9 +217,31 @@ def load(path: Path, base: RunConfig) -> Plan:
         except (OSError, KeyError, TypeError, ValueError) as exc:
             raise ConfigError(f"cannot derive compiler workflow: {exc}") from exc
     stages = tuple(_stage(item, i, base) for i, item in enumerate(items))
-    plan = Plan(base, stages, workflow)
+    replay = raw.get("grader", {}).get("replay_objective", False)
+    if type(replay) is not bool:
+        raise ConfigError("grader.replay_objective must be a boolean")
+    if replay:
+        base = _with_frozen_replay(base, stages)
+    plan = Plan(base, stages, workflow, replay_objective=replay)
     validate(plan)
     return plan
+
+
+def _with_frozen_replay(base: RunConfig, stages: tuple[Stage, ...]) -> RunConfig:
+    """Recompile scored workloads from the promoted tree, separately from unseen tests."""
+    scores = {name for stage in stages if stage.objective for name in stage.objective.tiers}
+    if not stages or not stages[-1].objective or scores != set(stages[-1].objective.tiers):
+        raise ConfigError("the final stage must score all objectives requested for frozen replay")
+    measurements = [t for t in base.tiers if t.name in scores and t.measure]
+    if not scores or len(measurements) != len(scores):
+        raise ConfigError("frozen replay needs explicit measurement tiers for every objective")
+    if any(t.name.startswith("replay-") for t in base.tiers):
+        raise ConfigError("replay- is reserved for frozen objective measurements")
+    replay = tuple(dataclasses.replace(t, name=f"replay-{t.name}", measure=False, final=True)
+                   for t in measurements)
+    expanded = dataclasses.replace(base, tiers=(*base.tiers, *replay))
+    expanded.validate()
+    return expanded
 
 
 def _stage(data: Any, index: int, base: RunConfig) -> Stage:
@@ -378,7 +406,10 @@ def validate(plan: Plan) -> None:
         raise ConfigError(f"stages {twice} are named twice")
     for stage in plan.stages:
         for name in (*stage.tiers, *stage.confirm):
-            argv = plan.tier(name).argv
+            tier = plan.tier(name)
+            if tier.historical:
+                raise ConfigError(f"stage {stage.name!r}: historical comparisons cannot select or confirm a compiler")
+            argv = tier.argv
             if any(a.split("=")[-1] in {"fpga-sim", "firesim"} for a in argv):
                 raise ConfigError(f"stage {stage.name!r}: FPGA evaluation requires a frozen compiler and a held-out final tier")
         exclusive = [n for n in stage.tiers if plan.tier(n).exclusive]
@@ -521,11 +552,8 @@ def _rank_cases(verdict, tier):
     missing.update(check["name"] for check in measurement.get("checks", ())
                    if not check["passed"] and check["name"] in known_cases)
     profiles = metrics.get("profile_by_program") or {}
-    cases = sorted(set(cycles) | set(speedups) | missing, key=lambda name: (
-        name not in missing, speedups.get(name, 1.0) >= 1, -(cycles.get(name) or 0), name,
-    ))
     ranked = []
-    for name in cases:
+    for name in priorities.ranked_programs(metrics, missing=missing):
         profile = profiles.get(name) or {}
         busy = profile.get("busy_cycles") or profile.get("engine_utilization") or {}
         resource = max(sorted(busy), key=busy.get, default=None)
@@ -742,10 +770,31 @@ class StageDriver:
         names = [s.name for s in self.plan.stages]
         source = self.plan.base.source
         digest = settings_digest(source, variant=self.plan.base.source_variant) if source else None
+        from merlin.oot.grading.measurement import design_identity
+
+        spec = self.plan.base.inputs.get("DESIGN")
+        identity = design_identity(spec) if spec else None
+        base = self.plan.base
+        evaluation = {"tiers": [t.name for t in self.plan.held_out()]}
+        if base.native_target:
+            evaluation["native_target"] = base.native_target
+        if any(t.name in ("session-link", "model-session") for t in base.tiers):
+            from merlin.common import cache, paths
+            from merlin.oot.grading.session import ENV
+
+            private = paths.env(ENV)
+            if not private or Path(private).resolve() not in base.private_inputs:
+                raise RunError("the session must be a private evaluator input")
+            evaluation["session_input_sha256"] = cache.tree_digest(Path(private))
+            evaluation["session_mode"] = "fpga" if any(t.name == "session-link" for t in base.tiers) else "simulation"
         if self.path.is_file():
             if not resume and only is None:
                 raise RunError(f"{self.top} already holds a staged run; pass --resume or choose another run directory")
             self.record = json.loads(self.path.read_text())
+            if self.record.get("evaluation", {}) != evaluation:
+                raise RunError("the evaluator tier list, target or session changed since this experiment started")
+            if self.record.get("design_identity", identity) != identity:
+                raise RunError("the design or final FPGA declaration changed since this experiment started")
             if self.record.get("workflow") != self.plan.workflow:
                 raise RunError("the derived workload assignments changed since this experiment started")
             recorded = [s["name"] for s in self.record["stages"]]
@@ -761,7 +810,6 @@ class StageDriver:
         if resume and only is None:
             raise RunError(f"nothing to resume in {self.top}")
         self.top.mkdir(parents=True, exist_ok=True)
-        base = self.plan.base
         self.record = {"name": base.name, "config": str(base.source) if base.source else None,
                        "config_sha256": digest,
                        "continuation": self.continuation,
@@ -771,6 +819,10 @@ class StageDriver:
                                   for s in self.plan.stages]}  # fmt: skip
         if self.plan.workflow:
             self.record["workflow"] = self.plan.workflow
+        if identity:
+            self.record["design_identity"] = identity
+        if evaluation:
+            self.record["evaluation"] = evaluation
         if base.source_variant is not None:
             self.record["config_variant"] = base.source_variant
         self._save()
@@ -870,17 +922,17 @@ class StageDriver:
         result = Candidate(stage.name, str(self.top), frozen["commit"])
         self._held_out(stage=stage, stage_record=frozen, result=result)
         self._save()
-        return bool(self.record.get("final")) and not self.record.get("final_error")
+        final = self.record.get("final") or {}
+        return final.get("passed") is True and final.get("commit") == result.commit and not self.record.get("final_error")
 
     def _held_out(self, *, stage=None, stage_record=None, result=None) -> None:
-        """The base config's final tiers that no stage confirms, once, on the run's result (``final`` in stages.json).
+        """Run unseen checks and any declared development replays once on the promoted compiler.
 
-        They are the held-out checks: graded as a final tier is in a run without stages (``MERLIN_FINAL=1``,
+        They are graded as a final tier is in a run without stages (``MERLIN_FINAL=1``,
         the evaluation seed), every one of them, and they decide nothing: no stage, tag or fallback reads them.
         A grader error is recorded and graded again on ``--resume``.
         """
-        confirmed = {n for s in self.plan.stages for n in s.confirm}
-        tiers = [t for t in self.plan.base.tiers if t.final and t.name not in confirmed]
+        tiers = self.plan.held_out()
         result = result or Candidate.from_dict(self.record.get("incumbent"))
         if not tiers or result is None or (self.record.get("final") or {}).get("commit") == result.commit:
             return
@@ -891,6 +943,20 @@ class StageDriver:
         from merlin.oot.grading.measurement import PENDING_METRIC
 
         pending = [name for name, values in verdict.metrics_by_tier.items() if values.get(PENDING_METRIC)]
+        identity = self.record.get("evaluation", {})
+        if identity.get("session_mode") and verdict.passed:
+            tier = "session-link" if identity["session_mode"] == "fpga" else "model-session"
+            evidence = verdict.metrics_by_tier.get(tier, {}).get("session", {})
+            if evidence.get("input_sha256") != identity["session_input_sha256"]:
+                pending.append(tier)
+        drift = None
+        if self.plan.replay_objective and verdict.passed and not pending and not verdict.error:
+            from merlin.oot.grading.measurement import verify_replays
+
+            try:
+                drift = verify_replays(st, verdict.to_dict(), required=True)
+            except (ValueError, KeyError, TypeError) as exc:
+                pending.append(f"objective replay ({exc})")
         if verdict.error or pending:
             error = verdict.error or "incomplete measurement in " + ", ".join(pending)
             self.record["final_error"] = clip(error, 2000)
@@ -903,6 +969,10 @@ class StageDriver:
             "failing": [{"name": c.name, "detail": clip(c.detail, 600)} for c in verdict.failing()][:MAX_REGRESSED],
             "seed": self.plan.base.eval_seed, "verdict": verdict.to_dict(),
             "fraction": verdict.n_passed / len(verdict.checks) if verdict.checks else float(verdict.passed)}  # fmt: skip
+        if drift is not None:
+            self.record["final"]["replay_cycle_deltas"] = drift
+        if verdict.passed and identity.get("session_mode") == "fpga":
+            self.record["final"]["pending_fpga"] = ["model-session"]
         log.info("held-out tiers on the result %s: %s", result.commit[:12], "passed" if verdict.passed else "FAILED")
 
     def _start(self) -> Candidate | None:
@@ -926,6 +996,55 @@ class StageDriver:
     def _dir(self, stage: Stage) -> Path:
         return self.top / "stages" / stage.name
 
+    def _seed_error(self, stage: Stage, grade: Verdict) -> str | None:
+        """Require every objective to have a usable score before starting a continuation."""
+        error = grade_error(grade, stage.objective)
+        if error:
+            return error
+        if not grade.passed:
+            failed = [check for check in grade.checks if not check.passed]
+            if failed:
+                first = failed[0]
+                return f"{len(failed)}/{len(grade.checks)} checks failed. {first.name}: {first.detail}"
+            return grade.summary or "the seed failed a correctness gate"
+        if stage.objective:
+            for name in stage.objective.tiers:
+                result = grade.measured.get(name) or {}
+                if not result.get("passed") or result.get("error") or metric(grade, stage.objective.for_tier(name)) is None:
+                    reason = result.get("error") or result.get("summary") or grade.summary
+                    return f"{name} lacks a valid seed measurement. {reason}"
+        return None
+
+    def qualify_seed(self) -> dict:
+        """Exercise the continuation grader in an isolated directory. Never open an author run."""
+        base = self.plan.base
+        if (len(self.plan.stages) != 1 or not self.plan.stages[0].grade_seed
+                or not base.seed or not base.seed.ref):
+            raise RunError("seed qualification needs a pinned compiler and one graded stage")
+        stage, = self.plan.stages
+        commit = versions.head(base.seed.source / "oot.git", f"{base.seed.ref}^{{commit}}")
+        if not self.continuation:
+            receipt = base.seed.source / "seed.json"
+            if not receipt.is_file() or json.loads(receipt.read_text()).get("commit") != commit:
+                raise RunError("the generated compiler differs from its seed receipt")
+        self.top.mkdir(parents=True, exist_ok=False)
+        seed = Candidate("seed", str(base.seed.source), commit)
+        selection = base.eval_seed if base.compiler_profile else _select_seed(base.name, stage.name)
+        st = {"seed": seed.to_dict(), "select_seed": selection}
+        started = time.time()
+        if _baseline_receipts(self.plan, stage) is not None:
+            self._baseline(stage, seed)
+        grade = self._grades(stage, st, [seed])["seed"]
+        reason = self._seed_error(stage, grade)
+        report = {
+            "commit": seed.commit, "select_seed": selection,
+            "passed": reason is None, "reason": reason, "elapsed_seconds": time.time() - started,
+            "gates": self.plan.gates(stage), "objectives": list(stage.objective.tiers) if stage.objective else [],
+            "verdict": grade.to_dict(),
+        }
+        write_json(self.top / "qualification.json", report)
+        return report
+
     def _stage(self, stage: Stage, st: dict, seed: Candidate | None) -> str:
         st.update(status="running")
         st.setdefault("started_at", time.time())
@@ -936,6 +1055,8 @@ class StageDriver:
         base = self.plan.base
         seed_number = base.eval_seed if base.compiler_profile else None
         st.setdefault("select_seed", seed_number if seed_number is not None else _select_seed(base.name, stage.name))
+        # Expose the stage clock and required gates to the live telemetry reader.
+        self._save()
         if stage.team and seed is None:
             raise RunError(f"stage {stage.name!r} needs a functional compiler from an earlier stage or a pinned seed")
         qualifying = self._budget_after_seed is not None
@@ -948,19 +1069,7 @@ class StageDriver:
             if stage.grade_seed:
                 grades = self._grades(stage, st, [seed.relabel("seed")])
                 seed_grade = grades["seed"]
-                missing = None
-                if qualifying and seed_grade.passed and stage.objective:
-                    for name in stage.objective.tiers:
-                        result = seed_grade.measured.get(name) or {}
-                        objective = stage.objective.for_tier(name)
-                        if not result.get("passed") or result.get("error") or metric(seed_grade, objective) is None:
-                            missing = name
-                            break
-                if qualifying and (self._grader_error(stage, grades) or not seed_grade.passed or missing):
-                    measure = (seed_grade.measured.get(missing or stage.objective.tier) or {}) if stage.objective else {}
-                    detail = seed_grade.error or measure.get("error") or measure.get("summary") or seed_grade.summary
-                    if missing:
-                        detail = f"{missing} lacks a valid seed measurement. {detail}"
+                if qualifying and (detail := self._seed_error(stage, seed_grade)):
                     st["seed_qualification_error"] = clip(detail, 1000)
                     log.error("stage %s: the shared seed did not pass admission: %s", stage.name, clip(detail, 250))
                     st["status"] = "interrupted"
@@ -1474,6 +1583,14 @@ class StageDriver:
         ladder = ladder_from_tiers(tiers, complete=complete,
                                    parallel_measures=base.grading.parallel_measures,
                                    parallel_gates=base.grading.parallel_gates)
+        if held_out and self.plan.replay_objective:
+            # Only the cloned measurement commands already support isolated
+            # concurrent execution. Leave user-defined final checks in order.
+            ladder.parallel_gates = min(ladder.parallel_gates, ladder.parallel_measures)
+            for grader in ladder.graders:
+                tier = grader.tier
+                if tier.final and tier.name.startswith("replay-") and not tier.exclusive:
+                    grader.tier = dataclasses.replace(tier, gate_group="replay")
         executions = self.top / "execution-receipts" if stage.reuse_executions and not complete and not held_out else None
         config = dataclasses.replace(base, run_dir=self.top, workspace=directory / "trees", execution_receipts=executions)
         deny = hidden_paths(config, self.extra_deny)
@@ -1497,6 +1614,9 @@ class StageDriver:
             env["MERLIN_COMPILER_PROFILE"] = base.compiler_profile
         if base.native_target:
             env["MERLIN_NATIVE_TARGET"] = base.native_target
+        if (stage.team and not complete and not held_out
+                and (self.plan.workflow or {}).get("allocation") == "adaptive"):
+            env[cpu_pool.INTEGRATION_ENV] = "1"
         if executions is not None:
             env["MERLIN_EXECUTION_RECEIPTS"] = str(executions)
         for grader in (*ladder.graders, *ladder.measure, *ladder.advisory):
@@ -1642,8 +1762,16 @@ class StageDriver:
                     passes, tests, notes = ownership(stage.specialists)[stage.specialists[arm]]
                     position += (f"\n\nOwn {passes} and {tests}. Keep a change record in {notes}. "
                                  "Keep shared interfaces stable. Let the lead coordinate module moves.")
+                    if stage.team and self.plan.base.oot and self.plan.base.oot.flavor == "xdsl":
+                        position += (f" For a target dialect rewrite, define run(text) or run_with_context(text, context) "
+                                     f"in {passes}__init__.py and register it in {passes}pass.json with name, after "
+                                     "and integer order. Use an existing output level. For an alternative conversion, "
+                                     f"own conversion/<step>/rules/{stage.specialists[arm].replace('-', '_')}.py. "
+                                     "Define try_convert(text, context) returning complete next-level IR or None to "
+                                     "decline. Rules run alphabetically before the shared fallback. Delegate shared "
+                                     "wiring or rule priority conflicts to the lead.")
             if assignment and _at_least(level, "performance"):
-                position += "\n\nAssigned timing failures help prioritize reusable compiler changes."
+                position += "\n\nPrioritize missing timings and regressions, then low attainment and large cycle gaps."
                 families = sorted({row["tier"] for row in assignment if row.get("tier") != stage.objective.tier
                                    and "tier" in row and row["cycles"] is None})
                 if families:
@@ -1663,6 +1791,7 @@ class StageDriver:
             if replay:
                 position += ("\n\nCheckpoint working changes with `development_checkpoint()` and continue working. "
                              "Use `development_checkpoint(explore=true)` to compare an untested declared knob on spare CPUs. "
+                             "Collect comparisons together with `development_results(jobs=[...])`. "
                              "Run `development_replay(case=..., wait=false)` around a focused change. "
                              "Collect it with `development_result(job=...)`.")
                 if witnesses:
