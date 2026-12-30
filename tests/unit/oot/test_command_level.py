@@ -334,7 +334,7 @@ def test_empty_placed_compiler_uses_standalone_symbol_hook(tmp_path):
 
     repo = tmp_path / "standalone"
     scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"], design=GEMMINI,
-                    input="merlin.placed", author_lowering=True, outlined_dispatches=True)
+                    input="merlin.placed", author_lowering=True)
     hook = runpy.run_path(str(repo / "conversion/isa_to_llvm/__init__.py"))["device_symbols"]
     assert hook({"dispatches": []}) == {}
     assert hook({"dispatches": [{"index": 0}]}) == {"0": "device_0"}

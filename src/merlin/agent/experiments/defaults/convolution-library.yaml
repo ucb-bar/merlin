@@ -36,7 +36,6 @@ run:
     levels: [isa]
     author_lowering: true
     host_compilation: merlin
-    outlined_dispatches: true
     accepts: [dispatch, dispatch_bias, dispatch_scales, dispatch_relu_scales, dispatch_bias_scales,
               dispatch_bias_relu_scales, dispatch_batched]
     dispatch_schedules: [direct_convolution]

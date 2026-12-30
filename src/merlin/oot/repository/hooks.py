@@ -7,7 +7,7 @@ validates all of them; nothing outside these files is read by Merlin.
 repository declares                     schema                       Merlin
 ======================================  ===========================  ==========================================
 ``merlin-oot.json`` ``input``           ``merlin.prepared`` or       what the compiler receives: the prepared
-                                        ``merlin_iface``             program, or the placed interface program
+                                        ``merlin.placed``            program, or the program Merlin placed
 ``merlin-oot.json`` ``accepts``         program classes or dispatch  the probe draws exactly these; ``merlin oot
                                         forms (:mod:`.forms`)        lower`` refuses a dispatch of another form
 ``global-opt/plan.json``                ``merlin.plan``              Merlin's library transforms (global
@@ -55,7 +55,7 @@ from xdsl.utils.exceptions import ParseError, VerifyException
 
 from merlin.common.digest import canonical_sha256, is_sha256, sha256_file
 from merlin.common.text import identifier
-from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED, PLACED_INPUTS, SHARED_COMMANDS, Manifest
+from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED, SHARED_COMMANDS, Manifest
 from merlin.oot.repository.manifest import load as load_manifest
 
 PLAN = "global-opt/plan.json"
@@ -375,7 +375,7 @@ def staged_pass_names(hooks: Hooks, through: str | None = None) -> list[str]:
 def _plan(hooks: Hooks) -> None:
     combined = (hooks.root / PLAN).exists()
     split = any((hooks.root / name).exists() for name in (GLOBAL_PIPELINE, PLACEMENT_POLICY))
-    if hooks.manifest.input not in PLACED_INPUTS:
+    if hooks.manifest.input != PLACED:
         if combined or split:
             hooks.warnings.append(("plan", f"shared passes and placement are unused for {hooks.manifest.input}"))
         return
@@ -757,7 +757,7 @@ def admit_recipe(schemes: dict[str, Any], recipe: dict[str, Any] | None) -> list
 
 
 def admit_forms(accepts: tuple[str, ...], text: str) -> list[dict[str, Any]]:
-    """The dispatches of a ``merlin_iface`` program whose form is not in ``accepts``."""
+    """The dispatches of a placed program whose form is not in ``accepts``."""
     from merlin.oot.repository.forms import accepts_form, forms_of
 
     return [row for row in forms_of(text) if not accepts_form(accepts, row["form"])]
@@ -776,13 +776,9 @@ def refused_forms(manifest: Manifest, rows) -> list[dict[str, Any]]:
 def _accepts_dispatch(manifest: Manifest, row: dict) -> bool:
     from merlin.oot.repository.forms import accepts_form, accepts_mapping
 
-    body = row.get("body")
-    return accepts_form(manifest.accepts, row["form"]) and (
-        accepts_mapping(manifest, row["form"], row.get("mapping"))
-    ) and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules) and (
-        body == "outlined" if manifest.outlined_dispatches else
-        body is None or (body == "structured" and manifest.structured_dispatches)
-    )
+    return (accepts_form(manifest.accepts, row["form"])
+            and accepts_mapping(manifest, row["form"], row.get("mapping"))
+            and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules))
 
 
 def check_record(hooks: Hooks, record: dict[str, Any], composition: Any = None) -> str:
@@ -1009,7 +1005,7 @@ def context_file(repo: Path, manifest: Manifest, *, recipe: dict[str, Any] | Non
         if selected:
             spec = load_design(selected)
             paths = {spec.name: str(Path(selected).resolve())}
-            if manifest.outlined_dispatches and source is not None:
+            if manifest.input == PLACED and source is not None:
                 from merlin.compiler.schedule.program import FILENAME
                 from merlin.oot.placement import PlacedProgram
 
@@ -1041,11 +1037,12 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     """
     from merlin.compiler.pipeline import digest, write
     from merlin.compiler.pipeline import lower as pipeline_lower
+    from merlin.oot.placement import PlacedProgram
     from merlin.oot.repository.forms import supports_region
     from merlin.oot.repository.manifest import load as load_manifest
 
     manifest = load_manifest(repo)
-    if manifest.input not in PLACED_INPUTS:
+    if manifest.input != PLACED:
         raise HookRefusal([f"{repo} takes {manifest.input}; merlin oot lower produces {PLACED}"])
     hooks = load(repo, manifest)
     if hooks.problems:
@@ -1057,8 +1054,6 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
     lowered = pipeline_lower(bundle, designs, hooks.plan, check_level=check_level, keep_stages=keep_stages,
                              tile_recipe=recipe["recipe"] if recipe else None, elements=elements,
                              tile_mappings=manifest.tile_mappings, dialects=dialects, storage_type=storage_type,
-                             structured=manifest.structured_dispatches,
-                             outlined=manifest.outlined_dispatches,
                              supports_region=lambda region: supports_region(manifest, region))
     write(lowered, out, hooks.plan)
     from merlin.contracts import load_design, write_design
@@ -1083,13 +1078,9 @@ def lower(repo: Path, bundle: Path, designs: list[Any], out: Path, *, check_leve
         directory = out / result.name
         candidates = str((directory / "dispatch-search.json").resolve()) if result.dispatch_search is not None else None
         driver_context = context(hooks, recipe=recipe, designs=paths, candidates=candidates)
-        if manifest.outlined_dispatches:
-            from merlin.oot.placement import PlacedProgram
-
-            placed = PlacedProgram(result.text, designs, dialects=dialects,
-                                   schedule=result.program_schedule.text)
-            driver_context["dispatches"] = placed.contracts()
-            driver_context["program_schedule"] = placed.schedule.record()
+        placed = PlacedProgram(result.text, designs, dialects=dialects, schedule=result.program_schedule.text)
+        driver_context["dispatches"] = placed.contracts()
+        driver_context["program_schedule"] = placed.schedule.record()
         (directory / "context.json").write_text(json.dumps(driver_context, indent=1) + "\n")
         programs[result.name] = {"forms": census, "refused": refused,
                                  "check": result.record.get("check", {}).get("final", {}).get("ok")}

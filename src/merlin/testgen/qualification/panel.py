@@ -163,8 +163,7 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
         _source(single, program, elements, row, design)
     # Even a numerical disagreement needs a placement diagnosis. It never earns coverage.
     options = backend.options(row) if backend else {}
-    options.update(elements=elements, keep_stages=True, check_level="final",
-                   outlined=backend is None or backend.compiler.outlined_dispatches)
+    options.update(elements=elements, keep_stages=True, check_level="final")
     if covers:
         options = search_options(options)
     result, = lower(single, [design], **options)
@@ -180,26 +179,19 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
         row.update(exact=all(words), outputs=[{"words_equal": ok} for ok in words])
     result.record["bundle"] = None  # The report binds the manifest, independent of the local path.
     write([result], folder, options.get("plan"))
-    if result.program_schedule is None:
-        # Only tile forms carry a verified mapping in the inline interface.
-        if any("mapping" not in form for form in forms):
-            raise ValueError("inline dispatch lacks an emitted mapping identity")
-        placements = Counter(form["mapping"] for form in forms)
-        row.update(chains=None, residency_requests=None, dependencies=None)
-    else:
-        schedule = result.program_schedule.record()
-        write_pretty_json(folder / program.name / "schedule.json", schedule)
-        placements = Counter(step["mapping"] for step in dispatch_steps(schedule))
-        if flow := design.software.get("dataflow"):
-            from merlin.contracts.dataflow import handoffs
+    schedule = result.program_schedule.record()
+    write_pretty_json(folder / program.name / "schedule.json", schedule)
+    placements = Counter(step["mapping"] for step in dispatch_steps(schedule))
+    if flow := design.software.get("dataflow"):
+        from merlin.contracts.dataflow import handoffs
 
-            row["candidate_handoffs"] = [
-                {"mappings": [left, right], "engines": pair}
-                for left, right in _edges(schedule, field="mapping")
-                for pair in handoffs(flow, {left}, {right})
-            ]
-        row.update(chains=dict(Counter(_chains(schedule))), residency_requests=schedule["residency_requests"],
-                   dependencies=dict(Counter(f"{a}->{b}" for a, b in _edges(schedule))))
+        row["candidate_handoffs"] = [
+            {"mappings": [left, right], "engines": pair}
+            for left, right in _edges(schedule, field="mapping")
+            for pair in handoffs(flow, {left}, {right})
+        ]
+    row.update(chains=dict(Counter(_chains(schedule))), residency_requests=schedule["residency_requests"],
+               dependencies=dict(Counter(f"{a}->{b}" for a, b in _edges(schedule))))
     if covers and row["exact"] and row.get("rewrite", {"ok": True})["ok"] and result.record["check"]["final"]["ok"]:
         row["covers"] = enumerate_covers(single, design, options, result, backend, covers, folder)
     sites = result.placement["sites"]

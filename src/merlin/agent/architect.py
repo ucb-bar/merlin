@@ -639,7 +639,7 @@ class Architect:
                 dispatch_schedules=o.dispatch_schedules,
                 exclude_hw_ctrl=cfg.exclude_hw_ctrl,
                 author_lowering=o.author_lowering, host_compilation=o.host_compilation,
-                outlined_dispatches=o.outlined_dispatches, split_pipeline=o.split_pipeline, output=o.output,
+                split_pipeline=o.split_pipeline, output=o.output,
                 library_passes=cfg.compiler_profile == "optimized" and not o.author_lowering,
             )
             if cfg.compiler_profile == "framework":

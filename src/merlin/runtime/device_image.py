@@ -11,7 +11,7 @@ from xdsl.ir import Region
 
 from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import verify
+from merlin.compiler.placement import outlined
 from merlin.contracts.dialects.machine import isa_digest
 
 from .graph import link_regions
@@ -163,14 +163,8 @@ def image_binder(repository, *, design, async_queue=None, **options):
 
 
 def _verified_entry(payload, design):
-    from merlin.compiler.placement import outlined
-
     module = ir.parse(payload.decode("utf-8"))
-    if outlined.UNITS in module.attributes:
-        outlined.verify(module, [design])
-    else:
-        module.verify()
-        verify(module, [design])
+    outlined.verify(module, [design])
     return ir.entry_function(module)
 
 

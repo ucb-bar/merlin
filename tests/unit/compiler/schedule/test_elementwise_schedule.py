@@ -825,7 +825,7 @@ def test_tile_groups_repeat_shared_weights_keep_seeds_private_and_refuse_residen
 
 
 def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypatch):
-    manifest = Manifest(spec.name, "xdsl", "merlin.placed", (), (), "", (), outlined_dispatches=True)
+    manifest = Manifest(spec.name, "xdsl", "merlin.placed", (), (), "", ())
     monkeypatch.setattr("merlin.contracts.load_design", lambda _: spec)
     arms = probe.draw(count=2, seed=14, kinds=("dispatch_elementwise",), max_dim=5,
                       unit=spec.name, manifest=manifest, design=MX)
@@ -1331,7 +1331,7 @@ def test_live_pack_alone_is_placed_counted_and_exact():
 
 def test_live_pack_lanes_come_from_the_design_in_probes(monkeypatch):
     design = load_design(ATLAS)
-    manifest = Manifest(design.name, "xdsl", "merlin.placed", (), (), "", (), outlined_dispatches=True)
+    manifest = Manifest(design.name, "xdsl", "merlin.placed", (), (), "", ())
     lanes = [name for name, row in design.software["elementwise_mappings"].items()
              for _ in design.numerics["elementwise"][row["semantics"]]["operations"]]
     arms = probe.draw(count=len(lanes), seed=3, kinds=("dispatch_elementwise",), unit=design.name,

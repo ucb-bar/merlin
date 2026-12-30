@@ -70,7 +70,7 @@ from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.driver import COMPILE_SCHEMA, CompileSandbox
 from merlin.oot.repository.driver import check_compile_record as _check_record
 from merlin.oot.repository.driver import run_command as _run
-from merlin.oot.repository.manifest import PLACED_INPUTS, Manifest, load
+from merlin.oot.repository.manifest import PLACED, Manifest, load
 from merlin.runtime.artifact import ABIS
 
 if TYPE_CHECKING:
@@ -226,7 +226,7 @@ def kinds_for(families, manifest) -> tuple[str, ...]:
 def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim: int = 96,
          unit: str = "unit", manifest=None, design=None, profile=None, declared_only=False) -> list[Program]:
     """``count`` programs, cycling through ``kinds``: prepared program classes (:data:`PROGRAMS`) or
-    ``merlin_iface`` dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
+    placed dispatch forms (:mod:`merlin.oot.repository.forms`, with ``unit`` as the dispatch's unit)."""
     tile_mappings = getattr(manifest, "tile_mappings", ())
     unknown = [k for k in kinds if k not in PROGRAMS and not forms.is_form(k)]
     if not kinds:
@@ -241,24 +241,20 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
     rng = random.Random(seed)
     programs = []
     selected = None
-    outlined = getattr(manifest, "outlined_dispatches", False)
-    if outlined:
-        from merlin.contracts import load_design
-
-        selected = load_design(design_path(unit, design))
-    if "dispatch_tile" in kinds:
+    if any(forms.is_form(kind) for kind in kinds):
         from merlin.contracts import load_design
 
         path = design_path(unit, design)
-        if not path.is_dir() or not tile_mappings:
-            raise ValueError("typed tile probes require a selected design and implemented tile_mappings")
+        if not path.is_dir():
+            raise ValueError(f"dispatch probes require the design of {unit}; {path} is not a directory")
         selected = load_design(path)
+    if "dispatch_tile" in kinds:
+        if not tile_mappings:
+            raise ValueError("typed tile probes require implemented tile_mappings")
         if selected.name != unit or not set(tile_mappings) <= selected.software["mappings"].keys():
             raise ValueError("tile probe targets a mapping outside the selected design")
     elementwise = []
     if "dispatch_elementwise" in kinds:
-        if selected is None:
-            raise ValueError("elementwise probes require an outlined target design")
         mappings = selected.software.get("elementwise_mappings", {})
         requested = getattr(manifest, "elementwise_mappings", ()) if declared_only else ()
         if selected.name != unit or not set(requested) <= mappings.keys():
@@ -343,8 +339,8 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                           any(s["role"] == "load_seed" for s in row["stages"]))
             shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
             programs.append(Program(f"{kind}_{mapping}_{i}",
-                                    tile_program(selected, mapping, seeded=seeded, outlined=outlined),
-                                    shape, kind, design=design, interface=outlined, mapping=mapping))
+                                    tile_program(selected, mapping, seeded=seeded, outlined=True),
+                                    shape, kind, design=design, interface=True, mapping=mapping))
             continue
         if kind == "dispatch_region":
             cycle, case = divmod(i // len(kinds), len(regions))
@@ -365,10 +361,9 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
         if forms.is_form(kind):
             shape, extra = forms.draw_shape(rng, kind, max_dim)
             dims = shape["m"], shape["k"], shape["n"]
-            text = (forms.placed_program(kind, *dims, design=selected, **extra) if outlined
-                    else forms.program(kind, *dims, unit=unit, **extra))
+            text = forms.placed_program(kind, *dims, design=selected, **extra)
             programs.append(Program(f"{kind}_{i}_{'x'.join(str(v) for v in shape.values())}", text, shape, kind,
-                                    design=design, interface=outlined))
+                                    design=design, interface=True))
             continue
         m, k, n = (rng.randint(1, max_dim) for _ in range(3))
         programs.append(Program(f"{kind}_{i}_{m}x{k}x{n}", PROGRAMS[kind](m, k, n), {"m": m, "k": k, "n": n},
@@ -488,10 +483,10 @@ def compile(repo: Path, source: Path, out: Path, *, timeout_s: float = 600.0, sa
     out.mkdir(parents=True, exist_ok=True)
     (out / hooks.PASS_PROVENANCE).unlink(missing_ok=True)
     input_sha256 = sha256_file(source)
-    interface_text = source.read_text() if manifest.input in PLACED_INPUTS and through != "tile" else None
+    interface_text = source.read_text() if manifest.input == PLACED and through != "tile" else None
     lowering_path = source.with_name("lowering.json")
     lowering = None
-    if manifest.input in PLACED_INPUTS and lowering_path.is_file():
+    if manifest.input == PLACED and lowering_path.is_file():
         try:
             saved = json.loads(lowering_path.read_text())
             lowering = saved if isinstance(saved, dict) else None

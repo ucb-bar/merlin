@@ -12,7 +12,7 @@ from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET
 from merlin.compiler.pipeline import load_plan, lower, write
 from merlin.oot.repository import hooks
 from merlin.oot.repository.forms import forms_of
-from merlin.oot.repository.manifest import PLACED_INPUTS, MANIFEST, load as load_backend
+from merlin.oot.repository.manifest import MANIFEST, PLACED, load as load_backend
 
 SCHEMA = "merlin.tutorial.dispatch_catalog.v1"
 
@@ -133,7 +133,6 @@ def publish(bundle, design, repository, *, catalog="witnesses", limit=64, elemen
         }
     body = {"schema": SCHEMA, "design": design.name, "design_sha256": design.sha256,
             "discovery_sha256": discovery_digest(),
-            "outlined": options.get("outlined", True),
             "validation": {"interface_verified": True, "cpu_checked": verify_cpu},
             "bundle": relpath(bundle, destination), "bundle_sha256": sha256_file(bundle / "bundle.json"),
             "compiler_manifest_sha256": sha256_file(repository / MANIFEST),
@@ -239,10 +238,9 @@ def _stored_plan(directory, record):
 def _region_options(backend):
     from .forms import supports_region
 
-    if backend.input not in PLACED_INPUTS:
+    if backend.input != PLACED:
         return {}
-    return {"supports_region": lambda region: supports_region(backend, region),
-            "structured": backend.structured_dispatches, "outlined": backend.outlined_dispatches}
+    return {"supports_region": lambda region: supports_region(backend, region)}
 
 
 def _import_options(repository, source, record):
@@ -252,7 +250,7 @@ def _import_options(repository, source, record):
     if _json(source / "bundle.json")["format"] != "as_authored":
         elements = frozenset()
     backend = load_backend(Path(repository))
-    return {"elements": elements, "outlined": record.get("outlined", False),
+    return {"elements": elements,
             **({"tile_mappings": backend.tile_mappings} if tile else {}),
             **_region_options(backend)}
 

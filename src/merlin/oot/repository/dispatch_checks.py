@@ -1,4 +1,4 @@
-"""Check that specialized interface dispatches reach callable device routines."""
+"""Check that specialized placed dispatches reach callable device routines."""
 
 from collections.abc import Mapping
 from dataclasses import asdict
@@ -10,10 +10,6 @@ from xdsl.utils.exceptions import VerifyException
 
 from merlin.common.digest import sha256_text
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import COMMIT, CONV2D, DISPATCH, MATMUL, op_name
-from merlin.compiler.interface import verify as verify_interface
-from merlin.compiler.interface import structured
-from merlin.compiler.interface.window import decode
 from merlin.compiler.placement import outlined
 from merlin.contracts.numerics.elementwise import SUM
 from merlin.contracts.numerics.readout import GroupedScale
@@ -24,32 +20,19 @@ SHARED = "shared"
 
 
 def requirements(text, *, dialects=(), contracts=None, placement=None):
-    """Index dispatches in lexical order, including ordinary and bound dispatches."""
+    """Index the dispatches that need a command proof, by their position among all placed calls."""
     module = ir.parse(text, dialects=dialects)
-    placed = {}
+    outlined.verify(module)
     entry = ir.entry_function(module).body.block
-    if outlined.UNITS in module.attributes:
-        outlined.verify(module)
-        placed = {row.call: row for row in outlined.dispatches(module)}
-        if placement is not None:
-            placement["conditional"] = any(call.parent is not entry for call in placed)
-        dispatches = list(placed)
-    else:
-        dispatches = [op for op in entry.ops if op_name(op) in (DISPATCH, "merlin_iface.tile")]
-        if dispatches:
-            verify_interface(module)
+    dispatches = outlined.dispatches(module)
+    if placement is not None:
+        placement["conditional"] = any(row.call.parent is not entry for row in dispatches)
     found = {}
-    for index, dispatch in enumerate(dispatches):
-        definition = placed.get(dispatch)
-        if definition is None and op_name(dispatch) != DISPATCH:
+    for index, definition in enumerate(dispatches):
+        if not definition.requires_command_proof:
             continue
-        body = definition.block if definition is not None else dispatch.regions[0].block
-        attrs = definition.attributes if definition is not None else dispatch.attributes
-        if getattr(attrs.get("kind"), "data", None) == "tile":
-            continue
-        if definition is not None and not definition.requires_command_proof:
-            continue
-        if definition is not None and (definition.is_elementwise or definition.is_move or definition.is_region):
+        dispatch, attrs = definition.call, definition.attributes
+        if definition.is_elementwise or definition.is_move or definition.is_region:
             axes = None
             if definition.is_region:
                 contract = {"region": True}
@@ -68,28 +51,11 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
             if contracts is not None:
                 contracts[index] = {"mapping": definition.mapping, **contract}
             continue
-        standard = definition is not None or "body" in attrs
-        commits = [op for op in body.ops if op_name(op) == COMMIT]
-        retained = "retain" in attrs
-        schedule = attrs.get("schedule")
-        products = []
-        if schedule is None and standard:
-            products = definition.projections() if definition is not None else structured.projections(dispatch)
-        scaled_window = standard and schedule is not None and structured.window_readout(body).scale is not None
-        scaled = (scaled_window or any(product.scale is not None for product in products)
-                  or any("scale" in op.attributes for op in commits))
-        if definition is None and not (schedule or scaled or retained):
-            continue
-        conv = None
-        if schedule:
-            if standard:
-                conv = structured.window(dispatch, block=body, attributes=attrs)
-            elif op_name(body.first_op) == CONV2D:
-                conv = decode(body.first_op, dispatch.operands)
-            else:
-                from merlin.compiler.discovery.convolution_window import match
-
-                conv = match(*dispatch.operands, dispatch.results[0])
+        held, schedule = definition.retained_operand, definition.schedule
+        products = [] if schedule else definition.projections()
+        conv = definition.window() if schedule else None
+        readouts = [definition.window_readout()] if conv else products
+        scaled = any(readout.scale is not None for readout in readouts)
         if conv:
             operands = (conv.image, conv.weights, *dispatch.operands[2:])
         elif len(products) == 1:
@@ -105,39 +71,22 @@ def requirements(text, *, dialects=(), contracts=None, placement=None):
                   for value, axes in zip(operands, layouts, strict=True)]
         result_axes = (1, 0) if conv and conv.transpose_output else None
         outputs = [(value.type, result_axes, None) for value in dispatch.results]
-        found[index] = (inputs, outputs, schedule.data if schedule else None, scaled, retained)
+        found[index] = (inputs, outputs, schedule, scaled, held is not None)
         if contracts is not None:
-            held = attrs.get("retain")
-            retained_port = None
-            if held is not None:
-                slot = int(held.data == "rhs")
-                if products:
-                    retained_port = products[0].operands[slot]
-                else:
-                    first = next(op for op in body.ops if op_name(op) == MATMUL)
-                    retained_port = first.operands[slot].index
-            readouts = [{"scale": asdict(product.scale) if isinstance(product.scale, GroupedScale) else product.scale,
-                         "relu": product.relu} for product in products]
-            if standard and conv:
-                readouts = [asdict(structured.window_readout(body))]
-            elif not standard:
-                readouts = [{"scale": op.attributes["scale"].value.data if "scale" in op.attributes else None,
-                             "relu": any(step.data == "relu" for step in op.attributes["epilogue"])}
-                            for op in commits]
             contracts[index] = {
                 "mapping": attrs["mapping"].data,
                 "window": asdict(conv.window) if conv else None,
-                "retained_port": retained_port,
-                "readouts": readouts,
+                "retained_port": products[0].operands[int(held == "rhs")] if held is not None else None,
+                "readouts": [{"scale": asdict(row.scale) if isinstance(row.scale, GroupedScale) else row.scale,
+                              "relu": row.relu} for row in readouts],
             }
-            if definition is not None:
-                from merlin.compiler.placement.loop import enclosing_loop, recurrence
+            from merlin.compiler.placement.loop import enclosing_loop, recurrence
 
-                _, loop = enclosing_loop(dispatch, entry)
-                if loop is not None and not outlined.scalar_loop(loop):
-                    checked = recurrence(loop, dispatch, entry, dispatch.operands, dispatch.results)
-                    contracts[index]["owned_carry"] = checked.port
-            if (definition is not None and held is not None and held.data == "rhs" and products
+            _, loop = enclosing_loop(dispatch, entry)
+            if loop is not None and not outlined.scalar_loop(loop):
+                checked = recurrence(loop, dispatch, entry, dispatch.operands, dispatch.results)
+                contracts[index]["owned_carry"] = checked.port
+            if (held == "rhs" and products
                     and all(product.scale is None and product.bias is None for product in products)
                     and all(len(typ.get_shape()) == 2 for typ, _, _ in (*inputs, *outputs))):
                 contracts[index]["result_lhs_ports"] = [product.operands[0] for product in products]
@@ -409,12 +358,12 @@ def _has_command(function, definitions, visited):
         return False
     visited.add(function)
     for op in function.walk():
-        if op_name(op) == "llvm.inline_asm":
+        if ir.op_name(op) == "llvm.inline_asm":
             assembly = op.get_attr_or_prop("asm_string")
             if assembly is not None and any(line.lstrip().startswith((".insn", ".word"))
                                             for line in assembly.data.splitlines()):
                 return True
-        if op_name(op) == "llvm.call" and (callee := op.get_attr_or_prop("callee")) is not None:
+        if ir.op_name(op) == "llvm.call" and (callee := op.get_attr_or_prop("callee")) is not None:
             target = definitions.get(callee.root_reference.data)
             if target is not None and _has_command(target, definitions, visited):
                 return True

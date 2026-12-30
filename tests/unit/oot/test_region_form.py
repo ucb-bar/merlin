@@ -117,7 +117,7 @@ def test_a_prepared_program_reaches_the_compiler_as_a_region_only_when_listed(de
     {"region_mappings": []},
     {"region_mappings": ["accumulate", "accumulate"]},
     {"region_mappings": "accumulate"},
-    {"input": "merlin_iface"},
+    {"input": "merlin.prepared"},
 ])
 def test_an_inconsistent_region_manifest_is_refused(starter, change):
     raw = json.loads((starter / "merlin-oot.json").read_text())

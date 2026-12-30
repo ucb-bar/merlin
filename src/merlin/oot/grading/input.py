@@ -14,7 +14,7 @@ from merlin.common.digest import sha256_text
 from merlin.oot import designs
 from merlin.oot.repository import forms, hooks
 from merlin.oot.repository.driver import check_compile_record
-from merlin.oot.repository.manifest import PLACED_INPUTS, PREPARED
+from merlin.oot.repository.manifest import PLACED, PREPARED
 
 
 def design_path(target, explicit=None, env=None) -> Path:
@@ -29,7 +29,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
     lowered, host_only, search_text = None, False, None
     manifest = getattr(plan, "manifest", None)
     text = program.text
-    placed = getattr(manifest, "input", PREPARED) in PLACED_INPUTS
+    placed = getattr(manifest, "input", PREPARED) == PLACED
     needs_lowering = placed and not (program.interface or forms.is_form(program.family))
     profile = (env or {}).get("MERLIN_COMPILER_PROFILE", os.environ.get("MERLIN_COMPILER_PROFILE"))
     reusable = (env or {}).get("MERLIN_REQUIRE_REUSABLE_PLAN", os.environ.get("MERLIN_REQUIRE_REUSABLE_PLAN"))
@@ -70,7 +70,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
                 raise hooks.HookRefusal([f"declare the emitted dispatch forms: {refused[:3]}"])
             host_only = lowered.placement["dispatches"] == 0
             text, schedule = lowered.text, lowered.program_schedule
-            if manifest.outlined_dispatches and not host_only and prepared.program is not None:
+            if not host_only and prepared.program is not None:
                 from merlin.compiler.frontend import ir
                 from merlin.compiler.schedule import program as scheduling
                 from merlin.runtime.packing import fold_weight_concats
@@ -83,8 +83,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
                     text = ir.print_generic(module)
                     schedule = scheduling.build(module)
                     adapter = _phase_provenance(lowered.text, text, source="input.placed.mlir", packs=packs)
-            config = _context(controls, design, path, text, recipe, prepared.dialects,
-                              schedule=schedule.text if schedule else None)
+            config = _context(controls, design, path, text, recipe, prepared.dialects, schedule=schedule.text)
         except (OSError, ValueError, ParseError, VerifyException) as exc:
             return f"interface lowering: {exc}"
         candidates = None
@@ -97,35 +96,26 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
         context.write_text(json.dumps(config | {"dispatch_candidates": candidates}) + "\n")
         values["context"] = str(context)
         env = {**(env or {}), designs.ENV: str(path)}
-    elif getattr(manifest, "input", PREPARED) in PLACED_INPUTS:
+    elif placed:
         dialects = getattr(program.captured, "dialects", ())
         if program.design or program.family == "dispatch_tile":
             env = {**(env or {}), designs.ENV: str(design_path(manifest.target, program.design, env))}
-        if program.interface or manifest.outlined_dispatches:
-            try:
-                # The compiler needs the numerical recipe, while the capture stores the oracle.
-                from merlin.compiler.frontend import ir
-                from merlin.compiler.interface import verify
-                from merlin.contracts import load_design
+        try:
+            # The compiler needs the numerical recipe, while the capture stores the oracle.
+            from merlin.contracts import load_design
 
-                rows = forms.forms_of(text, dialects=dialects)
-                if manifest.outlined_dispatches or any("body" in row for row in rows):
-                    if any(row.get("body") == "structured" for row in rows):
-                        verify(ir.parse(text, dialects=dialects))
-                    if refused := hooks.refused_forms(manifest, rows):
-                        return f"interface admission: compiler does not accept dispatches {refused[:3]}"
-                if manifest.outlined_dispatches or (jail is not None and program.bundle):
-                    path = design_path(manifest.target, program.design, env)
-                    recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None
-                    settings = _context(controls or hooks.load(repo, manifest), load_design(path), path, text, recipe, dialects)
-                    context = source.parent / "context.json"
-                    context.write_text(json.dumps(settings) + "\n")
-                    values["context"] = str(context)
-            except (ValueError, ParseError, VerifyException) as exc:
-                return f"interface admission: {exc}"
-            host_only = not rows
-        if program.bundle and "context" not in values:
-            values["bundle"] = str(program.bundle.path)
+            rows = forms.forms_of(text, dialects=dialects)
+            if refused := hooks.refused_forms(manifest, rows):
+                return f"interface admission: compiler does not accept dispatches {refused[:3]}"
+            path = design_path(manifest.target, program.design, env)
+            recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None
+            settings = _context(controls or hooks.load(repo, manifest), load_design(path), path, text, recipe, dialects)
+            context = source.parent / "context.json"
+            context.write_text(json.dumps(settings) + "\n")
+            values["context"] = str(context)
+        except (ValueError, ParseError, VerifyException) as exc:
+            return f"interface admission: {exc}"
+        host_only = not rows
     source.write_text(text)
     if jail is not None:
         jail = jail.with_scratch(source.parent)
@@ -134,7 +124,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
     if plan is not None and not error:
         selected_design = program.design or (env or {}).get(designs.ENV)
         error = check_compile_record(plan, out, host_only=host_only,
-                                     interface_text=text if manifest.input in PLACED_INPUTS else None,
+                                     interface_text=text if placed else None,
                                      interface_dialects=getattr(program.captured, "dialects", ()),
                                      design=selected_design, timeout_s=timeout_s,
                                      input_sha256=sha256_text(text), lowering=lowered.record if lowered else None,
@@ -175,7 +165,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             from merlin.compiler.schedule.program import FILENAME
 
             (out / f"input.{FILENAME}").write_text(schedule.text)
-            if packs and lowered.program_schedule is not None:
+            if packs:
                 (out / f"input.placed.{FILENAME}").write_text(lowered.program_schedule.text)
         if search_text is not None:
             (out / "input.dispatch-search.json").write_text(search_text)
@@ -183,11 +173,8 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
 
 
 def _context(controls, design, path, text, recipe, dialects, *, schedule=None):
-    dispatches = program_schedule = None
-    if controls.manifest.outlined_dispatches:
-        from merlin.oot.placement import PlacedProgram
+    from merlin.oot.placement import PlacedProgram
 
-        placed = PlacedProgram(text, design, dialects=dialects, schedule=schedule)
-        dispatches, program_schedule = placed.contracts(), placed.schedule.record()
+    placed = PlacedProgram(text, design, dialects=dialects, schedule=schedule)
     return hooks.context(controls, designs={design.name: str(path)}, recipe=recipe,
-                         dispatches=dispatches, program_schedule=program_schedule)
+                         dispatches=placed.contracts(), program_schedule=placed.schedule.record())

@@ -23,7 +23,7 @@ from merlin.oot.grading.phase import harness
 from merlin.oot.grading.probe import Program, _run
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.forms import forms_of
-from merlin.oot.repository.manifest import PLACED_INPUTS, load
+from merlin.oot.repository.manifest import PLACED, load
 from merlin.oot.repository.versions import SNAPSHOT_IGNORE
 from merlin.runtime.artifact import llvm_tool
 from merlin.runtime.host_phase import compile_host
@@ -84,11 +84,9 @@ def count_weight_commands(tools, artifact, directory, params, arrays, *, weight_
 
 def _run_host_trial(tools, choice, manifest, target_design, text, directory, arrays, goldens, timeout, *, warmup):
     """Compile a verified placed host phase and use the same grading harness as a device trial."""
-    from merlin.compiler.interface import verify as verify_interface
-    from merlin.compiler.placement.outlined import verify as verify_outlined
+    from merlin.compiler.placement.outlined import verify
 
     module = ir.parse(text)
-    verify = verify_outlined if manifest.outlined_dispatches else verify_interface
     if verify(module, [target_design])["dispatches"]:
         raise ValueError("host trial still contains a device dispatch")
     module.verify()
@@ -131,18 +129,19 @@ def measure(request):
     captured = load_program(admitted.path, request["program"], io_only=True)
     layouts = [WeightLayout.from_record(row) for row in request["normalized"]["weight_layouts"]]
     arrays = bind_layouts(layouts, captured.arguments)
-    source = Path(request["interface"] if manifest.input in PLACED_INPUTS else request["prepared"])
-    hash_key = "interface_sha256" if manifest.input in PLACED_INPUTS else "prepared_sha256"
+    placed = manifest.input == PLACED
+    source = Path(request["interface"] if placed else request["prepared"])
+    hash_key = "interface_sha256" if placed else "prepared_sha256"
     source_hash = request[hash_key]
     if sha256_file(source) != source_hash:
         raise ValueError("trial input differs from the pinned interface or prepared source")
     module = ir.parse(source.read_text())
     ir.entry_function(module).properties["sym_name"] = StringAttr("forward")
     text = str(module)
-    host = manifest.input in PLACED_INPUTS and not forms_of(text)
+    host = placed and not forms_of(text)
     packs = ()
     physical = None
-    if manifest.outlined_dispatches and not host and manifest.input in PLACED_INPUTS:
+    if placed and not host:
         from merlin.runtime.packing import bindings, fold_weight_concats, pack_arguments
 
         program = next(p for p in admitted.programs if p.name == request["program"])
@@ -172,7 +171,7 @@ def measure(request):
         if not result.passed or not result.cycles:
             raise ValueError(result.detail)
     tools_digest = {}
-    if manifest.input in PLACED_INPUTS:
+    if placed:
         from merlin.infra.toolchains import ToolNotFound
 
         with cache.batched():
@@ -232,7 +231,7 @@ def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arr
         repo,
         manifest.compile,
         resolve(repo),
-        Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input in PLACED_INPUTS,
+        Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input == PLACED,
                 exact_float=True, warmup=warmup),
         0,
         0,
@@ -262,17 +261,17 @@ def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arr
             checked_modes.add("retain")
         if row["scaled"]:
             checked_modes.add("scale")
-    if ((manifest.input not in PLACED_INPUTS or request.get("tile_reuse") or not requested_modes <= checked_modes)
+    if ((manifest.input != PLACED or request.get("tile_reuse") or not requested_modes <= checked_modes)
             and record.get("dispatch_trial_sha256") != request["trial_sha256"]):
         raise ValueError("driver did not acknowledge the requested selection in compile.json")
     trace = {}
     if request.get("trace_weights"):
         from merlin.contracts import load_design
 
-        if manifest.input not in PLACED_INPUTS:
+        if manifest.input != PLACED:
             raise ValueError("weight-load tracing requires placed input")
         design = load_design(design_path(manifest.target))
-        units = module.attributes.get(UNITS, module.attributes.get("merlin_iface.units"))
+        units = module.attributes[UNITS]
         if design.sha256 != units.data[manifest.target].data:
             raise ValueError("trace ISA differs from the placed design")
         original = Path(request["prepared"])

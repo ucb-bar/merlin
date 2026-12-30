@@ -19,7 +19,6 @@ from merlin.oot.repository.manifest import (
     DEVICE_IMAGE,
     FLAVORS,
     PLACED,
-    PLACED_INPUTS,
     SHARED_COMMANDS,
     INPUT,
     INPUTS,
@@ -85,14 +84,14 @@ def manifest_for(
         "target_pipeline": TARGET_PIPELINE,
         "compiler": compiler,
     }
-    if input in PLACED_INPUTS:
+    if input == PLACED:
         raw["accepts"] = ["dispatch"]
     if output != OUTPUT:
         raw["output"] = output
     if base is not None:
         unit = unit or f"{target}_unit"
         # The base must handle what the extension leaves.
-        raw["accepts"] = ["dispatch", "dispatch_bias"] if input in PLACED_INPUTS else ["matmul", "matmul_bias"]
+        raw["accepts"] = ["dispatch", "dispatch_bias"] if input == PLACED else ["matmul", "matmul_bias"]
         raw["extends"] = base
         raw["units"] = [{"name": unit, "summary": "TODO: the hardware unit this SoC adds"}]
         raw["operations"] = [
@@ -128,7 +127,6 @@ def create(
     dispatch_schedules: tuple[str, ...] = (),
     author_lowering: bool = False,
     host_compilation: str | None = None,
-    outlined_dispatches: bool = False,
     tile_mappings: tuple[str, ...] | None = None,
     exclude_hw_ctrl: bool | None = None,
     split_pipeline: bool = False,
@@ -141,7 +139,7 @@ def create(
     Pass ``levels=None`` to declare only levels generated from ``design``. With
     explicit levels, any level without generated definitions is a starter stub.
     Pass ``author_lowering=True`` to leave all conversion entry points unimplemented.
-    Fresh xDSL interface compilers use the common host lowering unless explicitly overridden.
+    Fresh xDSL placed-input compilers use the common host lowering unless explicitly overridden.
     Pass ``tile_mappings`` to admit only a backend-supported subset of the design's
     legal tile mappings. The dialect still describes the design's full vocabulary.
     Select ``output="device_image"`` to end the chain at the target ISA and
@@ -158,19 +156,19 @@ def create(
         raise ValueError(f"flavor {flavor!r} is not one of {FLAVORS}")
     if input not in INPUTS:
         raise ValueError(f"input {input!r} is not one of {INPUTS}")
-    if split_pipeline and input not in PLACED_INPUTS:
+    if split_pipeline and input != PLACED:
         raise ValueError("a shared pipeline and placement policy require placed input")
     if dest.exists() and any(dest.iterdir()):
         raise FileExistsError(f"{dest} is not empty")
     if levels is None and design is None:
         raise ValueError("automatic dialect levels require a design")
     if levels and "commands" in levels:
-        host_compilation, outlined_dispatches = "merlin", True
+        host_compilation = "merlin"
     if output_tile_only and (not levels or "commands" not in levels or design is None or author_lowering or base):
         raise ValueError("output_tile_only requires a standalone, generated commands compiler")
     if author_lowering and base is not None:
         raise ValueError("author-lowering scaffolds cannot inherit a compiler")
-    if output == DEVICE_IMAGE and (input not in PLACED_INPUTS or base is not None or flavor != "xdsl"):
+    if output == DEVICE_IMAGE and (input != PLACED or base is not None or flavor != "xdsl"):
         raise ValueError("the device image scaffold requires a standalone xDSL compiler with placed input")
     generated = {}
     schemes = SCHEMES
@@ -205,16 +203,14 @@ def create(
         raw["accepts"] = list(accepts)
     if host_compilation is None:
         host_compilation = ("merlin" if output == OUTPUT and author_lowering
-                            and input in PLACED_INPUTS and flavor == "xdsl" else "backend")
+                            and input == PLACED and flavor == "xdsl" else "backend")
     if host_compilation != "backend":
         if flavor != "xdsl":
             raise ValueError("the generated host graph driver requires xDSL")
         raw["host_compilation"] = host_compilation
     if dispatch_schedules:
         raw["dispatch_schedules"] = list(dispatch_schedules)
-    if outlined_dispatches:
-        raw["outlined_dispatches"] = True
-    if input in PLACED_INPUTS and "dialect/tile/tile.py" in generated:
+    if input == PLACED and "dialect/tile/tile.py" in generated:
         mappings = legal_tile_mappings(spec, exclude_hw_ctrl=exclude_hw_ctrl)
         if tile_mappings is not None:
             if (not tile_mappings or len(set(tile_mappings)) != len(tile_mappings)
@@ -234,14 +230,14 @@ def create(
                 generated.update(_tile_import(spec, mappings, raw_dispatch))
     elif tile_mappings is not None:
         raise ValueError("tile_mappings requires a generated tile dialect and placed compiler input")
-    if design is not None and author_lowering and raw.get("outlined_dispatches", input == PLACED):
+    if design is not None and author_lowering and input == PLACED:
         from .forms import legal_regions
 
         if rows := legal_regions(spec):
             raw["accepts"].append("dispatch_region")
             raw["region_mappings"] = rows
     if "commands" in levels:
-        if design is None or levels != ["commands", "isa"] or input not in PLACED_INPUTS or output != OUTPUT:
+        if design is None or levels != ["commands", "isa"] or input != PLACED or output != OUTPUT:
             raise ValueError("the commands level comes with a design, placed input and the levels commands, isa")
         if not author_lowering:
             from merlin.compiler.lower.device_commands import admit, admit_form
@@ -290,7 +286,7 @@ def create(
             "the ABI object, and the encoding metadata, which `tools/_image.py` describes. The generated driver "
             "writes `program.bin` and its receipt. Provide the execution adapter in `runtime/device-image.json`.\n"
         )
-    if manifest.outlined_dispatches:
+    if manifest.input == PLACED:
         files["README.md"] += (
             "\n## Placed input\n\n"
             "The host calls private tensor functions marked with `merlin.placement`. "
@@ -311,7 +307,7 @@ def create(
             "\nGenerate the mathematical witnesses and replay tests with "
             "`merlin design capsules SPEC --oot .`. The index is written to `tests/capsules/README.md`.\n"
         )
-    if input in PLACED_INPUTS:
+    if input == PLACED:
         plan = deepcopy(PLAN)
         if raw.get("dispatch_schedules"):  # a gathered product would copy every window on the host first
             plan["placement"]["automatic"]["fusion"] = {"prefer": list(raw["dispatch_schedules"])}
@@ -542,7 +538,7 @@ Accept a form only once the lowering and its numerical witnesses are ready.
 On prepared input, read the dispatch_search member of MERLIN_DISPATCH_CANDIDATES.
 It lists local exact covers, representative comparison classes, SSA boundaries, and
 readout refusals. The device-first queue prefers more covered device operations
-and then fewer dispatches. Recheck discovery after changing the input. For interface input,
+and then fewer dispatches. Recheck discovery after changing the input. For placed input,
 merlin lower --auto-dispatch writes dispatch-search.json and a replayable selected-plan.json.
 Use --dispatch-runner to measure alternative placements on a whole program.
 
@@ -654,11 +650,11 @@ def _readme(raw: dict, *, split_pipeline=False) -> str:
     levels = "\n".join(f"| `{d['level']}` | `{d['name']}` | {d['summary']} |" for d in raw["dialects"])
     chain = " -> ".join([INPUT, *(d["level"] for d in raw["dialects"]), raw.get("output", OUTPUT)])
     fusion = ""
-    if raw["input"] in PLACED_INPUTS:
+    if raw["input"] == PLACED:
         fusion = (
             " Merlin reads the shared pass order from `global-opt/pipeline.json` and the placement policy from"
             " `global-opt/fusion/policy.json`." if split_pipeline else
-            " Merlin reads transform and fusion selections from `global-opt/plan.json` for this interface input."
+            " Merlin reads transform and fusion selections from `global-opt/plan.json` for this placed input."
         )
     virtual = ""
     if raw.get("tile_mappings") and "extends" not in raw and raw["dialects"][0]["level"] == "tile":
@@ -1018,17 +1014,10 @@ from xdsl.ir import Dialect
         last = c.target == OUTPUT
         host = '''
 
-def host_graph(source: str, device_llvm: str) -> str | tuple[str, dict[str, str]]:
-    """Return host MLIR, optionally with the checked dispatch bindings."""
-    raise NotImplementedError("provide the host graph with typed device calls")
-''' if last and manifest.host_compilation == "merlin" else ""
-        if host and manifest.outlined_dispatches:
-            host = '''
-
 def device_symbols(context: dict) -> dict[str, str]:
     """Return the names defined by convert. Inputs precede outputs in the device ABI."""
     return {str(row["index"]): f"device_{row['index']}" for row in context["dispatches"]}
-'''
+''' if last and manifest.host_compilation == "merlin" else ""
         codegen = (" Return final LLVM dialect defining the device routines."
                    if host else CODEGEN) if last else ""
         if manifest.output == DEVICE_IMAGE and c == manifest.conversions[-1]:

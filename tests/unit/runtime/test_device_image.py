@@ -22,8 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def compiled(tmp_path):
     design = load_design(ROOT / "examples/designs/gemmini/spec")
     interface = tmp_path / "interface.mlir"
-    interface.write_text(f'''module attributes {{merlin_iface.program = "forward",
-        merlin_iface.units = {{gemmini = "{design.sha256}"}}}} {{
+    interface.write_text(f'''module attributes {{merlin.units = {{gemmini = "{design.sha256}"}}}} {{
       func.func @forward(%x: tensor<1xi8>) -> tensor<1xi8> {{
         func.return %x : tensor<1xi8>
       }}

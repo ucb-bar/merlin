@@ -10,7 +10,7 @@ from merlin.oot.repository.study_tests import publish_study_tests
 
 def test_preparation_index_uses_the_lowering_target_and_relative_paths(tmp_path):
     repository = tmp_path / "oot/chip"
-    create(repository, target="chip", flavor="xdsl", levels=["tile", "isa"], input="merlin_iface")
+    create(repository, target="chip", flavor="xdsl", levels=["tile", "isa"], input="merlin.placed")
     rtl = tmp_path / "rtl/chip"
     rtl.mkdir(parents=True)
     (rtl / "facts.json").write_text("{}")
@@ -61,7 +61,7 @@ def test_preparation_index_uses_the_lowering_target_and_relative_paths(tmp_path)
 
 def test_study_gate_indexes_source_and_requires_pinned_target(tmp_path):
     repository = tmp_path / "chip"
-    create(repository, target="chip", flavor="xdsl", levels=["tile", "isa"], input="merlin_iface")
+    create(repository, target="chip", flavor="xdsl", levels=["tile", "isa"], input="merlin.placed")
     declaration = tmp_path / "program.py"
     declaration.write_text("def forward(x):\n    return x\n")
     functional = tmp_path / "functional.json"

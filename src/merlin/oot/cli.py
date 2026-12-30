@@ -211,10 +211,10 @@ def _compile(args) -> int:
     try:
         repo = _repo(args)
         from merlin.contracts import load_design
-        from merlin.oot.repository.manifest import PLACED_INPUTS, SHARED_COMMANDS, load
+        from merlin.oot.repository.manifest import PLACED, SHARED_COMMANDS, load
 
         manifest = load(repo)
-        placed = args.input if manifest.input in PLACED_INPUTS else None
+        placed = args.input if manifest.input == PLACED else None
         options = dict(timeout_s=args.timeout, sandbox=args.sandbox, bundle=args.bundle, context=args.context,
                        design=args.design)
         if analyze and any(d.name == SHARED_COMMANDS for d in manifest.dialects):
@@ -321,7 +321,7 @@ def _prove_raw_tile(args) -> int:
             out = args.out.resolve()
             out.mkdir(parents=True, exist_ok=False)
         source = out / "interface.mlir"
-        expected = proof_input(design, outlined=manifest.outlined_dispatches)
+        expected = proof_input(design)
         source.write_text(expected)
         build = out / "compile"
         scratch = TemporaryDirectory(prefix="merlin-raw-tile-") if args.sandbox else nullcontext(str(out))
@@ -1144,8 +1144,8 @@ def _new(args) -> int:
             base=args.extends, base_commit=args.base_commit, unit=args.unit, design=args.design,
             input=args.input,
             accepts=tuple(args.accepts),
-            author_lowering=args.author_lowering, outlined_dispatches=args.outlined_dispatches,
-            split_pipeline=args.split_pipeline, output=args.output, library_passes=True,
+            author_lowering=args.author_lowering, split_pipeline=args.split_pipeline, output=args.output,
+            library_passes=True,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -1634,7 +1634,6 @@ def register(commands) -> None:
     new.add_argument("--design", type=Path, help="generate the ISA and supported tile operations from these design views")
     new.add_argument("--input", choices=INPUTS, default=PREPARED, help="what Merlin hands the compiler")
     new.add_argument("--author-lowering", action="store_true", help="leave every target conversion for the author")
-    new.add_argument("--outlined-dispatches", action="store_true", help="accept placed standard MLIR functions")
     new.add_argument("--accepts", action="append", default=[], metavar="FORM",
                      help="declare a supported dispatch form (repeatable; defaults depend on the scaffold)")
     new.add_argument("--output", choices=(OUTPUT, DEVICE_IMAGE), default=OUTPUT,

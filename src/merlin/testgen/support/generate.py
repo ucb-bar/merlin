@@ -307,8 +307,7 @@ def _family_interface(root, design, converted, wanted, index, row, backend):
             "programs": [{"name": "forward", "dir": "forward", "census": census(converted.module), **entry}],
         })
         options = backend.options(row) if backend else {}
-        result, = lower(open_bundle(bundle), [design], check_level="none",
-                        outlined=backend is None or backend.compiler.outlined_dispatches, **options)
+        result, = lower(open_bundle(bundle), [design], check_level="none", **options)
     return result
 
 

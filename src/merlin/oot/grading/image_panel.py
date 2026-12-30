@@ -202,11 +202,9 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
             with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
                 work = Path(scratch)
                 source = work / "input.mlir"
-                if manifest.outlined_dispatches:
-                    placed = outlined.adapt_tile_panel(ir.parse(interface.read_text()), design)
-                    source.write_text(ir.print_generic(placed))
-                else:
-                    source.write_bytes(interface.read_bytes())
+                placed = ir.parse(interface.read_text())
+                outlined.verify(placed, [design])
+                source.write_text(ir.print_generic(placed))
                 settings = work / "context.json"
                 write_pretty_json(settings, context)
                 built = work / "build" / "compiled"

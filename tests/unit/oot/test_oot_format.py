@@ -28,13 +28,13 @@ def test_partial_elementwise_support_agrees_at_discovery_and_dispatch():
     design = DESIGNS / "gemmini/spec"
     implemented, other = load_design(design).software["elementwise_mappings"]
     raw = scaffold.manifest_for("gemmini", "xdsl", ["isa"], input="merlin.placed")
-    raw.update(outlined_dispatches=True, accepts=["dispatch_elementwise"], elementwise_mappings=[implemented])
+    raw.update(accepts=["dispatch_elementwise"], elementwise_mappings=[implemented])
     manifest = parse(raw)
     assert hooks.check_families(manifest, design) == ([], [])
     for name in (implemented, other):
         region = dict(mapping=name, parameters={"elementwise": {}})
         assert forms.supports_region(manifest, region) == (name == implemented)
-        row = dict(form="dispatch_elementwise", mapping=name, body="outlined")
+        row = dict(form="dispatch_elementwise", mapping=name)
         assert hooks.refused_forms(manifest, [row]) == ([] if name == implemented else [row])
 
     options = dict(kinds=manifest.accepts, manifest=manifest, design=design, unit=manifest.target)
@@ -124,7 +124,7 @@ def test_automatic_levels_follow_the_selected_design(tmp_path, target, mapping):
     repo = tmp_path / target
     design = DESIGNS / target / "spec"
     assert main(["new", str(repo), "--target", target, "--flavor", "xdsl", "--levels", "auto",
-                 "--design", str(design), "--input", "merlin_iface"]) == 0
+                 "--design", str(design), "--input", "merlin.placed"]) == 0
 
     report = layout.check(repo, design=design)
     assert report.ok, report.findings

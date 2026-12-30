@@ -16,7 +16,7 @@ class Admission:
     @classmethod
     def read(cls, repo, design, recipe):
         compiler = manifest.load(repo)
-        if compiler.target != design.name or compiler.input not in hooks.PLACED_INPUTS:
+        if compiler.target != design.name or compiler.input != manifest.PLACED:
             raise ValueError(f"expected a placed-input compiler for {design.name}")
         controls = hooks.load(repo, compiler)
         problems = [f"{code}: {message}" for code, message in controls.problems]
@@ -48,8 +48,7 @@ class Admission:
                 excluded.append(form)
             return False
 
-        return {"plan": self.plan, "tile_mappings": self.compiler.tile_mappings,
-                "structured": self.compiler.structured_dispatches, "supports_region": supports}
+        return {"plan": self.plan, "tile_mappings": self.compiler.tile_mappings, "supports_region": supports}
 
     def check(self, rows):
         refused = hooks.refused_forms(self.compiler, rows)
@@ -66,8 +65,6 @@ def _lane_refusals(design, mapping_name, path):
     from merlin.compiler.interface import InterfaceError
     from merlin.compiler.interface.elementwise import complete, mapping, recognize
 
-    if not path.is_file():
-        return "compiler uses an inline interface without a saved lane discovery stage"
     function = ir.entry_function(ir.parse(path.read_text()))
     positions = {op: i for i, op in enumerate(function.body.block.ops)}
     messages = []

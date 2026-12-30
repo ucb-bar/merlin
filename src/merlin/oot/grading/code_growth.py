@@ -25,7 +25,7 @@ from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.grading.probe import PROGRAMS, Program, _run
 from merlin.oot.repository import forms
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import load
+from merlin.oot.repository.manifest import PLACED, load
 from merlin.runtime.abi import signature
 
 TILES = 8, 32
@@ -43,9 +43,8 @@ def computations(design, manifest, path: Path | None = None) -> dict:
                 text = PROGRAMS[kind](side, side, side)
             else:
                 batch = {"batch": 2} if "batched" in forms.parse_form(kind) else {}
-                text = (forms.placed_program(kind, side, side, side, design=design, **batch) if manifest.outlined_dispatches
-                        else forms.program(kind, side, side, side, unit=design.name, **batch))
-            return Program("forward", text, {}, kind, design=path, interface=manifest.outlined_dispatches)
+                text = forms.placed_program(kind, side, side, side, design=design, **batch)
+            return Program("forward", text, {}, kind, design=path, interface=manifest.input == PLACED)
         return program
 
     def region(mapping):

@@ -14,14 +14,14 @@ from oot_fixtures import fill
 
 from merlin.oot.grading import probe
 from merlin.oot.repository import forms, hooks, layout, scaffold
-from merlin.oot.repository.manifest import IFACE, ManifestError, load, parse
+from merlin.oot.repository.manifest import PLACED, ManifestError, load, parse
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = ROOT / "tests" / "fixtures" / "frontend"
 DESIGNS = ROOT / "examples" / "designs"
 
-# The fixture compiler's first conversion, reading shapes from a merlin_iface signature.
-IFACE_INPUT = """PASS = "convert-input-to-gemmini-tile"  # produces gemmini_tile
+# The fixture compiler's first conversion, reading shapes from the signature of the placed program's entry.
+PLACED_INPUT = """PASS = "convert-input-to-gemmini-tile"  # produces gemmini_tile
 
 
 def convert(text: str) -> str:
@@ -48,10 +48,10 @@ def _codes(repo: Path, **options) -> dict[str, list[str]]:
     return found
 
 
-def _iface_compiler(repo: Path, accepts=("dispatch", "dispatch_bias_relu_scale")) -> Path:
-    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"], input=IFACE)
+def _placed_compiler(repo: Path, accepts=("dispatch", "dispatch_bias_relu_scale")) -> Path:
+    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"], input=PLACED)
     fill(repo)
-    (repo / "conversion" / "input_to_tile" / "__init__.py").write_text(IFACE_INPUT)
+    (repo / "conversion" / "input_to_tile" / "__init__.py").write_text(PLACED_INPUT)
     _edit(repo / "merlin-oot.json", lambda m: m.update(accepts=list(accepts)))
     return repo
 
@@ -70,14 +70,16 @@ def test_form_names_follow_one_grammar():
 @pytest.mark.parametrize("form", ["dispatch", "dispatch_bias", "dispatch_relu_scale", "dispatch_bias_relu_scale",
                                   "dispatch_batched_bias_scale", "dispatch_shared", "dispatch_batched_shared",
                                   "dispatch_shared_scale", "dispatch_shared_relu_scale"])
-def test_drawn_programs_are_v1_and_mean_their_form(form):
+def test_drawn_programs_are_placed_and_mean_their_form(form):
     from merlin.compiler.frontend import ir
-    from merlin.compiler.interface import verify
+    from merlin.compiler.placement.outlined import verify
+    from merlin.contracts import load_design
     from merlin.oot.grading.run import inputs_for, signature
 
     shape, extra = forms.draw_shape(random.Random(form), form, 12)
-    text = forms.program(form, shape["m"], shape["k"], shape["n"], unit="gemmini", **extra)
-    verify(ir.parse(text))
+    design = load_design(DESIGNS / "gemmini" / "spec")
+    text = forms.placed_program(form, shape["m"], shape["k"], shape["n"], design=design, **extra)
+    verify(ir.parse(text), [design])
     assert [row["form"] for row in forms.forms_of(text)] == [form]
     params = signature(text)
     arguments = inputs_for(params, 7, 0)
@@ -100,14 +102,14 @@ def test_drawn_programs_are_v1_and_mean_their_form(form):
 # ---- the manifest -----------------------------------------------------------------------------------
 
 
-GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=IFACE)
+GOOD = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=PLACED)
 
 
 @pytest.mark.parametrize(("change", "message"), [
     (lambda m: m.update(accepts=["matmul"]), "not a dispatch form"),
     (lambda m: m.update(accepts=["dispatch_shared_bias"]), "shared bias"),
     (lambda m: m.update(dispatch_schedules=["unknown"]), "dispatch_schedules"),
-    (lambda m: m.update(structured_dispatches="true"), "structured_dispatches"),
+    (lambda m: m.update(input="merlin_iface"), "declare 'merlin.placed'"),
     (lambda m: m.update(accepts=[]), "non-empty"),
     (lambda m: m.update(input="merlin.prepared", accepts=["dispatch"]), "program classes"),
     (lambda m: m.update(fusion={"x": 1}), "unknown keys"),
@@ -122,10 +124,10 @@ def test_manifests_outside_the_hook_contract_are_refused(change, message):
         parse(raw)
 
 
-def test_an_interface_manifest_defaults_to_the_bare_dispatch():
+def test_a_placed_manifest_defaults_to_the_bare_dispatch():
     raw = copy.deepcopy(GOOD)
     del raw["accepts"]
-    assert parse(raw).accepts == ("dispatch",) and parse(GOOD).input == IFACE
+    assert parse(raw).accepts == ("dispatch",) and parse(GOOD).input == PLACED
 
 
 def test_probe_applies_the_candidate_plan_to_prepared_families(tmp_path, monkeypatch):
@@ -133,7 +135,7 @@ def test_probe_applies_the_candidate_plan_to_prepared_families(tmp_path, monkeyp
 
     monkeypatch.setenv("MERLIN_EXECUTION_RECEIPTS", str(tmp_path / "private"))
     monkeypatch.setenv("MERLIN_PHASE_LOG", str(tmp_path / "phase-usage.jsonl"))
-    repo = _iface_compiler(tmp_path / "r", accepts=("dispatch",))
+    repo = _placed_compiler(tmp_path / "r", accepts=("dispatch",))
     plan = repo / hooks.PLAN
     captures = []
 
@@ -179,14 +181,14 @@ def test_design_schemes_admit_explicit_epilogues_and_per_channel_weights():
 
 
 @pytest.mark.parametrize("flavor", ["xdsl", "cpp"])
-@pytest.mark.parametrize("source", ["merlin.prepared", IFACE])
+@pytest.mark.parametrize("source", ["merlin.prepared", PLACED])
 def test_a_scaffold_has_every_hook_and_they_are_valid(tmp_path, flavor, source):
     repo = tmp_path / "r"
     scaffold.create(repo, target="gemmini", flavor=flavor, levels=["tile", "isa"], input=source)
     assert set(_codes(repo)) == {"dialect"}  # only the unwritten dialects
     loaded = hooks.load(repo, load(repo))
     assert not loaded.problems and loaded.schemes and loaded.knob_values() == {}
-    assert (loaded.plan is not None) == (source == IFACE)
+    assert (loaded.plan is not None) == (source == PLACED)
     assert "{context}" in load(repo).compile
 
 
@@ -219,7 +221,7 @@ def test_a_scaffold_has_every_hook_and_they_are_valid(tmp_path, flavor, source):
     ("global-opt/plan.json", lambda p: p["placement"].update(units=["rvv"]), "plan", "does not have"),
 ])
 def test_invalid_hooks_are_errors(tmp_path, path, change, code, message):
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     assert layout.check(repo).ok
     _edit(repo / path, change)
     found = _codes(repo)
@@ -227,7 +229,7 @@ def test_invalid_hooks_are_errors(tmp_path, path, change, code, message):
 
 
 def test_missing_hooks_are_errors_and_an_unused_plan_is_a_warning(tmp_path):
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     for rel in (hooks.PLAN, hooks.SCHEMES, hooks.KNOBS):
         (repo / rel).unlink()
     assert {"plan", "quantization", "knobs"} <= set(_codes(repo))
@@ -241,12 +243,12 @@ def test_missing_hooks_are_errors_and_an_unused_plan_is_a_warning(tmp_path):
 
 def test_separate_pipeline_and_policy_use_the_same_compile_contract(tmp_path):
     repo = tmp_path / "r"
-    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"], input=IFACE,
+    scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"], input=PLACED,
                     split_pipeline=True)
     manifest = load(repo)
     actual = hooks.load(repo, manifest)
     assert actual.problems == []
-    combined = _iface_compiler(tmp_path / "combined")
+    combined = _placed_compiler(tmp_path / "combined")
     assert actual.plan == hooks.load(combined, load(combined)).plan
 
     _write(repo / hooks.PLAN, {"schema": "merlin.plan"})
@@ -259,7 +261,7 @@ def test_separate_pipeline_and_policy_use_the_same_compile_contract(tmp_path):
 def test_native_image_stops_at_the_target_isa(tmp_path):
     from merlin.oot.repository.composition import resolve
 
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     path = repo / "merlin-oot.json"
     raw = json.loads(path.read_text())
     raw["output"] = "device_image"
@@ -286,7 +288,7 @@ def _without_compute_bindings(tmp_path) -> Path:
 
 
 def test_families_are_checked_against_the_design_traits(tmp_path):
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     _edit(repo / "merlin-oot.json", lambda m: m.update(families=["systolic"]))
     assert layout.check(repo, design=DESIGNS / "gemmini" / "spec").ok
     # The traits admit the floating-point design; the family's integer formats do not.
@@ -305,7 +307,7 @@ def test_families_are_checked_against_the_design_traits(tmp_path):
 
 
 def test_the_record_reports_passes_after_their_dialects_and_the_knobs_handed_over(tmp_path):
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     for name, dialect in (("first", "tile"), ("second", "isa")):
         (repo / "dialect/transforms/passes" / f"{name}.py").write_text(
             f"def run(text):\n    assert 'gemmini_{dialect}.' in text\n    return text\n")
@@ -335,6 +337,7 @@ def test_the_record_reports_passes_after_their_dialects_and_the_knobs_handed_ove
 def test_oot_pipeline_runs_named_transform_on_native_payload(tmp_path):
     from merlin.common.digest import sha256_file
     from merlin.compiler.frontend import ir
+    from merlin.contracts import load_design
     from merlin.infra.toolchains import ToolNotFound
     from merlin.runtime.artifact import llvm_tool
 
@@ -342,7 +345,7 @@ def test_oot_pipeline_runs_named_transform_on_native_payload(tmp_path):
         llvm_tool("mlir-opt")
     except ToolNotFound as exc:
         pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {exc}")
-    repo = _iface_compiler(tmp_path / "oot with spaces")
+    repo = _placed_compiler(tmp_path / "oot with spaces")
     path = repo / "conversion/input_to_tile/__init__.py"
     path.write_text(r"""
 def convert(text):
@@ -381,7 +384,7 @@ module attributes {transform.with_named_sequence} {
     ]))
     assert layout.check(repo).ok
     source = tmp_path / "placed.mlir"
-    source.write_text(forms.program("dispatch", 12, 16, 12, unit="gemmini"))
+    source.write_text(forms.placed_program("dispatch", 12, 16, 12, design=load_design(DESIGNS / "gemmini" / "spec")))
     out = tmp_path / "compiled"
     probe.compile(repo, source, out)
     record = json.loads((out / "compile.json").read_text())
@@ -405,7 +408,7 @@ def test_generated_device_image_driver_publishes_native_bytes_and_the_abi(tmp_pa
     design = load_design(design_path)
     repo = tmp_path / "atlas-oot"
     scaffold.create(repo, target="atlas", flavor="xdsl", levels=["isa"], design=design_path,
-                    input=IFACE, output="device_image", author_lowering=True, split_pipeline=True)
+                    input=PLACED, output="device_image", author_lowering=True, split_pipeline=True)
     assert layout.check(repo, design=design_path).ok
     assert not (repo / "conversion/isa_to_llvm").exists()
     driver = repo / "tools/compile.py"
@@ -424,8 +427,7 @@ def emit_image(machine, context):
     }
 """)
     source = tmp_path / "input.mlir"
-    source.write_text(f"""module attributes {{merlin_iface.program = "forward",
-        merlin_iface.units = {{atlas = "{design.sha256}"}}}} {{
+    source.write_text(f"""module attributes {{merlin.units = {{atlas = "{design.sha256}"}}}} {{
       func.func @forward(%x: tensor<1xi8>) -> tensor<1xi8> {{
         func.return %x : tensor<1xi8>
       }}
@@ -440,8 +442,10 @@ def emit_image(machine, context):
     conversion.write_text(conversion.read_text().replace('"word_count": 1', '"word_count": 20'))
     with raises(RuntimeError, contains="word count differs"):
         probe.compile(repo, source, tmp_path / "invalid", design=design_path)
-    with raises(RuntimeError, contains="no design_digests of atlas"):
-        probe.compile(repo, source, tmp_path / "no-design")
+    context = tmp_path / "context.json"
+    _write(context, {"schema": hooks.CONTEXT_SCHEMA})
+    values = {"input": str(source), "out": str(tmp_path / "no-design"), "context": str(context)}
+    assert "no design_digests of atlas" in probe._run(load(repo).compile, repo, values, 60)
 
 
 def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):
@@ -452,7 +456,7 @@ def test_prepared_and_cached_compilation_join_the_two_pass_records(tmp_path):
     from merlin.oot.grading.input import compile_case
     from merlin.oot.repository.composition import resolve
 
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     design_path = DESIGNS / "gemmini" / "spec"
     spec = load_design(design_path)
     transform = "layout.propagate"
@@ -520,7 +524,7 @@ def test_a_copy_of_a_family_entry_is_declared_with_its_checker_pinned(tmp_path):
     from merlin.library import catalog, entry_sources
     from merlin.oot.repository.composition import resolve
 
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     (repo / "dialect/transforms/passes/elide.py").write_text("def run(text):\n    return text\n")
     entry = catalog()["config.elide"]
     (module, sha256), = entry_sources(entry)[0].items()
@@ -548,12 +552,12 @@ def test_a_copy_of_a_family_entry_is_declared_with_its_checker_pinned(tmp_path):
 
 
 def test_the_context_carries_input_knobs_and_recipe(tmp_path):
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     copy_to = tmp_path / "context.json"
     argv = ("{python}", "-c", "import shutil, sys; shutil.copy(sys.argv[1], sys.argv[2])", "{context}", str(copy_to))
     assert probe._run(argv, repo, {"bundle": str(FIXTURES / "int8")}, 60) == ""
     context = json.loads(copy_to.read_text())
-    assert context["schema"] == hooks.CONTEXT_SCHEMA and context["input"] == IFACE and context["knobs"] == {}
+    assert context["schema"] == hooks.CONTEXT_SCHEMA and context["input"] == PLACED and context["knobs"] == {}
     assert context["quantization"]["recipe"]["schema"] == "quant_recipe"
     assert len(context["quantization"]["sha256"]) == 64
 
@@ -561,20 +565,20 @@ def test_the_context_carries_input_knobs_and_recipe(tmp_path):
 # ---- the probe draws the declared forms -------------------------------------------------------------
 
 
-def test_an_interface_compiler_is_probed_on_every_form_it_accepts(tmp_path):
-    repo = _iface_compiler(tmp_path / "r", accepts=("dispatch", "dispatch_bias_relu_scale", "dispatch_batched"))
+def test_a_placed_input_compiler_is_probed_on_every_form_it_accepts(tmp_path):
+    repo = _placed_compiler(tmp_path / "r", accepts=("dispatch", "dispatch_bias_relu_scale", "dispatch_batched"))
     assert layout.check(repo).ok
     result = probe.probe(repo, count=6, seed=11)
     assert result.passed, result.to_dict()
     assert {p["family"] for p in result.programs} == {"dispatch", "dispatch_bias_relu_scale", "dispatch_batched"}
 
 
-def test_a_final_stage_that_keeps_interface_ops_fails(tmp_path):
-    repo = _iface_compiler(tmp_path / "r")
+def test_a_final_stage_that_keeps_tensor_ops_fails(tmp_path):
+    repo = _placed_compiler(tmp_path / "r")
     last = repo / "conversion" / "isa_to_llvm" / "__init__.py"
-    last.write_text(last.read_text().replace("return '", "return '\"merlin_iface.matmul\"() : () -> ()\\n' + '", 1))
+    last.write_text(last.read_text().replace("return '", "return '\"tensor.empty\"() : () -> ()\\n' + '", 1))
     result = probe.probe(repo, count=1, seed=1)
-    assert not result.passed and "merlin_iface" in result.results[0].detail
+    assert not result.passed and "tensor.*" in result.results[0].detail
 
 
 # ---- quantization: recipes admitted or refused -------------------------------------------------------
@@ -621,7 +625,7 @@ def test_lower_uses_the_repository_plan_and_admits_its_forms(tmp_path):
     from merlin.contracts import load_design
 
     gemmini = load_design(DESIGNS / "gemmini" / "spec")
-    repo = _iface_compiler(tmp_path / "r", accepts=("dispatch",))
+    repo = _placed_compiler(tmp_path / "r", accepts=("dispatch",))
     record = hooks.lower(repo, FIXTURES / "int8", [gemmini], tmp_path / "out")
     assert record["schema"] == hooks.LOWERING_SCHEMA and record["quantization"]["admitted"]
     programs = record["programs"]
@@ -629,7 +633,7 @@ def test_lower_uses_the_repository_plan_and_admits_its_forms(tmp_path):
     for name, row in programs.items():
         text = (tmp_path / "out" / name / "interface.mlir").read_text()
         assert row["refused"] == hooks.admit_forms(("dispatch",), text)
-        assert json.loads((tmp_path / "out" / name / "context.json").read_text())["input"] == IFACE
+        assert json.loads((tmp_path / "out" / name / "context.json").read_text())["input"] == PLACED
     assert record["ok"] == (not any(row["refused"] for row in programs.values()))
     assert json.loads((tmp_path / "out" / "hooks.json").read_text()) == record
     # A repository with no matching form keeps those operations on the host.
@@ -712,7 +716,7 @@ def _splitting_compiler(tmp_path):
     from merlin.contracts import load_design
     from merlin.library import catalog, entry_sources
 
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     (repo / "conversion/input_to_tile/__init__.py").write_text(MOVING)
     split = repo / "dialect/transforms/passes/split.py"
     split.write_text(SPLIT)
@@ -767,7 +771,7 @@ def test_merlin_judges_a_specialized_library_pass_with_its_own_checker(tmp_path)
 
 
 def test_a_pass_can_be_left_out_of_a_repository(tmp_path):
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     for name in ("one", "two"):
         (repo / f"dialect/transforms/passes/{name}.py").write_text("def run(text):\n    return text\n")
     _edit(repo / "dialect/transforms/pipeline.json", lambda row: row.update(
@@ -783,7 +787,7 @@ def test_a_pass_can_be_left_out_of_a_repository(tmp_path):
 
 
 def test_placed_probe_cannot_bypass_the_production_policy(tmp_path, monkeypatch):
-    repo = _iface_compiler(tmp_path / "backend", accepts=("dispatch",))
+    repo = _placed_compiler(tmp_path / "backend", accepts=("dispatch",))
     _edit(repo / hooks.PLAN, lambda plan: plan.update(placement={"sites": {"site0": "host"}}))
     monkeypatch.setenv("MERLIN_REQUIRE_REUSABLE_PLAN", "1")
     result = probe.probe(repo, count=1, seed=11)
@@ -798,9 +802,10 @@ def test_production_policy_rejects_undeclared_selectors(automatic):
 
 def test_library_pass_runs_between_llvm_conversion_and_emission(tmp_path):
     """Run the generated driver and check the exact text handed to the backend."""
+    from merlin.contracts import load_design
     from tests.unit.compiler.target.test_regular_steps import reduction
 
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     conversion = repo / "conversion/isa_to_llvm/__init__.py"
     header = conversion.read_text().splitlines()[0]
     conversion.write_text(f"""{header}
@@ -816,7 +821,7 @@ def emit(text, out):
     ]))
     assert layout.check(repo).ok
     source = tmp_path / "input.mlir"
-    source.write_text(forms.program("dispatch", 12, 16, 12, unit="gemmini"))
+    source.write_text(forms.placed_program("dispatch", 12, 16, 12, design=load_design(DESIGNS / "gemmini/spec")))
     out = tmp_path / "out"
     record = probe.compile(repo, source, out, design=DESIGNS / "gemmini/spec")
     assert record["passes"][-1] == "regular"
@@ -826,7 +831,7 @@ def emit(text, out):
 
 
 def test_pass_packages_compose_in_declared_order_in_driver_and_verifier(tmp_path):
-    repo = _iface_compiler(tmp_path / "r")
+    repo = _placed_compiler(tmp_path / "r")
     pipeline = repo / "dialect/transforms/pipeline.json"
     original = pipeline.read_bytes()
     for name, order in (("finish", 10), ("start", 5)):
@@ -856,7 +861,9 @@ def test_pass_packages_compose_in_declared_order_in_driver_and_verifier(tmp_path
 
 
 def test_local_conversion_rules_decline_and_compose_without_shared_edits(tmp_path):
-    repo = _iface_compiler(tmp_path / "r")
+    from merlin.contracts import load_design
+
+    repo = _placed_compiler(tmp_path / "r")
     conversion = repo / "conversion/input_to_tile"
     original = (conversion / "__init__.py").read_bytes()
     rules = conversion / "rules"
@@ -865,7 +872,7 @@ def test_local_conversion_rules_decline_and_compose_without_shared_edits(tmp_pat
         "def try_convert(text, context):\n    context['scratch'] = 1\n    return None\n"
     )
     source = tmp_path / "input.mlir"
-    source.write_text(forms.program("dispatch", 12, 16, 12, unit="gemmini"))
+    source.write_text(forms.placed_program("dispatch", 12, 16, 12, design=load_design(DESIGNS / "gemmini/spec")))
     fallback = probe.compile(repo, source, tmp_path / "fallback")
     assert "conversion_rules" not in fallback
     (rules / "second.py").write_text(

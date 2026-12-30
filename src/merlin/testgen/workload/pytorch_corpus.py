@@ -166,7 +166,7 @@ def lower_cases(design, destination, bundle, elements=frozenset(), tile_recipe=N
     plan = {"schema": "merlin.plan", "placement": {"units": [design.name]}}
     admitted = load_bundle(bundle)
     results = lower(admitted, [design], plan, check_level="final", keep_stages=True,
-                    elements=elements, tile_recipe=tile_recipe, outlined=True)
+                    elements=elements, tile_recipe=tile_recipe)
     lowered = destination / "lowered"
     for result in results:
         result.record["bundle"] = os.path.relpath(bundle, lowered / result.name)

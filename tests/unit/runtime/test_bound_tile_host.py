@@ -9,7 +9,7 @@ import pytest
 
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
-from merlin.compiler.interface.tiles import SOURCE, TILE, reference_recipe, tile_program
+from merlin.compiler.interface.tiles import reference_recipe
 from merlin.compiler.pipeline import lower_prepared
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile, virtual_tile_signatures
@@ -18,6 +18,7 @@ from merlin.runtime.artifact import llvm_tool
 from merlin.runtime.host_calls import compile_host_graph
 from merlin.runtime.host_phase import HostProfile
 from merlin.verification.reference import evaluate, parse, storage_dtype
+from tests.tile_programs import source_program
 
 
 def tile_inputs(signature):
@@ -65,7 +66,7 @@ def test_verified_tile_host_body_matches_independent_words(tmp_path, target, map
     target_path = Path(__file__).resolve().parents[3] / "examples/designs" / target / "spec"
     design = load_design(target_path)
     signature = virtual_tile_signatures(design)[mapping]
-    source = tile_program(design, mapping, seeded=seeded).replace(TILE, SOURCE)
+    source = source_program(design, mapping, seeded=seeded)
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     lowered = lower_prepared(prepared, [design], {"schema": "merlin.plan", "placement": {"bound_tiles": "host"}},
                              tile_recipe=reference_recipe(design, mapping))

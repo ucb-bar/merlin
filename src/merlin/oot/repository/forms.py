@@ -1,6 +1,6 @@
-"""Dispatch forms: which ``merlin_iface`` dispatches a target compiler says it lowers.
+"""Dispatch forms: which placed dispatches a target compiler says it lowers.
 
-A repository whose input is ``merlin_iface`` lists its forms under ``accepts`` in
+A repository whose input is ``merlin.placed`` lists its forms under ``accepts`` in
 ``merlin-oot.json``. Merlin refuses to hand it a dispatch of any other form
 (:func:`merlin.oot.repository.hooks.admit_forms`), and the probe and ``merlin oot run`` draw
 programs of the listed forms except ``dispatch_move``, which only a backend's own capture
@@ -20,10 +20,10 @@ scales     as ``scale``, with one factor per group of output columns; a direct
 absorbs a whole quantized epilogue. Which form a model's dispatches take is decided
 when Merlin lowers it: legality from the design description, the choice among legal
 alternatives from the repository's plan (``global-opt/plan.json``). A compiler that lists
-``scales`` also receives the ``scale`` form, whose columns all share one factor. The semantics are
-``merlin.compiler.interface`` and ``merlin.verification.interface``.
+``scales`` also receives the ``scale`` form, whose columns all share one factor. A
+dispatch means what its standard MLIR body computes (``merlin.compiler.placement.outlined``).
 
-``dispatch_elementwise`` identifies tensor work that is not a product on the outlined boundary: a
+``dispatch_elementwise`` identifies tensor work that is not a product: a
 strict BF16 lane body, a saturating sum of two byte tensors or a byte maximum pool. It must match
 a declared elementwise mapping.
 ``dispatch_move`` identifies static moves of one element type into tiles of a declared
@@ -41,7 +41,6 @@ from typing import Any
 
 FEATURES = ("batched", "shared", "bias", "relu", "scale", "scales")
 PREFIX = "dispatch"
-DIALECT = "merlin_iface"
 DIRECT_CONVOLUTION = "direct_convolution"
 
 
@@ -192,160 +191,51 @@ def is_form(name: str) -> bool:
     return name.split("_", 1)[0] == PREFIX
 
 
-def _name(op: Any) -> str:
-    return op.op_name.data if op.name == "builtin.unregistered" else op.name
-
-
-def form_of(dispatch: Any) -> str:
-    """The form of one parsed ``merlin_iface.dispatch`` operation."""
-    if "body" in dispatch.attributes:
-        from merlin.compiler.interface.structured import projections
-
-        if "schedule" in dispatch.attributes:
-            return PREFIX
-        products = projections(dispatch)
-        features = {"scale"}
-        if len(products) > 1:
-            features.add("shared")
-        if any(product.relu for product in products):
-            features.add("relu")
-        if any(len(result.type.get_shape()) == 3 for result in dispatch.results):
-            features.add("batched")
-        return form_name(features)
-    body = list(dispatch.regions[0].blocks[0].ops)
-    products = [op for op in body if _name(op) in (f"{DIALECT}.matmul", f"{DIALECT}.conv2d")]
-    commits = [op for op in body if _name(op) == f"{DIALECT}.commit"]
-    features = set()
-    if any(len(op.results[0].type.get_shape()) == 3 for op in products):
-        features.add("batched")
-    if len(products) > 1:
-        features.add("shared")
-    if any(len(op.operands) == 3 for op in products):
-        features.add("bias")
-    for commit in commits:
-        features.update(a.data for a in commit.attributes["epilogue"].data)
-    return form_name(features)
-
-
 def forms_of(text: str, *, dialects=()) -> list[dict[str, Any]]:
     """Forms and admission attributes for every dispatch, in program order."""
     from merlin.compiler.frontend import ir
     from merlin.compiler.placement import outlined
 
     module = ir.parse(text, dialects=dialects)
-    if outlined.UNITS in module.attributes:
-        outlined.verify(module)
-        rows = []
-        for dispatch in outlined.dispatches(module):
-            attrs = dispatch.attributes
-            if dispatch.is_tile:
-                rows.append({"form": "dispatch_tile", "unit": attrs["unit"].data, "sites": [],
-                             "mapping": attrs["mapping"].data, "body": "outlined"})
-                continue
-            if dispatch.is_elementwise or dispatch.is_move or dispatch.is_region:
-                rows.append({"form": f"dispatch_{attrs['kind'].data}", "unit": dispatch.unit,
-                             "sites": list(dispatch.sites), "mapping": dispatch.mapping, "body": "outlined"})
-                continue
-            schedule = attrs.get("schedule")
-            features = set()
-            if schedule is None:
-                products = dispatch.projections()
-                if len(products) > 1:
-                    features.add("shared")
-                if any(product.bias is not None for product in products):
-                    features.add("bias")
-                scaled = {_readout_feature(product.scale) for product in products if product.scale is not None}
-                if scaled:
-                    features.add("scales" if "scales" in scaled else "scale")
-                if any(product.relu for product in products):
-                    features.add("relu")
-                if any(len(result.type.get_shape()) == 3 for result in dispatch.call.results):
-                    features.add("batched")
-            else:
-                readout = dispatch.window_readout()
-                if len(dispatch.call.operands) == 3:
-                    features.add("bias")
-                if readout.scale is not None:
-                    features.add(_readout_feature(readout.scale, window=True, relu=readout.relu))
-                if readout.relu:
-                    features.add("relu")
-            rows.append({"form": form_name(features), "unit": dispatch.unit, "mapping": dispatch.mapping,
-                         "sites": [site.data for site in attrs["sites"]], "body": "outlined",
-                         **({"schedule": schedule.data} if schedule is not None else {})})
-        return rows
+    outlined.verify(module)
     rows = []
-    for op in ir.entry_function(module).body.block.ops:
-        if _name(op) == f"{DIALECT}.tile":
-            rows.append({"form": "dispatch_tile", "sites": [], "unit": op.attributes["unit"].data,
-                         "mapping": op.attributes["mapping"].data})
-        elif _name(op) == f"{DIALECT}.dispatch":
-            rows.append({"form": form_of(op), "sites": [s.data for s in op.attributes["sites"].data],
-                         "unit": op.attributes["unit"].data,
-                         **({"mapping": op.attributes["mapping"].data} if "mapping" in op.attributes else {}),
-                         **({"body": op.attributes["body"].data} if "body" in op.attributes else {}),
-                         **({"schedule": op.attributes["schedule"].data} if "schedule" in op.attributes else {})})
+    for dispatch in outlined.dispatches(module):
+        attrs = dispatch.attributes
+        if dispatch.is_tile:
+            rows.append({"form": "dispatch_tile", "unit": attrs["unit"].data, "sites": [],
+                         "mapping": attrs["mapping"].data})
+            continue
+        if dispatch.is_elementwise or dispatch.is_move or dispatch.is_region:
+            rows.append({"form": f"dispatch_{attrs['kind'].data}", "unit": dispatch.unit,
+                         "sites": list(dispatch.sites), "mapping": dispatch.mapping})
+            continue
+        schedule = attrs.get("schedule")
+        features = set()
+        if schedule is None:
+            products = dispatch.projections()
+            if len(products) > 1:
+                features.add("shared")
+            if any(product.bias is not None for product in products):
+                features.add("bias")
+            scaled = {_readout_feature(product.scale) for product in products if product.scale is not None}
+            if scaled:
+                features.add("scales" if "scales" in scaled else "scale")
+            if any(product.relu for product in products):
+                features.add("relu")
+            if any(len(result.type.get_shape()) == 3 for result in dispatch.call.results):
+                features.add("batched")
+        else:
+            readout = dispatch.window_readout()
+            if len(dispatch.call.operands) == 3:
+                features.add("bias")
+            if readout.scale is not None:
+                features.add(_readout_feature(readout.scale, window=True, relu=readout.relu))
+            if readout.relu:
+                features.add("relu")
+        rows.append({"form": form_name(features), "unit": dispatch.unit, "mapping": dispatch.mapping,
+                     "sites": [site.data for site in attrs["sites"]],
+                     **({"schedule": schedule.data} if schedule is not None else {})})
     return rows
-
-
-def _tensor(shape: tuple[int, ...], element: str) -> str:
-    return f"tensor<{'x'.join(str(d) for d in shape)}x{element}>"
-
-
-def program(form: str, m: int, k: int, n: int, *, unit: str, batch: int = 1, scale: float = 1.0) -> str:
-    """One program in ``merlin_iface`` whose only work is one dispatch of ``form``.
-
-    Arguments are the left operand(s), the right operand and the bias, in that order;
-    the results are the committed values. ``unit`` names the dispatch's unit.
-    """
-    if form in {"dispatch_tile", "dispatch_elementwise", "dispatch_move", "dispatch_region"}:
-        raise FormError("this dispatch form requires an outlined program and an explicit design mapping")
-    features = parse_form(form)
-    if "scales" in features:
-        raise FormError("one factor per output group requires an outlined program")
-    lead = (batch,) if "batched" in features else ()
-    lhs, rhs = _tensor((*lead, m, k), "i8"), _tensor((*lead, k, n), "i8")
-    acc = _tensor((*lead, m, n), "i32")
-    out = _tensor((*lead, m, n), "i8" if "scale" in features else "i32")
-    arguments = [("lhs", lhs)] + ([("lhs2", lhs)] if "shared" in features else []) + [("rhs", rhs)]
-    if "bias" in features:
-        arguments.append(("bias", _tensor((n,), "i32")))
-    results = [out, out] if "shared" in features else [out]
-    epilogue = [f for f in ("relu", "scale") if f in features]
-    attributes = "{epilogue = [" + ", ".join(f'"{e}"' for e in epilogue) + "]"
-    attributes += f", scale = {float(scale)!r} : f32}}" if "scale" in features else "}"
-    inner = {name: f"%{name}_in" for name, _ in arguments}
-    lines = []
-    products = [("lhs", "acc", "committed")] + ([("lhs2", "acc2", "committed2")] if "shared" in features else [])
-    for left, accumulator, committed in products:
-        operands = [inner[left], inner["rhs"]] + ([inner["bias"]] if "bias" in features else [])
-        types = [lhs, rhs] + ([_tensor((n,), "i32")] if "bias" in features else [])
-        lines.append(f'      %{accumulator} = "{DIALECT}.matmul"({", ".join(operands)}) : '
-                     f'({", ".join(types)}) -> {acc}')
-        lines.append(f'      %{committed} = "{DIALECT}.commit"(%{accumulator}) {attributes} : ({acc}) -> {out}')
-    yielded = [c for _, _, c in products]
-    lines.append(f'      "{DIALECT}.yield"({", ".join("%" + c for c in yielded)}) : ({", ".join(results)}) -> ()')
-    names = ", ".join(f"%{name}: {t}" for name, t in arguments)
-    inner_names = ", ".join(f"{inner[name]}: {t}" for name, t in arguments)
-    types = ", ".join(t for _, t in arguments)
-    resident = list(range(len(arguments)))[-2 if "bias" in features else -1:]  # the weights (and bias) are stored
-    result_types = ", ".join(results)
-    results_list = ", ".join(f"%result#{i}" for i in range(len(results))) if len(results) > 1 else "%result"
-    count = f":{len(results)}" if len(results) > 1 else ""
-    body = "\n".join(lines)
-    return f'''"builtin.module"() ({{
-  "func.func"() <{{function_type = ({types}) -> ({result_types}), sym_name = "forward"}}> ({{
-  ^bb0({names}):
-    %result{count} = "{DIALECT}.dispatch"({", ".join("%" + name for name, _ in arguments)}) ({{
-    ^bb0({inner_names}):
-{body}
-    }}) {{unit = "{unit}", mapping = "matmul", sites = ["{form}_0"],
-        resident = array<i64: {", ".join(map(str, resident))}>, resident_results = array<i64>}}
-        : ({types}) -> ({result_types})
-    "func.return"({results_list}) : ({result_types}) -> ()
-  }}) : () -> ()
-}}) {{merlin_iface.program = "forward",
-     merlin_iface.units = {{{unit} = "probe"}}}} : () -> ()
-'''
 
 
 def placed_program(form, m, k, n, *, design, batch=1, scale=1.0):
@@ -421,7 +311,7 @@ def _placed(design, mapping, form, body, resident, **extra):
 
 
 def draw_shape(rng: random.Random, form: str, max_dim: int) -> tuple[dict[str, int], dict[str, Any]]:
-    """A random shape for ``form`` and the keyword arguments :func:`program` needs beyond it."""
+    """A random shape for ``form`` and the keyword arguments :func:`placed_program` needs beyond it."""
     features = parse_form(form)
     m, k, n = (rng.randint(1, max_dim) for _ in range(3))
     shape = {"m": m, "k": k, "n": n}
@@ -435,12 +325,11 @@ def draw_shape(rng: random.Random, form: str, max_dim: int) -> tuple[dict[str, i
 
 
 def evaluate(text: str, arguments: list[Any]) -> list[Any]:
-    """Outputs of a program under the reference interpreter, which runs a dispatch by its definition
-    (``merlin.verification.interface``)."""
+    """Outputs of a placed program under the reference interpreter."""
     from merlin.verification import reference
 
     return reference.evaluate(reference.parse(text), arguments)
 
 
-__all__ = ["FEATURES", "FormError", "accepts_form", "draw_shape", "evaluate", "form_name", "form_of", "forms_of", "is_form",
-           "legal_regions", "parse_form", "program", "region_program"]
+__all__ = ["FEATURES", "FormError", "accepts_form", "draw_shape", "evaluate", "form_name", "forms_of", "is_form",
+           "legal_regions", "parse_form", "placed_program", "region_program"]

@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from tests.assertions import raises
+from tests.tile_programs import source_program
 from xdsl.dialects.arith import ConstantOp
 from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, DictionaryAttr, StringAttr, i1, i64
 from xdsl.dialects.func import FuncOp
@@ -11,7 +12,7 @@ from xdsl.dialects.scf import IfOp, YieldOp
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError, verify
-from merlin.compiler.interface.tiles import PINS, RECIPE_SET, SOURCE, TILE, materialize_tiles, reference_recipe, tile_program
+from merlin.compiler.interface.tiles import PINS, RECIPE_SET, SOURCE, TILE, reference_recipe, tile_program
 from merlin.compiler.pipeline import lower_prepared
 from merlin.compiler.placement import PlacementError, outlined
 from merlin.contracts import load_design
@@ -22,19 +23,21 @@ from merlin.oot.repository.forms import forms_of
 def test_only_bound_source_tiles_can_dispatch():
     design = load_design(Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec")
     mapping = "mxu1_matmul"
-    source = tile_program(design, mapping, seeded=True).replace(TILE, SOURCE)
+    source = source_program(design, mapping, seeded=True)
     module = ir.parse(source)
     op = next(op for op in module.walk() if ir.op_name(op) == SOURCE)
     recipe = {key: op.attributes[key].data for key in ("mapping", "contract_sha256", "design_sha256")}
     with raises(InterfaceError, contains="bound numerical recipe"):
-        materialize_tiles(module, [design], {**recipe, "contract_sha256": "0" * 64})
-    assert materialize_tiles(module, [design], recipe)[0]["mapping"] == mapping
-    assert verify(module, [design]) == {"dispatches": {"atlas": 1}, "contractions": {"atlas": 1}, "host_ops": 0}
+        outlined.materialize_tiles(module, [design], {**recipe, "contract_sha256": "0" * 64})
+    tiles = outlined.materialize_tiles(module, [design], recipe)
+    assert tiles[0]["mapping"] == mapping
+    outlined.stamp(module, {}, tiles)
+    assert outlined.verify(module, [design]) == {"dispatches": {"atlas": 1}, "contractions": {"atlas": 1}, "host_ops": 0}
     assert forms_of(ir.print_generic(module))[0]["form"] == "dispatch_tile"
-    tile = next(op for op in module.walk() if ir.op_name(op) == TILE)
-    tile.attributes["mapping"] = StringAttr("mxu0_matmul")
+    tile, = outlined.dispatches(module)
+    tile.function.attributes[outlined.PLACEMENT] = DictionaryAttr({**tile.attributes, "mapping": StringAttr("mxu0_matmul")})
     with raises(InterfaceError, contains="contract digest"):
-        verify(module, [design])
+        outlined.verify(module, [design])
 
 
 def test_seeding_requires_an_instruction_for_loading_the_partial():

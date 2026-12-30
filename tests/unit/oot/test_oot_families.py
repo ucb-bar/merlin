@@ -165,8 +165,6 @@ def test_layer_tier_counts_only_declared_readouts(monkeypatch):
 
 
 def test_unsatisfiable_pool_probes_stop_with_the_store_error(monkeypatch):
-    from types import SimpleNamespace
-
     from merlin.compiler.interface import InterfaceError
 
     def reject(*args):
@@ -174,8 +172,7 @@ def test_unsatisfiable_pool_probes_stop_with_the_store_error(monkeypatch):
 
     monkeypatch.setattr("merlin.compiler.interface.elementwise.pool_witness", reject)
     with pytest.raises(InterfaceError, match="no sampled pool") as failure:
-        draw(16, 1, kinds=("dispatch_elementwise",), unit="gemmini", design=GEMMINI,
-             manifest=SimpleNamespace(outlined_dispatches=True))
+        draw(16, 1, kinds=("dispatch_elementwise",), unit="gemmini", design=GEMMINI)
     assert str(failure.value.__cause__) == "unavailable store"
 
 
@@ -193,8 +190,7 @@ def test_layers_cover_every_form_the_spec_allows_and_compute_it():
     programs = [replace(p, shape=shape, text=families.layer_program(shape)) for p in drawn
                 for shape in ([p.shape | {"packed": 0}, p.shape | {"packed": 1}] if p.shape["window"] else [p.shape])]
     everything = scaffold.manifest_for("gemmini", "xdsl", ["isa"], input="merlin.placed") | {
-        "accepts": list(scaffold.COMMAND_FORMS), "dispatch_schedules": ["direct_convolution"],
-        "outlined_dispatches": True}
+        "accepts": list(scaffold.COMMAND_FORMS), "dispatch_schedules": ["direct_convolution"]}
     manifest, placed = parse(everything), set()
     for index, program in enumerate(programs):
         arguments = run.inputs_for(run.signature(program.text), 7, index)
@@ -202,7 +198,7 @@ def test_layers_cover_every_form_the_spec_allows_and_compute_it():
         np.testing.assert_array_equal(output, _layer(program.shape, *arguments), err_msg=program.name)
         assert program.shape["exit"] == "raw" or (np.abs(output) < 127).mean() > 0.3, program.name
         lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", program.text), [design],
-                                 scaffold.PLAN, outlined=True,
+                                 scaffold.PLAN,
                                  supports_region=lambda region: forms.supports_region(manifest, region))
         row, = forms.forms_of(lowered.text)
         placed.add((program.shape["window"], program.shape["bias"], program.shape["exit"], program.shape["relu"],

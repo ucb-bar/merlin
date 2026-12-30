@@ -39,7 +39,7 @@ def test_all_window_contracts_after_serialization():
     incomplete = _stage(root, "resnet", "b3060091c036db5e62a96e5896cf16e72542e87f5d38b91c963d9af6e6917423")
     design = load_design("examples/designs/gemmini/spec")
     admitted = manifest.load(repo)
-    phase, = lower(bundle, [design], json.loads(plan_path.read_text()), check_level="final", outlined=True,
+    phase, = lower(bundle, [design], json.loads(plan_path.read_text()), check_level="final",
                    tile_mappings=admitted.tile_mappings, supports_region=lambda r: forms.supports_region(admitted, r))
     final = phase.record["check"]["final"]
     assert final["ok"] and final["outputs_bit_exact"] == [True]

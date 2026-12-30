@@ -24,7 +24,7 @@ from merlin.oot.engines import Job, Outcome, select
 from merlin.oot.grading import forbidden
 from merlin.oot.repository import driver, hooks
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import PLACED_INPUTS, load
+from merlin.oot.repository.manifest import PLACED, load
 from merlin.runtime.toolchain import DEVICE_LIBRARIES, Tools, host_link_inputs
 
 from .abi import signature
@@ -243,9 +243,9 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
     with cpu_pool.slot(label="assemble OOT graph"):
         report = None
         verify_tiles = None
-        if manifest is not None and manifest.input in PLACED_INPUTS:
+        if manifest is not None and manifest.input == PLACED:
             if contract is None:
-                raise ValueError("interface-input compiler requires a design")
+                raise ValueError("a placed-input compiler requires a design")
             report = hooks.lower(repo, admitted.path, [contract], lowered, check_level="none",
                                  elements=authored_elements, dialects=dialects, storage_type=storage_type)
             if not report["ok"]:
@@ -282,18 +282,13 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                 lowering_source = lowering_file.relative_to(out).as_posix()
                 layouts = {row["argument"]: row for row in lowering["normalized"]["weight_layouts"]}
                 context = json.loads((directory / "context.json").read_text())
-                if placed_input and not manifest.outlined_dispatches:
-                    values["context"] = str(directory / "context.json")
             else:
                 module = program.module
             packs = ()
-            if placed_input and manifest.outlined_dispatches:
+            if placed_input:
                 packs = fold_weight_concats(module, admitted.programs[i])
-            text, context_file = _phase_input(
-                module, source,
-                placed_context=context if report is not None and manifest.outlined_dispatches else None,
-                designs=[contract], dialects=dialects,
-            )
+            text, context_file = _phase_input(module, source, placed_context=context, designs=[contract],
+                                              dialects=dialects)
             schedule_sha256 = None
             if context_file is not None:
                 values["context"] = str(context_file)

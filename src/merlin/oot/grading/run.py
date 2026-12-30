@@ -110,7 +110,7 @@ from merlin.oot.grading.probe import (
     kinds_for,
 )
 from merlin.oot.repository.composition import resolve
-from merlin.oot.repository.manifest import PLACED_INPUTS, load
+from merlin.oot.repository.manifest import PLACED, load
 from merlin.runtime import rv64_stack
 from merlin.runtime.abi import Param, prototype, signature
 from merlin.runtime.artifact import link_input
@@ -713,7 +713,7 @@ def _identity(repo: Path, manifest, report: RunReport, tools: Tools, isa: str | 
     caller keeps the programs' files (``keep``: a reused outcome has none).
     """
     build = report.engine_build or {}
-    if (getattr(manifest, "input", None) in PLACED_INPUTS or batch != 1 or not build.get("pinned")
+    if (getattr(manifest, "input", None) == PLACED or batch != 1 or not build.get("pinned")
             or fresh()):
         return None
     from merlin.oot.repository.versions import SNAPSHOT_IGNORE

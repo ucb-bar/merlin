@@ -7,11 +7,12 @@ from xdsl.dialects import arith, builtin, func, scf
 from xdsl.ir import Block
 
 from tests.assertions import raises
+from tests.tile_programs import source_program, source_tile
 
 from merlin.common.digest import sha256_bytes
 from merlin.compiler.frontend import FrontendProgram, ir
 from merlin.compiler.interface.elementwise import witness
-from merlin.compiler.interface.tiles import PINS, SOURCE, TILE, reference_recipe, tile_op, tile_program
+from merlin.compiler.interface.tiles import PINS, reference_recipe, tile_program
 from merlin.compiler.pipeline import lower_prepared
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
@@ -59,7 +60,7 @@ def program():
 
 def test_group_slice_admits_a_bound_tile_member_with_a_repeated_input():
     design = load_design(ATLAS)
-    text = tile_program(design, "mxu1_matmul").replace(TILE, SOURCE)
+    text = source_program(design, "mxu1_matmul")
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
     tile = ir.parse(lower_prepared(FrontendProgram.from_prepared_ir("forward", text), [design], plan,
                                    tile_recipe=reference_recipe(design, "mxu1_matmul")).text)
@@ -86,7 +87,7 @@ def test_group_slice_admits_a_bound_tile_member_with_a_repeated_input():
 @pytest.mark.parametrize(("target", "mapping"), [("gemmini", "matmul"), ("mx_gemmini", "projection")])
 def test_equal_tiles_of_another_design_share_a_definition_and_an_image_slice(target, mapping):
     design = load_design(ATLAS.parents[1] / target / "spec")
-    source = ir.parse(tile_program(design, mapping).replace(TILE, SOURCE))
+    source = ir.parse(source_program(design, mapping))
     entry = ir.entry_function(source)
     first, ret = entry.body.block.ops
     second = first.clone()
@@ -329,13 +330,13 @@ def test_image_graph_refuses_a_dispatch_inside_an_scf_scope():
 
 def test_image_graph_refuses_a_program_with_residency_requests():
     design = load_design(ATLAS)
-    module = ir.parse(tile_program(design, "mxu1_matmul"))
+    module = ir.parse(source_program(design, "mxu1_matmul"))
     block = ir.entry_function(module).body.block
     first, ret = block.ops
-    block.insert_op_before(tile_op(design, "mxu1_matmul", [*block.args, first.results[0]]), ret)
+    block.insert_op_before(source_tile(design, "mxu1_matmul", [*block.args, first.results[0]]), ret)
     ret.operands = [block.last_op.prev_op.results[0]]
     plan = {"schema": "merlin.plan", "placement": {"automatic": {"residency": ["retain_rounded_partial"]}}}
-    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module).replace(TILE, SOURCE))
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
     lowered = lower_prepared(prepared, [design], plan, tile_recipe=reference_recipe(design, "mxu1_matmul"))
     assert lowered.program_schedule.record()["residency_requests"]
     with raises(ValueError, contains="materialized residency"):

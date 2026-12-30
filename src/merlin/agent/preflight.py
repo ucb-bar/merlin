@@ -155,8 +155,7 @@ def publish_dispatch_catalogs(study, supplied, destination):
                     accepts=profile.accepts, dispatch_schedules=profile.dispatch_schedules,
                     exclude_hw_ctrl=exclude_hw_ctrl,
                     author_lowering=True, host_compilation=profile.host_compilation,
-                    outlined_dispatches=profile.outlined_dispatches, split_pipeline=profile.split_pipeline,
-                    output=profile.output)
+                    split_pipeline=profile.split_pipeline, output=profile.output)
     generated = {}
     for variable, (name, source) in sources.items():
         if variable in roles["files"]:
@@ -172,12 +171,12 @@ def _initial_forms(run):
     from merlin.agent.config import excludes_hardware_control
     from merlin.contracts import load_design
     from merlin.oot.grading.input import design_path
-    from merlin.oot.repository.manifest import PLACED_INPUTS
+    from merlin.oot.repository.manifest import PLACED
     from merlin.oot.repository.scaffold import legal_tile_mappings
 
     oot = run["oot"]
     forms = set(oot.get("accepts", ()))
-    if "tile" in oot.get("levels", ()) and oot.get("input") in PLACED_INPUTS:
+    if "tile" in oot.get("levels", ()) and oot.get("input") == PLACED:
         design = load_design(design_path(oot["target"]))
         if legal_tile_mappings(design, exclude_hw_ctrl=excludes_hardware_control(run)):
             forms.add("dispatch_tile")

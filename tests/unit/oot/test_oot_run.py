@@ -86,7 +86,7 @@ def test_a_block_scaled_tile_program_is_drawn_inside_its_reference_domain():
     from types import SimpleNamespace
 
     design = Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini"
-    manifest = SimpleNamespace(tile_mappings=("projection",), outlined_dispatches=True)
+    manifest = SimpleNamespace(tile_mappings=("projection",))
     (program,) = probe.draw(1, 5, kinds=("dispatch_tile",), unit="mx_gemmini", manifest=manifest, design=design)
     inputs = execution.program_inputs(program, execution.signature(program.text), "mx_gemmini", None, 5, 0)
     (expected,) = reference.evaluate(reference.parse(program.text), inputs)

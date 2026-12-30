@@ -18,13 +18,6 @@ def configure(parser) -> None:
                         help="compare with the prepared program after the last phase (default), after every "
                              "transform too, or not at all")
     parser.add_argument("--stages", action="store_true", help="also write intermediate IR, including the input to dispatch search")
-    boundaries = parser.add_mutually_exclusive_group()
-    boundaries.add_argument("--structured-dispatches", action="store_true",
-                            help="emit standard MLIR bodies for supported convolution and scaled projections")
-    boundaries.add_argument("--outlined-dispatches", action="store_true",
-                            help="emit placed functions and calls (the default)")
-    boundaries.add_argument("--interface-dispatches", action="store_true",
-                            help="emit merlin_iface dispatch regions, for a compiler that reads that format")
     parser.add_argument("--auto-dispatch", action="store_true", help="discover representative dispatch comparisons")
     runners = parser.add_mutually_exclusive_group()
     runners.add_argument("--dispatch-runner", type=Path, help="time checked complete programs using this executable")
@@ -55,15 +48,8 @@ def _main(args) -> int:
         runner = DispatchRunner(args.dispatch_runner, **options)
     if args.auto_dispatch or runner is not None:
         plan["placement"].setdefault("automatic", {})
-    outlined = not (args.interface_dispatches or args.structured_dispatches)
-    if args.dispatch_oot is not None and not (args.structured_dispatches or args.outlined_dispatches
-                                               or args.interface_dispatches):
-        from merlin.oot.repository.manifest import load
-
-        outlined = load(args.dispatch_oot).outlined_dispatches
     lowered = lower(args.bundle, [load_design(d) for d in args.design], plan, check_level=args.check,
-                    keep_stages=args.stages, dispatch_runner=runner, structured=args.structured_dispatches,
-                    outlined=outlined)
+                    keep_stages=args.stages, dispatch_runner=runner)
     write(lowered, args.out, plan)
     for result in lowered:
         interface, placement = result.record["interface"], result.record["placement"]

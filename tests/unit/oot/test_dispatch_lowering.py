@@ -5,12 +5,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 from tests.assertions import raises
+from xdsl.dialects.builtin import DictionaryAttr
 
 from merlin.common.digest import canonical_sha256
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
-from merlin.compiler.interface import InterfaceError, verify as verify_interface
+from merlin.compiler.interface import InterfaceError
 from merlin.compiler.pipeline import lower_prepared
+from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.oot.grading import families
 from merlin.oot.grading.input import compile_case
@@ -20,7 +22,7 @@ from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository import hooks, manifest, scaffold
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.dispatch_checks import requirements, verify
-from merlin.oot.repository.forms import forms_of, placed_program, program
+from merlin.oot.repository.forms import forms_of, placed_program
 from merlin.runtime.device_calls import connect
 from merlin.verification import reference
 
@@ -45,18 +47,21 @@ def test_convolution_outline_removes_host_window_materialization():
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan",
             "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    lowered = lower_prepared(prepared, [design], plan, outlined=False)
+    lowered = lower_prepared(prepared, [design], plan)
     module = ir.parse(lowered.text)
-    compute, = [op for op in module.walk() if ir.op_name(op) == "merlin_iface.conv2d"]
-    assert "tensor.concat" not in lowered.text and "tensor.insert_slice" not in lowered.text
-    assert all(len(value.type.get_shape()) == 4 for value in compute.operands)
+    dispatch, = outlined.dispatches(module)
+    host = {op.name for op in ir.entry_function(module).walk()}
+    assert not host & {"tensor.concat", "tensor.insert_slice"}
+    assert all(len(value.type.get_shape()) == 4 for value in dispatch.call.operands)
     inputs = inputs_for(signature(source), 17, 0)
     for actual, expected in zip(reference.evaluate(module, inputs),
                                 reference.evaluate(prepared.module, inputs), strict=True):
         np.testing.assert_array_equal(actual, expected)
-    del compute.attributes["stride"]
+    window = {key: value for key, value in dispatch.attributes["window"].data.items() if key != "stride"}
+    dispatch.function.attributes[outlined.PLACEMENT] = DictionaryAttr(
+        {**dispatch.attributes, "window": DictionaryAttr(window)})
     with raises(InterfaceError, contains="stride"):
-        verify_interface(module)
+        outlined.verify(module)
 
 
 def test_basic_placement_admits_direct_convolution_without_enabling_optional_passes(tmp_path, monkeypatch):
@@ -85,38 +90,33 @@ def test_basic_placement_admits_direct_convolution_without_enabling_optional_pas
         assert "excludes optional shared library passes" in problem
 
 
-@pytest.mark.parametrize("boundary", ["structured", "outlined"])
-def test_structured_window_preserves_values_and_required_commands(boundary):
+def test_placed_window_preserves_values_and_required_commands():
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
     source = families.conv_program({"c": 16, "f": 19, "kernel": 3, "stride": 2, "h": 7, "w": 9})
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan",
             "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    interface = lower_prepared(prepared, [design], plan, outlined=False)
-    structured = lower_prepared(prepared, [design], plan, **{boundary: True})
-    old_contracts, new_contracts = {}, {}
-    assert requirements(interface.text, contracts=old_contracts) == requirements(structured.text, contracts=new_contracts)
-    assert old_contracts == new_contracts
-    module = ir.parse(structured.text)
-    if boundary == "outlined":
-        from merlin.compiler.placement import outlined
-
-        assert "merlin_iface" not in structured.text
-        dispatch, = outlined.dispatches(module)
-        compute, = [op for op in dispatch.block.ops if op.name == "linalg.generic"]
-        verify_boundary = outlined.verify
-        _check_host_bindings(structured.text, design)
-    else:
-        raw = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=manifest.IFACE)
-        raw["dispatch_schedules"] = ["direct_convolution"]
-        refused, = hooks.refused_dispatches(manifest.parse(raw), structured.text)
-        assert refused["body"] == "structured"
-        raw["structured_dispatches"] = True
-        assert not hooks.refused_dispatches(manifest.parse(raw), structured.text)
-        dispatch, = [op for op in module.walk() if ir.op_name(op) == "merlin_iface.dispatch"]
-        compute, = [op for op in dispatch.walk() if op.name == "linalg.generic"]
-        verify_boundary = verify_interface
-    assert "merlin_iface.conv2d" not in structured.text and "tensor.concat" not in structured.text
+    text = lower_prepared(prepared, [design], plan).text
+    contracts = {}
+    (inputs, outputs, schedule, scaled, retained), = requirements(text, contracts=contracts).values()
+    assert [(str(typ), *row) for typ, *row in inputs] == [
+        ("tensor<1x16x7x9xi8>", (0, 2, 3, 1), 0), ("tensor<19x16x3x3xi8>", (2, 3, 1, 0), 1)]
+    assert [(str(typ), *row) for typ, *row in outputs] == [("tensor<20x19xi32>", None, None)]
+    assert (schedule, scaled, retained) == ("direct_convolution", False, False)
+    assert contracts == {0: {
+        "mapping": "matmul", "retained_port": None, "readouts": [{"scale": None, "relu": False}],
+        "window": {"input_shape": (1, 7, 9, 16), "kernel": (3, 3), "stride": (2, 2), "dilation": (1, 1),
+                   "padding": (1, 1, 1, 1)}}}
+    raw = scaffold.manifest_for("gemmini", "xdsl", ["tile", "isa"], input=manifest.PLACED)
+    refused, = hooks.refused_dispatches(manifest.parse(raw), text)
+    assert refused["schedule"] == "direct_convolution"
+    raw["dispatch_schedules"] = ["direct_convolution"]
+    assert not hooks.refused_dispatches(manifest.parse(raw), text)
+    module = ir.parse(text)
+    dispatch, = outlined.dispatches(module)
+    compute, = [op for op in dispatch.block.ops if op.name == "linalg.generic"]
+    _check_host_bindings(text, design)
+    assert "tensor.concat" not in text
     inputs = inputs_for(signature(source), 17, 0)
     for actual, expected in zip(reference.evaluate(module, inputs),
                                 reference.evaluate(prepared.module, inputs), strict=True):
@@ -127,20 +127,25 @@ def test_structured_window_preserves_values_and_required_commands(boundary):
     image_map, weight_map, output_map = compute.indexing_maps
     compute.properties["indexing_maps"] = ArrayAttr([weight_map, image_map, output_map])
     with raises(InterfaceError, contains="window body disagrees"):
-        verify_boundary(module)
+        outlined.verify(module)
 
 
 @pytest.mark.parametrize("form", ["dispatch", "dispatch_batched", "dispatch_shared_scale", "dispatch_bias_relu_scale"])
 def test_placed_probe_preserves_dispatch_form_and_reference(form):
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
-    original = program(form, 3, 4, 5, unit=design.name, batch=3, scale=0.5)
     placed = placed_program(form, 3, 4, 5, design=design, batch=3, scale=0.5)
-    assert "merlin_iface" not in placed
     assert forms_of(placed)[0]["form"] == form
     _check_host_bindings(placed, design)
     inputs = inputs_for(signature(placed), 17, 0)
-    for actual, golden in zip(reference.evaluate(ir.parse(placed), inputs),
-                              reference.evaluate(ir.parse(original), inputs), strict=True):
+    *lefts, right = [value.astype(np.int32) for value in (inputs[:-1] if "bias" in form else inputs)]
+    bias = inputs[-1] if "bias" in form else 0
+    for actual, left in zip(reference.evaluate(ir.parse(placed), inputs), lefts, strict=True):
+        golden = left @ right + bias
+        if "relu" in form:
+            golden = np.maximum(golden, 0)
+        if "scale" in form:
+            golden = np.clip(np.round(golden.astype(np.float32) * np.float32(0.5)), -128, 127).astype(np.int8)
+        assert actual.dtype == golden.dtype
         np.testing.assert_array_equal(actual, golden)
 
 
@@ -207,7 +212,8 @@ def test_grading_binds_executed_dispatch_to_saved_program_schedule(tmp_path, mon
 
 
 def test_checked_dispatch_abi_refuses_packed_input_dead_output_and_missing_command():
-    needed = requirements(program("dispatch_scale", 3, 5, 7, unit="gemmini"))
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    needed = requirements(placed_program("dispatch_scale", 3, 5, 7, design=design))
     host = """module {
       func.func private @run(memref<3x5xi8>, memref<5x7xi8>, memref<3x7xi8>)
       func.func @forward(%lhs: tensor<3x5xi8>, %rhs: tensor<5x7xi8>) -> tensor<3x7xi8> {
@@ -573,14 +579,13 @@ def test_window_exports_the_same_product_abi_as_dense():
     from xdsl.dialects.builtin import TensorType, i8, i32
     from xdsl.ir import Block, Region
     from merlin.compiler.interface import structured
-    from merlin.compiler.placement import outlined
     from merlin.contracts.numerics.readout import GroupedScale
 
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
     source = families.conv_program({"c": 16, "f": 32, "kernel": 3, "stride": 2, "h": 7, "w": 9})
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    program = PlacedProgram(lower_prepared(prepared, [design], plan, outlined=True).text, design)
+    program = PlacedProgram(lower_prepared(prepared, [design], plan).text, design)
     dispatch, = program.dispatches
     assert program.contracts()[0]["projections"][0]["bias"] is None
     types = [*dispatch.block.arg_types, TensorType(i32, [32])]

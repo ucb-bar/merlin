@@ -37,7 +37,7 @@ def _window(mixed, tmp_path, route):
     program = conv_program({"c": 16, "f": 19, "kernel": 3, "stride": 2, "h": 7, "w": 9})
     prepared = FrontendProgram.from_prepared_ir("forward", program)
     policy = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    source.write_text(lower_prepared(prepared, [load_design(SPEC)], policy, outlined=True).text)
+    source.write_text(lower_prepared(prepared, [load_design(SPEC)], policy).text)
     record = compile_mixed(source, SPEC, build, convolution=route)
     dispatch, = record["dispatches"]
     assert dispatch["path"] == route

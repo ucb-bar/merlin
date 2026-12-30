@@ -17,7 +17,7 @@ def test_window_contract_replay_is_ordered_and_type_sensitive():
     source = families.conv_program({"c": 16, "f": 32, "kernel": 3, "stride": 2, "h": 7, "w": 9})
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    program = PlacedProgram(lower_prepared(prepared, [design], plan, outlined=True).text, design)
+    program = PlacedProgram(lower_prepared(prepared, [design], plan).text, design)
     window, = program.dispatches
     rows = json.loads(json.dumps(program.contracts()))
     program.verify_contracts(rows)

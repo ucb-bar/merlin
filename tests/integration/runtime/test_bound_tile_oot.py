@@ -13,7 +13,7 @@ import pytest
 
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface.tiles import SOURCE, TILE, reference_recipe, tile_program
+from merlin.compiler.interface.tiles import SOURCE, reference_recipe
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile, virtual_tile_signatures
 from merlin.oot.repository.hooks import lower
@@ -21,6 +21,7 @@ from merlin.oot.repository.scaffold import create
 from merlin.runtime.host_calls import compile_host_graph
 from merlin.runtime.host_phase import HostProfile
 from merlin.runtime.native import run_oot_session
+from tests.tile_programs import source_program
 from tests.unit.runtime.test_bound_tile_host import tile_inputs
 
 
@@ -53,7 +54,7 @@ def test_bound_tile_host_phase_uses_the_placed_program(tmp_path, target, mapping
     expected = (torch.from_numpy(np.frombuffer(result, np.uint16).copy()).view(torch.bfloat16)
                 if virtual.result == "bf16" else np.frombuffer(result, np.int32)).reshape(virtual.shapes[-1])
     bundle = tmp_path / "bundle"
-    text = tile_program(design, mapping).replace(TILE, SOURCE)
+    text = source_program(design, mapping)
     entry = write_program(bundle / "forward", mlir_text=text,
                           arguments=[Argument(i, f"input{i}", "input", None, tensor(value))
                                      for i, value in enumerate(inputs)], outputs=[expected])
@@ -66,7 +67,7 @@ def test_bound_tile_host_phase_uses_the_placed_program(tmp_path, target, mapping
                             "quantization": {"recipe": {"path": recipe_path.name, "schema": recipe["schema"],
                                                         "sha256": sha256_file(recipe_path)}}})
     oot = tmp_path / "oot"
-    create(oot, target=design.name, flavor="xdsl", levels=None, design=spec, input="merlin_iface")
+    create(oot, target=design.name, flavor="xdsl", levels=None, design=spec, input="merlin.placed")
     if portable_policy:
         plan_path = oot / "global-opt/plan.json"
         plan = json.loads(plan_path.read_text())

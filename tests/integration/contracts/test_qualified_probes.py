@@ -47,7 +47,7 @@ def test_compiler_accepting_only_raw_products_does_not_earn_bias_credit(tmp_path
     repo = tmp_path / "compiler"
     design = load_design(spec)
     create(repo, target=design.name, flavor="xdsl", levels=["commands", "isa"], design=spec,
-           input="merlin.placed", accepts=("dispatch",), outlined_dispatches=True)
+           input="merlin.placed", accepts=("dispatch",))
     out = tmp_path / "probes"
     report = generate(design, out, seed=7, repository=repo, connected=True)
     assert report["checked_with_dispatch"] == report["programs"] - 1

@@ -7,7 +7,7 @@ from pathlib import Path
 from merlin.api import load_bundle
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface import verify
+from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.oot.engines import select
 from merlin.oot.grading import forbidden, image_panel, run
@@ -77,15 +77,9 @@ def grade(repo, panel, sims, out, *, design, baseline=None, timeout=300):
         capture = load_bundle(bundle)
         phase = capture.program(program)
         data = load_program(bundle, program, io_only=True)
-        text = interface.read_text()
-        module = ir.parse(text)
-        if chain.manifest.outlined_dispatches:
-            from merlin.compiler.placement import outlined
-
-            text = ir.print_generic(outlined.adapt_tile_panel(module, design))
-        else:
-            module.verify()
-            verify(module, [design])
+        module = ir.parse(interface.read_text())
+        outlined.verify(module, [design])
+        text = ir.print_generic(module)
         if not forms_of(text):
             raise ValueError(f"{name}: RV64 panel requires a placed device program")
         case = Program(phase.name, text, {}, design=design_path, bundle=capture,

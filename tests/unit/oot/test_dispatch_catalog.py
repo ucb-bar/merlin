@@ -24,7 +24,7 @@ def test_catalog_uses_the_repositories_upstream_pass_order(tmp_path, capsys, spl
     repo = tmp_path / "oot"
     flags = ["--split-pipeline"] if split else []
     assert main(["new", str(repo), "--target", "gemmini", "--flavor", "xdsl",
-                 "--design", str(DESIGN), "--input", "merlin_iface", "--levels", "auto", *flags]) == 0
+                 "--design", str(DESIGN), "--input", "merlin.placed", "--levels", "auto", *flags]) == 0
     capsys.readouterr()
     plan = repo / (GLOBAL_PIPELINE if split else PLAN)
     field = "passes" if split else "transforms"
@@ -45,7 +45,7 @@ def test_discovery_catalog_preserves_typed_edges_and_cannot_admit_study(tmp_path
     from merlin.oot.repository.scaffold import create
 
     repo = tmp_path / "oot"
-    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface")
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin.placed")
     directory, record = publish(BUNDLE, load_design(DESIGN), repo, verify_cpu=False)
     assert record["validation"] == {"cpu_checked": False, "interface_verified": True}
     index = record["programs"]["forward"]
@@ -63,7 +63,7 @@ def test_discovery_catalog_preserves_typed_edges_and_cannot_admit_study(tmp_path
 def test_dispatch_cli_publishes_lists_replays_and_checks_file_pins(tmp_path, capsys):
     repo = tmp_path / "oot"
     assert main(["new", str(repo), "--target", "gemmini", "--flavor", "xdsl",
-                 "--design", str(DESIGN), "--input", "merlin_iface", "--levels", "auto"]) == 0
+                 "--design", str(DESIGN), "--input", "merlin.placed", "--levels", "auto"]) == 0
     capsys.readouterr()
     command = ["dispatch", str(repo), "fixture", "--design", str(DESIGN)]
     assert main([*command, "--publish", str(BUNDLE)]) == 0
@@ -140,7 +140,7 @@ def test_region_choice_is_replayable_outside_the_bounded_cover_queue(tmp_path):
     from merlin.oot.repository.scaffold import create
 
     repo = tmp_path / "oot"
-    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface",
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin.placed",
            dispatch_schedules=("direct_convolution",))
     design = load_design(DESIGN)
     catalog, record = publish(BUNDLE, design, repo, catalog="limited", limit=1)
@@ -163,7 +163,7 @@ def test_study_fusion_reuses_only_current_catalogs(tmp_path, monkeypatch):
 
     design = load_design(DESIGN)
     repo = tmp_path / "oot"
-    create(repo, target=design.name, flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface")
+    create(repo, target=design.name, flavor="xdsl", levels=None, design=DESIGN, input="merlin.placed")
     digest = sha256_file(BUNDLE / "bundle.json")
     capture = {"bundle": str(BUNDLE), "bundle_sha256": digest, "live_sections": [], "format": "as_authored",
                "phases": [{"phase": 0, "program": "forward", "aten_overloads": []}]}
@@ -194,7 +194,7 @@ def test_policy_qualification_exports_only_the_reusable_plan(tmp_path):
     from merlin.oot.repository.scaffold import create
 
     repo = tmp_path / "oot"
-    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface",
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin.placed",
            dispatch_schedules=("direct_convolution",))
     design = load_design(DESIGN)
     publish(BUNDLE, design, repo, catalog="policy")
@@ -297,7 +297,7 @@ def test_replay_composes_disjoint_covers(tmp_path):
     from merlin.oot.repository.scaffold import create
 
     repo = tmp_path / "oot"
-    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin_iface")
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=DESIGN, input="merlin.placed")
     design = load_design(DESIGN)
     catalog, record = publish(BUNDLE, design, repo, catalog="compose")
     listed, _ = choices(catalog, record, "forward")

@@ -145,7 +145,7 @@ def _relative(name):
 
 
 def phase_placement(program, contract, forms):
-    """Use selected interface dispatches when available; prepared compilers may perform further rewrites."""
+    """Use the placed dispatches when available; prepared compilers may perform further rewrites."""
     if forms is not None:
         return {"executor": "oot" if forms else "host", "dispatch_forms": forms}
     if contract is None:

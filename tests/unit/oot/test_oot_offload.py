@@ -83,7 +83,7 @@ def test_a_pool_has_no_weights_so_all_its_nonzero_outputs_count():
 
 def test_every_region_has_an_output_that_needs_the_accelerator():
     spec = load_design(designs.root() / "gemmini/spec")
-    manifest = SimpleNamespace(outlined_dispatches=True, tile_mappings=(), region_mappings=tuple(legal_regions(spec)))
+    manifest = SimpleNamespace(tile_mappings=(), region_mappings=tuple(legal_regions(spec)))
     drawn = draw(24, 7, kinds=("dispatch_region",), max_dim=16, unit="gemmini", manifest=manifest, design=designs.root() / "gemmini")
     for program in drawn:
         rows = list(offload.witnesses(program, "gemmini", {}, 7, 0))
@@ -178,13 +178,13 @@ def test_witness_selection_keeps_masked_trial_and_two_live_draws():
 def test_clipped_and_rounded_products_are_masked_after_epilogue():
     from merlin.oot.grading.probe import matmul_program
     from merlin.verification import reference
-    from merlin.verification.interface import commit
 
     module = reference.parse(matmul_program(1, 1, 4))
     x = [np.array([[1]], np.int8), np.array([[-1, 1, 5, 9]], np.int8)]
     bias = np.array([[0, 0, 0, 300]], np.int32)
     def output(values):
-        return commit(values[0] + bias, ["relu", "scale"], 0.5)
+        rectified = np.maximum(values[0] + bias, 0).astype(np.float32)
+        return np.clip(np.round(rectified * np.float32(0.5)), -128, 127).astype(np.int8)
     actual = output(reference.evaluate(module, x))
     control = output(reference.without_products(module, x))
     assert actual.tolist() == [[0, 0, 2, 127]]

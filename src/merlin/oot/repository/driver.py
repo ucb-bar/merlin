@@ -24,7 +24,7 @@ from merlin.infra import phase_usage
 from merlin.common.digest import sha256_text, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.infra.toolchains import ToolNotFound
-from merlin.oot.repository.manifest import DEVICE_IMAGE, PLACED_INPUTS, MANIFEST, OUTPUT, load
+from merlin.oot.repository.manifest import DEVICE_IMAGE, MANIFEST, OUTPUT, PLACED, load
 from merlin.runtime.artifact import check_artifact
 
 COMPILE_SCHEMA = "merlin.oot.compile"
@@ -136,7 +136,7 @@ def _compile_env(repo, values, env, *, temporary_parent=None):
     if not design or "input" not in values or "context" in values:
         yield environment
         return
-    if (repo / MANIFEST).exists() and load(repo).input in PLACED_INPUTS:
+    if (repo / MANIFEST).exists() and load(repo).input == PLACED:
         yield environment
         return
     from merlin.compiler.discovery import discover
@@ -174,7 +174,7 @@ def _context(argv, repo: Path, values: dict, environment: dict, *, temporary_par
     manifest = load(repo)
     design = environment.get("MERLIN_OOT_DESIGN")
     source = Path(values["input"]) if "input" in values else None
-    if design is None and manifest.outlined_dispatches and source is not None:
+    if design is None and manifest.input == PLACED and source is not None:
         from merlin.oot.designs import root
 
         design = root() / manifest.target / "spec"
@@ -409,7 +409,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
             except (KeyError, ValueError, ParseError, VerifyException) as error:
                 return f"invalid command schedule: {error}"
         passes = staged_pass_names(hooks, through)
-        if record.get("passes") != passes or any(op.startswith("merlin_iface.") for op in operations):
+        if record.get("passes") != passes:
             return f"the {through} receipt does not describe the declared {through} conversion"
         if problem := check_record(hooks, record, plan):
             return problem
@@ -422,7 +422,7 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return ""
     image_output = plan.manifest.output == DEVICE_IMAGE
     remaining = {level: name for level, name in names.items() if not image_output or level != want[-1]}
-    leftover = [p for p in ("linalg.", "tensor.", "merlin_iface.", *(n + "." for n in remaining.values()))
+    leftover = [p for p in ("linalg.", "tensor.", *(n + "." for n in remaining.values()))
                 if any(op.startswith(p) for op in operations)]
     if leftover:
         return f"the final stage is not fully lowered: it still holds {', '.join(x + '*' for x in leftover)} operations"
@@ -432,8 +432,8 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
         return f"passes not reported in compile.json: {', '.join(missing)}"
     generated_host = "device_symbols" in record
     if generated_host:
-        if (not plan.manifest.outlined_dispatches or plan.manifest.host_compilation != "merlin"
-                or interface_text is None or image_output or record.get("abi") != "merlin.c"):
+        if (plan.manifest.host_compilation != "merlin" or interface_text is None
+                or image_output or record.get("abi") != "merlin.c"):
             return "device_symbols requires a placed program with shared host compilation"
         try:
             _materialize_host(record, out, interface_text, interface_dialects, module)
@@ -483,8 +483,6 @@ def check_compile_record(plan, out: Path, *, through: str | None = None, host_on
                 if grouped:
                     if "artifact" in record:
                         raise ValueError("grouped lowering must assemble the verified LLVM stage")
-                    if not plan.manifest.outlined_dispatches:
-                        raise ValueError("grouped bindings require outlined placed input")
                     from merlin.contracts import load_design
                     from merlin.oot.grading.input import design_path
 

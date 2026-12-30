@@ -328,7 +328,7 @@ def _witness(args):
         if controls.problems:
             raise ValueError("the compiler hooks could not be read")
         lowered = lower_prepared(prepared, [design], controls.plan, bundle=program.bundle,
-                                 outlined=True, supports_region=lambda region: forms.supports_region(manifest, region))
+                                 supports_region=lambda region: forms.supports_region(manifest, region))
         placed = PlacedProgram(lowered.text, design, dialects=prepared.dialects)
         dispatches = placed.contracts()
         partitions, adapters, panels = {}, {}, {}

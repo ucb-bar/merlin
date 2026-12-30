@@ -10,7 +10,7 @@ from merlin.oot.grading import code_growth
 
 GEMMINI = load_design(designs.root() / "gemmini/spec")
 MANIFEST = SimpleNamespace(accepts=("dispatch", "dispatch_batched", "dispatch_tile", "dispatch_region"),
-                           region_mappings=tuple(GEMMINI.software["region_mappings"]), outlined_dispatches=True,
+                           region_mappings=tuple(GEMMINI.software["region_mappings"]), input="merlin.placed",
                            target="gemmini")
 
 

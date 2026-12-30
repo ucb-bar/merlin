@@ -9,12 +9,13 @@ import numpy as np
 import pytest
 
 from tests.assertions import raises
+from tests.tile_programs import placed_tile
 from xdsl.dialects import builtin, func
 from xdsl.ir import Block, Region
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.interface.materialize import stamp
-from merlin.compiler.interface.tiles import contract_digest, reuse_options, select_reuse, tile_op, tile_program
+from merlin.compiler.interface.tiles import contract_digest, reuse_options, select_reuse, tile_program
+from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.dialects.virtual import evaluate_virtual_tile, virtual_tile_signatures
 from merlin.oot.grading.probe import compile
@@ -62,7 +63,6 @@ def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_pa
             data[0][0] = 0
             data[2][0, 0] = 0x8000
     text = tile_program(design, mapping, seeded=seeded, outlined=True)
-    assert "merlin_iface" not in text
     module = ir.parse(text)
     args = ir.entry_function(module).args
     values = [value.view(reference.storage_dtype(str(arg.type.element_type)))
@@ -78,7 +78,7 @@ def test_placed_tiles_match_reference_and_import(target, mapping, seeded, tmp_pa
     out = tmp_path / "compiled"
     receipt = compile(repo, source, out, through="tile")
     lowered = (out / receipt["stages"][0]["ir"]).read_text()
-    assert f'"{target}_tile.{mapping}"' in lowered and "merlin_iface" not in lowered
+    assert f'"{target}_tile.{mapping}"' in lowered and "func.call" not in lowered
     assert "dense<[0xff80, 1.000000e+00]>" in lowered
 
 
@@ -93,7 +93,7 @@ def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeyp
 
     spec = ROOT / "examples/designs/gemmini/spec"
     repo, out = tmp_path / "candidate", tmp_path / "proof"
-    create(repo, target="gemmini", flavor="xdsl", levels=None, design=spec, input="merlin_iface")
+    create(repo, target="gemmini", flavor="xdsl", levels=None, design=spec, input="merlin.placed")
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
     def compile_in_scratch(candidate, source, build, *, sandbox, deny, scratch, **kwargs):
@@ -116,7 +116,7 @@ def test_raw_tile_proof_copies_outputs_after_sandboxed_compile(tmp_path, monkeyp
         assert candidate == repo and design.name == "gemmini"
         return SimpleNamespace(
             validate=validate,
-            proof_input=lambda design, *, outlined: tile_program(design, "matmul", outlined=outlined),
+            proof_input=lambda design: tile_program(design, "matmul", outlined=True),
         )
 
     monkeypatch.setattr(translation_validation, "evaluator", evaluator)
@@ -129,7 +129,7 @@ def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path
     spec = ROOT / "examples/designs" / target / "spec"
     design = load_design(spec)
     repo = tmp_path / "candidate"
-    create(repo, target=target, flavor="xdsl", levels=None, design=spec, input="merlin_iface",
+    create(repo, target=target, flavor="xdsl", levels=None, design=spec, input="merlin.placed",
            author_lowering=True)
     manifest = resolve(repo).manifest
     assert (repo / "dialect/isa/machine.py").is_file()
@@ -138,7 +138,7 @@ def test_author_lowering_keeps_generated_dialects_and_empty_conversions(tmp_path
         assert "raise NotImplementedError" in (repo / stage.path / "__init__.py").read_text()
 
     source = tmp_path / "input.mlir"
-    source.write_text(tile_program(design, manifest.tile_mappings[0]))
+    source.write_text(tile_program(design, manifest.tile_mappings[0], outlined=True))
     with raises(RuntimeError, contains="not implemented yet"):
         compile(repo, source, tmp_path / "empty")
 
@@ -154,7 +154,7 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
     repo, output = tmp_path / "oot", tmp_path / "output"
     view = ROOT / "examples/designs" / target / "spec"
     design = load_design(view)
-    create(repo, target=target, flavor="xdsl", levels=None, design=view, input="merlin_iface")
+    create(repo, target=target, flavor="xdsl", levels=None, design=view, input="merlin.placed")
     transforms = repo / "dialect/transforms"
     (transforms / "passes/check_tile.py").write_text(
         f"def run(text):\n    assert '{target}_tile.{mapping}' in text\n    return text\n"
@@ -164,18 +164,17 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
             {"name": "check-tile", "module": "check_tile", "after": "tile"},
         ],
     }))
-    original = ir.parse(tile_program(design, mapping))
-    lhs, rhs = [arg.type for arg in ir.entry_function(original).body.block.args]
+    signature = ir.entry_function(ir.parse(tile_program(design, mapping, outlined=True))).function_type
+    lhs, rhs = signature.inputs
     block = Block(arg_types=[lhs, lhs, rhs])
-    tiles = [tile_op(design, mapping, (arg, block.args[2])) for arg in block.args[:2]]
-    outputs = [tile.results[0] for tile in tiles]
-    block.add_ops([*tiles, func.ReturnOp(*outputs)])
-    function = func.FuncOp("forward", ([lhs, lhs, rhs], [result.type for result in outputs]), Region(block))
+    function = func.FuncOp("forward", ([lhs, lhs, rhs], [*signature.outputs, *signature.outputs]), Region(block))
     module = builtin.ModuleOp([function])
-    stamp(module, "shared_rhs", {target: design.sha256})
-    options = reuse_options(function, [design], "shared_rhs")
+    tiles = [placed_tile(module, design, mapping, (arg, block.args[2])) for arg in block.args[:2]]
+    block.add_ops([*tiles, func.ReturnOp(*(tile.results[0] for tile in tiles))])
+    outlined.stamp(module, {target: design.sha256})
+    options = reuse_options(function, [design], "shared_rhs", placed=outlined.tile_calls(outlined.dispatches(module)))
     assert len(options) == 1
-    select_reuse(module, options, [options[0]["id"]])
+    select_reuse(module, options, [options[0]["id"]], attribute=outlined.REUSE)
     source = tmp_path / "interface.mlir"
     selected = ir.print_generic(module)
     source.write_text(selected)
@@ -209,12 +208,19 @@ def test_generated_driver_imports_and_runs_paired_tiles(tmp_path, target, mappin
         code.to_bytes(2, "little") + bytes(2 * (m * n - 1)) for code in (0x3f80, 0xc000)
     ]
 
+    # A given context skips the check that Merlin makes when it writes one, so the importer itself refuses.
+    context = tmp_path / "context.json"
+    context.write_text("{}")
     source.write_text(selected.replace(contract_digest(design, mapping), "0" * 64))
-    with raises(RuntimeError, contains="differs from the generated design"):
+    with raises(RuntimeError, contains="differs from the selected design"):
         compile(repo, source, tmp_path / "stale-contract", through="tile")
-    source.write_text(selected.replace("producer = 0 : i64", "producer = 1 : i64"))
-    with raises(RuntimeError, contains="supported residency edge"):
-        compile(repo, source, tmp_path / "invalid-residency", through="tile")
+    with raises(RuntimeError, contains="differs from the generated design"):
+        compile(repo, source, tmp_path / "stale-contract", through="tile", context=context)
+    for old, new, message in (("producer = 0 : i64", "producer = 1 : i64", "invalid tile reuse kind or tile indices"),
+                              ("retain_weight", "retain_rounded_partial", "single-use rounded partial")):
+        source.write_text(selected.replace(old, new))
+        with raises(RuntimeError, contains=message):
+            compile(repo, source, tmp_path / "invalid-residency", through="tile", context=context)
 
 
 @pytest.mark.parametrize("mapping", ["mxu0_matmul", "mxu1_matmul"])
@@ -224,19 +230,19 @@ def test_generated_driver_preserves_a_seeded_partial(tmp_path, mapping):
     view = ROOT / "examples/designs/atlas/spec"
     design = load_design(view)
     repo = tmp_path / "oot"
-    create(repo, target=design.name, flavor="xdsl", levels=None, design=view, input="merlin_iface")
-    lhs, rhs = ir.entry_function(ir.parse(tile_program(design, mapping))).function_type.inputs.data
+    create(repo, target=design.name, flavor="xdsl", levels=None, design=view, input="merlin.placed")
+    signature = ir.entry_function(ir.parse(tile_program(design, mapping, outlined=True))).function_type
+    lhs, rhs = signature.inputs
     block = Block(arg_types=[lhs, rhs, lhs, rhs])
-    first = tile_op(design, mapping, block.args[:2])
-    following = tile_op(design, mapping, [*block.args[2:], first.results[0]])
-    result = following.results[0]
-    block.add_ops([first, following, func.ReturnOp(result)])
-    entry = func.FuncOp("forward", ([arg.type for arg in block.args], [result.type]), Region(block))
+    entry = func.FuncOp("forward", ([lhs, rhs, lhs, rhs], signature.outputs), Region(block))
     module = builtin.ModuleOp([entry])
-    stamp(module, "continuation", {design.name: design.sha256})
-    edge, = reuse_options(entry, [design], "continuation")
+    first = placed_tile(module, design, mapping, block.args[:2])
+    following = placed_tile(module, design, mapping, [*block.args[2:], first.results[0]])
+    block.add_ops([first, following, func.ReturnOp(*following.results)])
+    outlined.stamp(module, {design.name: design.sha256})
+    edge, = reuse_options(entry, [design], "continuation", placed=outlined.tile_calls(outlined.dispatches(module)))
     assert edge["kind"] == "retain_rounded_partial"
-    select_reuse(module, [edge], [edge["id"]])
+    select_reuse(module, [edge], [edge["id"]], attribute=outlined.REUSE)
     source = tmp_path / "interface.mlir"
     source.write_text(ir.print_generic(module))
     output = tmp_path / "converted"
@@ -248,19 +254,17 @@ def test_generated_driver_preserves_a_seeded_partial(tmp_path, mapping):
 
 
 def test_generated_import_accepts_raw_aligned_dispatch_and_refuses_epilogue(tmp_path):
-    from merlin.oot.repository.forms import program
+    from merlin.oot.repository.forms import placed_program
 
     spec = ROOT / "examples/designs/gemmini/spec"
     design = load_design(spec)
     repo = tmp_path / "repo"
-    create(repo, target=design.name, flavor="xdsl", levels=None, design=spec, input="merlin_iface")
+    create(repo, target=design.name, flavor="xdsl", levels=None, design=spec, input="merlin.placed")
     m, n, k = virtual_tile_signatures(design)["matmul"].mnk
 
     def write_dispatch(form, rows):
-        module = ir.parse(program(form, rows, k, n, unit=design.name))
-        stamp(module, "probe", {design.name: design.sha256})
         source = tmp_path / "input.mlir"
-        source.write_text(ir.print_generic(module))
+        source.write_text(placed_program(form, rows, k, n, design=design))
         return source
 
     raw = write_dispatch("dispatch", m)

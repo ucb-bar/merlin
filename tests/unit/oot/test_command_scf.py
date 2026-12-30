@@ -9,7 +9,6 @@ from xdsl.dialects.builtin import ModuleOp, StringAttr
 from merlin.common.digest import sha256_file, sha256_text
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.tiles import tile_program
-from merlin.compiler.placement.outlined import adapt_tile_panel
 from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Const, Loop, Ptr, TensorArg
 from merlin.compiler.target.common.loops.scf_commands import SCHEMA, materialize_scf_commands
 from merlin.contracts import load_design
@@ -21,7 +20,7 @@ from tests.assertions import raises
 
 def test_publication_replays_actual_scf_and_binds_the_placed_abi(tmp_path):
     design = load_design(designs_root() / "gemmini" / "spec")
-    source = ir.print_generic(adapt_tile_panel(ir.parse(tile_program(design, "matmul")), design))
+    source = tile_program(design, "matmul", outlined=True)
     dispatch, = PlacedProgram(source, design).dispatches
     kernel = CommandSchedule("device_commands", (TensorArg("lhs", (16, 16), "i8", "read"),
                                      TensorArg("rhs", (16, 16), "i8", "read"),

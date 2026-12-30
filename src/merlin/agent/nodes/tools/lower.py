@@ -21,7 +21,6 @@ TOOLS = (
                     Param("out", "out", "output directory", required=True),
                     Param("check", "str", "final (default), each (also after every transform) or none"),
                     Param("stages", "bool", "also write normalized.mlir and transformed.mlir"),
-                    Param("outlined_dispatches", "bool", "use standard placed functions and calls"),
                 ),
             ),
         ),

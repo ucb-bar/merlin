@@ -48,7 +48,7 @@ import yaml
 from merlin.agent.codex.settings import CodexSettings, ConfigError, inside
 from merlin.agent.prices import Price
 from merlin.common.paths import env as config_env
-from merlin.oot.repository.manifest import DEVICE_IMAGE, INPUTS, OUTPUT, PLACED, PLACED_INPUTS, PREPARED
+from merlin.oot.repository.manifest import DEVICE_IMAGE, INPUTS, OUTPUT, PLACED, PREPARED
 
 __all__ = [
     "BoundInput",
@@ -313,7 +313,6 @@ class OotSpec:
     dispatch_schedules: tuple[str, ...] = ()
     author_lowering: bool = False
     host_compilation: str | None = None
-    outlined_dispatches: bool = False
     split_pipeline: bool = False
     output: str = OUTPUT
 
@@ -520,7 +519,7 @@ class RunConfig:
             if self.oot.accepts:
                 from merlin.oot.repository.forms import parse_form
 
-                if self.oot.input not in PLACED_INPUTS or len(set(self.oot.accepts)) != len(self.oot.accepts):
+                if self.oot.input != PLACED or len(set(self.oot.accepts)) != len(self.oot.accepts):
                     raise ConfigError("oot.accepts must list distinct dispatch forms for placed MLIR")
                 try:
                     for form in self.oot.accepts:
@@ -608,20 +607,17 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
     if type(author_lowering) is not bool:
         raise ConfigError("oot.author_lowering must be a boolean")
     host_compilation = data.get("host_compilation", "backend")
-    outlined_dispatches = data.get("outlined_dispatches", data.get("input") == PLACED)
-    if type(outlined_dispatches) is not bool or (outlined_dispatches and data.get("input") not in PLACED_INPUTS):
-        raise ConfigError("oot.outlined_dispatches requires interface input")
     split_pipeline = data.get("split_pipeline", False)
-    if type(split_pipeline) is not bool or (split_pipeline and data.get("input") not in PLACED_INPUTS):
+    if type(split_pipeline) is not bool or (split_pipeline and data.get("input") != PLACED):
         raise ConfigError("oot.split_pipeline requires placed input and a boolean setting")
     if host_compilation not in ("backend", "merlin"):
         raise ConfigError("oot.host_compilation must be backend or merlin")
-    if host_compilation == "merlin" and (data["flavor"] != "xdsl" or data.get("input") not in PLACED_INPUTS):
-        raise ConfigError("oot.host_compilation: merlin requires an xDSL interface compiler")
+    if host_compilation == "merlin" and (data["flavor"] != "xdsl" or data.get("input") != PLACED):
+        raise ConfigError("oot.host_compilation: merlin requires an xDSL compiler with placed input")
     output = data.get("output", OUTPUT)
     if output not in (OUTPUT, DEVICE_IMAGE):
         raise ConfigError("oot.output must be llvm or device_image")
-    if output == DEVICE_IMAGE and (data["flavor"] != "xdsl" or data.get("input") not in PLACED_INPUTS
+    if output == DEVICE_IMAGE and (data["flavor"] != "xdsl" or data.get("input") != PLACED
                                    or extends or host_compilation != "backend"):
         raise ConfigError("oot.output: device_image requires a standalone xDSL compiler with placed input")
     return OotSpec(
@@ -636,7 +632,6 @@ def _oot(data: dict | None, rel) -> OotSpec | None:
         dispatch_schedules=tuple(str(name) for name in data.get("dispatch_schedules", ())),
         author_lowering=author_lowering,
         host_compilation=host_compilation,
-        outlined_dispatches=outlined_dispatches,
         split_pipeline=split_pipeline,
         output=output,
     )

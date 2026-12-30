@@ -274,14 +274,15 @@ def test_an_rv64_case_that_was_not_measured_is_not_a_pass(tmp_path, monkeypatch)
     panel, engine = tmp_path / "panel", SimpleNamespace(name="timed")
     panel.write_text("module {}")
     design = SimpleNamespace(name="toy", sha256="0")
-    chain = SimpleNamespace(manifest=SimpleNamespace(target="toy", compile=[], outlined_dispatches=False))
+    chain = SimpleNamespace(manifest=SimpleNamespace(target="toy", compile=[]))
     record = {"design_sha256": "0", "cases": {name: {"engine": "timed"} for name in "ab"}}
     for name, value in {
             "load_design": design, "resolve": chain, "load_panel": (record, dict.fromkeys("ab", (panel, panel, "forward"))),
-            "_engines": {"timed": SimpleNamespace(engine=engine, engine_build={})}, "verify": None, "forms_of": ["raw"],
+            "_engines": {"timed": SimpleNamespace(engine=engine, engine_build={})}, "forms_of": ["raw"],
             "load_bundle": SimpleNamespace(program=lambda _: SimpleNamespace(name="forward")),
             "load_program": SimpleNamespace(arguments=[], goldens=[])}.items():
         monkeypatch.setattr(rv64_panel, name, lambda *_, value=value, **__: value)
+    monkeypatch.setattr(rv64_panel.outlined, "verify", lambda *_: None)
     monkeypatch.setattr(rv64_panel, "forbidden", SimpleNamespace(load=lambda *_: None, fail_outcome=lambda *_: None))
     monkeypatch.setattr(execution.Tools, "find", classmethod(lambda cls, *, repo: SimpleNamespace(compile_env=dict)))
     monkeypatch.setattr(execution, "_one", lambda *args, **_: execution.Outcome("forward", "", {}, [True, None][args[4]], cycles=1))

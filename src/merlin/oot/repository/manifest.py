@@ -35,13 +35,10 @@ Optional fields:
 - ``families``: the library schedule families the compiler uses
   (``lib/transformations/target/<family>``); ``merlin oot check --design`` checks the
   traits each requires.
-- ``host_compilation``: ``"merlin"`` delegates standard host IR to Merlin for an
-  interface-input compiler. The default ``"backend"`` accepts a complete native entry.
+- ``host_compilation``: ``"merlin"`` delegates standard host IR to Merlin for a
+  placed-input compiler. The default ``"backend"`` accepts a complete native entry.
 - ``elementwise_mappings`` restricts ``dispatch_elementwise`` to a nonempty subset of
   the design's mappings. Omit the field to implement all declared mappings.
-- ``structured_dispatches``: an interface-input compiler accepts standard MLIR
-  bodies for the verified window and scaled projection forms.
-- ``outlined_dispatches``: pass placed MLIR functions to the compiler.
 - ``extends``: inherit a base repository vendored at ``path`` (``base/<target>-mlir``),
   pinned by ``commit`` and ``tree_sha256``; see :mod:`merlin.oot.repository.composition`.
 - ``units``: hardware units this repository adds (an SoC's accelerators).
@@ -73,13 +70,11 @@ MANIFEST = "merlin-oot.json"
 FLAVORS = ("cpp", "xdsl")
 # What Merlin can hand a compiler. "merlin.prepared" is the frontend's prepared linalg-on-tensors
 # (src/merlin/compiler/frontend); "merlin.placed" adds private functions for device dispatches.
-PREPARED, IFACE, PLACED = "merlin.prepared", "merlin_iface", "merlin.placed"
-PLACED_INPUTS = (IFACE, PLACED)
-INPUTS = (PREPARED, *PLACED_INPUTS)
+PREPARED, PLACED = "merlin.prepared", "merlin.placed"
+INPUTS = (PREPARED, PLACED)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "elementwise_mappings", "region_mappings", "dispatch_schedules",
-        "structured_dispatches", "outlined_dispatches", "extends", "units", "operations", "kernels", "summary",
-        "target_pipeline", "host_compilation", "output"}
+        "families", "tile_mappings", "elementwise_mappings", "region_mappings", "dispatch_schedules", "extends",
+        "units", "operations", "kernels", "summary", "target_pipeline", "host_compilation", "output"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
 PLACEHOLDERS = {"python", "repo", "input", "out", "context"}
 INPUT, OUTPUT = "input", "llvm"
@@ -165,8 +160,6 @@ class Manifest:
     region_mappings: tuple[str, ...] = ()
     dispatch_schedules: tuple[str, ...] = ()
     host_compilation: str = "backend"
-    structured_dispatches: bool = False
-    outlined_dispatches: bool = False
     output: str = OUTPUT
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
@@ -220,7 +213,8 @@ def parse(raw: dict[str, Any]) -> Manifest:
         raise ManifestError(f"flavor {flavor!r} is not one of {FLAVORS}")
     source = need(raw, "input", "manifest")
     if source not in INPUTS:
-        raise ManifestError(f"input {source!r} is not one of {INPUTS}")
+        raise ManifestError(f"input {source!r} is not one of {INPUTS}; "
+                            f"declare {PLACED!r} to receive a program with its device dispatches")
     dialects = tuple(
         Dialect(
             str(need(d, "level", f"dialects[{i}]")),
@@ -283,23 +277,16 @@ def parse(raw: dict[str, Any]) -> Manifest:
         raise ManifestError("elementwise_mappings must name at least one implemented mapping")
     schedules = raw.get("dispatch_schedules", [])
     if (not isinstance(schedules, list) or any(name != "direct_convolution" for name in schedules)
-            or len(schedules) > 1 or (schedules and source not in PLACED_INPUTS)):
-        raise ManifestError("dispatch_schedules can declare direct_convolution for interface input")
+            or len(schedules) > 1 or (schedules and source != PLACED)):
+        raise ManifestError("dispatch_schedules can declare direct_convolution for placed input")
     host_compilation = raw.get("host_compilation", "backend")
-    if host_compilation not in ("backend", "merlin") or (host_compilation == "merlin" and source not in PLACED_INPUTS):
-        raise ManifestError("host_compilation must be backend, or merlin for interface input")
+    if host_compilation not in ("backend", "merlin") or (host_compilation == "merlin" and source != PLACED):
+        raise ManifestError("host_compilation must be backend, or merlin for placed input")
     output = raw.get("output", OUTPUT)
     if output not in (OUTPUT, DEVICE_IMAGE):
         raise ManifestError("output must be llvm or device_image")
-    if output == DEVICE_IMAGE and (source not in PLACED_INPUTS or raw.get("extends") or host_compilation != "backend"):
+    if output == DEVICE_IMAGE and (source != PLACED or raw.get("extends") or host_compilation != "backend"):
         raise ManifestError("device_image output requires placed input, a standalone chain and a device-image ABI")
-    structured = raw.get("structured_dispatches", False)
-    if not isinstance(structured, bool) or (structured and source != IFACE):
-        raise ManifestError("structured_dispatches can be enabled for interface input")
-    outlined = raw.get("outlined_dispatches", source == PLACED)
-    if (not isinstance(outlined, bool) or (outlined and (source not in PLACED_INPUTS or structured))
-            or source == PLACED and not outlined):
-        raise ManifestError("outlined_dispatches requires interface input and a single dispatch format")
     manifest = Manifest(
         target=str(need(raw, "target", "manifest")),
         flavor=flavor,
@@ -317,8 +304,6 @@ def parse(raw: dict[str, Any]) -> Manifest:
         region_mappings=tuple(raw.get("region_mappings", ())),
         dispatch_schedules=tuple(schedules),
         host_compilation=host_compilation,
-        structured_dispatches=structured,
-        outlined_dispatches=outlined,
         output=output,
         extends=_extends(raw.get("extends"), need),
         units=tuple(str(u["name"]) for u in raw.get("units", ())),
@@ -331,20 +316,17 @@ def parse(raw: dict[str, Any]) -> Manifest:
         raise ManifestError("elementwise_mappings requires dispatch_elementwise")
     if bool(manifest.region_mappings) != ("dispatch_region" in manifest.accepts):
         raise ManifestError("dispatch_region requires the supported region_mappings")
-    for form in ("dispatch_elementwise", "dispatch_move", "dispatch_region"):
-        if form in manifest.accepts and not manifest.outlined_dispatches:
-            raise ManifestError(f"{form} requires outlined placed input")
     _check_chain(manifest)
     return manifest
 
 
 def _accepts(items, source: str) -> tuple[str, ...]:
-    """Program classes (prepared input) or dispatch forms (interface input); each must be known."""
+    """Program classes (prepared input) or dispatch forms (placed input); each must be known."""
     if items is None:
-        return ("dispatch",) if source in PLACED_INPUTS else ("matmul",)
+        return ("dispatch",) if source == PLACED else ("matmul",)
     if not isinstance(items, list) or not items or len(set(items)) != len(items):
         raise ManifestError("accepts is a non-empty list of distinct names")
-    if source in PLACED_INPUTS:
+    if source == PLACED:
         from merlin.oot.repository.forms import FormError, parse_form
 
         for name in items:

@@ -29,8 +29,6 @@ def lower(prepared, design, controls, bundle, recipe):
     def compute():
         return lower_prepared(prepared, [design], plan, bundle=bundle,
                               tile_recipe=recipe["recipe"] if recipe else None,
-                              structured=manifest.structured_dispatches,
-                              outlined=manifest.outlined_dispatches,
                               supports_region=lambda region: forms.supports_region(manifest, region))
 
     if not build_receipts.enabled() or prepared.dialects:

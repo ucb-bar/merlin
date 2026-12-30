@@ -355,7 +355,7 @@ def test_one_element_fills_a_tile():
 def test_a_probe_leaves_the_moves_to_the_backend(design, monkeypatch, tmp_path):
     """No program is drawn for them. A request for them is refused, and a report names each accepted form not drawn."""
     both = "dispatch_elementwise", "dispatch_move"
-    manifest = SimpleNamespace(kind="compiler", target=design.name, accepts=("matmul", *both), outlined_dispatches=True, build=None)
+    manifest = SimpleNamespace(kind="compiler", target=design.name, accepts=("matmul", *both), build=None)
     monkeypatch.setattr(probe, "load", lambda repo: manifest)
     monkeypatch.setattr(probe, "resolve", lambda repo: SimpleNamespace(problems=()))
     monkeypatch.setattr(probe, "_compile", lambda repo, manifest, plan, program, *_: probe.Result(program.name, {}, True))
