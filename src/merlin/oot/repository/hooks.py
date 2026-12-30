@@ -947,7 +947,7 @@ def context(hooks: Hooks, *, designs=None, recipe: dict[str, Any] | None = None,
     digests = {}
     if designs and hooks.manifest.output == DEVICE_IMAGE:
         from merlin.contracts import load_design
-        from merlin.contracts.machine import isa_digest
+        from merlin.contracts.dialects.machine import isa_digest
 
         for name, path in designs.items():
             design = load_design(Path(path))

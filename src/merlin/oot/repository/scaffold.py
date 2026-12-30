@@ -259,7 +259,8 @@ def create(
             "\n## Device image\n\n"
             "Implement `emit_image(machine, context)` in the final conversion. Return the binary bytes, "
             "the ABI object, and the encoding metadata, which `tools/_image.py` describes. The generated driver "
-            "writes `program.bin` and its receipt. The evaluator supplies the runner for image panels.\n"
+            "writes `program.bin` and its receipt. The evaluator supplies the runner for image panels. "
+            "For `image_binder`, declare the execution adapter in `runtime/device-image.json`.\n"
         )
         if design is not None:
             from merlin.contracts.isa.command_binding import binding_document, binding_path

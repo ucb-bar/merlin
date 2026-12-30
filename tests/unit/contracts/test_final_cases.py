@@ -97,6 +97,13 @@ def test_raw_matmul_final_passes_a_correct_kernel_and_fails_a_wrong_one(tmp_path
     assert not wrong["passed"] and wrong["metrics"] == final["metrics"]
 
 
+def test_raw_matmul_hides_the_final_exam_from_the_function_under_test(tmp_path, monkeypatch):
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    check = "import os\nassert not {'MERLIN_EVAL_SEED', 'MERLIN_FINAL'} & os.environ.keys()\n"
+    (tmp_path / "kernel.py").write_text(check + GEMMINI.replace("{stop}", "k"))
+    assert grade(RAW_MATMUL, tmp_path, "final", seed=5)["passed"]
+
+
 @pytest.mark.parametrize("seed", [None, 1])
 def test_requantize_final_passes_a_correct_kernel_and_fails_a_wrong_one(tmp_path, seed):
     (tmp_path / "kernel.py").write_text(REQUANT)
