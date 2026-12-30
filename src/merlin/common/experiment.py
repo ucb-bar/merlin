@@ -1,8 +1,7 @@
 """Experiment manifests: where a launch lands under ``out/experiments`` and what it recorded.
 
-An experiment is ``<out>/experiments/<design>/<name>/``, mirroring the config folder
-``examples/designs/<design>/experiments/<name>/`` (:func:`source_of`); a config elsewhere belongs to
-``misc/<config name>``. Each launch is one run, ``runs/<run id>/`` (``paths.run_dir``: UTC time plus a
+A study selects a design at launch and uses its filename for the experiment name.
+The default location is ``<out>/experiments/<design>/<name>/``. Each launch is one run, ``runs/<run id>/`` (``paths.run_dir``: UTC time plus a
 short label). Two small JSON files say what is there (docs/out-layout.md):
 
 ``experiment.json``  design, name, the source config (repository-relative when it is in the checkout),
@@ -36,7 +35,7 @@ from merlin.common import paths
 MANIFEST = "experiment.json"
 RUN = "run.json"
 STUB = "ARCHIVED.json"
-#: The experiment a config outside ``examples/designs/<design>/experiments/<name>/`` belongs to.
+#: The experiment a config outside ``examples/experiments/<design>/<name>/`` belongs to.
 MISC = "misc"
 #: Inputs at most this large get a sha256 (files) or a tree digest (directories of at most DIGEST_FILES files).
 DIGEST_MAX = 256 << 20
@@ -63,13 +62,16 @@ def _write(path: Path, data: Mapping[str, Any]) -> None:
 
 
 def source_of(config: Path | None) -> tuple[str, str] | None:
-    """``(design, name)`` of a config inside ``.../designs/<design>/experiments/<name>/``, else None."""
+    """Resolve the selected design and study name for a catalog entry or a local run."""
     if config is None:
         return None
-    parts = Path(config).resolve().parts
-    for i in range(len(parts) - 4, -1, -1):
-        if parts[i] == "designs" and parts[i + 2] == "experiments" and len(parts) > i + 4:
-            return parts[i + 1], parts[i + 3]
+    path = Path(config).resolve()
+    if path.is_file() and path.parent.name in ("full", "pilots") and path.parent.parent.name == "experiments":
+        from merlin.agent.config import read_settings
+
+        return read_settings(path)["design"], path.stem
+    if path.parent.parent.parent.name == "experiments" and path.suffix == ".json":
+        return path.parent.parent.name, path.parent.name
     return None
 
 

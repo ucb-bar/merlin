@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
 
-from merlin.compiler.schedule.kernel_ir.ir import DTYPE_BYTES, Call, Expr, Kernel, Loop, Ptr, TensorArg, as_expr, check_structure
+from merlin.compiler.schedule.commands.ir import DTYPE_BYTES, Call, Expr, CommandSchedule, Loop, Ptr, TensorArg, as_expr, check_structure
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
-from merlin.compiler.target.systolic.dense.compact import DenseLoopStorage, _static_calls
+from merlin.compiler.target.systolic.dense.compact import DenseLoopStorage, _bound_effect, _static_calls
 from merlin.compiler.target.systolic.dense.contracts import TiledIntegerStore
 from merlin.compiler.target.systolic.dense.verification import _project, _requested_elements, verify_compact_dense
 from merlin.compiler.target.systolic.panels.pipeline import (
@@ -153,7 +153,7 @@ def verify_dense_shared_rhs(
         ),
     )
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or kernel.args != expected
         or len(kernel.body) != len(problems) + 1
@@ -227,13 +227,14 @@ def verify_dense_shared_rhs(
             return tuple(result)
 
         selected = replace(selected, body=rename(selected.body))
-        member_adapter = replace(adapter, project=lambda c: actual[id(c)][1])
+        member_adapter = replace(adapter, project=lambda c: _bound_effect(actual, c)[1])
         serial = _serial_projection(selected)
         bindings = []
 
         def projection(call):
-            bindings.append((call, *actual[id(call)]))
-            return actual[id(call)][1]
+            member, op = _bound_effect(actual, call)
+            bindings.append((call, member, op))
+            return op
 
         sites = _project(serial, replace(adapter, project=projection), fold_singleton_loops=False)
         used = {"lhs": 0, "rhs": 0, "acc": 0}

@@ -2,6 +2,23 @@
   "schema": "merlin.oot.sims",
   "target": "mx_gemmini",
   "fidelity": "cycle-approx",
+  "evaluation": {
+    "suite": "profiled-panels",
+    "development": "MERLIN_MX_DEVELOPMENT",
+    "qualification": "MERLIN_MX_QUALIFICATION",
+    "inputs": {
+      "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": null,
+      "MERLIN_RTL_FACTS": "facts.json",
+      "MERLIN_RV64_PANEL": null,
+      "MERLIN_RV64_QUALIFICATION_PANEL": null,
+      "MERLIN_RV64_SIMS": "cycle-approx.json",
+      "MERLIN_MX_MASTER_SPIKE": null,
+      "MERLIN_MX_MASTER_LIBGEMMINI": null,
+      "MERLIN_MX_MASTER_PROFILES": "profiles.json",
+      "MERLIN_RV64_BASELINE": null,
+      "MERLIN_RV64_QUALIFICATION_BASELINE": null
+    }
+  },
   "about": "libgemmini's own timing model (gemmini_perf.*, perf/: the annotated Spike model gemmini 6ef699ba pins as its libgemmini submodule) run beside the functional model. rdcycle returns the modelled time, so the harness's window is the model's estimate; outputs are still computed and checked.",
   "options": [
     {
@@ -71,12 +88,27 @@
         }
       },
       "run": {
+        "failure_markers": ["MODEL DEADLOCK"],
         "extension": "gemmini",
         "env": {
           "GEMMINI_MODE": "both",
           "GEMMINI_PERF_OUT": "{dest}/gemmini-perf.txt"
         },
-        "report": "gemmini-perf.txt"
+        "report": "gemmini-perf.txt",
+        "busy": {
+          "mesh": "mesh: .*?(\\d+) busy cycles",
+          "bus": "bus busy (\\d+)",
+          "dram": "DRAM busy (\\d+)"
+        },
+        "units": {
+          "movement": [
+            "bus",
+            "dram"
+          ],
+          "compute": [
+            "mesh"
+          ]
+        }
       },
       "remote": null
     }

@@ -12,3 +12,6 @@ notices when migrating source into this branch.
 Design specification source identities and applicable upstream license notices
 are retained in examples/designs/atlas/provenance/,
 examples/designs/gemmini/provenance/ and examples/designs/mx_gemmini/provenance/.
+
+src/merlin/runtime/graph.py
+Adapted from atlas-mlir ba211b7d, python/atlas_mlir_native/mixed.py (Apache-2.0).

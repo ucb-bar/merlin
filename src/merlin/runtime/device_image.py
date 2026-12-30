@@ -73,7 +73,7 @@ def _image_mappings(record, design):
             raise ValueError("a device image mapping list requires at least two mappings")
     else:
         raise ValueError("device image requires an unambiguous declared mapping or mapping list")
-    declared = design.software["mappings"].keys() | design.software.get("elementwise_mappings", {}).keys()
+    declared = set().union(*(design.software.get(key, {}) for key in ("mappings", "elementwise_mappings", "move_mappings")))
     if (any(not isinstance(mapping, str) or mapping not in declared for mapping in mappings)
             or len(set(mappings)) != len(mappings)):
         raise ValueError("device image requires distinct declared mappings")
@@ -223,12 +223,15 @@ def link_runtime_calls(module, images, destination, *, design):
     declarations = {op.sym_name.data: op for op in linked.ops
                     if isinstance(op, FuncOp) and not op.body.blocks}
     root = Path(destination).resolve().parent
+    entries = {}  # Equal slices are verified once. Everything about one image is checked for each.
     for symbol, (interface, receipt) in images.items():
         declaration = declarations.get(symbol)
         if declaration is None or any(key in declaration.attributes for key in (IMAGE, RECEIPT, RECEIPT_DIGEST)):
             raise ValueError(f"expected an unbound external declaration for @{symbol}")
         payload = Path(interface).read_bytes()
-        entry = _verified_entry(payload, design)
+        if payload not in entries:
+            entries[payload] = _verified_entry(payload, design).clone_without_regions()
+        entry = entries[payload]
         receipt = Path(receipt).resolve()
         image = load_image(receipt, design)
         _check_source(image, payload, entry)

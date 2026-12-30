@@ -1,0 +1,213 @@
+"""Projections of hardware contractions into issue counts and host address ranges."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal
+
+from ..formulas import Formula, all_of, any_of, negate
+from ..iteration import MATMUL, Operand
+from .effects import footprint
+from .equations import Address, Bytes, ConditionalTransfer, Equations, Scalar
+from .sequence import Stage
+from .traversal import Bursts, ProductLoop, ProductStages, TileGrid, TilePort
+
+
+@dataclass(frozen=True)
+class ElementWidths:
+    """Narrow and full transfer widths selected by one instruction bit."""
+
+    narrow_bits: int
+    full_bits: int
+
+    def __post_init__(self) -> None:
+        if any(type(n) is not int or n <= 0 or n % 8 for n in (self.narrow_bits, self.full_bits)):
+            raise ValueError("expected positive whole-byte element widths")
+        if self.narrow_bits >= self.full_bits:
+            raise ValueError("the narrow transfer must be smaller than the full transfer")
+
+    @property
+    def narrow(self) -> int:
+        return self.narrow_bits // 8
+
+    @property
+    def full(self) -> int:
+        return self.full_bits // 8
+
+    def narrow_if(self, bit: Formula) -> Formula:
+        return self.full - (self.full - self.narrow) * bit
+
+    def full_if(self, bit: Formula) -> Formula:
+        return self.narrow + (self.full - self.narrow) * bit
+
+
+@dataclass(frozen=True)
+class Panel:
+    """One matrix port. A null base or a skip bit suppresses the transfer."""
+
+    name: str
+    base: Formula
+    stride: Formula
+    pitch: Formula
+    skip: Formula
+    element: Scalar
+    transpose: Formula | None = None
+    trim: bool = True
+    requires: Formula | None = None
+
+    def __post_init__(self) -> None:
+        if not self.name.isidentifier():
+            raise ValueError("expected a named matrix panel")
+        if not all(isinstance(field, Formula) for field in (self.base, self.stride, self.pitch, self.skip)):
+            raise TypeError("expected symbolic address, stride, pitch and skip flag")
+        if not isinstance(self.element, Formula) and (type(self.element) is not int or self.element < 1):
+            raise ValueError("expected a positive element byte width")
+
+    @property
+    def enabled(self) -> Formula:
+        return all_of(self.base != 0, negate(self.skip))
+
+    def bind(self, grid: TileGrid, operand: Operand, *, when: Formula | None = None) -> TilePort:
+        return grid.port(
+            operand,
+            self.name,
+            Address(self.base),
+            stride=self.stride,
+            pitch=Bytes(self.pitch),
+            element=Bytes(self.element),
+            when=self.enabled if when is None else when,
+            transpose=self.transpose,
+            trim=self.trim,
+            requires=self.requires,
+        )
+
+
+@dataclass(frozen=True)
+class PanelLoads:
+    """Derive command counts, address guards and ranges from the same set of load ports."""
+
+    grid: TileGrid
+    ports: dict[str, tuple[Operand, Panel, Scalar]]
+
+    def __post_init__(self) -> None:
+        if not self.ports or len({p.name for _, p, _ in self.ports.values()}) != len(self.ports):
+            raise ValueError("expected distinct panel names")
+
+    def fetch(
+        self, *, limit: Formula, requires: tuple[Formula, ...] = (), **once: tuple[ConditionalTransfer, ...]
+    ) -> Stage:
+        """Each auxiliary transfer issues one command when enabled, regardless of byte count."""
+        bursts = self.bursts
+        guards = (*requires, *self.bounds(limit))
+        counts = Equations()
+        extras: list[ConditionalTransfer] = []
+        for command, requests in once.items():
+            if not requests or not all(isinstance(r, ConditionalTransfer) for r in requests):
+                raise ValueError(f"{command} needs at least one conditional request")
+            total = requests[0].condition
+            for request in requests[1:]:
+                total = total + request.condition
+            counts[command] = total
+            extras.extend(requests)
+        return Stage(
+            equations=Equations(bursts.equations, self.enables),
+            counts=Equations(counts, bursts.counts),
+            reads=footprint(*bursts.regions(), *extras, requires=guards[0] if len(guards) == 1 else all_of(*guards)),
+        )
+
+    @property
+    def enables(self) -> Equations:
+        return Equations({f"loads_{p.name}": p.enabled for _, p, _ in self.ports.values()})
+
+    def bounds(self, limit: Formula) -> tuple[Formula, ...]:
+        return tuple(any_of(p.skip, p.base < limit) for _, p, _ in self.ports.values())
+
+    @property
+    def bursts(self) -> Bursts:
+        return Bursts(
+            {
+                command: (
+                    panel.bind(self.grid, operand, when=Formula.symbol(f"loads_{panel.name}")),
+                    limit,
+                )
+                for command, (operand, panel, limit) in self.ports.items()
+            }
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class TiledProduct:
+    """One stationary product, optional accumulator seed and a host result.
+
+    Bounds count tiles. A tail removes elements from the final tile on an axis.
+    Address analysis can require a more restricted mode than product counting.
+    """
+
+    tile: int
+    bounds: dict[str, Formula]
+    padding: tuple[Formula, Formula, Formula]
+    offset_bits: int
+    lhs: Panel
+    rhs: Panel
+    result: Panel
+    seed: Panel | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.bounds) != 3 or not all(n.isidentifier() for n in self.bounds):
+            raise ValueError("expected three ordered product axes")
+        if not all(isinstance(n, Formula) for n in self.bounds.values()):
+            raise TypeError("expected symbolic tile counts")
+        if len(self.padding) != 3 or not all(isinstance(n, Formula) for n in self.padding):
+            raise ValueError("expected one symbolic tail per product axis")
+        if type(self.tile) is not int or self.tile < 1 or not 1 <= self.offset_bits <= 64:
+            raise ValueError("invalid tile or offset width")
+
+    def stationary(
+        self,
+        operand: Literal["lhs", "rhs"],
+        stages: ProductStages,
+        *,
+        source: str,
+        bypass: Formula,
+        skip: Formula,
+        local: Formula,
+        transposed: tuple[Formula, Formula],
+        requires: tuple[Formula, ...],
+        overwrites: Mapping[str, Scalar],
+    ) -> ProductLoop:
+        m, n, k = map(Formula.symbol, self.bounds)
+        grid = TileGrid(
+            MATMUL.bind(m, n, k),
+            self.padding,
+            Formula.constant(self.tile),
+            1 << self.offset_bits,
+        )
+        inputs = [self.lhs.bind(grid, "lhs"), self.rhs.bind(grid, "rhs")]
+        if self.seed is not None:
+            inputs.append(self.seed.bind(grid, "out"))
+        result = self.result.bind(grid, "out")
+        # A bypass or a local-only path needs its own expansion. Transposition
+        # leaves product counts intact but changes the host address traversal.
+        when = all_of(negate(bypass), negate(skip), negate(local))
+        guard = all_of(
+            *(negate(flag) for flag in transposed),
+            negate(bypass),
+            negate(local),
+            negate(skip),
+            *requires,
+            *(e > 0 for e in grid.domain.extents),
+            *(p < self.tile for p in self.padding),
+        )
+        return ProductLoop(
+            source=source,
+            dimensions=self.bounds,
+            counts=stages.stationary(grid.domain, operand),
+            when=when,
+            overwrites=dict(overwrites),
+            reads=footprint(
+                *(region for port in inputs for region in port.regions()),
+                requires=guard,
+            ),
+            writes=footprint(*result.regions(), requires=guard),
+        )

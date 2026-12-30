@@ -73,3 +73,23 @@ def test_qualified_phase_is_bound_to_entire_capture(tmp_path):
     bundle.write_text('{"changed": true}')
     with raises(ValueError, contains="different timing panel"):
         phase._phase_baseline(tmp_path, receipt, engine, ["forward"])
+
+
+def test_invocation_context_is_part_of_baseline_identity(tmp_path):
+    from merlin.oot.grading import measurement
+
+    first = measurement.invocation_protocol("first", default_warm=True)
+    warm = measurement.invocation_protocol("warm", default_warm=False)
+    assert first != warm
+    assert measurement.invocation_protocol(None, default_warm=True) == warm
+    assert measurement.invocation_protocol(None, default_warm=False) == first
+    with raises(ValueError, contains="expected first or warm"):
+        measurement.invocation_protocol("unknown", default_warm=False)
+    path = tmp_path / "baseline.json"
+    engine = {"pinned": True}
+    keys = dict(panel_sha256="test", family="dense", engine=engine)
+    row = dict(passed=True, cycles=23, elf_sha256="a" * 64, timing_sha256="b" * 64)
+    measurement.write(path, dict(schema=panel.QUALIFIED_BASELINE, **keys, protocol=first, cases={"case": row}))
+    assert panel.qualified_baseline(path, **keys, protocol=first)["case"]["cycles"] == 23
+    with raises(ValueError, contains="protocol"):
+        panel.qualified_baseline(path, **keys)

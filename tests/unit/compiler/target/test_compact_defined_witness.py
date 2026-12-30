@@ -66,8 +66,8 @@ def test_actual_four_band_panel_projection_fits_original_five_second_budget(shap
     from merlin.compiler.schedule.blocks import Load
     from merlin.compiler.target.systolic.panels.construction import DensePanelOverlapAdmission, build_dense_panel_pipeline
     from merlin.compiler.target.systolic.panels.verification import verify_dense_panel_pipeline
-    from merlin.compiler.schedule.kernel_ir.ir import Loop
-    from merlin.compiler.schedule.kernel_ir.primitives import Cursor, divide_loop, unroll
+    from merlin.compiler.schedule.commands.ir import Loop
+    from merlin.compiler.schedule.commands.primitives import Cursor, divide_loop, unroll
     from merlin.compiler.target.systolic.planning import dense_blocks
 
     p, r, storage = fixture(shape=shape, tile=(16, 16, 16))

@@ -9,7 +9,7 @@ Optimization guidance for compiler-author agents, written per architecture class
 | `communication/` | How the host reaches the device: custom instructions, MMIO doorbells, DMA, coherence, queues and fences, kernel launch |
 | `numerics/` | Integer accumulation and requantization, mixed-precision floating point, block-scaled formats |
 | `method/` | Finding the bottleneck, exploring schedules, what counts as evidence, generalization |
-| `mechanisms/` | Optimization mechanisms by facet, with `catalog.json` listing their trait requirements |
+| `mechanisms/` | Optimization mechanisms by facet, with `catalog.json` listing their trait requirements and the library entries (`lib/transformations/catalog.json`) that implement them |
 
 The agent’s [run templates](../../src/merlin/agent/prompts/) define roles, turns, reviews and granted tools. The optimization guides here can be selected and staged independently for a compiler experiment.
 

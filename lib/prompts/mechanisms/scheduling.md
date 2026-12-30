@@ -27,6 +27,7 @@ Catalog facet `scheduling`; machine-readable entries are in `mechanisms/catalog.
 - **Applies when:** Output semantics are unchanged and storage effects stay legal. Traits: requires `systolic`. Program prerequisite: tiled contraction.
 - **Target supplies:** Local capacity and which operand the array keeps stationary. Facts: `Machine.array_edge`, `Machine.memories[].rows`, `Design.software.mappings.*.retained_inputs`.
 - **Evidence it worked:** Per-shape packing, traffic and complete-call cost.
+- **Library entries:** `dense.compact`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** No traversal wins everywhere; the choice must be a predicate over shape and capacity, chosen by measurement.
 
 ### Order tile load, preload, compute and store (`block_order`)
@@ -35,6 +36,7 @@ Catalog facet `scheduling`; machine-readable entries are in `mechanisms/catalog.
 - **Applies when:** Geometry, capacities and the contraction shape are declared. Traits: requires `systolic`; any of `scratchpad`, `register_file`.
 - **Target supplies:** Stage roles of the mapping, store geometry, and a completion check for the lowered sequence. Facts: `Machine.array_edge`, `Design.software.mappings.*.tile`, `Design.software.mappings.*.stages`, `Machine.memories[].rows`, `Machine.memories[].row_bytes`.
 - **Evidence it worked:** Schedule IR, physical mapping and the decoded command sequence.
+- **Library entries:** `dense.compact`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** An order that is legal for one hazard policy can be illegal for another; re-check synchronization.
 
 ### Tile convolution without materializing the full window matrix (`convolution_tiles`)
@@ -43,6 +45,7 @@ Catalog facet `scheduling`; machine-readable entries are in `mechanisms/catalog.
 - **Applies when:** Windows, dilation, padding and the primitive geometry are exact. Traits: any of `scratchpad`, `register_file`. Program prerequisite: convolution.
 - **Target supplies:** Local capacity, primitive geometry, and whether the device can gather windows itself. Facts: `Machine.memories[].rows`, `Machine.memories[].row_bytes`, `Machine.array_edge`, `Design.software.memories.*.address_unit`.
 - **Evidence it worked:** Window reuse, buffer sizes and packing cost.
+- **Library entries:** `spatial.grouped_rolling_window`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** Host packing versus device gather is a whole-call trade; measure the complete cost, not just device time.
 
 ### Split, reorder and unroll loops over axes from the source operands (`source_axis_loop_transforms`)

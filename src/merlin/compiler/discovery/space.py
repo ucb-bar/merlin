@@ -27,6 +27,13 @@ def _describe(text, module, found, deployed_sites):
         names.update({v: f"op:{i}:{j}" for j, v in enumerate(op.results)})
     regions = found["regions"]
     membership = [[] for _ in ops]
+    # Partition indices address the contraction list only. Preserve alternatives
+    # from the other searches without changing the meaning of those indices.
+    candidates = [defaultdict(list) for _ in ops]
+    for section in ("regions", "direct_convolutions", "grouped_products", "elementwise", "moves"):
+        for index, region in enumerate(found.get(section, ())):
+            for i in region["ops"]:
+                candidates[i][section].append(index)
     boundaries = []
     for rid, region in enumerate(regions):
         members = {ops[i] for i in region["ops"]}
@@ -53,7 +60,7 @@ def _describe(text, module, found, deployed_sites):
         selected = [r for r in membership[i] if r in selected_ids]
         if selected:
             status = "device_candidate"
-        elif membership[i]:
+        elif candidates[i]:
             status = "host_by_choice"
         elif op.name in {"arith.constant", "tensor.empty", "func.return"}:
             status = "ir_plumbing"
@@ -67,6 +74,7 @@ def _describe(text, module, found, deployed_sites):
                 "index": i,
                 "op": op.name,
                 "regions": membership[i],
+                "candidate_sections": dict(candidates[i]),
                 "selected_regions": selected,
                 "placement": status,
                 "inputs": [names[v] for v in op.operands],

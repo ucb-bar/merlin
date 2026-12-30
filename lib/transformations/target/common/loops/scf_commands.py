@@ -1,5 +1,5 @@
 # Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/loops/scf_commands.py
-"""Prospective bridge from counted schedules to ordinary xDSL SCF/SSA.
+"""Lower checked dispatch plans to the SCF/SSA consumed by target emitters.
 
 SCF transforms operate on the actual command-bearing IR consumed by emission.
 Existing runtime events carry dependencies; existing Stage annotations retain
@@ -12,14 +12,15 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from functools import lru_cache
 
 from xdsl.dialects import arith, builtin, func, llvm, scf
 from xdsl.ir import Block, Region
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
-    Kernel,
+    CommandSchedule,
     Loop,
     Ptr,
     Scaled,
@@ -38,6 +39,9 @@ SCHEMA = "merlin.scf_commands"
 ISSUE_GROUP = "merlin.scf_commands.issue_group"
 PERSISTENT_STATE = "merlin.scf_commands.persistent_state"
 TENSORS = "merlin.scf_commands.tensors"
+SCHEDULE = "merlin.scf_commands.schedule"
+#: The name a pass finds a loop by. It survives printing, which an SSA name does not have to.
+LOOP = "merlin.scf_commands.loop"
 #: The type of one tensor argument's base: the ABI pointer the C emitter's parameter carries.
 POINTER = llvm.LLVMPointerType()
 
@@ -146,9 +150,6 @@ def _stage_data(attr):
 
 
 def _command_data(raw):
-    if type(raw) is builtin.StringAttr:
-        # Read previously emitted scheduling artifacts.
-        return json.loads(raw.data)
     fields = _typed_value(raw, builtin.DictionaryAttr)
     required = {"instruction", "operands", "pointers", "awaits", "stages"}
     if not required <= fields.keys() <= required | {"unit", "produces"}:
@@ -166,13 +167,7 @@ def _command_data(raw):
 
 
 def _rename_events(op, awaited, produced):
-    raw = op.attributes[SCHEMA]
-    if type(raw) is builtin.StringAttr:
-        data = _command_data(raw)
-        data.update(awaits=awaited, produces=produced)
-        op.attributes[SCHEMA] = builtin.StringAttr(json.dumps(data, sort_keys=True, separators=(",", ":")))
-        return
-    fields = dict(raw.data, awaits=_names(awaited))
+    fields = dict(op.attributes[SCHEMA].data, awaits=_names(awaited))
     if produced is not None:
         fields["produces"] = builtin.StringAttr(produced)
     op.attributes[SCHEMA] = builtin.DictionaryAttr(fields)
@@ -367,13 +362,13 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
     """
     if type(allow_persistent_state) is not bool:
         raise ValueError("persistent state opt-in must be an explicit Boolean")
-    if type(kernel) is not Kernel or check_structure(kernel) or kernel.attrs:
+    if type(kernel) is not CommandSchedule or check_structure(kernel) or kernel.attrs:
         raise ValueError("SCF command bridge requires a checked closed counted schedule")
-    from merlin.compiler.schedule.kernel_ir.ir import has_carried_events
+    from merlin.compiler.schedule.commands.ir import has_carried_events
 
     carried_mode = has_carried_events(kernel.body)
     check_integer_domain(kernel, 64)
-    declarations = []
+    declarations = {}
     tensors = tuple(t.name for t in kernel.args)
     block = Block(arg_types=[POINTER] * len(tensors))
     bases = dict(zip(tensors, block.args, strict=True))
@@ -419,6 +414,7 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
                 body(statement.body, {**env, statement.var: inner.args[0]}, inner, local_events)
                 inner.add_op(scf.YieldOp(*(local_events[name] for name in statement.yields)))
                 op = scf.ForOp(lb.result, ub.result, step.result, initial, Region(inner))
+                op.attributes[LOOP] = builtin.StringAttr(statement.var)
                 if initial:
                     op.attributes[CARRIED_EVENTS] = loop_event_bindings(
                         (name for name, _ in statement.iter_args), statement.results,
@@ -441,9 +437,10 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
                 except KeyError as error:
                     raise ValueError("event use must follow its dominating original launch") from error
                 types = [_event_type()] if statement.produces else []
-                symbol = f"command_{len(declarations)}"
-                declarations.append(func.FuncOp.external(symbol, [v.type for v in operands], types))
-                op = func.CallOp(symbol, operands, types)
+                # Calls of one command share its declaration: verifying a call searches all of them.
+                kind = statement.instr, tuple(v.type for v in operands), tuple(types)
+                external = func.FuncOp.external(f"command_{len(declarations)}", kind[1], types)
+                op = func.CallOp(declarations.setdefault(kind, external).sym_name.data, operands, types)
                 op.attributes[SCHEMA] = _metadata(statement, allow_persistent_state)
                 if statement.sets or statement.assumes:
                     op.attributes[PERSISTENT_STATE] = builtin.StringAttr(
@@ -465,11 +462,208 @@ def materialize_scf_commands(kernel, *, allow_persistent_state=False):
     block.add_op(func.ReturnOp())
     entry = func.FuncOp("command_program", ([POINTER] * len(tensors), []), Region(block))
     entry.attributes[TENSORS] = builtin.ArrayAttr([builtin.StringAttr(n) for n in tensors])
-    module = builtin.ModuleOp([*declarations, entry], attributes={SCHEMA: builtin.StringAttr(kernel.digest())})
+    entry.attributes[SCHEDULE] = _signature(kernel)
+    module = builtin.ModuleOp([*declarations.values(), entry], attributes={SCHEMA: builtin.StringAttr(kernel.digest())})
     if carried_mode:
         module.attributes[CARRIED_EVENTS] = builtin.UnitAttr()
     verify_scf_commands(module, allow_persistent_state=allow_persistent_state)
     return module
+
+
+def _signature(kernel):
+    """The schedule's name and typed tensors, which the entry's bare pointers do not say."""
+    return builtin.DictionaryAttr({
+        "name": builtin.StringAttr(kernel.name),
+        "types": builtin.ArrayAttr([builtin.StringAttr(t.dtype) for t in kernel.args]),
+        "access": builtin.ArrayAttr([builtin.StringAttr(t.access) for t in kernel.args]),
+        "shapes": builtin.ArrayAttr([builtin.DenseArrayBase.from_list(builtin.i64, t.shape) for t in kernel.args]),
+        **({"window": builtin.DenseArrayBase.from_list(builtin.i64, kernel.window)} if kernel.window else {}),
+        **({"offset": builtin.IntegerAttr(kernel.offset, builtin.i64)} if kernel.offset is not None else {}),
+    })
+
+
+def read_scf_commands(module):
+    """The counted schedule a command program holds: the inverse of :func:`materialize_scf_commands`.
+
+    Loops may start above zero or step by more than one; they come back counted from zero. Events and
+    persistent settings are not read yet, so a program with either is refused.
+    """
+    from merlin.compiler.schedule.commands.ir import TensorArg, add, mul, select
+
+    verify_scf_commands(module)
+    entry = _entry(module)
+    signature = _typed_value(entry.attributes.get(SCHEDULE), builtin.DictionaryAttr)
+    if not {"types", "access", "shapes", "name"} <= signature.keys():
+        raise ValueError("the SCF command signature requires types, access modes, shapes and a name")
+    names = tuple(_tensors(entry))
+    types, access = _typed_names(signature["types"]), _typed_names(signature["access"])
+    arrays = _typed_value(signature["shapes"], builtin.ArrayAttr)
+    if any(type(shape) is not builtin.DenseArrayBase or shape.elt_type != builtin.i64 for shape in arrays):
+        raise ValueError("the SCF command signature requires i64 shape arrays")
+    shapes = [tuple(shape.get_values()) for shape in arrays]
+    tensors = tuple(TensorArg(*row) for row in zip(names, shapes, types, access, strict=True))
+    used = set()
+
+    def name(op):
+        hint = _typed_value(op.attributes[LOOP], builtin.StringAttr) if LOOP in op.attributes else "loop"
+        chosen, serial = hint, 0
+        while chosen in used or chosen in names:
+            chosen, serial = f"{hint}_{serial}", serial + 1
+        used.add(chosen)
+        return Var(chosen)
+
+    def select_index(op, env):
+        # A stepped SCF induction variable is low + step * i in the
+        # zero-based counted schedule. Only invert the actual induction
+        # variable. Arbitrary arithmetic on i may have wrapped in i64.
+        condition = op.cond.owner
+        if type(condition) is arith.ConstantOp:
+            return env[op.lhs if condition.value.value.data else op.rhs]
+        if type(condition) is not arith.CmpiOp:
+            raise ValueError("arith.select needs a constant or an equality on an SCF induction variable")
+        iv, bound = condition.lhs, condition.rhs
+        if type(iv.owner) is arith.ConstantOp:
+            iv, bound = bound, iv
+        if type(iv.owner) is arith.ConstantOp and type(bound.owner) is arith.ConstantOp:
+            return env[op.lhs if env[iv] == env[bound] else op.rhs]
+        if iv not in indices or type(bound.owner) is not arith.ConstantOp:
+            raise ValueError("arith.select needs an SCF induction variable compared with an i64 constant")
+        var, low, high, step = indices[iv]
+        value = bound.owner.value.value.data
+        if not low <= value < high or (value - low) % step:
+            return env[op.rhs]
+        return select(var, (value - low) // step, env[op.lhs], env[op.rhs])
+
+    indices = {}
+
+    def body(block, env):
+        statements = []
+        for op in block.ops:
+            if type(op) in (arith.AddiOp, arith.MuliOp, arith.SelectOp) and op.result.type != builtin.i64:
+                raise ValueError("counted command arithmetic requires i64 indices")
+            if type(op) is arith.ConstantOp:
+                env[op.result] = Const(op.value.value.data)
+            elif type(op) in (arith.AddiOp, arith.MuliOp):
+                env[op.result] = (add if type(op) is arith.AddiOp else mul)(env[op.lhs], env[op.rhs])
+            elif type(op) is arith.SelectOp:
+                env[op.result] = select_index(op, env)
+            elif type(op) is scf.ForOp:
+                if op.iter_args or ISSUE_GROUP in op.attributes:
+                    raise ValueError("a schedule with events or issue groups cannot be read back yet")
+                low, high, step = _bounds(op)
+                var = name(op)
+                indices[op.body.block.args[0]] = (var, low, high, step)
+                index = add(mul(var, step), low)
+                inner = body(op.body.block, {**env, op.body.block.args[0]: index})
+                if high > low and inner:
+                    statements.append(Loop(var.name, (high - low + step - 1) // step, inner))
+            elif type(op) is func.CallOp:
+                metadata, operands, events = _command(op)
+                if events or metadata.produces:
+                    raise ValueError("a schedule with events or issue groups cannot be read back yet")
+                args = tuple((name, env[values[0]] if tensor is None else Ptr(tensor, env[values[1]]))
+                             for name, tensor, values in operands)
+                statements.append(Call(metadata.instr, args, metadata.unit, stages=metadata.stages))
+        return tuple(statements)
+
+    window = tuple(signature["window"].get_values()) if "window" in signature else ()
+    schedule = CommandSchedule(_typed_value(signature["name"], builtin.StringAttr), tensors, body(entry.body.block, {}),
+                               window=window, offset=signature["offset"].value.data if "offset" in signature else None)
+    if errors := check_structure(schedule):
+        raise ValueError(errors[0])
+    return schedule
+
+
+def fold_known_indices(schedule):
+    """Decide every choice whose loop index has one possible value there. The loops stay.
+
+    The index of a loop that runs once is zero.
+    """
+    from dataclasses import replace
+
+    from merlin.compiler.schedule.commands.ir import add, mul, select
+
+    def value(expression, known):
+        if type(expression) is Ptr:
+            return replace(expression, offset=value(expression.offset, known))
+        if type(expression) is Var:
+            return Const(known[expression.name]) if expression.name in known else expression
+        if type(expression) is Sum:
+            return add(*(value(term, known) for term in expression.terms))
+        if type(expression) is Scaled:
+            return mul(value(expression.expr, known), expression.factor)
+        if type(expression) is Select:
+            if expression.var in known:
+                return value(expression.then if known[expression.var] == expression.equals else expression.other, known)
+            return select(expression.var, expression.equals, value(expression.then, known), value(expression.other, known))
+        return expression
+
+    def body(statements, known):
+        return tuple(
+            replace(s, body=body(s.body, {**known, s.var: 0} if s.extent == 1 else known)) if type(s) is Loop
+            else replace(s, args=tuple((name, value(v, known)) for name, v in s.args)) for s in statements)
+
+    return replace(schedule, body=body(schedule.body, {}))
+
+
+def print_schedules(schedules):
+    """The text of the ``commands`` level: one command program per symbol, in order."""
+    programs = []
+    for symbol, schedule in schedules.items():
+        program = materialize_scf_commands(fold_known_indices(schedule))
+        program.sym_name = builtin.StringAttr(symbol)
+        programs.append(program)
+    return _text(builtin.ModuleOp(programs)) + "\n"
+
+
+def read_schedules(text):
+    """The schedules of a ``commands`` level text, by symbol."""
+    return dict(_schedules(text))
+
+
+@lru_cache(maxsize=2)   # a pass reads what the one before it returned
+def _schedules(text):
+    from merlin.compiler.frontend import ir
+
+    module = ir.parse(text, dialects=(llvm.LLVM,))
+    return {name: read_scf_commands(program) for name, program in command_programs(module).items()}
+
+
+def command_programs(module):
+    """Index the closed per-routine programs in an OOT commands-level module."""
+    programs = {}
+    for program in module.body.block.ops:
+        if type(program) is not builtin.ModuleOp or program.sym_name is None or program.sym_name.data in programs:
+            raise ValueError("the commands level holds one named command program per device routine")
+        _entry(program)
+        programs[program.sym_name.data] = program
+    return programs
+
+
+def select_program(module, dispatch=None):
+    """Select a standalone program or one named OOT routine in lexical order."""
+    if SCHEMA in module.attributes:
+        _entry(module)
+        if dispatch not in (None, 0):
+            raise ValueError("a standalone program has only dispatch 0")
+        return module
+    programs = command_programs(module)
+    if not programs:
+        raise ValueError("SCF command program requires its explicit source binding")
+    if dispatch is None:
+        if len(programs) != 1:
+            raise ValueError(f"select --dispatch for one of {len(programs)} routines: {', '.join(programs)}")
+        dispatch = 0
+    if not 0 <= dispatch < len(programs):
+        raise ValueError(f"dispatch must be in [0, {len(programs)})")
+    return list(programs.values())[dispatch]
+
+
+def map_schedules(text, rewrite):
+    """Rewrite every schedule of a ``commands`` level text; unchanged schedules leave the text alone."""
+    before = read_schedules(text)
+    after = {symbol: rewrite(schedule) for symbol, schedule in before.items()}
+    return text if after == before else print_schedules(after)
 
 
 def _entry(module):
@@ -580,10 +774,28 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
     """
     if type(allow_persistent_state) is not bool:
         raise ValueError("persistent state opt-in must be an explicit Boolean")
+    # xDSL verifies operand types but permits forward references. Replay
+    # evaluates SSA in program order, so validate dominance before decoding.
+    def check_scope(block, outer):
+        visible = outer.union(block.args)
+        for op in block.ops:
+            for index, operand in enumerate(op.operands):
+                if operand not in visible:
+                    owner = operand.owner
+                    source = getattr(owner, "name", "block argument")
+                    raise ValueError(
+                        f"{op.name} operand {index} from {source} is out of scope or used before its definition"
+                    )
+            for region in op.regions:
+                for child in region.blocks:
+                    check_scope(child, visible)
+            visible.update(op.results)
+
     module.verify()
     entry = _entry(module)
     if sum(1 for _ in module.walk()) > max_operations:
         raise ValueError("SCF command program exceeds its explicit operation budget")
+    check_scope(entry.body.block, set())
     declarations = {
         op.sym_name.data: op for op in module.body.block.ops if type(op) is func.FuncOp and not op.body.blocks
     }
@@ -650,7 +862,7 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
                 scf.YieldOp,
                 func.ReturnOp,
             ):
-                raise ValueError("unsupported operation in command control program")
+                raise ValueError(f"unsupported operation in command control program: {op.name}")
             if type(op) in (arith.ConstantOp, arith.AddiOp, arith.MuliOp, arith.CmpiOp, arith.SelectOp):
                 if (
                     any(v.type not in (builtin.i64, builtin.i1) for v in (*op.operands, *op.results))
@@ -685,21 +897,9 @@ def verify_scf_commands(module, *, max_operations=65536, allow_persistent_state=
 
 
 def verify_scf_materialization(module, kernel):
-    """Compare exact counted-plan replay, allowing legacy command metadata spelling."""
+    """Compare exact counted-plan replay."""
     report = verify_scf_commands(module)
-    canonical = module
-    if any(type(op.attributes.get(key)) is builtin.StringAttr
-           for op in module.walk() for key in (SCHEMA, CARRIED_EVENTS)):
-        canonical = module.clone()
-        for op in canonical.walk():
-            if type(op) is func.CallOp and type(op.attributes.get(SCHEMA)) is builtin.StringAttr:
-                call, _, _ = _command(op)
-                # Use the original literal payload types rather than reconstructing fake SSA values.
-                data = _command_data(op.attributes[SCHEMA])
-                op.attributes[SCHEMA] = _effect_metadata(call, data["pointers"])
-            elif type(op) is scf.ForOp and type(op.attributes.get(CARRIED_EVENTS)) is builtin.StringAttr:
-                op.attributes[CARRIED_EVENTS] = loop_event_bindings(*loop_event_names(op))
-    if _digest(canonical) != _digest(materialize_scf_commands(kernel)):
+    if report["command_ir_sha256"] != _digest(materialize_scf_commands(kernel)):
         raise ValueError("command SCF differs from replay of the emitted counted plan")
     return report
 
@@ -785,13 +985,9 @@ def verify_scf_completion(module, machine, *, max_operations=65536, allow_persis
     checked, work = [], 0
     for (instruction, fields), events in waits:
         wait = syncs.get(instruction)
-        if wait is None or not wait.discharges_dependence or wait.depth not in (None, 0):
+        if wait is None:
             raise ValueError(f"{instruction}: wait has no qualified full completion")
         scope = wait.scope
-        if scope is not None and (wait.producers is None or scope not in fields):
-            raise ValueError(f"{instruction}: wait needs a qualified constant {scope}")
-        if scope is not None and not wait.valid_scope(instruction, fields[scope]):
-            raise ValueError(f"{instruction}: {scope} is outside the qualified ISA scope")
         todo, seen = list(events), set()
         while todo:
             value = todo.pop()
@@ -805,12 +1001,7 @@ def verify_scf_completion(module, machine, *, max_operations=65536, allow_persis
                 todo.extend(sources[value])
                 continue
             producer, produced_fields = launches[value]
-            if scope is not None and produced_fields.get(scope) != fields[scope]:
-                raise ValueError(f"{instruction}: {producer} does not issue on the same qualified {scope}")
-            if not wait.accepts(producer, produced_fields):
-                raise ValueError(f"{instruction}: {producer} has no qualified launch at these operands")
-            if scope is not None and not wait.valid_scope(producer, produced_fields[scope]):
-                raise ValueError(f"{producer}: {scope} is outside the qualified ISA scope")
+            wait.require_completion(fields, producer, produced_fields)
             checked.append({
                 "producer": producer, "wait": instruction,
                 "scope": scope, "scope_value": fields.get(scope),
@@ -1003,6 +1194,56 @@ def emit_scf_commands(
     if verify_scf_commands(module, allow_persistent_state=allow_persistent_state) != before:
         raise ValueError("command-bearing IR changed during actual emission")
     return {**before, "scope": "actual transformed SCF/index emission; target qualification remains independent"}
+
+
+def replay_scf_commands(module, *, max_operations=100_000):
+    """Evaluate bounded, synchronous command SCF with buffer-relative pointers.
+
+    This is the emitted operand stream, including completion calls. It uses no
+    target encoder, tensor data, or generator intermediate. Issue groups and
+    event-bearing programs require real target callbacks and are refused here.
+    """
+    if type(max_operations) is not int or max_operations < 1:
+        raise ValueError("SCF replay requires a positive execution limit")
+    remaining = max_operations
+    rows = []
+
+    class Replay:
+        @staticmethod
+        def op(kind, lhs, rhs):
+            value = lhs + rhs if kind == "add" else lhs * rhs
+            return (value + (1 << 63)) % (1 << 64) - (1 << 63)
+
+        @staticmethod
+        def cmp(kind, lhs, rhs):
+            return lhs == rhs
+
+        @staticmethod
+        def select(condition, lhs, rhs):
+            return lhs if condition else rhs
+
+        @staticmethod
+        def pointer(base, offset):
+            return base, offset
+
+        @staticmethod
+        def loop(lower, upper, step, body):
+            for index in range(lower, upper, step):
+                spend()
+                body(index)
+
+    def spend():
+        nonlocal remaining
+        if remaining == 0:
+            raise ValueError("SCF replay exceeds its execution limit")
+        remaining -= 1
+
+    def record(instruction, operands, metadata):
+        spend()
+        rows.append((instruction, operands))
+
+    emit_scf_commands(module, Replay(), record, tensors={name: name for name in scf_command_tensors(module)})
+    return rows
 
 
 def group_scf_command_loops(

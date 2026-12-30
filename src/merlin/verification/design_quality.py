@@ -161,7 +161,10 @@ def score(design, workload_id, manifest):
         or selection.get("workload") != workload_id
     ):
         raise ValueError("selection does not match the workload and design")
+    from merlin.contracts.applications import require_model_quality
     from merlin.verification.reference import storage_dtype
+
+    require_model_quality(workload)
 
     bundle = json.loads(_pinned(manifest.parent, selection["capture_manifest"]))
     captured_phases = [

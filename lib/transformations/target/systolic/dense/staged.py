@@ -440,7 +440,7 @@ def build_periodic_staged_dense(problem, contract, *, prefetch=True):
     This target-neutral macro IR has an explicit paired descriptor/compute
     operation and full-drain operations. It creates no target qualification.
     """
-    from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, Loop, TensorArg, Var, as_expr, select
+    from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Loop, TensorArg, Var, as_expr, select
 
     if (
         type(problem) is not StagedDenseProblem
@@ -500,7 +500,7 @@ def build_periodic_staged_dense(problem, contract, *, prefetch=True):
             fence,
         )
     )
-    return Kernel(
+    return CommandSchedule(
         "periodic_staged_dense",
         (
             TensorArg("lhs", (m, k), "i8", "read"),
@@ -525,10 +525,10 @@ def verify_periodic_staged_dense(
     """
     from itertools import product
 
-    from merlin.compiler.schedule.kernel_ir.ir import (
+    from merlin.compiler.schedule.commands.ir import (
         Call,
         Const,
-        Kernel,
+        CommandSchedule,
         Loop,
         Scaled,
         Select,
@@ -542,7 +542,7 @@ def verify_periodic_staged_dense(
     )
 
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or type(problem) is not StagedDenseProblem
         or type(contract) is not StagedDenseContract
         or type(prefetch) is not bool

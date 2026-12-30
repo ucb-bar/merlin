@@ -4,12 +4,12 @@ Each fidelity level a design has a simulator for is one file, ``functional.json`
 ``cycle-approx.json``, ``cycle-accurate.json`` or ``fpga-sim.json``, listing every option
 for that level in preference order (``merlin.oot.sims``)::
 
-    {"schema": "merlin.oot.sims", "target": "gemmini", "fidelity": "cycle-accurate", "about": "...",
+    {"schema": "merlin.oot.sims", "target": "npu", "fidelity": "cycle-accurate", "about": "...",
      "options": [
        {"name": "verilator", "driver": "verilator", "about": "...",
         "sources": [{"name": "chipyard", "repo": "...", "commit": "<sha>", "env": "MERLIN_EXT_CHIPYARD"}],
         "build": {"config": "...", "memory_model": "mm_magic"},
-        "binaries": {"simulator": {"env": "MERLIN_GEMMINI_VERILATOR", "path": "",
+        "binaries": {"simulator": {"env": "MERLIN_NPU_VERILATOR", "path": "",
                                    "or": [{"env": "MERLIN_EXT_CHIPYARD", "path": "sims/verilator/..."}],
                                    "sha256": "<sha256>"}},
         "run": {"args": ["+loadmem={elf}", "{elf}"]},
@@ -26,7 +26,11 @@ an absolute ``path`` when ``env`` is empty); ``or`` lists further places in orde
 the grader reads for every driver: ``concurrency``, at most this many runs of the option at once
 on the host (across every Merlin process; absent: no cap beyond the CPU pool), and ``cpus``, the
 CPU slots each run holds in the host's pool (default 1; more for a multi-threaded simulator), see
-:mod:`merlin.common.cpu_pool`. ``remote`` holds the identifiers of an engine with no local binary
+:mod:`merlin.common.cpu_pool`. A timing model's option may also say what its profile's units do:
+``run.units`` maps each class of :data:`WORK` to the prefixes of the unit names in ``busy_cycles``
+(units named by none are left unclassified). ``run.placement_cycles`` is how far the cycle count of
+identical code moves with its address alone (instruction-cache lines), so an A/B comparison reads a
+smaller difference as no difference. ``remote`` holds the identifiers of an engine with no local binary
 (FireSim), which the engine compares with what its platform reports. ``unavailable`` (a reason) declares an option whose
 build does not exist yet (an FPGA image not built): it is listed with that reason and never
 chosen, like an option with no driver.
@@ -50,6 +54,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +65,8 @@ from merlin.oot import designs
 from merlin.oot.engines.base import FIDELITIES, Engine, ToolsMissing, build, driver_names, run_limits
 
 SCHEMA = "merlin.oot.sims"
+#: What a hardware unit's busy cycles are spent on: commands from the host core, data movement, arithmetic.
+WORK = ("issue", "movement", "compute")
 SIMS = "sims"
 CACHE_ENV = cache.SHA256_ENV
 OPTION_KEYS = ("name", "driver", "about", "sources", "build", "binaries", "run", "remote", "unavailable")
@@ -92,7 +99,18 @@ class Option:
         unknown = set(raw) - set(OPTION_KEYS)
         if unknown or not raw.get("name"):
             raise ValueError(f"{file}: option {rank} has {'no name' if not raw.get('name') else sorted(unknown)}")
-        run_limits(dict(raw.get("run") or {}), f"{file}#{raw['name']}")  # malformed limits fail the declaration
+        run = dict(raw.get("run") or {})
+        run_limits(run, f"{file}#{raw['name']}")  # malformed limits fail the declaration
+        failures = run.get("failure_markers", [])
+        if not isinstance(failures, list) or any(not isinstance(x, str) or not x.strip() for x in failures):
+            raise ValueError(f"{file}#{raw['name']}: expected nonempty run.failure_markers strings")
+        if wrong := set(run.get("units") or ()) - set(WORK):
+            raise ValueError(f"{file}#{raw['name']}: run.units names {sorted(wrong)}; the classes are {list(WORK)}")
+        if type(noise := run.get("placement_cycles", 0)) is not int or noise < 0:
+            raise ValueError(f"{file}#{raw['name']}: run.placement_cycles is a number of cycles, not {noise!r}")
+        for pattern in (run.get("busy") or {}).values():
+            if re.compile(pattern).groups != 1:
+                raise ValueError(f"{file}#{raw['name']}: run.busy pattern {pattern!r} needs one group, the count")
         return cls(raw["name"], raw.get("driver"), fidelity, target, file, rank, raw.get("about", ""),
                    tuple(raw.get("sources") or ()), dict(raw.get("build") or {}), dict(raw.get("binaries") or {}),
                    dict(raw.get("run") or {}), raw.get("remote"), raw.get("unavailable") or "")  # fmt: skip
@@ -354,8 +372,8 @@ class Choice:
 
 
 def usable(engine: Engine, tools, *, unpinned: bool = False) -> dict[str, Any]:
-    """``check`` after asking the engine for a command: raises ToolsMissing (or PinMismatch) when unusable."""
-    engine.command(tools, Path("forward.elf"))
+    """``check`` after validating local dependencies: raises ToolsMissing (or PinMismatch) when unusable."""
+    engine.check_available(tools)
     return check(engine, tools, unpinned=unpinned)
 
 
@@ -426,7 +444,7 @@ def survey(tools, directories: list[Path]) -> list[dict[str, Any]]:
                 else:
                     try:
                         runner = build(candidate)
-                        runner.command(tools, Path("forward.elf"))
+                        runner.check_available(tools)
                         row["available"] = True
                     except ToolsMissing as exc:
                         row["detail"] = str(exc)

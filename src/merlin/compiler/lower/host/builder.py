@@ -786,7 +786,7 @@ class FpBuilder:
     def round_near_even(self, x: SSAValue) -> SSAValue:
         """`x` rounded to the nearest integer, ties to EVEN, still an f32.
 
-        This is the ISA header's own `ROUND_NEAR_EVEN` (`gemmini_params.h`), which is the
+        This is the ISA header's own `ROUND_NEAR_EVEN`, which is the
         rounding the accumulator's scale unit applies before the readout clamps -- so the
         generated CPU-lane readout and the hardware store path agree element for element.
 

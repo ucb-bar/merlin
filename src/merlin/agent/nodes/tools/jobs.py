@@ -127,6 +127,7 @@ class Job:
     finished: float | None = None
     exit_code: int | None = None
     output: str = ""
+    speculative: bool = False
     collected: bool = False
     proc: subprocess.Popen | None = None
 
@@ -136,14 +137,18 @@ class Job:
 
 
 class Jobs:
-    """One session's background jobs: at most ``limit`` running, the rest queued in submission order."""
+    """One session's background jobs: at most ``limit`` running, interactive work goes first."""
 
     def __init__(self, root: Path, limit: int = DEFAULT_LIMIT, *, priority: int = cpu_pool.CHECK,
                  timeout_s: float = JOB_TIMEOUT_S, command: Callable[[str, list[str]], list[str]] | None = None):  # fmt: skip
         self.root, self.limit, self.priority, self.timeout_s = root, max(1, limit), priority, timeout_s
-        self.command = command or (lambda tool, argv: [sys.executable, "-m", __name__, tool, *argv])
+        self.command = command or (lambda tool, argv: [
+            sys.executable, "-c", "from merlin.agent.nodes.tools.jobs import main; raise SystemExit(main())",
+            tool, *argv,
+        ])
         self.jobs: dict[str, Job] = {}
         self.queue: list[str] = []
+        self.checkpoints: dict[tuple, str] = {}
         self._ids = itertools.count(1)
         self._cond = threading.Condition()
         self._closed = False
@@ -153,7 +158,8 @@ class Jobs:
 
     # ---- the agent's calls ----------------------------------------------------------------
 
-    def submit(self, tool: str, repo: Path, argv_for: Callable[[Path], list[str]], what: str = "") -> Job:
+    def submit(self, tool: str, repo: Path, argv_for: Callable[[Path], list[str]], what: str = "", *,
+               speculative: bool = False) -> Job:
         """Snapshot ``repo`` and queue ``argv_for(snapshot)``; returns the job at once."""
         from merlin.agent.nodes.steps.snapshot import IGNORE
 
@@ -164,10 +170,14 @@ class Jobs:
         job_dir = self.root / job_id
         job_dir.mkdir(parents=True)
         snapshot = cache.copy_tree(repo, job_dir / "repo", ignore=IGNORE)
-        job = Job(job_id, tool, what, job_dir, argv_for(snapshot))
+        job = Job(job_id, tool, what, job_dir, argv_for(snapshot), speculative=speculative)
         with self._cond:
             self.jobs[job_id] = job
-            self.queue.append(job_id)
+            if speculative:
+                self.queue.append(job_id)
+            else:
+                pos = next((i for i, k in enumerate(self.queue) if self.jobs[k].speculative), len(self.queue))
+                self.queue.insert(pos, job_id)
             self._cond.notify_all()
         return job
 
@@ -246,7 +256,15 @@ class Jobs:
             with self._cond:
                 if self._closed:
                     return
+                spare = None
                 while self.queue and self._running() < self.limit:
+                    if self.jobs[self.queue[0]].speculative:
+                        if spare is None:
+                            spare = self._spare_capacity()
+                        if spare <= 0:
+                            break
+                        # A just-started child may not have taken its CPU lease yet.
+                        spare -= 1
                     self._start(self.jobs[self.queue.pop(0)])
                 live = [j for j in self.jobs.values() if j.state == "running"]
             for job in live:
@@ -255,12 +273,26 @@ class Jobs:
                 if not self._closed:
                     self._cond.wait(0.2)
 
+    def _spare_capacity(self) -> int:
+        """Bound new starts by both local lanes and unleased CPUs, without counting live jobs twice."""
+        active = self._running()
+        local = max(1, self.limit - 1) - active
+        if local <= 0:
+            return 0
+        try:
+            pool = cpu_pool.status()
+        except OSError:
+            return int(active == 0)
+        if pool["queued"]:
+            return 0
+        return min(local, max(0, pool["capacity"] - pool["held_cpus"]))
+
     def _start(self, job: Job) -> None:
-        env = {**os.environ, SCRATCH_ENV: str(job.dir), **cpu.env(self.priority)}
+        env = {**os.environ, SCRATCH_ENV: str(job.dir), **cpu.env(cpu_pool.CHECK if job.speculative else self.priority)}
         log = (job.dir / "output.txt").open("w")
         try:
             job.proc = subprocess.Popen(self.command(job.tool, job.argv), stdout=log, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, env=env, cwd=job.dir,
+                                        stdin=subprocess.DEVNULL, env=cpu_pool.child_env(env), cwd=job.dir,
                                         start_new_session=True)  # fmt: skip
         except OSError as exc:
             job.started = job.finished = time.time()

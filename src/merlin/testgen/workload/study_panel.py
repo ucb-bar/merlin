@@ -16,7 +16,7 @@ from merlin.contracts.isa.policy import instruction_uses
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.oot.grading.qualify import sites
 from merlin.testgen.workload.applications import declared_capture
-from merlin.testgen.workload.study_geometry import AXES, operand_obligation, shape_probes
+from merlin.testgen.workload.study_geometry import AXES, dense_probes, operand_obligation, shape_probes
 from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
 from merlin.testgen.workload.study_report import fx_modules
 
@@ -89,7 +89,12 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
     facts_path = Path(facts_path)
     facts_path = facts_path / "facts.json" if facts_path.is_dir() else facts_path
     facts = load_facts(facts_path)
-    configuration = json.loads(Path(rtl_config).read_text()) if rtl_config else {}
+    if isinstance(rtl_config, dict):
+        configuration = rtl_config
+        rtl_digest = canonical_sha256(configuration)
+    else:
+        configuration = json.loads(Path(rtl_config).read_text()) if rtl_config else {}
+        rtl_digest = sha256_file(rtl_config) if rtl_config else None
     if facts.design != configuration.get("name", design.name) or facts.top != configuration.get("top", facts.top):
         raise ValueError(f"RTL facts do not match the declared extraction identity for {design.name}")
     if not commands and facts.design != design.name:
@@ -237,6 +242,17 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
             case["covers"].add(label)
             panels[key + ":aligned"] = {"cases": [key], "covers": {f"{name}:native_tile"}, "cost": prod(tile)}
 
+        # Keep the same resource probes available with any application capture.
+        probes = dense_probes(design, name)
+        if probes:
+            label = f"{name}:operand_strips"
+            for key, shape in probes.items():
+                case = candidates.setdefault(key, {"shape_mkn": shape, "mapping": name, "covers": set(),
+                                                   "anchors": set(), "cost": prod(shape),
+                                                   "padded_storage_bytes": _storage(shape, tile)})
+                case["covers"].add(label + ":witness")
+            panels[label] = {"cases": list(probes), "covers": {label}, "cost": sum(map(prod, probes.values()))}
+
     # The report is a design-capacity screen. Actual schedule legality and measured
     # crossovers require candidate schedules and matching execution receipts.
     labels = {item for row in candidates.values() for item in row["covers"]}
@@ -252,7 +268,7 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
     return {
         "schema": "merlin.study_panel.v1", "target": design.name, "design_sha256": design.sha256,
         "facts_sha256": sha256_file(facts_path), "machine_sha256": machine.digest(),
-        "rtl_config_sha256": sha256_file(rtl_config) if rtl_config else None,
+        "rtl_config_sha256": rtl_digest,
         "machine": machine.to_dict(), "commands_sha256": sha256_file(commands) if commands else None,
         "captures": captures,
         "unprovided_applications": sorted(w["id"] for w in design.application["workloads"] if w["id"] not in supplied),
@@ -275,13 +291,15 @@ def configure(parser):
     parser.add_argument("spec", type=Path)
     parser.add_argument("--facts", type=Path, required=True)
     parser.add_argument("--commands", type=Path)
-    parser.add_argument("--rtl-config", type=Path, help="CIRCT extraction config (defaults to circt.json beside the spec)")
+    parser.add_argument("--rtl-config", type=Path, help="explicit JSON override for the CIRCT declaration in config.py")
     parser.add_argument("--bundle", type=Path, action="append", required=True)
     parser.add_argument("--element", action="append", default=[], help="additional admitted authored MLIR element type")
     parser.add_argument("--out", type=Path, required=True, help="JSON output for the derived case roster")
     parser.add_argument("--emit-kernels", type=Path, help="fresh output directory for runnable selected dense witnesses")
     parser.add_argument("--emit-performance", type=Path, help="fresh output for INT8 readout, shared-weight and convolution timing")
     parser.add_argument("--emit-timing-witnesses", type=Path, help="fresh output for small public timing replays")
+    parser.add_argument("--emit-biased-windows", type=Path, help="fresh output for checked biased convolution probes")
+    parser.add_argument("--biased-window-seed", type=int, default=1, help="input seed for biased convolution probes")
     parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
     parser.add_argument("--emit-operators", type=Path, help="fresh output directory for captured operator option witnesses")
     parser.add_argument("--emit-attention", type=Path, help="fresh output directory for coupled attention shape witnesses")
@@ -304,31 +322,76 @@ def configure(parser):
 
 def emit_kernels(design, report, destination):
     """Export the selected dense probes and cache their checked interfaces."""
+    selected = report["performance_cover"]["selected_cases"]
+    rows = report["performance_candidates"]
+    cases = {key: (rows[key]["mapping"], tuple(rows[key]["shape_mkn"])) for key in selected}
+    receipt = emit_dense_cases(design, cases, destination)
+    receipt["study_panel_sha256"] = canonical_sha256(report)
+    write_pretty_json(destination / "package.json", receipt)
+    write_dense_panel(design, report, destination)
+    return receipt
+
+
+def write_dense_panel(design, report, destination):
+    """Bind the exact selection, application frequency and checked replay bundle."""
+    path = destination / "package.json"
+    receipt = json.loads(path.read_text())
+    selected = report["performance_cover"]["selected_cases"]
+    expected = {"perf_" + key.replace(":", "_") for key in selected}
+    if (report["design_sha256"] != design.sha256 or receipt["study_panel_sha256"] != canonical_sha256(report)
+            or len(receipt["programs"]) != len(expected)
+            or {row["name"] for row in receipt["programs"] if row["final_check"]} != expected
+            or sha256_file(destination / "bundle/bundle.json") != receipt["bundle_sha256"]):
+        raise ValueError("dense receipt does not cover this selection")
+    rows = {}
+    for key in selected:
+        row = report["performance_candidates"][key]
+        rows[key] = {"mapping": row["mapping"], "shape_mkn": row["shape_mkn"],
+                     "application_sites": row.get("application_sites", []),
+                     "application_occurrences": row.get("application_occurrences", 0)}
+    write_pretty_json(destination / "panel.json", {
+        "schema": "merlin.dense_panel.v1", "target": design.name,
+        "design_sha256": design.sha256, "package_sha256": sha256_file(path),
+        "selected_cases": selected, "cases": rows,
+    })
+
+
+def validate_dense_cases(design, cases):
+    """Check the same arithmetic contract before preview and PyTorch capture."""
+    mappings = design.software["mappings"]
+    if not cases:
+        raise ValueError("no dense probes were selected")
+    for key, (mapping, (m, k, n)) in cases.items():
+        spec = mappings.get(mapping)
+        if spec is None:
+            raise ValueError(f"{key}: unknown mapping {mapping!r}")
+        if min(m, k, n) < 1 or spec["operation"] != "matmul" or not bounded_signed_dot(design, mapping, k):
+            raise ValueError(f"{key}: expected a positive shape and a bounded signed matmul")
+
+
+def emit_dense_cases(design, cases, destination, *, seed=None):
+    """Capture explicit or derived signed integer matmuls through the same frontend."""
+    validate_dense_cases(design, cases)
+
     import numpy as np
     import torch
 
     from merlin.testgen.support.registry import Witness
     from merlin.testgen.workload.pytorch_corpus import package_cases
 
-    rows = report["performance_candidates"]
     mappings = design.software["mappings"]
     reductions = design.numerics["reductions"]
     formats = design.numerics["formats"]
-    selected = report["performance_cover"]["selected_cases"]
-    if not selected:
-        raise ValueError("the selected applications expose no supported dense probes")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
     model = Witness(torch.ops.aten._int_mm.default, False, "raw", (None, None))
-    cases = []
-    for key in selected:
-        m, k, n = rows[key]["shape_mkn"]
-        mapping = rows[key]["mapping"]
+    captures = []
+    for key, (mapping, (m, k, n)) in cases.items():
         name = f"perf_{mapping}_{m}x{k}x{n}"
         folder = destination / "sources" / name
         folder.mkdir(parents=True)
-        seed = int(canonical_sha256(key)[:16], 16)
-        rng = np.random.default_rng(seed)
+        identity = key if seed is None else [seed, key]
+        rng = np.random.default_rng(int(canonical_sha256(identity)[:16], 16))
         operand = formats[reductions[mappings[mapping]["reduction"]]["operand"]]
         low, high = signed_bounds(operand["bits"])
         args = tuple(torch.from_numpy(rng.integers(low, high + 1, size=shape, dtype=np.int8))
@@ -336,11 +399,10 @@ def emit_kernels(design, report, destination):
         with torch.no_grad():
             golden = model(*args).numpy()
         torch.export.save(torch.export.export(model, args), folder / "program.pt2")
-        cases.append((name, folder, args, [golden]))
-    receipt = package_cases(design, destination, cases)
-    receipt["probe_seed"] = "first 64 bits of the SHA-256 of the canonical case ID"
-    receipt["study_panel_sha256"] = canonical_sha256(report)
-    write_pretty_json(destination / "package.json", receipt)
+        captures.append((name, folder, args, [golden]))
+    receipt = package_cases(design, destination, captures)
+    receipt["probe_seed"] = ("first 64 bits of the SHA-256 of the canonical case ID" if seed is None else
+                             {"seed": seed, "derivation": "first 64 bits of SHA-256 of [seed, case ID]"})
     return receipt
 
 
@@ -358,12 +420,17 @@ def run(args):
     if args.schedule_results and not (args.timing_engine and args.baseline_schedule and args.report_dir):
         raise ValueError("schedule results require --timing-engine, --baseline-schedule and --report-dir")
     design = load_design(args.spec)
-    rtl = args.rtl_config or args.spec.parent / "circt.json"
+    rtl = args.rtl_config
+    if rtl is None and (args.spec / "config.py").is_file():
+        from merlin.tools.circt.configuration import rtl_declaration
+
+        _, rtl = rtl_declaration(design.name, args.spec)
     report = plan(design, args.facts, args.bundle, commands=args.commands,
-                  rtl_config=rtl if args.rtl_config or rtl.is_file() else None, elements=frozenset(args.element))
+                  rtl_config=rtl, elements=frozenset(args.element))
     write_pretty_json(args.out, report, mkdir=True)
     print(f"{len(report['performance_cover']['selected_cases'])} selected cases in {args.out}")
-    if args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses:
+    if (args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses
+            or args.emit_biased_windows):
         import torch
 
         torch.set_num_threads(1)
@@ -377,12 +444,17 @@ def run(args):
 
         timing = emit_performance(design, report, destination, development=development)
         print(f"{sum(map(len, timing['families'].values()))} checked PyTorch timing probes in {destination}")
+    if args.emit_biased_windows:
+        from merlin.testgen.workload.study_timing import emit_biased_windows
+
+        windows = emit_biased_windows(design, report, args.emit_biased_windows, seed=args.biased_window_seed)
+        print(f"{len(windows['selected'])} checked biased windows in {args.emit_biased_windows}")
     if args.emit_dense_holdout:
         from merlin.testgen.workload.study_precision import dense_holdout
 
         holdout = dense_holdout(design, report)
         receipt = emit_kernels(design, holdout, args.emit_dense_holdout)
-        write_pretty_json(args.emit_dense_holdout / "panel.json", holdout)
+        write_pretty_json(args.emit_dense_holdout / "holdout.json", holdout)
         print(f"{len(receipt['programs'])} checked PyTorch dense holdout probes in {args.emit_dense_holdout}")
     if args.emit_operators:
         from merlin.testgen.workload.study_operators import emit_operators

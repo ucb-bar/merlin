@@ -16,12 +16,12 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from math import lcm
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     DTYPE_BYTES,
     Call,
     Const,
     Expr,
-    Kernel,
+    CommandSchedule,
     Loop,
     Ptr,
     Scaled,
@@ -362,7 +362,7 @@ def _step(kind, row, column, count, problem, numerics, storage):
 
 @dataclass(frozen=True)
 class RowSoftmaxCompilation:
-    kernel: Kernel
+    kernel: CommandSchedule
     storage: tuple[DenseMemoryView, ...]
     report: dict
     index_bits: int
@@ -403,7 +403,7 @@ class RowSoftmaxCompilation:
             raise ValueError("row checked kernel or shared library changed; replan before emission")
 
     def emit_c(self, instruction_set, *, symbol):
-        from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
+        from merlin.compiler.lower.command_c import emit_c_function
 
         self.revalidate()
         source = emit_c_function(self.kernel, instruction_set, symbol=symbol, index_bits=self.index_bits)
@@ -598,7 +598,7 @@ def verify_row_softmax(
     # The shared IR check bounds every emitted intermediate,
     # not just the final tensor byte extent. Exercise the same check before
     # publishing a scheduling receipt, including local addresses and loop ends.
-    from merlin.compiler.schedule.kernel_ir.ir import check_integer_domain
+    from merlin.compiler.schedule.commands.ir import check_integer_domain
 
     check_integer_domain(kernel, adapter.index_bits)
     return {

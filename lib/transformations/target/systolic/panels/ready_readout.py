@@ -1,7 +1,7 @@
 # Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/ready_readout.py
 """Final-K readout frontiers with explicit causal accumulator completion.
 
-Actual counted PRELOAD/COMPUTE pairs remain adjacent. Each original output store
+Actual counted preload/compute pairs remain adjacent. Each original output store
 follows its complete final K run in the same epoch; the full accumulator view
 and all input staging epochs stay intact. The target must separately establish
 producer retirement, pending-write read readiness, store snapshot/backpressure
@@ -14,13 +14,13 @@ from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, Loop, check_integer_domain, check_structure, free_vars
-from merlin.compiler.schedule.kernel_ir.primitives import _loop_at, _splice
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Loop, check_integer_domain, check_structure, free_vars
+from merlin.compiler.schedule.commands.primitives import _loop_at, _splice
 from merlin.compiler.schedule.blocks import Compute, InitializeAccumulator, Load, Preload, Store
 from merlin.compiler.target.systolic.dense.compact import _digest
 from merlin.compiler.target.systolic.dense.contracts import TiledIntegerStore
 from merlin.compiler.target.common.library_sources import admission_point
-from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform, propose_loop_transforms
+from merlin.compiler.schedule.commands.counted_loops import LoopTransform, propose_loop_transforms
 from merlin.compiler.target.systolic.panels.load_coalescing import _linear, _plain
 from merlin.compiler.target.systolic.panels.pipeline import (
     DRAIN,
@@ -188,7 +188,7 @@ def propose_dense_ready_readout(kernel, problem, adapter, *, final_k_prefix=Fals
     last K slice. Only its pure prefix may consume the separate typed array
     law; every final-K pair remains fresh before its original causal store.
     """
-    if type(kernel) is not Kernel or check_structure(kernel):
+    if type(kernel) is not CommandSchedule or check_structure(kernel):
         raise ValueError("ready readout needs original closed counted commands")
     if type(final_k_prefix) is not bool or array_prefix_admission is not None and not final_k_prefix:
         raise ValueError("array prefix requires an explicit counted final-K frontier")
@@ -397,7 +397,7 @@ def propose_dense_ready_input_pipeline(kernel, adapter, storage, *, row_offset, 
     actual-address epoch checker; capacity alone supplies neither permission.
     """
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or type(row_offset) is not int
         or row_offset <= 0

@@ -125,7 +125,7 @@ def counted_batched_dense_products(problem, *, name, instruction):
     instruction implementation, element widths, accessible allocation/nonalias
     checks, physical storage, effects and actual completion behavior.
     """
-    from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, Loop, Var, add, check_structure, mul
+    from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Loop, Var, add, check_structure, mul
 
     if type(problem) is not BatchedDenseProblem or any(
         type(value) is not str or not value or any(c.isspace() or c in "(),:" for c in value)
@@ -154,7 +154,7 @@ def counted_batched_dense_products(problem, *, name, instruction):
     )
     for axis in reversed(range(len(indices))):
         body = (Loop(indices[axis].name, problem.batch_shape[axis], body),)
-    kernel = Kernel(name, (), body, (("offset_unit", "elements"),))
+    kernel = CommandSchedule(name, (), body, (("offset_unit", "elements"),))
     if check_structure(kernel):
         raise ValueError("counted batch product indices have invalid binder scope")
     return kernel
@@ -214,10 +214,10 @@ def partition_dense_phases(kernel, *, phases, classify, completion_instruction, 
     Original completion calls are counted in the receipt, not silently retained
     as a false claim that the resulting phases are independently executable.
     """
-    from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, Loop, check_structure
+    from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Loop, check_structure
 
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or type(phases) is not tuple
         or not 2 <= len(phases) <= 16

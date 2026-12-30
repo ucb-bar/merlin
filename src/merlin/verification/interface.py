@@ -44,7 +44,7 @@ def _name(op: Any) -> str:
     return op.op_name.data if op.name == "builtin.unregistered" else op.name
 
 
-def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.ndarray]:
+def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None, *, suppress_products=False) -> list[np.ndarray]:
     """The dispatch's results; ``observe(body_op, value)`` sees every commit."""
     block = op.regions[0].blocks[0]
     local = {id(arg): env[id(value)] for arg, value in zip(block.args, op.operands, strict=True)}
@@ -71,6 +71,8 @@ def evaluate_dispatch(op: Any, env: dict[int, Any], observe=None) -> list[np.nda
         args = [local[id(v)] for v in inner.operands]
         if name == PREFIX + "yield":
             return args
+        if suppress_products and name in (PREFIX + "matmul", PREFIX + "conv2d"):
+            args[0] = np.zeros_like(args[0])
         if name == PREFIX + "matmul":
             result = matmul(*args)
         elif name == PREFIX + "conv2d":

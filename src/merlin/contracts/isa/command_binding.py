@@ -10,14 +10,29 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from merlin.common.digest import sha256_bytes
-from merlin.contracts.isa.command_effects import CommandEffect, command_effects, effect_memories
+from merlin.common.digest import canonical_sha256, sha256_bytes
+from merlin.contracts.isa.command_effects import (
+    CommandEffect,
+    command_effects,
+    effect_memories,
+)
 from merlin.contracts.isa.command_roles import bind_roles
 from merlin.contracts.isa.effect_expression import EffectError, Expr
-from merlin.contracts.isa.effect_memory import constants, footprints, local_addresses
+from merlin.contracts.isa.effect_memory import (
+    Footprint,
+    constants,
+    footprints,
+    local_addresses,
+)
 from merlin.contracts.isa.host import HostMachine
+from merlin.contracts.isa.semantics import bind_storage, describe
 from merlin.tools.circt.facts import FactSet
+
+if TYPE_CHECKING:
+    from ..model import Design
+    from ..views import Record
 
 
 class CommandBindingError(ValueError):
@@ -78,6 +93,7 @@ class HardwareLoop:
     overwrites: tuple[tuple[str, Expr], ...] = ()
     resets: tuple[tuple[str, int], ...] = ()
     source: str = ""
+    product_order: tuple[str, ...] = ()
 
 
 def _bank_names(banks: dict, layouts: dict) -> set[str]:
@@ -115,7 +131,10 @@ def _hardware_loops(doc: dict, layouts: dict, names: set[str], common: set[str])
         for key in (k for keys in shown.values() for k in keys):
             if key not in scope:
                 raise CommandBindingError(f"{where} shows {key!r}, which is not one of its values")
-        out[name] = HardwareLoop(name, tuple(d["configured_by"]), d.get("slots", 1), tuple(values), **shown,
+        order = tuple(d.get("product_order", ()))
+        if order and (len(order) != 3 or len(set(order)) != 3 or not set(order) <= d.get("unrolls_to", {}).keys()):
+            raise CommandBindingError(f"{where}: expected setup, first and reuse commands with counts")
+        out[name] = HardwareLoop(name, tuple(d["configured_by"]), d.get("slots", 1), tuple(values), product_order=order, **shown,
                                  unrolls_to=tuple((k, Expr(t, scope)) for k, t in d.get("unrolls_to", {}).items()),
                                  unrolls_when=Expr(d["unrolls_when"], scope) if "unrolls_when" in d else None,
                                  overwrites=tuple((k, Expr(t, scope)) for k, t in d.get("overwrites", {}).items()),
@@ -190,7 +209,7 @@ def _declared_layouts(doc: dict, names: set[str], catalog: str) -> dict[str, Lay
     return layouts
 
 
-def _spec_layout(instruction: dict, host: str) -> Layout:
+def _spec_layout(instruction: dict, host: str, state=None) -> Layout:
     """A layout from one instruction of a design description (``merlin.contracts``)."""
     registers, writes, own = {}, [], set()
     for ro in instruction.get("register_operands", ()):
@@ -222,13 +241,14 @@ def _spec_layout(instruction: dict, host: str) -> Layout:
             selector = (selector["register"], f["offset"], f["width"], selector["value"])
         forms.append((payload["name"], selector))
     by_name = {op["name"]: op for op in instruction["operands"]}
-    register_operands = tuple({**op, "domain": by_name.get(op["field"])}
+    register_operands = tuple({**op, "domain": by_name.get(op["field"]),
+                               "state": (state or {}).get(op["register_file"])}
                               for op in instruction.get("register_operands", ())
                               if op["register_file"] != host)
     return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"], register_operands)
 
 
-def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int):
+def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_mask: int, *, shared_only=False):
     """Layouts, the word bits outside the RTL catalog, and the host register width, from a description.
 
     A description's instruction joins the RTL commands with the same mask and match once the bits
@@ -236,7 +256,10 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
     """
     from merlin.contracts.io import load_design
 
-    design = load_design(description.parent / spec["path"])
+    root = description.parent
+    if root.name != "spec" or spec["path"] != "spec":
+        root = root / spec["path"]
+    design = load_design(root)
     instructions = design.isa["instructions"]
     fixed = ~field_mask & 0xFFFF_FFFF
     for ins in instructions:
@@ -254,13 +277,40 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
         for ins in by_bits.get((p.mask, p.match), ()):
             if p.name in layouts:
                 raise CommandBindingError(f"{p.name}: the description gives two instructions with its encoding")
-            layouts[p.name] = _spec_layout(ins, spec["host_registers"])
+            layouts[p.name] = _spec_layout(ins, spec["host_registers"], design.isa.get("state"))
             joined.add(ins["id"])
-    info = {"path": str(description.parent / spec["path"]), "target": design.name, "sha256": design.sha256,
+    info = {"path": str(root), "target": design.name, "sha256": design.sha256,
             "host_registers": spec["host_registers"],
             "described_not_decoded": [i["id"] for i in instructions if i["id"] not in joined],
             "decoded_not_described": sorted({p.name for p in patterns} - set(layouts)),
             "names": {p.name: layouts[p.name].spec for p in patterns if p.name in layouts and layouts[p.name].spec != p.name}}
+    if shared_only:
+        info["shared_only"] = True
+    # Keep the spec snapshot with the lift. Reopening a recorded path during
+    # analysis could silently substitute another revision of the design.
+    info["semantics"] = {
+        "source_hashes": design.source_hashes,
+        "instructions": describe(design),
+        "controllers": design.isa.get("controllers", {}),
+        "formats": design.numerics.get("formats", {}),
+        "elementwise_rules": design.numerics.get("elementwise", {}),
+        "projection_formats": (design.numerics.get("policy") or {}).get("projection_formats", []),
+        "state": design.isa.get("state", {}),
+        "timing": design.software.get("timing", {}),
+        **({"dataflow": design.software["dataflow"]} if "dataflow" in design.software else {}),
+        "registers": {i["id"]: [v for v in i.get("register_operands", ())
+                                 if v["register_file"] != spec["host_registers"]]
+                      for i in instructions if i["id"] in joined},
+        "numerics_sha256": canonical_sha256(design.numerics),
+        "mappings": design.software.get("mappings", {}),
+        "elementwise": design.software.get("elementwise_mappings", {}),
+        "reductions": {name: {"policy_sha256": canonical_sha256(rule), "operand": rule.get("operand"),
+                              "reference_limit": rule.get("unsupported")}
+                       for name, rule in design.numerics.get("reductions", {}).items()},
+        "forms": {i["id"]: [{k: form.get(k) for k in ("name", "op", "effect", "reads", "writes", "covers",
+                                                         "cases", "then", "registers")}
+                             for form in i.get("payloads") or [i]] for i in instructions if i["id"] in joined},
+    }
     if "stream" in design.isa:
         info["delay_slots"] = design.isa["stream"]["delay_slots"]
     for p in patterns:
@@ -268,23 +318,52 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
     return layouts, patterns, design, info
 
 
-def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target:
+def binding_path(spec: Path) -> Path:
+    """Resolve the hardware effect declaration of a design or spec directory."""
+    root = Path(spec)
+    if (root / "spec").is_dir():
+        root = root / "spec"
+    for name in ("command-binding.json", "isa.py"):
+        if (root / name).is_file():
+            return root / name
+    return root / "command-binding.json"
+
+
+def binding_document(description: Path) -> dict:
+    """Expand a trusted design or read a data-only binding. Never import an external file."""
+    from merlin.contracts.authored import _call_bundled, bundled
+
+    path = Path(description)
+    if path.is_dir():
+        path = binding_path(path)
+    if path.suffix != ".py":
+        return json.loads(path.read_text())
+    if path.name != "isa.py" or not bundled(path.parent) or path.is_symlink():
+        raise CommandBindingError("only bundled designs may declare controllers in Python")
+    return _call_bundled(path.parent, "command_binding")[0]
+
+
+def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared_only=False) -> Target:
     """A design's target description, joined with its RTL facts and, when it names one, its design description.
 
     With ``spec``, the description's instructions give the host register width, the word bits the RTL
-    catalog leaves out (such as Gemmini's RoCC opcode, decoded outside the accelerator), the registers
+    catalog leaves out (such as an opcode decoded outside the accelerator), the registers
     each command reads and writes, and its operand fields and payload forms. ``facts_dir`` may be an
     already loaded :class:`FactSet`; the target then records no facts directory.
     """
     description = Path(description)
-    doc = json.loads(description.read_text())
-    if doc.get("schema") not in {"merlin.command_binding", "merlin.cca_target"}:
-        raise CommandBindingError(f"{description}: expected schema merlin.command_binding or merlin.cca_target")
+    if description.is_dir():
+        description = binding_path(description)
+    doc = binding_document(description)
+    if doc.get("schema") not in {"merlin.command_binding", "merlin.cca_target", "merlin.isa_effects.v1"}:
+        raise CommandBindingError(f"{description}: expected merlin.isa_effects.v1, merlin.command_binding or merlin.cca_target")
     facts = facts_dir if isinstance(facts_dir, FactSet) else FactSet.read(Path(facts_dir) / "facts.json")
     m = doc["machine"]
     cmd = doc["commands"]
     catalog = facts.get(cmd["catalog"])
     low, width = cmd["field"]
+    if doc["schema"] == "merlin.isa_effects.v1" and catalog.value.get("field_width", width) != width:
+        raise CommandBindingError(f"{catalog.id}: RTL selector width differs from the instruction encoding")
     fixed_mask = fixed_match = 0
     if cmd.get("opcode") is not None:
         fixed_mask, fixed_match = 0x7F, cmd["opcode"]
@@ -298,7 +377,7 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
         mask, match = _pattern_bits(entry["pattern"])
         patterns.append(Pattern(entry["name"], (mask << low) | fixed_mask, (match << low) | fixed_match,
                                 catalog.id, entry["defined_at"]))
-    # values the RTL accepts only through a range compare, such as Gemmini's LOOP_WS_CONFIG_SPAD_C
+    # values the RTL accepts only through a range compare
     field_mask = ((1 << catalog.value.get("field_width", width)) - 1) << low
     where = {e["name"].split()[-1]: e["defined_at"] for e in catalog.value["entries"] if e["name"]}
     for row in catalog.value.get("accepted", ()):
@@ -314,22 +393,35 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
         if "formats" in doc or "registers" in doc or cmd.get("opcode") is not None or "writes_rd_bit" in cmd:
             raise CommandBindingError(f"{description}: with a spec, formats, registers, opcode and writes_rd_bit come from it")
         layouts, patterns, design, spec_info = _spec_layouts(doc["spec"], description, patterns,
-                                                             ((1 << width) - 1) << low)
+                                                             ((1 << width) - 1) << low, shared_only=shared_only)
         if xlen is not None and xlen != design.isa["xlen"]:
             raise CommandBindingError(f"{description}: machine xlen {xlen} differs from the description's {design.isa['xlen']}")
         xlen = design.isa["xlen"]
     else:
         layouts = _declared_layouts(doc, names, catalog.id)
+    if doc["schema"] == "merlin.isa_effects.v1":
+        from merlin.contracts.isa.controller import controller_binding
+
+        if design is None or design.name != facts.design:
+            raise CommandBindingError("controller effects require a matching ISA and RTL design")
+        doc = controller_binding(doc, design, layouts)
+        # A decoded word can be outside the compiler subset. Preserve the
+        # identity for auditing, but never infer that it leaves memory intact.
+        from merlin.contracts.isa.policy import forbidden
+
+        restricted = forbidden(design)
+        opaque = [name for name, layout in layouts.items()
+                  if layout.spec in restricted and name not in doc.get("hardware_loops", {})
+                  and name not in doc["command_effects"]]
+        if opaque:
+            for role in doc["roles"]:
+                doc["roles"][role] = [name for name in doc["roles"][role] if name not in opaque]
+            doc["roles"]["unsupported"] = opaque
+            for name in opaque:
+                doc["memory_writes"][name] = {"unbounded": f"{name} has no declared execution model"}
     try:
         banks = doc.get("config_banks", {})
-        banked = _bank_names(banks, layouts)
-        common = ({f"{n}.{f['name']}" for n, layout in layouts.items() for f in layout.fields}
-                  | {f"{n}.{register}" for n, layout in layouts.items() for register in layout.registers}
-                  | set(constants(design)) | banked)
-        loops = _hardware_loops(doc.get("hardware_loops", {}), layouts, names, common)
-        values = {n: {k for k, _ in hl.values} for n, hl in loops.items()}
-        writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
-        reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
+        common, loops, reads, writes = _equations(design, doc, layouts, names)
         local = local_addresses(doc["local_addresses"], design, facts) if "local_addresses" in doc else None
         named_memories = effect_memories(doc.get("effect_memories", {}), design, facts)
         operand_slices = {(fact.value["low"], fact.value["width"]): fact.id for fact in facts.of_kind("operand")
@@ -338,15 +430,43 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
                                   named_memories, operand_slices=operand_slices, spec_constants=constants(design))
     except (EffectError, KeyError) as error:
         raise CommandBindingError(f"{description}: {error}") from None
-    if local is not None:
+    if spec_info is None and (local is not None or {"register_storage", "image_format", "dataflow"} & doc.keys()):
+        raise CommandBindingError("physical storage and dataflow require a design specification")
+    if local is not None and spec_info is not None:
         spec_info["local_memories"] = {mem.name: mem.to_json() for mem in local.memories}
+    if spec_info is not None and not shared_only:
+        for abi in ("word_image", "block_object"):
+            if abi in doc:
+                spec_info[abi] = doc[abi]
+    if "register_storage" in doc and spec_info is not None:
+        spec_info["register_storage"] = doc["register_storage"]
+    if "image_format" in doc and spec_info is not None:
+        spec_info["image_format"] = doc["image_format"]
+    if "dataflow" in doc and spec_info is not None:
+        from merlin.contracts.hardware.facts import (
+            FactDisagreement,
+            storage_resource_provenance,
+        )
+
+        profile = doc["dataflow"]
+        if (not isinstance(profile, dict) or not isinstance(profile.get("profile"), str)
+                or profile.keys() - {"profile", "model_limits", "protocol"} or not effects or design is None):
+            raise CommandBindingError(f"{description}: dataflow needs a profile, command effects and a spec")
+        try:
+            provenance = storage_resource_provenance(design, facts)
+        except FactDisagreement as error:
+            raise CommandBindingError(str(error)) from error
+        spec_info["dataflow"] = {
+            **profile, "configuration": design.software["configuration"], "formats": design.numerics["formats"],
+            "storage_resources": design.software.get("storage_resources", {}), "storage_sources": provenance,
+        }
     csrs = tuple((int(lo, 0), int(hi, 0)) for lo, _, hi in (r.partition("-") if "-" in r else (r, "", r)
                                                              for r in m.get("csr_storage", ())))
     slots = m.get("delay_slots", (spec_info or {}).get("delay_slots", 0))
     if slots not in (0, 1):
         raise CommandBindingError(f"{description}: scalar lifting supports zero or one branch delay slot")
-    machine = HostMachine(xlen, m.get("pc_unit", "byte"), slots, m.get("extensions", ""),
-                      m.get("reset_zero", False), csrs)
+    extensions = HostMachine.extended(m.get("extensions", ""), design.software if design else {})
+    machine = HostMachine(xlen, m.get("pc_unit", "byte"), slots, extensions, m.get("reset_zero", False), csrs)
     host_address_bits = doc.get("host_address_bits", xlen)
     if type(host_address_bits) is not int or not xlen <= host_address_bits <= 64:
         raise CommandBindingError(f"{description}: host_address_bits must be between XLEN and 64")
@@ -364,8 +484,56 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet) -> Target
     effect_sources = doc.get("effect_sources", ())
     if not isinstance(effect_sources, (list, tuple)) or any(not isinstance(source, str) for source in effect_sources):
         raise CommandBindingError(f"{description}: effect_sources must list source references")
-    return Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
+    target = Target(facts.design, machine, patterns, layouts, doc.get("sources", {}), bind_roles(doc.get("roles", {}), names),
                   tuple(doc.get("skip_calls", ())), tuple(doc.get("stop_calls", ())), slices,
                   str(description), "" if isinstance(facts_dir, FactSet) else str(Path(facts_dir)), spec_info,
                   writes, local, constants(design), reads, loops, banks, object_base, effects, effect_identity,
                   host_address_bits, tuple(effect_sources), facts_sha256)
+    if spec_info:
+        bind_storage(spec_info["semantics"]["instructions"], target)
+    return target
+
+
+def check_equations(design, binding: dict, aliases: dict[str, str]) -> None:
+    """Resolve controller and host-transfer equations before RTL is available.
+
+    The physical catalog still independently joins names by mask and match.
+    """
+    checked_binding(design, binding, aliases)
+
+
+def checked_binding(design: Design, binding: Record, aliases: dict[str, str]) -> tuple[
+    Record, dict[str, Layout], dict[str, HardwareLoop], dict[str, Footprint], dict[str, Footprint]
+]:
+    """Reuse the same resolved lexical scopes for lint, inspection and command analysis."""
+    host = binding["spec"]["host_registers"]
+    layouts = {op["id"]: _spec_layout(op, host, design.isa.get("state"))
+               for op in design.isa["instructions"]}
+    for name, instruction in aliases.items():
+        if name in layouts or instruction not in layouts:
+            raise CommandBindingError(f"invalid command alias {name} for {instruction}")
+        layouts[name] = layouts.pop(instruction)
+    if binding["schema"] == "merlin.isa_effects.v1":
+        from .controller import controller_binding
+        binding = controller_binding(binding, design, layouts)
+    from .semantics import check_loop
+
+    _, loops, reads, writes = _equations(design, binding, layouts, set(layouts))
+    for command, loop in loops.items():
+        check_loop(command, loop, design.isa.get("controllers", {}).get(layouts[command].spec))
+
+    return binding, layouts, loops, reads, writes
+
+
+def _equations(design, doc: dict, layouts: dict[str, Layout], names: set[str]) -> tuple:
+    """Use exactly the same lexical scopes in the editor and the physical binding."""
+    banks = doc.get("config_banks", {})
+    banked = _bank_names(banks, layouts)
+    common = ({f"{n}.{f['name']}" for n, layout in layouts.items() for f in layout.fields}
+              | {f"{n}.{register}" for n, layout in layouts.items() for register in layout.registers}
+              | set(constants(design)) | banked)
+    loops = _hardware_loops(doc.get("hardware_loops", {}), layouts, names, common)
+    values = {n: {k for k, _ in hl.values} for n, hl in loops.items()}
+    writes = footprints(doc.get("memory_writes", {}), layouts, names, design, banked, values)
+    reads = footprints(doc.get("memory_reads", {}), layouts, names, design, banked, values)
+    return common, loops, reads, writes

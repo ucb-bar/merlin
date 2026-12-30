@@ -24,7 +24,7 @@ from merlin.compiler.target.systolic.shared_operands.shared_rhs import (
 from merlin.compiler.target.systolic.shared_operands.shared_rhs_checks import verify_dense_shared_rhs
 from merlin.compiler.target.systolic.dense.plans import parse_dense_schedule_plan
 from merlin.compiler.lower.quant.readout import emit_exact_scalar_ir
-from merlin.compiler.schedule.kernel_ir.ir import Const, Loop, Ptr, as_expr, evaluate, instances
+from merlin.compiler.schedule.commands.ir import Const, Loop, Ptr, as_expr, evaluate, instances
 from merlin.compiler.target.systolic.planning import DenseProblem, DenseResources
 
 

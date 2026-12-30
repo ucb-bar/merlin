@@ -492,16 +492,12 @@ def _entry_call(kernel: str, roles: Sequence[str]) -> str:
 
 def _elem_bytes(token: str) -> int | None:
     """Bytes per element, or None for a sub-byte format (whose offset arithmetic is not a byte count)."""
-    try:
-        from merlin.common.target_data import machine_bits
-        from merlin.development.targetgen.corpus.binding import dtype_info
+    from merlin.runtime.abi import Param, canonical_element
 
-        bits = machine_bits(str(token))
-        if bits in (8, 16, 32, 64) and str(token).startswith(("int", "i")):
-            return bits // 8
-        return dtype_info(str(token))[2]
-    except Exception:  # noqa: BLE001
+    element = canonical_element(token)
+    if element is None or element == "i1":
         return None
+    return Param("operand", element, ()).nbytes
 
 
 def emit_dense_translation_unit(

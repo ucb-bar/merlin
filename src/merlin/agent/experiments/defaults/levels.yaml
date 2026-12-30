@@ -1,0 +1,77 @@
+extends: peak.yaml
+parallel: 1
+balance_arms: true
+full_stages: true
+defer_final: true
+eval_seed: 1
+sample_seconds: 15
+grading_drain_seconds: 3600
+run:
+  task:
+    paths: {DESIGN: "@spec"}
+    instructions_file: "@compiler_interface"
+  compiler_profile: native
+  codex:
+    cli_version: "0.178.0"
+    helpers: 2
+    ignore_user_config: true
+  budget: {round_timeout_s: 420}
+  grader:
+    background: true
+    lanes: 2
+    ahead: 1
+    parallel_gates: 4
+    parallel_measures: 4
+    tiers:
+      functional-panel: {gate_group: correctness}
+      offload: {gate_group: correctness}
+      rtl-checks: {gate_group: correctness}
+      layer-forms: {gate_group: correctness}
+  stages:
+    - name: construction
+      timing_families: prepared
+      tiers: [functional-panel, offload, rtl-checks, layer-forms, dense-speed, model-development]
+      objective:
+        metric: peak_percent
+        tier: model-development
+        also: [dense-speed]
+      repair: false
+
+runs:
+  framework:
+    compiler_profile: dispatch
+    task:
+      tool_inputs:
+        frontend: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+    oot:
+      flavor: xdsl
+      input: merlin.placed
+      design_input: DESIGN
+      levels: [isa]
+      author_lowering: true
+      host_compilation: merlin
+      outlined_dispatches: true
+      accepts: [dispatch, dispatch_bias, dispatch_scales, dispatch_relu_scales, dispatch_bias_scales,
+                dispatch_bias_relu_scales, dispatch_batched]
+      dispatch_schedules: [direct_convolution]
+  informed:
+    extends: framework
+    task:
+      tool_inputs:
+        circt: {facts: $MERLIN_RTL_FACTS}
+  explorer:
+    extends: informed
+    task:
+      tool_inputs:
+        lower: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+        development:
+          catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
+          witness_catalog: $MERLIN_DEVELOPMENT_WITNESS_CATALOG
+          panel: $MERLIN_PERFORMANCE_PANEL
+          bundle: $MERLIN_DENSE_PANEL_BUNDLE
+          timing: $MERLIN_DEVELOPMENT_TIMING_WITNESSES
+  optimized:
+    extends: explorer
+    compiler_profile: optimized
+    task:
+      paths: {TRANSFORMATIONS: "@library"}

@@ -13,7 +13,7 @@ import json
 from dataclasses import dataclass, replace
 from math import lcm
 
-from merlin.compiler.schedule.kernel_ir.ir import DTYPE_BYTES, NULL, Call, Const
+from merlin.compiler.schedule.commands.ir import DTYPE_BYTES, NULL, Call, Const
 from merlin.compiler.target.systolic.elementwise.row_softmax_checks import (
     PHASE_ROLES,
     ROLES,

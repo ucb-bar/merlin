@@ -9,7 +9,7 @@ from tests.assertions import raises
 from xdsl.dialects import arith, builtin, func, scf
 
 from merlin.compiler.target.common.loops.scf_commands import SCHEMA, emit_scf_commands, materialize_scf_commands, scf_command_tensors, unroll_small_command_loops, verify_scf_commands
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, Loop, Stage, Var, evaluate, instances, select
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, Loop, Ptr, Stage, TensorArg, Var, evaluate, instances, select
 
 
 class ExecuteIndices:
@@ -37,6 +37,17 @@ class ExecuteIndices:
 BASES = tuple((i + 1) << 32 for i in range(8))
 
 
+def test_replay_reads_scheduled_addresses_from_scf_and_limits_dynamic_work():
+    from merlin.compiler.target.common.loops.scf_commands import replay_scf_commands
+
+    kernel = CommandSchedule("offsets", (TensorArg("data", (8,), "i8", "read"),),
+                    (Loop("i", 3, (Call("load", (("src", Ptr("data", Var("i") * 2)),)),)),))
+    module = materialize_scf_commands(kernel)
+    assert replay_scf_commands(module) == [("load", {"src": ("data", n)}) for n in (0, 2, 4)]
+    with raises(ValueError, contains="execution limit"):
+        replay_scf_commands(module, max_operations=5)
+
+
 def record(module, bases=None):
     """The SCF program's command stream; a pointer is its tensor's base plus its byte offset."""
     calls = []
@@ -58,7 +69,7 @@ def pointer_entry(kernel):
 
 def concrete_stream(kernel, bases):
     """The kernel IR's own stream, each ``ConcretePtr`` at ``bases[tensor] + offset``."""
-    from merlin.compiler.schedule.kernel_ir.ir import ConcretePtr, concretize
+    from merlin.compiler.schedule.commands.ir import ConcretePtr, concretize
 
     return [
         (call.instr, {k: bases[v.tensor] + v.offset if type(v) is ConcretePtr else v
@@ -69,7 +80,7 @@ def concrete_stream(kernel, bases):
 
 def scf_llvm(kernel, builder, lower, tensors):
     """Lower ``kernel`` through the checked SCF bridge into ``builder``."""
-    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+    from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter
 
     module = materialize_scf_commands(kernel)
     assert scf_command_tensors(module) == tuple(t.name for t in kernel.args)
@@ -79,7 +90,7 @@ def scf_llvm(kernel, builder, lower, tensors):
 
 def index_llvm(kernel, builder, lower, tensors):
     """Lower ``kernel`` through the raw counted-loop index emitter into ``builder``."""
-    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter, emit_index_program
+    from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter, emit_index_program
 
     emit_index_program(kernel, FnBuilderIndexAdapter(builder), lower, tensors=tensors)
 
@@ -101,9 +112,9 @@ def native_streams(kernel, bases, tmp_path, emitters=None):
 
     from merlin.compiler.dialects.xdsl_context import text as module_text
     from merlin.compiler.lower.host.builder import PTR, FnBuilder
-    from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
-    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
-    from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand, Ptr
+    from merlin.compiler.lower.command_c import emit_c_function
+    from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter
+    from merlin.compiler.schedule.commands.ir import InstrDef, InstructionSet, Operand, Ptr
     from merlin.infra.toolchains import ToolNotFound, resolve
 
     try:
@@ -196,7 +207,7 @@ def native_streams(kernel, bases, tmp_path, emitters=None):
 
 
 def test_existing_scf_unroller_changes_actual_ir_but_preserves_every_index_and_tail():
-    kernel = Kernel(
+    kernel = CommandSchedule(
         "tail",
         (),
         (
@@ -241,7 +252,7 @@ def async_kernel(*, hazard=False, wait=True):
         operations.append(
             Call("consume", (), "compute", awaits=("input_ready",), stages=(replace(first, writes=False),))
         )
-    return Kernel("overlap", (), (Loop("i", 2, tuple(operations)),))
+    return CommandSchedule("overlap", (), (Loop("i", 2, tuple(operations)),))
 
 
 def test_event_ssa_and_private_lifetimes_survive_actual_unrolling_and_execution():
@@ -293,7 +304,7 @@ def test_joint_readiness_keeps_independent_last_reads():
         Call("reuse_data", (), unit="producer", awaits=("data_done",), stages=(write_data,)),
         Call("reuse_metadata", (), unit="producer", awaits=("metadata_done",), stages=(write_metadata,)),
     )
-    module = materialize_scf_commands(Kernel("packed", (), (Loop("i", 2, commands),)))
+    module = materialize_scf_commands(CommandSchedule("packed", (), (Loop("i", 2, commands),)))
     report = describe_scf_commands(module)
     first, data_read, _, data_write, _ = report["commands"]
     assert data_read["awaits"][0]["ssa"] == {"operation": first["operation"], "result": 0}
@@ -303,7 +314,7 @@ def test_joint_readiness_keeps_independent_last_reads():
     ]
     wrong = (*commands[:-1], replace(commands[-1], awaits=("data_done",)))
     with raises(ValueError, contains="metadata_storage[0, 4) is still live until metadata_done"):
-        materialize_scf_commands(Kernel("packed", (), (Loop("i", 2, wrong),)))
+        materialize_scf_commands(CommandSchedule("packed", (), (Loop("i", 2, wrong),)))
 
 
 def test_inspection_follows_event_ssa_across_both_loop_boundaries():
@@ -314,7 +325,7 @@ def test_inspection_follows_event_ssa_across_both_loop_boundaries():
     repeat = Call("issue", (), unit="load", produces="next", awaits=("incoming",))
     loop = Loop("i", 2, (repeat,), iter_args=(("incoming", "seed"),), yields=("next",), results=("final",))
     wait = Call("wait", (), awaits=("final",))
-    kernel = Kernel("carry", (), (issue, loop, wait))
+    kernel = CommandSchedule("carry", (), (issue, loop, wait))
     module = materialize_scf_commands(kernel)
     carried = next(op for op in module.walk() if isinstance(op, scf.ForOp))
     assert isinstance(carried.attributes[CARRIED_EVENTS], builtin.DictionaryAttr)
@@ -327,14 +338,15 @@ def test_inspection_follows_event_ssa_across_both_loop_boundaries():
     assert loop_result["result"] == 0
     assert report["loop_carried_completion"]["counted_loop_summaries"] == 1
     assert report["target_execution"] == "NOT_ESTABLISHED"
-    carried.attributes[CARRIED_EVENTS] = builtin.StringAttr('{"inputs":["incoming"],"results":["final"]}')
-    assert describe_scf_commands(module)["commands"] == report["commands"]
     verify_scf_materialization(module, kernel)
+    carried.attributes[CARRIED_EVENTS] = builtin.StringAttr('{"inputs":["incoming"],"results":["final"]}')
+    with raises(ValueError, contains="malformed lexical completion loop bindings"):
+        describe_scf_commands(module)
 
 
 def test_qualified_completion_checks_the_seed_and_carried_launch():
-    from merlin.compiler.schedule.kernel_ir.ir import call
-    from merlin.compiler.schedule.kernel_ir.machine import Machine, Sync
+    from merlin.compiler.schedule.commands.ir import call
+    from merlin.compiler.schedule.machine import Machine, Sync
     from merlin.compiler.target.common.loops.scf_commands import verify_scf_completion
 
     machine = Machine("device", "explicit", syncs=(
@@ -350,7 +362,7 @@ def test_qualified_completion_checks_the_seed_and_carried_launch():
     finish = call("wait", channel=2, awaits="final")
 
     def check(*statements):
-        module = materialize_scf_commands(Kernel("transfer", (), statements))
+        module = materialize_scf_commands(CommandSchedule("transfer", (), statements))
         return verify_scf_completion(module, machine)["completion_binding"]
 
     report = check(seed, loop, finish)
@@ -383,11 +395,11 @@ def test_event_callbacks_cannot_be_omitted_or_return_no_handle():
 @pytest.mark.parametrize("mutation", ["unknown_op", "wrong_event", "persistent", "overflow", "event_escape"])
 def test_unknown_semantics_and_missing_dependencies_refuse(mutation):
     if mutation == "persistent":
-        kernel = Kernel("bad", (), (Call("set", (), sets=(("state", 1),)),))
+        kernel = CommandSchedule("bad", (), (Call("set", (), sets=(("state", 1),)),))
     elif mutation == "overflow":
-        kernel = Kernel("bad", (), (Loop("i", 3, (Call("step", (("value", Var("i") * (1 << 62)),)),)),))
+        kernel = CommandSchedule("bad", (), (Loop("i", 3, (Call("step", (("value", Var("i") * (1 << 62)),)),)),))
     elif mutation == "event_escape":
-        kernel = Kernel(
+        kernel = CommandSchedule(
             "bad", (), (Call("launch", (), produces="event"), Loop("i", 2, (Call("wait", (), awaits=("event",)),)))
         )
     else:
@@ -413,7 +425,7 @@ def test_unknown_semantics_and_missing_dependencies_refuse(mutation):
 
 
 def test_huge_loop_stays_counted_and_budget_refusal_preserves_original():
-    kernel = Kernel("huge", (), (Loop("i", 1_000_000, (Call("step", (("index", Var("i")),)),)),))
+    kernel = CommandSchedule("huge", (), (Loop("i", 1_000_000, (Call("step", (("index", Var("i")),)),)),))
     module = materialize_scf_commands(kernel)
     original = verify_scf_commands(module)
     result = unroll_small_command_loops(module)
@@ -427,7 +439,7 @@ def test_huge_loop_stays_counted_and_budget_refusal_preserves_original():
 @pytest.mark.parametrize("shape", [(1, 1, 1), (3, 5, 7), (9, 13, 7), (8, 8, 8)])
 @pytest.mark.parametrize("prefetch", [False, True])
 def test_periodic_dense_uses_exact_original_macro_operands_after_scf_transform(shape, prefetch):
-    from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_program
+    from merlin.compiler.schedule.commands.counted_loops import emit_index_program
     from merlin.compiler.target.systolic.dense.staged import build_periodic_staged_dense, verify_periodic_staged_dense
     from merlin.compiler.target.systolic.dense.staged import StagedDenseContract, StagedDenseProblem
 
@@ -463,7 +475,7 @@ def test_print_parse_preserves_real_event_edges_and_full_stage_payload():
     from xdsl.context import Context
     from xdsl.parser import Parser
 
-    from merlin.xdsl_dialects import runtime
+    from merlin.compiler.dialects import runtime
 
     module = unroll_small_command_loops(materialize_scf_commands(async_kernel()))
     context = Context()
@@ -477,7 +489,7 @@ def test_print_parse_preserves_real_event_edges_and_full_stage_payload():
 def test_issue_groups_partition_actual_control_without_expanding_runtime_iterations(extent, batch):
     from merlin.compiler.target.common.loops.scf_commands import ISSUE_GROUP, group_scf_command_loops
 
-    kernel = Kernel("queued", (), (Loop("i", extent, (Call("paired_compute", (("index", Var("i")),)),)),))
+    kernel = CommandSchedule("queued", (), (Loop("i", extent, (Call("paired_compute", (("index", Var("i")),)),)),))
     module = materialize_scf_commands(kernel)
     grouped = group_scf_command_loops(module, lambda op: True, max_issues=batch, contract_sha256="a" * 64)
     assert sum(type(op) is func.CallOp for op in grouped.walk()) <= 2
@@ -498,7 +510,7 @@ def test_issue_groups_partition_actual_control_without_expanding_runtime_iterati
 def test_queue_completion_is_real_and_missing_hooks_never_erase_group_semantics():
     from merlin.compiler.target.common.loops.scf_commands import group_scf_command_loops
 
-    kernel = Kernel("queued", (), (Loop("i", 7, (Call("paired_compute", (("value", Var("i") + 1),)),)),))
+    kernel = CommandSchedule("queued", (), (Loop("i", 7, (Call("paired_compute", (("value", Var("i") + 1),)),)),))
     grouped = group_scf_command_loops(
         materialize_scf_commands(kernel), lambda op: True, max_issues=2, contract_sha256="a" * 64
     )
@@ -533,7 +545,7 @@ def test_queue_completion_is_real_and_missing_hooks_never_erase_group_semantics(
 def test_issue_group_selection_and_contract_cannot_drift(control):
     from merlin.compiler.target.common.loops.scf_commands import ISSUE_GROUP, group_scf_command_loops
 
-    kernel = Kernel("queued", (), (Loop("i", 3, (Call("compute", (("i", Var("i")),)),)),))
+    kernel = CommandSchedule("queued", (), (Loop("i", 3, (Call("compute", (("i", Var("i")),)),)),))
     module = materialize_scf_commands(kernel)
     if control == "missing_contract":
         with raises(ValueError, contains="selected contract"):
@@ -560,7 +572,7 @@ def test_issue_group_selection_and_contract_cannot_drift(control):
 def test_real_transform_orders_preserve_commands_and_completion_regions(order):
     from merlin.compiler.target.common.loops.scf_commands import group_scf_command_loops
 
-    kernel = Kernel("ordered", (), (
+    kernel = CommandSchedule("ordered", (), (
         Loop("load", 2, (Call("fetch", (("i", Var("load")),)),)),
         Loop("compute", 4, (Call("paired_compute", (("i", Var("compute")),)),)),
     ))
@@ -587,3 +599,35 @@ def test_real_transform_orders_preserve_commands_and_completion_regions(order):
     assert completions == ["enter", "complete"] * 2
     assert verify_scf_commands(original)["command_ir_sha256"] == verify_scf_commands(
         materialize_scf_commands(kernel))["command_ir_sha256"]
+
+
+@pytest.mark.parametrize("cut,expected", [(5, [16, 7, 16]), (6, [16, 16, 16]), (11, [16, 16, 16])])
+@pytest.mark.parametrize("swap", [False, True])
+def test_stepped_loop_preserves_tail_select_in_counted_replay(cut, expected, swap):
+    from merlin.compiler.target.common.loops.scf_commands import read_scf_commands, replay_scf_commands
+
+    width = select(Var("tile"), cut, 7, 16)
+    kernel = CommandSchedule("tail", (), (Loop("tile", 11, (Call("load", (("width", width),)),)),))
+    module = materialize_scf_commands(kernel)
+    loop = next(op for op in module.walk() if isinstance(op, scf.ForOp))
+    loop.lb.owner.properties["value"] = builtin.IntegerAttr(2, builtin.i64)
+    loop.step.owner.properties["value"] = builtin.IntegerAttr(3, builtin.i64)
+    if swap:
+        cmp = next(op for op in module.walk() if isinstance(op, arith.CmpiOp))
+        cmp.set_operands((cmp.rhs, cmp.lhs))
+    normalized = materialize_scf_commands(read_scf_commands(module))
+    assert replay_scf_commands(normalized) == replay_scf_commands(module) == [("load", {"width": n}) for n in expected]
+
+
+def test_counted_readback_rejects_boolean_arithmetic_cleanly():
+    from merlin.compiler.target.common.loops.scf_commands import read_scf_commands
+
+    width = select(Var("tile"), 1, 7, 16)
+    kernel = CommandSchedule("tail", (), (Loop("tile", 2, (Call("load", (("width", width),)),)),))
+    module = materialize_scf_commands(kernel)
+    choice = next(op for op in module.walk() if isinstance(op, arith.SelectOp))
+    flag = arith.AddiOp(choice.cond, choice.cond)
+    choice.parent_block().insert_op_before(flag, choice)
+    choice.set_operands((flag.result, choice.lhs, choice.rhs))
+    with raises(ValueError, contains="i64 indices"):
+        read_scf_commands(module)

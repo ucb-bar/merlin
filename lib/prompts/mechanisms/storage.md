@@ -28,6 +28,7 @@ Catalog facet `storage`; machine-readable entries are in `mechanisms/catalog.jso
 - **Applies when:** Formats, physical capacities and the primitive compute shape are all declared. Traits: requires `systolic`; any of `scratchpad`, `register_file`.
 - **Target supplies:** Capacity of each store in its own address unit, element widths per store, primitive tile shape, alignment and allocation rules. Facts: `Machine.array_edge`, `Design.software.mappings.*.tile`, `Machine.memories[].rows`, `Machine.memories[].row_bytes`, `Machine.memories[].banks`, `Design.numerics.formats`.
 - **Evidence it worked:** Chosen tile, store capacities, bytes actually allocated, and padded edge work.
+- **Library entries:** `dense.compact`, `dense.m_panels`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** Fit is legality, not performance: the largest fitting tile can leave no room for a second buffer. Edge tiles must be handled, not padded by reading out of bounds.
 
 ### Keep a reusable right-hand operand resident across output tiles (`resident_rhs`)
@@ -36,6 +37,7 @@ Catalog facet `storage`; machine-readable entries are in `mechanisms/catalog.jso
 - **Applies when:** The operand fits completely alongside disjoint left-hand staging space. Traits: requires `scratchpad`. Program prerequisite: immutable weights or an operand reused by every output tile.
 - **Target supplies:** Local store capacity and address unit; which operand the mapping retains. Facts: `Machine.memories[].rows`, `Machine.memories[].row_bytes`, `Design.software.mappings.*.operand_storage`, `Design.software.mappings.*.retained_inputs`.
 - **Evidence it worked:** Loads eliminated, checked against loads decoded from the emitted program.
+- **Library entries:** `dense.reuse_operands`, `dense.m_panels`, `conv.rhs_residency`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** Residency consumes space that double buffering needs. A residency plan grants no overlap or synchronization by itself; invalidate when the operand changes.
 
 ### Share one input stripe across sibling contractions (`sibling_input_reuse`)
@@ -44,6 +46,7 @@ Catalog facet `storage`; machine-readable entries are in `mechanisms/catalog.jso
 - **Applies when:** The siblings read the exact same value (identity, not equal shape), produce independent outputs, and each keeps its own zero-seed or accumulate semantics. Traits: requires `scratchpad`. Program prerequisite: one value feeding several independent contractions (fan-out).
 - **Target supplies:** Primitive and storage bindings for every sibling; accumulator capacity for all live sibling outputs. Facts: `Machine.memories[].rows`, `Machine.memories[].row_bytes`, `Design.software.mappings.*.operand_storage`.
 - **Evidence it worked:** Source value identities, load bytes before and after, and live ranges.
+- **Library entries:** `dense.shared_lhs_group`, `dense.shared_rhs`, `dense.shared_rhs_panels`, `dense.row_join`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** Sibling outputs compete for accumulator space; grouping too many siblings forces spills or smaller tiles.
 
 ### Reuse local storage across disjoint temporary lifetimes (`temporary_reuse`)
@@ -52,6 +55,7 @@ Catalog facet `storage`; machine-readable entries are in `mechanisms/catalog.jso
 - **Applies when:** Each command's read and write effects, the bank layout and real completion events are known. Traits: any of `scratchpad`, `accumulator`, `register_file`.
 - **Target supplies:** Decoded per-command effects, bank geometry, and completion events that end each lifetime. Facts: `Machine.memories[].rows`, `Machine.memories[].row_bytes`, `Machine.memories[].banks`, `Machine.syncs[].orders`.
 - **Evidence it worked:** Peak live bytes, placements and the address offsets in the emitted program.
+- **Library entries:** `storage.temporaries`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** A lifetime ends when the last reader completes, not when it is issued. Loop-carried lifetimes need their own proof.
 
 ### Spill and reload exactly when local capacity is exceeded (`device_spills`)
@@ -76,6 +80,7 @@ Catalog facet `storage`; machine-readable entries are in `mechanisms/catalog.jso
 - **Applies when:** The stationary operand identity, depth and width are invariant over the run and the block stays resident in local storage. Traits: requires `systolic`, `scratchpad`. Program prerequisite: consecutive output tiles reusing the same stationary operand block.
 - **Target supplies:** Whether the array keeps preloaded operands across computes (preload persistence) as a declared fact, and which commands clobber it. Facts: `Design.software.mappings.*.stages`, `Design.software.mappings.*.retained_inputs`, `Design.software.mappings.*.weight_slots`, `Machine.array_edge`.
 - **Evidence it worked:** Stationary-operand preload count, array load cycles and exact outputs.
+- **Library entries:** `dense.reuse_array`, `dense.array_retention`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** Some commands implicitly reset array state; a persistence assumption without a fact silently computes with stale weights.
 
 ### Keep narrowed readout rows local for windowed consumers (`quantized_spatial_readout_cache`)

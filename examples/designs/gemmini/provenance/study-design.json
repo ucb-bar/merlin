@@ -1,0 +1,69 @@
+{
+  "schema": "merlin.study_design.v1",
+  "target": "gemmini",
+  "model": "gpt-6.1-sol",
+  "reasoning_effort": "high",
+  "authoring_seconds": 14400,
+  "clock": "real-time-grading-included",
+  "score": "geometric-mean-share-of-the-hardware-peak",
+  "paired_repeats": 3,
+  "development_engine": "spike-timing",
+  "final_hardware_engine": "firesim",
+  "common_author_inputs": ["task-and-abi", "authored-target-spec", "upstream-llvm-mlir", "public-tests"],
+  "common_authoring": ["one-stage", "two-helpers", "background-grading", "speed-from-the-first-round"],
+  "common_evaluation": ["hidden-pytorch-goldens", "native-offload", "command-checks", "paired-timing", "held-out-model-phases"],
+  "conditions": [
+    {
+      "id": "EL1",
+      "name": "Agent-only native MLIR",
+      "parent": null,
+      "add": [],
+      "compiler_input": "unplaced-standard-mlir",
+      "backend": "upstream-mlir-llvm",
+      "authoring_loop": "shared",
+      "reference_kernels": false
+    },
+    {
+      "id": "EL2",
+      "name": "Merlin compiler framework",
+      "parent": "EL1",
+      "add": ["xdsl", "generated-target-dialects", "oot-scaffold", "frontend-inspection", "placed-mlir", "shared-host-runtime"],
+      "compiler_input": "placed-mlir",
+      "backend": "xdsl-and-upstream-mlir-llvm",
+      "authoring_loop": "shared",
+      "reference_kernels": false
+    },
+    {
+      "id": "EL3",
+      "name": "Merlin compiler framework with hardware facts and a diagnosis",
+      "parent": "EL2",
+      "add": ["circt-derived-facts", "diagnosis-of-the-slowest-programs"],
+      "compiler_input": "placed-mlir",
+      "backend": "xdsl-and-upstream-mlir-llvm",
+      "authoring_loop": "shared",
+      "reference_kernels": false
+    },
+    {
+      "id": "EL4",
+      "name": "Merlin with optimization tools",
+      "parent": "EL3",
+      "add": ["shared-commands-level", "callable-transformation-library", "fusion-dispatch-and-residency-catalogs", "optimization-guides", "cca-own-output", "optimization-queries-and-replay"],
+      "compiler_input": "placed-mlir",
+      "backend": "xdsl-and-upstream-mlir-llvm",
+      "authoring_loop": "shared",
+      "reference_kernels": false
+    }
+  ],
+  "primary_comparisons": [
+    {"comparison": ["EL2", "EL1"], "measures": "compiler framework"},
+    {"comparison": ["EL3", "EL2"], "measures": "hardware facts and diagnosis"},
+    {"comparison": ["EL4", "EL3"], "measures": "optimization tools as a package"},
+    {"comparison": ["EL4", "EL1"], "measures": "end-to-end effect"}
+  ],
+  "targeted_ablation": {"start": "same-frozen-functional-compiler", "control": "optimization-tools-disabled", "treatment": "optimization-tools-enabled", "authoring_seconds": 3600},
+  "fixed_comparators": ["historical-merlin-no-reference", "gemmini-software-no-fsm", "gemmini-stock-fsm", "matched-adapted-compiler"],
+  "frozen_evaluation": {
+    "paper_cases": 89,
+    "model_phases": {"resnet50": ["model"], "tiny_llama": ["prefill", "decode"], "smolvla": ["prefix_encode", "flow_denoise", "action_decode"]}
+  }
+}

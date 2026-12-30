@@ -1,41 +1,75 @@
 # Derive compiler artifacts from a design
 
-Merlin uses five authored views. `config.py` selects the build, `isa.py` supplies instruction semantics and encodings, `nums.py` supplies formats and rounding, `sw.py` supplies mappings, storage and synchronization, and `app.py` names workloads and numerical conditions. An elaborated RTL fact can corroborate a declared property such as a memory bank count or instruction decoder. See [design format](design-format.md).
+Start with a [validated spec](design-format.md). Merlin can generate a dialect and test it against the spec before a backend exists. A separate run must show which operations the compiler actually executes on the device.
 
-| Artifact | Inputs | Check |
-| --- | --- | --- |
-| Target dialects and encoding tests | Instruction and tile declarations | Decode, operand constraints, and encoder agreement |
-| ATen operator witnesses | PyTorch operator registry and spec numerics | Eager results, imported MLIR results, and eligible device regions |
-| Application sections | Captured model graph and live tensors | Source bindings and independent expected outputs |
-| Dispatch catalogs | Prepared SSA, spec, and current plan | Region legality, dependency boundaries, and a checked replay |
-| RTL facts | Elaborated FIRRTL or CIRCT HW IR | Source-located facts and agreement with available spec declarations |
+```text
+ISA + encodings ───────────► dialect and encoding tests
+numeric rules + mappings ──► PyTorch probes ──► CPU reference
+application graph ─────────► live sections ──► candidate regions
+RTL ───────────────────────► CIRCT facts ────► checks on declared limits
+```
 
 ## Generate an OOT starter and screen ATen
+
+Use the frontend environment with PyTorch, model2MLIR and Merlin. Choose fresh output paths.
 
 ```sh
 SPEC=examples/designs/gemmini/spec
 OOT=out/scratch/gemmini-compiler
 
 merlin oot new "$OOT" --target gemmini --flavor xdsl --levels auto \
-  --design "$SPEC" --input merlin.placed
+  --design "$SPEC" --input merlin.placed --author-lowering --split-pipeline
 merlin design support "$SPEC" --out out/scratch/gemmini-operators
 ```
 
-Run the operator screen in the frontend environment with Merlin, PyTorch and model2MLIR installed. The generated OOT contains the target dialects, encoding tests, input contract, and conversion entry points. Implement the remaining target conversions before compiling complete programs.
+The [starter](oot-repository-format.md) contains dialect definitions and empty conversion hooks. Open the operator report's `README.md` and follow a case into `tests/case-*/`.
+
+| File | What to check |
+| --- | --- |
+| `registry.json` | Which overloads the installed PyTorch exposes |
+| `support.json` | Signature, numerical result, matched regions and refusal reasons |
+| `program.py`, `program.pt2`, `tensors.npz` | Source call, exported graph, inputs and expected outputs |
+| `program.mlir`, `candidates.json` | Imported computation and legal regions |
+| `interface.mlir`, `placement.json` | Which regions reached the interface, when lowering succeeded |
 
 ## How the operator screen selects a subset
 
-1. Inventory the installed PyTorch ATen overloads. For dense contractions, select functional, non-aliasing schemas callable with two tensors and default remaining arguments, returning one tensor.
-2. On PyTorch meta tensors, retain calls with the expected matrix result shape and dtype. For Gemmini this means a strided i32 result from signed i8 operands or from their exact widening to i32.
-3. Execute each candidate on the CPU and compare it with the spec-derived reference. Export and import it through model2MLIR, compare the imported computation to the same reference, and require Merlin to recognize the matching arithmetic and legal region.
-4. Exercise tile and tail dimensions, batching, and positive and negative composition obligations. These include bias, ReLU and rounding, a distinct floor exit, side uses that keep an intermediate live, and shared operands.
+The [registry screen](../src/merlin/testgen/support/registry.py) tries three routes.
 
-The report records the registry size, schema candidates, rejection reasons, and checked cases separately. The binary screen covers its tested domain. Application capture supplies evidence for source operators with other signatures. For example, convolution may contribute an int8 product produced by im2col, with layout and other operations still on the host. Source-operator admission records which pieces have device candidates.
+* **Binary calls.** Select nonmutating, nonaliasing schemas with two tensor arguments, defaults for the rest and one tensor result. On meta tensors, check the expected shape, layout and dtype. Gemmini's signed-byte inputs can also be widened exactly to i32. A matrix product must return a strided i32 matrix, with matching batch dimensions.
+* **Family probes.** Supply the additional arguments an overload needs. For example, `addmm` needs a bias, `mv` takes a vector and `linear` takes output-major weights. These calls come from an explicit set of signatures. The screen cannot establish support for every parameter combination.
+* **Window products.** Match functional ATen schemas by the input, weight, bias, stride, padding, dilation and group arguments. The stride signature gives the spatial rank. For the variable-rank form, sample two dimensions with transposition disabled. A proposed signature can fail even in eager PyTorch.
+
+The [generator](../src/merlin/testgen/support/generate.py) compares eager, exported and imported results, then checks which source operations map to legal regions. A recognized product inside a convolution can still leave packing and other operations on the host. Check the execution trace before counting device work.
+
+### How a matrix equation becomes a convolution test
+
+For each output position `o` and filter tap `t`, the input coordinate is
+`o * stride + t * dilation - padding` on each spatial axis. Positions outside
+the input supply zero. Each group reduces over its input channels and taps.
+
+```text
+M = batch × product(output spatial dimensions)
+K = input channels per group × product(kernel dimensions)
+N = output channels per group
+
+(M × K) patches · (K × N) weights → (M × N) results per group
+```
+
+The [window reference](../src/merlin/testgen/support/windows.py) gathers these patches and evaluates the declared MAC, partial accumulation and raw readout. It adds bias separately when present. This checks the indexing and arithmetic without prescribing how a backend implements the window. The integer proof bounds the panel and full sum over all signed byte values. Its current scope is signed i8 inputs with i32 accumulation and raw output. Floating and block-scaled reductions need their own rounding and packing proofs.
+
+For the strided probe, a 9 × 9 input with three channels, four 3 × 3 filters, unit padding and stride two gives `M=25, K=27, N=4`. In `support.json`, check `window.signed_dot` for the proof, `eager_exact` and `mlir_exact` for numerical results, and `source_regions` and `window_dispatches` for the selected placement. The CLI reports binary obligations and window observations separately. The latter describe individual witnesses and do not gate binary obligations.
+
+```sh
+merlin design support "$SPEC" --repository "$OOT" --out out/scratch/compiler-operators
+```
+
+This optional manifest check applies to operator-family probes. It reads the compiler’s plan, forms and schedules without executing backend code. A compiler may accept `dispatch` and exclude `direct_convolution`. Such a program can return exact values on the host. The connected qualification suite also requests a direct window crossing a reduction tile boundary. The schedule and mapping must occur together on an emitted dispatch. An outlined direct window still leaves the choice of explicit commands or a hardware sequencer to the backend. See [Gemmini’s sequencers](../examples/designs/gemmini/spec/isa.py) and [controller equations](../examples/designs/gemmini/spec/sw.py) for the distinct state, traffic and issue semantics needed to check a hardware launch.
 
 ## Derive workload coverage
 
-The application declaration selects captures and phases. Merlin traces imported SSA use/def edges, records live-ins and outputs, and groups structurally equivalent sections. Branches, shared values, and repeated occurrences retain their source bindings. Coverage reports count the occurrences and signatures actually exercised. Precision changes need separate qualification.
+Pass `--bundle PATH` to include a captured application. Follow each section's input definitions, output users and repeated occurrences. If a branch consumes an intermediate, a fused region must preserve that value.
 
-Use functional cases to check semantics, boundary cases, and expected refusals. Use paired performance runs to compare legal schedules and dispatch covers on the same program, toolchain, and engine. A prepared corpus and an archived study roster may contain different obligations even when their numerical tests overlap. Check those obligations before using one as a replacement.
+Keep numerical checks, expected refusals and timing pairs separate. An exact tile and a tail can share an arithmetic proof while exercising different address calculations. Compare schedules on identical inputs, builds and engines.
 
-See [proof capsules](derivation-capsules.md), [dispatch selection](dispatch-selection.md), [the numerical test generators](../src/merlin/testgen/README.md), and [the experiment-prep notebooks](../examples/tutorials/02-experiment-prep.ipynb).
+[Proof capsules](derivation-capsules.md) · [Dispatch selection](dispatch-selection.md) · [Test generation](../src/merlin/testgen/README.md) · [Notebook 02](../examples/tutorials/02-experiment-prep.ipynb)

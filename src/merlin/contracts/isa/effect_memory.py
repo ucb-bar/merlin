@@ -28,6 +28,7 @@ import math
 from dataclasses import dataclass
 
 from merlin.contracts.isa.access import StridedBytes
+from merlin.contracts.isa.indexed import AccessMap
 from merlin.contracts.isa.effect_expression import EffectError as EffectError, Expr as Expr
 
 MAX_BYTES = 1 << 24  # a larger footprint is treated as unbounded
@@ -84,6 +85,8 @@ class Region:
     elements: tuple = ()  # overrides the footprint's
     unbounded: str | None = None  # why the bytes it writes cannot be bounded, when it applies
 
+    index: AccessMap | None = None
+
     def exprs(self):
         yield from (e for e in (self.address, self.row_bytes, self.rows, self.row_stride, self.when, self.requires) if e)
         for count, stride in self.repeat:
@@ -116,6 +119,12 @@ class Region:
                 terms[key] = expr(env)
                 if terms[key] is None:
                     return {"unbounded": f"{at}{key} {expr.text} is unknown"}
+        if self.index is not None:
+            try:
+                spans = self.index.runs(env, terms["row_bytes"], max_points=MAX_RANGES, max_bytes=MAX_BYTES)
+            except EffectError as error:
+                return {"unbounded": f"{at}{error}"}
+            return {**terms, "name": self.name, "points": len(spans), "spans": _merge(spans)}
         repeat = []
         for count, stride in self.repeat:
             c, s = count(env), stride(env)
@@ -159,7 +168,7 @@ class Footprint:
     def names(self) -> set[str]:
         exprs = [e for e in (self.when, self.requires) if e] + [c for c, _, _ in self.elements if c]
         exprs += [e for r in self.regions for e in r.exprs()] + [e for _, e in self.values]
-        return set().union(*(e.names for e in exprs))
+        return set().union(*(e.names for e in exprs), *(r.index.names for r in self.regions if r.index))
 
     def evaluate(self, env: dict, mask: int) -> dict:
         """``{"ranges": [[first, end], ...], "regions": [...]}``, or ``{"unbounded": why}``."""
@@ -188,6 +197,8 @@ class Footprint:
             r = region.evaluate(env)
             if "unbounded" in r:
                 return r
+            if region.index and any(r["address"] + lo < 0 or r["address"] + hi > mask + 1 for lo, hi in r["spans"]):
+                return {"unbounded": f"{region.name}: indexed address wraps"}
             if r["spans"]:
                 spans = [[(r["address"] + lo) & mask, ((r["address"] + lo) & mask) + hi - lo] for lo, hi in r.pop("spans")]
                 ranges += spans
@@ -217,7 +228,7 @@ def _elements(rows, names: set, formats: dict, where: str) -> tuple:
 
 _FOOTPRINT_KEYS = {"when", "requires", "element_bytes", "regions", "values"}
 _REGION_KEYS = {"name", "when", "requires", "element_bytes", "address", "row_bytes", "rows", "row_stride", "repeat",
-                "unbounded"}
+                "unbounded", "index"}
 
 
 def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: set[str] = frozenset(),
@@ -267,7 +278,12 @@ def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: set[
             scope = own | ({"element_bytes"} if elements or mine else set())
             exprs = {k: Expr(r[k], scope) for k in ("address", "row_bytes", "rows", "row_stride", "when", "requires") if k in r}
             repeat = tuple((Expr(c, scope), Expr(s, scope)) for c, s in r.get("repeat", ()))
-            regions.append(Region(r.get("name"), repeat=repeat, elements=mine, **exprs))
+            index = None
+            if "index" in r:
+                if "repeat" in r or "rows" in r:
+                    raise EffectError(f"{where}: indexed and strided layouts cannot be combined")
+                index = AccessMap.compile(r["index"], scope)
+            regions.append(Region(r.get("name"), index=index, repeat=repeat, elements=mine, **exprs))
         scope = own | ({"element_bytes"} if elements else set())
         out[name] = Footprint(name, tuple(regions), elements=elements, values=tuple(values),
                               **{k: Expr(recipe[k], scope) for k in ("when", "requires") if k in recipe})

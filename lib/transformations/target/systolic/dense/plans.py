@@ -204,7 +204,7 @@ def make_dense_schedule_plan(
     ):
         raise ValueError("retained full-K stages do not accept prefetch or two-window decisions")
     if retained and loop_transforms:
-        from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+        from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
         kernel = propose_loop_transforms(kernel, loop_transforms, index_bits=adapter.index_bits)
     if pipeline_prefetch is not None:
@@ -254,7 +254,7 @@ def make_dense_schedule_plan(
                 )
             )
     if loop_transforms and not retained:
-        from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+        from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 
         kernel = propose_loop_transforms(kernel, loop_transforms, index_bits=adapter.index_bits)
     sites = sum(1 for _ in _static_calls(kernel.body))
@@ -305,24 +305,24 @@ def make_dense_schedule_plan(
     return module
 
 
-def read_dense_schedule_plan(
-    plan,
-    problem,
-    resources,
-    storage,
-    adapter,
-    *,
-    source_identity,
-    dtypes,
-    static_budget,
-    output_readout=None,
-    bias_source=None,
-):
-    """Read chosen knobs while re-deriving capacities/counts from original facts."""
+@dataclass(frozen=True)
+class _Proposal:
+    bind: BindOp
+    block: DenseScheduleOp
+    source: str
+    transforms: tuple
+    prefetch: bool | None
+    issue_order: str | None
+    offsets: tuple | None
+    kind: str | None
+
+
+def _proposal_members(plan) -> _Proposal:
+    """Use the same decision grammar for inspection, publication and lowering."""
+    from merlin.common.digest import is_sha256
+
     if type(plan) is not ModuleOp:
         raise ValueError("dense schedule consumer requires a typed builtin.module")
-    # Consume a snapshot: later edits cannot alter the selected executable IR.
-    plan = plan.clone()
     try:
         plan.verify()
     except VerifyException as error:
@@ -356,8 +356,27 @@ def read_dense_schedule_plan(
         or any(type(op) not in (LoopTransformOp, PanelPipelineOp) for op in ops[2:])
     ):
         raise ValueError("dense schedule consumer supports only bind then block_contraction and checked loop requests")
-    bind, op = ops[:2]
-    requests = ops[2:]
+    bind, op, *requests = ops
+    kind, sep, binding = bind.target.data.partition(":")
+    source, sep2, context = binding.partition(":")
+    if kind != "dense" or not sep or not sep2 or not is_sha256(source) or not is_sha256(context):
+        raise ValueError("dense schedule requires a source and context SHA256 binding")
+    if bind.attributes or set(bind.properties) != {"target"} or bind.operands or bind.regions:
+        raise ValueError("dense schedule binding has unsupported annotations")
+    required = {
+        "problem",
+        "primitive_tile",
+        "block_tiles",
+        "element_bytes",
+        "storage_bytes",
+        "storage_capacity",
+        "static_commands",
+        "command_budget",
+        "outer_order",
+        "row_bases",
+    }
+    if set(op.attributes) != required or op.properties or op.operands or op.results or op.regions:
+        raise ValueError("dense schedule block has missing or unsupported executable decisions")
     pipeline_prefetch = None
     pipeline_issue_order = None
     pipeline_window_offsets = None
@@ -394,7 +413,7 @@ def read_dense_schedule_plan(
     if any(type(request) is not LoopTransformOp for request in requests):
         raise ValueError("one panel pipeline must precede the executed loop transforms")
     if requests:
-        from merlin.compiler.schedule.kernel_ir.counted_loops import LoopTransform
+        from merlin.compiler.schedule.commands.counted_loops import LoopTransform
 
     transforms = []
     for request in requests:
@@ -417,6 +436,43 @@ def read_dense_schedule_plan(
                 () if request.cuts is None else tuple(request.cuts.get_values()),
             )
         )
+    return _Proposal(bind, op, source, tuple(transforms), pipeline_prefetch, pipeline_issue_order,
+                     pipeline_window_offsets, pipeline_kind)
+
+
+def check_dense_schedule_proposal(text, *, kernel=None):
+    """Check the decision grammar, binding and optional emitted static call count."""
+    module = parse_dense_schedule_plan(text)
+    proposal = _proposal_members(module)
+    if kernel is not None:
+        from merlin.compiler.target.systolic.dense.compact import _static_calls
+
+        sites = sum(1 for _ in _static_calls(kernel.body))
+        if proposal.block.static_commands.value.data != sites:
+            raise ValueError("schedule static command count differs from the published command plan")
+    return module, proposal.source
+
+
+def read_dense_schedule_plan(
+    plan,
+    problem,
+    resources,
+    storage,
+    adapter,
+    *,
+    source_identity,
+    dtypes,
+    static_budget,
+    output_readout=None,
+    bias_source=None,
+):
+    """Read chosen knobs while re-deriving capacities/counts from original facts."""
+    if type(plan) is not ModuleOp:
+        raise ValueError("dense schedule consumer requires a typed builtin.module")
+    # Consume a snapshot: later edits cannot alter the selected executable IR.
+    plan = plan.clone()
+    proposal = _proposal_members(plan)
+    op = proposal.block
     expected = _binding(
         problem,
         resources,
@@ -428,28 +484,8 @@ def read_dense_schedule_plan(
         output_readout=output_readout,
         bias_source=bias_source,
     )
-    if (
-        bind.target.data != expected
-        or bind.attributes
-        or set(bind.properties) != {"target"}
-        or bind.operands
-        or bind.regions
-    ):
+    if proposal.bind.target.data != expected:
         raise ValueError("dense schedule binding differs from original source/effects/resources")
-    required = {
-        "problem",
-        "primitive_tile",
-        "block_tiles",
-        "element_bytes",
-        "storage_bytes",
-        "storage_capacity",
-        "static_commands",
-        "command_budget",
-        "outer_order",
-        "row_bases",
-    }
-    if set(op.attributes) != required or op.properties or op.operands or op.results or op.regions:
-        raise ValueError("dense schedule block has missing or unsupported executable decisions")
     chosen_storage = _layout(storage, tuple(op.row_bases.get_values()))
     block = _block(problem, resources, chosen_storage, tuple(op.block_tiles.get_values()))
     canonical = dense_schedule_op(problem, block, resources, op.static_commands.value.data, static_budget)
@@ -463,11 +499,11 @@ def read_dense_schedule_plan(
         op.static_commands.value.data,
         text,
         hashlib.sha256(text.encode()).hexdigest(),
-        tuple(transforms),
-        pipeline_prefetch,
-        pipeline_issue_order,
-        pipeline_window_offsets,
-        pipeline_kind,
+        proposal.transforms,
+        proposal.prefetch,
+        proposal.issue_order,
+        proposal.offsets,
+        proposal.kind,
     )
 
 

@@ -1,0 +1,11 @@
+# Add the expert catalog and CCA to the same optimizer.
+experiment: levels
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 4, run: optimized, feedback: [library], feedback_level: performance}
+cpu_budget: 15
+authoring_seconds: 14400
+repeats: 3
+output: {version: 3}

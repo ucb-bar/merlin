@@ -10,7 +10,7 @@ from tests.assertions import raises
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow, EncodedAccess
 from merlin.compiler.target.common.storage.spills import verify_device_spills, verify_storage_dataflow
 from merlin.compiler.target.common.storage.temporaries import StorageAdapter, StorageEffects, StorageOptimizationUnavailable, TemporaryObject, allocate_temporary_storage
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, TensorArg, evaluate
+from merlin.compiler.schedule.commands.ir import Call, Const, CommandSchedule, TensorArg, evaluate
 from merlin.compiler.semantic.allocation_types import Reservation, StorageBank
 
 SPACES = ("bytes", "typed_view", "input", "output")
@@ -55,7 +55,7 @@ ADAPTER = StorageAdapter(project, rewrite, "neutral-byte-views", "wrap-u8", "syn
 
 
 def fixture(width=8, *, separate=False, capacity=None):
-    kernel = Kernel(
+    kernel = CommandSchedule(
         "private_copies",
         (TensorArg("input", (2 * width,), "i8", "read"), TensorArg("output", (2 * width,), "i8", "write")),
         (
@@ -359,8 +359,8 @@ def test_actual_native_baseline_and_optimized_bytes_and_traffic(tmp_path, width,
     import shutil
     import subprocess
 
-    from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
-    from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand
+    from merlin.compiler.lower.command_c import emit_c_function
+    from merlin.compiler.schedule.commands.ir import InstrDef, InstructionSet, Operand
 
     cc = shutil.which("cc")
     if cc is None:

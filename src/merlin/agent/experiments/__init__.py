@@ -2,15 +2,14 @@
 
 Each ``levelN.py`` defines one :class:`Level`: the tools it adds over its parent.
 A level describes what the author *receives*, never a result. An experiment is a
-level plus an ablation, written ``EL3+web_search-cca``: ``--with`` adds tools the
+level plus an ablation, written ``EL3+web_search-schedule``: ``--with`` adds tools the
 level lacks, ``--without`` removes tools it has. A feedback treatment the run
 turns on (``experiment.feedback``) is appended as ``~name``, as in
 ``EL3~unused-tools``, because it changes what the author is told. For the same reason a
 feedback level other than the default (``experiment.feedback_level``, see
 :data:`merlin.agent.config.FEEDBACK_LEVELS`) is appended as ``@level``, as in
 ``EL3@performance``. :func:`resolve` turns that into
-a :class:`Grant`, which the architect records with the run, so two runs are
-comparable exactly when their grant ids match.
+a :class:`Grant`, which the architect records with the run. Compare recorded tools, inputs and budgets across versions.
 
 Adding a level means adding ``levelN.py``; tools are referred to by name only
 (see :mod:`merlin.agent.nodes.tools`).

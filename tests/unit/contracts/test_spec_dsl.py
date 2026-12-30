@@ -1,0 +1,224 @@
+"""Check language rules against renamed packages, symbolic programs and physical holes."""
+
+from importlib.util import find_spec
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Annotated
+
+import pytest
+
+from merlin.contracts.formulas import Symbols
+from merlin.contracts.hardware.placement import RowLayout
+from merlin.contracts.hardware.profile import Profile
+from merlin.contracts.isa.effects import action, hardware_loop, requires
+from merlin.contracts.isa.operands import Operand, describe
+from merlin.contracts.isa.rocc import Command, ConfiguredEncoding
+from merlin.contracts.isa.rocc_binding import RoCCBinding
+from merlin.contracts.isa.rv32 import InstructionCatalog, RV32Arithmetic
+from merlin.contracts.lint import check_python
+from merlin.contracts.numerics.arithmetic import evaluate_scalar, unsigned, word_equation
+from merlin.contracts.numerics.declarations import BinaryFloat, ScalarArithmetic
+from merlin.contracts.numerics.integer import equation
+from merlin.contracts.programming import ImmediateRows, Memory
+from merlin.contracts.structure import ENTRY_POINTS, check_structure
+
+ROOT = Path(__file__).parents[3]
+
+
+@pytest.fixture
+def renamed(tmp_path):
+    source = ROOT / "examples/designs/gemmini/spec"
+    root = tmp_path / "spec"
+    root.mkdir()
+    for name in ENTRY_POINTS:
+        (root / name).write_text((source / name).read_text().replace("Gemmini", "Example"))
+    return root
+
+
+def test_renamed_views(renamed):
+    assert check_structure(renamed) == "Example"
+
+
+@pytest.mark.parametrize(("file", "old", "new", "diagnostic"), [
+    ("sw.py", "Architecture[ExampleConfig,", "Architecture[int,", "expected ExampleSoftware"),
+    ("config.py", "-> Configuration:", "-> Numerics:", "must return Configuration"),
+    ("app.py", "-> Application:", "-> dict:", "must return Application"),
+    ("nums.py", "target: str | None", "target", "explicit type"),
+])
+def test_wrong_view_signature(renamed, file, old, new, diagnostic):
+    path = renamed / file
+    path.write_text(path.read_text().replace(old, new))
+    with pytest.raises(ValueError, match=diagnostic):
+        check_structure(renamed)
+
+
+def test_view_ownership_without_execution(renamed):
+    with (renamed / "nums.py").open("a") as f:
+        f.write("\nfrom merlin.contracts.applications import workloads as cases\nraise RuntimeError()\ncases()\n")
+    with pytest.raises(ValueError, match="declare workloads in app.py"):
+        check_structure(renamed)
+
+
+@pytest.mark.parametrize(("declaration", "expression"), [
+    ("LoopInputs", "alias.panels({})"), ("Stage", "alias()"), ("RowBuffer", "alias()"),
+    ("Matmul", "alias()"), ("PanelRead", "alias()"), ("ScalePlane", "alias()"),
+    ("HostInterface", "alias()"), ("TileLoad", "alias()"), ("TableLoad", "alias()"),
+])
+def test_controller_declarations_belong_in_software(renamed, declaration, expression):
+    with (renamed / "nums.py").open("a") as f:
+        f.write(f"\nfrom merlin.contracts.controllers import {declaration} as alias\n{expression}\n")
+    with pytest.raises(ValueError, match=f"declare {declaration} in sw.py"):
+        check_structure(renamed)
+
+
+@pytest.mark.skipif(not all(find_spec(k) for k in ("ruff", "mypy")), reason="install merlin[spec]")
+def test_python_lint_finds_typo_without_importing(renamed):
+    check_python(renamed)
+    with (renamed / "sw.py").open("a") as f:
+        f.write("\ndef broken(cfg: ExampleConfig) -> int:\n    return cfg.mesh_dmi\n\nraise RuntimeError()\n")
+    with pytest.raises(ValueError, match="mesh_dmi"):
+        check_python(renamed)
+
+
+def test_annotated_ports_and_invalid_metadata():
+    half = Annotated[int, 4]
+
+    @equation
+    def add(a: half, b: half) -> half:
+        return a + b
+
+    assert add(7, 1) == -8
+
+    @word_equation
+    def low(a: Annotated[int, unsigned(6)]) -> Annotated[int, unsigned(3)]:
+        return a & 7
+
+    assert evaluate_scalar(low, 37) == 5
+    with pytest.raises(TypeError, match="signed ports"):
+        @equation
+        def wrong(a: Annotated[str, 3]) -> half:
+            return a
+
+    def wrong_setting(src: Annotated[Operand, 7]):
+        pass
+
+    with pytest.raises(ValueError, match="command setting"):
+        describe(wrong_setting)
+
+
+def test_command_names_and_integer_subset():
+    class Encoding(ConfiguredEncoding):
+        def __init__(self):
+            self.SHIFT = Command(1)
+
+    encoding = Encoding()
+    assert encoding.SHIFT.name == "SHIFT"
+    with pytest.raises(ValueError, match="duplicate command"):
+        encoding.SHIFT = Command(3)
+    catalog = InstructionCatalog()
+    catalog.integer_arithmetic(RV32Arithmetic)
+    rows = catalog.build()
+    assert len(rows) == 19
+    assert all(row["width"] == 32 for row in rows)
+
+
+def test_controller_bindings():
+    v = Symbols()
+    args = dict(source="example", slots=2, values={"width": v.setup.count}, shape=[v.width],
+                product_order=["multiply"], unrolls_to={"multiply": v.width}, unrolls_when=v.width > 0,
+                overwrites={})
+    assert hardware_loop(**args)["slots"] == 2
+    for change in (dict(slots=True), dict(shape=[v.height]), dict(product_order=["add"])):
+        with pytest.raises(ValueError):
+            hardware_loop(**(args | change))
+    stage = action("publish", "row", src="base", when=requires("copy", enabled=1))
+    assert stage["requires"] == {"copy.enabled": [1]}
+    with pytest.raises(ValueError, match="duplicate"):
+        action("publish", "row", row="index")
+
+
+def test_profile_provenance():
+    rule = Profile(schema="example.v1", transport="bus", qualification="structural",
+                   revisions={"revision": "RTL"}, sources=("core.sv",))
+    profile = dict(name="selected", schema="example.v1", transport="bus", qualification="structural",
+                   geometry={}, resources={}, source={"revision": "a"*40, "sha256": {"core.sv": "b"*64}})
+    assert rule.select(profile).name == "selected"
+    with pytest.raises(ValueError, match="pinned source"):
+        rule.select({**profile, "source": {"revision": "a"*40}})
+
+
+def test_equal_capacity_different_contiguous_placements():
+    memory = Memory("local", 128, 16, 16, "byte", banks=2, bank_mapping="contiguous_rows")
+    # Both live sets leave four rows free. Only one permits a four-row transfer.
+    layout = memory.layout()
+    assert list(layout.starts(4, live=[range(0, 4)])) == [4]
+    assert not list(layout.starts(4, live=[range(2, 6)]))
+    assert list(layout.starts(4, live=[range(0, 2), range(6, 8)])) == [2]
+    assert not list(memory.layout(single_bank=True).starts(4, live=[range(0, 2), range(6, 8)]))
+    assert list(layout.starts(2, alignment=2, guard=1)) == [2, 4]
+    with pytest.raises(ValueError, match="partition"):
+        Memory("opaque", 128, 16, 16, "byte", banks=2).layout(single_bank=True)
+    with pytest.raises(ValueError, match="contiguous"):
+        list(RowLayout(4).starts(1, live=[range(2, 5)]))
+
+
+def test_free_uses_remaining_hole_after_random_misses():
+    from merlin.verification.command_cases import Generator
+    from merlin.verification.command_stream import Abstained
+
+    case = SimpleNamespace(
+        isa=SimpleNamespace(stores={"local": dict(registers=None, rows=8)}),
+        used={"local": [range(4)]}, random=SimpleNamespace(randint=lambda low, high: low),
+    )
+    assert Generator.free(case, "local", 4, 0) == 4
+    with pytest.raises(Abstained, match="no contiguous span"):
+        Generator.free(case, "local", 1, 0)
+
+
+def test_scalar_binding_checks_encoded_fields_and_live_rows():
+    fmt = BinaryFloat("e3m4", 3, 4, 3)
+    arithmetic = ScalarArithmetic(fmt, "rne", ("plus",))
+    with pytest.raises(ValueError, match="duplicate"):
+        ScalarArithmetic(fmt, "rne", ("plus", "plus"))
+    with pytest.raises(ValueError, match="named operations"):
+        ScalarArithmetic(fmt, "rne", ())
+
+    registers = [
+        dict(register="a", fields=[dict(name=name, width=4) for name in ("src", "dst", "length")]),
+        dict(register="b", fields=[dict(name="func", width=1), dict(name="const", width=8)]),
+    ]
+    command = dict(id="apply", payloads=[dict(name="scalar", registers=registers)])
+    memory = dict(bytes=64, banks=2, address_unit={"bytes": 4})
+    record = {"isa": {"instructions": [command]}, "sw": {"memories": {"local": memory}}, "nums": {}}
+    fields = dict(command="apply", payload="scalar", register="b", selector="func", immediate="const",
+                  row_count=("a", "length"), addresses=("src", "dst"), opcodes={"plus": 1}, live_buffers=2)
+
+    def bind(**changes):
+        ImmediateRows(**(fields | changes)).bind(record, mapping="offset", semantics="add", arithmetic=arithmetic,
+                                                format_name=fmt.name, memory="local", columns=4, tile_rows=2)
+
+    with pytest.raises(ValueError, match="selector"):
+        bind(opcodes={"plus": 2})
+    with pytest.raises(ValueError, match="widths"):
+        bind(immediate="func")
+    with pytest.raises(ValueError, match="has no"):
+        bind(addresses=("absent",))
+    assert record["nums"] == {}
+    bind()
+    assert record["sw"]["elementwise_mappings"]["offset"]["max_rows"] == 8
+    assert record["nums"]["elementwise"]["add"]["operations"] == ["plus"]
+
+
+def test_loop_transfer_binding_preserves_explicit_setup_effects():
+    word = SimpleNamespace(selector=SimpleNamespace(offset=25, width=7))
+    bus = RoCCBinding(word, "bus", "i", 0, (), ())
+    bus.command("configure", requires="enabled")
+    controller = {"launch": {"configured_by": ["configure", "dimensions"]}}
+    counts = {"launch": {"steps": Symbols().height}}
+    with pytest.raises(ValueError, match="must agree"):
+        bus.with_loops(controllers=controller, counts=counts, transfers={})
+    result = bus.with_loops(controllers=controller, counts=counts, transfers={"launch": ({"in": 1}, {"out": 2})})
+    assert result["hardware_loops"]["launch"]["steps"] == "height"
+    assert result["command_effects"] == {"configure": {"requires": "enabled"}, "dimensions": {}}
+    assert result["memory_writes"]["launch"] == {"out": 2}
+    assert "dimensions" not in bus.record()["command_effects"]

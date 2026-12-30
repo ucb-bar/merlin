@@ -1,9 +1,9 @@
 """The sandbox for the agent's commands: a Codex permission profile.
 
-A profile replaces ``--sandbox``, which would override it. It extends Codex's
-``:workspace`` (or ``:read-only``) profile, denies reads of hidden paths, and
-sets network access. Only model-generated commands are confined; Codex itself
-and the MCP servers it starts are not.
+A profile replaces ``--sandbox``, which would override it. A command reads the
+system, the machine's tools and what the run hands its author, and nothing
+else; hidden paths stay hidden inside those. Only model-generated commands are
+confined; Codex itself and the MCP servers it starts are not.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from merlin.agent.codex.settings import CodexSettings
+from merlin.oot.repository.driver import confined
 
 PERMISSION_PROFILE = "merlin-loop"
 
@@ -35,15 +36,13 @@ def private_codex_files(home: Path) -> list[Path]:
 def permission_profile(settings: CodexSettings) -> dict[str, Any]:
     """A Codex permission profile for the agent's shell commands.
 
-    It extends the built-in ``:workspace`` (or ``:read-only``) profile, denies
-    reads of every ``deny_read`` path and of the private files in ``CODEX_HOME``,
-    and sets network access. The Codex process itself is not restricted; only
-    model-generated commands are.
+    A command reads what :func:`confined` grants and ``settings.read``, never a
+    ``deny_read`` path or the private files in ``CODEX_HOME``. It writes its
+    working folder, unless the sandbox is read-only, and ``settings.temp``.
+    The Codex process itself is not restricted; only model-generated commands are.
     """
-    base = ":workspace" if settings.sandbox == "workspace-write" else ":read-only"
     denied = [*settings.deny_read, *private_codex_files(codex_home())]
-    return {
-        "extends": base,
-        "filesystem": {str(p.resolve()): "deny" for p in denied},
-        "network": {"enabled": settings.network},
-    }
+    table = confined(settings.read, [settings.temp] if settings.temp else [], (p.resolve() for p in denied))
+    if settings.sandbox != "workspace-write":
+        table[":project_roots"] = "read"  # a read-only session still reads its working folder
+    return {"filesystem": table, "network": {"enabled": settings.network}}

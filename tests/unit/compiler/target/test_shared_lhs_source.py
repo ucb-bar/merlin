@@ -175,7 +175,7 @@ def test_fixed_contract_materializes_each_standalone_width(tmp_path, case):
     from test_dense_source import compile_source
     from test_shared_lhs_provider import OriginalGroupBindings, machine_source, original_model
 
-    from merlin.compiler.schedule.kernel_ir.ir import Ptr, instances
+    from merlin.compiler.schedule.commands.ir import Ptr, instances
 
     selected, storages, adapter = original_model(tmp_path, case)
     problems = tuple(selected.dense.problem(case.shape[0], case.shape[1], n) for n in case.shape[2:])
@@ -208,31 +208,18 @@ def test_fixed_contract_materializes_each_standalone_width(tmp_path, case):
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_ordinary_shared_lhs_group_runs_complete_native_model(tmp_path, monkeypatch, case):
+def test_ordinary_shared_lhs_group_runs_complete_native_model(tmp_path, case):
     import ctypes
     import json
     import time
-    from copy import deepcopy
     from pathlib import Path
 
     from test_dense_source_catalog import compilation_memory
     from test_shared_lhs_provider import SharedLHSProvider, check_actual_trace, original_model
 
-    from merlin.compiler.lower.native import recipe as invocation
     from merlin.common.digest import sha256_file
-    from merlin.common.paths import merlin_dir
-    from merlin.compiler.lower.model import toolchain
-    from merlin.compiler.lower.model.oracle import HostModel, PrivateHostImagePolicy
-    from merlin.compiler.lower.model.compilation_recipe import verify_completed_recipe
-    from merlin.compiler.lower.model.lower import lower_model_file
-    from merlin.model_check.full_build import elf_sections
-    from merlin.runtime.host_provider import revalidate_host_provider
+    from merlin.compiler.lower.source.dense import discover_dense
 
-    if not toolchain.available() or not toolchain.llvm_nm().is_file():
-        pytest.skip("ordinary native compiler and LLVM symbol inspector required")
-    monkeypatch.setenv("MERLIN_SINK_DEALLOCS", "1")
-    monkeypatch.setenv("MERLIN_SPLIT_FRESH_DEALLOCS", "0")
-    monkeypatch.setenv("MERLIN_SLICE_UNUSED_ELEMENTWISE_OUTPUT", "0")
     arguments, expected, trace, overflow = reference(case)
     source_path = tmp_path / "model.mlir"
     source_path.write_text(ir_text(source(case)))
@@ -244,13 +231,15 @@ def test_ordinary_shared_lhs_group_runs_complete_native_model(tmp_path, monkeypa
     originals = (
         source_path,
         inputs_path,
-        *(merlin_dir() / "tests/infra" / name for name in ("test_shared_lhs_source.py", "test_shared_lhs_provider.py")),
+        Path(__file__), Path(__file__).with_name("test_shared_lhs_provider.py"),
         model[0].facts_path,
         model[0].software_path,
     )
     pins = {str(p): sha256_file(p) for p in originals}
     retained_files = dict(pins)
-    completed_arms = []
+    def validate():
+        assert {str(p): sha256_file(p) for p in originals} == pins
+        model[0].revalidate()
 
     def retain(path):
         assert path.is_file() and not path.is_symlink()
@@ -264,20 +253,23 @@ def test_ordinary_shared_lhs_group_runs_complete_native_model(tmp_path, monkeypa
         selection = provider.selection()
         started = time.perf_counter()
         with compilation_memory() as memory:
-            result = lower_model_file(source_path, tmp_path / arm, shared_source_lowerings=(selection,))
+            module = mq.parse(source_path.read_text())
+            regions, declined = discover_dense(module, selection, validate)
+            assert not declined
+            host = selection.prepare(regions, module)
+            image, record = selection.build(host)
         compilation_seconds = time.perf_counter() - started
-        record = result.stats["shared_source_lowering"]
-        revalidate_host_provider(record["host_provider"])
-        recipe_path = Path(record["compilation_recipe"]["path"])
-        recipe_sha = record["compilation_recipe"]["sha256"]
-        verify_completed_recipe(recipe_path, executable=result.host_so, expected_recipe_sha256=recipe_sha)
-        native = HostModel.load(str(result.host_so), image_policy=PrivateHostImagePolicy(result.workdir.resolve()))
-        assert native.image_sha256 == sha256_file(result.host_so)
+        for path in provider.work.rglob("*"):
+            if path.is_file():
+                retain(path)
+        native = ctypes.CDLL(str(image))
+        native.forward.argtypes = [ctypes.c_void_p] * (len(arguments) + len(OUTPUT_NAMES))
+        native.forward.restype = None
         functions = []
         for item in provider.records:
             symbol = item["symbol"]
             size, query, count = (
-                getattr(native.lib, symbol + suffix) for suffix in ("_trace_size", "_trace", "_observe_count")
+                getattr(native, symbol + suffix) for suffix in ("_trace_size", "_trace", "_observe_count")
             )
             size.restype = count.restype = ctypes.c_uint64
             query.restype = ctypes.c_int64
@@ -297,7 +289,7 @@ def test_ordinary_shared_lhs_group_runs_complete_native_model(tmp_path, monkeypa
                 views.append(view)
             original_bytes = [a.tobytes() for a in buffers[:5]]
             starts = [(size(), [count(i) for i in range(8)]) for size, _, count in functions]
-            native([(a.ctypes.data, a.shape) for a in views])
+            native.forward(*(a.ctypes.data for a in views))
             outputs = views[5:]
             for actual, reference_output in zip(outputs, want, strict=True):
                 np.testing.assert_array_equal(actual, reference_output)
@@ -318,6 +310,7 @@ def test_ordinary_shared_lhs_group_runs_complete_native_model(tmp_path, monkeypa
             state, position = outputs[2].copy(), outputs[3].copy()
             raw = tmp_path / f"{arm}-epoch{epoch}.npz"
             np.savez(raw, **{f"owner{i}": value for i, value in enumerate(buffers)})
+            retain(raw)
             history.append(
                 {
                     "epoch": epoch,
@@ -356,64 +349,27 @@ def test_ordinary_shared_lhs_group_runs_complete_native_model(tmp_path, monkeypa
                         "actual_counter_delta": delta,
                     }
                 )
-        revalidate_host_provider(record["host_provider"])
-        verify_completed_recipe(recipe_path, executable=result.host_so, expected_recipe_sha256=recipe_sha)
-        assert {str(p): sha256_file(p) for p in originals} == pins
-        sections = elf_sections(result.host_so)
-        source_receipt = Path(record["preparation"]["path"]).parent / "source_dense.json"
-        source_record = json.loads(source_receipt.read_text())
-        assert len(source_record["bindings"]) == (1 if grouped else 2)
-        observations.append(
-            {
-                "arm": arm,
-                "actual_i32_overflow_witnesses": actual_overflow_witnesses,
-                "source": deepcopy(record),
-                "source_dense": {"path": str(source_receipt), "sha256": sha256_file(source_receipt)},
-                "history": history,
-                "events": events,
-                "compilation_wall_seconds": compilation_seconds,
-                "compilation_memory": memory,
-                "compiler_only_peak_rss_bytes": "UNKNOWN",
-                "compiler_commands": len(json.loads(recipe_path.read_text())["commands"]),
-                "elf": {
-                    "path": str(result.host_so),
-                    "sha256": sha256_file(result.host_so),
-                    "bytes": result.host_so.stat().st_size,
-                    "sections": sections,
-                },
-                "counter_scope": "actual complete-model image neutral primitive/bridge only; CPU glue uninstrumented",
-                "cost_scope": (
-                    "ordinary lower_model_file inclusive compile/qualification/link wall "
-                    "plus sampled process RSS; no execution timing"
-                ),
-                "execution_wall_seconds": "UNKNOWN",
-                "qualified_latency": "UNKNOWN",
-                "physical_bus_traffic_bytes": "UNKNOWN",
-            }
-        )
-        # Freeze each completed arm before any later provider callback can
-        # modify it. Never refresh an earlier arm's expected identities.
-        for directory in (result.workdir, provider.work):
-            for path in directory.rglob("*"):
-                if path.is_file():
-                    retain(path)
-        for item in history:
-            retain(Path(item["raw_buffers"]["path"]))
-        retain(source_receipt)
-        completed_arms.append((deepcopy(record["host_provider"]), recipe_path, recipe_sha, result.host_so))
+        validate()
+        for region in regions:
+            region.compilation.revalidate()
+        observations.append({
+            "arm": arm,
+            "actual_i32_overflow_witnesses": actual_overflow_witnesses,
+            "compile": record,
+            "bindings": [item["kernel"].digest() for item in provider.records],
+            "history": history,
+            "events": events,
+            "compilation_wall_seconds": compilation_seconds,
+            "compilation_memory": memory,
+            "elf": {"path": str(image), "sha256": sha256_file(image), "bytes": image.stat().st_size},
+            "counter_scope": "actual complete-model image neutral primitive/bridge only; CPU glue uninstrumented",
+        })
     assert [x["outputs"] for x in observations[0]["history"]] == [x["outputs"] for x in observations[1]["history"]]
     payloads = [sum(e["effects"]["primitive_lhs_input_payload_bytes"] for e in row["events"]) for row in observations]
     assert payloads[1] * 2 <= payloads[0]
     assert len(observations[0]["events"]) == 6 and len(observations[1]["events"]) == 3
     assert overflow[0] > 0 if case.width == 2 else not any(overflow)
     original_contracts = model[0].record()
-    for provider_record, recipe_path, recipe_sha, executable in completed_arms:
-        revalidate_host_provider(provider_record)
-        verify_completed_recipe(recipe_path, executable=executable, expected_recipe_sha256=recipe_sha)
-    for receipt in tmp_path.rglob("invocations/*/invocation.json"):
-        invocation.verify(receipt)
-    # This last closure check is callback-free. Reports below use only the
-    # already retained data and cannot retroactively adopt changed artifacts.
     for name, expected_digest in retained_files.items():
         path = Path(name)
         assert path.is_file() and not path.is_symlink() and sha256_file(path) == expected_digest

@@ -16,7 +16,7 @@ Merlin works with such a repository, in three parts:
 - :mod:`.designs`     where a target's design is (``--design``, ``$MERLIN_OOT_DESIGN``,
                       ``examples/designs/<target>``)
 
-Nothing target-specific lives here: a target's simulators and its RTL-check protocol are
+Nothing target-specific lives here: a target's commands, memories and simulators are
 data in its design. ``merlin oot check | probe | compile | run | qualify | rtl-checks | sims |
 new | export | lower`` expose them on the command line (:mod:`.cli`).
 """

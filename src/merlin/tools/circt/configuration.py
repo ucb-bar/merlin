@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -11,11 +12,49 @@ from merlin.oot import designs
 from merlin.tools.circt.facts import FactSet
 
 
-def _declaration(target: str, design: Path | None) -> tuple[Path, dict]:
-    config, checked = designs.find(target, "circt.json", design)
-    if config is None:
+def _rtl_record(node):
+    """Parse only the two public constructors. Never execute code from a supplied config."""
+    from merlin.contracts.hardware.configuration import ControllerStream, RTL
+
+    def fields(call, name):
+        if (not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name)
+                or call.func.id != name or call.args or any(not k.arg for k in call.keywords)
+                or len({k.arg for k in call.keywords}) != len(call.keywords)):
+            raise ValueError(f"expected {name} with named literal arguments")
+        return {k.arg: k.value for k in call.keywords}
+
+    if not isinstance(node, ast.Call):
+        return ast.literal_eval(node)
+    options = fields(node, "RTL")
+    controller = options.pop("controller", None)
+    stream = None
+    if controller is not None:
+        pins = fields(controller, "ControllerStream")
+        stream = ControllerStream(**{key: ast.literal_eval(value) for key, value in pins.items()})
+    return RTL(controller=stream, **{k: ast.literal_eval(v) for k, v in options.items()}).record()
+
+
+def rtl_declaration(target: str, design: Path | None = None) -> tuple[Path, dict]:
+    """Read the data-only CIRCT assignment without importing an external design."""
+    checked = [root / name for root in designs.candidates(target, design)
+               for name in ("spec/config.py", "config.py")]
+    for config in checked:
+        if not config.is_file():
+            continue
+        tree = ast.parse(config.read_text(), filename=str(config))
+        values = [node.value for node in tree.body if isinstance(node, ast.Assign)
+                  and any(isinstance(k, ast.Name) and k.id == "CIRCT" for k in node.targets)]
+        if not values:
+            continue
+        if len(values) != 1:
+            raise ValueError(f"{config}: expected a single CIRCT declaration")
+        try:
+            declaration = _rtl_record(values[0])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{config}: CIRCT must contain literal data") from exc
+        break
+    else:
         raise FileNotFoundError("CIRCT declaration missing: " + ", ".join(map(str, checked)))
-    declaration = json.loads(config.read_text())
     if not isinstance(declaration, dict):
         raise ValueError(f"{config}: expected an object")
     for key in ("name", "top"):
@@ -31,13 +70,13 @@ def _declaration(target: str, design: Path | None) -> tuple[Path, dict]:
         selectors = declaration.get(key, [])
         if not isinstance(selectors, list) or not all(isinstance(item, str) and ":" in item for item in selectors):
             raise ValueError(f"{config}: {key} must be a list of PATH:PORT selectors")
-    return config.parent, declaration
+    return (config.parent.parent if config.parent.name == "spec" else config.parent), declaration
 
 
 def _env(design: Path, declaration: dict, key: str) -> str | None:
     canonical = design.name
     alias = declaration.get("env_target", canonical)
-    # MX-Gemmini keeps its earlier GEMMINI_MX spelling as a compatibility alias.
+    # `env_target` is an earlier spelling of the target's variables, kept as an alias.
     for origin in designs.ORIGINS:
         for target in dict.fromkeys((canonical, alias)):
             value, found = designs.lookup(paths.target_env_name(target, key), design)
@@ -55,7 +94,7 @@ def _facts_dir(design: Path, declaration: dict) -> Path:
 
 def facts_dir(target: str, design: Path | None = None) -> Path:
     """Resolve the durable facts directory for a configured target."""
-    return _facts_dir(*_declaration(target, design))
+    return _facts_dir(*rtl_declaration(target, design))
 
 
 def extraction_options(
@@ -72,7 +111,7 @@ def extraction_options(
     """Resolve an elaboration or location-bearing HW input and its tool paths."""
     if fir is not None and hw is not None:
         raise ValueError("pass only one of fir or hw")
-    design, declaration = _declaration(target, design)
+    design, declaration = rtl_declaration(target, design)
     cached = _facts_dir(design, declaration)
     receipt = cached / "facts.json"
     previous = FactSet.read(receipt).inputs if receipt.is_file() else {}

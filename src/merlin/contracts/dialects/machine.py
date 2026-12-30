@@ -85,6 +85,8 @@ def operations(design):
                 match=mode["match"],
                 shadow=[[m["mask"], m["match"]] for m in earlier],
             )
+            if mode.get("hw_ctrl"):
+                result[name]["hw_ctrl"] = True
             if KEY in mode:
                 result[name][KEY] = mode[KEY]
     return result
@@ -131,9 +133,12 @@ def machine_files(design) -> dict[str, str]:
         ])
         table[2] = table[2].replace("; }", "; let useDefaultTypePrinterParser = 1; }")
     module = [
+        "from collections.abc import Iterable, Mapping",
+        "from typing import Any",
+        "Record = dict[str, Any]",
         "from xdsl.dialects.builtin import IntegerAttr, IntegerType, Signedness",
         "from xdsl.ir import Dialect",
-        "from xdsl.irdl import IRDLOperation, attr_def, irdl_op_definition",
+        "from xdsl.irdl import IRDLOperation, attr_def, irdl_op_definition, var_operand_def",
         "from xdsl.utils.exceptions import VerifyException",
         "import json",
         "from pathlib import Path",
@@ -142,7 +147,8 @@ def machine_files(design) -> dict[str, str]:
         # Emit the same checked encoder used by the public design reader. An OOT install
         # needs only xDSL and its own catalog, including in the agent's isolated workspace.
         *(inspect.getsource(f) for f in (
-            isa._pack, isa._extract, isa.decode, encode, isa.decode_payload, encode_payload, encode_operation
+            isa._pack, isa._extract, isa.ReservedBitsError, isa._check_padding,
+            isa.decode, encode, isa.decode_payload, encode_payload, encode_operation
         )),
         "",
     ]
@@ -172,15 +178,23 @@ def machine_files(design) -> dict[str, str]:
         table.append(f'def Op_{cls} : Op<Machine, "{name}"> {{')
         if forbidden:
             table.append(f'  let summary = "{forbidden}";')
+        # A command whose operands sit in host registers may take their run-time values.
+        registers = 0 if rules or not op["payload"] else len(next(
+            form for mode in catalog_modes if mode["id"] == op["mode"]
+            for form in mode["payloads"] if form["name"] == op["payload"])["registers"])
         table.append(
             "  let arguments = (ins "
-            + ", ".join((["Optional<State>:$before"] if rules else []) + ["UI64Attr:$" + key for key in attrs])
+            + ", ".join((["Optional<State>:$before"] if rules else []) + (["Variadic<I64>:$registers"] if registers else [])
+                        + ["UI64Attr:$" + key for key in attrs])
             + ");"
         )
         if rules:
             table.append("  let results = (outs Optional<State>:$after);")
         # Both interfaces run the same field and decode-priority obligations.
         checks = []
+        if registers:
+            checks.append(f'if (getNumOperands() != 0 && getNumOperands() != {registers}) '
+                          f'return emitOpError("takes {registers} register values or none");')
         word = str(op["match"]) + "ULL"
         for key, (lo, hi, step, group, _, offset) in attrs.items():
             accessor = (
@@ -226,12 +240,15 @@ def machine_files(design) -> dict[str, str]:
                 *([f"    {forbidden + ': ' + use['reason']!r}"] if forbidden else []),
                 f'    name = "{target}.{name}"',
                 *(["    before = opt_operand_def(State)", "    after = opt_result_def(State)"] if rules else []),
+                *(["    registers = var_operand_def(IntegerType(64))"] if registers else []),
                 *(f"    {key} = attr_def(IntegerAttr[U64])" for key in attrs),
                 "    def encoded(self):",
                 f'        op = catalog["operations"]["{name}"]',
                 '        values = {key: self.attributes[key].value.data for key in op["attributes"]}',
                 '        return encode_operation(catalog["instructions"], op, values)',
                 "    def verify_(self):",
+                *([f"        if len(self.registers) not in (0, {registers}):",
+                   f'            raise VerifyException("takes {registers} register values or none")'] if registers else []),
                 "        try:",
                 "            self.encoded()",
                 "        except ValueError as error:",
@@ -258,6 +275,8 @@ def machine_files(design) -> dict[str, str]:
         instructions=design.isa["instructions"],
         operations=ops,
     )
+    if "controllers" in design.isa:
+        catalog["controllers"] = design.isa["controllers"]
     if rules:
         catalog.update(delay_slots=design.isa["stream"]["delay_slots"], stream_rules=rules)
     native = [

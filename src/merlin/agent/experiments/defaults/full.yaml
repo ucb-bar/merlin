@@ -1,0 +1,104 @@
+extends: panel.yaml
+parallel: 1
+full_stages: true
+defer_final: true
+eval_seed: 1
+grading_drain_seconds: 900
+
+sample_seconds: 15
+preparation:
+  files:
+    MERLIN_BIASED_CONVOLUTION_PANEL: null
+
+run:
+  compiler_profile: framework
+  task:
+    paths: {DESIGN: "@spec"}
+    tool_inputs:
+      frontend: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+  oot:
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    levels: [tile, isa]
+    author_lowering: true
+    host_compilation: merlin
+    accepts: [dispatch, dispatch_bias]
+  codex:
+    cli_version: "0.178.0"
+    ignore_user_config: true
+    helpers: 2
+  grader:
+    background: true
+    lanes: 2
+    ahead: 1
+    parallel_gates: 8
+    parallel_measures: 4
+    tiers:
+      functional-panel:
+        gate_group: correctness
+      offload:
+        gate_group: correctness
+      rtl-checks:
+        gate_group: correctness
+      layer-forms:
+        gate_group: correctness
+      small-rtl:
+        gate_group: correctness
+        timeout_s: 600
+        argv: ["{python}", -m, merlin.oot, run, --fidelity, cycle-approx, --confirm-engine, "@rtl",
+               --families, "dispatch,dispatch_bias,dispatch_bias_scale,conv", --count, "4",
+               --max-dim, "16", --sandbox, --timeout, "90", --verdict]
+      transfer-boundaries:
+        gate_group: correctness
+        timeout_s: 600
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --transfer-probes, --runtime-evidence, --fidelity, cycle-approx, --timeout, "90", --verdict]
+      biased-convolution:
+        gate_group: correctness
+        timeout_s: 600
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, functional,
+               --panel-env, MERLIN_BIASED_CONVOLUTION_PANEL, --fidelity, cycle-approx,
+               --require-dispatch, biased_direct_convolution, --timeout, "90", --verdict]
+      model-development:
+        timeout_s: 1800
+        argv: ["{python}", -m, merlin.oot, qualify, --blocks, --bundle-env, MERLIN_DEVELOPMENT_BUNDLE,
+               --qualified-baseline-env, MERLIN_MODEL_BLOCK_TIMING_BASELINE, --runtime-evidence,
+               --sites, "4", --seed, "20261212", --fidelity, cycle-approx, --sandbox, --timeout, "300", --verdict]
+  stages:
+    - name: functional
+      tiers: [functional-panel, offload, rtl-checks, layer-forms, small-rtl, transfer-boundaries, biased-convolution]
+      repair: false
+    - name: performance
+      tiers: [functional-panel, offload, rtl-checks, layer-forms, small-rtl, transfer-boundaries, biased-convolution, dense-speed, convolution-speed,
+              int8-readout-speed, shared-projection-speed]
+      arms: 3
+      integration: false
+      repair: false
+      budget: {max_rounds: 4}
+      objective:
+        tier: dense-speed
+        minimums: {convolution-speed: 0.99, int8-readout-speed: 0.99, shared-projection-speed: 0.99}
+    - name: full-model
+      tiers: [functional-panel, offload, rtl-checks, layer-forms, small-rtl, transfer-boundaries, biased-convolution, dense-speed, convolution-speed,
+              int8-readout-speed, shared-projection-speed, model-development]
+      objective:
+        tier: model-development
+        minimums: {dense-speed: 0.99, convolution-speed: 0.99,
+                   int8-readout-speed: 0.99, shared-projection-speed: 0.99}
+      repair: false
+
+runs:
+  optimized:
+    compiler_profile: optimized
+    task:
+      paths: {TRANSFORMATIONS: "@library"}
+      tool_inputs:
+        lower: {bundle: $MERLIN_PUBLIC_FRONTEND_BUNDLE}
+        circt: {facts: $MERLIN_RTL_FACTS}
+        development:
+          catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
+          witness_catalog: $MERLIN_DEVELOPMENT_WITNESS_CATALOG
+          panel: $MERLIN_PERFORMANCE_PANEL
+          bundle: $MERLIN_DENSE_PANEL_BUNDLE
+          timing: $MERLIN_DEVELOPMENT_TIMING_WITNESSES

@@ -20,6 +20,8 @@ from merlin.oot.repository.forms import placed_program
 from merlin.runtime.device_calls import connect
 from merlin.verification.reference import evaluate
 
+from tests.fixtures.tiles import tile_mappings
+
 ROOT = Path(__file__).resolve().parents[4]
 GEMMINI = load_design(ROOT / "examples/designs/gemmini/spec")
 
@@ -62,7 +64,7 @@ def test_same_typed_results_keep_ssa_identity_through_host_uses_and_repeated_ret
 
     changed = schedule.module.clone()
     scheduled_dispatch, scheduled_host, _ = changed.body.block.first_op.body.block.ops
-    scheduled_host.operands = scheduled_dispatch.results
+    scheduled_host.set_operands(scheduled_dispatch.results)
     with pytest.raises(ValueError, match="SSA ports"):
         program.read(ir.print_generic(changed), module)
 
@@ -85,24 +87,20 @@ def test_same_typed_results_keep_ssa_identity_through_host_uses_and_repeated_ret
     proof = verify_program(original, host_text, binding, device_symbols={"device"})
     assert proof["program_schedule_sha256"] == checked.schedule.sha256
     assert proof["bindings"] == [{"index": 0, "symbol": "device"}]
-    transformed_host.operands = (args[1], args[0], args[1])
+    transformed_host.set_operands((args[1], args[0], args[1]))
     with pytest.raises(ValueError, match="SSA ports"):
         verify_program(original, ir.print_generic(host_module), binding, device_symbols={"device"})
     with pytest.raises(ValueError, match="distinct defined device symbol"):
         verify_program(original, host_text, binding, device_symbols={"unlinked"})
 
 
-@pytest.mark.parametrize(("design", "mapping"), [
-    ("atlas", "mxu0_matmul"),
-    ("mx_gemmini", "matmul_fp6_lut"),
-])
-def test_program_schedule_binds_declared_targets_and_refuses_stale_payload(design, mapping):
-    spec = load_design(ROOT / "examples/designs" / design / "spec")
+@pytest.mark.parametrize(("spec", "mapping"), tuple(tile_mappings()))
+def test_program_schedule_binds_declared_targets_and_refuses_stale_payload(spec, mapping):
     source = tile_program(spec, mapping, outlined=True)
     module = ir.parse(source)
     schedule = program.build(module)
     step, = schedule.record()["steps"]
-    assert (step["unit"], step["mapping"], step["completion"]) == (design, mapping, "host")
+    assert (step["unit"], step["mapping"], step["completion"]) == (spec.name, mapping, "host")
     assert PlacedProgram(source, spec, schedule=schedule.text).contracts()[0]["mapping"] == mapping
     module.attributes["test.revision"] = builtin.StringAttr("different payload")
     with pytest.raises(ValueError, match="placed source"):
@@ -194,7 +192,7 @@ def test_conditional_device_call_binds_branch_captures_and_results():
         {"index": 0, "symbol": "device"}]
     host_branch = next(op for op in canonical.walk() if isinstance(op, scf.IfOp))
     yield_op = host_branch.true_region.block.last_op
-    yield_op.operands = tuple(reversed(yield_op.operands))
+    yield_op.set_operands(tuple(reversed(yield_op.operands)))
     with pytest.raises(ValueError, match="SSA ports"):
         verify_program(source, ir.print_generic(canonical), {"0": "device"}, device_symbols={"device"})
 
@@ -301,7 +299,7 @@ def test_loop_placement_binds_actual_recurrence_and_checks_each_call():
     assert program.read(placed.schedule.text, ir.parse(lowered.text)).sha256 == schedule["sha256"]
     edited = placed.schedule.module.clone()
     loop_op = next(op for op in edited.walk() if isinstance(op, scf.ForOp))
-    loop_op.operands = (loop_op.ub, loop_op.lb, *loop_op.operands[2:])
+    loop_op.set_operands((loop_op.ub, loop_op.lb, *loop_op.operands[2:]))
     with pytest.raises(ValueError, match="SSA ports"):
         program.read(ir.print_generic(edited), ir.parse(lowered.text))
 
@@ -313,18 +311,13 @@ def test_loop_placement_binds_actual_recurrence_and_checks_each_call():
     with pytest.raises(ValueError, match="SSA ports"):
         program.read(ir.print_generic(edited), ir.parse(lowered.text))
 
-    legacy = program._build(ir.parse(lowered.text), verified=False, legacy=True)
-    assert '"schedule.for"' in legacy.text and '"schedule.if"' in legacy.text
     assert '"scf.for"' in placed.schedule.text and '"scf.if"' in placed.schedule.text
-    assert program.read(legacy.text, ir.parse(lowered.text)).sha256 == legacy.sha256
-    assert legacy.sha256 != placed.schedule.sha256
-    assert {**legacy.record(), "sha256": placed.schedule.sha256} == schedule
+    assert program.read(placed.schedule.text, ir.parse(lowered.text)).sha256 == schedule["sha256"]
 
     changed = ir.parse(lowered.text)
     ir.entry_function(changed).attributes["test.changed"] = builtin.UnitAttr()
-    for document in (legacy, placed.schedule):
-        with pytest.raises(ValueError, match="placed source"):
-            program.read(document.text, changed)
+    with pytest.raises(ValueError, match="placed source"):
+        program.read(placed.schedule.text, changed)
 
     placed.bind(0, "native_dot")
     host, _ = placed.host_graph()
@@ -448,9 +441,47 @@ def test_group_connects_parallel_multi_result_producers_at_their_common_consumer
     assert ports["host_outputs"][0]["return_ports"] == [1]
     assert [row["value"] for row in ports["private_values"]] == [2, 4, 5]
     assert ports["completion"] == "host_outputs_visible_at_call_return"
+    _check_group_lifetimes(schedule, group)
     candidates = program.group_candidates(schedule, limit=1)
     assert candidates["groups"] == [group]
     assert candidates["limit_reached"]  # The second producer can also group with the consumer alone.
     assert [row.indices for row in program.group_candidates(schedule, max_members=2)["groups"]] == [(1, 2)]
     with pytest.raises(ValueError, match="connected SSA"):
         program.group(build(False), [0, 1, 2])
+
+
+def _check_group_lifetimes(schedule, group):
+    from dataclasses import replace
+
+    from merlin.compiler.schedule.residency import StorageEffect, verify_group_storage
+    from merlin.compiler.semantic.allocation_types import StorageBank
+
+    store = StorageBank("local", "local", 260, "byte")
+    sizes = {2: 128, 4: 128, 5: 4}
+    events = [
+        StorageEffect(0, "write", 0, 128, 0, 2, 1, 0),
+        StorageEffect(1, "write", 128, 128, 1, 4, 2, 0),
+        StorageEffect(2, "write", 256, 4, 1, 5, 3, 1),
+        StorageEffect(3, "read", 0, 128, 2, 2, 9, 0),
+        StorageEffect(4, "read", 128, 128, 2, 4, 7, 2),
+        StorageEffect(5, "read", 256, 4, 2, 5, 6, 3),
+        StorageEffect(6, "write", 256, 4),
+    ]
+
+    def check(stream):
+        return verify_group_storage(schedule, group, store, tuple(stream), extents=sizes)
+
+    assert [row["release"] for row in check(events)["lifetimes"]] == [9, 7, 6]
+    for index, change, reason in (
+        (0, {"completed_before": 4}, "not ready"),
+        (2, {"port": 0}, "result port"),
+        (3, {"completed_before": None}, "reader's completion"),
+        (4, {"port": 1}, "consumer operand"),
+        (5, {"extent": 3}, "physical interval"),
+        (6, {"start": 127}, "outstanding access"),
+        (6, {"start": 257}, "physical window"),
+    ):
+        stream = events.copy()
+        stream[index] = replace(stream[index], **change)
+        with pytest.raises(ValueError, match=reason):
+            check(stream)

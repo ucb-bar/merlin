@@ -68,6 +68,7 @@ import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from fcntl import LOCK_EX, flock
 from pathlib import Path
 from typing import Any
 
@@ -85,11 +86,12 @@ from merlin.agent.config import (
     Seed,
     _objective,
     _stage_name,
-    read_settings,
+    read_run_settings,
     settings_digest,
 )
 from merlin.agent.nodes import cpu
-from merlin.agent.nodes.steps.decide import StopReason, improves, objective_value
+from merlin.agent.nodes.steps.brief import timing_gaps
+from merlin.agent.nodes.steps.decide import StopReason, improves, incorrect, missed, objective_value, shortfall_key
 from merlin.agent.nodes.steps.grade import Ladder, Verdict, ladder_from_tiers
 from merlin.agent.state import STATE_FILE, RunState
 from merlin.agent.study import Job, in_processes
@@ -102,14 +104,14 @@ log = logging.getLogger("merlin.agent")
 STAGES_FILE = "stages.json"
 # A stage that reached one of these is not run again.
 FINISHED = ("done", "fallback", "failed")
-FIELDS = ("name", "tiers", "objective", "confirm", "arms", "generations", "focus", "grader", "experiment", "budget",
-          "repair", "integration", "goal", "assign_cases", "case_tiers", "guides", "team", "grade_seed")  # fmt: skip
+FIELDS = ("name", "reserve_fraction", "specialists", "tiers", "objective", "confirm", "arms", "generations", "focus", "grader", "experiment", "budget",
+          "repair", "integration", "goal", "assign_cases", "case_tiers", "guides", "team", "grade_seed",
+          "keep_verified_improvements", "early_tuning", "early_specialists", "early_budget", "max_concurrent_authors", "integration_lanes", "reuse_executions", "reconcile_rounds")  # fmt: skip
 GRADER_FIELDS = ("background", "lanes", "ahead", "snapshot")
 EXPERIMENT_FIELDS = ("level", "with", "without", "feedback", "feedback_level")
 DEFAULT_REPAIR = {"max_rounds": 2}
 MAX_REGRESSED = 12
 MAX_PROGRAMS = 12
-TEAM_CPU_RESERVE = 4
 
 
 @dataclass(frozen=True)
@@ -134,7 +136,17 @@ class Stage:
     guides: tuple[tuple[str, ...], ...] = ()
     # Arm zero leads, the remaining arms own distinct performance measures. Integrate during authoring.
     team: bool = False
+    specialists: tuple[str, ...] = ()
+    max_concurrent_authors: int | None = None
+    integration_lanes: int = 1
+    reconcile_rounds: int = 0
+    reuse_executions: bool = False
     grade_seed: bool = True
+    keep_verified_improvements: bool = False
+    reserve_fraction: float = 0.0
+    early_tuning: bool = False
+    early_budget: Mapping[str, Any] = field(default_factory=dict)
+    early_specialists: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -143,6 +155,7 @@ class Plan:
 
     base: RunConfig
     stages: tuple[Stage, ...]
+    workflow: dict | None = None
 
     @property
     def run_dir(self) -> Path:
@@ -168,25 +181,37 @@ def _role(tier: GradeTier) -> str | None:
 # ---- the config ---------------------------------------------------------------------------------------
 
 
-def declared(path: Path) -> bool:
+def declared(path: Path, *, variant: str | None = None) -> bool:
     """Whether the run config at ``path`` has a ``stages`` section."""
     try:
-        return "stages" in read_settings(Path(path))
+        return "stages" in read_run_settings(Path(path), variant=variant)
     except ConfigError:
         return False
 
 
 def load(path: Path, base: RunConfig) -> Plan:
     """The stages of the run config at ``path``, on ``base`` (that config, as loaded and overridden)."""
-    raw = read_settings(Path(path))
+    raw = read_run_settings(Path(path), variant=base.source_variant)
     if base.objective is not None or base.stage is not None:
         raise ConfigError("a config with stages sets objective per stage, and tags each stage by its name: "
                           "remove the top-level objective and stage")  # fmt: skip
     items = raw.get("stages")
     if not isinstance(items, list) or not items:
         raise ConfigError("stages must be a list of at least one stage")
+    workflow = None
+    from merlin.agent.workflow import automatic
+
+    prepared = any(isinstance(item, dict) and "timing_families" in item for item in items)
+    if prepared or any(isinstance(item, dict) and automatic(item.get("specialists")) for item in items):
+        from merlin.agent.workflow import derive, prepared_scores
+
+        try:
+            expand = prepared_scores if prepared else derive
+            base, items, workflow = expand(base, items)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ConfigError(f"cannot derive compiler workflow: {exc}") from exc
     stages = tuple(_stage(item, i, base) for i, item in enumerate(items))
-    plan = Plan(base, stages)
+    plan = Plan(base, stages, workflow)
     validate(plan)
     return plan
 
@@ -202,6 +227,11 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
     if not _stage_name(name) or name.startswith("version-"):
         raise ConfigError(f"{where}: name must be a plain tag name (letters, digits, '.', '_', '-') not starting "
                           "with version-")  # fmt: skip
+    reserve = data.get("reserve_fraction", 0)
+    if type(reserve) not in (int, float) or not 0 <= reserve < 1:
+        raise ConfigError(f"{where}: reserve_fraction must be in [0, 1)")
+    if reserve and not index:
+        raise ConfigError(f"{where}: only later stages can reserve time")
     tiers = _names(data.get("tiers"), f"{where}: tiers")
     if not tiers:
         raise ConfigError(f"{where}: tiers must name the grader tiers the stage grades with")
@@ -210,11 +240,27 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
     missing = [n for n in (*tiers, *confirm) if n not in known]
     if missing:
         raise ConfigError(f"{where}: {missing} name no grader tier; known: {', '.join(sorted(known))}")
+    specialists = ()
+    if "specialists" in data:
+        from merlin.agent.specialists import resolve
+
+        if not data.get("team") or data.get("case_tiers") or data.get("focus"):
+            raise ConfigError(f"{where}: named specialists replace focus and case_tiers on a team")
+        design = base.inputs.get(base.oot.design_input) if base.oot else None
+        specialists, goals, tiers_by_role = resolve(data["specialists"], design)
+        data = dict(data, arms=len(specialists), focus=goals, case_tiers=tiers_by_role, assign_cases=True)
     arms, generations = _count(data.get("arms", 1), f"{where}: arms"), _count(data.get("generations", 1),
                                                                                f"{where}: generations")  # fmt: skip
     focus = data.get("focus", [])
     if not isinstance(focus, list) or not all(isinstance(f, str) for f in focus) or len(focus) not in (0, arms):
         raise ConfigError(f"{where}: focus must be a list of {arms} line{'s' if arms > 1 else ''}, one per arm")
+    early_tuning = data.get("early_tuning", False)
+    if type(early_tuning) is not bool:
+        raise ConfigError(f"{where}: early_tuning must be a boolean")
+    early = data.get("early_specialists", {})
+    if not isinstance(early, dict) or (early and (not early_tuning or arms != 1 or "repair" in early)):
+        raise ConfigError(f"{where}: early_specialists needs one early_tuning arm and reserves repair")
+    early = {role: _names(required, f"{where}: {role} readiness gates") for role, required in early.items()}
     assign_cases = data.get("assign_cases", False)
     if type(assign_cases) is not bool or (assign_cases and not focus):
         raise ConfigError(f"{where}: assign_cases needs a focus for each arm")
@@ -233,6 +279,23 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
         raise ConfigError(f"{where}: grade_seed must be a boolean and incumbent case ranking needs a seed grade")
     if type(team) is not bool or (team and (not case_tiers or any(not row for row in case_tiers))):
         raise ConfigError(f"{where}: team needs a nonempty measure assignment for the lead and each specialist")
+    author_limit = None
+    if "max_concurrent_authors" in data:
+        if not team:
+            raise ConfigError(f"{where}: max_concurrent_authors requires a team")
+        author_limit = _count(data["max_concurrent_authors"], f"{where}: max_concurrent_authors")
+    lanes = _count(data.get("integration_lanes", 1), f"{where}: integration_lanes")
+    rounds = data.get("reconcile_rounds", 0)
+    if type(rounds) is not int or rounds < 0:
+        raise ConfigError(f"{where}: reconcile_rounds must be a nonnegative integer")
+    if (lanes > 1 or rounds) and not team:
+        raise ConfigError(f"{where}: integration_lanes and reconcile_rounds require a team")
+    reuse = data.get("reuse_executions", False)
+    if type(reuse) is not bool:
+        raise ConfigError(f"{where}: reuse_executions must be a boolean")
+    keep_verified = data.get("keep_verified_improvements", False)
+    if type(keep_verified) is not bool or (keep_verified and not team):
+        raise ConfigError(f"{where}: keep_verified_improvements requires team integration")
     guides = data.get("guides", [])
     if not isinstance(guides, list) or (guides and len(guides) != arms):
         raise ConfigError(f"{where}: guides needs one list of IDs per arm")
@@ -247,11 +310,15 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
             raise ConfigError(f"{where}: guides unavailable for this design: {', '.join(unknown_guides)}")
     overrides = {}
     for key, allowed in (("grader", GRADER_FIELDS), ("experiment", EXPERIMENT_FIELDS),
+                         ("early_budget", ("max_rounds", "round_timeout_s", "max_wall_s")),
                          ("budget", Budget.__dataclass_fields__)):  # fmt: skip
         value = data.get(key, {})
         if not isinstance(value, dict) or set(value) - set(allowed):
             raise ConfigError(f"{where}: {key} must be an object with fields among {', '.join(allowed)}")
         overrides[key] = dict(value)
+    if limits := overrides["early_budget"]:
+        if not early or any(type(n) is not int or n < 1 for n in limits.values()):
+            raise ConfigError(f"{where}: early_budget needs early_specialists and positive integer limits")
     repair = data.get("repair", DEFAULT_REPAIR)
     integration = data.get("integration", arms > 1 and not team)
     for key, value in (("repair", repair), ("integration", integration)):
@@ -267,10 +334,11 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
         raise ConfigError(f"{where}: {exc}") from None
     if assign_cases and objective is None:
         raise ConfigError(f"{where}: assign_cases needs a performance objective")
-    if team and objective is not None and set(named) != {objective.tier, *objective.minimums}:
+    if team and objective is not None and set(named) != set(objective.tiers):
         raise ConfigError(f"{where}: team assignments must cover the objective and all required measures")
     return Stage(
         name=name, tiers=tiers, objective=objective, confirm=confirm, arms=arms, generations=generations,
+        reserve_fraction=reserve,
         focus=tuple(focus), grader=overrides["grader"], experiment=overrides["experiment"],
         budget=overrides["budget"],
         repair=None if repair is False else dict(DEFAULT_REPAIR if repair is True else repair),
@@ -279,8 +347,10 @@ def _stage(data: Any, index: int, base: RunConfig) -> Stage:
         assign_cases=assign_cases,
         case_tiers=case_tiers,
         guides=guide_ids,
-        team=team,
+        team=team, specialists=specialists, max_concurrent_authors=author_limit, integration_lanes=lanes, reconcile_rounds=rounds, reuse_executions=reuse,
         grade_seed=grade_seed,
+        keep_verified_improvements=keep_verified,
+        early_tuning=early_tuning, early_specialists=early, early_budget=overrides["early_budget"],
     )  # fmt: skip
 
 
@@ -300,11 +370,17 @@ def _count(value: Any, what: str) -> int:
 
 def validate(plan: Plan) -> None:
     """Names unique; exclusive tiers only in confirm; gates only grow; every stage's run config valid."""
+    if sum(s.reserve_fraction for s in plan.stages) >= 1:
+        raise ConfigError("stage reservations must leave time for initial authoring")
     names = [s.name for s in plan.stages]
     twice = sorted({n for n in names if names.count(n) > 1})
     if twice:
         raise ConfigError(f"stages {twice} are named twice")
     for stage in plan.stages:
+        for name in (*stage.tiers, *stage.confirm):
+            argv = plan.tier(name).argv
+            if any(a.split("=")[-1] in {"fpga-sim", "firesim"} for a in argv):
+                raise ConfigError(f"stage {stage.name!r}: FPGA evaluation requires a frozen compiler and a held-out final tier")
         exclusive = [n for n in stage.tiers if plan.tier(n).exclusive]
         if exclusive:
             raise ConfigError(
@@ -323,6 +399,20 @@ def validate(plan: Plan) -> None:
         try:
             config = stage_config(plan, stage, plan.run_dir / "_plan", seed=None)
             config.validate()
+            if stage.early_tuning:
+                if ("development" not in resolve_grant(config).names
+                        or "timing" not in config.bound("development")
+                        or ("panel" in config.bound("development")) != ("bundle" in config.bound("development"))
+                        or not _at_least(config.experiment.feedback_level, "performance")):
+                    raise ConfigError("early_tuning requires development panels and performance feedback")
+                if not any(s.team for s in plan.stages[plan.stages.index(stage) + 1:]):
+                    raise ConfigError("early_tuning requires a subsequent team with assigned measures")
+                team = next(s for s in plan.stages[plan.stages.index(stage) + 1:] if s.team)
+                if stage.early_budget:
+                    stage_config(plan, team, plan.run_dir / "_plan", seed=None, budget=stage.early_budget).validate()
+                for name, required in stage.early_specialists.items():
+                    if name not in team.specialists or not required or set(required) - gates or stage.objective:
+                        raise ConfigError(f"invalid early specialist or readiness gates for {name}")
             if any(stage.guides) and "development" not in resolve_grant(config).names:
                 raise ConfigError("guides require the development tool")
         except (ConfigError, RunError) as exc:
@@ -370,8 +460,12 @@ def stage_config(
         objective=stage.objective if objective else None,
         stage=None,
         stage_brief=brief,
+        prioritize_checks=stage.early_tuning,
+        early_tuning=stage.early_tuning,
+        early_gates=tuple(stage.early_specialists.values()),
         grade_seed=stage.grade_seed,
         baseline_receipts=receipts,
+        execution_receipts=plan.run_dir / "execution-receipts" if stage.reuse_executions else None,
         comparison_baseline=receipts.with_name("baseline") if receipts is not None and seed is not None else None,
     )
     if seed is not None:
@@ -398,7 +492,7 @@ def grade_error(verdict: Verdict, objective: Objective | None) -> str | None:
     if verdict.error:
         return verdict.error
     if objective is not None and verdict.passed:
-        return next((error for tier in (objective.tier, *objective.minimums)
+        return next((error for tier in objective.tiers
                      if (error := (verdict.measured.get(tier) or {}).get("error"))), None)
     return None
 
@@ -432,7 +526,8 @@ def _rank_cases(verdict, tier):
     ))
     ranked = []
     for name in cases:
-        busy = (profiles.get(name) or {}).get("busy_cycles") or {}
+        profile = profiles.get(name) or {}
+        busy = profile.get("busy_cycles") or profile.get("engine_utilization") or {}
         resource = max(sorted(busy), key=busy.get, default=None)
         ranked.append({
             "case": name, "cycles": cycles.get(name), "speedup": speedups.get(name),
@@ -461,7 +556,8 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
     The contract of ``merlin.oot.grading.versions.select`` (graded versions, gates, metric): versions that
     pass every gate rank first, by the objective's metric (higher is better; one without it after those
     with it), then by checks passed; failing versions follow, by checks passed. Ties keep the given order.
-    ``winner`` is the first passing version, or None when none passes.
+    A scored winner needs a valid measurement. When required timing floors leave no
+    passing version, it is the best one that only misses timings (:func:`shortfall_key`).
     """
     rows = []
     for order, (label, v) in enumerate(grades.items()):
@@ -475,8 +571,10 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
 
     rows.sort(key=key)
     timed = bool(objective and objective.minimums)
-    passing = [r for r in rows if r[1] and (not timed or r[2] is not None)]
-    winner = passing[0] if passing else None
+    passing = [r for r in rows if r[1] and (objective is None or r[2] is not None)]
+    slow = [r for r in rows if timed and r[1] and not incorrect(r[3])
+            and all(r[3].measured.get(tier) for tier in objective.tiers)]
+    winner = passing[0] if passing else max(slow, key=lambda r: shortfall_key(r[3], objective), default=None)
     reasons = {}
     name = objective.metric if objective else None
     for label, passed, value, v, lost, _ in rows:
@@ -485,7 +583,11 @@ def select(grades: Mapping[str, Verdict], gates: Sequence[str], objective: Objec
         elif not passed:
             reasons[label] = f"fails gate{'s' if len(lost) > 1 else ''} {', '.join(lost)}"
         elif timed and value is None:
-            reasons[label] = "passes every correctness gate; timing objective or required comparisons are missing or below threshold"
+            reasons[label] = "passes every correctness gate; " + (
+                "fails a measured program" if incorrect(v)
+                else f"misses the required timing of {', '.join(missed(v, objective))}")
+        elif winner is None:
+            reasons[label] = f"passes every gate; no verified {name}"
         elif label == winner[0]:
             reasons[label] = "passes every gate" + (f"; best {name} {value:.4g}" if value is not None else "")
         elif objective is None:
@@ -511,7 +613,7 @@ def beats(new: Verdict, old: Verdict | None, gates: Sequence[str], objective: Ob
     """Whether ``new`` passes every gate and is better than ``old`` (by ``min_gain`` with an objective)."""
     if new.error or failed_gates(new, gates):
         return False
-    if objective and objective.minimums and metric(new, objective) is None:
+    if objective and metric(new, objective) is None:
         return False
     if old is None or old.error or failed_gates(old, gates):
         return True
@@ -585,6 +687,7 @@ class StageDriver:
         self.history = self.top / "oot.git"
         self.path = self.top / STAGES_FILE
         self.record: dict[str, Any] = {}
+        self._stage_limits: tuple[float, float] | None = None
         self._budget_after_seed: tuple[int, int | None] | None = None
 
     # ---- the run ----------------------------------------------------------------------------------
@@ -596,10 +699,9 @@ class StageDriver:
         names = [s.name for s in self.plan.stages]
         if only is not None and only not in names:
             raise RunError(f"no stage {only!r}; the config's stages are {', '.join(names)}")
-        if qualify_seed_before_authoring and (authoring_seconds is None or not self.continuation
-                                              or self.plan.base.seed is None or self.plan.stages[0].team
+        if qualify_seed_before_authoring and (authoring_seconds is None or self.plan.base.seed is None
                                               or not self.plan.stages[0].grade_seed):
-            raise RunError("seed qualification before authoring requires a graded compiler continuation")
+            raise RunError("seed qualification before authoring requires a graded compiler seed")
         self._open(resume, only)
         self._budget_after_seed = None
         if authoring_seconds is not None:
@@ -624,6 +726,7 @@ class StageDriver:
         return status
 
     def _start_clock(self, authoring_seconds: int, grading_drain_seconds: int | None) -> None:
+        self.record.setdefault("authoring_seconds", authoring_seconds)
         deadline = self.record.setdefault("authoring_deadline", time.time() + authoring_seconds)
         if grading_drain_seconds is not None:
             self.record.setdefault("grading_deadline", deadline + grading_drain_seconds)
@@ -631,18 +734,20 @@ class StageDriver:
 
     def _open(self, resume: bool, only: str | None) -> None:
         try:
-            disk.guard(self.top, what=f"staged run {self.plan.base.name}")
+            disk.guard(self.top, what=f"staged run {self.plan.base.name}", suggest_archives=False)
         except disk.DiskFull as exc:
             raise RunError(str(exc)) from None
         if (self.top / STATE_FILE).is_file():
             raise RunError(f"{self.top} holds a run without stages; choose another run directory")
         names = [s.name for s in self.plan.stages]
         source = self.plan.base.source
-        digest = settings_digest(source) if source else None
+        digest = settings_digest(source, variant=self.plan.base.source_variant) if source else None
         if self.path.is_file():
             if not resume and only is None:
                 raise RunError(f"{self.top} already holds a staged run; pass --resume or choose another run directory")
             self.record = json.loads(self.path.read_text())
+            if self.record.get("workflow") != self.plan.workflow:
+                raise RunError("the derived workload assignments changed since this experiment started")
             recorded = [s["name"] for s in self.record["stages"]]
             if recorded != names:
                 raise RunError(f"the config's stages ({', '.join(names)}) differ from the run's ({', '.join(recorded)})")
@@ -664,6 +769,10 @@ class StageDriver:
                        "run_dir": str(self.top), "status": "running",
                        "stages": [{"name": s.name, "status": "pending", "plan": self._described(s)}
                                   for s in self.plan.stages]}  # fmt: skip
+        if self.plan.workflow:
+            self.record["workflow"] = self.plan.workflow
+        if base.source_variant is not None:
+            self.record["config_variant"] = base.source_variant
         self._save()
 
     def _save(self) -> None:
@@ -675,6 +784,12 @@ class StageDriver:
         details = {"tiers": list(stage.tiers), "confirm": list(stage.confirm), "arms": stage.arms,
                 "generations": stage.generations, "objective": o.to_dict() if o else None,
                 "repair": stage.repair, "integration": stage.integration}  # fmt: skip
+        if stage.early_tuning:
+            details["early_tuning"] = True
+            details["early_specialists"] = stage.early_specialists
+            details["early_budget"] = stage.early_budget
+        if stage.reserve_fraction:
+            details["reserve_fraction"] = stage.reserve_fraction
         if stage.assign_cases:
             details["assign_cases"] = True
         if stage.case_tiers:
@@ -682,7 +797,12 @@ class StageDriver:
         if stage.guides:
             details["guides"] = stage.guides
         if stage.team:
-            details["team"] = True
+            details["max_concurrent_authors"] = stage.max_concurrent_authors
+            details.update(team=True, specialists=stage.specialists, integration_lanes=stage.integration_lanes, reconcile_rounds=stage.reconcile_rounds)
+        if stage.reuse_executions:
+            details["reuse_executions"] = True
+        if stage.keep_verified_improvements:
+            details["keep_verified_improvements"] = True
         if not stage.grade_seed:
             details["grade_seed"] = False
         return details
@@ -709,7 +829,15 @@ class StageDriver:
             if only is not None and only != stage.name:
                 raise RunError(f"stage {only!r} starts from stage {stage.name!r}'s result; run {stage.name!r} first")
             log.info("stage %s: from %s", stage.name, incumbent.spec if incumbent else "an empty compiler")
-            status = self._stage(stage, st, incumbent)
+            # A reservation may shorten tuning only after a compiler has cleared
+            # correctness. Never let the clock promote an unverified first seed.
+            self._stage_limits = self._limits(stage) if incumbent and stage.team else None
+            if self._stage_limits:
+                st["authoring_deadline"], st["grading_deadline"] = self._stage_limits
+            try:
+                status = self._stage(stage, st, incumbent)
+            finally:
+                self._stage_limits = None
             if status == "interrupted" and self._grading_expired():
                 self.record["cutoff"] = "grading-deadline"
                 st["status"] = "cutoff"
@@ -724,6 +852,13 @@ class StageDriver:
 
     def evaluate_frozen(self) -> bool:
         """Evaluate the most recent promoted stage after author work has stopped."""
+        if not self.top.is_dir():
+            return False
+        with (self.top / ".frozen-evaluation.lock").open("a") as lock:
+            flock(lock, LOCK_EX)
+            return self._evaluate_locked()
+
+    def _evaluate_locked(self) -> bool:
         self._open(resume=True, only=None)
         finished = [st for st in self.record["stages"] if st["status"] in FINISHED and st.get("commit")]
         if not finished:
@@ -807,19 +942,31 @@ class StageDriver:
         if qualifying:
             st.setdefault("seed_qualification_started_at", time.time())
             self._save()
-        if seed is not None and not stage.team:
+        if seed is not None and (qualifying or not stage.team):
             if _baseline_receipts(self.plan, stage) is not None:
                 self._baseline(stage, seed)
             if stage.grade_seed:
                 grades = self._grades(stage, st, [seed.relabel("seed")])
-                if qualifying and (self._grader_error(stage, grades) or not grades["seed"].passed):
-                    grade = grades["seed"]
-                    st["seed_qualification_error"] = clip(grade.error or grade.summary, 1000)
-                    log.error("stage %s: the shared seed did not pass its correctness gates", stage.name)
+                seed_grade = grades["seed"]
+                missing = None
+                if qualifying and seed_grade.passed and stage.objective:
+                    for name in stage.objective.tiers:
+                        result = seed_grade.measured.get(name) or {}
+                        objective = stage.objective.for_tier(name)
+                        if not result.get("passed") or result.get("error") or metric(seed_grade, objective) is None:
+                            missing = name
+                            break
+                if qualifying and (self._grader_error(stage, grades) or not seed_grade.passed or missing):
+                    measure = (seed_grade.measured.get(missing or stage.objective.tier) or {}) if stage.objective else {}
+                    detail = seed_grade.error or measure.get("error") or measure.get("summary") or seed_grade.summary
+                    if missing:
+                        detail = f"{missing} lacks a valid seed measurement. {detail}"
+                    st["seed_qualification_error"] = clip(detail, 1000)
+                    log.error("stage %s: the shared seed did not pass admission: %s", stage.name, clip(detail, 250))
                     st["status"] = "interrupted"
                     # A host or engine failure can surface as an ordinary gating check.
                     grades_dir = self._dir(stage) / "grades"
-                    write_json(grades_dir / f"{seed.commit}.seed-refusal.json", grade.to_dict())
+                    write_json(grades_dir / f"{seed.commit}.seed-refusal.json", seed_grade.to_dict())
                     (grades_dir / f"{seed.commit}.json").unlink(missing_ok=True)
                     return "interrupted"
         if self._budget_after_seed is not None:
@@ -855,12 +1002,27 @@ class StageDriver:
             shutil.rmtree(self._dir(stage) / "baseline", ignore_errors=True)
         return status
 
+    def _limits(self, stage: Stage) -> tuple[float, float] | None:
+        """Protect later stages, including time to drain pending integration grades."""
+        remaining = self.plan.stages[self.plan.stages.index(stage) + 1:]
+        reserve = sum(s.reserve_fraction for s in remaining)
+        end = self.record.get("authoring_deadline")
+        if not reserve or end is None:
+            return None
+        duration = self.record["authoring_seconds"]
+        handoff = end - duration * reserve
+        drain = min(duration * 0.05, self.record.get("grading_deadline", end) - end)
+        return handoff - drain, handoff
+
+    def _deadlines(self):
+        return self._stage_limits or (self.record.get("authoring_deadline"), self.record.get("grading_deadline"))
+
     def _remaining_authoring(self) -> float | None:
-        deadline = self.record.get("authoring_deadline")
+        deadline, _ = self._deadlines()
         return None if deadline is None else max(0, deadline - time.time())
 
     def _grading_expired(self) -> bool:
-        deadline = self.record.get("grading_deadline")
+        _, deadline = self._deadlines()
         return deadline is not None and time.time() >= deadline
 
     def _generation(self, stage: Stage, st: dict, gen: dict, seed: Candidate | None) -> str:
@@ -885,24 +1047,40 @@ class StageDriver:
             bound = config.bound("development")
             public = json.loads(bound["assignment"].read_text()) if "assignment" in bound else {}
             brief = self._brief(stage, st, seed, generation=g, arm=k, assignment=assignment,
-                                replay="assignment" in bound, witnesses=public.get("timing", ()),
+                                replay="assignment" in bound, witnesses=(*public.get("functional", ()), *public.get("timing", ())),
                                 dense_cases=public.get("cases", ()))
             config = dataclasses.replace(config, stage_brief=brief, seed_grade=self._seed_grade(stage, st, seed))
             deny = self._others(run_dir, planned=arm_dirs)
             jobs.append(Job(f"{stage.name} gen {g} arm {k}", run_dir, status, _run_arm,
                             (config, status == "resume", deny, self.architect)))  # fmt: skip
-        failed = self._launch(jobs, min(self.parallel or stage.arms, stage.arms))
+        if stage.early_tuning and stage.early_specialists:
+            from merlin.agent.early import launch
+
+            failed = launch(self, stage, gen, jobs, arm_dirs[0])
+        else:
+            failed = self._launch(jobs, min(self.parallel or stage.arms, stage.arms))
         for arm, run_dir in zip(gen["arms"], arm_dirs, strict=True):
             arm.update(self._outcome(run_dir, f"arm-{arm['arm']}"))
         for job, why in failed:
             log.error("%s failed: %s", job.name, why)
+            if job.run_dir not in arm_dirs:
+                gen["concurrent"]["workers"][job.name]["error"] = why
+                return "interrupted"
             next(a for a in gen["arms"] if a["run_dir"] == str(job.run_dir))["error"] = why
+        if failed and gen.get("concurrent"):
+            return "interrupted"
         if any(a["status"] != "done" for a in gen["arms"]) and not self._grading_expired():
             log.error("stage %s gen %d: an arm did not finish; starting again with --resume resumes it", stage.name, g)
             return "interrupted"
         # Selection: every arm's released version and the incumbent, graded together.
         if "selection" not in gen:
             candidates = [Candidate.from_dict(a["version"]) for a in gen["arms"] if a.get("version")]
+            if stage.early_tuning:
+                from merlin.agent.recovery import alternate
+
+                for released_version in tuple(candidates):
+                    if other := alternate(Path(released_version.source), released_version.label):
+                        candidates.append(other)
             if seed is not None:
                 candidates.append(seed.relabel("incumbent"))
             grades = self._grades(stage, st, candidates)
@@ -917,6 +1095,12 @@ class StageDriver:
             self._save()
         label = gen["selection"]["winner"]
         winner = Candidate.from_dict(gen["candidates"][label]) if label else None
+        if stage.early_specialists and (winner is None or gen.get("concurrent", {}).get("workers")) and not self._grading_expired():
+            from merlin.agent.recovery import recover
+
+            winner = recover(self, stage, st, gen, winner)
+            if winner == "interrupted":
+                return "interrupted"
         if winner is not None:
             self._adopt(winner)
             if stage.integration is not None and stage.arms > 1:
@@ -934,29 +1118,45 @@ class StageDriver:
         if not (inputs or guides) or "development" not in resolve_grant(config).names:
             return config
         bound = config.tool_inputs
-        if {"panel", "bundle"} <= inputs.keys():
+        if "timing" in inputs or {"panel", "bundle"} <= inputs.keys():
             from merlin.common.digest import sha256_file
 
-            dense = json.loads(inputs["panel"].read_text())["selected_cases"]
+            dense = json.loads(inputs["panel"].read_text())["selected_cases"] if "panel" in inputs else []
             cases = [row["case"] for row in assignment if row["case"] in dense]
-            if stage.team and any("dense" in self.plan.tier(name).argv for name in stage.case_tiers[arm]):
+            measures = stage.case_tiers[arm] if stage.case_tiers else ()
+            if stage.early_tuning:
+                team = next(s for s in self.plan.stages[self.plan.stages.index(stage) + 1:] if s.team)
+                measures = tuple(name for group in team.case_tiers for name in group)
+            if (stage.team or stage.early_tuning) and any("dense" in self.plan.tier(name).argv for name in measures):
                 cases = cases or list(dense)
             timing = {}
-            if stage.case_tiers and "timing" in inputs:
+            if measures and "timing" in inputs:
                 record = json.loads(inputs["timing"].read_text())
                 if not record.get("development"):
                     raise ConfigError("development replay needs a public timing panel")
-                for name in stage.case_tiers[arm]:
+                for name in measures:
                     argv = self.plan.tier(name).argv
                     if "--family" in argv:
                         family = argv[argv.index("--family") + 1]
                         requirement = argv[argv.index("--require-dispatch") + 1] if "--require-dispatch" in argv else None
+                        if family not in record["families"] or not record["families"][family]:
+                            raise ConfigError(f"no public witnesses for performance family {family!r}")
+                        if set(timing).intersection(record["families"][family]):
+                            raise ConfigError(f"ambiguous public timing assignment for {family!r}")
                         timing.update({case: {"family": family, "require_dispatch": requirement,
                                               "require_weight_reuse": "--require-weight-reuse" in argv}
                                        for case in record["families"][family]})
-            if cases or timing:
+            if set(cases).intersection(timing):
+                raise ConfigError("dense and timing assignments need distinct case identifiers")
+            from merlin.agent.public_cases import assignments
+
+            functional = assignments(self.plan.base, {row["family"] for row in timing.values()})
+            if functional.keys() & (set(cases) | set(timing)):
+                raise ConfigError("public functional and timing cases need distinct identifiers")
+            if cases or timing or functional:
                 path = config.run_dir / "development-assignment.json"
-                write_json(path, {"panel_sha256": sha256_file(inputs["panel"]), "cases": cases, "timing": timing,
+                write_json(path, {"panel_sha256": sha256_file(inputs["panel"]) if dense else None, "cases": cases, "timing": timing,
+                                  "functional": functional,
                                   "timing_sha256": sha256_file(inputs["timing"]) if timing else None})
                 bound += (BoundInput("development", "assignment", "stage assignment", path),)
         return dataclasses.replace(config, optimization_guides=guides, tool_inputs=bound)
@@ -1046,7 +1246,13 @@ class StageDriver:
                     if final == "interrupted":
                         return "interrupted"
         st["outcome"] = outcome
-        if final is not None and outcome == "seed":
+        if (final is not None and outcome == "seed" and self._stage_limits
+                and self._remaining_authoring() == 0 and self._stored(stage, final.commit) is None
+                and set(st["gates"]) == set(st["regression_gates"])):
+            # No new gate was introduced. Carry the already verified incumbent
+            # forward without giving it a timing score or consuming model time.
+            st["carried_verified_seed"] = True
+        elif final is not None and outcome == "seed":
             grades = self._grades(stage, st, [final])
             if self._grader_error(stage, grades):
                 return "interrupted"
@@ -1054,8 +1260,6 @@ class StageDriver:
             if lost:
                 st["fallbacks"][-1]["failed_gates"] = lost
                 final = None
-            elif stage.team:
-                st["fallbacks"][-1]["performance_qualified"] = False
         if final is None:
             st.update(status="failed", incumbent=None, outcome=None)
             log.error("stage %s failed: no eligible version to promote", stage.name)
@@ -1065,9 +1269,14 @@ class StageDriver:
         versions.tag(self.history, stage.name, message, ref=commit)
         grade = self._stored(stage, final.commit)
         measured = {t: (v.get("metrics") or {}) for t, v in grade.measured.items()} if grade else {}
+        if stage.keep_verified_improvements:
+            st["performance_qualified"] = bool(grade and metric(grade, stage.objective) is not None)
         st.update(status="done" if outcome in ("winner", "repair") else "fallback", incumbent=final.to_dict(),
                   tag=stage.name, commit=commit, score=metric(grade, stage.objective) if grade else None,
                   measured=measured)  # fmt: skip
+        if grade and stage.objective and stage.objective.minimums and (lacking := missed(grade, stage.objective)):
+            st["missed_tiers"] = lacking
+            log.warning("stage %s: %s misses the required timing of %s", stage.name, final.label, ", ".join(lacking))
         st.setdefault("promoted_at", time.time())
         self.record["incumbent"] = final.to_dict()
         log.info("stage %s: %s (%s), tagged %s at %s", stage.name, st["status"], outcome, stage.name, commit[:12])
@@ -1148,7 +1357,8 @@ class StageDriver:
 
     # ---- grading ----------------------------------------------------------------------------------
 
-    def _grades(self, stage: Stage, st: dict, candidates: Sequence[Candidate]) -> dict[str, Verdict]:
+    def _grades(self, stage: Stage, st: dict, candidates: Sequence[Candidate], *,
+                slot: Path | None = None, slots: Sequence[Path] = ()) -> dict[str, Verdict]:
         """Each candidate's verdict on the stage's gating and measure tiers, graded together; stored by commit.
 
         Every candidate is graded on the same programs (``MERLIN_EVAL_SEED``: the stage's selection seed)
@@ -1159,12 +1369,13 @@ class StageDriver:
         if todo:
             tiers = [t for t in self.plan.base.tiers if t.name in stage.tiers and not t.final and not t.advisory]
             out = self._dir(stage) / "grades"
-            ladder = self._ladder(stage, st, tiers, out)
+            ladder = self._ladder(stage, st, tiers, slot or out)
 
             def grade(candidate):
                 peers = tuple(out / "trees" / peer.commit[:12] for peer in todo if peer != candidate)
                 started = time.monotonic()
-                verdict = self._grade(ladder, candidate, out, deny=peers)
+                peers += tuple(path for path in slots if path != slot)
+                verdict = self._grade(ladder, candidate, slot or out, deny=peers)
                 write_json(out / f"{candidate.commit}.timing.json", {
                     "wall_seconds": round(time.monotonic() - started, 3),
                     "completed_at": time.time(),
@@ -1257,22 +1468,27 @@ class StageDriver:
         return result
 
     def _ladder(self, stage: Stage, st: dict, tiers: Sequence[GradeTier], directory: Path, *,
-                complete: bool = False, held_out: bool = False) -> Ladder:
+                complete: bool = False, held_out: bool = False, baseline_root: Path | None = None) -> Ladder:
         """A ladder of ``tiers`` with the environment the architect gives tiers, for versions outside any run."""
         base = self.plan.base
         ladder = ladder_from_tiers(tiers, complete=complete,
-                                   parallel_measures=1 if stage.team and not held_out else base.grading.parallel_measures)
-        config = dataclasses.replace(base, run_dir=self.top, workspace=directory / "trees")
+                                   parallel_measures=base.grading.parallel_measures,
+                                   parallel_gates=base.grading.parallel_gates)
+        executions = self.top / "execution-receipts" if stage.reuse_executions and not complete and not held_out else None
+        config = dataclasses.replace(base, run_dir=self.top, workspace=directory / "trees", execution_receipts=executions)
         deny = hidden_paths(config, self.extra_deny)
         env = {**cpu.env(cpu_pool.GRADE), "MERLIN_LOOP_DENY": os.pathsep.join(str(p) for p in deny),
                "MERLIN_EVAL_SEED": str(st["select_seed"])}  # fmt: skip
         seed = Candidate.from_dict(st["seed"])
         if seed is not None:
-            baseline = self._baseline(stage, seed)
+            baseline = self._baseline(stage, seed, root=baseline_root)
             env["MERLIN_BASELINE"] = str(baseline)
             receipts = _baseline_receipts(self.plan, stage)
             if receipts is not None:
-                env["MERLIN_BASELINE_RECEIPTS"] = str(receipts)
+                env["MERLIN_BASELINE_RECEIPTS"] = str(baseline.with_name(receipts.name))
+        from merlin.contracts.isa.policy import EXCLUDE_HW_CTRL
+
+        env[EXCLUDE_HW_CTRL] = str(int(base.exclude_hw_ctrl))
         if base.oot and base.oot.design_input:
             env["MERLIN_OOT_DESIGN"] = str(base.inputs[base.oot.design_input])
         if base.oot and base.oot.author_lowering:
@@ -1281,24 +1497,30 @@ class StageDriver:
             env["MERLIN_COMPILER_PROFILE"] = base.compiler_profile
         if base.native_target:
             env["MERLIN_NATIVE_TARGET"] = base.native_target
+        if executions is not None:
+            env["MERLIN_EXECUTION_RECEIPTS"] = str(executions)
         for grader in (*ladder.graders, *ladder.measure, *ladder.advisory):
             grader.env.update(env)
-            if stage.team and not held_out:
-                grader.env[cpu_pool.BACKGROUND_RESERVE_ENV] = str(TEAM_CPU_RESERVE)
+            if seed is not None and "--baseline-from-env" in grader.tier.argv:
+                # The controller compiles both trees. The paired evaluator hides each
+                # tree from the other when it builds their separate sandboxes.
+                grader.env["MERLIN_LOOP_DENY"] = os.pathsep.join(str(p) for p in deny if p != baseline.resolve())
             if grader.tier.final:  # a held-out tier: the run's evaluation seed, as the architect's final grade
                 grader.env["MERLIN_FINAL"] = "1"
+                if held_out:
+                    grader.env["MERLIN_FROZEN_EVALUATION"] = "1"
                 if base.eval_seed is not None:
                     grader.env["MERLIN_EVAL_SEED"] = str(base.eval_seed)
             if not held_out:
-                grader.deadline = self.record.get("grading_deadline")
+                grader.deadline = self._deadlines()[1]
         return ladder
 
     def _with_deadlines(self, config: RunConfig) -> RunConfig:
-        return dataclasses.replace(config, authoring_deadline=self.record.get("authoring_deadline"),
-                                   grading_deadline=self.record.get("grading_deadline"))
+        authoring, grading = self._deadlines()
+        return dataclasses.replace(config, authoring_deadline=authoring, grading_deadline=grading)
 
-    def _baseline(self, stage: Stage, seed: Candidate) -> Path:
-        path = self._dir(stage) / "baseline"
+    def _baseline(self, stage: Stage, seed: Candidate, *, root: Path | None = None) -> Path:
+        path = (root or self._dir(stage)) / "baseline"
         if not path.is_dir():
             versions.extract(Path(seed.source) / "oot.git", seed.commit, path)
         return path
@@ -1350,7 +1572,7 @@ class StageDriver:
         ``planned`` runs need not exist yet (they start alongside); ``keep`` stays readable (the losing
         arms' notes, for an integration run).
         """
-        deny = [self.history, self.path, *self.extra_deny, *(p for p in planned if p != own)]
+        deny = [self.history, self.path, self.top / "utilization.jsonl", *self.extra_deny, *(p for p in planned if p != own)]
         root, path = self.top / "stages", own
         while root in path.parents:
             parent = path.parent
@@ -1399,13 +1621,27 @@ class StageDriver:
             position = prompts.render("turns/stage/integration", generation=generation + 1,
                                       generations=stage.generations, losers=listed)  # fmt: skip
         else:
-            if stage.team:
+            if stage.team and stage.arms == 1:
+                position = "You own the entire compiler. Choose which optimizations to investigate and in what order."
+                if self.plan.base.codex.helpers:
+                    position += (" You may delegate independent analysis, tests or profiling to subagents. "
+                                 "Choose when this helps. Keep shared interface changes under your control.")
+            elif stage.team:
                 position = prompts.text("turns/stage/team-lead" if arm == 0 else "turns/stage/team-specialist")
             else:
                 position = prompts.render("turns/stage/arm", generation=generation + 1, generations=stage.generations,
                                           arm=arm + 1, arms=stage.arms)  # fmt: skip
             if stage.focus:
-                position += "\n\n" + prompts.render("turns/stage/focus", focus=stage.focus[arm])
+                if stage.arms == 1:
+                    position += "\n\n" + stage.focus[arm]
+                else:
+                    position += "\n\n" + prompts.render("turns/stage/focus", focus=stage.focus[arm])
+                if stage.specialists:
+                    from merlin.agent.specialists import ownership
+
+                    passes, tests, notes = ownership(stage.specialists)[stage.specialists[arm]]
+                    position += (f"\n\nOwn {passes} and {tests}. Keep a change record in {notes}. "
+                                 "Keep shared interfaces stable. Let the lead coordinate module moves.")
             if assignment and _at_least(level, "performance"):
                 position += "\n\nAssigned timing failures help prioritize reusable compiler changes."
                 families = sorted({row["tier"] for row in assignment if row.get("tier") != stage.objective.tier
@@ -1421,11 +1657,18 @@ class StageDriver:
                     if row.get("busy_resource") is not None:
                         detail += f", most modeled busy cycles on `{row['busy_resource']}`"
                     position += f"\n- `{row['case']}` · {detail}"
+            if stage.early_tuning:
+                position += ("\n\nUse development_status() for sanitized failures and provisional timings. Tune passing cases now. "
+                             "Provisional timings never count towards promotion.")
             if replay:
-                position += ("\n\nRun `development_replay(case=..., wait=false)` around a focused change. "
+                position += ("\n\nCheckpoint working changes with `development_checkpoint()` and continue working. "
+                             "Use `development_checkpoint(explore=true)` to compare an untested declared knob on spare CPUs. "
+                             "Run `development_replay(case=..., wait=false)` around a focused change. "
                              "Collect it with `development_result(job=...)`.")
                 if witnesses:
                     position += " Inspect the actual placed input and its ABI with `development_witness(case=...)`."
+                if dense_cases:
+                    position += "\nDense replay IDs: " + ", ".join(f"`{case}`" for case in dense_cases)
                 for case in witnesses:
                     position += f"\n- `{case}`"
         budget = dataclasses.replace(self.plan.base.budget, **{**stage.budget, **(budget or {})})
@@ -1485,11 +1728,7 @@ class StageDriver:
                     shown = "; ".join(f"`{p}` {_number(v)}" for p, v in list(per.items())[:MAX_PROGRAMS])
                     more = f"; ... and {len(per) - MAX_PROGRAMS} more" if len(per) > MAX_PROGRAMS else ""
                     lines.append(f"- `{tier}` per program: {shown}{more}.")
-                untimed = metrics.get("untimed")
-                if isinstance(untimed, list) and untimed:
-                    lines.append(f"- `{tier}` has no cycle estimate for: " + ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
-                                 + (f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else "")
-                                 + " (correct, left out of its speedup).")  # fmt: skip
+                lines.extend(timing_gaps(metrics, tier))
                 numbers = {k: v for k, v in metrics.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
                 if numbers:
                     lines.append(f"- `{tier}`: " + ", ".join(f"{k} {_number(v)}" for k, v in list(numbers.items())[:8])
@@ -1543,7 +1782,10 @@ def _number(value: Any) -> str:
 
 
 def _budget_lines(b: Budget, *, remaining_authoring: float | None = None) -> str:
-    lines = [f"- At most {b.max_rounds} round{'' if b.max_rounds == 1 else 's'}."]
+    lines = [] if b.max_rounds is None else [f"- At most {b.max_rounds} round{'' if b.max_rounds == 1 else 's'}."]
+    if b.stagnation_rounds:
+        lines.append(f"- Change strategy after two repeated or blocked turns. Checkpoint after {b.stagnation_rounds} "
+                     "identical snapshots or blocked turns without progress.")
     if b.plateau_rounds:
         lines.append(f"- The run stops after {b.plateau_rounds} rounds in a row without an improvement.")
     if remaining_authoring is not None:

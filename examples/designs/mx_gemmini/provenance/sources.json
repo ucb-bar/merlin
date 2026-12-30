@@ -5,7 +5,7 @@
     "branch": "mx-gem-patched",
     "revision": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
     "config": "MxGemminiRocketConfig",
-    "note": "ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect after the older stores and before the younger ones: Controller.scala, ReservationStation.scala). Not on ucb-bar/gemmini yet; when both land there, use the commit that contains them. MxGemminiRocketConfig (chipyard/GemminiConfigs.scala) is ConfigsMx.scala's mxDefault: the DIM-16 mesh with the codebook LUT and two vector units. spec/ and cca.json describe this revision.",
+    "note": "ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect after the older stores and before the younger ones: Controller.scala, ReservationStation.scala). Not on ucb-bar/gemmini yet; when both land there, use the commit that contains them. MxGemminiRocketConfig (chipyard/GemminiConfigs.scala) is ConfigsMx.scala's mxDefault: the DIM-16 mesh with the codebook LUT and two vector units. The design specification describes this revision.",
     "paths": [
       "src/main/scala/gemmini/GemminiISA.scala",
       "src/main/scala/gemmini/ConfigsMx.scala",

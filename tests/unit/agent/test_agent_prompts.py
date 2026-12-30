@@ -30,8 +30,8 @@ def test_level_one_gets_no_tools_section():
 
 def test_granted_tools_bring_their_guides_and_nothing_else():
     text = AUTHOR.instructions("", resolve(3, add=["web_search"]).tools)
-    assert "## design" in text and "## cca" in text and "`cca_lift(" in text
-    assert "## circt" not in text  # EL3 does not grant it
+    assert "## design" in text and "## circt" in text and "## schedule" in text
+    assert "## cca" not in text and "`cca_lift(" not in text
     assert "Codex's built-in `web_search` capability is enabled" in text
     assert prompts.text("tools/_paths") in text
 

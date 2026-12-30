@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from pathlib import Path
 from types import FunctionType, MethodType
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Kernel, check_structure
+from merlin.compiler.schedule.commands.ir import Call, CommandSchedule, check_structure
 from merlin.compiler.target.systolic.elementwise.fusion import plan_fusion, validate_fusion_capabilities
 from merlin.compiler.target.common.library_sources import shared_library_sources as shared_library_sources
 from merlin.compiler.target.common.loops.configuration import (
@@ -223,7 +223,7 @@ def compile_schedule(
         if type(post_storage) is not PostStorageRewrite or type(adapter) is not StorageAdapter:
             raise ValueError("post-storage rewrite requires the original typed host selection and adapter")
         if (
-            type(kernel) is not Kernel
+            type(kernel) is not CommandSchedule
             or type(kernel.body) is not tuple
             or len(kernel.body) > budgets.max_calls
             or type(objects) is not tuple

@@ -1,104 +1,87 @@
-# Library: prompts, transformations and the scheduling core
+# Compiler library
 
-`lib/` holds reusable compiler knowledge that is target-agnostic at the level of an architecture class: optimization guidance for agents (`lib/prompts`), global passes (`lib/transformations/global-opt`) and schedule families (`lib/transformations/target`). A design makes it target-specific through its description, its RTL facts and an agent experiment. Mechanisms the library is built on stay in `src/`.
-
-| Directory | Import name | Holds |
-| --- | --- | --- |
-| `src/merlin/compiler/{pipeline,placement,interface}/` | `merlin.compiler.pipeline` | The phases from a bundle to placed MLIR: which library passes a plan may select, placement among legal alternatives, dispatch materialization ([lowering.md](lowering.md)) |
-| `src/merlin/compiler/normalize/` | `merlin.compiler.normalize` | The exact rewrites every prepared program receives: canonicalization, CSE through provenance, weight layouts bound at build time, pointwise fusion, dead code |
-| [Core discovery](../src/merlin/compiler/discovery/) | `merlin.compiler.discovery` | Match source math to declared mappings, enumerate legal dispatch and rewrite candidates, and supply proof witnesses |
-| [Global transformations](../lib/transformations/global-opt/) | `merlin.compiler.global_opt` | Optional rewrites an agent or OOT compiler can apply, including activation layout, padded-dot packing and tile-row packing |
-| `lib/transformations/target/<class>/` | `merlin.compiler.target.<class>` | Schedule families for one architecture class, each stating the traits it requires |
-| [Agent run prompts](../src/merlin/agent/prompts/) | `merlin.agent.prompts` | Harness rules, roles, review, tool guides and turn templates |
-| [Optimization guidance](../lib/prompts/) | `merlin.library` | General compiler methods plus guidance on compute, memory, communication and numerics selected by design traits |
-| `src/merlin/compiler/schedule/` | `merlin.compiler.schedule` | SSA program schedules, partitioned host and device regions, storage lifetimes, and the resource model and checked primitives for target realizations |
-| `src/merlin/compiler/dialects/` | `merlin.compiler.dialects` | The `schedule` and `contract` dialects that record selected decisions and established facts |
-| `src/merlin/contracts/hardware/traits.py` | `merlin.contracts.hardware.traits` | The trait vocabulary and its derivation from a design description |
-| `src/merlin/contracts/hardware/facts.py` | `merlin.contracts.hardware.facts` | The hardware facts document scheduling contracts resolve `{"fact": [...]}` references in, built from a design description and its `merlin circt` facts, with each value's source |
-
-The compiler transformation packages use symlinks under `src/merlin/compiler/`. Setuptools includes both prompt collections in the Merlin distribution. The agent reads run templates from `merlin.agent.prompts`. Use `merlin.library.load()` for compiler optimization guidance.
-
-The design-independent guides cover how to measure evidence, generalize a compiler, identify bottlenecks and explore schedules. The selector includes these for every design. To provide optimization guidance to an experiment, stage it with the command below and use the experiment’s normal inputs. Task instructions and granted tools continue to determine each role’s run prompt.
+Start with a design and ask which transformations it admits. Run these commands from the repository root.
 
 ```sh
+spec=examples/designs/gemmini/spec
+merlin lib transforms "$spec"
+merlin lib transforms "$spec" --strategies systolic
 merlin lib prompts examples/designs/atlas/spec --out out/atlas-hardware-guidance
 ```
 
+The first listing gives pass options, defaults, minimums, implementation digests and family eligibility. Narrow the second by package, module or entry, for example `shared_operands` or `shared_rhs`. Look at the checker and refusal path before choosing a strategy. Staging guidance writes files. The experiment controls which files the author can read.
+
 ## How the pieces interact
 
+```text
+spec ──→ design traits ──→ eligible guidance and strategies
+  │
+  └─ + RTL facts ──→ machine ──→ storage and issue constraints
+                                          │
+program → normalize → optional passes → placement
+                                          │
+                                schedule and verify
+                                          │
+                             target emission → replay
 ```
-bundle ─► frontend.prepare ─► normalize (always) ─► plan-selected global_opt passes ─► placement ─► placed MLIR (docs/lowering.md)
 
-examples/designs/<d>/spec ─┬─► contracts.traits.derive ──► Traits ──┬─► prompt selection (agent skills)
-                           │                                      └─► which families and passes apply
-merlin circt FactSet ──────┴─► compiler.schedule.from_design ──► Machine ──► geometry_from_machine ──► Geometry
-                                                                    │
-lib/transformations (global_opt, target.<class>) ◄── parameters ────┘
-        │ a backend names target passes in dialect/transforms/pipeline.json and records its schedule and knobs
-        ▼
-schedule decisions ──► schedule dialect ──► kernel IR checks and cost ──► backend emission ──► oot check/probe, verification
-```
+| Where | What lives there |
+|---|---|
+| [Harness prompts](../src/merlin/agent/prompts/) | Roles, reviews, tool guides and turn templates. |
+| [Optimization guidance](../lib/prompts/) | Methods for measuring, diagnosing and optimizing. `merlin.library.load()` reads these prompts. |
+| [Normalization](../src/merlin/compiler/normalize/) | Mandatory cleanup, pointwise fusion, common subexpressions and weight layouts. |
+| [Discovery](../src/merlin/compiler/discovery/) | Legal matches and evidence from the actual arithmetic, maps and uses. |
+| [Global passes](../lib/transformations/global-opt/) | Optional layout, padded-dot and row-packing rewrites, imported as `merlin.compiler.global_opt`. |
+| [Target families](../lib/transformations/target/) | Strategies by architecture class, imported as `merlin.compiler.target`. |
+| [Scheduling](../src/merlin/compiler/schedule/) and [dialects](../src/merlin/compiler/dialects/) | SSA dependencies, resources, lifetimes, command effects and checked decisions. |
 
-- **Traits** say which kind of hardware a design is: compute organization (`systolic` with its dataflow, `reduction_tree`, `outer_product`, `vector`, `simt`, `scalar`), storage, host ingress (`rocc`, `mmio_csr`, `kernel_launch`), data movement and coherence, issue and hazard handling, and native numerics. Each present trait records the declaration it came from. An axis the description does not determine is reported in `unknown` with the reason.
-- **Machine** is the schedule core's model of units, memories, synchronization, the array edge and the instructions the RTL decodes. `from_design(design, facts, commands)` builds it from the software view and checks it against RTL facts wherever both speak. `facts` is a `FactSet` or a `merlin circt` output directory (`load_facts`), and `merlin design inspect SPEC --facts DIR` prints the checked machine.
-  - A declared memory joins the one authored RTL memory of equal capacity. An RTL word is what one write addresses, so memories written together at one address are one word. When one RTL word is one declared row, the word fixes the row's element width and the RTL arrays are the banks: a declared bank count must match, and an undeclared one is taken from the RTL. When a row spans several words, the facts do not say which arrays it spans.
-  - The square stationary tile must be the edge of a square two-dimensional RTL compute array when one exists. Other shapes are recorded, not compared.
-  - A [target command binding](../src/merlin/contracts/isa/command_binding.py) joins each instruction to the RTL command with the same mask and match. The binding also carries authored effect equations whose storage and operand references are checked against the spec and RTL facts. `Machine.decodes` answers whether the RTL accepts an instruction. Instructions named by a mapping, readout or wait must be decoded. Existing `cca.json` files remain valid bindings. Scheduling loads the contract independently of expert kernel analysis.
+[Traits](../src/merlin/contracts/hardware/traits.py) describe compute organization, ingress, storage, coherence, issue, hazards and native arithmetic. Every known trait cites a declaration. Missing information stays unknown. A systolic contraction strategy can still refuse a mapping without signed integer inputs and accumulators.
 
-  - A design's ISA may forbid instructions to every compiler (`compiler_use` on an `isa.py` row, `merlin.contracts.isa.policy`; Gemmini forbids its hardware loops, MX-Gemmini allows them). `from_design` refuses a design whose mapping, readout or wait names one, and the machine carries them in `forbidden`: `check_forbidden(kernel, machine)` reports a call of one, an `InstructionSet` built with them refuses it in `check_kernel` and `emit_c_function`, and `merlin lower` refuses a dispatch whose mapping or exit issues one.
+<details>
+<summary>How the machine model reconciles spec and RTL</summary>
 
-  A disagreement raises `GeometryDisagreement` (`DecodeDisagreement` for instructions) with both values and their sources, agreement is recorded in `provenance`, and a quantity neither source decides is an `Unknown`, never a default. Unit roles and queue depths are not derived: the facts find controllers and queues only by module names.
-- **Geometry** is the lossy projection the block schedule addresses. It refuses a machine without a square array edge or without an addressable accumulator store.
-- The library selects hardware guides from the design traits. The experiment controls which selected materials the agent receives. A pass reads its hardware numbers from `Machine` or `Geometry`; a scheduling contract reads them from the hardware facts document (`contracts.hardware_facts`), through `design_scheduling_contracts(design_dir, software, facts_dir=...)`.
+`merlin design inspect SPEC --facts DIR` calls the [machine builder](../src/merlin/compiler/schedule/derive.py). It accepts a fact set or a CIRCT output directory. The [hardware facts](../src/merlin/contracts/hardware/facts.py) resolve scheduling contract references and preserve their sources.
+
+- **Memory.** Match a unique authored RTL store of equal capacity. If one write addresses exactly one declared row, its width determines the row width and the physical arrays determine the bank count. A row spanning several words leaves the partition unresolved without another declaration.
+- **Array.** Compare the stationary tile edge with a square two-dimensional array when available. Record other shapes separately. The block planner requires a square edge and addressable accumulator.
+- **Instructions.** The [command binding](../src/merlin/contracts/isa/command_binding.py) matches mask and value, then checks storage and operand references. Use a spec directory or exported `command-binding.json`. Mapping, readout and wait instructions must decode when RTL evidence is supplied.
+- **Restrictions.** The [ISA policy](../src/merlin/contracts/isa/policy.py) applies during machine construction, placement, [command checking](../src/merlin/compiler/schedule/commands/verify.py) and [emission](../src/merlin/compiler/lower/command_c.py). A design may expose an instruction for decoding while excluding it from compiler output.
+
+Conflicting values raise `GeometryDisagreement` or `DecodeDisagreement` with both sources. Controller names alone cannot establish queue depth or unit role. Scheduling works independently of expert analysis.
+
+</details>
 
 ## Rules
 
-- The scheduling core, the dialects, the IR helpers and `contracts` (apart from its command line) do not import `merlin.compiler.global_opt` or `merlin.compiler.target`. Tools and backends may.
-- Nothing under `lib/`, `compiler/schedule`, `compiler/dialects` or `compiler/ir` names a design or a release workload, or assigns a hardware quantity (array edge, scratchpad or accumulator rows, vector length, warp width) as a literal.
-- A family package states its required traits. A design's selected schedule, knobs, instruction encodings and ABI stay in its backend repository.
-- Migrated files start with `# Migrated from <donor>: <path>`. `docs/library-sources.json` records the donor path and its SHA-256 for every migrated file and test.
+1. Put target declarations in `examples/designs/<design>/spec/` and target implementation in the external backend. Derive hardware quantities from declared facts.
+2. A family states required traits. Shared scheduling, dialect, IR and contract code stays independent of optional library passes.
+3. Preserve migration notices, donor paths and digests in [the source record](library-sources.json). Check the [layout tests](../tests/unit/compiler/test_library_layout.py).
 
-`tests/unit/compiler/test_library_layout.py` checks these rules.
+The [catalog](../lib/transformations/catalog.json) binds each ID to a function, checker, proof status, test and applicability conditions. [Mechanism prompts](../lib/prompts/mechanisms/catalog.json) reference those IDs. The CLI reports applicable and refused entries. An agent with the `transformations` grant can query `transformations_list`.
+
+**Author access is narrower than catalog membership.** In a fresh optimized compiler with author-written lowering, the [source filter](../src/merlin/library.py) exposes entries with a `transfer` test across designs, plus their imports. Check current eligibility directly.
+
+```sh
+python - <<'PY'
+from merlin import library
+
+print(len(library.offered()), len(library.catalog()))
+PY
+```
+
+The generated `commands` planner is a reference compiler. Results from tuning that starting point and results from building a compiler from scratch answer different questions. The [study checks](../tests/unit/test_library.py) track which pilots use a generated seed.
 
 ## Scheduling and pass selection
 
-The `schedule.program` operation binds a complete placed MLIR entry to an ordered sequence of host regions and device calls. Each step preserves its SSA inputs and results, including live fan-out and multiple results. Host regions preserve their internal control flow and effects. Device calls materialize results at the host boundary. A backend may retain storage only with a checked realization. See the [program schedule verifier](../src/merlin/compiler/schedule/program.py) and the [native graph binder](../src/merlin/runtime/device_calls.py).
+Optional passes run in [plan order](lowering.md). Target passes run after conversion to their declared dialect. The [program verifier](../src/merlin/compiler/schedule/program.py) preserves host effects, fan-out and every result. The [native binder](../src/merlin/runtime/device_calls.py) checks ordered calls. Device retention needs a physical lifetime proof.
 
-Use `merlin schedule program PLACED --group-candidates` to inspect connected groups. Use `merlin schedule commands COMMANDS --effects` on the source-bound SCF command IR to verify event edges and show each call's engine and declared backing intervals. SCF owns the loop and its carried values. The target supplies the physical effects and completion behavior. Numerical execution and the command trace establish the behavior of the emitted program.
+For independent projections sharing one weight, the [panel strategy](../lib/transformations/target/systolic/shared_operands/shared_rhs.py) keeps a full reduction for a bounded column panel. One counted body handles full panels, then a tail handles the remainder. The C renderer preserves the loop and full tensor strides. Raw accumulator output needs a separate proof before scaled narrowing. If admission fails, the backend can keep its original weight stream.
 
-Add `--physical-storage` with the selected `--design`, `--facts` and `--commands` to check local Stage rows against the bound command effects. The verifier compares read and write intervals derived from constant SSA operands. A constant holding a host register's value is distinct from the register number later chosen by the emitter. The proof reports unknown host configuration and requires separate bank mapping and executed-command evidence. [Executed scheduling examples](../examples/tutorials/05-scheduling-dialect.ipynb)
+| Command | Evidence |
+|---|---|
+| `merlin schedule program PLACED --group-candidates` | Structurally connected groups and live result ports. |
+| `merlin schedule commands COMMANDS --effects` | Verified event edges, engines and storage intervals in counted SCF. |
+| Add `--physical-storage --design SPEC --facts DIR --commands BINDING` | Check local row ranges derived from constant operands. A host constant differs from its eventual register number. Unknown host configuration, bank mapping and executed transfers still need evidence. |
+| `merlin schedule dma INPUT --out OUT --external-buffers-disjoint --host` | Check byte ranges and tagged waits, then lower eligible copies synchronously. Assert disjointness only when known. |
 
-Use `merlin schedule dma INPUT --out OUT --external-buffers-disjoint --host` to check Affine DMA after upstream lowering to SCF and MemRef. Add `--pipeline` to apply Affine's data-transfer pipeline first. The checker derives byte ranges from static memref shapes and follows each tag through start and wait. It refuses overlapping live accesses, unpaired waits, and operations outside its bounded model. The optional eager host lowering runs validated contiguous copies on the CPU. Accelerator emission requires the target's independent physical storage and completion contract.
-
-The same dialect also expresses resource constraints, tiles and lifetimes inside a selected device step. Merlin derives the machine description from the design and available RTL facts. Each family declares which traits and facts it needs. The backend checks the realization against those facts before it emits commands. See [compiler optimization and qualification](compiler-optimization.md) for checks at the binary and session levels.
-
-Mandatory normalization removes equivalent work and binds stored weights to their expected layout. Optional global passes run in the order selected in the shared plan. Target passes run after conversion to their declared dialect level. Pass records name the scheduled transformations and their options. Keep checks for semantic equivalence separate from profitability measurements.
-
-Run `merlin lib transforms examples/designs/gemmini/spec` to list the selectable
-passes, their option types, defaults and minimums, and implementation digests.
-It also reports which schedule families the design's declared traits admit.
-Individual candidates still need checks for the actual operands, resources and
-target implementation. An agent can query the same catalog with the
-`transformations_list` action when granted `transformations` separately.
-
-Pass `--strategies systolic` to view the checked entry points for that
-architecture family. Each entry identifies the callable symbol, required
-arguments, implementation digest and refusal fallback. The catalog reads the
-reviewed module roster and the admission declarations that the compiler uses
-at runtime. It describes which inputs to provide. An individual strategy
-retires storage, proves equivalence or selects a device command only after its
-own checks run on the actual program.
-
-For independent integer projections of the same RHS,
-`schedule_dense_shared_rhs_panels` checks storage for a full reduction
-over a bounded output-column panel. Its counted IR uses one verified body
-for all full panels and a separate tail. A target renderer such as
-`emit_c_function` preserves the loop, so increasing the number of panels
-increases the dynamic trip count while reusing the same emitted body.
-The panel path preserves the full tensor strides and raw accumulator
-outputs. It needs separate scaled-readout support to implement a fused
-narrowing. On refusal, Gemmini keeps its ordinary shared-RHS tile stream.
-
-[Panel schedule and checks](../lib/transformations/target/systolic/shared_operands/shared_rhs.py) · [Counted-loop renderer](../src/merlin/compiler/schedule/kernel_ir/codegen.py)
-
-[Scheduling notebook](../examples/tutorials/05-scheduling-dialect.ipynb) · [Transformation notebook](../examples/tutorials/06-transformations-lib.ipynb) · [Source provenance](library-sources.json)
+[Command and binary verification](compiler-optimization.md) · [Scheduling examples](../examples/tutorials/05-scheduling-dialect.ipynb) · [Transformation examples](../examples/tutorials/06-transformations-lib.ipynb)

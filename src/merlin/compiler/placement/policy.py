@@ -6,8 +6,9 @@ FEATURES = ("direct_convolution", "retain", "row_stack", "column_stack", "batch_
 def validate(policy):
     from . import PlacementError
 
-    if not isinstance(policy, dict) or policy.keys() - {"prefer", "min_products", "max_products", "min_reused_weight_bytes"}:
-        raise PlacementError("fusion policy accepts prefer, min_products, max_products and min_reused_weight_bytes")
+    keys = {"prefer", "min_products", "max_products", "min_reused_weight_bytes", "max_concat_bytes"}
+    if not isinstance(policy, dict) or policy.keys() - keys:
+        raise PlacementError(f"fusion policy accepts {', '.join(sorted(keys))}")
     order = policy.get("prefer", [])
     if not isinstance(order, list) or any(type(mode) is not str or mode not in FEATURES for mode in order):
         raise PlacementError(f"fusion prefer lists modes from {FEATURES}")
@@ -22,6 +23,9 @@ def validate(policy):
     threshold = policy.get("min_reused_weight_bytes", 0)
     if type(threshold) is not int or threshold < 0:
         raise PlacementError("fusion min_reused_weight_bytes is a nonnegative integer")
+    limit = policy.get("max_concat_bytes", 0)
+    if type(limit) is not int or limit < 0:
+        raise PlacementError("fusion max_concat_bytes is a nonnegative integer")
 
 
 def choose(rows, baseline, policy):
@@ -40,6 +44,10 @@ def choose(rows, baseline, policy):
         if not modes:
             continue
         mode = min(modes, key=rank.__getitem__)
+        if "max_concat_bytes" in policy and mode in {"row_stack", "column_stack", "row_batches", "batch_products"}:
+            volume = row["signature"].get("concat_bytes")
+            if volume is None or sum(volume.values()) > policy["max_concat_bytes"]:
+                continue
         if mode == "retain" and row["signature"].get("reused_weight_bytes", 0) < policy.get("min_reused_weight_bytes", 0):
             continue
         if mode == "direct_convolution" or minimum <= len(row["sites"]) <= maximum:

@@ -13,11 +13,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from math import prod
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
     Expr,
-    Kernel,
+    CommandSchedule,
     Loop,
     Ptr,
     Scaled,
@@ -201,7 +201,7 @@ def expand_panel_tile_loads(kernel, *, project, encode_band, max_static_nodes=40
     Unknown non-load calls remain present for the ordinary panel verifier.
     """
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or not callable(project)
         or not callable(encode_band)
@@ -354,7 +354,7 @@ def expand_panel_tile_loads(kernel, *, project, encode_band, max_static_nodes=40
 
 @dataclass(frozen=True)
 class PanelTileLoadResult:
-    kernel: Kernel
+    kernel: CommandSchedule
     original: object
     realization: dict
     checked_kernel_sha256: str

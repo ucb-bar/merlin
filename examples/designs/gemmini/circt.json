@@ -1,5 +1,0 @@
-{
-  "name": "gemmini",
-  "top": "Gemmini",
-  "commands": ["Gemmini:io_cmd_bits_*"]
-}

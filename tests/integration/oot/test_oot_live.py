@@ -6,6 +6,8 @@ Each test is skipped when its tool is missing, so the suite runs anywhere.
 import json
 import shutil
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ from oot_fixtures import make_compiler  # noqa: E402
 from merlin.common.paths import mlir_dir  # noqa: E402
 from merlin.oot.grading import probe  # noqa: E402
 from merlin.oot.repository import layout, scaffold
+from merlin.oot.repository.driver import CompileSandbox, run_command
 
 needs_codex = pytest.mark.skipif(shutil.which("codex") is None, reason="codex CLI not installed")
 MLIR_DIR = str(mlir_dir() or "")
@@ -105,3 +108,15 @@ def test_a_cpp_extension_builds_with_its_base(tmp_path, monkeypatch):
     assert "--convert-input-to-saturn-gemmini-matrix" in help_text  # the extension's pass
     assert "--lower-rvv-vector-to-rvv-isa" in help_text  # the base's pass, linked in
     assert "convert-input-to-saturn-gemmini-matrix is not implemented yet" in result.results[0].detail
+
+
+@needs_codex
+def test_confined_commands_in_one_folder_do_not_fail_each_other(tmp_path):
+    """Codex mounts a placeholder over each protected name the folder lacks, and lists them in its temporary folder."""
+    own = "import os, tempfile; assert tempfile.gettempdir() != os.environ['LAUNCHER']"
+
+    def one(_):
+        return run_command(("{python}", "-c", own), tmp_path, {}, 120, CompileSandbox(denied=()), {"LAUNCHER": tempfile.gettempdir()})
+
+    with ThreadPoolExecutor(16) as pool:
+        assert set(pool.map(one, range(64))) == {""}

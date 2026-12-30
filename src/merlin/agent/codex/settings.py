@@ -42,6 +42,9 @@ class CodexSettings:
     sandbox: str = "workspace-write"
     network: bool = False
     deny_read: tuple[Path, ...] = ()
+    # What the run hands its author outside the workspace, and the folder for its commands' temporary files.
+    read: tuple[Path, ...] = ()
+    temp: Path | None = None
     thread: str = "continue"
     ignore_user_config: bool = False
     config_overrides: tuple[str, ...] = ()

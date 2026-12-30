@@ -32,16 +32,23 @@ def _dispatches(text):
     return dispatches(ir.parse(text))
 
 
+@pytest.mark.parametrize("spec", sorted((ROOT / "examples/designs").glob("*/spec")), ids=lambda p: p.parent.name)
 @pytest.mark.parametrize("fixture", ["int8", "attention-int8", "session-int8", "fp32"])
-def test_every_contraction_a_unit_admits_is_dispatched_and_the_program_is_bit_exact(fixture):
-    for result in lower(FIXTURES / fixture, [GEMMINI]):
+def test_every_contraction_a_unit_admits_is_dispatched_and_the_program_is_bit_exact(spec, fixture):
+    design = load_design(spec)
+    for result in lower(FIXTURES / fixture, [design]):
         assert "merlin_iface" not in result.text
         census = verify(ir.parse(result.text))
         sites = result.placement["sites"]
-        on_unit = [s for s in sites if s["placed"] == "gemmini"]
-        assert census["contractions"].get("gemmini", 0) == len(on_unit)
-        assert all(s["kind"] == "integer" for s in on_unit)
-        assert all(s["placed"] == "host" and s["why"] for s in sites if s["kind"] == "float")
+        on_unit = [s for s in sites if s["placed"] == design.name]
+        assert census["contractions"].get(design.name, 0) == len(on_unit)
+        for site in sites:
+            variants = [v for v in site["alternatives"] if v["unit"] == design.name]
+            if variants:
+                assert site["placed"] == design.name
+                assert site["variant"] in {v["variant"] for v in variants}
+            else:
+                assert site["placed"] == "host" and site["why"]
         assert result.record["check"]["final"]["ok"]
         assert result.record["phases"][0] == "intake" and result.record["phases"][-1] == "check"
 
@@ -78,8 +85,9 @@ def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
     assert all(row["ok"] for row in result.record["check"]["transforms"]) and result.record["check"]["final"]["ok"]
     write([result], tmp_path, plan)
     assert list(result.stages) == [
-        "normalized", "transform-01-layout.propagate", "transform-02-layout.propagate", "transformed"
+        "normalized", "transform-01-layout.propagate", "transform-02-layout.propagate", "transformed", "outlined"
     ]
+    assert (tmp_path / result.name / "outlined.mlir").read_text() == result.stages["outlined"]
     for record in result.record["transforms"]:
         path = tmp_path / result.name / record["stage"]
         assert path.read_text() == result.stages[path.stem]
@@ -95,7 +103,7 @@ def test_transforms_run_in_plan_order_and_are_checked_each(tmp_path):
     assert first["output_sha256"] == second["input_sha256"]
 
 
-def test_scalar_pass_plan_hoists_the_invariant_and_preserves_the_loop_state():
+def test_every_program_gets_scalar_cleanup_without_a_plan():
     from merlin.compiler.frontend.prepare import FrontendProgram
 
     source = """module {
@@ -106,17 +114,19 @@ def test_scalar_pass_plan_hoists_the_invariant_and_preserves_the_loop_state():
         %init = arith.constant 2 : i32
         %sum = scf.for %i = %zero to %upper step %one iter_args(%acc = %init) -> (i32) {
           %factor = arith.addi %value, %init : i32
+          %again = arith.addi %value, %init : i32
+          %unused = arith.muli %again, %again : i32
           %next = arith.muli %acc, %factor : i32
           scf.yield %next : i32
         }
         return %sum : i32
       }
     }"""
-    plan = {"schema": "merlin.plan", "transforms": [{"pass": "scalar.cse"}, {"pass": "scalar.licm"}]}
-    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [], plan)
-    cse, licm = lowered.record["transforms"]
-    assert cse["status"] == "unchanged"
-    assert licm["status"] == "applied" and [row["rule"] for row in licm["witnesses"]] == ["licm"]
+    lowered = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [])
+    cleanup = lowered.record["cleanup"]
+    assert not lowered.record["transforms"] and cleanup["hoist-scalar-invariants"] >= 1
+    assert "licm" in {row["rule"] for row in cleanup["scalar_witnesses"]}
+    assert lowered.text.count('"arith.addi"') == lowered.text.count('"arith.muli"') == 1
     assert lowered.text.index('"arith.addi"') < lowered.text.index('"scf.for"') < lowered.text.index('"arith.muli"')
     for value in (2, 9, 2**31 - 1):
         inputs = [np.array(value, dtype=np.int32)]

@@ -1,0 +1,12 @@
+# One author without helpers.
+experiment: coordination
+start: frozen
+compiler:
+  hardware_control: forbidden
+authors: solo
+configurations:
+  - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
+cpu_budget: 15
+authoring_seconds: 180
+repeats: 1
+output: {version: 3}

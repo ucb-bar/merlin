@@ -1,0 +1,15 @@
+# Compare with el2-rtl-diagnosis to measure dispatch exploration and replay.
+experiment: levels
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - level: 2
+    run: explorer
+    with: [circt, development, lower]
+    feedback: [diagnosis]
+    feedback_level: performance
+cpu_budget: 15
+authoring_seconds: 1800
+repeats: 1
+output: {version: 1}

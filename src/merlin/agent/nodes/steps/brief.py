@@ -41,16 +41,21 @@ A run the stage driver started (:mod:`merlin.agent.stages`) adds its stage secti
 (``config.stage_brief``: the stage goal, the regression gates, the incumbent, the budget, the
 arm's focus) to every brief.
 
-Two additions do not come from the rounds:
+Three additions do not come from the rounds:
 
 - an operator notice: ``<run_dir>/notice.md``, if present, is appended once and
   then moved into the round directory, which records that it was delivered;
 - the ``unused-tools`` feedback treatment (``experiment.feedback``): the granted
-  Merlin tools the author did not call last round. Treatments are independent of the level.
+  Merlin tools the author did not call last round;
+- the ``diagnosis`` treatment: what the timed programs spend their cycles on (:func:`diagnosis_brief`);
+- the ``library`` treatment: the same, with the library passes that relieve it on this design.
+
+Treatments are independent of the level, except that these two need a level that shows cycles.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,8 +64,8 @@ from typing import TYPE_CHECKING, Any
 
 from merlin.agent import prompts
 from merlin.agent.codex.transcript import clip
-from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS, RunConfig
-from merlin.agent.nodes.steps.decide import score
+from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS, Objective, RunConfig
+from merlin.agent.nodes.steps.decide import repeated_failures, score, stagnation
 from merlin.agent.nodes.steps.grade import Check, Verdict
 from merlin.agent.state import RunState
 
@@ -143,14 +148,11 @@ def _verdict_lines(graded, level: str, *, group_failures: bool = False) -> list[
     if names:
         if v.summary:
             lines += ["", "## Grader summary", "", v.summary]
-        failing = v.failing()
-        if failing:
-            lines += ["", f"## Failing checks after round {last.index}", ""]
-            lines += _check_lines(failing, group=group_failures)
+        lines += _diagnostic_lines(v, group=group_failures, index=last.index)
         if regressed:
             lines += ["", "## Regressions", "", "These passed in an earlier round and fail now:", ""]
             lines += [f"- `{name}`" for name in regressed]
-        lines += _advisory_lines(v)
+        lines += _side_lines(v)
     elif regressed:
         n = len(regressed)
         counted = "1 check that passed in an earlier round fails" if n == 1 else f"{n} checks that passed earlier fail"
@@ -190,11 +192,34 @@ def seed_brief(seed: dict, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failure
     else:
         state = "passed" if verdict.passed else "failed"
         grade = f"It {state} {verdict.n_passed}/{len(verdict.checks)} checks."
-        failing = verdict.failing()
-        if failing and _at_least(level, "checks"):
-            grade += "\n\n" + "\n".join(_check_lines(failing, group=group_failures))
+        if _at_least(level, "checks"):
+            failing = _diagnostic_lines(verdict, group=group_failures)
+            grade += "\n".join(["", *([""] if failing else []), *failing, *_side_lines(verdict)])
     text = prompts.render("turns/seed", source=seed["source"], commit=seed["commit"][:12], grade=grade)
     return text + "\n"
+
+
+def _command_feedback(record, objective):
+    """Explain an unscored measurement without forwarding private grader output."""
+    from merlin.verification.command_replay import describe
+
+    verdict = record.verdict_obj
+    if verdict.error or not verdict.passed or not record.audit.get("clean", True):
+        return None
+    for tier in objective.tiers:
+        result = verdict.measured.get(tier, {})
+        if result.get("passed") is not False or result.get("error"):
+            continue
+        profiles = (result.get("metrics") or {}).get("profile_by_program") or {}
+        if not isinstance(profiles, Mapping):
+            continue
+        for profile in profiles.values():
+            row = profile.get("command_mismatch") if isinstance(profile, dict) else None
+            if message := describe(row):
+                return (f"- Round {record.index} failed command replay in `{tier}` at zero-based command "
+                        f"{row['index']}. {message} Compare the checked command IR with the emitted ISA. "
+                        "Apply scheduling changes before ISA selection and verify the emitted order and operands.")
+    return None
 
 
 def objective_brief(state: RunState, config: RunConfig, index: int) -> str | None:
@@ -206,10 +231,14 @@ def objective_brief(state: RunState, config: RunConfig, index: int) -> str | Non
     lines = [
         "## Objective",
         "",
-        f"This run optimizes {metric} as measured by tier `{o.tier}`; higher is better. A round counts only when "
+        f"This run optimizes {metric} as measured by {'the geometric mean of tiers' if o.also else 'tier'} "
+        f"{', '.join(f'`{t}`' for t in (o.tier, *o.also))}; higher is better. A round counts only when "
         "it passes every gating tier. A round that fails one is a regression and does not count, whatever "
         "it measures. Passing does not end the run: the round with the best score is the result.",
     ]
+    if o.metric == "peak_percent":
+        lines += ["", "A program scores the share of the hardware's peak it reaches. One that cannot be timed, or runs over "
+                  "its time limit, scores 0.1%, so making it finish is worth more than tuning a fast one."]
     if o.minimums:
         floors = ", ".join(f"`{tier}` ≥ {value:g}" for tier, value in o.minimums.items())
         lines += ["", f"A scored round also needs these timing floors for {metric}: {floors}."]
@@ -236,6 +265,9 @@ def objective_brief(state: RunState, config: RunConfig, index: int) -> str | Non
         gain = f"{o.min_gain:.0%} over the best" if o.min_gain else "more than the best"
         lines.append(f"- An improvement needs {o.metric} of at least {best[1] + o.min_gain * abs(best[1]):.4g} "
                      f"({gain}).")  # fmt: skip
+    if graded and config.experiment.feedback_level != "verdict" and score(graded[-1], o) is None:
+        if message := _command_feedback(graded[-1], o):
+            lines.append(message)
     if o.target is not None:
         lines.append(f"- The run stops once {o.metric} reaches {o.target:.4g}.")
     lines += _budget_lines(state, config, index)
@@ -259,8 +291,17 @@ def _score_cell(record, objective) -> str:
 
 def _budget_lines(state: RunState, config: RunConfig, index: int) -> list[str]:
     b = config.budget
-    left = max(0, b.max_rounds - index)
-    lines = [f"- Budget left: {left} round{'' if left == 1 else 's'}, this one included."]
+    lines = []
+    if config.early_tuning:
+        lines.append(f"- This turn has at most {b.round_timeout_s:g} s. Submit a coherent compiler change as soon "
+                     "as one device case works. Independent grading overlaps the next turn.")
+        if getattr(config, "concurrent_tuning", False):
+            lines.append("- End the turn to publish the snapshot. The controller starts a performance worker for "
+                         "each family after its first verified public device case. Continue correctness work. "
+                         "Avoid duplicating their tuning.")
+    if b.max_rounds is not None:
+        left = max(0, b.max_rounds - index)
+        lines.append(f"- Budget left: {left} round{'' if left == 1 else 's'}, this one included.")
     if b.plateau_rounds:
         stall = max(1, b.plateau_rounds - state.stalled_rounds)
         lines.append(f"- The run stops after {stall} more round{'' if stall == 1 else 's'} without an improvement.")
@@ -292,6 +333,75 @@ def unused_tools(state: RunState, tools: Mapping[str, tuple[str, ...]]) -> str |
     return f"## Tools you did not use\n\nGranted Merlin tools you did not call last round: {names}.\n"
 
 
+def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Objective | None = None,
+                    ablation: bool = False, passes: bool = False, author: bool = False) -> str | None:
+    """The last timed grade's programs by what their time goes to, with the library ``passes`` that
+    relieve it, or None when no engine that names its units timed a correct program. Before any round is
+    timed, that grade is the seed's. With an ``objective``, only the tiers it scores count: correctness tiers
+    also report cycles, of programs nobody asked to make faster. ``ablation``: the author has the tool that
+    times one pass. ``author``: the run's author writes the lowering, and is named only the offered passes."""
+    from merlin import library
+    from merlin.contracts import load_design
+    from merlin.oot.engines import ToolsMissing, declarations
+    from merlin.oot.repository.hooks import used_entries
+
+    verdicts = [r.verdict_obj for r in reversed(state.rounds) if not r.pending]
+    if (state.seed or {}).get("verdict"):
+        verdicts.append(Verdict.from_dict(state.seed["verdict"]))
+    scored = None if objective is None else set(objective.tiers)
+    timed = next((found for v in verdicts
+                  if (found := [m for m in _measures(v) if scored is None or m.tier in scored])), [])
+    spec = load_design(design)
+    groups: dict[str, dict] = {}
+    engines = []
+    for m in timed:
+        try:
+            units = declarations.option(declarations.sims_dir(spec.name), m.metrics.get("engine")).run.get("units")
+        except (ToolsMissing, ValueError, OSError):
+            continue
+        cycles, profiles = m.metrics.get("cycles_by_program") or {}, m.metrics.get("profile_by_program") or {}
+        for program, count in cycles.items():
+            busy = (profiles.get(program) or {}).get("busy_cycles")
+            if not units or not busy or not count:
+                continue
+            work, unit, share = library.diagnose(busy, count, units)
+            if work is not None:
+                group = groups.setdefault(work, {"cycles": 0, "programs": {}})
+                group["cycles"] += count
+                group["programs"].setdefault(program, (count, unit, share))
+                engines.append(m.label)
+    if not groups:
+        return None
+    used = used_entries(repo)
+    lines = ["## What the slowest programs spend their time on", "", f"From {', '.join(dict.fromkeys(engines))}."
+             + (" The passes are candidates to test, not known gains." if passes else "")]
+    for work, group in sorted(groups.items(), key=lambda item: -item[1]["cycles"])[:2]:
+        name, (count, unit, share) = max(group["programs"].items(), key=lambda item: item[1][0])
+        more = f" and {len(group['programs']) - 1} more" if len(group["programs"]) > 1 else ""
+        spent = (f"even the busiest unit, `{unit}`, is busy {share:.0%} of the time, so overlapping the units can save "
+                 "more than relieving any one of them"
+                 if work == "waiting" else f"`{unit}` ({work}) is busy {share:.0%} of the time")
+        lines += ["", f"### {work.capitalize()}: `{name}`{more}", "", f"In `{name}` ({count:,.0f} cycles) {spent}."]
+        if not passes:
+            continue
+        lines.append("")
+        found = library.suggest(spec, work, used=used, entries=library.offered() if author else None)
+        for row in found["applicable"][:library.SUGGESTED]:
+            how = "" if row["family"] == "global" else f" Call `{row['call']}`."
+            lines.append(f"- `{row['id']}` ({row['proof']}): {row['when']}{how}")
+        hidden = len(found["applicable"]) - library.SUGGESTED
+        if hidden > 0:
+            lines.append(f"- {hidden} more in `lib/transformations/catalog.json` with `{work}` under `relieves`.")
+        lines += [f"- Not available: `{row['id']}` {row['refusal']}." for row in found["unknown"]]
+        if not found["applicable"]:
+            lines.append("- The library has no other pass for this on this design; write your own.")
+    if passes:
+        lines += ["", "Add one pass at a time and " + (
+            "test it with `oot_compare(without=\"<pass name>\")`, which times your compiler with and without it. "
+            "Keep it only when the decision is `keep`." if ablation else "time your compiler with and without it.")]
+    return "\n".join(lines) + "\n"
+
+
 def take_notice(run_dir: Path, round_dir: Path) -> str | None:
     """Move ``<run_dir>/notice.md`` into the round directory and return the round's notice section.
 
@@ -311,17 +421,56 @@ def take_notice(run_dir: Path, round_dir: Path) -> str | None:
     return f"## Note from the operator\n\n{kept.read_text().strip()}\n"
 
 
+def _unavailable(check) -> str | None:
+    detail = check.detail or ""
+    if "bwrap: Can't bind mount" in detail:
+        return "sandbox"
+    if detail.startswith("not run:"):
+        return "skipped"
+    return None
+
+
+def _diagnostic_lines(verdict, *, group: bool, index: int | None = None) -> list[str]:
+    """Give failed checks a separate display budget. Keep every grade unchanged."""
+    failures, skipped, sandbox = [], [], []
+    buckets = {None: failures, "skipped": skipped, "sandbox": sandbox}
+    for check in verdict.failing():
+        buckets[_unavailable(check)].append(check)
+    lines = []
+    if failures:
+        if index is not None:
+            lines += ["", f"## Failing checks after round {index}", ""]
+        lines += _check_lines(failures, group=group)
+    if sandbox:
+        lines += ["", "## Sandbox launch failures", "",
+                  "A bind mount failed before compilation. These checks need a new grade.", ""]
+        lines += [f"- `{check.name}`" for check in sandbox[:MAX_FAILURES]]
+    if skipped:
+        lines += ["", "## Checks not run", ""]
+        lines += _check_lines(skipped, group=True)
+    return lines
+
+
 def _check_lines(failing, *, group: bool = False) -> list[str]:
     groups = {}
     for check in failing:
         key = (check.name.partition("/")[0], check.detail) if group and check.detail else (check.name, "")
         groups.setdefault(key, []).append(check)
+    ordered = list(groups.values())
+    if len(ordered) > MAX_FAILURES:
+        # Give each failing tier a turn before repeating diagnostics from the same tier.
+        from itertools import zip_longest
+
+        tiers = {}
+        for checks in ordered:
+            tiers.setdefault(checks[0].name.partition("/")[0], []).append(checks)
+        ordered = [checks for layer in zip_longest(*tiers.values()) for checks in layer if checks]
     lines = []
-    for checks in list(groups.values())[:MAX_FAILURES]:
+    for checks in ordered[:MAX_FAILURES]:
         first, *rest = checks
         entry = f"- `{first.name}`" + (f": {clip(first.detail, DETAIL_CAP)}" if first.detail else "")
         lines.append(entry + (f" ({len(rest)} more with this diagnostic)" if rest else ""))
-    remaining = sum(len(checks) for checks in list(groups.values())[MAX_FAILURES:])
+    remaining = sum(len(checks) for checks in ordered[MAX_FAILURES:])
     if remaining:
         lines.append(f"- ... and {remaining} more")
     return lines
@@ -332,29 +481,32 @@ def _regressions(graded) -> list[str]:
     if len(graded) < 2:
         return []
     ever_passed = {c.name for r in graded[:-1] for c in r.verdict_obj.checks if c.passed}
-    return [c.name for c in graded[-1].verdict_obj.failing() if c.name in ever_passed]
+    return [c.name for c in graded[-1].verdict_obj.failing() if c.name in ever_passed and not _unavailable(c)]
 
 
-# ---- advisory tiers ------------------------------------------------------------------------
+# ---- tiers outside the ladder ------------------------------------------------------------------------
 
 
-def _advisory_lines(v: Verdict) -> list[str]:
-    if not v.advisory:
-        return []
-    lines = [
-        "", "## Advisory tiers (do not gate)", "",
-        "These run every round after the grading ladder. They never decide whether a round passes, "
-        "its score, or when the run stops.", "",
-    ]  # fmt: skip
-    for name, data in v.advisory.items():
-        a = Verdict.from_dict(data)
-        if a.error:
-            lines.append(f"- `{name}`: could not be computed (grader error); it does not affect the run.")
-            continue
-        count = f"{a.n_passed}/{len(a.checks)} checks pass" if a.checks else ("passed" if a.passed else "failed")
-        lines.append(f"- `{name}`: {count}" + (f". {clip(a.summary, DETAIL_CAP)}" if a.summary else ""))
-        failing = [Check(f"{name}/{c.name}", c.passed, c.detail) for c in a.failing()]
-        lines += ["  " + line for line in _check_lines(failing)]
+def _side_lines(v: Verdict) -> list[str]:
+    """What the tiers outside the ladder found: they never gate, but a failed measurement has no score."""
+    lines = []
+    for title, note, tiers in (
+        ("Measured tiers", "These run once every gate passes. A failing check here leaves the round without that "
+         "tier's score.", v.measured),
+        ("Advisory tiers (do not gate)", "These run every round after the grading ladder. They never decide whether "
+         "a round passes, its score, or when the run stops.", v.advisory),
+    ):  # fmt: skip
+        if tiers:
+            lines += ["", f"## {title}", "", note, ""]
+        for name, data in tiers.items():
+            a = Verdict.from_dict(data)
+            if a.error:
+                lines.append(f"- `{name}`: could not be computed (grader error); it does not affect the run.")
+                continue
+            count = f"{a.n_passed}/{len(a.checks)} checks pass" if a.checks else ("passed" if a.passed else "failed")
+            lines.append(f"- `{name}`: {count}" + (f". {clip(a.summary, DETAIL_CAP)}" if a.summary else ""))
+            failing = [Check(f"{name}/{c.name}", c.passed, c.detail) for c in a.failing()]
+            lines += ["  " + line for line in _check_lines(failing)]
     return lines
 
 
@@ -463,7 +615,9 @@ def _performance_lines(graded) -> list[str]:
     for m in measures:
         lines += ["", f"### {m.name}", ""]
         by_program = m.metrics.get("cycles_by_program") or {}
-        if m.cycles is None:
+        if m.cycles is None and (m.metrics.get("untimed") or m.metrics.get("lost_timing")):
+            lines.append(f"- no complete cycle estimate ({m.label})")
+        elif m.cycles is None:
             lines.append(f"- no correct program, so no cycles ({m.label})")
         else:
             n = len(by_program)
@@ -475,28 +629,44 @@ def _performance_lines(graded) -> list[str]:
             base = f"; baseline geomean {baseline:,.0f} cycles" if isinstance(baseline, (int, float)) else ""
             lines.append(f"- speedup over the baseline: {speedup:.3g}x geomean (same engine{base})")
         if by_program:
-            speedups = m.metrics.get("speedup_by_program") or {}
-            shown = [
-                f"`{p}` {c:,.0f}" + (f" ({speedups[p]:.3g}x)" if isinstance(speedups.get(p), (int, float)) else "")
-                for p, c in list(by_program.items())[:MAX_PROGRAMS]
-                if isinstance(c, (int, float))
-            ]
+            speedups, shares = (m.metrics.get(f"{name}_by_program") or {} for name in ("speedup", "peak_percent"))
+            ordered = list(by_program.items())
+            if len(ordered) > MAX_PROGRAMS:
+                ordered.sort(key=lambda item: (speedups.get(item[0], float("inf")), -(item[1] or 0)))
+            notes = {p: ", ".join([*([f"{speedups[p]:.3g}x"] if isinstance(speedups.get(p), (int, float)) else []),
+                                   *([f"{shares[p]:.3g}% of peak"] if p in shares else [])]) for p, _ in ordered}
+            shown = [f"`{p}` {c:,.0f}" + (f" ({notes[p]})" if notes[p] else "")
+                     for p, c in ordered[:MAX_PROGRAMS] if isinstance(c, (int, float))]
             more = f"; ... and {len(by_program) - MAX_PROGRAMS} more" if len(by_program) > MAX_PROGRAMS else ""
             lines.append(f"- per program (cycles): {'; '.join(shown)}{more}")
-        lines += _untimed_lines(m.metrics)
+            if shares:
+                lines.append("- share of peak: the cycles the program's multiplications take on a matrix unit that "
+                             "never waits, over the cycles measured")
+        lines += timing_gaps(m.metrics)
     return lines
 
 
-def _untimed_lines(metrics: dict[str, Any]) -> list[str]:
-    """The correct programs the engine gave no cycle estimate: out of the geomean and speedup, not failed."""
+def timing_gaps(metrics: dict[str, Any], tier: str = "") -> list[str]:
+    """Keep numerical correctness separate from missing evidence for a paired speedup."""
+    prefix = f"- `{tier}` " if tier else "- "
+    lines = []
     untimed = metrics.get("untimed")
-    if not isinstance(untimed, list) or not untimed:
-        return []
-    shown = ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
-    more = f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else ""
-    return [f"- no cycle estimate for {len(untimed)} correct program(s): {shown}{more}. The engine could not time "
-            "them (for example code it does not model), so they count as correct but are left out of the geomean "
-            "and the speedup, which covers only the programs both versions were timed on."]
+    if isinstance(untimed, list) and untimed:
+        shown = ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
+        more = f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else ""
+        lines.append(f"{prefix}no cycle estimate for {len(untimed)} correct program(s): {shown}{more}. "
+                     "The engine could not time them. Their outputs still passed.")
+        profiles = metrics.get("profile_by_program") or {}
+        if any((profiles.get(name) or {}).get("timing_refusal") == "write_epoch_shared_cache"
+               for name in untimed):
+            lines.append(f"{prefix}shared-cache service during outstanding writes is outside the timing model. "
+                         "Inspect store ranges, host layout conversions and completion on a public witness. "
+                         "Check small RTL before changing synchronization.")
+    lost = metrics.get("lost_timing")
+    if isinstance(lost, list) and lost:
+        lines.append(f"{prefix}paired speedup unavailable. Restore {len(lost)} missing baseline pair(s) "
+                     "before comparing schedules.")
+    return lines
 
 
 def _previous(graded, m: Measure) -> list[str]:
@@ -529,7 +699,27 @@ def _profile_lines(index: int, v: Verdict) -> list[str]:
         body += ["", f"### {m.name} ({m.label})", ""] if body else [f"### {m.name} ({m.label})", ""]
         for program, profile in list(profiles.items())[:MAX_PROFILE_PROGRAMS]:
             note = "" if program in correct else " (output not correct)"
-            body.append(clip(f"- `{program}`{note}: {_value(profile)}", PROFILE_LINE_CAP))
+            activity = profile.get("activity") or {}
+            if activity:
+                roof = activity.get("roofline") or {}
+                service = activity.get("service") or roof
+                from merlin.oot.engines.drivers.service import host_pressure
+
+                detail = {
+                    "cycles": activity.get("cycles"),
+                    "missing": activity.get("missing"),
+                    "target MAC/cycle": activity.get("macs_per_cycle"),
+                    "DRAM MAC/B": activity.get("intensity_macs_per_byte", {}).get("dram"),
+                    "roof": {"fraction": service.get("fraction", roof.get("attainment")), "limit": service.get("limit", roof.get("limiting_service")), "memory/compute": service.get("memory_to_compute")},
+                    "host": {"instructions": activity.get("host_instructions"),
+                             **host_pressure(activity, service),
+                             "issue fraction": activity.get("resources", {}).get("cpu.issue", {}).get("active_fraction")},
+                    "static integer work": activity.get("static_integer_work"),
+                    "placement": activity.get("placement"),
+                }
+            else:
+                detail = profile
+            body.append(clip(f"- `{program}`{note}: {_value(detail)}", PROFILE_LINE_CAP))
         if len(profiles) > MAX_PROFILE_PROGRAMS:
             body.append(f"- ... and {len(profiles) - MAX_PROFILE_PROGRAMS} more programs")
     return lines + clip("\n".join(body), PROFILE_CAP).splitlines()
@@ -557,6 +747,21 @@ def _value(value: Any) -> str:
     return str(value)
 
 
+def provisional(round_dir: Path, digest: str) -> list[dict]:
+    """Read only completed, timed case rows from this snapshot, expensive cases first."""
+    rows = []
+    for path in (round_dir / "progress").glob("*.json"):
+        try:
+            row = json.loads(path.read_text())
+            if (isinstance(row, dict) and row.get("digest") == digest
+                    and type(row.get("cycles")) is int and row["cycles"] > 0
+                    and all(isinstance(row.get(k), str) for k in ("tier", "engine", "program"))):
+                rows.append({k: row[k] for k in ("tier", "engine", "program", "cycles")})
+        except (OSError, ValueError):
+            continue
+    return sorted(rows, key=lambda r: (-r["cycles"], r["tier"], r["program"]))[:MAX_PROGRAMS]
+
+
 @dataclass(frozen=True)
 class Brief:
     """Rebuild the feedback brief from the recorded rounds and keep a copy in the round directory."""
@@ -572,11 +777,43 @@ class Brief:
                        group_failures=ctx.config.grading.group_failures)]
         parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
         parts.append(ctx.config.stage_brief)
+        if ctx.config.budget.stagnation_rounds:
+            settled = ctx.state.rounds[:ctx.state.decided]
+            blocked, identical = stagnation(settled)
+            repeated = repeated_failures(settled) if ctx.config.early_tuning else 0
+            if max(blocked, identical, repeated) >= 2:
+                parts.append(
+                    f"## Change strategy\n{blocked} consecutive blocked decisions, {identical} identical "
+                    f"snapshots and {repeated} rounds with the same failing checks. "
+                    "Preserve the strongest compiler. State a new hypothesis, "
+                    "test it on a public counterexample and inspect the failing dataflow. "
+                    "If the evidence contradicts the grader, report the discrepancy. Avoid repeating the same edit."
+                )
+                if "oot" in ctx.merlin_tools:
+                    parts.append("Use oot_offload for observable counts, MLIR, host dataflow and executed commands. "
+                                 "Use oot_run for numerical failures on public inputs.")
+        if ctx.config.early_tuning and _at_least(ctx.config.experiment.feedback_level, "performance"):
+            for record in reversed(ctx.state.rounds):
+                if record.pending and record.digest:
+                    rows = provisional(ctx.run_dir / "rounds" / f"{record.index:03d}", record.digest)
+                    if rows:
+                        parts.append(f"## Round {record.index} · provisional passing cases, other gates pending")
+                        parts.extend(f"- {r['tier']}/{r['program']} · {r['cycles']} estimated cycles on {r['engine']}"
+                                     for r in rows)
+                        break
+        if "cca-brief" in ctx.config.experiment.feedback and ctx.config.objective:
+            from merlin.agent.nodes.steps.cca import automatic
+
+            parts.append(automatic(ctx))
         feedback = ctx.run_dir / TEAM_FEEDBACK
         if ctx.config.prioritize_checks and feedback.is_file():
             parts.append("## Team integration\n\n" + feedback.read_text().strip())
         if "unused-tools" in ctx.config.experiment.feedback:
             parts.append(unused_tools(ctx.state, ctx.merlin_tools))
+        if treatments := {"diagnosis", "library"} & set(ctx.config.experiment.feedback):
+            parts.append(diagnosis_brief(ctx.state, ctx.config.inputs[ctx.config.oot.design_input], ctx.config.workspace,
+                                         objective=ctx.config.objective, ablation="ablation" in ctx.merlin_tools,
+                                         passes="library" in treatments, author=ctx.config.oot.author_lowering))
         parts.append(take_notice(ctx.run_dir, ctx.round_dir))
         ctx.brief = "\n".join(p for p in parts if p) or None
         if ctx.brief:

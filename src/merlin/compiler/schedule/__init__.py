@@ -1,7 +1,8 @@
-"""The scheduling core: the kernel IR, the machine a schedule is written against, and block schedules.
+"""Program placement evidence, target-derived resources and local command planning.
 
-- :mod:`.kernel_ir` -- kernels, Exo-style primitives with their obligations, checks, cost and codegen.
-- :mod:`.derive` -- a :class:`~.kernel_ir.machine.Machine` from a design description and RTL facts.
+- :mod:`.program` -- the source-bound host/device program graph.
+- :mod:`.commands` -- counted scheduling and symbolic checks within a dispatch.
+- :mod:`.derive` -- a :class:`~.machine.Machine` from a design description and RTL facts.
 - :mod:`.nests` and :mod:`.blocks` -- the block schedule over a square array with operand and
   accumulator rows. These modules import nothing from Merlin so a backend may vendor them
   (:func:`.standalone.block_schedule_source`).
@@ -54,7 +55,7 @@ from merlin.compiler.schedule.derive import DecodeDisagreement, from_design, loa
 
 # Adapted from merlin-refactored@2451b8134: src/merlin/compiler/schedule/__init__.py (geometry_from_machine)
 def geometry_from_machine(machine: Any) -> Geometry:
-    """Project a :class:`~merlin.compiler.schedule.kernel_ir.machine.Machine` onto :class:`Geometry`, or refuse.
+    """Project a :class:`~merlin.compiler.schedule.machine.Machine` onto :class:`Geometry`, or refuse.
 
     The projection is lossy and one way, so the vendorable block schedule never depends on the
     machine model. It drops ports, arbiters, sharing, units, the thread hierarchy, per-instruction

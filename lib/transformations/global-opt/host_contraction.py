@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 
 from xdsl.dialects import arith, builtin, math, scf, tensor
-from xdsl.dialects.linalg.ops import GenericOp, IndexOp, YieldOp
-from xdsl.ir import Block, Operation, SSAValue
-from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr
+from xdsl.dialects.linalg.attrs import IteratorType, IteratorTypeAttr
+from xdsl.dialects.linalg.ops import GenericOp, IndexOp, MatmulOp, YieldOp
+from xdsl.ir import Block, Operation, Region, SSAValue
+from xdsl.ir.affine import AffineConstantExpr, AffineDimExpr, AffineMap
 from xdsl.rewriter import Rewriter
 from xdsl.traits import Pure
 
@@ -16,12 +17,68 @@ class _Contraction:
     reduction: scf.ForOp
     shared: tensor.ExtractOp
     lane_load: tensor.ExtractOp
-    fma: math.FmaOp
+    updates: tuple[Operation, ...]
     index_ops: tuple[IndexOp, ...]
     constants: tuple[arith.ConstantOp, ...]
     epilogue: tuple[Operation, ...]
     yield_op: YieldOp
     extents: tuple[int, ...]
+
+
+def _strict_dot(ops, lhs, rhs, accum) -> bool:
+    if accum.type not in (builtin.f32, builtin.f64) or lhs.type != accum.type or rhs.type != accum.type:
+        return False
+    if len(ops) == 1 and isinstance(ops[0], math.FmaOp):
+        return not ops[0].fastmath.data and tuple(ops[0].operands) == (lhs, rhs, accum)
+    if len(ops) == 2 and isinstance(ops[0], arith.MulfOp) and isinstance(ops[1], arith.AddfOp):
+        mul, add = ops
+        return (not mul.fastmath.data and not add.fastmath.data and tuple(mul.operands) == (lhs, rhs)
+                and tuple(add.operands) == (mul.result, accum))
+    return False
+
+
+def _expose_matmul(op: MatmulOp | GenericOp, lanes: int) -> None:
+    """Make a canonical M,N,K dot's original multiply and add visible to lane blocking."""
+    if len(op.inputs) != 2 or len(op.outputs) != 1 or len(op.results) != 1 or not all(
+            isinstance(arg.type, builtin.TensorType) and len(arg.type.get_shape()) == 2 for arg in op.operands):
+        return
+    if isinstance(op, GenericOp) and (op.library_call or tuple(it.data for it in op.iterator_types)
+                                     != (IteratorType.PARALLEL, IteratorType.PARALLEL, IteratorType.REDUCTION)):
+        return
+    a, b, seed = op.operands
+    m, k = a.type.get_shape()
+    n = b.type.get_shape()[1]
+    if (min(m, k) <= 0 or n < lanes or b.type.get_shape()[0] != k or seed.type.get_shape() != (m, n)
+            or tuple(attr.data for attr in op.indexing_maps) != (
+                AffineMap.from_callable(lambda i, j, r: (i, r)),
+                AffineMap.from_callable(lambda i, j, r: (r, j)),
+                AffineMap.from_callable(lambda i, j, r: (i, j)))):
+        return
+    body = op.body.block
+    *steps, end = body.ops
+    if (not _strict_dot(steps, *body.args) or not isinstance(end, YieldOp)
+            or tuple(end.operands) != (steps[-1].results[0],)):
+        return
+    element = seed.type.element_type
+    outer = Block(arg_types=[element])
+    i, j = IndexOp(0), IndexOp(1)
+    outer.add_ops([i, j])
+    bounds = [_constant(outer, value) for value in (0, k, 1)]
+    inner = Block(arg_types=[builtin.IndexType(), element])
+    r, acc = inner.args
+    left = tensor.ExtractOp(a, [i.result, r], element)
+    right = tensor.ExtractOp(b, [r, j.result], element)
+    inner.add_ops([left, right])
+    mapper = dict(zip(body.args, (left.result, right.result, acc), strict=True))
+    for step in steps:
+        inner.add_op(step.clone(value_mapper=mapper))
+    inner.add_op(scf.YieldOp(mapper[end.operands[0]]))
+    loop = scf.ForOp(*bounds, [outer.args[0]], inner)
+    outer.add_ops([loop, YieldOp(loop.res[0])])
+    replacement = GenericOp([], [seed], Region(outer), [builtin.AffineMapAttr(AffineMap.identity(2))],
+                            [IteratorTypeAttr(IteratorType.PARALLEL)] * 2, [seed.type])
+    replacement.attributes.update(op.attributes)
+    Rewriter.replace_op(op, replacement)
 
 
 def _match(op: GenericOp) -> _Contraction | None:
@@ -37,7 +94,7 @@ def _match(op: GenericOp) -> _Contraction | None:
             or len(op.iterator_types) != len(shape)
             or not all(isinstance(expr, AffineDimExpr) for expr in output.results)
             or any(mapping.num_symbols or mapping.num_dims != len(shape) for mapping in maps)
-            or any(not isinstance(expr, (AffineConstantExpr, AffineDimExpr))
+            or any(not isinstance(expr, (AffineConstantExpr, AffineDimExpr, AffineMap))
                    for mapping in maps for expr in mapping.results)):
         return None
     if any(len(operand.type.get_shape()) != len(mapping.results)
@@ -68,14 +125,13 @@ def _match(op: GenericOp) -> _Contraction | None:
     if not lane_indices:
         return None
     reductions = tuple(loop.body.block.ops)
-    if len(reductions) != 4:
+    if len(reductions) not in (4, 5):
         return None
-    lhs, rhs, fma, finish = reductions
+    lhs, rhs, *updates, finish = reductions
     k, accum = loop.body.block.args
     if (not isinstance(lhs, tensor.ExtractOp) or not isinstance(rhs, tensor.ExtractOp)
-            or not isinstance(fma, math.FmaOp) or fma.fastmath.data or fma.result.type not in (builtin.f32, builtin.f64)
-            or (fma.a, fma.b, fma.c) != (lhs.result, rhs.result, accum)
-            or not isinstance(finish, scf.YieldOp) or tuple(finish.arguments) != (fma.result,)
+            or not _strict_dot(updates, lhs.result, rhs.result, accum)
+            or not isinstance(finish, scf.YieldOp) or tuple(finish.arguments) != (updates[-1].results[0],)
             or any(tuple(load.indices).count(k) != 1 for load in (lhs, rhs))
             or any(bound in lane_indices or bound in op.body.block.args for bound in (loop.lb, loop.ub, loop.step))):
         return None
@@ -87,7 +143,7 @@ def _match(op: GenericOp) -> _Contraction | None:
             or lane_indices.intersection(varying.indices[:-1])):
         return None
     # Iterate output coordinates in storage order, even for a permuted iteration map.
-    return _Contraction(op, loop, invariant, varying, fma, index_ops, constants, epilogue, body[-1], shape)
+    return _Contraction(op, loop, invariant, varying, tuple(updates), index_ops, constants, epilogue, body[-1], shape)
 
 
 def _index_literal(value: SSAValue) -> int | None:
@@ -160,9 +216,9 @@ def _emit_group(block: Block, match: _Contraction, result, positions) -> SSAValu
     for mapper, accumulator in zip(mappers, inner.args[1:], strict=True):
         mapper = mapper | {old_k: inner.args[0], old_acc: accumulator, match.shared.result: shared.results[0]}
         inner.add_op(match.lane_load.clone(value_mapper=mapper))
-        fma = match.fma.clone(value_mapper=mapper)
-        inner.add_op(fma)
-        updates.append(fma.results[0])
+        for op in match.updates:
+            inner.add_op(op.clone(value_mapper=mapper))
+        updates.append(mapper[match.updates[-1].results[0]])
     inner.add_op(scf.YieldOp(*updates))
     bounds = [mappers[0].get(value, value) for value in (reduction.lb, reduction.ub, reduction.step)]
     loop = scf.ForOp(*bounds, initials, inner)
@@ -213,11 +269,14 @@ def _block(match: _Contraction, lanes: int):
 
 
 def block_host_contractions(function, *, lanes: int) -> int:
-    """Use scalar output blocking while preserving each result's original FMA order."""
+    """Use scalar output blocking while preserving each result's reduction order and rounding."""
     if type(lanes) is not int or not 1 <= lanes <= 8:
         raise ValueError("host contraction lanes must be an integer from 1 to 8")
     if lanes == 1:
         return 0
+    for op in tuple(function.body.block.ops):
+        if isinstance(op, (MatmulOp, GenericOp)):
+            _expose_matmul(op, lanes)
     sites = [match for op in function.body.block.ops if isinstance(op, GenericOp)
              and (match := _match(op)) is not None and match.extents[-1] >= lanes]
     for match in sites:

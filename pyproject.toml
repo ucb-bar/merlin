@@ -15,6 +15,7 @@ requires-python = ">=3.11"
 dependencies = ["xdsl==0.80.0", "numpy>=1.26", "pyyaml>=6"]
 
 [project.optional-dependencies]
+spec = ["mypy>=1.15", "ruff>=0.11"]
 float-reference = ["ml-dtypes>=0.5"]
 test = ["pytest>=8", "z3-solver"]
 
@@ -26,6 +27,7 @@ merlin = "src/merlin"
 "merlin._optimization_prompts" = "lib/prompts"
 
 [tool.pytest.ini_options]
+addopts = "--strict-config --strict-markers"
 pythonpath = ["."]
 testpaths = ["tests"]
 
@@ -33,5 +35,6 @@ testpaths = ["tests"]
 "merlin.runtime" = ["memref_copy.c", "rv64_libc.c", "rv64_session.ld"]
 "merlin.compiler.discovery" = ["proofs/*.lean", "proofs/*.smt2"]
 "merlin.agent.prompts" = ["**/*.md"]
+"merlin.agent.experiments" = ["defaults/*.yaml"]
 "merlin._optimization_prompts" = ["**/*.md", "**/*.json"]
 "merlin.oot.engines" = ["pins/*.json"]

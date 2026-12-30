@@ -130,6 +130,7 @@ def test_scaffold_admits_only_selected_legal_tile_mappings(tmp_path):
     report = layout.check(repo, design=design)
     assert report.ok, report.findings
     assert report.manifest.tile_mappings == ("projection",)
+    assert report.manifest.accepts == ("dispatch_tile",)
     importer = (repo / "conversion/input_to_tile/__init__.py").read_text()
     assert "projection" in importer and "matmul_fp6_lut" not in importer
     assert "matmul_fp6_lut" in (repo / "dialect/tile/tile.py").read_text()
@@ -161,6 +162,18 @@ def test_the_probe_catches_shortcuts(tmp_path, cheat, message):
     result = probe.probe(make_compiler(tmp_path / "r", cheat=cheat), count=3, seed=2)
     assert not result.passed
     assert all(message in r.detail for r in result.results), [r.detail for r in result.results]
+
+
+def test_probe_ignores_cosmetic_differences_in_fixed_output(tmp_path):
+    (tmp_path / "compile.json").write_text('{"stages": [{"ir": "final.mlir"}]}')
+
+    def digest(name, value):
+        (tmp_path / "final.mlir").write_text(
+            f'// {name}\nmodule {{ %{name} = arith.constant {value} : i32 loc("{name}":1:1) }}'
+        )
+        return probe._final_digest(tmp_path, 10)
+
+    assert digest("first", 1) == digest("other", 1) != digest("other", 2)
 
 
 def test_the_probe_needs_a_compile_record(tmp_path):

@@ -11,7 +11,7 @@ from xdsl.dialects.builtin import ModuleOp
 
 from merlin.compiler.target.systolic.panels.construction import DRAIN
 from merlin.compiler.target.systolic.panels.readouts import batch_dense_panel_readouts
-from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter
 
 
 def test_checked_batched_effects_and_full_drains_have_separate_emitters():
@@ -45,11 +45,13 @@ def test_checked_batched_effects_and_full_drains_have_separate_emitters():
 def test_missing_completion_or_changed_checked_program_refuses_before_emission():
     *_, result = checked()
     calls = []
-    with raises(ValueError, contains="full epoch completion callbacks"):
-        result.emit_index_program(None, lambda *_: calls.append("issue"), complete_epoch=None, tensors=None)
+    builder, tensors, _ = pointer_entry(result.kernel)
+    control = FnBuilderIndexAdapter(builder)
+    with raises(ValueError, contains="completion callback"):
+        result.emit_index_program(control, lambda *_: calls.append("issue"), complete_epoch=None, tensors=tensors)
     corrupted = replace(result, kernel=replace(result.kernel, body=()))
     with raises(ValueError, contains="checked emitted program"):
         corrupted.emit_index_program(
-            None, lambda *_: calls.append("issue"), complete_epoch=lambda: calls.append("drain"), tensors=None
+            control, lambda *_: calls.append("issue"), complete_epoch=lambda: calls.append("drain"), tensors=tensors
         )
     assert not calls

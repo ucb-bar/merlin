@@ -42,6 +42,8 @@ def test_identifies_expert_reuse_with_different_host_and_local_addresses():
     assert result["opportunities"][0]["candidate_loads"] == [0, 3]
     assert result["opportunities"][0]["expert_loads"] == [0]
     assert result["opportunities"][0]["logical_ranges"] == (("weight", 0, 16),)
+    assert result["contract_comparison"] == "unestablished"
+    assert result["opportunities"][0]["status"] == "hypothesis"
     assert result["candidate"]["observations"][0]["evidence"][0]["source"] == "example.S:1"
     assert compare(_candidate(), {**expert, "target": {"spec": {"sha256": "other"}}})["opportunities"] == []
     expert["status"]["truncated"] = True
@@ -80,6 +82,43 @@ def test_proposal_requires_named_buffer_identity():
     assert hint["candidate_kind"] == "repeated_copy"
     expert["target"]["effect_identity"]["facts_sha256"] = "different"
     assert compare(_candidate(), expert)["compiler_hints"] == []
+
+
+def test_effect_profile_counts_atlas_style_local_invalidation_only_as_local():
+    transfer = _event(0, load=True)
+    transfer["reads"] = {"ranges": [[128, 144]]}
+    transfer["memory"] = {"ranges": [[8, 24]]}  # Scalar VMEM invalidation on DMA load.
+    store = _event(1, read=True)
+    store["memory"] = {"ranges": [[128, 144]]}
+    store["effects"]["host_writes"] = {"ranges": [[128, 144]]}
+    result = analyze(_lift([transfer, store]))["effect_profile"]["host_footprints"]
+    read = result["read"]["by_buffer"]["weight"]
+    assert read == result["write"]["by_buffer"]["weight"]
+    assert (read["requests"], read["footprint_bytes"], read["unique_bytes"], read["repeated_footprint_bytes"]) == (
+        1, 16, 16, 0,
+    )
+    assert result["write"]["unattributed_bytes"] == 0
+
+
+def test_operand_refetch_uses_equal_typed_workloads_and_logical_coverage():
+    contract = {"operation": "matmul", "tensors": [
+        {"name": "weight", "shape": [4, 4], "dtype": "i8", "access": "read"},
+        {"name": "rhs", "shape": [4, 4], "dtype": "i8", "access": "read"},
+        {"name": "output", "shape": [4, 4], "dtype": "i32", "access": "write"},
+    ], "readout": "full"}
+    loads = [_event(0, load=True), _event(1, load=True)]
+    for event in loads:
+        event["reads"] = {"ranges": [[128, 144]]}
+    candidate = analyze(_lift(loads)) | {"compiler": {"contract": contract}}
+    expert = analyze(_lift(loads[:1])) | {"catalog_contract": contract}
+    gap, = compare_observations(candidate, expert)["extra_operand_reads"]
+    assert gap["extra_footprint_bytes"] == gap["unique_bytes"] == 16
+    assert gap["candidate"]["repeated_interval"] == {"range": [0, 16], "requests": [0, 1]}
+
+    expert["effect_profile"]["host_footprints"]["read"]["by_buffer"]["weight"]["unique_ranges_sha256"] = "other"
+    assert compare_observations(candidate, expert)["extra_operand_reads"] == []
+    expert["catalog_contract"] = {**contract, "readout": {"scale_bits": 1073741824, "relu": False}}
+    assert compare_observations(candidate, expert)["contract_comparison"] == "different_workload_contracts"
 
 
 def test_reads_precomputed_analysis_as_expert(tmp_path):
@@ -389,11 +428,24 @@ def test_broker_citation_binds_the_observation_to_exact_consumed_bytes(tmp_path)
     log = tmp_path / "trusted-log.jsonl"
     broker = Broker([TOOLS["cca"]], candidate.parent, [catalog_path.parent], log,
                     {"cca": {"expert_catalog": catalog_path}})
+    listing = broker.handle({"id": 1, "method": "tools/list"})["result"]["tools"]
+    assert str(catalog_path.parent) not in json.dumps(listing)
+    schemas = {tool["name"]: tool["inputSchema"] for tool in listing}
+    for name in ("cca_analyze", "cca_query", "cca_schedule"):
+        assert schemas[name]["properties"]["expert_id"]["enum"] == ["source"]
+        assert ("expert_id" in schemas[name]["required"]) == (name != "cca_schedule")
+        assert {"expert", "expert_catalog"}.isdisjoint(schemas[name]["properties"])
     parameters = {"candidate": "candidate", "out": "output", "expert_id": "source"}
     text, error = broker.call("cca_analyze", parameters)
     assert not error and str(catalog_path) not in text
     citation, = [line.split()[-1] for line in text.splitlines() if line.startswith("CCA citation resident_operand")]
     report = candidate.parent / "output/analysis.json"
+    index = json.loads((report.parent / "opportunities.json").read_bytes())
+    assert index["analysis_sha256"] == file_sha256(report)
+    item, = [r for r in index["observations"] if r["citation"] == citation]
+    assert item["scope"] == "hypothesis"
+    assert item["routes"][0]["admission"] == "unchecked"
+    assert item["candidate_rewrite"]["timing"] == "unmeasured"
     receipt = verify(report, log, citation)
     assert receipt["expert_catalog_bound"] is True
     assert receipt["family"] == "resident_operand"
@@ -405,6 +457,9 @@ def test_broker_citation_binds_the_observation_to_exact_consumed_bytes(tmp_path)
                    "analysis_sha256": file_sha256(expert_analysis)},
     }
     assert broker.call("cca_analyze", {**parameters, "expert_id": "unavailable"})[1] is True
+    assert broker.call("cca_analyze", {**parameters, "expert": "other"})[1] is True
+    assert "missing required argument 'commands'" in broker.call("cca_schedule", {})[0]
+    assert "supplied by the run" in broker.call("cca_schedule", {"expert_catalog": "other"})[0]
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert calls[0]["evidence"]["citations"][citation]["analysis_sha256"] == file_sha256(report)
     assert "evidence" not in calls[-1]

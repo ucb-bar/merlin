@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from merlin.common.digest import sha256_bytes, sha256_text
+from merlin.common.digest import canonical_sha256, sha256_bytes, sha256_text
 from merlin.infra.disassembly import instruction_line
 from merlin.infra.processes import run
 from merlin.infra.toolchains import ToolNotFound, resolve
@@ -13,8 +13,13 @@ from merlin.tools.cca import analysis, citations, comparison, report
 from merlin.tools.cca.applicability import applicability
 from merlin.tools.cca.lifting import ExecutedPath, load_elf, load_target, load_words
 from merlin.tools.cca.lifting import lift as lift_program
+from merlin.tools.cca.workloads import BlockInterface, block_scaled
 
-_NORMAL_HALTS = {"ecall", "ebreak", "ran past the last instruction"}
+def completed_path(reason):
+    """Classify the stopping condition independently of command coverage."""
+    return reason in {"ecall", "ebreak", "ran past the last instruction"} or reason.startswith(
+        ("returned from the entry", "the program called ")
+    )
 
 
 def disassembly(elf: Path) -> tuple[dict[int, str], str | None]:
@@ -47,7 +52,10 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
          source: Path | None = None, entry: str | None = None, registers: dict[str, int] | None = None,
          budget: int = 1_000_000_000, max_events: int = 5_000, assume_branches: dict | None = None,
          assume_jumps: dict | None = None, path: ExecutedPath | None = None, place: dict[str, int] | None = None,
-         buffers: dict | None = None, html: bool = True) -> dict:
+         buffers: dict | None = None, compile_dir: Path | None = None, compile_input: Path | None = None,
+         image: Path | None = None, image_emitter: Path | None = None, image_run: Path | None = None,
+         compile_timing: Path | None = None, compile_inputs: Path | None = None,
+         html: bool = True, shared_only: bool = False) -> dict:
     """Write ``lifted.json`` to ``out``, with ``report.html`` when ``html`` is enabled.
 
     ``elf`` is a linked RISC-V executable, or a relocatable object whose sections ``place`` puts at
@@ -59,13 +67,43 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
     program's check of results only the accelerator wrote; ``assume_jumps`` gives the target of an
     indirect jump through an unknown register the same way, and ``path`` decides the rest as one
     recorded execution went (:class:`merlin.tools.cca.lifting.Decisions`).
+    ``compile_dir`` checks one binary device routine against a saved OOT compile's placed input,
+    counted commands and generated ISA MLIR. Bind the routine's tensor arguments with ``buffers``.
+    ``compile_input`` supplies the placed input if it was saved outside the compile directory.
     """
-    tgt = load_target(Path(target), Path(facts))
-    program, objdump, tool = _program(elf, words, source, place, tgt.object_base)
+    if any(option is not None for option in (compile_input, compile_timing, compile_inputs, image_emitter)) and compile_dir is None:
+        raise ValueError("compile input requires a checked compile directory")
+    tgt = load_target(Path(target), Path(facts), shared_only=shared_only)
+    if image_run is not None and (image is None or not image_emitter):
+        raise ValueError("a native run requires an emitter-verified image")
+    if image is not None:
+        from .images import load_image
+        if (elf or words or source or place or compile_timing or compile_inputs
+                or (tgt.spec or {}).get("image_format") != "raw-le32"):
+            raise ValueError("an image requires a native image decoder and no ELF, source or mixed replay options")
+        if compile_dir and not image_emitter:
+            raise ValueError("binding an image requires a trusted --image-emitter executable")
+        program, objdump, tool = load_image(Path(image)), {}, None
+    else:
+        if image_emitter:
+            raise ValueError("--image-emitter requires --image")
+        program, objdump, tool = _program(elf, words, source, place, tgt.object_base)
     lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
                           max_events=max_events, assume_branches=assume_branches, assume_jumps=assume_jumps,
                           path=path, buffers=buffers)
     lifted["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
+    if image_emitter:
+        from .word_image import bind
+        from .timeline import image_timing
+
+        lifted["compiler"] = bind(lifted, tgt, compile_dir, emitter=image_emitter, compile_input=compile_input)
+        if image_run is not None:
+            lifted["compiler"]["timeline"] = image_timing(lifted, image_run)
+    elif compile_dir is not None:
+        from .compiler import bind
+
+        lifted["compiler"] = bind(lifted, tgt, compile_dir, compile_input=compile_input, max_events=max_events,
+                                  compile_timing=compile_timing, compile_inputs=compile_inputs)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "lifted.json").write_text(json.dumps(lifted, indent=1) + "\n")
@@ -164,7 +202,7 @@ def lift_batch(inputs, *, target, facts, out, kind, sources=None, registers=None
             "commands": status["commands"],
             "events_kept": status["events_kept"],
             "hardware_loops": sum(status["hardware_loops"].values()),
-            "complete": reason in _NORMAL_HALTS or reason.startswith(("returned from the entry", "the program called ")),
+            "complete": completed_path(reason),
             "stop_pc": f"0x{status['pc']:x}",
             "stop": reason,
             "unknown": status.get("unknown", []),
@@ -192,23 +230,57 @@ def compare(a: Path, b: Path, out: Path | None = None, *, html: bool = True) -> 
     return result
 
 
-def _expert_record(path: Path, data: bytes) -> dict:
+def _check_declaration(contract, record, contract_spec):
+    interface = None
+    if contract_spec is not None and block_scaled(contract):
+        interface = BlockInterface.load(contract_spec, record.get("target", {}))
+    return analysis.check_contract(contract, interface=interface)
+
+
+def _expert_record(path: Path, data: bytes, contract_spec=None) -> dict:
     record = json.loads(data)
-    if (record.get("schema") != "merlin.cca_analysis" or "expert" in record
+    if (not isinstance(record, dict) or record.get("schema") != "merlin.cca_analysis" or "expert" in record
             or not isinstance(record.get("candidate"), dict)):
         raise ValueError(f"{path.name}: expected a single-path CCA analysis")
-    return record["candidate"]
+    candidate = record["candidate"]
+    if block_scaled(candidate.get("compiler", {}).get("contract")):
+        raise ValueError("block-scaled declarations cannot establish a checked compiler schedule")
+    for key in ("declared_contract", "catalog_contract"):
+        if key in candidate:
+            _check_declaration(candidate[key], candidate, contract_spec)
+    return candidate
 
 
-def _catalog_expert(catalog: Path, expert_id: str):
+def _catalog(catalog: Path):
     contents = catalog.read_bytes()
     doc = json.loads(contents)
-    if doc.get("schema") != "merlin.cca_expert_catalog" or not isinstance(doc.get("experts"), dict):
+    if (not isinstance(doc, dict) or doc.get("schema") != "merlin.cca_expert_catalog"
+            or not isinstance(doc.get("experts"), dict) or not doc["experts"]):
         raise ValueError(f"{catalog.name}: expected a CCA expert catalog")
-    row = doc["experts"].get(expert_id)
-    if not isinstance(row, dict) or set(row) != {"analysis", "analysis_sha256", "program_sha256", "scope"}:
+    return doc["experts"], sha256_bytes(contents)
+
+
+def expert_ids(catalog: Path, *, contract_spec: Path | None = None) -> list[str]:
+    """Validate the pinned evidence before advertising just the IDs to the author."""
+    experts, _ = _catalog(catalog)
+    for name, row in experts.items():
+        if not name.strip() or name.startswith("-"):
+            raise ValueError("CCA expert IDs must be nonempty command-line values")
+        _checked_expert(catalog, name, row, contract_spec)
+    return sorted(experts)
+
+
+def _catalog_expert(catalog: Path, expert_id: str, contract_spec=None):
+    experts, digest = _catalog(catalog)
+    row = experts.get(expert_id)
+    return _checked_expert(catalog, expert_id, row, contract_spec), {"id": expert_id, **row}, digest
+
+
+def _checked_expert(catalog: Path, expert_id: str, row, contract_spec=None):
+    required = {"analysis", "analysis_sha256", "program_sha256", "scope"}
+    if not isinstance(row, dict) or not required <= row.keys() or row.keys() - required - {"contract"}:
         raise ValueError(f"unknown or malformed CCA expert {expert_id!r}")
-    if any(not isinstance(value, str) or not value for value in row.values()):
+    if any(not isinstance(row[key], str) or not row[key] for key in required):
         raise ValueError(f"invalid CCA expert fields for {expert_id!r}")
     base = catalog.parent.resolve()
     relative = Path(row["analysis"])
@@ -218,27 +290,36 @@ def _catalog_expert(catalog: Path, expert_id: str):
     data = path.read_bytes()
     if sha256_bytes(data) != row["analysis_sha256"]:
         raise ValueError(f"{expert_id}: expert analysis digest differs from the catalog")
-    record = _expert_record(path, data)
+    record = _expert_record(path, data, contract_spec)
     if record.get("program_sha256") != row["program_sha256"]:
         raise ValueError(f"{expert_id}: expert binary digest differs from the catalog")
-    return record, {"id": expert_id, **row}, sha256_bytes(contents)
+    if "contract" in row:
+        _check_declaration(row["contract"], record, contract_spec)
+        contract = record.get("compiler", {}).get("contract") or record.get("declared_contract")
+        if contract and contract != row["contract"]:
+            raise ValueError(f"{expert_id}: catalog and checked schedule disagree on the workload contract")
+        record = {**record, "catalog_contract": row["contract"]}
+    return record
 
 
 def analyze(candidate: Path, out: Path, *, expert: Path | None = None,
             expert_catalog: Path | None = None, expert_id: str | None = None,
             transfer: bool = False, destination_spec: Path | None = None,
-            destination_program: Path | None = None):
+            destination_program: Path | None = None, contract: Path | None = None,
+            contract_spec: Path | None = None):
     """Write structured evidence for compiler transformations suggested by lifted commands."""
     result, _ = analyze_with_citations(candidate, out, expert=expert, expert_catalog=expert_catalog,
                                         expert_id=expert_id, transfer=transfer,
-                                        destination_spec=destination_spec, destination_program=destination_program)
+                                        destination_spec=destination_spec, destination_program=destination_program,
+                                        contract=contract, contract_spec=contract_spec)
     return result
 
 
 def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = None,
                            expert_catalog: Path | None = None, expert_id: str | None = None,
                            transfer: bool = False, destination_spec: Path | None = None,
-                           destination_program: Path | None = None):
+                           destination_program: Path | None = None, contract: Path | None = None,
+                           contract_spec: Path | None = None):
     """Analyze the same bytes the receipts identify, with no authority from artifact filenames."""
     if (expert_catalog is None) != (expert_id is None):
         raise ValueError("provide both expert catalog and expert ID")
@@ -251,9 +332,20 @@ def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = 
         raise ValueError("choose an expert for cross-target hypothesis transfer")
     candidate_data = (Path(candidate) / "lifted.json").read_bytes()
     inputs = {"candidate_lift_sha256": sha256_bytes(candidate_data)}
-    left = analysis.analyze(json.loads(candidate_data))
+    raw = json.loads(candidate_data)
+    left = analysis.analyze(raw)
+    if contract is not None:
+        data = Path(contract).read_bytes()
+        declared = json.loads(data)
+        widths = _check_declaration(declared, left, contract_spec)
+        checked = left.get("compiler", {}).get("contract")
+        if checked and checked != declared:
+            raise ValueError("declared workload differs from the checked compiler contract")
+        inputs["contract_sha256"] = sha256_bytes(data)
+        left["declared_contract"] = declared
+        analysis.project_contract(raw, left, declared, widths=widths)
     if expert_catalog is not None:
-        right, selected, catalog_sha256 = _catalog_expert(Path(expert_catalog), expert_id)
+        right, selected, catalog_sha256 = _catalog_expert(Path(expert_catalog), expert_id, contract_spec)
         inputs.update(expert={"kind": "catalog", "id": expert_id, "catalog_sha256": catalog_sha256,
                               "analysis_sha256": selected["analysis_sha256"]})
         result = analysis.compare_observations(left, right) | {"selected_expert": selected}
@@ -267,7 +359,7 @@ def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = 
             kind = "lift"
         else:
             data = expert.read_bytes()
-            right = _expert_record(expert, data)
+            right = _expert_record(expert, data, contract_spec)
             kind = "analysis"
         inputs.update(expert={"kind": kind, "sha256": sha256_bytes(data)})
         result = analysis.compare_observations(left, right)
@@ -278,6 +370,7 @@ def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = 
         inputs["comparison"] = "cross_target_hypotheses"
     if destination_spec is not None:
         from merlin.contracts import load_design
+
         from .transfer import bind_to_program
 
         design = load_design(destination_spec)
@@ -286,12 +379,24 @@ def analyze_with_citations(candidate: Path, out: Path, *, expert: Path | None = 
         source = Path(destination_program).read_text(encoding="utf-8")
         result["compiler_hints"] = bind_to_program(result["compiler_hints"], design, source)
         inputs["destination"] = {"spec_sha256": design.sha256, "program_sha256": sha256_text(source)}
+    if result.get("compiler_hints") or result.get("extra_operand_reads"):
+        analysis.attach_library_routes(result)
     result["inputs"] = inputs
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     data = json.dumps(result, indent=2) + "\n"
     (out / "analysis.json").write_text(data, encoding="utf-8")
-    return result, citations.issue(result, sha256_text(data))
+    from . import opportunities
+
+    digest = sha256_text(data)
+    issued = citations.issue(result, digest)
+    index = opportunities.index(result, issued, digest)
+    (out / "opportunities.json").write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    from . import phase
+
+    phase.write(out, raw, left["schedule"], "analysis.json", opportunities=index,
+                declared=left.get("declared_contract"), lift_sha256=inputs["candidate_lift_sha256"])
+    return result, issued
 
 
 def show(out: Path, event: int | None = None) -> str:
@@ -370,3 +475,49 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
             "target": spec.name, "forbidden": sorted(policy), "findings": findings,
             "lift": {"reason": lifted["status"]["reason"], "commands": lifted["status"]["commands"],
                      "code_words": sum(1 for _ in _code_words(program))}}
+
+
+def query(*, expert_catalog, expert_id, facet="schedule", offset=0, limit=5, contract_spec=None):
+    """Read a bounded projection of a single digest-checked expert without exposing catalog paths."""
+    if type(limit) is not int or not 1 <= limit <= 16 or type(offset) is not int or offset < 0:
+        raise ValueError("expert query requires a nonnegative offset and a limit of 1 to 16")
+    record, selected, digest = _catalog_expert(Path(expert_catalog), expert_id, contract_spec)
+    schedule = record.get("schedule", {})
+    if facet == "schedule":
+        rows = [{k: schedule[k] for k in ("dispatch", "coverage", "host_loops", "first_compute") if k in schedule}]
+        if not schedule:
+            rows = []
+    elif facet in ("spatial", "lifetimes", "timeline", "protocol", "numerics"):
+        rows = [schedule[facet]] if schedule.get(facet) else []
+    elif facet == "load_windows":
+        rows = [{"buffer": name, "memory": memory, **window}
+                for name, memories in schedule.get(facet, {}).items() for memory, window in memories.items()]
+    elif facet == "dependencies":
+        rows = schedule.get("local_dependencies", {}).get("examples", []) + record.get("block_scaled", {}).get("dependencies", [])
+        rows += [row for examples in record.get("register_dependencies", {}).get("examples", {}).values()
+                 for row in examples]
+    elif facet == "observations":
+        rows = record["observations"]
+    elif facet == "barriers":
+        rows = record["barriers"] + record.get("block_scaled", {}).get("barriers", [])
+    elif facet in ("encoding", "compute", "communication", "transfer_shapes", "replicated_bodies", "alternating_buffers", "storage", "layouts", "loops", "vectors", "pipelines"):
+        rows = schedule.get(facet, [])
+    else:
+        raise ValueError("unknown schedule facet")
+    page = []
+    for i, row in enumerate(rows[offset:offset + limit], offset):
+        # A grouped copy may have thousands of consumers or source intervals.
+        item = {key: (value[:4] if isinstance(value, list) else value) for key, value in row.items()}
+        if len(json.dumps(item)) > 2048:
+            item = {k: row[k][:4] if isinstance(row[k], list) else row[k]
+                    for k in ("kind", "event", "pc", "loads", "consumer_count", "consumers", "command", "form",
+                              "count", "first_operation", "unique_compatible_mapping", "observed_readout",
+                              "status", "tile_mkn", "mapping", "order", "cycles", "dma_channel_intersections",
+                              "peak_live_rows", "completed_issues", "spec_policy_sha256") if k in row}
+            if len(json.dumps(item)) > 2048:
+                item = {"status":"oversized_record"}
+        page.append({"index": i, "record_sha256": canonical_sha256(row), "excerpt": item})
+    return {"schema": "merlin.cca_query.v1", "expert_id": expert_id, "catalog_sha256": digest,
+            "analysis_sha256": selected["analysis_sha256"], "program_sha256": selected["program_sha256"],
+            "path_complete": record["path"]["complete"], "basis": record["path"].get("basis", "unestablished"),
+            "facet": facet, "available_records": len(rows), "records": page}

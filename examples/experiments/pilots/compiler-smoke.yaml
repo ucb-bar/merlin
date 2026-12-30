@@ -1,0 +1,9 @@
+# Check compilation, exact results and a separate held-out panel.
+experiment: smoke
+start: fresh
+configurations:
+  - {level: 2}
+cpu_budget: 15
+authoring_seconds: 900
+repeats: 1
+output: {version: 2}

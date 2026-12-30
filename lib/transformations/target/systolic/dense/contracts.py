@@ -15,7 +15,7 @@ import struct
 from dataclasses import asdict, dataclass, replace
 from types import MappingProxyType
 
-from merlin.compiler.schedule.kernel_ir.ir import DTYPE_BYTES, Ptr, as_expr
+from merlin.compiler.schedule.commands.ir import DTYPE_BYTES, Ptr, as_expr
 from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 from merlin.compiler.target.systolic.planning import DenseProblem, DenseResources
@@ -24,6 +24,8 @@ from merlin.compiler.hardware.isa.spec import resolve_fact_integer
 # ---- dense_contracts ---------------------------------------------------------------------------
 
 ROLES = ("lhs", "rhs", "accumulator")
+#: Element formats the family's signed modular arithmetic admits, for every role.
+DENSE_DTYPES = ("i8", "i16", "i32")
 OPERATIONS = ("lhs_load", "rhs_load", "preload", "compute", "store")
 
 DENSE_FIELDS = ("schema", "primitive", "formats", "storage", "external", "instructions", "semantics", "support")
@@ -482,6 +484,40 @@ class DenseSchedulingContract:
         return derived, replace(adapter, encode=encode, project=project)
 
 
+def _format_name(fmt):
+    kind, bits = fmt.get("kind"), fmt.get("bits")
+    if kind in ("signed_integer", "unsigned_integer") and type(bits) is int:
+        return ("i" if kind == "signed_integer" else "u") + str(bits)
+    if kind == "floating":
+        return str(fmt.get("name") or f"f{bits}").split(".")[0]
+    return "undeclared"
+
+
+def dense_format_refusal(numerics, mappings):
+    """Why no declared contraction's formats fit this family, or None when one does.
+
+    Each mapping's reduction names its operand and accumulator formats; the family
+    admits a mapping only when both are one of ``DENSE_DTYPES``. This is the same
+    premise ``resolve_dense_contract`` enforces on a full scheduling contract.
+    """
+    formats, reductions = numerics.get("formats") or {}, numerics.get("reductions") or {}
+    seen = []
+    for mapping in mappings.values():
+        rule = reductions.get(mapping.get("reduction"))
+        if not isinstance(rule, dict):
+            continue
+        pair = tuple(_format_name(formats.get(rule.get(role)) or {}) for role in ("operand", "accumulator"))
+        if all(name in DENSE_DTYPES for name in pair):
+            return None
+        seen.append(pair)
+    if not seen:
+        return "no contraction mapping declares its reduction formats"
+    operands = "/".join(sorted({operand for operand, _ in seen}))
+    accumulators = "/".join(sorted({accumulator for _, accumulator in seen}))
+    return (f"{operands} operands with {accumulators} accumulation; "
+            f"the dense family needs signed integer {'/'.join(DENSE_DTYPES)}")
+
+
 def resolve_dense_contract(declaration, facts, isa):
     """Read only the explicit dense extension, never infer semantics."""
     if type(declaration) is not dict:
@@ -513,7 +549,7 @@ def resolve_dense_contract(declaration, facts, isa):
     dtypes = []
     for role in ROLES:
         item = _fields(formats[role], ("dtype", "bits"), "format")
-        if type(item["dtype"]) is not str or item["dtype"] not in ("i8", "i16", "i32"):
+        if type(item["dtype"]) is not str or item["dtype"] not in DENSE_DTYPES:
             raise ValueError("selected dense family supports signed integer formats only")
         bits = resolve_fact_integer(item["bits"], facts, label="dense element width", minimum=1)
         if bits != 8 * DTYPE_BYTES[item["dtype"]]:

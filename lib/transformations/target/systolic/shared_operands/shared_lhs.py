@@ -13,7 +13,7 @@ import inspect
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Loop, TensorArg, Var, check_structure
+from merlin.compiler.schedule.commands.ir import Call, Const, CommandSchedule, Loop, TensorArg, Var, check_structure
 from merlin.compiler.target.systolic.dense.compact import (
     DenseLoopAdapter,
     _dense_library_sources,
@@ -126,7 +126,7 @@ def emit_compact_dense_group(problems, blocks, storages, *, encode_member, name,
                 )
                 body.extend((Loop(ng.var, ng.trips, emitted),) if ng.var else emitted)
         statements.extend((Loop(mg.var, mg.trips, tuple(body)),) if mg.var else body)
-    kernel = Kernel(
+    kernel = CommandSchedule(
         name,
         (
             TensorArg("lhs", (first.m, first.k), dtypes[0], "read"),
@@ -147,7 +147,7 @@ def emit_compact_dense_group(problems, blocks, storages, *, encode_member, name,
 
 @dataclass(frozen=True)
 class CompactDenseGroupResult:
-    kernel: Kernel
+    kernel: CommandSchedule
     choice: DenseGroupChoice
     realization: dict
     index_bits: int
@@ -175,7 +175,7 @@ class CompactDenseGroupResult:
         return self._paths
 
     def emit_c(self, instruction_set, *, symbol):
-        from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
+        from merlin.compiler.lower.command_c import emit_c_function
 
         self.revalidate()
         result = emit_c_function(self.kernel, instruction_set, symbol=symbol, index_bits=self.index_bits)

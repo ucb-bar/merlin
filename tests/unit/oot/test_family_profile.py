@@ -25,7 +25,7 @@ SPEC = ROOT / "examples/designs/gemmini/spec"
 def app(phases, repeats=None):
     design = load_design(SPEC)
     workload = {"id": "application", "capture": "tiny_session", "phases": phases,
-                "capture_phases": {"initial": "encode"}, "repeats": repeats or {}}
+                "capture_phases": {"initial": "encode"} if "initial" in phases else {}, "repeats": repeats or {}}
     return replace(design, application={**design.application, "workloads": [workload]})
 
 
@@ -56,7 +56,16 @@ def test_agent_probe_and_manifest_use_the_same_profile(tmp_path, monkeypatch):
     bundle = FIXTURES / "session-int8"
     expected = workload_profile(design, [bundle])
     monkeypatch.setenv("MERLIN_OOT_DESIGN", str(spec))
+    monkeypatch.delenv("MERLIN_FAMILY_PROFILE", raising=False)
+    monkeypatch.delenv("MERLIN_FAMILY_BUNDLES", raising=False)
+    monkeypatch.delenv("MERLIN_DEVELOPMENT_BUNDLE", raising=False)
     monkeypatch.setenv("MERLIN_QUALIFY_BUNDLE", str(bundle))
+    unprofiled, = draw(1, 3, kinds=("fc",), unit=design.name)
+    assert unprofiled.sampling == {"basis": "generic_coverage", "profile_sha256": None}
+    monkeypatch.setenv("MERLIN_DEVELOPMENT_BUNDLE", str(bundle))
+    with raises(ValueError, contains="held-out bundle"):
+        draw(1, 3, kinds=("fc",), unit=design.name)
+    monkeypatch.setenv("MERLIN_QUALIFY_BUNDLE", str(tmp_path / "unavailable"))
     repo = make_compiler(tmp_path / "backend")
     report = probe(repo, count=2, seed=3, families=("fc", "conv"))
     assert [p["sampling"]["basis"] for p in report.programs] == ["workload_frequency", "generic_coverage"]
@@ -65,6 +74,10 @@ def test_agent_probe_and_manifest_use_the_same_profile(tmp_path, monkeypatch):
     write_pretty_json(path, expected)
     monkeypatch.setenv("MERLIN_FAMILY_PROFILE", str(path))
     assert report.programs == [p.describe() for p in draw(2, 3, kinds=("fc", "conv"), unit=design.name)]
+    monkeypatch.setenv("MERLIN_UNSEEN_BUNDLE", str(bundle))
+    with raises(ValueError, contains="held-out bundle"):
+        draw(1, 3, kinds=("fc",), unit=design.name)
+    monkeypatch.delenv("MERLIN_UNSEEN_BUNDLE")
     changed = json.loads(path.read_text())
     changed["patterns"]["fc"][0]["count"] += 1
     write_pretty_json(path, changed)
@@ -119,3 +132,34 @@ def test_legacy_bundle_profile_rejects_mismatched_access_map(tmp_path):
         dot.attributes["prov.aten"] = StringAttr("aten.convolution.default")
         match = _convolution(dot)
         assert (match and match[0]) == expected
+
+
+def test_repackaging_held_out_inputs_cannot_supply_sampling_evidence(tmp_path, monkeypatch):
+    import shutil
+
+    from merlin.testgen.workload.families import grading_profile
+
+    spec = write_design(app(["initial"]), tmp_path / "spec")
+    design = load_design(spec)
+    held = FIXTURES / "session-int8"
+    copy = shutil.copytree(held, tmp_path / "development")
+    manifest = copy / "bundle.json"
+    data = json.loads(manifest.read_text())
+    data["environment"]["threads"] += 1
+    write_pretty_json(manifest, data)
+    profile = workload_profile(design, [copy])
+    receipt = tmp_path / "profile.json"
+    write_pretty_json(receipt, profile)
+    monkeypatch.setenv("MERLIN_UNSEEN_BUNDLE", str(held))
+    monkeypatch.delenv("MERLIN_FAMILY_PROFILE", raising=False)
+    monkeypatch.delenv("MERLIN_FAMILY_BUNDLES", raising=False)
+    monkeypatch.setenv("MERLIN_DEVELOPMENT_BUNDLE", str(copy))
+    with pytest.raises(ValueError, match="held-out bundle"):
+        grading_profile(spec, design.name)
+    monkeypatch.setenv("MERLIN_FAMILY_PROFILE", str(receipt))
+    with pytest.raises(ValueError, match="held-out bundle"):
+        grading_profile(spec, design.name)
+    del profile["captures"][0]["phase_input_sha256s"]
+    write_pretty_json(receipt, profile)
+    with pytest.raises(ValueError, match="phase input hashes"):
+        grading_profile(spec, design.name)

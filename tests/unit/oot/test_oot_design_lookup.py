@@ -16,9 +16,20 @@ def test_the_checkout_is_found_from_any_working_directory(tmp_path, monkeypatch)
 
 
 def test_a_spec_directory_in_the_environment_finds_its_design(monkeypatch):
-    """Agent runs set MERLIN_OOT_DESIGN to the design's spec views; sims/ and rtl-checks.json sit beside them."""
+    """Agent runs set MERLIN_OOT_DESIGN to the design's spec views; the hardware binding lives with those views."""
     spec = ROOT / "examples" / "designs" / "gemmini" / "spec"
     monkeypatch.setenv(designs.ENV, str(spec))
-    found, _ = designs.find("gemmini", "rtl-checks.json")
-    assert found == spec.parent / "rtl-checks.json"
+    found, _ = designs.find("gemmini", "config.py")
+    assert found == spec / "config.py"
+    assert not (spec / "circt.json").exists()
+    assert not (spec.parent / "circt.json").exists()
     assert designs.candidates("gemmini")[:2] == [spec, spec.parent]
+
+
+def test_rtl_selectors_must_be_literal_data(tmp_path):
+    import pytest
+    from merlin.tools.circt.configuration import rtl_declaration
+
+    (tmp_path / "config.py").write_text("CIRCT = dict(top='Top')\n")
+    with pytest.raises(ValueError, match="literal data"):
+        rtl_declaration("example", tmp_path)

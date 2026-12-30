@@ -11,9 +11,9 @@ from test_dense_panel_pipeline import setup
 
 from merlin.compiler.target.systolic.panels.construction import DRAIN, build_dense_panel_pipeline, dense_panel_rhs_stripes
 from merlin.compiler.target.systolic.panels.pipeline import schedule_dense_panel_pipeline
-from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms
+from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+from merlin.compiler.schedule.commands.ir import evaluate, instances
 
 
 def data(kernel):

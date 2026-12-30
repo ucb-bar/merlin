@@ -12,6 +12,7 @@ from tests.assertions import raises
 from merlin.compiler.hardware.isa.spec import IsaSpecError, resolve_fact_integer
 from merlin.contracts import hardware_facts, load_design
 from merlin.contracts.hardware_facts import FactDisagreement, Source
+from merlin.tools.circt.configuration import rtl_declaration
 from merlin.tools.circt.facts import Evidence, Fact, FactSet, SourceRef
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
@@ -316,7 +317,8 @@ def test_extracted_rtl_facts_agree_with_the_designs(design, facts_dir):
 
 @pytest.mark.skipif(not CIRCT, reason="set MERLIN_CIRCT_FACTS to the merlin circt output root")
 def test_block_scaled_design_lists_the_funct_its_rtl_never_decodes():
-    facts = hardware_facts.load(DESIGNS / "mx_gemmini" / "spec", Path(CIRCT) / "gemmini-mx")
+    design, declaration = rtl_declaration("mx_gemmini", DESIGNS / "mx_gemmini")
+    facts = hardware_facts.load(design / "spec", Path(CIRCT) / declaration["name"])
     assert list(facts.not_decoded) == ["MX_READ_SMEM"] and " 28 " in facts.not_decoded["MX_READ_SMEM"]
     assert "MX_READ_SMEM" not in facts.facts["instructions"]
     with raises(IsaSpecError, contains="unresolved fact path"):

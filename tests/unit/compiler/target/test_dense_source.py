@@ -156,20 +156,20 @@ def test_source_mutations_cannot_be_admitted_from_shape_alone(tmp_path, mutation
         next(o for o in module.walk() if o.name == "tensor.empty").attributes["unknown_layout"] = StringAttr("opaque")
     elif mutation == "multiply":
         arithmetic = next(o for o in op.walk() if o.name == "arith.muli")
-        arithmetic.operands = (arithmetic.operands[0], arithmetic.operands[0])
+        arithmetic.set_operands((arithmetic.operands[0], arithmetic.operands[0]))
     elif mutation == "accumulator":
         arithmetic = next(o for o in op.walk() if o.name == "arith.addi")
-        arithmetic.operands = (arithmetic.operands[1], arithmetic.operands[1])
+        arithmetic.set_operands((arithmetic.operands[1], arithmetic.operands[1]))
     else:
         fill = next(o for o in module.walk() if o.name == "linalg.fill")
-        fill.regions[0].block.last_op.operands = (fill.regions[0].block.args[1],)
+        fill.regions[0].block.last_op.set_operands((fill.regions[0].block.args[1],))
     with raises(DenseSourceUnavailable, alternatives=('body', 'zero', 'unknown', 'unsupported', 'fresh tensor')):
         compile_source(model, module, op)
 
 
 @pytest.mark.parametrize("mutation", ["source", "facts", "software", "kernel"])
 def test_source_and_realized_kernel_custody_stays_current_through_emission(tmp_path, mutation):
-    from merlin.compiler.schedule.kernel_ir.ir import Kernel
+    from merlin.compiler.schedule.commands.ir import CommandSchedule
 
     model = inputs(tmp_path)
     module, op = source((5, 14, 13), model[0].dense.dtypes)
@@ -182,7 +182,7 @@ def test_source_and_realized_kernel_custody_stays_current_through_emission(tmp_p
         path = model[0].facts_path if mutation == "facts" else model[0].software_path
         path.write_bytes(path.read_bytes() + b"\n")
     else:
-        object.__setattr__(result.compiled, "kernel", Kernel("changed", (), ()))
+        object.__setattr__(result.compiled, "kernel", CommandSchedule("changed", (), ()))
     with raises(ValueError, alternatives=('changed', 'replan')):
         result.emit_c(None, symbol="refused_before_emitter")
 
@@ -219,15 +219,15 @@ def test_explicit_source_order_ownership_budget_and_unsupported_capability(tmp_p
         )
 
 
-def test_loop_return_allocations_require_the_existing_owned_deallocation_pipeline(monkeypatch):
-    from merlin.compiler.lower.native import policy as pipeline
+def test_owned_loop_results_are_bufferized_before_deallocation():
+    from merlin.infra.mlir import tensor_to_llvm
 
-    monkeypatch.delenv("MERLIN_NO_DEALLOC", raising=False)
-    ordinary = pipeline._upstream_pipeline()
-    assert "allow-return-allocs-from-loops" in ordinary
-    assert ordinary.index("one-shot-bufferize") < ordinary.index("ownership-based-buffer-deallocation")
-    monkeypatch.setenv("MERLIN_NO_DEALLOC", "1")
-    assert "allow-return-allocs-from-loops" not in pipeline._upstream_pipeline()
+    pipeline = tensor_to_llvm(bare_pointers=True)
+    bufferize = pipeline.index("one-shot-bufferize")
+    outputs = pipeline.index("buffer-results-to-out-params")
+    deallocate = pipeline.index("buffer-deallocation-pipeline")
+    assert bufferize < outputs < deallocate < pipeline.index("convert-scf-to-cf")
+    assert "allow-return-allocs-from-loops" not in pipeline
 
 
 @pytest.mark.parametrize(
@@ -235,22 +235,31 @@ def test_loop_return_allocations_require_the_existing_owned_deallocation_pipelin
     [("int16", "i16"), ("i16", "i16"), ("int64", "i64"), ("i0", None), ("int-16", None), ("unknown", None)],
 )
 def test_declared_machine_integer_spelling_does_not_depend_on_a_corpus(token, expected):
-    from merlin.system.offload import _mlir
+    from merlin.runtime.abi import canonical_element
 
-    assert _mlir(token) == expected
+    assert canonical_element(token) == expected
 
 
-def test_dense_shim_and_runtime_preserve_standard_signed_integer_widths():
+def test_dense_shim_and_runtime_preserve_standard_signed_integer_widths(tmp_path):
     import numpy as np
 
-    from merlin.compiler.lower.c import runtime as c_runtime
+    from merlin.runtime.abi import Param
+    from merlin.runtime.native_session import _embed_argument
     from merlin.compiler.target.common.device import shim as device_shim
 
     assert device_shim._elem_bytes("i16") == 2
     assert device_shim._elem_bytes("int64") == 8
     assert device_shim._elem_bytes("i24") is None
-    assert c_runtime.C_OF["i16"] == "int16_t"
-    assert c_runtime._embed_array(np.array([-32768, -1, 0, 32767], np.int16), "i16") == "-32768,-1,0,32767"
+    assert device_shim._elem_bytes("i1") is None
+    param = Param("input", "i16", (4,))
+    assert param.ctype == "int16_t"
+    values = np.array([-32768, -1, 0, 32767], np.int16)
+    arguments = []
+    binary = tmp_path / "arguments.bin"
+    with binary.open("wb") as stream:
+        _embed_argument(stream, arguments, {}, param.name, values, reusable=False)
+    assert arguments == [(param.name, 0, param.nbytes)]
+    assert binary.read_bytes() == values.tobytes()
 
 
 @pytest.mark.parametrize("mutation", ["operation", "compiled"])

@@ -13,7 +13,7 @@ from merlin.compiler.target.systolic.panels.pipeline import schedule_dense_panel
 from merlin.compiler.target.systolic.panels.verification import verify_dense_panel_pipeline
 from merlin.compiler.target.systolic.panels.readouts import batch_dense_panel_readouts
 from merlin.compiler.target.systolic.dense.plans import make_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+from merlin.compiler.schedule.commands.ir import evaluate, instances
 
 
 def checked():
@@ -64,7 +64,7 @@ def test_batched_readouts_with_tail_bias_and_reversed_finite_queue_completion(bi
 def test_uniform_original_tiled_coefficients_batch_without_changing_source_calls(retained, uniform):
     from merlin.compiler.schedule.blocks import Store
     from merlin.compiler.target.systolic.dense.contracts import DenseTiledIntegerReadout, TiledIntegerStore
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+    from merlin.compiler.schedule.commands.ir import evaluate, instances
 
     if retained:
         from test_dense_retained_reduction import inputs

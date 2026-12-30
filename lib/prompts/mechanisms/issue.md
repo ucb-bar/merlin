@@ -27,6 +27,7 @@ Catalog facet `issue`; machine-readable entries are in `mechanisms/catalog.json`
 - **Applies when:** Persistent state, clobbers and ordering are decoded independently of the generator's intent. Traits: any of `rocc`, `mmio_csr`. Program prerequisite: persistent configuration state.
 - **Target supplies:** Which state each configuration writes and which commands clobber it. Facts: `Design.software.programming.ingress`, `Design.software.mappings.*.stages`, `Design.software.programming.hazard_policy`.
 - **Evidence it worked:** Configuration counts, decoded state checks and host issue cost.
+- **Library entries:** `config.elide`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 - **Risks:** An assertion in generated code is not state equivalence; unknown clobbers keep the command.
 
 ### Delete private writes nothing observes (`dead_private_writes`)
@@ -59,6 +60,7 @@ Catalog facet `issue`; machine-readable entries are in `mechanisms/catalog.json`
 - **Applies when:** Index expressions are closed integer expressions and storage bounds are valid. Traits: any of `rocc`, `mmio_csr`. Program prerequisite: integer index expressions in command payloads.
 - **Target supplies:** Address units and payload field layout. Facts: `Design.software.address_spaces`, `Design.software.memories.*.address_unit`.
 - **Evidence it worked:** Host integer instructions, pointer materialization and the command-submission window.
+- **Already done for you:** Merlin removes duplicate scalar integer work and hoists loop-invariant scalars in every program it lowers. Spend effort only on the arithmetic your own conversion adds.
 - **Risks:** Overflow or sign errors in strength-reduced pointers appear only on large shapes.
 
 ### Hoist loop-invariant configuration out of counted loops (`counted_configuration_cleanup`)
@@ -68,6 +70,7 @@ Catalog facet `issue`; machine-readable entries are in `mechanisms/catalog.json`
 - **Target supplies:** The configuration persistence rule: which state survives which commands. Facts: `Design.software.programming.ingress`, `Design.software.mappings.*.stages`, `Design.software.programming.hazard_policy`.
 - **Evidence it worked:** Configuration commands per inner iteration, issue cycles and exact outputs.
 - **Risks:** A command in the body that resets or reinterprets the configuration makes the hoist wrong.
+- **Library entries:** `config.hoist_loops`, `config.counted_cleanup`. `transformations_list` gives each one's call, checker, test and whether it applies to this design.
 
 ## Correctness hazards
 

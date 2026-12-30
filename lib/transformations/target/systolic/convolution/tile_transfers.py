@@ -7,6 +7,7 @@ import hashlib
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
+from merlin.compiler.target.common.transfers import TransferBounds
 from merlin.compiler.target.systolic.convolution.input_rows import (
     ConvolutionGatherRuns,
     ConvolutionResidentInputRows,
@@ -116,6 +117,8 @@ class ConvolutionReadoutTransferLaw:
     Raw accumulator, pooling and normalization readouts are not admitted here.
     State identities must come from the original source exits, not fitted
     coefficients. A final full drain still closes every original output.
+    ``transfer`` is the data mover's bound from hardware facts; one scaled
+    int8 column is one byte, so ``max_columns`` may only narrow it.
     """
 
     hardware_identity: str
@@ -126,6 +129,7 @@ class ConvolutionReadoutTransferLaw:
     block_rows: int
     max_columns: int
     column_states: tuple[tuple[int, int, str], ...]
+    transfer: TransferBounds
     scaled_i8: bool = False
     exact_block_column_map: bool = False
     original_numerical_state: bool = False
@@ -171,8 +175,11 @@ def plan_convolution_readout_transfers(plan, output_tiles, law, *, rows):
         or not output_tiles
         or type(law.column_states) is not tuple
         or not 0 < len(law.column_states) <= 262144
+        or type(law.transfer) is not TransferBounds
+        or law.transfer.direction != "store"
     ):
         raise ValueError("wide convolution readout needs original source, block map and scaled-i8 premises")
+    law.transfer.check_row(law.max_columns, what=f"wide readout row of {law.max_columns} int8 columns")
     end = 0
     for state in law.column_states:
         if (
@@ -226,6 +233,9 @@ def plan_convolution_readout_transfers(plan, output_tiles, law, *, rows):
             states.append(state)
         spans.append((tile.accumulator_row, tile.accumulator_row + rows))
         end = tile.output_column + tile.columns
+    for group in groups:
+        columns = sum(tile.columns for tile in group)
+        law.transfer.check_row(columns, what=f"wide readout row of {columns} int8 columns")
     return tuple(tuple(group) for group in groups)
 
 

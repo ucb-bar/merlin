@@ -7,6 +7,7 @@ catalog; a binding that names a command the RTL does not decode is refused.
 from __future__ import annotations
 
 ROLES = {
+    "unsupported": "recognized encoding without a supported execution model",
     "load": "bring data from host memory into accelerator storage",
     "store": "write accelerator storage back to host memory",
     "move": "move data between storage inside the accelerator",

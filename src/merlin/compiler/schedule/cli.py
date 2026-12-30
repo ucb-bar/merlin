@@ -5,9 +5,17 @@ from pathlib import Path
 
 
 def register(commands):
-    verify = commands.add_parser("verify", help="Verify a dense device schedule")
+    verify = commands.add_parser("verify", help="Check an executable dense schedule proposal")
     verify.add_argument("schedule", type=Path)
+    verify.add_argument("--source", type=Path, help="also check the claimed binding against placed MLIR")
+    verify.add_argument("--dispatch", type=int, help="lexical dispatch index in the placed input")
     verify.set_defaults(func=_verify)
+
+    applied = commands.add_parser("applied", help="Recheck a proposal against a compiler's SCF emission receipt")
+    applied.add_argument("schedule", type=Path)
+    applied.add_argument("--receipt", required=True, type=Path)
+    applied.add_argument("--dispatch", type=int)
+    applied.set_defaults(func=_applied)
 
     commands_ir = commands.add_parser("commands", help="Check storage lifetimes and event dependencies in SCF commands")
     commands_ir.add_argument("source", type=Path)
@@ -19,8 +27,15 @@ def register(commands):
     commands_ir.add_argument("--commands", type=Path, help="target command bindings for those CIRCT facts")
     commands_ir.add_argument("--receipt", action="store_true",
                              help="read an OOT command-SCF verification receipt and verify its published IR")
-    commands_ir.add_argument("--dispatch", type=int, help="lexical dispatch index in an OOT command-SCF receipt")
+    commands_ir.add_argument("--dispatch", type=int, help="lexical routine index in commands MLIR or an OOT command-SCF receipt")
+    commands_ir.add_argument("--stream-out", type=Path, help="write the bounded buffer-relative operand stream")
     commands_ir.set_defaults(func=_commands)
+
+    products = commands.add_parser("products", help="Replay the OOT commands level for matrix products")
+    products.add_argument("source", type=Path, help="MLIR from the commands level of the OOT pipeline")
+    products.add_argument("--design", required=True, type=Path)
+    products.add_argument("--before", type=Path, help="commands MLIR before a pass whose result is being checked")
+    products.set_defaults(func=_products)
 
     dma = commands.add_parser("dma", help="Lower native Affine and verify tagged SCF/MemRef transfers")
     dma.add_argument("source", type=Path, help="Affine DMA input or SCF/MemRef after lower-affine")
@@ -59,15 +74,41 @@ def register(commands):
 
 
 def _verify(args):
-    from merlin.compiler.dialects.schedule import PlanOp
-    from merlin.compiler.frontend.ir import print_generic
-    from merlin.compiler.target.systolic.dense.plans import parse_dense_schedule_plan
+    from xdsl.utils.exceptions import ParseError, VerifyException
 
-    module = parse_dense_schedule_plan(args.schedule.read_text())
-    module.verify()
-    if not any(isinstance(op, PlanOp) for op in module.ops):
-        raise ValueError("expected a checked schedule plan")
-    print(print_generic(module))
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.ir.certificates import ir_digest
+    from merlin.compiler.placement import outlined
+    from merlin.compiler.target.systolic.dense.plans import check_dense_schedule_proposal
+
+    try:
+        proposal, binding = check_dense_schedule_proposal(args.schedule.read_text())
+        if args.source is not None:
+            module = ir.parse_stage(args.source.read_text())
+            outlined.verify(module)
+            sites = tuple(outlined.dispatches(module))
+            index = 0 if args.dispatch is None and len(sites) == 1 else args.dispatch
+            if index is None or not 0 <= index < len(sites):
+                raise ValueError("select a lexical dispatch index in the placed input")
+            if binding != ir_digest(sites[index].function):
+                raise ValueError("schedule proposal binds a different placed dispatch")
+        elif args.dispatch is not None:
+            raise ValueError("--dispatch requires --source")
+    except (OSError, ValueError, ParseError, VerifyException) as exc:
+        raise SystemExit(f"schedule verify: {exc}") from None
+    print(ir.print_generic(proposal))
+
+
+def _applied(args):
+    from merlin.oot.repository.command_scf import ERRORS, check_applied
+
+    try:
+        record = check_applied(args.receipt, args.schedule.read_text(), dispatch=args.dispatch)
+    except ERRORS as exc:
+        raise SystemExit(f"schedule applied: {exc}") from None
+    if getattr(args, "broker_evidence", None) is not None:
+        args.broker_evidence.update(record)
+    print(json.dumps(record, indent=2))
 
 
 def _program(args):
@@ -113,6 +154,8 @@ def _commands(args):
     from merlin.compiler.frontend import ir
     from merlin.compiler.target.common.loops.scf_commands import (
         describe_scf_commands,
+        replay_scf_commands,
+        select_program,
         verify_scf_commands,
         verify_scf_completion,
     )
@@ -125,10 +168,10 @@ def _commands(args):
 
             command_text = read_published(source, dispatch=args.dispatch)
         else:
-            if args.dispatch is not None:
-                raise ValueError("--dispatch requires --receipt")
             command_text = source.read_text()
         module = ir.parse(command_text, dialects=(LLVM, get_dialect()))
+        if not args.receipt:
+            module = select_program(module, args.dispatch)
         report = inspect(module)
         options = (args.design, args.facts, args.commands)
         if any(options) or args.physical_storage:
@@ -149,9 +192,35 @@ def _commands(args):
                     raise ValueError("target command bindings provide no qualified completion instructions")
                 checked = verify_scf_completion(module, machine)
             report["completion_binding"] = checked["completion_binding"]
+        if args.stream_out is not None:
+            from merlin.common.digest import write_pretty_json
+
+            stream = replay_scf_commands(module)
+            write_pretty_json(args.stream_out, {"command_ir_sha256": report["command_ir_sha256"], "commands": stream})
+            report["replayed_command_count"] = len(stream)
     except (OSError, ValueError, ParseError, VerifyException) as exc:
         raise SystemExit(f"schedule commands: {exc}") from None
     print(json.dumps(report, indent=2))
+
+
+def _products(args):
+    from merlin.common.digest import sha256_text
+    from merlin.contracts import load_design
+    from merlin.compiler.lower.checks import check_schedules
+
+    try:
+        source = args.source.read_text()
+        before = args.before.read_text() if args.before is not None else None
+        design = load_design(args.design)
+        routines = check_schedules(before, source, design, profile=True)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"schedule products: {exc}") from None
+    result = {"design_sha256": design.sha256, "commands_sha256": sha256_text(source), "routines": routines}
+    if before is not None:
+        result["before_sha256"] = sha256_text(before)
+    if getattr(args, "broker_evidence", None) is not None:
+        args.broker_evidence.update(result)
+    print(json.dumps(result, indent=2))
 
 
 def _dma(args):
@@ -240,46 +309,10 @@ def _transform(args):
 
 
 def _rolling(args):
-    from dataclasses import fields
+    from merlin.oot.repository.rolling import check_schedule, placed_dispatch
 
-    from merlin.common.digest import sha256_bytes, sha256_text
-    from merlin.compiler.frontend import ir
-    from merlin.compiler.placement import outlined
-    from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
-    from merlin.compiler.target.systolic.spatial.rolling_window import (
-        RollingWindowPlan, read_and_verify_rolling_window,
-    )
-
-    source = args.source.read_bytes()
+    source = args.source.read_bytes().decode("utf-8")
     record = json.loads(args.compile_record.read_text())
-    if not isinstance(record, dict) or record.get("input_sha256") != sha256_bytes(source):
-        raise ValueError("rolling compile record does not bind the placed MLIR")
-    placed = ir.parse_stage(source.decode("utf-8"))
-    outlined.verify(placed)
-    calls = outlined.dispatches(placed)
-    if not 0 <= args.dispatch < len(calls):
-        raise ValueError("rolling dispatch index is outside the placed program")
-    dispatch = calls[args.dispatch]
-    emitted = record.get("dispatches", [])
-    if not isinstance(emitted, list) or len(emitted) != len(calls):
-        raise ValueError("rolling compile record does not cover the placed dispatches")
-    emitted = emitted[args.dispatch]
-    if (dispatch.schedule != "direct_convolution" or not isinstance(emitted, dict)
-            or emitted.get("sites") != list(dispatch.sites)):
-        raise ValueError("rolling compile record does not bind the selected convolution")
-    receipt = emitted.get("rolling_window")
-    if not isinstance(receipt, dict) or any(not isinstance(receipt.get(key), dict) for key in ("plan", "proof")):
-        raise ValueError("selected dispatch does not have a recorded rolling plan and proof")
-    plan = dict(receipt["plan"])
-    cache = AddressWindow(**plan.pop("cache"))
-    window = dispatch.window().window
-    geometry = {field.name: list(getattr(window, field.name)) for field in fields(window)}
-    identity = sha256_text(ir.print_custom(dispatch.function))
-    if plan.pop("window", None) != geometry or plan.pop("source_identity", None) != identity:
-        raise ValueError("rolling plan differs from the placed convolution geometry or source identity")
-    original = RollingWindowPlan(window, identity, cache=cache, **plan)
-    proof = read_and_verify_rolling_window(args.schedule.read_text(), original,
-                                           output_rows=receipt["proof"].get("output_rows_per_group"))
-    if any(receipt["proof"].get(key) != value for key, value in proof.items()):
-        raise ValueError("rolling schedule proof differs from the recorded plan and IR")
+    dispatch, emitted = placed_dispatch(source, record, args.dispatch)
+    _, proof = check_schedule(dispatch, emitted, args.schedule.read_text())
     print(json.dumps(proof, indent=2))

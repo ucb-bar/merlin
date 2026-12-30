@@ -10,10 +10,17 @@
     "licenses/RocketChip-SiFive.txt"
   ],
   "public_format": "merlin.design",
+  "unary_readback": {
+    "generator": "tests/integration/contracts/test_native_command_probes.py::test_exhaustive_unary_readback",
+    "format": "gzip of little-endian BF16 outputs in unsigned input-word order. Filenames pin the uncompressed SHA-256 recorded in spec/nums.py.",
+    "runner": "penguin-perfmodel npu-model-rs with RTL numerics, interlocked, observed build from 2bfb6b41e91940bfbea4ce596a665b2ccf669636",
+    "runner_sha256": "112c18b178b6a1b6b1247ab7732c7ad70df02f19551ff849fd157af8b4f4b95d",
+    "cross_check": "All ten readbacks agree with npu_model@337e9f249f938a1dff007ddf8a763e5cd4b3aa2b RTL fixtures (tests/rtl/provenance.json SHA-256 982eb886c6c0d5a45682943a0eecd3727f1da630be1c883f624b421e6beb9ed7). The functional model itself uses tables."
+  },
   "migration_sources": {
     "dma_config_channel": "atlas-mlir@4ecd6947, test/test_dialect.py and atlas-emit encode channel in word bits 14:12.",
     "stream": "atlas-mlir@4ecd6947, lib/AtlasStream.cpp, lib/AtlasEncoding.cpp, lib/AtlasOps.cpp and test/test_dialect.py. Ordinary state chains, redirect delay slots, aligned MREG groups and scalar CSR access.",
-    "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping.",
+    "virtual_mxu0": "atlas-mlir@4ecd6947, include/Atlas/AtlasOps.td, test/examples/virtual_fp8_matmul_program.mlir and test/test_mxu_numerics.py. Independent type and arithmetic comparisons for the selected MXU0 mapping. atlas-torchao@eea3fae, src/scripts/rtl/data/l1b_tight_sa.{meta,tiles}.json supplies the stored SystolicArrayTop chain in tests/fixtures/atlas/mxu0-rtl-chain.json.",
     "vector_unary": "Portable ISA bindings for AtlasMath.elementwise ReLU and AtlasMath.vpu_pack. Runtime checks use the authored equations and the independent RTL-derived pack lane oracle."
   }
 }

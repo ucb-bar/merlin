@@ -42,8 +42,22 @@ module {{
 """
 
 
+def matmul(m, n, k):
+    return f"""
+module {{
+  func.func @forward(%a: tensor<{m}x{k}xf64>, %b: tensor<{k}x{n}xf64>,
+                     %init: tensor<{m}x{n}xf64>) -> tensor<{m}x{n}xf64> {{
+    %out = linalg.matmul ins(%a, %b : tensor<{m}x{k}xf64>, tensor<{k}x{n}xf64>)
+        outs(%init : tensor<{m}x{n}xf64>) -> tensor<{m}x{n}xf64>
+    return %out : tensor<{m}x{n}xf64>
+  }}
+}}
+"""
+
+
+@pytest.mark.parametrize("fused", [True, False])
 @pytest.mark.parametrize(("m", "n", "k", "lanes"), [(3, 11, 7, 4), (2, 6, 9, 2), (2, 3, 5, 4)])
-def test_blocked_host_preserves_every_rounded_fma(tmp_path, m, n, k, lanes):
+def test_blocked_host_preserves_rounding(tmp_path, m, n, k, lanes, fused):
     cc = shutil.which("cc")
     if not cc:
         pytest.skip("C compiler unavailable")
@@ -53,7 +67,8 @@ def test_blocked_host_preserves_every_rounded_fma(tmp_path, m, n, k, lanes):
     except ToolNotFound as error:
         pytest.skip(str(error))
 
-    module = ir.parse(source(m, n, k))
+    module = ir.parse((source if fused else matmul)(m, n, k))
+    update = "fma(a[i*K+k], b[k*N+j], exact)" if fused else "a[i*K+k] * b[k*N+j] + exact"
     for mode in (1, lanes):
         folder = tmp_path / str(mode)
         folder.mkdir()
@@ -76,20 +91,20 @@ int main(void) {{
     forward(a, b, initial, output);
     for (int i = 0; i < M; ++i) for (int j = 0; j < N; ++j) {{
         double exact = (i*N + j + 1) / 100.0;
-        for (int k = 0; k < K; ++k) exact = fma(a[i*K+k], b[k*N+j], exact);
+        for (int k = 0; k < K; ++k) exact = {update};
         if (memcmp(&exact, &output[i*N+j], sizeof(exact))) return 2;
     }}
     return fwrite(output, sizeof(*output), M*N, stdout) != M*N;
 }}
 """)
         binary = folder / "run"
-        subprocess.run([cc, runner, obj, "-lm", "-o", binary], check=True, capture_output=True)
+        subprocess.run([cc, "-ffp-contract=off", runner, obj, "-lm", "-o", binary], check=True, capture_output=True)
         (folder / "result").write_bytes(subprocess.check_output([binary]))
 
     assert (tmp_path / "1/result").read_bytes() == (tmp_path / f"{lanes}/result").read_bytes()
     transformed = ir.parse((tmp_path / f"{lanes}/host.mlir").read_text())
     loop_sizes = {len(op.res) for op in transformed.walk() if isinstance(op, scf.ForOp)}
-    assert loop_sizes == ({1, lanes, n % lanes} - {0} if n >= lanes else {1})
+    assert loop_sizes == ({1, lanes, n % lanes} - {0} if n >= lanes else {1} if fused else set())
 
 
 @pytest.mark.parametrize("options", [dict(extra="%extra = arith.addf %left, %right : f64"),

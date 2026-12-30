@@ -5,7 +5,7 @@ from pathlib import Path
 from merlin.common.digest import canonical_sha256, write_pretty_json
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.contracts.numerics.recipes import floating_recipe
-from merlin.oot.repository.quantization import QuantizationProvider
+from merlin.oot.repository.quantization import capture_section, tile_recipe
 from merlin.testgen.workload.study_geometry import shape_probes
 from merlin.testgen.workload.study_precision import integer_recipe_pairs
 
@@ -24,8 +24,12 @@ def _export_authored(model, arguments, quantizer, source):
     import torch
     from m2m.quantize.authored import rewrite
 
-    graph, annotations = rewrite(torch.export.export(model, arguments), quantizer)
+    prepared = torch.export.export(model, arguments)
     source.mkdir(parents=True)
+    torch.export.save(prepared, source / "source.pt2")
+    (source / "pytorch.fx.py").write_text(prepared.graph_module.code)
+    (source / "graph.txt").write_text(str(prepared.graph))
+    graph, annotations = rewrite(prepared, quantizer)
     exported = torch.export.export(graph, arguments)
     torch.export.save(exported, source / "program.pt2")
     write_pretty_json(source / "annotations.json", annotations)
@@ -170,19 +174,19 @@ def _floating_tile(design, mapping, destination):
 
 
 def _seeded_tile_probes(design, mapping, signature, destination, repository):
-    """Publish one-, two- and tail-instruction chains through the declared provider."""
+    """Publish one-, two- and tail-instruction chains from the declared scale and reduction policy."""
     import numpy as np
     import torch
 
-    from atlas_mlir_native.mxu1_capture import CalibratedMatmul, instruction_inputs
+    from merlin.compiler.quantization import anchored as calibrated
+    CalibratedMatmul, instruction_inputs = calibrated.CalibratedMatmul, calibrated.instruction_inputs
 
     from merlin.testgen.workload.pytorch_corpus import package_cases
     from merlin.testgen.workload.tile_references import reference_source
 
-    provider = QuantizationProvider(repository, design)
-    recipe = provider.recipe(mapping)
+    recipe = tile_recipe(repository, design, mapping)
     m, n, k = signature.mnk
-    reference = {"kind": "atlas_anchored_fp8_bf16", "unit": design.name}
+    reference = {"kind": "anchored_fp8_bf16", "unit": design.name, "output_shape": [m, n]}
     cases = []
     authored = []
 
@@ -192,13 +196,13 @@ def _seeded_tile_probes(design, mapping, signature, destination, repository):
         name = f"depth_{depth}"
         path = destination / "pytorch" / name
         logical = _logical_inputs((m, depth, n), [mapping, depth])
-        provider.capture(mapping, *logical, path, full_reduction=True)
+        capture_section(repository, design, mapping, *logical, path, full_reduction=True)
         with np.load(path / "tensors.npz", allow_pickle=False) as arrays:
             operands = [torch.from_numpy(arrays[key]).view(torch.float8_e4m3fn)
                         for key in ("lhs_fp8", "rhs_fp8")]
-            cases.append((name, path, instruction_inputs(*operands), [arrays["result_bf16"]]))
+            cases.append((name, path, instruction_inputs(*operands, k), [arrays["result_bf16"]]))
             arguments = tuple(torch.from_numpy(value) for value in logical)
-            quantizer = CalibratedMatmul(design, *logical).quantizer()
+            quantizer = CalibratedMatmul(design, mapping, *logical).quantizer()
             source = destination / "authored" / name
             _export_authored(_matmul(), arguments, quantizer, source)
             authored.append((name, source, arguments, [arrays["restored_bf16"]]))
@@ -218,8 +222,9 @@ def capture_mx_formats(design, destination, mxq):
     from itertools import product
 
     import torch
-    from mx_gemmini_support.mxquant_source import MXQuantSource
-    from mx_gemmini_support.torchao_block import BlockScaledMatmul, ScaleBytes, element_types
+    from merlin.testgen.quantization.mxquant import MXQuantSource
+    from merlin.compiler.quantization import block as module
+    BlockScaledMatmul, ScaleBytes, element_types = module.BlockScaledMatmul, module.ScaleBytes, module.element_types
 
     from merlin.testgen.workload.pytorch_corpus import package_cases
 
@@ -229,7 +234,7 @@ def capture_mx_formats(design, destination, mxq):
     cases = []
     with MXQuantSource.read(mxq).activate(destination / "upstream"):
         from mxq import scale_factor
-        from mxq.block import mxgemmini
+        from merlin.testgen.quantization import block_reference as quantizer
         from mxq.element_quant import float_em
         from mxq.element_quant.formats import get
 
@@ -244,9 +249,9 @@ def capture_mx_formats(design, destination, mxq):
                 codes = float_em.quantize(groups / factors, fmt.e, fmt.m, rounding_mode="rne", grid="ocp")
                 restored = (codes * factors).flatten(-2)[..., :rows.shape[-1]]
                 return restored.T if axis == 0 else restored
-            codes, factors = mxgemmini.quantize(value, name, axis=axis, block_size=block, rounding_mode="rne",
+            codes, factors = quantizer.quantize(value, name, axis=axis, block_size=block, rounding_mode="rne",
                                                 scale_floor=scale["minimum_absmax"])
-            return mxgemmini.dequantize(codes, factors, axis=axis, block_size=block)
+            return quantizer.dequantize(codes, factors, axis=axis, block_size=block)
 
         def make(activation, weight, logical, *, weight_scale="operand_scale"):
             key = f"{names[activation]}_{names[weight]}_{'x'.join(map(str, logical))}"
@@ -299,8 +304,11 @@ def capture_mx_formats(design, destination, mxq):
 def _packed_probes(design, mapping, signature, destination, *, mxq):
     import numpy as np
     import torch
-    from mx_gemmini_support.merlin_operands import encode_fp8, encode_packed
-    from mx_gemmini_support.mxquant_source import MXQuantSource, REVISION, copy_package, package_digest
+    from merlin.testgen.quantization import block_reference as operands
+    encode_fp8, encode_packed = operands.encode_fp8, operands.encode_packed
+    from merlin.testgen.quantization import mxquant as source
+    MXQuantSource, REVISION = source.MXQuantSource, source.REVISION
+    copy_package, package_digest = source.copy_package, source.package_digest
 
     from merlin.compiler.interface.tiles import reference_recipe
     from merlin.compiler.quantization.torchao import FloatingTileQuantization
@@ -319,8 +327,9 @@ def _packed_probes(design, mapping, signature, destination, *, mxq):
                      "output_shape": [m, n], "depth": k,
                      "upstream": {"revision": REVISION, "mxq_tree_sha256": package_digest(package)}}
         identity = register_tile(body, reference)
-        evaluate = cpu.mx_packed_tile(signature.lane_precision, kind, depth=k) if signature.packed_format else cpu.mx_fp8_tile(signature.lane_precision)
-        adapter = (FloatingTileQuantization(design, mapping) if signature.packed_format in ("", "fp4") else None)
+        evaluate = cpu.mx_packed_tile(signature.lane_precision, kind, depth=k, shape=(m, n)) if signature.packed_format else cpu.mx_fp8_tile(signature.lane_precision)
+        adapter = FloatingTileQuantization(design, mapping)
+        operand_bytes = 0
         cases = []
         shapes = _logical_shapes(signature)
         for shape in shapes:
@@ -336,10 +345,13 @@ def _packed_probes(design, mapping, signature, destination, *, mxq):
             rows, depth, columns = shape
             np.savez(destination / "pytorch" / name / "logical-inputs.npz",
                      lhs=left[:rows, :depth].numpy(), rhs=right[:depth, :columns].numpy())
-            if adapter is not None:
-                args = _padded_operands(signature, shape, [mapping, shape]) if signature.packed_format else (left, right)
-                for actual, expected in zip(adapter.encode(*args), tensors, strict=True):
-                    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+            # Table fitting uses logical K. Only the direct encoder requires already padded inputs.
+            args = (_padded_operands(signature, shape, [mapping, shape])
+                    if signature.packed_format and adapter.encoding is None else (left, right))
+            for actual, expected in zip(adapter.encode(*args), tensors, strict=True):
+                torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+                operand_bytes += expected.nbytes
+            if adapter.encoding is None:
                 folder = destination / "authored" / name
                 _export_authored(_matmul(), args, adapter.quantizer(), folder)
                 authored.append((name, folder, args, [words]))
@@ -358,7 +370,9 @@ def _packed_probes(design, mapping, signature, destination, *, mxq):
         result = package_cases(design, destination, cases, tile_recipe=body, cpu_reference=reference,
                                reference_source=reference_source(kind))
         row = {"status": "cpu_iface_checked", "path": mapping, "bundle": f"{mapping}/bundle",
-               "logical_shapes_mkn": shapes, "programs": result["programs"]}
+               "logical_shapes_mkn": shapes, "programs": result["programs"],
+               "operand_check": {"bytes": operand_bytes, "reference": REVISION,
+                                 "shapes": len(shapes), "stage": "eager"}}
         if authored:
             copy_package(package, destination / "authored/upstream")
             frontend = package_cases(design, destination / "authored", authored, tile_recipe=body, cpu_reference=reference,
@@ -403,7 +417,7 @@ def emit_quantization(design, report, destination, *, calibration_count, reposit
                 rows[name] = {"status": "refused", "reason": str(error)}
             continue
         arms = _integer_chain(design, name, row, destination / name, calibration_count=calibration_count)
-        rows[name] = {"status": "probed" if arms else "requires_packed_or_seeded_provider",
+        rows[name] = {"status": "probed" if arms else "requires_executable_numerics",
                       "arms": arms, "path": name if arms else None}
     receipt = {"schema": "merlin.study.quantization.v1", "study_panel_sha256": canonical_sha256(report), "mappings": rows}
     if design.numerics["policy"].get("projection_formats") and mxq is not None:

@@ -22,10 +22,12 @@ def design():
     return load_design(DESIGNS / "gemmini/spec")
 
 
-@pytest.mark.parametrize("target,count", [("gemmini", 27), ("atlas", 99)])
-def test_machine_floor(tmp_path, target, count):
-    dest = tmp_path / target
-    generate_machine(load_design(DESIGNS / target / "spec"), dest)
+@pytest.mark.parametrize("spec", sorted(DESIGNS.glob("*/spec")), ids=lambda p: p.parent.name)
+def test_machine_floor(tmp_path, spec):
+    design = load_design(spec)
+    count = len(design.isa["instructions"])
+    dest = tmp_path / design.name
+    generate_machine(design, dest)
     summary = check(dest)
     assert summary["modes"] == count
     assert summary["accepted_boundaries"] > count
@@ -40,6 +42,11 @@ def test_readouts(design):
     derived = recipe(design, "matmul", calibration_count=8)
     assert derived["weight"]["channels_per_scale"] == 16
     assert derived["epilogue"]["requant"]["rounding"] == "half_even"
+    integer = recipe(design, "matmul", calibration_count=8, integer_interlayer=True)
+    assert integer["families"] == ["contraction", "operand_sum", "window_mean"]
+    assert integer["interlayer"]["rectified_zero"] == integer["epilogue"]["requant"]["clamp"][0]
+    with raises(ValueError, contains="narrowing readout"):
+        recipe(design, "matmul", calibration_count=8, integer_interlayer=True, quant_format="W4A4")
     broken = deepcopy(design)
     broken.software["readout_bindings"]["matmul"]["scaled"]["scale"][3] = "not_a_scale"
     with raises(ValueError, contains="field"):
@@ -180,7 +187,11 @@ def test_shared_rhs_partitions(design):
     )
     limited = discover(design, three, limit=1)
     assert not limited["complete_for_rules"]
-    assert len([row for row in limited["regions"] if row["parameters"].get("retain") == "rhs"]) == 2
+    retained = [row for row in limited["regions"] if row["parameters"].get("retain") == "rhs"]
+    assert sorted(len(row["ops"]) for row in retained) == [2, 2, 3]
+    full = discover(design, three)
+    assert any(len(partition) == 1 and len(full["regions"][partition[0]]["ops"]) == 3
+               for partition in full["partitions"])
     assert [group["parameters"] for group in report["grouped_products"]] == [{"row_stack": "rhs"}, {"batch_products": 2}]
     space = placement_space(source, report)
     assert space["illustrative_partition"] == [2]
@@ -191,6 +202,16 @@ def test_shared_rhs_partitions(design):
     computed = (source.replace("    %result =", "    %weight = tensor.cast %rhs : tensor<33x19xi8> to tensor<33x19xi8>\n    %result =", 1)
                 .replace("ins(%lhs, %rhs", "ins(%lhs, %weight").replace("ins(%other, %rhs", "ins(%other, %weight"))
     assert discover(design, computed, regions_only=True)["regions"][-1]["parameters"] == {"retain": "rhs"}
+
+
+def test_model_dataset_is_a_portable_content_pin(design):
+    from merlin.contracts.applications import Dataset
+
+    for workload in design.application["workloads"]:
+        if "dataset" in workload:
+            Dataset(**workload["dataset"])
+    with raises(ValueError, contains="SHA-256"):
+        Dataset(manifest_sha256="missing")
 
 
 def test_pinned_quality_cohort(design, tmp_path):
@@ -261,6 +282,10 @@ def test_pinned_quality_cohort(design, tmp_path):
     manifest = tmp_path / "selection.json"
     manifest.write_text(json.dumps(selection))
     assert score(app, "resnet50", manifest)["ok"]
+    other = dict(selection["evaluation_manifest"], sha256="0" * 64)
+    manifest.write_text(json.dumps(dict(selection, evaluation_manifest=other)))
+    with raises(ValueError, contains="evaluation roster"):
+        score(app, "resnet50", manifest)
     extra = json.loads(capture.read_text())
     extra["programs"][0]["results"].append({"key": "out1", "shape": [8], "dtype": "i32"})
     incomplete = tmp_path / "two-results.json"

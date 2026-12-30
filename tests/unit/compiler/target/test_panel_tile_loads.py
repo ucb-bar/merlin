@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from tests.assertions import raises
+from hardware_fixture import dma_bounds
 from test_compact_dense import ADAPTER, fixture
 
 from merlin.compiler.target.systolic.panels.construction import DensePanelOverlapAdmission
@@ -13,7 +14,7 @@ from merlin.compiler.target.systolic.panels.pipeline import schedule_dense_panel
 from merlin.compiler.target.systolic.panels.tile_loads import admit_panel_tile_loads, expand_panel_tile_loads
 from merlin.compiler.target.systolic.dense.plans import make_dense_schedule_plan
 from merlin.compiler.target.systolic.panels.load_coalescing import TileLoadAddressLaw, TileLoadMapping, _linear, coalesce_tile_load_loops, propose_tile_load_coalescing
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Expr, Kernel, Loop, Ptr, Var, evaluate, instances, select
+from merlin.compiler.schedule.commands.ir import Call, Const, Expr, CommandSchedule, Loop, Ptr, Var, evaluate, instances, select
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 
@@ -27,7 +28,7 @@ def setup(shape=(4, 6, 4), block_n=2, require_changes=True):
     original = schedule_dense_panel_pipeline(p, r, s, ADAPTER, admission, name="panels", dtypes=("i8", "i8", "i32"),
                                             schedule_plan=plan, source_identity="a" * 64,
                                             external_buffers_disjoint=True)
-    laws = {role: TileLoadAddressLaw(2, 2, 8, 1, pitch, 2, "test-exact-physical-tile-addresses")
+    laws = {role: TileLoadAddressLaw(2, 2, 8, 1, pitch, 2, "test-exact-physical-tile-addresses", dma_bounds(8))
             for role, pitch in [("lhs", p.k), ("weight", p.n)]}
 
     def project(call):
@@ -98,11 +99,11 @@ def evaluated_calls(kernel):
 @pytest.mark.parametrize("columns", [4, 7, 8])
 @pytest.mark.parametrize("separate_coordinate", [False, True])
 def test_counted_affine_bands_preserve_every_address_extent_order_and_other_operand(columns, separate_coordinate):
-    law = TileLoadAddressLaw(2, 1, 8, 1, 32, 1, "independent-counted-band-test")
+    law = TileLoadAddressLaw(2, 1, 8, 1, 32, 1, "independent-counted-band-test", dma_bounds(8))
     outer = Var("panel_wide_band_0")
     args = (("src", outer * columns), ("dst", outer * ((columns + 1) // 2)),
             ("rows", Const(1)), ("cols", Const(columns)), ("tag", outer if separate_coordinate else Const(0)))
-    original = Kernel("physical_wide", (), (Loop(outer.name, 3, (Call("load", args),)),))
+    original = CommandSchedule("physical_wide", (), (Loop(outer.name, 3, (Call("load", args),)),))
 
     def project(call):
         a = dict(call.args)
@@ -126,7 +127,7 @@ def test_counted_affine_bands_preserve_every_address_extent_order_and_other_oper
 
 
 def test_mixed_radix_and_split_load_runs_recover_one_exact_source_family_without_crossing_fence():
-    law = TileLoadAddressLaw(2, 1, 8, 1, 64, 1, "split-affine-band-test")
+    law = TileLoadAddressLaw(2, 1, 8, 1, 64, 1, "split-affine-band-test", dma_bounds(8))
     outer, inner = Var("outer"), Var("tile")
 
     def call(source, local, columns):
@@ -145,7 +146,7 @@ def test_mixed_radix_and_split_load_runs_recover_one_exact_source_family_without
 
     prefix = Loop("tile", 2, (call(outer * 22 + inner * 8, outer * 11 + inner * 4, 8),))
     tail = Loop("tile", 3, (call(outer * 22 + (inner + 8) * 2, outer * 11 + inner + 8, 2),))
-    original = Kernel("runs", (), (Loop("outer", 2, (prefix, tail)),))
+    original = CommandSchedule("runs", (), (Loop("outer", 2, (prefix, tail)),))
     compact, report = expand_panel_tile_loads(original, project=project, encode_band=band)
     reference, _ = expand_panel_tile_loads(original, project=project, encode_band=band, counted_bands=False)
     assert evaluated_calls(compact) == evaluated_calls(reference)
@@ -162,12 +163,12 @@ def test_mixed_radix_and_split_load_runs_recover_one_exact_source_family_without
 
 @pytest.mark.parametrize("metadata", ["nonlinear_band", "selector", "effect"])
 def test_counted_projection_preserves_unknown_metadata_and_effect_boundaries(metadata):
-    law = TileLoadAddressLaw(2, 1, 8, 1, 64, 1, "metadata-band-test")
+    law = TileLoadAddressLaw(2, 1, 8, 1, 64, 1, "metadata-band-test", dma_bounds(8))
     i = Var("i")
     command = Call("load", (("src", i * 8), ("dst", i * 4),
                             ("rows", Const(1)), ("cols", Const(8)),
                             ("tag", select(i, 1, 9, 2) if metadata == "selector" else Const(0))))
-    original = Kernel("metadata", (), (Loop("i", 3, (command,)),))
+    original = CommandSchedule("metadata", (), (Loop("i", 3, (command,)),))
 
     def project(call):
         a = dict(call.args)
@@ -347,7 +348,8 @@ def test_projection_budget_bounds_all_generated_bands_before_expanding():
         mapping = project(call)
         if mapping is None:
             return None
-        return replace(mapping, columns=Const(1 << 40), law=replace(mapping.law, max_columns=1 << 40))
+        law = replace(mapping.law, max_columns=1 << 40, transfer=dma_bounds(1 << 40))
+        return replace(mapping, columns=Const(1 << 40), law=law)
 
     with raises(ValueError, contains="static bound"):
         expand_panel_tile_loads(proposal, project=huge, encode_band=band, max_static_nodes=128)
@@ -499,3 +501,29 @@ def test_original_readout_qualification_and_bias_remain_live_after_widening():
     for changed in (replace(original, bias_source=None), replace(original, readout_qualification_identity="changed")):
         with raises(ValueError, contains="changed"):
             replace(result, original=changed).revalidate()
+
+
+def test_partial_band_only_joins_a_proven_suffix_with_equal_height():
+    law = TileLoadAddressLaw(4, 2, 12, 2, 24, 2, "row", dma_bounds(24))
+    i = Var("column")
+
+    def project(call):
+        args = dict(call.args)
+        return TileLoadMapping("host", "local", args["offset"], args["base"], args["height"], args["width"], law)
+
+    def encode(call, width):
+        return replace(call, args=tuple({**dict(call.args), "width": Const(width)}.items()))
+
+    def issue(height, width, limit=3):
+        args = (("offset", i * 8), ("base", i * 2), ("height", height), ("width", width))
+        source = CommandSchedule("tiles", (), (Loop(i.name, 3, (Call("load", args),)),))
+        result, _ = propose_tile_load_coalescing(source, project=project, encode=encode,
+                                                 max_tiles=limit, coalesce_tail=True)
+        return [evaluate(project(call).columns, env) for call, env in instances(result)]
+
+    last = select(i, 2, 1, 4)
+    assert issue(Const(2), last) == [9]
+    assert issue(Const(2), last, 2) == [8, 1]
+    assert issue(Const(2), last, 1) == [4, 4, 1]
+    assert issue(select(i, 1, 1, 2), last) == [4, 4, 1]
+    assert issue(Const(2), select(i, 1, 1, 4)) == [4, 1, 4]

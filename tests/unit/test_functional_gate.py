@@ -42,3 +42,13 @@ def test_convolution_output_retains_geometry_for_each_padding_mode():
     assert convolution_output((9, 15), (3, 4), (2, 3), (2, 1), (2, 1)) == (5, 5)
     assert convolution_output((9, 15), (3, 4), (2, 3), "valid", (2, 1)) == (3, 4)
     assert convolution_output((9, 15), (3, 4), (1, 1), "same", (2, 1)) == (9, 15)
+
+
+def test_checked_aten_witness_must_be_packaged(tmp_path):
+    from merlin.testgen.workload.functional_gate import _aten
+
+    index, support = tmp_path / "index.json", tmp_path / "support.json"
+    write_pretty_json(index, {"cases": []})
+    write_pretty_json(support, {"cases": [{"overload": "aten.mm.default", "form": "mm", "status": "checked"}]})
+    with raises(ValueError, contains="missing checked ATen case"):
+        _aten({}, {}, [], index, support)

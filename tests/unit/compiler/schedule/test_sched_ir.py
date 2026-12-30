@@ -5,12 +5,12 @@ import pytest
 
 from tests.assertions import raises
 
-from merlin.compiler.schedule.kernel_ir.checks import check_kernel
-from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.verify import check_kernel
+from merlin.compiler.lower.command_c import emit_c_function
+from merlin.compiler.schedule.commands.ir import (
     NULL,
     ExprError,
-    Kernel,
+    CommandSchedule,
     Ptr,
     TensorArg,
     Var,
@@ -24,7 +24,15 @@ from merlin.compiler.schedule.kernel_ir.ir import (
     render,
     select,
 )
-from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand
+from merlin.compiler.schedule.commands.ir import InstrDef, InstructionSet, Operand
+from merlin.compiler.schedule.commands.parse import ParseError, parse_command_schedule
+
+
+def test_command_schedule_text_accepts_the_current_header():
+    schedule = CommandSchedule("dispatch", (), ())
+    assert parse_command_schedule(schedule.text()) == schedule
+    with raises(ParseError, contains="expected `schedule <name>(<args>)`"):
+        parse_command_schedule("kernel dispatch()\n")
 
 
 def test_expressions_simplify_evaluate_and_render():
@@ -71,7 +79,7 @@ ISET = InstructionSet(
 
 def _kernel(extent=4, chunk=16, src_access="read"):
     i = Var("i")
-    return Kernel(
+    return CommandSchedule(
         "k",
         (TensorArg("x", (64,), "i8", src_access), TensorArg("y", (64,), "i8", "write")),
         (loop("i", extent, call("copy", src=Ptr("x", i * chunk), dst=Ptr("y", i * chunk), n=chunk, scale=0.1)),),
@@ -91,7 +99,7 @@ def test_instances_enumerate_in_program_order():
 
 
 def test_structure_errors():
-    bad = Kernel(
+    bad = CommandSchedule(
         "k",
         (TensorArg("x", (8,), "i8", "read"),),
         (loop("i", 2, loop("i", 2, call("copy", src=Ptr("x", Var("j")), dst=Ptr("z", 0), n=1, scale=1.0))),),
@@ -102,28 +110,28 @@ def test_structure_errors():
 
 def test_static_check_accepts_a_legal_kernel_and_runs_finish():
     assert check_kernel(_kernel(), ISET) == []
-    empty = Kernel("k", (TensorArg("x", (8,), "i8", "read"),), ())
+    empty = CommandSchedule("k", (TensorArg("x", (8,), "i8", "read"),), ())
     assert check_kernel(empty, ISET) == ["end of kernel: nothing copied"]
 
 
 def test_static_check_refuses_out_of_bounds_and_readonly_writes():
     oob = check_kernel(_kernel(chunk=20), ISET)  # the 4th instance reads past 64 bytes
     assert any("touches bytes [60, 80)" in m for m in oob)
-    ro = Kernel(
+    ro = CommandSchedule(
         "k", (TensorArg("x", (64,), "i8", "read"),), (call("copy", src=Ptr("x", 0), dst=Ptr("x", 0), n=4, scale=1.0),)
     )
     assert any("writes read-only x" in m for m in check_kernel(ro, ISET))
 
 
 def test_static_check_refuses_unknown_instruction_and_operand_order():
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         (TensorArg("x", (8,), "i8", "readwrite"),),
         (call("copy", dst=Ptr("x", 0), src=Ptr("x", 0), n=1, scale=1.0), call("nope")),
     )
     msgs = " | ".join(check_kernel(k, ISET))
     assert "unknown instruction 'nope'" in msgs and "operands ('dst', 'src'" in msgs
-    kinds = Kernel(
+    kinds = CommandSchedule(
         "k",
         (TensorArg("x", (8,), "i8", "readwrite"),),
         (call("copy", src=NULL, dst=Ptr("x", 0), n=Ptr("x", 0), scale=1.0),),
@@ -140,7 +148,7 @@ def test_emitter_renders_loops_pointers_and_exact_floats():
 
 
 def test_selected_c_index_width_bounds_intermediates_without_dynamic_expansion():
-    from merlin.compiler.schedule.kernel_ir.ir import IsaError
+    from merlin.compiler.schedule.commands.ir import IsaError
 
     large = _kernel(extent=1 << 20, chunk=1 << 14)
     with raises(IsaError, contains="overflow"):
@@ -151,7 +159,7 @@ def test_selected_c_index_width_bounds_intermediates_without_dynamic_expansion()
     with raises(IsaError, contains="32 or 64"):
         emit_c_function(_kernel(), ISET, symbol="wide", index_bits=True)
     i = Var("i")
-    unsafe = Kernel("k", (), (loop("i", 2, call("value", n=mul(i, 1 << 31))),))
+    unsafe = CommandSchedule("k", (), (loop("i", 2, call("value", n=mul(i, 1 << 31))),))
     with raises(IsaError, contains="overflow"):
         emit_c_function(unsafe, ISET, symbol="wide", index_bits=32)
     # Literal-only select branches also carry the selected width; assigning a
@@ -160,7 +168,7 @@ def test_selected_c_index_width_bounds_intermediates_without_dynamic_expansion()
     assert "INT64_C(2147483647)" in render(selected, c=True, index_bits=64)
     assert render(add(-(1 << 63)), c=True, index_bits=64) == "INT64_MIN"
     cancelled = add(mul(i, (1 << 31) - 1), mul(i, (1 << 31) - 1), -((1 << 31) - 1))
-    kernel = Kernel("k", (), (loop("i", 2, call("value", n=cancelled)),))
+    kernel = CommandSchedule("k", (), (loop("i", 2, call("value", n=cancelled)),))
     with raises(IsaError, contains="sum intermediate"):
         emit_c_function(kernel, ISET, symbol="wide", index_bits=32)
 
@@ -174,7 +182,7 @@ def test_selected_c_index_literals_execute_without_narrow_intermediates(tmp_path
         pytest.skip("native C compiler unavailable")
     i = Var("i")
     value = select(i, 0, (1 << 31) - 1, 0) + select(i, 0, 1, 0)
-    kernel = Kernel("wide", (), (loop("i", 2, call("save", value=value)),))
+    kernel = CommandSchedule("wide", (), (loop("i", 2, call("save", value=value)),))
     iset = InstructionSet(
         "neutral-index-test",
         {

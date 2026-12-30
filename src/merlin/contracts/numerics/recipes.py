@@ -3,9 +3,7 @@
 import hashlib
 
 from ..model import canonical
-
-
-ACTIVATION_OBSERVERS = ("histogram", "minmax")
+from .quantizer import ACTIVATION_OBSERVERS as ACTIVATION_OBSERVERS
 
 
 def recipe(
@@ -13,12 +11,21 @@ def recipe(
     mapping,
     *,
     calibration_count=None,
-    observer="histogram",
+    observer=None,
     workload=None,
     quant_format=None,
     weight_scale_columns=None,
+    integer_interlayer=False,
+    rectified_zero=-128,
 ):
-    """Derive the static stored-weight contraction profile accepted by PT2E."""
+    """Derive the static stored-weight contraction profile accepted by PT2E.
+
+    ``integer_interlayer`` also keeps residual sums, rectifiers and max pools on the integer grids,
+    so every contraction can leave through the narrowing readout. It asks model2MLIR for GPTQ weight
+    codes and corrected biases, which recover the accuracy of one scale per readout group. A rectified
+    value is stored from ``rectified_zero``: the lowest code uses them all, and 0 is for a network whose
+    padded windows read a stored sum, since their border is zero.
+    """
     options = {}
     if workload is not None:
         application = next(
@@ -32,12 +39,23 @@ def recipe(
     if (
         type(calibration_count) != int
         or calibration_count < 1
-        or observer not in ACTIVATION_OBSERVERS
     ):
         raise ValueError("supply a positive calibration count and a supported observer")
     from .formats import mapping_formats, select_grid
 
-    grid, name = select_grid(mapping_formats(design, mapping), quant_format)
+    report = mapping_formats(design, mapping)
+    grid, name = select_grid(report, quant_format)
+    adapter = report["static_int8_adapter"]
+    observers = adapter["activation_observers"]
+    groups = adapter["weight_scale_columns"]
+    if observer is None:
+        observer = observers[0]
+    if observer not in observers:
+        raise ValueError(f"supply a supported observer from {observers}")
+    if weight_scale_columns is None:
+        weight_scale_columns = groups[0]
+    if type(weight_scale_columns) is not int or weight_scale_columns not in groups:
+        raise ValueError(f"weight scales must use a declared group width from {groups}")
     exits = design.software["readout_bindings"][mapping]
     binding = exits[name]
     activation_min, activation_max = grid["activation_range"]
@@ -59,8 +77,8 @@ def recipe(
         weight=dict(
             tensor,
             granularity="channel",
-            channels_per_scale=binding["scale_columns"] if weight_scale_columns is None else weight_scale_columns,
-            observer="minmax",
+            channels_per_scale=weight_scale_columns,
+            observer=adapter["weight_observer"],
             quant_min=weight_min,
             quant_max=weight_max,
         ),
@@ -74,8 +92,6 @@ def recipe(
             "bias_domain": "Declared accumulator preload" if preload else "Host bias",
         },
     )
-    if result["weight"]["channels_per_scale"] not in (1, binding["scale_columns"]):
-        raise ValueError("weight scales must be per channel or grouped at the physical readout width")
     # The PT2E integer epilogue commutes accumulator ReLU through a positive
     # calibrated scale; RNE and signed saturation are monotone and preserve zero.
     if preload and "relu_after_narrow" in binding:
@@ -106,6 +122,15 @@ def recipe(
             # The bound store saturates to the physical byte range. A narrower
             # activation quantizer needs its own clamp after the accumulator exit.
             result["epilogue"]["exits"]["requant"] = False
+    if integer_interlayer:
+        if not result.get("epilogue", {}).get("exits", {}).get("requant") or (activation_min, activation_max) != (-128, 127):
+            raise ValueError("integer interlayer values need a narrowing readout with a rectifier and full int8 activations")
+        result["families"] += ["operand_sum", "window_mean"]
+        if rectified_zero not in (activation_min, 0):
+            raise ValueError("a rectified value is stored from the lowest code or from zero")
+        result["interlayer"] = {"schema": "integer_interlayer", "rectified_zero": rectified_zero}
+        result["weight"]["rounding"] = "gptq"
+        result["recovery"] = {"bias_correction": True}
     if attention := options.get("runtime_products"):
         if grid["activation_bits"] != grid["operand_port_bits"]:
             raise ValueError(
@@ -128,12 +153,22 @@ def recipe(
     return result
 
 
+# The finite-operand proofs cover these E4M3FN exponent domains.
+PROVED_EXPONENT_RANGES = ([1, 14], [1, 15])
+
+
+def e4m3fn_maximum(high):
+    """Largest finite E4M3FN magnitude up to exponent field ``high``; FN spends the top code on NaN."""
+    return (1 + (6 if high == 15 else 7) / 8) * 2.0 ** (high - 7)
+
+
 def floating_recipe(design, mapping):
     """A guarded raw FP8 quantizer for a finite, ordered BF16 contraction."""
     from ..dialects.virtual import virtual_tile_signatures
 
     signature = virtual_tile_signatures(design).get(mapping)
-    if (signature is None or signature.seeded or signature.element != "f8E4M3FN" or signature.result != "bf16"
+    if (signature is None or design.reduction_policy(mapping).get("model") != {"engine": "finite_binary_reference"}
+            or signature.element != "f8E4M3FN" or signature.result != "bf16"
             or design.software["mappings"][mapping]["operation"] != "matmul"
             or not design.tile_storage(mapping)["fits"]):
         return None
@@ -143,7 +178,7 @@ def floating_recipe(design, mapping):
     bias, mantissa_bits = 7, 3
     smallest = 2.0 ** (low - bias)
     step = smallest / (1 << mantissa_bits)
-    maximum = (2.0 - 2.0**-mantissa_bits) * 2.0 ** (high - bias)
+    maximum = e4m3fn_maximum(high)
     return {
         "operand_dtype": signature.element, "accumulator_dtype": signature.result,
         "readout_dtype": signature.result, "rounding": policy["rounding"],

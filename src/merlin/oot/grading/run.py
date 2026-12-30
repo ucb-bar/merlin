@@ -69,7 +69,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -82,6 +82,7 @@ from merlin.common.digest import sha256_file, sha256_text
 from merlin.oot.engines import (
     DEFAULT_FIDELITY,
     MARKER,
+    STACK_OVERRUN_EXIT,
     Choice,
     Engine,
     Job,
@@ -98,6 +99,7 @@ from merlin.oot.grading.probe import (
     _run,
     draw,
     eval_seed,
+    kinds_for,
 )
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import PLACED_INPUTS, load
@@ -112,6 +114,28 @@ LoadIO = Callable[[], tuple[list[np.ndarray], list[np.ndarray]]]
 
 ABI = ABIS[0]
 FLOATS = ("f32", "f64")
+
+
+def _interface_inputs(capture, program, interface, text, inputs):
+    """Reproduce normalization's weight binding for a saved placed interface."""
+    receipt = Path(interface).with_name("lowering.json")
+    if not receipt.is_file():
+        return inputs
+    lowering = json.loads(receipt.read_bytes())
+    if lowering["interface"]["sha256"] != sha256_text(text) or lowering["program"] != program:
+        raise ValueError("lowering does not bind this interface and program")
+    layouts = lowering["normalized"]["weight_layouts"]
+    if not layouts:
+        return inputs
+    from merlin.compiler.frontend.prepare import prepare_program
+    from merlin.compiler.normalize import normalize
+
+    prepared = prepare_program(capture.program(program), capture.format, dialects=capture.dialects)
+    normalized = normalize(prepared)
+    if (lowering["normalized"]["prepared_sha256"] != normalized.prepared_sha256
+            or layouts != normalized.record()["weight_layouts"]):
+        raise ValueError("weight layouts differ from the captured program")
+    return normalized.bind(inputs)
 
 
 def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, exact_float=False, timeout_s=300):
@@ -130,13 +154,21 @@ def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, e
     out.mkdir(parents=True, exist_ok=False)
     for name, interface in variants.items():
         text = Path(interface).read_text()
+        inputs = _interface_inputs(capture, program, interface, text, tensors.arguments)
         case = Program(program, text, {}, bundle=capture, interface=True, exact_float=exact_float)
         result = _one(repo, chain.manifest.compile, chain, case, 0, 0, out / name,
                       tools=tools, engine=choice.engine, target=target, timeout_s=timeout_s, jail=None,
-                      env=tools.compile_env(), isa=None, inputs=tensors.arguments, goldens=tensors.goldens)
+                      env=tools.compile_env(), isa=None, inputs=inputs, goldens=tensors.goldens)
         if not result.passed:
             raise ValueError(f"{target}/{name} on {engine}: {result.detail}")
-        arms[name] = asdict(result) | {"interface_sha256": sha256_text(text)}
+        compiled = out / name / "compile"
+        receipt = compiled / "compile.json"
+        stages = json.loads(receipt.read_bytes())["stages"]
+        arms[name] = asdict(result) | {
+            "interface_sha256": sha256_text(text), "exact_float": exact_float,
+            "compile_record_sha256": sha256_file(receipt),
+            "stage_digests": {row["level"]: sha256_file(compiled / row["ir"]) for row in stages},
+        }
     return choice, arms, sum(tensor.size for tensor in tensors.goldens)
 
 
@@ -197,11 +229,23 @@ static inline uint64_t cycle(void) {{
   return value;
 }}
 
+// The default startup keeps thread-local data at the bottom of the 128 KiB stack. A guard word above that data
+// catches a forward() that overruns the stack yet still computes the right outputs. Other startups have no guard.
+extern char _tdata_begin[] __attribute__((weak)), _tbss_end[] __attribute__((weak));
+static inline volatile uint64_t *stack_guard(void) {{
+  static uint64_t unused;
+  uintptr_t base;
+  __asm__ volatile("mv %0, tp" : "=r"(base));
+  return _tbss_end ? (volatile uint64_t *)((base + (_tbss_end - _tdata_begin) + 7) & -8) : &unused;
+}}
+
 int main(void) {{
+  *stack_guard() = 0x5a5a5a5a5a5a5a5a;
   uint64_t start = cycle();
   forward({call});
   uint64_t cycles = cycle() - start;
   __asm__ volatile("fence" ::: "memory");
+  if (*stack_guard() != 0x5a5a5a5a5a5a5a5a) return {overrun};
   long bad = 0;
 {checks}  printf("{marker} cycles=%lu mismatches=%ld\\n", (unsigned long)cycles, bad);
   return bad != 0;
@@ -267,7 +311,7 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
             checks.append(CHECK.format(size=p.size, name=p.name, marker=MARKER))
     return HARNESS.format(
         name=name, prototype=prototype(params), arrays="\n".join(arrays), call=", ".join(p.name for p in params),
-        checks="".join(checks), marker=MARKER,
+        checks="".join(checks), marker=MARKER, overrun=STACK_OVERRUN_EXIT,
     )  # fmt: skip
 
 
@@ -324,6 +368,7 @@ def run(
     jobs: int | None = None,
     priority: int | None = None,
     deny: tuple[Path, ...] = (),
+    confirm_engine: str | None = None,
 ) -> RunReport:
     """Compile, link and execute ``count`` fresh programs on the chosen engine; check every output element.
 
@@ -339,13 +384,19 @@ def run(
     choice = select(manifest.target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims,
                     design=design)  # fmt: skip
     runner = choice.engine
+    confirmation = None
+    if confirm_engine:
+        confirmation = select(manifest.target, engine=confirm_engine, tools=tools, sims=sims, design=design)
+        if (runner.fidelity != "cycle-approx" or runner.batch != 1 or not choice.engine_build.get("pinned")
+                or confirmation.engine.fidelity != "cycle-accurate" or not confirmation.engine_build.get("pinned")):
+            raise ValueError("runtime confirmation requires a pinned cycle model and pinned RTL engine")
     seed = eval_seed(seed)
-    programs = draw(count, seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim, unit=manifest.target,
+    programs = draw(count, seed, kinds=kinds_for(families, manifest), max_dim=max_dim, unit=manifest.target,
                     manifest=manifest, design=design)
     out = (out or default_out(runner.name, seed)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     report = RunReport.chosen(choice, seed, [p.describe() for p in programs], str(out))
-    identity = None if keep else _identity(repo, manifest, report, tools, isa, batch=runner.batch)
+    identity = None if keep or confirmation else _identity(repo, manifest, report, tools, isa, batch=runner.batch)
     keys = [_key(identity, program, index, seed) if identity else None for index, program in enumerate(programs)]
     found = [_reused(key) if key else None for key in keys]
     if identity and all(found):  # nothing to compile, link or simulate: not even the repository's build
@@ -354,7 +405,8 @@ def run(
     jail = _jail(deny) if sandbox else None
     env = tools.compile_env()
     if manifest.build:
-        report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
+        with cpu_pool.slot(priority=priority, label="build compiler"):
+            report.build_error = _run(manifest.build, repo, {}, timeout_s * 4, jail, env) or None
         if report.build_error:
             return report
     options = dict(tools=tools, engine=runner, target=manifest.target, timeout_s=timeout_s, jail=jail, env=env,
@@ -365,8 +417,11 @@ def run(
     if runner.batch == 1:
 
         def one(index: int) -> Outcome:
-            return _one(repo, manifest.compile, plan, programs[index], index, seed, out / programs[index].name,
-                        **options)  # fmt: skip
+            result = _one(repo, manifest.compile, plan, programs[index], index, seed, out / programs[index].name,
+                          **options)
+            if confirmation and result.passed:
+                confirm_runtime(result, confirmation, manifest.target, tools, timeout_s, isa)
+            return result
 
         done = dict(zip(todo, ordered(one, todo, report.jobs, cost=costs.__getitem__), strict=True))
         for index in range(len(programs)):
@@ -398,13 +453,35 @@ def run(
 NO_RESULT = ("with no result (a trap, hang or crash)", "timed out after")
 
 
+def confirm_runtime(result: Outcome, choice: Choice, target: str, tools: Tools, timeout_s: float,
+                    isa: str | None = None) -> None:
+    """Run the same self-checking binary on RTL. Keep the model's cycles separate."""
+    elf = Path(result.elf)
+    if sha256_file(elf) != result.sha256:
+        raise ValueError("runtime confirmation ELF changed after timing")
+    engine = choice.engine
+    rtl = replace(result, passed=False, cycles=None, detail="", profile={})
+    with engine.hold(label=f"confirm {engine.name} {result.program}"):
+        start = time.monotonic()
+        engine.execute(tools, [Job(elf, elf.parent, target, rtl, isa)], timeout_s)
+        seconds = time.monotonic() - start
+    result.seconds += seconds
+    result.profile["runtime_confirmation"] = {
+        "engine": engine.name, "engine_sha256": choice.engine_build["sha256"], "elf_sha256": result.sha256,
+        "passed": rtl.passed, "cycles": rtl.cycles, "seconds": round(seconds, 3), "detail": rtl.detail,
+    }
+    if not rtl.passed:
+        result.passed = False
+        result.detail = f"{engine.name} confirmation failed: {rtl.detail}"
+
+
 def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, families: tuple[str, ...] | None = None,
              max_dim: int = 96, sandbox: bool = False, timeout_s: float = 300.0, isa: str | None = None,
              tools: Tools | None = None, unpinned: bool = False, sims: Path | None = None, design: Path | None = None,
              jobs: int | None = None, priority: int | None = None, deny: tuple[Path, ...] = ()) -> RunReport:  # fmt: skip
     """Run again on ``fidelity`` each program ``report``'s engine read no result for (a trap, crash or hang).
 
-    For an engine that may reject code the hardware runs (chipyard's Gemmini Spike model crashed on
+    For an engine that may reject code the hardware runs (one Spike extension crashed on
     the RTL-legal no-op address ``0xE0007FFF``; the vendored one does not, and escalation stays as the
     guard for any other gap): such a program is judged by ``fidelity`` instead of failing. Its
     outcome keeps no cycles (they would come from another engine), so it counts as correct or wrong
@@ -418,7 +495,7 @@ def escalate(repo: Path, report: RunReport, *, fidelity: str, count: int, famili
     manifest, plan = load(repo), resolve(repo)
     tools = tools or Tools.find(repo=repo)
     choice = select(manifest.target, fidelity=fidelity, tools=tools, unpinned=unpinned, sims=sims, design=design)
-    programs = draw(count, report.seed, kinds=tuple(families or manifest.accepts), max_dim=max_dim,
+    programs = draw(count, report.seed, kinds=kinds_for(families, manifest), max_dim=max_dim,
                     unit=manifest.target, manifest=manifest, design=design)  # fmt: skip
     out = Path(report.out) / f"escalated-{choice.engine.name}"
     jail = _jail(deny) if sandbox else None
@@ -622,7 +699,7 @@ def default_out(engine: str, seed: int) -> Path:
     """``$MERLIN_LOOP_RUN_DIR/oot-run/<round>-<engine>-seed<S>`` inside a run, else a fresh temporary directory."""
     run_dir = os.environ.get("MERLIN_LOOP_RUN_DIR")
     if not run_dir:
-        return Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
+        return Path(tempfile.mkdtemp(prefix="merlin-oot-"))
     if os.environ.get("MERLIN_FINAL") == "1":
         tag = "final"
     elif os.environ.get("MERLIN_LOOP_ROUND", "").isdigit():
@@ -685,6 +762,30 @@ def _build(repo, command, plan, program: Program, index: int, seed: int, dest: P
         return outcome, job
 
 
+def compiled_inputs(compiled, inputs, captured=None):
+    """Apply the compiler's public argument layout contract to original inputs."""
+    interface = compiled / "input.interface.mlir"
+    if interface.is_file():
+        lowering = json.loads((compiled / "input.lowering.json").read_text())
+        layouts = [WeightLayout(row["argument"], row["name"], tuple(row["permutation"]),
+                                tuple(row["stored_shape"]), tuple(row["bound_shape"]))
+                   for row in lowering["normalized"]["weight_layouts"]]
+        inputs = bind_layouts(layouts, inputs)
+        if binding := lowering.get("native_binding"):
+            from merlin.common.digest import canonical_sha256
+            from merlin.runtime.packing import WeightPack, pack_arguments
+
+            record = binding["weight_packs"]
+            adapter = binding["adapter"]
+            if (captured is None or adapter["weight_packs_sha256"] != canonical_sha256(record)
+                    or adapter["native_sha256"] != sha256_file(interface)
+                    or adapter["placed_sha256"] != sha256_file(compiled / "input.placed.mlir")):
+                raise ValueError("native weight packing does not match the placed program")
+            packs = [WeightPack(tuple(p["sources"]), p["axis"], tuple(p["shape"])) for p in record]
+            inputs = pack_arguments(captured, packs, inputs)
+    return inputs
+
+
 def _grading_artifact(directory, record, count, tools, repo):
     profile = getattr(tools, "profile", None) or HostProfile.load(repo)
     artifact = link_input(directory, record, parameter_count=count, target_triple=profile.target_triple,
@@ -696,13 +797,22 @@ def _grading_artifact(directory, record, count, tools, repo):
     return artifact, profile.device_link_inputs
 
 
+def _peak_cycles(text: str, design: Path) -> int | None:
+    from merlin.compiler.frontend import ir
+    from merlin.contracts import load_design
+
+    work = sum(math.prod(ir.matrix_shape(op)) for op in ir.parse(text).walk() if ir.integer_contraction(op))
+    peak = load_design(design).peak_multiplications()
+    return math.ceil(work / peak) if work and peak else None
+
+
 def _compile_and_link(repo, command, plan, program: Program, index: int, seed: int, dest: Path, *, tools: Tools,
                       target: str, timeout_s: float, jail, env, isa, inputs: list[np.ndarray] | None,
                       goldens: list[np.ndarray] | None,
                       expected: list[np.ndarray] | None = None, private: tuple[Path, ...] = (),
                       load_io: LoadIO | None = None) -> tuple[Outcome, Job | None]:  # fmt: skip
     outcome = Outcome(program.name, program.family, program.shape, False)
-    work = Path(tempfile.mkdtemp(prefix="merlin-oot-run-"))
+    work = Path(tempfile.mkdtemp(prefix="merlin-oot-"))
     try:
         # Compile in a temporary directory: sandboxed code may write only there and to the repository.
         source, compiled = work / f"{program.name}.mlir", work / "out"
@@ -733,12 +843,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         inputs = program_inputs(program, original_params, target, env, seed, index)
     if goldens is None and expected is None:
         expected = reference.evaluate(reference.parse(program.text), inputs)
-    if interface.is_file():
-        lowering = json.loads((dest / "compile" / "input.lowering.json").read_text())
-        layouts = [WeightLayout(row["argument"], row["name"], tuple(row["permutation"]),
-                                tuple(row["stored_shape"]), tuple(row["bound_shape"]))
-                   for row in lowering["normalized"]["weight_layouts"]]
-        inputs = bind_layouts(layouts, inputs)
+    inputs = compiled_inputs(dest / "compile", inputs, getattr(program.captured, "program", None))
     if goldens is None:
         (dest / "harness.c").write_text(harness(program.name, params, inputs, expected))
         sources = [dest / "harness.c"]
@@ -746,7 +851,7 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         from merlin.oot.grading.phase import harness as phase_harness
 
         sources = phase_harness(dest, params, inputs, goldens, exact_float=program.exact_float,
-                                warmup=program.warmup)
+                                warmup=program.warmup, word_poison=program.word_poison, complete=program.complete)
     elf = dest / f"{program.name}.elf"
     error = tools.link([*sources, artifact], elf, link_inputs=libraries)
     if error:
@@ -755,15 +860,20 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
     from merlin.oot.grading import forbidden
     from merlin.oot.grading.input import design_path
 
-    policy = forbidden.load(target, design_path(target, program.design, env))
-    if problem := forbidden.check_binary(elf, policy, timeout_s=timeout_s):
+    design = design_path(target, program.design, env)
+    if problem := forbidden.check_binary(elf, forbidden.load(target, design), timeout_s=timeout_s):
         outcome.detail = f"{forbidden.CODE}: {problem}"
         return outcome, None
+    outcome.peak_cycles = _peak_cycles(program.text, design)
     outcome.elf, outcome.sha256 = str(elf.resolve()), sha256_file(elf)
     return outcome, Job(elf, dest, target, outcome, isa)
 
 
 # ---- the verdict ------------------------------------------------------------------------------
+
+
+#: The share of the hardware peak, in percent, that a wrong or untimed program scores.
+PEAK_FLOOR = 0.1
 
 
 def geomean(values) -> float | None:
@@ -787,6 +897,7 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
     could not time. The speedup still uses only cases with a genuine estimate on both sides.
     """
     others = {r.program: r for r in baseline.results} if baseline else {}
+    incorrect = []
     checks, cycles, speedups, profiles, base_cycles, base_failed, untimed = [], {}, {}, {}, {}, {}, []
     for r in report.results:
         passed, detail = r.passed, r.detail
@@ -809,16 +920,31 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
                 detail += f", baseline {b.cycles} cycles, speedup {speedups[r.program]}x"
         checks.append({"name": r.program, "passed": passed, "detail": detail})
         b = others.get(r.program)
+        if not passed:
+            # Only engine evidence can distinguish an interrupted simulation from a bad result.
+            timeout = r.profile.get("timeout_s")
+            timed_out = (not r.passed and r.cycles is None and type(timeout) in (int, float)
+                         and math.isfinite(timeout) and timeout > 0)
+            if not timed_out or (gate and baseline is not None and (b is None or not b.passed)):
+                incorrect.append(r.program)
         if r.passed and (not r.cycles or (b is not None and b.passed and not b.cycles)):
             untimed.append(r.program)
     for name, failed in (("build", report.build_error), ("baseline build", gate and baseline and baseline.build_error)):
         if failed:
+            incorrect.insert(0, name)
             checks.insert(0, {"name": name, "passed": False, "detail": failed})
     engine_build = report.engine_build or {"pinned": False, "state": "unchecked"}
     metrics = {"cycles": geomean(cycles.values()), "cycles_by_program": cycles, "engine": report.engine,
                "fidelity": report.fidelity, "engine_build": engine_build}  # fmt: skip
     if report.engine_choice is not None:
         metrics["engine_choice"] = report.engine_choice
+    if report.fidelity != "functional" and any(r.peak_cycles for r in report.results):
+        shares = {r.program: round(100 * r.peak_cycles / r.cycles, 2) for r in report.results
+                  if r.passed and r.cycles and r.peak_cycles}
+        # Every program counts, so the score never rises because one stopped being timed.
+        metrics["peak_percent"] = geomean(max(PEAK_FLOOR, shares.get(r.program, 0)) for r in report.results
+                                          if r.peak_cycles or not r.passed)
+        metrics["peak_percent_by_program"] = shares
     if profiles:
         metrics["profile_by_program"] = profiles
     if untimed:
@@ -841,11 +967,14 @@ def verdict(report: RunReport, baseline: RunReport | None = None, *, gate: bool 
         if missing:
             metrics["speedup"] = None
             kind = "comparable" if paired_required else "candidate"
-            checks.append({"name": "complete-timing", "passed": False,
-                           "detail": f"{len(missing)} programs lack {kind} timings: {', '.join(missing)}"})
+            reasons = dict.fromkeys(r.detail for r in report.results if r.passed and not r.cycles)
+            checks.append({"name": "complete-timing", "passed": False, "detail": "; ".join(
+                [f"{len(missing)} programs lack {kind} timings: {', '.join(missing)}", *filter(None, reasons)])})
     artifacts = [{"path": r.elf, "sha256": r.sha256, "run": f"fpga-run-elf {r.elf} {r.program}"}
                  | ({"pruned": True} if r.pruned else {}) for r in report.results if r.elf]  # fmt: skip
     passed = bool(checks) and all(c["passed"] for c in checks)
+    if not passed:  # what is wrong, as opposed to too slow to time
+        metrics["incorrect"] = incorrect
     correct = sum(c["passed"] for c in checks)
     # The summary says only what is correct: the agent's brief shows it at every feedback level, while
     # cycles and speedups (in metrics) reach the agent only at the performance level.

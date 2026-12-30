@@ -1,74 +1,53 @@
-# Composing out-of-tree compilers: a base and the SoCs built on it
+# Extend an out-of-tree compiler
 
-Many targets share a core and differ in their accelerators. Chipyard SoCs pair RVV cores (Saturn) with matrix units: iris adds Saturn's VME, kodiak adds an outer-product unit, and the same pattern fits Gemmini. In Merlin each such target is a compiler repository in the [`merlin.oot`](oot-repository-format.md) layout. An SoC repository *extends* a base repository instead of copying it.
+Use `extends` when a system adds a hardware unit to a working base compiler. Pin the base, declare which operations change owners and implement the new conversions in the extension.
 
 ## How the repositories are organized
 
-```
-rvv-mlir/                          the base: a complete compiler for RVV cores
-  merlin-oot.json                  kind compiler; levels rvv_vector -> rvv_isa; units: rvv;
-                                   operations: rvv.matmul_i8, rvv.bias_add_i32, ...
-  dialect/vector/  dialect/isa/
-  conversion/input_to_vector/  vector_to_isa/  isa_to_llvm/
-  global-opt/  tools/  tests/  experiment/
-
-saturn-gemmini-mlir/               the SoC: RVV cores + a Gemmini matrix unit
-  merlin-oot.json                  extends rvv (commit + tree_sha256); units: gemmini;
-                                   operations: saturn_gemmini.matmul_i8 (add, on gemmini)
-  base/rvv-mlir/                   the base, vendored and pinned (a git submodule works too); never edited here
-  dialect/matrix/                  only what the SoC adds
-  conversion/input_to_matrix/      claims its operations first
-  conversion/matrix_to_llvm/       finishes them after the base's chain
-  global-opt/  tools/  tests/  experiment/
+```text
+system-mlir/
+├── merlin-oot.json       units, operation claims and base pin
+├── base/core-mlir/       unmodified base compiler
+├── dialect/matrix/       new dialect
+└── conversion/
+    ├── input_to_matrix/  claim supported operations
+    └── matrix_to_llvm/   lower them after the base runs
 ```
 
-`merlin oot check saturn-gemmini-mlir` prints the composed chain and who owns each operation:
+In the [composition test](../tests/unit/oot/test_oot_composition.py), the base has two levels. The extension handles its own operations first and finishes code generation for the combined program.
 
+```text
+input ──► matrix ──► tile ──► isa ──► llvm
+           │          └─ base ─┘      ▲
+           └──── extension ───────────┘
 ```
-chain: input -> matrix -> vector -> isa -> llvm
-  rvv.bias_add_i32                     rvv
-  rvv.matmul_i8                        rvv
-  saturn_gemmini.matmul_i8             saturn_gemmini
-```
 
-| Rule | Checked by |
-| --- | --- |
-| The base is exactly what `extends` pins: its commit (git checkout or `SOURCE.json`) and its content digest | `merlin oot check` (an edited base is an error) |
-| An extension claims operations only on units it declares, with `add`, `replace` (`replaces`), `alternative` (`alongside`) or `disable` (`disables` + `reason`) | `merlin oot check` |
-| Every operation ends with exactly one owner (two for an alternative); unclaimed base operations stay with the base | `merlin oot check` (resolved in Merlin, not by the repositories) |
-| Dialect level names are unique across the composition | `merlin oot check` |
-| Programs pass through every level of both repositories, and the final IR is fully lowered | `merlin oot probe` |
-| The composed output computes the right numbers on the SoC: the extension's last conversion generates the artifact (`emit`) for the whole composed program | `merlin oot run` (Spike `--extension=<target>`, or the SoC's Verilator simulation via `$MERLIN_<TARGET>_VERILATOR`) |
-| C++ extensions build their base with `add_subdirectory` and link its dialects and passes into `<soc>-opt` | integration test (`tests/integration/oot`) |
+| Action | Manifest field | Ownership after composition |
+| --- | --- | --- |
+| `add` | `name`, `unit` | The extension owns a new operation |
+| `replace` | `replaces` | The extension takes over an existing operation |
+| `alternative` | `alongside` | Both implementations remain available |
+| `disable` | `disables`, `reason` | The operation becomes unavailable |
 
-A base may itself extend another base. A repository may also be a declared kernel library (`"kind": "kernels"`, a list of kernels with their units and ABIs). That's allowed, but it's not the default: experiments generate compilers whose dialects connect to Merlin's input.
+Unclaimed operations stay with the base. The [resolver](../src/merlin/oot/repository/composition.py) checks each unit, rejects duplicate dialect levels and verifies the base commit and tree digest. A base can itself extend another compiler. A standalone device-image compiler cannot serve as the base.
 
 ## Building an SoC compiler on a base
 
-1. **Have a base.** Any repository in the layout works: one an agent generated, or an existing one. A run config with `"loop": "compiler"` and an `oot` section builds a base from a scaffold:
+Set `BASE` to a versioned compiler with declared `units`, `operations` and `accepts`. Use a new destination and a level name distinct from the base's levels.
 
-   ```json
-   {"name": "oot-rvv", "loop": "compiler", "oot": {"target": "rvv", "flavor": "xdsl", "levels": ["vector", "isa"]},
-    "task": {"prompt_file": "task.md", "tools": ["oot"]}, "loop": "compiler"}
-   ```
+```sh
+SYSTEM=out/scratch/system-mlir
+merlin oot new "$SYSTEM" --target system --flavor xdsl --levels matrix \
+  --unit matrix_unit --extends "$BASE"
+merlin oot check "$SYSTEM"
+```
 
-   Every graded round is committed, and the result is tagged `version-<n>` in `<run_dir>/oot.git`. A base should declare `accepts`, `units` and the `operations` it lowers, so extensions can claim or replace them.
+Inspect the generated claims in `merlin-oot.json`. Implement the conversion hooks before running `merlin oot probe "$SYSTEM"`. The probe checks the combined stage chain. Use `merlin oot run` with the system's simulator for a numerical check.
 
-2. **Build the SoC on top.** Add `extends` to the SoC run's `oot` section:
+For an agent-authored extension, set `oot.extends` in its run configuration to a base run or Git repository and a pinned ref.
 
-   ```json
-   "oot": {"target": "saturn_gemmini", "flavor": "xdsl", "levels": ["matrix"], "unit": "gemmini",
-           "extends": {"from": "<base run dir or git repository>", "ref": "version-2"}}
-   ```
+```json
+{"from": "out/base-run", "ref": "version-2"}
+```
 
-   The architect vendors that version pinned at `base/rvv-mlir/`, scaffolds the SoC repository with one unit and one claimed operation, and the author adds only the SoC's levels and conversions. Without `ref`, the base's latest version is used.
-
-3. **Or start by hand:**
-
-   ```sh
-   python -m merlin.oot new saturn-gemmini-mlir --target saturn_gemmini --flavor xdsl --levels matrix --unit gemmini --extends path/to/rvv-mlir
-   ```
-
-4. **Publish:** `python -m merlin.oot export <run_dir> <dest>` gives a normal repository with every round and version.
-
-Each version records in `experiment/reproduce.json` the base it was built on (source, ref, commit), next to the model, effort, budget and repository commits. `tests/unit/oot/test_oot_composition.py`, `tests/unit/agent/test_agent_compiler.py` and `tests/integration/oot/test_oot_live.py` exercise all of this, including a C++ base and extension built together.
+The run records the base identity in `experiment/reproduce.json`. Use `merlin oot export RUN DEST` to export the version history. See the [repository contract](oot-repository-format.md) and [live C++ integration test](../tests/integration/oot/test_oot_live.py).

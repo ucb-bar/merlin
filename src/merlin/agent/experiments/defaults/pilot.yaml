@@ -1,0 +1,45 @@
+eval_seed: 20261213
+full_stages: true
+run:
+  loop: compiler
+  codex:
+    runner: exec
+    model: gpt-6.1-sol
+    effort: high
+    thread: continue
+    cli_version: 0.178.0
+    helpers: 2
+  budget:
+    max_rounds: 4
+    min_rounds: 1
+    round_timeout_s: 1500
+  stages:
+  - name: functional
+    tiers:
+    - format
+    - functional
+  - name: performance
+    tiers:
+    - format
+    - functional
+    - speed
+    arms: 2
+    experiment:
+      feedback_level: performance
+    objective:
+      tier: speed
+      metric: speedup
+  task:
+    tool_inputs:
+      development:
+        catalog: $MERLIN_DEVELOPMENT_DISPATCH_CATALOG
+      circt:
+        facts: $MERLIN_RTL_FACTS
+  oot:
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    author_lowering: true
+    levels:
+    - tile
+    - isa

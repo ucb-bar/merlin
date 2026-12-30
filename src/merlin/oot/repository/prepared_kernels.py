@@ -68,35 +68,86 @@ def _fixture(source, destination, expected=None):
     return {"path": destination.name, "sha256": digest}
 
 
+def batch_index(run, target):
+    """A pinned input manifest, separate from the batch execution report."""
+    if not target.isidentifier():
+        raise ValueError("invalid CCA target")
+    return run / "batch" / target.replace("_", "-") / "fixtures.json"
+
+
+def record_fixtures(run, target, source, objects):
+    """Index a family assembled from one source, relative to its CCA run."""
+    root = run.resolve(strict=True)
+    if not objects or not source.is_file():
+        raise ValueError("expected a source and at least one assembled object")
+    return record_batch(root, target, {
+        name: dict(source=source, input=obj, lift=obj.parent / "lifted.json") for name, obj in objects.items()
+    })
+
+
+def record_batch(run, target, fixtures):
+    """Pin each file at creation time, leaving no path guessing for the OOT publisher."""
+    root = run.resolve(strict=True)
+    rows = []
+    for name, files in fixtures.items():
+        if (not name.isidentifier() or not {"input", "source", "lift"} <= files.keys()
+                or files.keys() - {"input", "source", "lift", "data", "license"}):
+            raise ValueError(f"invalid fixture {name!r}")
+        row = {"name": name}
+        for key, path in files.items():
+            path = path.resolve(strict=True)
+            row[key] = path.relative_to(root).as_posix()
+            row[key + "_sha256"] = sha256_file(path)
+        rows.append(row)
+    if not rows:
+        raise ValueError("cannot publish an empty CCA batch")
+    index = batch_index(run, target)
+    index.parent.mkdir(parents=True, exist_ok=True)
+    write_pretty_json(index, {"target": target, "fixtures": rows})
+    return index
+
+
+def _fixture_rows(run, target):
+    from merlin.tools.cca.api import completed_path
+
+    index = batch_index(run, target)
+    record = json.loads(index.read_text())
+    if not isinstance(record, dict) or record.get("target") != target or not record["fixtures"]:
+        raise ValueError("expected a nonempty CCA index for the selected target")
+    root = run.resolve()
+    for row in record["fixtures"]:
+        for key in ("source", "input", "lift", "data", "license"):
+            if key not in row and key in ("data", "license"):
+                continue
+            if not row.get(key + "_sha256"):
+                raise ValueError(f"missing CCA fixture digest for {key}")
+            path = Path(row[key])
+            if path.is_absolute() or not (root / path).resolve(strict=True).is_relative_to(root):
+                raise ValueError(f"CCA fixture {key} escapes the run")
+            row[key] = root / path
+        lift = json.loads(row["lift"].read_text())
+        if not row["name"].isidentifier() or not row.get("source_sha256") or not row.get("lift_sha256"):
+            raise ValueError("expected pinned CCA fixtures with valid names")
+        spec = lift["target"].get("spec") or {}
+        if spec.get("target", lift["target"].get("design")) != target:
+            raise ValueError("CCA lift does not match the target")
+        if reason := lift.get("status", {}).get("reason"):
+            row.update(stop=reason, complete=completed_path(reason), spec_sha256=spec.get("sha256"))
+        if row["input_sha256"] != lift["program"]["sha256"]:
+            raise ValueError("CCA input differs from the lifted digest")
+    return record["fixtures"]
+
+
 def publish_kernels(repository, target, run):
     """Store fixture source, machine input and lift together by kernel name."""
     directory = repository / "kernels"
     directory.mkdir(parents=True, exist_ok=True)
-    if target == "gemmini":
-        rows = [
-            {"name": name, "source": run / "two_products.S", "input": run / name / "two_products.o",
-             "lift": run / name / "lifted.json"}
-            for name in ("reload", "reuse")
-        ]
-    else:
-        suite = run / "batch" / ("mx-gemmini" if target == "mx_gemmini" else target)
-        rows = json.loads((suite / "index.json").read_text())
-        for row in rows:
-            binary = Path(row["input"])
-            if target == "atlas":
-                row["source"] = suite / "assembly" / binary.with_suffix(".S").name
-                row["input"] = suite / "words" / binary.name
-            else:
-                source = run / "mx-gemmini/npu-exploration/baremetal/mxgemmini"
-                row["source"] = source / "src" / f"{binary.name}.c"
-                row["data"] = source / "data" / f"mx_ladder_{binary.name}.h"
-                row["input"] = run / "mx-gemmini/build/mx_rocket" / binary.name
-            row["lift"] = suite / row["lift"]
+    rows = _fixture_rows(run, target)
 
     result = {}
     text = ["# Lifted kernel fixtures", "", KERNEL_FIXTURE_POLICY, "",
-            "| Kernel | Source | Fixture data | CCA input | Lift |",
-            "| --- | --- | --- | --- | --- |"]
+            "| Kernel | Source | Fixture data | CCA input | Lift | License |",
+            "| --- | --- | --- | --- | --- | --- |"]
     for row in rows:
         name = Path(row["name"]).stem
         if name in ("", ".", "..") or name in result:
@@ -105,13 +156,13 @@ def publish_kernels(repository, target, run):
         folder.mkdir(exist_ok=True)
         files = {}
         links = []
-        for key in ("source", "data", "input", "lift"):
+        for key in ("source", "data", "input", "lift", "license"):
             source = row.get(key)
-            if source is None or (key == "data" and not source.is_file()):
+            if source is None:
                 links.append("—")
                 continue
             path = folder / source.name
-            expected = row.get("input_sha256") if key == "input" else None
+            expected = row.get(f"{key}_sha256")
             pin = _fixture(source, path, expected)
             files[key] = {**pin, "path": f"{name}/{pin['path']}"}
             links.append(f"[{source.name}]({name}/{source.name})")

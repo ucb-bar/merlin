@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from tests.assertions import raises
 
+from merlin.common.digest import canonical_sha256
 from merlin.compiler.frontend import ir
 from merlin.compiler.frontend.prepare import FrontendProgram
 from merlin.compiler.interface import InterfaceError, verify as verify_interface
@@ -128,6 +129,27 @@ def test_placed_probe_preserves_dispatch_form_and_reference(form):
         np.testing.assert_array_equal(actual, golden)
 
 
+def test_factors_per_output_group_are_their_own_form():
+    from merlin.oot.repository.forms import accepts_form, region_form
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    placed = placed_program("dispatch_bias_relu_scales", 3, 4, 40, design=design, scale=0.5)
+    assert forms_of(placed)[0]["form"] == "dispatch_bias_relu_scales"
+    assert forms_of(placed_program("dispatch_scales", 3, 4, 16, design=design, scale=0.5))[0]["form"] == "dispatch_scale"
+    _check_host_bindings(placed, design)
+    inputs = inputs_for(signature(placed), 17, 0)
+    lhs, rhs, bias = (value.astype(np.int32) for value in inputs)
+    factors = np.repeat(np.float32([0.5, 0.5625, 0.625]), 16)[:40]
+    expected = np.clip(np.round(np.maximum(lhs @ rhs + bias, 0).astype(np.float32) * factors), -128, 127)
+    np.testing.assert_array_equal(reference.evaluate(ir.parse(placed), inputs)[0], expected.astype(np.int8))
+    assert accepts_form(("dispatch_bias_scales",), "dispatch_bias_scale")
+    assert not accepts_form(("dispatch_bias_scale",), "dispatch_bias_scales")
+    window = {"direct_convolution": {}, "bias_argument": 2}
+    assert region_form({"parameters": {**window, "scale": 1.0}}) == "dispatch_bias_scale"
+    assert region_form({"parameters": {**window, "scale": 0.5}}) == "dispatch_bias_scales"
+    assert region_form({"parameters": {**window, "scale": 1.0, "relu": True}}) == "dispatch_bias_relu_scales"
+
+
 def _check_host_bindings(source, design):
     from xdsl.dialects import bufferization, memref
 
@@ -149,7 +171,7 @@ def test_grading_binds_executed_dispatch_to_saved_program_schedule(tmp_path, mon
     import json
 
     from merlin.compiler.schedule import program as schedule
-    from merlin.oot.grading import dispatch_commands, dispatch_trace, panel, rtlchecks
+    from merlin.oot.grading import dispatch_commands, dispatch_trace, panel
 
     design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
     source = placed_program("dispatch_shared_scale", 3, 4, 5, design=design)
@@ -158,13 +180,14 @@ def test_grading_binds_executed_dispatch_to_saved_program_schedule(tmp_path, mon
     (tmp_path / f"input.{schedule.FILENAME}").write_text(lowered.text)
     rows = [{"index": 0, "symbol": "device"}]
     (tmp_path / "dispatch-lowering.json").write_text(json.dumps(rows))
-    monkeypatch.setattr(rtlchecks, "protocol_for", lambda *args: object())
     monkeypatch.setattr(dispatch_trace, "replay", lambda *args, **kwargs: (("device", (), ()),))
     monkeypatch.setattr(dispatch_commands, "verify", lambda *args: {"commands": 5})
     outcome = SimpleNamespace(sha256="a" * 64)
     evidence = panel._require_dispatch(outcome, tmp_path, rows, tools=None, spec=design, design=None,
                                        timeout=1, scope={})
     step, = (step for step in lowered.record()["steps"] if "callee" in step)
+    assert evidence["streams"] == [{"symbol": "device", "arguments": [],
+                                    "ordered_pc_word_operands_sha256": canonical_sha256([])}]
     assert evidence["program_schedule_sha256"] == lowered.sha256
     assert evidence["observed_steps"] == [step["operation"]]
 
@@ -251,20 +274,11 @@ def test_runtime_command_evidence_monitors_untaken_calls():
             _bind_invocations(calls, ["a", "b"], expected=expected)
 
 
-def test_raw_projection_command_proof_checks_the_source_of_each_stored_row():
+def _event(design):
+    """Encode one accelerator command as the trace records it."""
     from merlin.contracts.isa.encoding import encode, encode_payload
-    from merlin.oot.grading import dispatch_commands, rtlchecks
 
-    path = Path(__file__).resolve().parents[3] / "examples/designs/gemmini"
-    design = load_design(path / "spec")
-    protocol = rtlchecks.protocol_for(design.name, path)
     instructions = {row["id"]: row for row in design.isa["instructions"]}
-    contracts = {}
-    source = placed_program("dispatch_shared", 1, 4, 3, design=design)
-    inputs, outputs, *_ = requirements(source, contracts=contracts)[0]
-
-    def describe(values):
-        return [{"element": str(typ.element_type), "shape": list(typ.get_shape())} for typ, *_ in values]
 
     def event(command, kind, **values):
         instruction = instructions[command]
@@ -280,18 +294,150 @@ def test_raw_projection_command_proof_checks_the_source_of_each_stored_row():
         })
         return 0, word, data["rs1"], data["rs2"]
 
+    return event
+
+
+#: The address that names no tile sets every one of these bits.
+NO_B = dict(b_row=(1 << 14) - 1, b_garbage=1, b_read_full=1, b_accumulate=1, b_is_accumulator=1)
+
+
+def test_command_proof_checks_the_gain_of_each_stored_column_group():
+    import struct
+
+    from merlin.oot.grading import dispatch_commands
+
+    path = Path(__file__).resolve().parents[3] / "examples/designs/gemmini"
+    design = load_design(path / "spec")
+    event = _event(design)
+    image, weight, output = arguments = [0x100, 0x200, 0x300]
+    row = {"inputs": [{"element": "i8", "shape": [1, 1]}, {"element": "i8", "shape": [1, 32]}],
+           "outputs": [{"element": "i8", "shape": [1, 32]}]}
+
+    def verify(gains, columns=16):
+        contract = {"mapping": "matmul", "window": None, "retained_port": None,
+                    "readouts": [{"scale": {"columns": columns, "values": [0.5, 0.25]}, "relu": True}]}
+        events = [event("CONFIG", "execute", dataflow=1, a_stride=1, c_stride=1),
+                  event("CONFIG", "load", state=0, block_stride=16, host_stride_bytes=32),
+                  event("MVIN", "move_in", host_address=image, destination_row=0, destination_rows=1,
+                        destination_columns=1)]
+        for tile, gain in enumerate(gains):
+            events += [
+                event("MVIN", "move_in", host_address=weight + 16 * tile, destination_row=16, destination_rows=1,
+                      destination_columns=16),
+                event("PRELOAD", "preload", preload_row=16, preload_rows=1, preload_columns=16,
+                      destination_is_accumulator=1, destination_row=tile, destination_rows=1, destination_columns=16),
+                event("COMPUTE_PRELOADED", "compute", a_rows=1, a_columns=1, **NO_B),
+                event("CONFIG", "store", host_stride_bytes=32, activation=1,
+                      accumulator_scale_bits=struct.unpack("<I", struct.pack("<f", gain))[0]),
+                event("MVOUT", "mvout", host_address=output + 16 * tile, source_row=tile, source_rows=1,
+                      source_columns=16, source_is_accumulator=1),
+            ]
+        return dispatch_commands.verify(design, row, contract, arguments, [*events, (0, None, 0, 0)])
+
+    assert verify([0.5, 0.25])["stores"] == 2
+    with raises(ValueError, contains="wrong readout gain"):
+        verify([0.5, 0.5])
+    with raises(ValueError, contains="columns with different gains"):
+        verify([0.5, 0.25], columns=8)
+
+
+def test_sum_command_proof_checks_every_byte_and_refuses_racing_loads():
+    from merlin.compiler.interface.elementwise import sum_witness
+    from merlin.oot.grading import dispatch_commands
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    event, fence, one = _event(design), (0, None, 0, 0), 0x3F800000
+    row = {"inputs": [{"element": "i8", "shape": [2, 16]}] * 2, "outputs": [{"element": "i8", "shape": [2, 16]}]}
+    a, b, output = arguments = [0x100, 0x200, 0x300]
+
+    def verify(offset=0, waits=True, second=b, adds=1, relu=0, columns=16):
+        contracts = {}
+        requirements(sum_witness(design, "byte_sum", (2, 16), offset), contracts=contracts)
+
+        def load(address, accumulate, **setting):
+            return [event("CONFIG", "load", **{"host_stride_bytes": 16, "block_stride": 16, "shrink": 1, "scale_bits": one, **setting}),
+                    event("MVIN", "move_in", host_address=address, destination_row=0, destination_rows=2,
+                          destination_columns=16, destination_is_accumulator=1, destination_accumulate=accumulate)]
+
+        events = load(0x900, 0, host_stride_bytes=0, shrink=0) if offset else load(a, 0)
+        events += [fence] * waits + (load(a, 1) if offset else []) + load(second, adds)
+        events += [event("CONFIG", "store", host_stride_bytes=16, activation=relu, accumulator_scale_bits=one),
+                   event("MVOUT", "mvout", host_address=output, source_row=0, source_rows=2, source_columns=columns,
+                         source_is_accumulator=1)]
+        return dispatch_commands.verify(design, row, contracts[0], arguments, [*events, fence])
+
+    assert verify() == {"loads": 2, "stores": 1, "fences": 2} and verify(offset=-128)["loads"] == 3
+    for change, message in ((dict(waits=False), "may still be running"),
+                            (dict(offset=5, waits=False), "may still be running"),
+                            (dict(second=a), "does not hold its operands"), (dict(second=0x900), "outside the admitted"),
+                            (dict(adds=0), "without a computed result"), (dict(relu=1), "readout activation"),
+                            (dict(columns=8), "do not cover")):
+        with raises(ValueError, contains=message):
+            verify(**change)
+
+
+def test_pool_command_proof_checks_every_window_and_keeps_a_store_in_one_bank():
+    from merlin.compiler.interface.elementwise import pool_witness
+    from merlin.compiler.semantic.convolution import Window2D
+    from merlin.oot.grading import dispatch_commands
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    event, one = _event(design), 0x3F800000
+    contracts = {}
+    # A 2x2 image under a 2x2 window with one row of padding on top: outputs read the border and both image rows.
+    requirements(pool_witness(design, "byte_pool", Window2D((1, 2, 2, 16), (2, 2), (1, 1), (1, 1), (1, 0, 0, 0))),
+                 contracts=contracts)
+    row = {"inputs": [{"element": "i8", "shape": [1, 2, 2, 16]}], "outputs": [{"element": "i8", "shape": [1, 2, 1, 16]}]}
+    arguments = [0x100, 0x200]
+
+    def verify(base=0, border=0, image=0x100, window=(2, 1), upper=0, out_rows=2):
+        def load(at, address, rows, **setting):
+            return [event("CONFIG", "load", **{"host_stride_bytes": 16, "block_stride": 16, "shrink": 1, "scale_bits": one, **setting}),
+                    event("MVIN", "move_in", host_address=address, destination_row=base + at, destination_rows=rows,
+                          destination_columns=16, destination_is_accumulator=1)]
+
+        size, stride = window
+        events = [*load(border, 0x900, 2, host_stride_bytes=0, shrink=0), *load(2, image, 4),
+                  event("CONFIG", "store", host_stride_bytes=16, accumulator_scale_bits=one, pool_size=size,
+                        pool_stride=stride, upper_padding=upper, pool_out_dim=1, pool_out_rows=out_rows,
+                        pool_out_columns=1, out_rows=3, out_columns=2),
+                  event("MVOUT", "mvout", host_address=0x200, source_row=base, source_rows=1, source_columns=16,
+                        source_is_accumulator=1), (0, None, 0, 0)]
+        return dispatch_commands.verify(design, row, contracts[0], arguments, events)
+
+    assert verify() == verify(base=512) == {"loads": 2, "stores": 1, "fences": 1}
+    for change, message in ((dict(base=508), "past the 512 it waits for"), (dict(border=10), "does not hold its operands"),
+                            (dict(image=0x110), "outside the admitted"), (dict(window=(1, 1)), "does not hold its operands"),
+                            (dict(upper=1), "zero padding differs"), (dict(out_rows=1), "do not cover")):
+        with raises(ValueError, contains=message):
+            verify(**change)
+
+
+def test_raw_projection_command_proof_checks_the_source_of_each_stored_row():
+    from merlin.oot.grading import dispatch_commands
+
+    path = Path(__file__).resolve().parents[3] / "examples/designs/gemmini"
+    design = load_design(path / "spec")
+    contracts = {}
+    source = placed_program("dispatch_shared", 1, 4, 3, design=design)
+    inputs, outputs, *_ = requirements(source, contracts=contracts)[0]
+
+    def describe(values):
+        return [{"element": str(typ.element_type), "shape": list(typ.get_shape())} for typ, *_ in values]
+
+    event = _event(design)
     first, second, weight, output0, output1 = arguments = [0x100, 0x200, 0x300, 0x400, 0x500]
     events = [
         event("CONFIG", "execute", dataflow=1, a_stride=1, c_stride=1),
-        event("CONFIG", "load", state=0, host_stride_bytes=4),
-        event("CONFIG", "load", state=1, host_stride_bytes=3),
+        event("CONFIG", "load", state=0, block_stride=16, host_stride_bytes=4),
+        event("CONFIG", "load", state=1, block_stride=16, host_stride_bytes=3),
         event("CONFIG", "store", host_stride_bytes=12),
         event("MVIN", "move_in", host_address=first, destination_row=0, destination_rows=1, destination_columns=4),
         event("MVIN", "move_in", host_address=second, destination_row=1, destination_rows=1, destination_columns=4),
         event("MVIN2", "move_in", host_address=weight, destination_row=16, destination_rows=4, destination_columns=3),
         event("PRELOAD", "preload", preload_row=16, preload_rows=4, preload_columns=3,
               destination_is_accumulator=1, destination_rows=2, destination_columns=3),
-        event("COMPUTE_PRELOADED", "compute", a_rows=2, a_columns=4, b_garbage=1),
+        event("COMPUTE_PRELOADED", "compute", a_rows=2, a_columns=4, **NO_B),
         event("MVOUT", "mvout", host_address=output0, source_row=0, source_rows=1, source_columns=3,
               source_read_full=1, source_is_accumulator=1),
         event("MVOUT", "mvout", host_address=output1, source_row=1, source_rows=1, source_columns=3,
@@ -299,14 +445,14 @@ def test_raw_projection_command_proof_checks_the_source_of_each_stored_row():
         (0, None, 0, 0),
     ]
     row = {"inputs": describe(inputs), "outputs": describe(outputs)}
-    assert dispatch_commands.verify(design, protocol, row, contracts[0], arguments, events)["reused_weight_loads"] == 1
+    assert dispatch_commands.verify(design, row, contracts[0], arguments, events)["reused_weight_loads"] == 1
     for alias in (weight + 1, output0 + 4):
         with raises(ValueError, contains="output overlaps another ABI buffer"):
-            dispatch_commands.verify(design, protocol, row, contracts[0], [*arguments[:-1], alias], events)
+            dispatch_commands.verify(design, row, contracts[0], [*arguments[:-1], alias], events)
     events[-2] = event("MVOUT", "mvout", host_address=output1, source_row=0, source_rows=1, source_columns=3,
                        source_read_full=1, source_is_accumulator=1)
-    with raises(ValueError, contains="wrong accumulator row"):
-        dispatch_commands.verify(design, protocol, row, contracts[0], arguments, events)
+    with raises(ValueError, contains="wrong input row"):
+        dispatch_commands.verify(design, row, contracts[0], arguments, events)
 
 
 def test_runtime_command_evidence_preserves_loop_occurrences():
@@ -331,3 +477,96 @@ def test_functional_precheck_ignores_compute_outside_the_measured_call():
     assert not _executed_compute(trace, scope, compute)
     trace[2] = retired(0x104, 0x0800007b)
     assert _executed_compute(trace, scope, compute)
+
+
+def test_transfer_probes_use_operand_width_and_geometry():
+    from copy import deepcopy
+
+    from merlin.oot.grading.panel import transfer_probes
+
+    spec = deepcopy(load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec"))
+    shapes = {"tiny": [1, 17, 16], "short": [1, 64, 16], "long": [1, 2048, 17], "tail": [1, 65, 16],
+              "right": [1, 16, 65], "larger": [32, 65, 16]}
+    panel = {"target": spec.name, "selected_cases": list(shapes),
+             "cases": {k: {"mapping": "matmul", "shape_mkn": shape} for k, shape in shapes.items()}}
+    assert transfer_probes(panel, spec) == ["long", "right", "tail"]
+    spec.software["transfers"]["dma"]["load"]["max_row_bytes"] = 32
+    assert transfer_probes(panel, spec) == ["long", "right", "short"]
+    spec.numerics["formats"]["operand"]["bits"] = 16
+    assert transfer_probes(panel, spec) == ["long", "right", "tiny"]
+    spec.software["transfers"]["dma"]["load"]["max_row_bytes"] = 8192
+    with raises(ValueError, contains="no selected dense shape"):
+        transfer_probes(panel, spec)
+
+
+def test_executed_transfer_width_uses_live_registers_and_configuration():
+    from merlin.oot.grading.dispatch_trace import _executed_compute, transfer_checker
+
+    spec = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    event = _event(spec)
+
+    def issue(pc, command):
+        _, word, a, b = command
+        word |= (5 << 15) | (6 << 20)
+        return [f"core 0: 3 0x{pc:x} (0x13) x5 0x{a:x}",
+                f"core 0: 3 0x{pc + 4:x} (0x13) x6 0x{b:x}",
+                f"core 0: 3 0x{pc + 8:x} (0x{word:x})"]
+
+    def load(count):
+        return issue(0x110, event("MVIN", "move_in", host_address=0x400, destination_row=0,
+                                  destination_rows=1, destination_columns=count))
+
+    scope = {"begin_pc": 0x100, "end_pc": 0x120}
+    config = issue(0x100, event("CONFIG", "load", state=0, block_stride=16, host_stride_bytes=112))
+    end = ["core 0: 3 0x120 (0x13)"]
+    evidence = {}
+    _executed_compute(config + load(64) + end + load(112), scope, [], check=transfer_checker(spec, evidence))
+    assert evidence == {"load": {"commands": 1, "max_row_bytes": 64}}
+    with raises(ValueError, contains="moves 112 bytes in one row"):
+        _executed_compute(config + load(112) + end, scope, [], check=transfer_checker(spec, {}))
+
+    evidence = {}  # a scaled store is a transfer as well, of numbers with fewer bits
+    config = issue(0x100, event("CONFIG", "store", host_stride_bytes=16, accumulator_scale_bits=0x3F800000))
+    for full in (0, 1):
+        store = issue(0x110, event("MVOUT", "mvout", host_address=0x400, source_is_accumulator=1, source_read_full=full,
+                                   source_rows=1, source_columns=16))
+        _executed_compute(config + store + end, scope, [], check=transfer_checker(spec, evidence))
+        assert evidence == {"store": {"commands": 1 + full, "max_row_bytes": 64 if full else 16}}
+
+def test_window_exports_the_same_product_abi_as_dense():
+    from xdsl.dialects import func
+    from xdsl.dialects.builtin import TensorType, i8, i32
+    from xdsl.ir import Block, Region
+    from merlin.compiler.interface import structured
+    from merlin.compiler.placement import outlined
+    from merlin.contracts.numerics.readout import GroupedScale
+
+    design = load_design(Path(__file__).resolve().parents[3] / "examples/designs/gemmini/spec")
+    source = families.conv_program({"c": 16, "f": 32, "kernel": 3, "stride": 2, "h": 7, "w": 9})
+    prepared = FrontendProgram.from_prepared_ir("forward", source)
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
+    program = PlacedProgram(lower_prepared(prepared, [design], plan, outlined=True).text, design)
+    dispatch, = program.dispatches
+    assert program.contracts()[0]["projections"][0]["bias"] is None
+    types = [*dispatch.block.arg_types, TensorType(i32, [32])]
+    body = Block(arg_types=types)
+    scale = GroupedScale(16, (0.5, 0.25))
+    structured.window_body(body, dispatch.window(), lambda values: func.ReturnOp(*values),
+                           rectified=True, scale=scale)
+    result = body.last_op.operands[0].type
+    assert result.element_type == i8
+    inputs = Block(arg_types=types)
+    call = outlined.insert(program.module, inputs.args, [result], Region(body), dispatch.attributes)
+    window = outlined.Dispatch(call, program.module.body.block.last_op)
+    contract = PlacedProgram._contract(0, window)
+    assert contract["projections"] == [{"operands": (0, 1), "bias": 2, "relu": True,
+                                         "scale": {"columns": 16, "values": (0.5, 0.25)}}]
+
+    from merlin.oot.placement import _check_products
+
+    with pytest.raises(ValueError, match="complete projection"):
+        _check_products(window, {})
+    for field, value in (("scale", 0.5), ("bias", None), ("relu", False), ("operands", (1, 0))):
+        changed = contract["projections"][0] | {field: value}
+        with pytest.raises(ValueError, match="placed arithmetic"):
+            _check_products(window, {"projections": [changed]})

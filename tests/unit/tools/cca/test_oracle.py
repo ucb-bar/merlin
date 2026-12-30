@@ -59,12 +59,12 @@ def test_spike_and_verilator_traces_give_the_commands_between_the_entry_and_its_
 
 
 def test_a_load_leaves_its_register_unknown_in_a_verilator_trace():
-    lines = ["C0: 1 [1] pc=[0000000000001000] W[r 5=0000000000000000][0] R[r 2=0000000080000000] "
-             "R[r 0=0000000000000000] inst=[00013283] DASM(00013283)",  # ld x5, 0(sp)
-             f"C0: 2 [1] pc=[0000000000001004] W[r 0=0000000000000000][0] R[r 7=0000000000000030] "
-             f"R[r 5=0000000000000040] inst=[{LOAD:08x}] DASM({LOAD:08x})",
-             f"C0: 3 [1] pc=[0000000000001008] W[r 0=0000000000000000][0] R[r 0=0000000000000000] "
-             f"R[r 0=0000000000000000] inst=[{command(2, 5, 7) & ~(3 << 12):08x}] DASM(0)"]  # xs1 = xs2 = 0
+    lines = [("C0: 1 [1] pc=[0000000000001000] W[r 5=0000000000000000][0] R[r 2=0000000080000000] "
+             "R[r 0=0000000000000000] inst=[00013283] DASM(00013283)"),  # ld x5, 0(sp)
+             (f"C0: 2 [1] pc=[0000000000001004] W[r 0=0000000000000000][0] R[r 7=0000000000000030] "
+             f"R[r 5=0000000000000040] inst=[{LOAD:08x}] DASM({LOAD:08x})"),
+             (f"C0: 3 [1] pc=[0000000000001008] W[r 0=0000000000000000][0] R[r 0=0000000000000000] "
+             f"R[r 0=0000000000000000] inst=[{command(2, 5, 7) & ~(3 << 12):08x}] DASM(0)")]  # xs1 = xs2 = 0
     trace = commands(lines, "verilator")
     assert [c.operands for c in trace.commands] == [{"rs1": 0x30, "rs2": 0x40}, {"rs1": 0x40, "rs2": 0x30}]
     assert commands(lines[:1] + lines[2:], "verilator").commands[0].operands == {"rs1": None, "rs2": None}
@@ -86,6 +86,20 @@ STORE_EVENT = (0x101C, "STORE_CMD", {"rs1": 0, "rs2": 0})
 def test_every_command_matched_to_the_end_is_ok():
     r = compare(EXECUTED, lifted([LOAD_EVENT, FENCE, STORE_EVENT], "returned from the entry"))
     assert (r["verdict"], r["matched"], r["first_mismatch"], r["cca_stopped_early"]) == ("ok", 2, None, False)
+
+
+def test_exact_command_match_requires_positive_complete_evidence_on_both_sides():
+    end = "returned from the entry"
+    stream = lifted([LOAD_EVENT, STORE_EVENT], end)
+    assert not compare(EXECUTED, stream)["exact_command_match"]
+    stream["sites"] = [{"pc": cmd.pc, "word": hex(cmd.word)} for cmd in EXECUTED.commands]
+    assert compare(EXECUTED, stream)["exact_command_match"]
+    partial = Trace([Command(0x1018, LOAD, {"rs1": None, "rs2": 0x40}), EXECUTED.commands[1]], True, {})
+    result = compare(partial, stream)
+    assert result["full"] and result["uncompared_operands"] == 1 and not result["exact_command_match"]
+    assert not compare(Trace([], True, {}), lifted([], end))["exact_command_match"]
+    stream["status"]["reason"] = "step budget of 9 instructions reached"
+    assert not compare(EXECUTED, stream)["exact_command_match"]
 
 
 def test_stopping_early_is_ok_only_with_an_explicit_reason():

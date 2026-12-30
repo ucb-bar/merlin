@@ -16,11 +16,13 @@ class LocalAccess:
     columns: Expr
     select: Expr
     garbage: Expr
+    row_stride: Expr | None = None
 
     @classmethod
-    def compile(cls, field, local, names):
+    def compile(cls, field, local, names, *, row_stride=None):
         return cls(field, *(Expr(field + suffix, names) for suffix in
-                            (local.row, "_rows", "_columns", local.select, local.garbage)))
+                            (local.row, "_rows", "_columns", local.select, local.garbage)),
+                   row_stride=row_stride)
 
     def evaluate(self, env, memories, *, block_stride=None):
         garbage = self.garbage(env)
@@ -32,8 +34,17 @@ class LocalAccess:
             raise EffectError(f"unknown storage operand {self.field}")
         memory = memories[index]
         width = memory.row_bytes * 8 // memory.element_bits
+        stride = self.row_stride(env) if self.row_stride is not None else 1
+        if stride is None or stride < 1:
+            raise EffectError(f"unknown or invalid row stride for {self.field}")
         try:
             tiles = LocalTiles(row, rows, columns, memory.rows, width, block_stride)
+            if stride != 1:
+                if tiles.blocks != 1 or row + (rows - 1) * stride >= memory.rows:
+                    raise ValueError("strided access exceeds one block or local storage")
+                return [{"field": self.field, "memory": memory.name, "rows": [r, r + 1],
+                         "columns": columns, "storage_fact": memory.storage}
+                        for r in range(row, row + rows * stride, stride)]
         except ValueError as error:
             raise EffectError(f"{self.field} in {memory.name}: {error}") from error
         return [{"field": self.field, "memory": memory.name, "rows": [first, end],
@@ -76,19 +87,23 @@ class RegisterAccess:
     upper: int
     step: int
     operand_fact: str
+    wraps: bool = False
+    wait_for_readers: bool = True
 
     def evaluate(self, env, memories, *, block_stride=None):
         index = env.get(self.field)
         if index is None or not self.lower <= index <= self.upper or index % self.step:
             raise EffectError(f"{self.field}: unresolved or illegal {self.memory.name} register group")
-        try:
-            tile = LocalTiles(index * self.rows, self.span * self.rows, self.memory.row_bytes,
-                              self.memory.rows, self.memory.row_bytes)
-        except ValueError as error:
-            raise EffectError(f"{self.field}: {self.memory.name} register group crosses the storage boundary") from error
-        lo, hi, columns = next(tile.intervals())
+        start, end = index * self.rows, (index + self.span) * self.rows
+        limit = self.memory.rows
+        if end > limit and (not self.wraps or self.span * self.rows > limit):
+            raise EffectError(f"{self.field}: {self.memory.name} register group crosses the storage boundary")
+        intervals = [(start, end)] if end <= limit else [(start, limit), (0, end - limit)]
+        columns = self.memory.row_bytes
         return [{"field": self.field, "memory": self.memory.name, "rows": [lo, hi],
-                 "columns": columns, "operand_fact": self.operand_fact, **_storage_evidence(self.memory)}]
+                 **({} if self.wait_for_readers else {"wait_for_readers": False}),
+                 "columns": columns, "operand_fact": self.operand_fact, **_storage_evidence(self.memory)}
+                for lo, hi in intervals]
 
 
 def _storage_evidence(memory):
@@ -169,8 +184,7 @@ def _spec_registers(name, layout, bindings, memories, constants, operand_slices,
         used.add(register_file)
         memory = memories[binding["memory"]]
         if memory is None:
-            if scope != "operand_only":
-                raise EffectError(f"{name}: missing selected RTL storage for register file {register_file}")
+            # Only explicitly optional RTL selections can yield a missing memory.
             missing.add(register_file)
             continue
         rows = Expr(binding["rows"], set(constants))(constants)
@@ -182,8 +196,13 @@ def _spec_registers(name, layout, bindings, memories, constants, operand_slices,
                 or rows is None or rows <= 0 or (1 << bits) * rows != memory.rows):
             raise EffectError(f"{name}: no compatible ISA/RTL layout for {register_file}.{operand['field']}")
         lo, hi = domain.get("minimum", 0), domain.get("maximum", (1 << bits) - 1)
+        state = operand.get("state") or {}
+        wraps = state.get("wraps") is True
+        if wraps and (state["count"], state["rows"]) != (1 << bits, rows):
+            raise EffectError(f"{name}: wrapping register file {register_file} disagrees with RTL geometry")
         access = RegisterAccess(memory, operand["field"], operand["span"], rows, lo, hi,
-                                domain.get("step", 1), operand_slices[operand["offset"], bits])
+                                domain.get("step", 1), operand_slices[operand["offset"], bits], wraps,
+                                operand.get("wait_for_readers", True))
         if "read" in operand["access"]:
             reads.append(access)
         if "write" in operand["access"]:
@@ -263,6 +282,9 @@ def command_effects(doc, local, layouts, common, host_reads, host_writes, named_
         def access(field):
             if isinstance(field, str) and local is not None:
                 return LocalAccess.compile(field, local, names)
+            if (isinstance(field, dict) and set(field) == {"field", "row_stride"}
+                    and local is not None and isinstance(field["field"], str)):
+                return LocalAccess.compile(field["field"], local, names, row_stride=Expr(field["row_stride"], names))
             if isinstance(field, dict) and set(field) == {"memory", "row", "rows", "columns"}:
                 memory = named_memories[field["memory"]]
                 if memory is None:
@@ -283,6 +305,8 @@ def command_effects(doc, local, layouts, common, host_reads, host_writes, named_
             )
             reads += spec_reads
             writes += spec_writes
+            if missing:
+                scope = "operand_only"
         copy_fields = tuple(Expr(field, names) for field in row.get("copy_fields", ()))
         if len({expr.text.rsplit(".", 1)[-1] for expr in copy_fields}) != len(copy_fields):
             raise EffectError(f"{name}: a copy repeats a configuration field name")

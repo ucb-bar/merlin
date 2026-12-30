@@ -53,7 +53,8 @@
           "{elf}",
           "+loadmem={elf}",
           "+max-cycles=200000000"
-        ]
+        ],
+        "placement_cycles": 56
       },
       "remote": null
     },
@@ -105,7 +106,8 @@
           "+loadmem={elf}",
           "+permissive-off",
           "{elf}"
-        ]
+        ],
+        "placement_cycles": 56
       },
       "remote": null
     }

@@ -12,13 +12,13 @@ and xDSL parse it without a dialect definition)::
           %acc = "merlin_iface.matmul"(%a, %b) : (...) -> tensor<24x64xi32>
           %q = "merlin_iface.commit"(%acc) {epilogue = ["scale"], scale = 0.0123 : f32} : (...) -> tensor<24x64xi8>
           "merlin_iface.yield"(%q) : (tensor<24x64xi8>) -> ()
-        }) {unit = "gemmini", mapping = "matmul", sites = ["matmul_0"], resident = array<i64: 1>,
+        }) {unit = "npu", mapping = "matmul", sites = ["matmul_0"], resident = array<i64: 1>,
             resident_results = array<i64>} : (...) -> tensor<24x64xi8>
         ... host operations ...
         "func.return"(...) : (...) -> ()
       }) : () -> ()
     }) {merlin_iface.program = "forward",
-        merlin_iface.units = {gemmini = "<design sha256>"}} : () -> ()
+        merlin_iface.units = {npu = "<design sha256>"}} : () -> ()
 
 Everything outside a dispatch runs on the host. The function's signature is the
 normalized program's (``merlin.compiler.normalize``: stored weights in their bound layouts).

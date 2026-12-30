@@ -16,12 +16,11 @@ import pytest
 
 from tests.assertions import raises
 
-from merlin.compiler.schedule.kernel_ir.checks import check_placement
-from merlin.compiler.schedule.kernel_ir.ir import Kernel, Stage, TensorArg, call
-from merlin.compiler.schedule.kernel_ir.machine import Machine, Memory, Unit
-from merlin.compiler.schedule.kernel_ir.primitives import Cursor, NotApplicable, PrimitiveError, bind_bank, proof_of, stage_mem
+from merlin.compiler.schedule.commands.verify import check_placement
+from merlin.compiler.schedule.commands.ir import CommandSchedule, Stage, TensorArg, call
+from merlin.compiler.schedule.machine import Machine, Memory, Unit
+from merlin.compiler.schedule.commands.primitives import Cursor, NotApplicable, PrimitiveError, bind_bank, proof_of, stage_mem
 
-pytestmark = pytest.mark.target("gemmini", "muon")
 
 ARG = (TensorArg("a", (8,), "i8", "read"),)
 UNITS = (Unit(name="mesh", kind="systolic", queue="q"), Unit(name="simt", kind="simt", queue="q"))
@@ -38,7 +37,7 @@ def _machine(memories=(SHARED, UNBANKED)) -> Machine:
 
 
 def test_a_write_over_a_live_operand_is_caught():
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         ARG,
         (
@@ -60,7 +59,7 @@ def test_a_write_over_a_live_operand_is_caught():
 
 def test_two_readers_may_share_rows():
     """The control. Without it the test above passes for a check that flags every overlap."""
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         ARG,
         (
@@ -79,7 +78,7 @@ def test_two_readers_may_share_rows():
 
 def test_adjacent_stages_do_not_overlap():
     """Off-by-one in the other direction: rows [0:64) and [64:128) touch and do not collide."""
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         ARG,
         (
@@ -100,7 +99,7 @@ def test_adjacent_stages_do_not_overlap():
 
 
 def test_two_contending_engines_in_one_bank_are_reported():
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         ARG,
         (
@@ -113,7 +112,7 @@ def test_two_contending_engines_in_one_bank_are_reported():
 
 
 def test_the_same_two_engines_in_different_banks_are_fine():
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         ARG,
         (
@@ -127,7 +126,7 @@ def test_the_same_two_engines_in_different_banks_are_fine():
 def test_starvation_is_reported_only_where_the_machine_declares_both_facts():
     """Without a declared arbiter there is no priority to lose; without a contender list nothing says
     two units are the two. Inferring either turns a fact about the device into a guess about it."""
-    k = Kernel(
+    k = CommandSchedule(
         "k",
         ARG,
         (
@@ -145,25 +144,25 @@ def test_starvation_is_reported_only_where_the_machine_declares_both_facts():
 
 
 def test_a_stage_past_the_declared_capacity_is_caught():
-    k = Kernel("k", ARG, (call("mm", unit="mesh", stages=(Stage(memory="smem", row=1000, rows=64),)),))
+    k = CommandSchedule("k", ARG, (call("mm", unit="mesh", stages=(Stage(memory="smem", row=1000, rows=64),)),))
     assert any("runs past" in p for p in check_placement(k, _machine()).problems)
 
 
 def test_a_bank_named_against_an_underived_bank_count_is_refused():
     """A bank chosen out of an unknown count is a guess wearing a placement's clothes."""
-    k = Kernel("k", ARG, (call("mm", unit="mesh", stages=(Stage(memory="spad", row=0, rows=8, bank=1),)),))
+    k = CommandSchedule("k", ARG, (call("mm", unit="mesh", stages=(Stage(memory="spad", row=0, rows=8, bank=1),)),))
     assert any("never derived" in p for p in check_placement(k, _machine()).problems)
 
 
 def test_a_stage_into_a_memory_the_machine_lacks_is_caught():
-    k = Kernel("k", ARG, (call("mm", unit="mesh", stages=(Stage(memory="nowhere", row=0, rows=8),)),))
+    k = CommandSchedule("k", ARG, (call("mm", unit="mesh", stages=(Stage(memory="nowhere", row=0, rows=8),)),))
     assert any("does not have" in p for p in check_placement(k, _machine()).problems)
 
 
 def test_the_report_says_how_many_stages_it_looked_at():
     """No problems over zero stages is an UNPLACED kernel, not a well-placed one."""
-    assert check_placement(Kernel("k", ARG, (call("mm", unit="mesh"),)), _machine()).checked == 0
-    k = Kernel("k", ARG, (call("mm", unit="mesh", stages=(Stage(memory="smem", row=0, rows=8),)),))
+    assert check_placement(CommandSchedule("k", ARG, (call("mm", unit="mesh"),)), _machine()).checked == 0
+    k = CommandSchedule("k", ARG, (call("mm", unit="mesh", stages=(Stage(memory="smem", row=0, rows=8),)),))
     assert check_placement(k, _machine()).checked == 1
 
 
@@ -174,7 +173,7 @@ def test_bind_bank_declares_a_bounded_check_and_stages_an_operand():
     machine = _machine()
     assert proof_of(bind_bank) == "bounded_check"
     k = bind_bank(
-        Kernel("k", ARG, (call("mm", unit="mesh"),)),
+        CommandSchedule("k", ARG, (call("mm", unit="mesh"),)),
         Cursor(index=0),
         memory="smem",
         row=0,
@@ -197,14 +196,14 @@ def test_bind_bank_declares_a_bounded_check_and_stages_an_operand():
 )
 def test_bind_bank_refuses_what_it_cannot_justify(kwargs, expect):
     with raises(NotApplicable, contains=expect):
-        bind_bank(Kernel("k", ARG, (call("mm", unit="mesh"),)), Cursor(index=0), machine=_machine(), **kwargs)
+        bind_bank(CommandSchedule("k", ARG, (call("mm", unit="mesh"),)), Cursor(index=0), machine=_machine(), **kwargs)
 
 
 def test_bind_bank_refuses_a_memory_the_machine_does_not_have():
     """Definite, not a miss: the caller was reasoning about a machine that is not this one."""
     with raises(PrimitiveError, contains="no memory named"):
         bind_bank(
-            Kernel("k", ARG, (call("mm", unit="mesh"),)),
+            CommandSchedule("k", ARG, (call("mm", unit="mesh"),)),
             Cursor(index=0),
             memory="nowhere",
             row=0,
@@ -230,7 +229,7 @@ def test_stage_mem_inserts_the_move_and_records_both_ends():
     above possible. Annotating only one end would leave a consumer reading rows nothing wrote."""
     machine = _staging_machine()
     k = stage_mem(
-        Kernel("k", ARG, (call("mm", unit="mesh"),)),
+        CommandSchedule("k", ARG, (call("mm", unit="mesh"),)),
         Cursor(index=0),
         move=call("mvin", unit="dma"),
         memory="stage",
@@ -249,7 +248,7 @@ def test_stage_mem_puts_the_move_before_its_consumer():
     """A move after the call that reads it is not a staging, whatever the annotations say."""
     machine = _staging_machine()
     k = stage_mem(
-        Kernel("k", ARG, (call("mm", unit="mesh"),)),
+        CommandSchedule("k", ARG, (call("mm", unit="mesh"),)),
         Cursor(index=0),
         move=call("mvin", unit="dma"),
         memory="stage",
@@ -274,7 +273,7 @@ def test_stage_mem_refuses_what_it_cannot_justify(kwargs, expect):
     machine = _staging_machine()
     with raises((NotApplicable, PrimitiveError), contains=expect):
         stage_mem(
-            Kernel("k", ARG, (call("mm", unit="mesh"),)),
+            CommandSchedule("k", ARG, (call("mm", unit="mesh"),)),
             Cursor(index=0),
             move=call("mvin"),
             machine=machine,
@@ -285,7 +284,7 @@ def test_stage_mem_refuses_what_it_cannot_justify(kwargs, expect):
 def test_stage_mem_refuses_to_overlap_rows_the_consumer_already_reads():
     machine = _staging_machine()
     k = stage_mem(
-        Kernel("k", ARG, (call("mm", unit="mesh"),)),
+        CommandSchedule("k", ARG, (call("mm", unit="mesh"),)),
         Cursor(index=0),
         move=call("mvin", unit="dma"),
         memory="stage",
@@ -300,7 +299,7 @@ def test_stage_mem_refuses_to_overlap_rows_the_consumer_already_reads():
 def test_two_operands_may_be_staged_into_disjoint_rows():
     """The control: without it the refusal above would pass for a primitive that stages only once."""
     machine = _staging_machine()
-    k = Kernel("k", ARG, (call("mm", unit="mesh"),))
+    k = CommandSchedule("k", ARG, (call("mm", unit="mesh"),))
     k = stage_mem(k, Cursor(index=0), move=call("mvin", unit="dma"), memory="stage", row=0, rows=64, machine=machine)
     k = stage_mem(k, Cursor(index=1), move=call("mvin", unit="dma"), memory="stage", row=64, rows=64, machine=machine)
     assert check_placement(k, machine).ok
@@ -311,7 +310,7 @@ def test_stage_mem_needs_the_move_from_the_caller():
     """Choosing the instruction would mean a per-target table inside a generic vocabulary."""
     with raises(PrimitiveError, contains="from its own ISA"):
         stage_mem(
-            Kernel("k", ARG, (call("mm", unit="mesh"),)),
+            CommandSchedule("k", ARG, (call("mm", unit="mesh"),)),
             Cursor(index=0),
             move="mvin",
             memory="stage",

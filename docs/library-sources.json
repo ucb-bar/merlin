@@ -83,6 +83,13 @@
    "module": "merlin.compiler.target.common.loops.configuration"
   },
   {
+   "path": "lib/transformations/target/common/loops/configuration_loops.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/loops/configuration_loops.py",
+   "donor_sha256": "41cd4cd8c317a3061b0c5ef40cbfc0e6f295d65756bd7a24bc02654b6e8f13c1",
+   "module": "merlin.compiler.target.common.loops.configuration_loops"
+  },
+  {
    "path": "lib/transformations/target/common/loops/scf_commands.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/schedule/loops/scf_commands.py",
@@ -251,13 +258,6 @@
    "module": "merlin.compiler.target.systolic.dense.batched"
   },
   {
-   "path": "lib/transformations/target/systolic/dense/capabilities.py",
-   "donor": "merlin-refactored@2451b8134",
-   "donor_path": "src/merlin/compiler/schedule/dense/capabilities.py",
-   "donor_sha256": "6733aedc11979ef55457a6c02bf2bc7e447628ea8687f319a4199da9bd365100",
-   "module": "merlin.compiler.target.systolic.dense.capabilities"
-  },
-  {
    "path": "lib/transformations/target/systolic/dense/compact.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/schedule/dense/compact.py",
@@ -312,6 +312,13 @@
    "donor_path": "src/merlin/compiler/schedule/elementwise/fusion.py",
    "donor_sha256": "9cc6c1a9417f320548a9054fb95184706aff885b7f30fd1589da6d12e494dbef",
    "module": "merlin.compiler.target.systolic.elementwise.fusion"
+  },
+  {
+   "path": "lib/transformations/target/systolic/elementwise/pointwise_source.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/schedule/elementwise/pointwise_source.py",
+   "donor_sha256": "599e16e70e906dfc2daec22e71942260364b43693e3f97a233371a2c95f7d02a",
+   "module": "merlin.compiler.target.systolic.elementwise.pointwise_source"
   },
   {
    "path": "lib/transformations/target/systolic/elementwise/row_softmax_checks.py",
@@ -678,6 +685,13 @@
    "module": "merlin.compiler.lower.source.dense_group"
   },
   {
+   "path": "src/merlin/compiler/lower/source/model.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/lower/source/model.py",
+   "donor_sha256": "e8adbd942691dd4ce9bb3710ef988aefaa36b0ac12db8bb6430d611c6d58152c",
+   "module": "merlin.compiler.lower.source.model"
+  },
+  {
    "path": "src/merlin/compiler/schedule/blocks.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/schedule/blocks.py",
@@ -685,67 +699,74 @@
    "module": "merlin.compiler.schedule.blocks"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/__init__.py",
+   "path": "src/merlin/compiler/schedule/commands/__init__.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/__init__.py",
    "donor_sha256": "a639e1612dbc578742c8974699eead88240c0796108b5e8e14bc33e8cf5d8343",
-   "module": "merlin.compiler.schedule.kernel_ir"
+   "module": "merlin.compiler.schedule.commands"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/checks.py",
+   "path": "src/merlin/compiler/schedule/commands/verify.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/checks.py",
    "donor_sha256": "b500018806813d4edb022f9e848040f9a6dca1083ca3331788294399d862c017",
-   "module": "merlin.compiler.schedule.kernel_ir.checks"
+   "module": "merlin.compiler.schedule.commands.verify"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/codegen.py",
+   "path": "src/merlin/compiler/lower/command_c.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/codegen.py",
    "donor_sha256": "236b09c823035bc385b505a01c112975e2de608af3daf810afe0312ab7b43cab",
-   "module": "merlin.compiler.schedule.kernel_ir.codegen"
+   "module": "merlin.compiler.lower.command_c"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/counted_loops.py",
+   "path": "src/merlin/compiler/lower/encoded_loops.py",
+   "donor": "merlin-refactored@2451b8134",
+   "donor_path": "src/merlin/compiler/kernel_ir/codegen.py",
+   "donor_sha256": "236b09c823035bc385b505a01c112975e2de608af3daf810afe0312ab7b43cab",
+   "module": "merlin.compiler.lower.encoded_loops"
+  },
+  {
+   "path": "src/merlin/compiler/schedule/commands/counted_loops.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/schedule/loops/counted_loops.py",
    "donor_sha256": "cd51492fa9b6ada7429c0d7c25ac3c0622b1931f7545c7702b641a625c57ac3b",
-   "module": "merlin.compiler.schedule.kernel_ir.counted_loops"
+   "module": "merlin.compiler.schedule.commands.counted_loops"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/ir.py",
+   "path": "src/merlin/compiler/schedule/commands/ir.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/ir.py",
    "donor_sha256": "f146a682106c09e51ef1cc8fffd99b2a709a9789a6ebf2f1fbb0c6a9d1672340",
-   "module": "merlin.compiler.schedule.kernel_ir.ir"
+   "module": "merlin.compiler.schedule.commands.ir"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/loops.py",
+   "path": "src/merlin/compiler/schedule/commands/loops.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/loops.py",
    "donor_sha256": "67bb6c6785b1646df72211f42ffe5f465b83f45b519b22f77a9463ad9d449f3e",
-   "module": "merlin.compiler.schedule.kernel_ir.loops"
+   "module": "merlin.compiler.schedule.commands.loops"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/machine.py",
+   "path": "src/merlin/compiler/schedule/machine.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/machine.py",
    "donor_sha256": "cb245403a4552ee4b87a9ef23a914e37876bbfa93c5f7204a274f24306081556",
-   "module": "merlin.compiler.schedule.kernel_ir.machine"
+   "module": "merlin.compiler.schedule.machine"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/parse.py",
+   "path": "src/merlin/compiler/schedule/commands/parse.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/parse.py",
    "donor_sha256": "0bf3961b5f428d8a4237145e99eb5aa32204f38c00c928ef930f02d0ca594393",
-   "module": "merlin.compiler.schedule.kernel_ir.parse"
+   "module": "merlin.compiler.schedule.commands.parse"
   },
   {
-   "path": "src/merlin/compiler/schedule/kernel_ir/primitives.py",
+   "path": "src/merlin/compiler/schedule/commands/primitives.py",
    "donor": "merlin-refactored@2451b8134",
    "donor_path": "src/merlin/compiler/kernel_ir/primitives.py",
    "donor_sha256": "dfaba28e511bdc9903b4e2dce1dae2256211e6c9f50db9d5370a3695f5f87a34",
-   "module": "merlin.compiler.schedule.kernel_ir.primitives"
+   "module": "merlin.compiler.schedule.commands.primitives"
   },
   {
    "path": "src/merlin/compiler/schedule/nests/__init__.py",
@@ -919,6 +940,11 @@
    "donor_path": "merlin/tests/infra/test_compact_dense_group_readout.py"
   },
   {
+   "path": "tests/unit/compiler/target/test_configuration_loops.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_configuration_loops.py"
+  },
+  {
    "path": "tests/unit/compiler/target/test_convolution_column_retention.py",
    "donor": "merlin-full-model@e7df771e8",
    "donor_path": "merlin/tests/ir/test_convolution_column_retention.py"
@@ -937,6 +963,11 @@
    "path": "tests/unit/compiler/target/test_convolution_resident_panel.py",
    "donor": "merlin-full-model@e7df771e8",
    "donor_path": "merlin/tests/infra/test_convolution_resident_panel.py"
+  },
+  {
+   "path": "tests/unit/compiler/target/test_counted_configuration_cleanup.py",
+   "donor": "merlin-full-model@e7df771e8",
+   "donor_path": "merlin/tests/infra/test_counted_configuration_cleanup.py"
   },
   {
    "path": "tests/unit/compiler/target/test_counted_convolution.py",

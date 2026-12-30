@@ -102,6 +102,26 @@ def _permutation(op):
     return tuple(inverse.index(i) for i in range(rank))
 
 
+def _unshaped(value):
+    """The tensor whose elements ``value`` holds in the same order, before any static reshape."""
+    while isinstance(value.owner, tensor.CollapseShapeOp | tensor.ExpandShapeOp) and _static_type(value.owner.operands[0]):
+        value = value.owner.operands[0]
+    return value
+
+
+def _grouped(shape, parts):
+    """Which neighbouring axes of ``parts`` make up each axis of ``shape``; None when an axis is not a whole group."""
+    groups, axis = [], 0
+    for extent in shape:
+        first, size = axis, 1
+        while axis < len(parts) and (size < extent or parts[axis] == 1):
+            size, axis = size * parts[axis], axis + 1
+        if size != extent:
+            return None
+        groups.append(range(first, axis))
+    return groups if axis == len(parts) else None
+
+
 def _input_layout(value, block):
     """Find a common existing permutation through exact pointwise producers.
 
@@ -228,6 +248,22 @@ def rewrite_module(
         shape = ty.get_shape()
         out_ty = TensorType(ty.get_element_type(), [shape[i] for i in permutation])
         op = value.owner
+
+        def view(source):
+            """The elements of ``source`` in the same order, in the demanded shape."""
+            sizes = source.type.get_shape()
+            merge, split = (ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in range(len(axes))])])
+                            for axes in (sizes, permutation))
+            flat = add(
+                tensor.CollapseShapeOp.create(
+                    operands=[source],
+                    result_types=[TensorType(ty.get_element_type(), [prod(sizes)])],
+                    properties={"reassociation": merge},
+                ),
+                anchor,
+            )
+            return add(tensor.ExpandShapeOp(flat, [], split, out_ty.get_shape(), out_ty), anchor)
+
         same_block = (
             isinstance(op, Operation)
             and op.parent is anchor.parent
@@ -244,17 +280,12 @@ def rewrite_module(
         elif [i for i in permutation if shape[i] != 1] == [i for i in range(rank) if shape[i] != 1] and (
             not pointwise_only or sum(d != 1 for d in shape) <= 1
         ):
-            reassoc = ArrayAttr([ArrayAttr([IntegerAttr(i, i64) for i in range(rank)])])
-            flat = add(
-                tensor.CollapseShapeOp.create(
-                    operands=[value],
-                    result_types=[TensorType(ty.get_element_type(), [prod(shape)])],
-                    properties={"reassociation": reassoc},
-                ),
-                anchor,
-            )
-            result = add(tensor.ExpandShapeOp(flat, [], reassoc, out_ty.get_shape(), out_ty), anchor)
+            result = view(value)
             report.unit_views += 1
+        # Axes that a reshape merged move together, so its source can be permuted instead.
+        elif (not pointwise_only and same_block and (source := _unshaped(value)) is not value
+              and (groups := _grouped(shape, source.type.get_shape()))):
+            result = view(demand(source, tuple(axis for i in permutation for axis in groups[i]), anchor))
         elif same_block and op.name in ("tensor.empty", "tensor.splat"):
             if op.name == "tensor.empty" and op.operands:
                 raise ValueError("static tensor.empty unexpectedly has dynamic operands")

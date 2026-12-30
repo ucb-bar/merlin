@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 from merlin.oot.engines.base import (
            FIDELITIES,
            MARKER,
+           STACK_OVERRUN_EXIT,
            Engine,
            Job,
            Outcome,
@@ -57,5 +58,5 @@ def select(target: str, *, fidelity: str | None = None, engine: str | None = Non
     return choose(target, fidelity=fidelity, engine=engine, tools=tools, unpinned=unpinned, sims=sims, design=design)
 
 
-__all__ = ["DEFAULT_FIDELITY", "FIDELITIES", "MARKER", "Choice", "Engine", "Job", "Outcome", "PinMismatch", "ToolsMissing", "build", "choose",
+__all__ = ["DEFAULT_FIDELITY", "FIDELITIES", "MARKER", "Choice", "Engine", "Job", "Outcome", "PinMismatch", "STACK_OVERRUN_EXIT", "ToolsMissing", "build", "choose",
            "driver_names", "engine", "read_result", "register", "select"]  # fmt: skip

@@ -25,6 +25,10 @@ Paths under ``facts`` (``<m>`` a memory, ``<p>`` a mapping, ``<i>`` an instructi
 ``mappings.<p>.tile.{m,n,k}``                                spec tile; RTL array rows, columns for k, n
 ``mappings.<p>.element_bits.{lhs,rhs,accumulator,result}``   spec reduction formats; RTL 2-D array ports a/b
 ``readouts.<r>.bits``                                        spec ``nums.readouts.<r>.output`` format
+``mappings.<p>.partials.{live_tiles,continues,seedable}``    derived from the mapping's stages and storage (``partials.py``)
+``mappings.<p>.timing.<cycles>``                             spec ``sw.timing``, when software places the waits
+``transfers.<t>.<load|store>.{max_row_bytes,...}``           spec ``sw.transfers.<t>``: limits of one command row
+``transfers.<t>.channels``                                   spec: channels software selects and waits for
 ``isa.xlen``                                                 spec host register width
 ``instructions.<i>.width``                                   spec instruction word width
 ``instructions.<i>.fields.<f>.{offset,width}``               spec operand fields
@@ -63,9 +67,15 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from merlin.contracts.hardware import partials
+
 SCHEMA = "merlin.hardware_facts"
 NOT_DECODED = "not_decoded"
 ROLES = ("lhs", "rhs", "accumulator", "result")
+#: What a data mover states for each direction: the longest command row, and what its length and
+#: its host address must be multiples of.
+TRANSFER_DIRECTIONS = ("load", "store")
+TRANSFER_LIMITS = ("max_row_bytes", "size_multiple", "address_multiple")
 
 
 class FactDisagreement(ValueError):
@@ -384,6 +394,11 @@ def _mappings(table: _Table, design, facts):
                            array and array.id, rtl)
             else:
                 table.put(("mappings", name, "element_bits", role), formats[fmt]["bits"], Source(spec=spec_path))
+        for field, (value, where) in partials.derive(design, name).items():
+            table.put(("mappings", name, "partials", field), value, Source(spec=where))
+        for field, value in design.software.get("timing", {}).get("mappings", {}).get(name, {}).items():
+            if type(value) is int:
+                table.put(("mappings", name, "timing", field), value, Source(spec=f"sw.timing.mappings.{name}.{field}"))
 
 
 def _readouts(table: _Table, design):
@@ -391,6 +406,16 @@ def _readouts(table: _Table, design):
     for name, readout in (design.numerics.get("readouts") or {}).items():
         table.put(("readouts", name, "bits"), formats[readout["output"]]["bits"],
                   Source(spec=f"nums.readouts.{name}.output"))
+
+
+def _transfers(table: _Table, design):
+    for name, mover in design.software["transfers"].items():
+        for direction in TRANSFER_DIRECTIONS:
+            for field in TRANSFER_LIMITS:
+                table.put(("transfers", name, direction, field), mover[direction][field],
+                          Source(spec=f"sw.transfers.{name}.{direction}.{field}"))
+        if "channels" in mover:
+            table.put(("transfers", name, "channels"), mover["channels"], Source(spec=f"sw.transfers.{name}.channels"))
 
 
 def _runs(mask: int, width: int):
@@ -511,6 +536,7 @@ def derive(design, factset=None) -> HardwareFacts:
     _storage_resources(table, design, factset)
     _mappings(table, design, factset)
     _readouts(table, design)
+    _transfers(table, design)
     _instructions(table, design, factset)
     origin = {"design": design.sha256}
     if factset is not None:

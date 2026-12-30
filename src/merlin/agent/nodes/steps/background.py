@@ -61,6 +61,7 @@ class Result:
     queued_s: float | None = None
     # The round whose grade this is, when the snapshot was identical to that round's.
     same_as: int | None = None
+    finished_at: float | None = None
 
 
 @dataclass
@@ -230,17 +231,29 @@ class Grades:
 
     def _lane(self, grade: _Grade) -> None:
         env = {cpu_pool.PRIORITY_FILE_ENV: str(grade.priority_file)}
+        marker = self.run_dir / "rounds" / f"{grade.index:03d}" / "progress" / "pending"
+        if grade.digest:
+            env["MERLIN_SNAPSHOT_DIGEST"] = grade.digest
+            env["MERLIN_ROUND_DIR"] = str(self.run_dir / "rounds" / f"{grade.index:03d}")
         token = LAUNCH.set(self._launch(grade.groups, env))
         started = time.monotonic()
         try:
+            if grade.digest and any(g.env.get("MERLIN_PROGRESS_TIER") for g in getattr(self.grader, "graders", ())):
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(grade.digest)
             verdict = self.grader.grade(grade.snapshot, grade.index, self.run_dir)
         except Exception as exc:  # a grader that raises is a grader error, never a lost round
             verdict = Verdict(False, error=f"grading round {grade.index} raised {type(exc).__name__}: {exc}")
         finally:
             LAUNCH.reset(token)
+            with contextlib.suppress(OSError):
+                marker.unlink(missing_ok=True)
         done = time.monotonic()
+        finished_at = time.time()
         with self._cond:
-            grade.result = Result(verdict, round(done - started, 3), round(started - grade.submitted, 3))
+            grade.result = Result(
+                verdict, round(done - started, 3), round(started - grade.submitted, 3), finished_at=finished_at
+            )
             self._dispatch()
             self._cond.notify_all()
 
@@ -273,10 +286,17 @@ def fill(record: RoundRecord, result: Result, round_dir: Path) -> None:
     """Put a finished grade into its round's record and write the round's ``verdict.json``."""
     record.verdict = result.verdict.to_dict()
     record.grade_s = result.grade_s
+    # A reused verdict belongs to its original snapshot. Do not charge
+    # the later round for time since that original evaluation.
+    record.grader_finished_at = result.finished_at if result.same_as is None else None
+    record.graded_at = time.time()
     record.queued_s = result.queued_s
     record.same_as = result.same_as
     record.pending = False
     write_json(round_dir / "verdict.json", record.verdict)
+    diagnostics = round_dir / "diagnostics"
+    if record.digest and diagnostics.is_dir() and not result.verdict.error:
+        (diagnostics / "completed").write_text(record.digest)
 
 
 def collect(state: RunState, grades: Grades | None, run_dir: Path) -> list[int]:

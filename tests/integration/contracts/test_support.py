@@ -52,12 +52,21 @@ def test_registry_search_and_design_obligations(tmp_path):
         assert row["interface_exact"] and row["interface"]["dispatches"] == {design.name: 1}
         assert (out / row["directory"] / "interface.mlir").is_file()
         assert overload in report["matched_overloads"]
+    for rank in (1, 2, 3):
+        for overload in ("default", "padding"):
+            case = family_cases[f"aten.conv{rank}d.{overload}"]
+            assert case["eager_exact"] and case["export_exact"]
+            assert case["window"]["signed_dot"]["reduction_length"] == 3 * 3**rank
+            assert case["golden_source"] == "design_reference"
+    for name in ("aten.conv2d.default", "aten.conv2d.padding", "aten.convolution.default"):
+        dispatch, = family_cases[name]["window_dispatches"]
+        assert dispatch["mapping"] == mapping["mapping"] and dispatch["schedule"] == "direct_convolution"
     assert family_cases["aten.conv2d.default"]["interface"]["host_ops"] > 0
     assert family_cases["aten.linalg_multi_dot.default"]["interface"]["host_ops"] == 0
-    assert family_cases["aten.dot.default"]["interface_exact"]
-    assert family_cases["aten.dot.default"]["interface"]["dispatches"] == {}
-    assert family_cases["aten.einsum.default"]["status"] == "frontend_refused"
-    assert "C09" in family_cases["aten.einsum.default"]["reason"]
+    for source, form in (("aten.dot.default", "dispatch"), ("aten.einsum.default", "dispatch_batched")):
+        assert family_cases[source]["interface_exact"]
+        product, = family_cases[source]["dispatches"]
+        assert product["mapping"] == mapping["mapping"] and product["form"] == form
     assert (
         json.loads((out / "support.json").read_text())["design_sha256"] == design.sha256
     )
@@ -66,7 +75,10 @@ def test_registry_search_and_design_obligations(tmp_path):
 
     without_readouts = deepcopy(design)
     without_readouts.software.pop("readout_bindings")
-    (gap,) = generate_support(without_readouts, tmp_path / "gap")["mappings"]
+    refused = generate_support(without_readouts, tmp_path / "gap")
+    (gap,) = refused["mappings"]
+    case = refused["cases"][gap["operator_family_cases"]["aten.conv2d.default"]]
+    assert case["window"]["signed_dot"] and case["reason"] == "no_raw_readout_binding"
     assert gap["status"] == "no_generator_for_mapping" and not gap["obligations"]
 
 
@@ -113,3 +125,33 @@ def test_published_aten_source_and_cache_are_bound_to_the_same_export(tmp_path):
     write_pretty_json(receipt, record)
     with raises(ValueError, contains="was not verified against its captured PyTorch case"):
         list(index_cases(tmp_path, [pair]))
+
+
+def test_grouped_dilated_product_and_equation_refusal():
+    import numpy as np
+    torch = pytest.importorskip("torch")
+    from merlin.testgen.support.windows import WindowProduct
+
+    design = load_design("examples/designs/gemmini/spec")
+    mapping, = design.software["mappings"]
+    window = WindowProduct((2, 4, 5, 6), (6, 2, 2, 3), (2, 1), (1, 0), (2, 1), groups=2)
+    assert window.mkn == (24, 12, 3)
+    rng = np.random.default_rng(101)
+    arrays = [rng.integers(-128, 128, size=s, dtype=np.int8) for s in (window.image, window.weights, (6,))]
+    # This CPU build lacks dilated int32 convolution. All 12-product sums are exact in float64.
+    expected = torch.nn.functional.conv2d(*(torch.from_numpy(a).double() for a in arrays), stride=window.stride,
+                                          padding=window.padding, dilation=window.dilation, groups=window.groups)
+    actual, = window.evaluate(design, mapping, *arrays)
+    np.testing.assert_array_equal(actual.astype(np.float64), expected.numpy(), strict=True)
+    with pytest.raises(ValueError, match="channel groups"):
+        WindowProduct(window.image, window.weights, window.stride, window.padding, window.dilation, groups=3)
+
+    # A label alone never establishes mathematical equivalence.
+    operation = design.software["mappings"][mapping]
+    design.software["mappings"]["arbitrary"] = operation
+    assert window.derive(design, "arbitrary")["signed_dot"]
+    too_deep = WindowProduct((1, 131072, 1), (1, 131072, 1), (1,), (0,), (1,))
+    assert too_deep.derive(design, mapping)["signed_dot"] is None
+    rule = design.numerics["reductions"][operation["reduction"]]
+    design.numerics["functions"][rule["mac"]]["expression"][2][0] = "addi"
+    assert window.derive(design, mapping)["signed_dot"] is None

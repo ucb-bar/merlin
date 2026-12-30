@@ -13,7 +13,7 @@ from merlin.compiler.target.systolic.panels.retained import DenseRetainedReducti
 from merlin.compiler.target.systolic.panels.verification import verify_dense_panel_pipeline
 from merlin.compiler.target.systolic.panels.segmented_pipeline import DenseSegmentedAdmission, build_dense_segmented_pipeline, schedule_dense_segmented_pipeline, verify_dense_segmented_pipeline
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Loop, instances
+from merlin.compiler.schedule.commands.ir import Loop, instances
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 
@@ -132,7 +132,7 @@ def test_actual_segmented_source_tails_and_serial_control_have_identical_data_ca
     p, r, s, b, a = inputs(shape, segment)
     actual = chosen(p, r, s, b, a)
     control = chosen(p, r, s, b, a, prefetch=False)
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate
+    from merlin.compiler.schedule.commands.ir import evaluate
 
     def calls(result):
         return [(c.instr, tuple((k, evaluate(v, env)) for k, v in c.args))
@@ -231,7 +231,7 @@ def test_existing_pure_store_grouping_composes_without_changing_mixed_epochs_or_
                        reduction=replace(a.reduction, max_issued_readouts=4,
                                          readout_configuration="ordered_snapshot_before_store_issue"))
     actual = batch_dense_segmented_readouts(source, p, b, r, s, ADAPTER, selected)
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate
+    from merlin.compiler.schedule.commands.ir import evaluate
 
     def data(result):
         return [(c.instr, tuple((k, evaluate(v, env)) for k, v in c.args))
@@ -265,7 +265,7 @@ def test_combined_law_enforces_the_smaller_component_readout_budget():
 def test_typed_frontier_issue_reorders_real_calls_without_changing_cover_reductions_or_drains(shape, issue_order):
     from collections import Counter
 
-    from merlin.compiler.schedule.kernel_ir.ir import evaluate
+    from merlin.compiler.schedule.commands.ir import evaluate
 
     p, r, s, b, a = inputs(shape, 2)
     original = chosen(p, r, s, b, a)

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from merlin.compiler.target.systolic.dense.source import DenseSourceUnavailable, schedule_source_dense
 from merlin.compiler.linalg.linalg_mlir import parse_mlir_file
-from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand, Ptr
+from merlin.compiler.schedule.commands.ir import InstrDef, InstructionSet, Operand, Ptr
 from merlin.compiler.target.systolic.planning import DenseResources
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from merlin.contracts.hardware import facts as hardware_facts
-from merlin.compiler.schedule.kernel_ir.ir import Call, evaluate
+from merlin.compiler.schedule.commands.ir import Call, evaluate
 from merlin.compiler.target.systolic.dense.contracts import DenseSchedulingContract, resolve_dense_contract
 from merlin.compiler.target.common.loops.configuration import ConfigurationAdapter, ConfigurationEffects
 from merlin.compiler.target.common.pipeline.fusion_contracts import SelectedFusionContract, resolve_fusion_contract

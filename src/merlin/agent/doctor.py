@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from merlin.agent.codex import version
-from merlin.agent.codex.overrides import cli_flags, helper_entries
+from merlin.agent.codex.overrides import cli_flags, config_entries
 from merlin.agent.codex.sandbox import PERMISSION_PROFILE, permission_profile
 from merlin.agent.codex.settings import CodexSettings
 from merlin.agent.nodes import cpu
@@ -73,7 +73,10 @@ def _helpers(settings: CodexSettings) -> Check:
     command = version.binary(settings)
     if shutil.which(command[0]) is None:
         return Check(name, "skip", f"{command[0]} missing")
-    flags = cli_flags(helper_entries(settings.helpers))
+    # Render the same discovery switches as the study, without starting broker servers.
+    tools = dataclasses.replace(settings.tools, mcp=())
+    entries = config_entries(dataclasses.replace(settings, tools=tools))
+    flags = cli_flags(entries)
     for override in settings.config_overrides:
         flags += ["-c", override]
     with tempfile.TemporaryDirectory() as ws:
@@ -81,6 +84,10 @@ def _helpers(settings: CodexSettings) -> Check:
                               cwd=ws, capture_output=True, text=True, timeout=60)  # fmt: skip
     if proc.returncode != 0:
         return Check(name, "fail", (proc.stderr or proc.stdout).strip()[-300:])
+    exposed = [Path(row["path"]).parent.name for row in dict(entries)["skills.config"]
+               if f'/{Path(row["path"]).parent.name}/SKILL.md' in proc.stdout]
+    if exposed:
+        return Check(name, "fail", f"ambient skills exposed in the experiment prompt: {', '.join(exposed)}")
     offered = "spawn_agent" in proc.stdout
     if settings.helpers == 0:
         detail = "spawn_agent is still offered to the model" if offered else "spawn_agent is not offered to the model"
@@ -101,7 +108,8 @@ def _cpus(settings: CodexSettings, parallel: int = 1) -> Check:
     sessions = f"{parallel} run(s) at once" if parallel > 1 else "one run at a time"
     detail = (f"{capacity} CPUs; {sessions}, each with up to {settings.helpers} helper(s) and "
               f"{settings.jobs} background oot_run job(s) per session; graders take "
-              f"{cpu.name(cpu_pool.GRADE)}, the agent's own runs {cpu.name(cpu_pool.CHECK)} (${cpu.ENV})")  # fmt: skip
+              f"{cpu.name(cpu_pool.GRADE)}, prioritized replays {cpu.name(cpu_pool.AGENT)}, "
+              f"ordinary checks {cpu.name(cpu_pool.CHECK)} (${cpu.ENV})")  # fmt: skip
     return Check("cpu allowance", "info", detail)
 
 
@@ -158,15 +166,33 @@ def _sandbox() -> Check:
     return Check("sandbox hides Merlin's source", "ok", f"{source}: Permission denied inside the sandbox")
 
 
-def _grader_python() -> Check:
+def _grader_probe(*, native=False) -> None:
+    """Exercise the symbolic input path in the exact interpreter used to grade."""
+    from merlin.runtime.abi import signature
+    from merlin.verification import reference, rows, whole_program
+
+    source = "func.func @forward(%x: tensor<2xi32>) -> tensor<2xi32> { return %x : tensor<2xi32> }"
+    inputs = whole_program.elements(signature(source))
+    _, (result,) = rows.Tensors(reference.parse(source), inputs).run()
+    if result.tolist() != [inputs.first[0], inputs.first[0] + 1] or not callable(rows.pairs):
+        raise RuntimeError("symbolic verifier lost input identity")
+    if native:
+        from merlin.runtime.toolchain import Tools
+
+        Tools.find()
+    print(json.dumps({"passed": True}))
+
+
+def _grader_python(*, native=False) -> Check:
     from merlin.agent.config import GradeTier
     from merlin.agent.nodes.steps.grade import CommandGrader
 
     with tempfile.TemporaryDirectory() as d:
         script = Path(d) / "imports.py"
-        script.write_text("import json, merlin; print(json.dumps({'passed': True}))")
+        script.write_text(f"from merlin.agent.doctor import _grader_probe\n_grader_probe(native={native!r})\n")
         verdict = CommandGrader(GradeTier("doctor", ("{python}", str(script)), Path(d), 60)).grade(Path(d), 0, Path(d))
-    return Check("graders can import Merlin", "ok" if verdict.passed else "fail", verdict.error or sys.executable)
+    name = "panel grader toolchain" if native else "graders can import Merlin"
+    return Check(name, "ok" if verdict.passed else "fail", verdict.error or sys.executable)
 
 
 def _mlir() -> Check:
@@ -175,7 +201,7 @@ def _mlir() -> Check:
     found = mlir_dir()
     return Check(
         "MLIR toolchain (C++ repositories)", "info",
-        str(found) if found else "not found: run tools/build-llvm.sh and set MERLIN_MLIR_INSTALL",
+        str(found) if found else "not found: run third_party/build-llvm.sh and set MERLIN_MLIR_INSTALL",
     )
 
 
@@ -206,6 +232,21 @@ def _broker_hides(
     exposed = sorted({p for t in listing["tools"] for p in t["inputSchema"]["properties"]} & set(bound))
     names = [t["name"] for t in listing["tools"]]
     return names, replies, (f"the agent's schema still offers {', '.join(exposed)}" if exposed else None)
+
+
+def _probe_design(spec: Path, deny: tuple[Path, ...], *, supplied: bool = False) -> Check:
+    """Use the same argument list and sandbox exclusions as the author."""
+    name = "design_inspect reads the public compiler spec"
+    bound = {"spec": spec} if supplied else {}
+    args = {} if supplied else {"spec": str(spec)}
+    _, (reply,), problem = _broker_hides("design", bound, deny, [("design_inspect", args)])
+    if problem:
+        return Check(name, "fail", problem)
+    text = "".join(c.get("text", "") for c in reply.get("content", []))
+    if reply.get("isError"):
+        return Check(name, "fail", text.strip()[-300:])
+    summary = json.loads(text)
+    return Check(name, "ok", f"{summary['target']}, {summary['instructions']} instructions")
 
 
 def _probe_circt(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
@@ -252,6 +293,7 @@ def _probe_development(bound: dict[str, Path], deny: tuple[Path, ...]) -> Check:
 
 
 PROBES: dict[str, Callable[[dict[str, Path], tuple[Path, ...]], Check]] = {
+    "design": lambda bound, deny: _probe_design(bound["spec"], deny, supplied=True),
     "circt": _probe_circt, "cca": _probe_cca, "development": _probe_development,
 }
 
@@ -267,7 +309,7 @@ for p in sys.argv[1:]:
 
 def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     """Exercise sandbox denial for bound inputs and declared private artifacts."""
-    from merlin.agent.architect import grader_inputs
+    from merlin.agent.architect import grader_inputs, private_tool_inputs
 
     protected = grader_inputs(config)
     name = ("sandbox hides broker and grader inputs" if config.private_inputs or protected
@@ -275,7 +317,7 @@ def _sandbox_hides_inputs(config, deny: tuple[Path, ...]) -> Check:
     unset = [b.problem for b in config.tool_inputs if b.problem]
     if unset:
         return Check(name, "fail", "; ".join(unset) + ": cannot hide it from any arm")
-    supplied = [b.path for b in config.tool_inputs if b.path is not None]
+    supplied = private_tool_inputs(config)
     declared = (*supplied, *config.private_inputs, *config.codex.deny_read, *protected)
     paths = list(dict.fromkeys(str(path.resolve()) for path in declared if path.exists()))
     if not paths:
@@ -337,6 +379,11 @@ def _tool_inputs(config, experiments) -> list[Check]:
         checks.append(Check(f"{grant.id} tool inputs", "fail" if problems else "ok", "; ".join(problems) or detail))
         if problems:
             continue
+        if ("design" in grant.names and "design" not in supplied
+                and config.oot and config.oot.design_input):
+            if "public_design" not in probed:
+                probed["public_design"] = _probe_design(config.inputs[config.oot.design_input], deny)
+            checks.append(probed["public_design"])
         for tool, bound in supplied.items():
             if tool not in PROBES:
                 continue
@@ -349,7 +396,7 @@ def _tool_inputs(config, experiments) -> list[Check]:
             checks.append(dataclasses.replace(check, name=f"{grant.id} {check.name}"))
     checks.append(_sandbox_hides_inputs(config, deny))
     if config.compiler_profile:
-        checks.append(_compiler_imports(config.compiler_profile, deny))
+        checks.append(_compiler_imports(config.compiler_profile, deny, bool(config.oot and config.oot.author_lowering)))
     return checks
 
 
@@ -379,13 +426,19 @@ raise SystemExit(subprocess.run(['cmake', '-S', '.', '-B', 'build', f'-DMLIR_DIR
                                 f"\n{proc.stderr.strip()[-900:]}")
 
 
-def _compiler_imports(profile: str, deny: tuple[Path, ...]) -> Check:
-    """Run the actual Python imports the author and the compiled snapshot can access."""
+def _compiler_imports(profile: str, deny: tuple[Path, ...], author: bool = False) -> Check:
+    """Run the actual Python imports the author and the compiled snapshot can access. An author who writes the
+    lowering imports the library entries shown on a second design, and neither the planner nor the other entries."""
     name = f"{profile} compiler sandbox imports"
     if shutil.which("codex") is None:
         return Check(name, "skip", "codex CLI missing")
     modules = {"typing_extensions": True, "xdsl.dialects.builtin": profile != "native",
-               "merlin.compiler.target.systolic.dense.compact": profile == "optimized"}
+               "merlin.compiler.target.systolic.dense.products": profile in ("optimized", "planner") and not author,
+               "merlin.compiler.target.systolic.dense.passes": profile == "optimized" and not author}
+    if author and profile == "optimized":
+        from merlin.library import offered
+
+        modules.update({row["call"].partition(":")[0]: True for row in offered().values()})
     code = """import importlib
 import sys
 for module in sys.argv[1:]:
@@ -404,7 +457,6 @@ for module in sys.argv[1:]:
 
 
 def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
-    from merlin.agent.architect import resolve_grant
     from merlin.agent.config import ConfigError, load_config, read_settings
 
     try:
@@ -419,7 +471,9 @@ def _config(path: Path, levels: Sequence[int] = ()) -> list[Check]:
                     experiments = [arm for arm in study.arms if study.config_for(arm) == source
                                    and (not levels or arm.level in levels)]
                     if experiments:
-                        checks.extend(_config_checks(load_config(source), experiments, study.parallel))
+                        checks.extend(_config_checks(
+                            load_config(source.path, variant=source.variant), experiments, study.parallel
+                        ))
                 return checks
             path = study.run_config
         config = load_config(path)
@@ -450,6 +504,11 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
     if config.compiler_profile:
         checks.append(_compiler_cmake(hidden_paths(config)))
     target = config.oot.target if config.oot else config.native_target
+    if (config.oot and config.oot.author_lowering
+            and any("merlin.oot" in t.argv and "grade-panel" in t.argv for t in config.tiers)):
+        # Fresh scaffolds use the default host profile. A pinned simulator
+        # alone does not supply the compiler and runtime used to link a panel.
+        checks.append(_grader_python(native=True))
     if target and any("cycle-approx" in tier.argv for tier in config.tiers):
         from merlin.oot.engines import ToolsMissing, select
 
@@ -463,6 +522,15 @@ def _config_checks(config, experiments, parallel: int) -> list[Check]:
                                 f"{timing.engine.name} · {timing.engine_build['state']}"))
         except (OSError, ValueError, ToolsMissing) as exc:
             checks.append(Check("cycle-approx engine", "fail", str(exc)))
+        engines = {tier.argv[tier.argv.index("--confirm-engine") + 1]
+                   for tier in config.tiers if "--confirm-engine" in tier.argv}
+        for name in sorted(engines):
+            try:
+                rtl = select(target, engine=name, design=design)
+                valid = rtl.engine.fidelity == "cycle-accurate" and rtl.engine_build.get("pinned")
+                checks.append(Check("runtime confirmation", "ok" if valid else "fail", f"{name} · {rtl.engine.fidelity}"))
+            except (OSError, ValueError, ToolsMissing) as exc:
+                checks.append(Check("runtime confirmation", "fail", str(exc)))
     for tier in config.tiers:
         hidden = any(
             tier.cwd.resolve() == p.resolve() or p.resolve() in tier.cwd.resolve().parents for p in c.deny_read

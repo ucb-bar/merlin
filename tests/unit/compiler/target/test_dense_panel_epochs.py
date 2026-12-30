@@ -24,7 +24,7 @@ from merlin.compiler.target.systolic.panels.construction import DRAIN, _serial_p
 from merlin.compiler.target.systolic.panels.pipeline import schedule_dense_panel_pipeline
 from merlin.compiler.target.systolic.panels.readouts import batch_dense_panel_readouts
 from merlin.compiler.target.systolic.dense.plans import make_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import evaluate, instances
+from merlin.compiler.schedule.commands.ir import evaluate, instances
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 DTYPES = ("i8", "i8", "i32")
@@ -303,7 +303,7 @@ def test_one_option_on_the_dense_entry_emits_only_the_remaining_drains():
     from xdsl.dialects.builtin import ModuleOp
 
     from merlin.compiler.target.systolic.panels.ready_schedule import schedule_dense_pipeline
-    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+    from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter
     from test_scf_commands import pointer_entry
 
     p, r, s, b, a = setup()

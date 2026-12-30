@@ -1,12 +1,8 @@
 """A model2MLIR workload entry for a prepared corpus of saved CPU exports."""
 
-import importlib.util
-from importlib import import_module
 from hashlib import sha256
 import json
 from pathlib import Path
-from shutil import ignore_patterns
-import sys
 
 import numpy as np
 import torch
@@ -30,47 +26,22 @@ def load_programs(root, *, program=None):
         recipe = json.loads((root / "recipe.json").read_text())
         model = json.loads(reference.read_text())
         if model["kind"] in ("mxq_mxfp8", "mxq_mxfp4", "mxq_mxfp6_lut"):
-            upstream = root.parent / "upstream"
-            if expected_tree := model.get("upstream", {}).get("mxq_tree_sha256"):
-                from merlin.common.cache import tree_digest
+            from merlin.testgen.quantization.mxquant import PACKAGE_SHA256, REVISION, load_reference
 
-                def check_tree(package):
-                    if not (package / "__init__.py").is_file() or tree_digest(
-                        package, ignore=ignore_patterns("__pycache__"),
-                    ) != expected_tree:
-                        raise ValueError("MXQuant source differs from the captured reference")
-
-                check_tree(upstream / "mxq")
-                if loaded := sys.modules.get("mxq"):
-                    check_tree(Path(loaded.__file__).resolve().parent)
-            if str(upstream) not in sys.path:
-                sys.path.insert(0, str(upstream))
+            pin = model["upstream"]
+            if pin["revision"] != REVISION or pin["mxq_tree_sha256"] != PACKAGE_SHA256:
+                raise ValueError("the saved reference does not select the pinned MXQuant package")
+            load_reference(root.parent / "upstream" / "mxq")
         source = root / "pytorch_tile_reference.py"
         digest = sha256(source.read_bytes()).hexdigest()
         if "source_sha256" in model and model["source_sha256"] != digest:
             raise ValueError("the bundled tile reference differs from its source pin")
-        name = f"_merlin_tile_reference_{digest}"
-        if model.get("module") and name not in sys.modules:
-            try:
-                installed = import_module(model["module"])
-            except ModuleNotFoundError as exc:
-                if not (model["module"] == exc.name or model["module"].startswith(exc.name + ".")):
-                    raise
-            else:
-                if sha256(Path(installed.__file__).read_bytes()).hexdigest() == digest:
-                    sys.modules[name] = installed
-        imported = next((module for alias, module in sys.modules.copy().items()
-                         if alias == source.stem or alias.endswith("." + source.stem)), None)
-        imported_path = getattr(imported, "__file__", None)
-        if name not in sys.modules and imported_path and Path(imported_path).is_file():
-            if sha256(Path(imported_path).read_bytes()).hexdigest() == digest:
-                sys.modules[name] = imported
-        if name not in sys.modules:
-            spec = importlib.util.spec_from_file_location(name, source)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            sys.modules[name] = module
-        sys.modules[name].register_tile(recipe, model)
+        from merlin.testgen.workload import tile_references
+
+        installed = tile_references.reference_source(model["kind"])
+        if sha256(installed.read_bytes()).hexdigest() != digest:
+            raise ValueError("the saved reference differs from the installed arithmetic")
+        tile_references.register_tile(recipe, model)
     programs = []
     for row in manifest["programs"]:
         if program is not None and row["name"] != program:

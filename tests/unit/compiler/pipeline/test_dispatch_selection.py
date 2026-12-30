@@ -21,6 +21,28 @@ DESIGN = load_design(ROOT / "examples/designs/gemmini/spec")
 PLAN = {"schema": "merlin.plan", "placement": {"automatic": {}}}
 
 
+def test_search_reports_float_reduction_even_without_a_placement_site():
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.pipeline import lower_prepared
+
+    source = """module {
+      func.func @forward(%input: tensor<2x5xf32>, %seed: tensor<2xf32>) -> tensor<2xf32> {
+        %r = "linalg.reduce"(%input, %seed) <{dimensions = array<i64: 1>}> ({
+        ^bb0(%x: f32, %acc: f32):
+          %sum = arith.addf %x, %acc : f32
+          linalg.yield %sum : f32
+        }) : (tensor<2x5xf32>, tensor<2xf32>) -> tensor<2xf32>
+        return %r : tensor<2xf32>
+      }
+    }"""
+    prepared = FrontendProgram.from_prepared_ir("forward", source)
+    result = lower_prepared(prepared, [DESIGN], PLAN, outlined=True)
+    assert not result.placement["sites"]
+    reduction, = result.dispatch_search["host_reductions"]
+    assert reduction["reason"] == "unmatched" and reduction["reduction_axes"] == [1]
+    assert reduction["body"] == ["arith.addf", "linalg.yield"]
+
+
 def test_retain_policy_anchors_ties_in_program_order_to_pack_the_capacity_tail():
     base = [{"id": str(i), "unit": "gemmini", "sites": [str(i)], "ops": [i], "signature": {}}
             for i in range(6)]
@@ -30,6 +52,38 @@ def test_retain_policy_anchors_ties_in_program_order_to_pack_the_capacity_tail()
         for key, indices in (("a_middle", range(1, 5)), ("b_first", range(4)), ("c_tail", range(4, 6)))
     ]
     assert choose([*base, *groups], [r["id"] for r in base], {"prefer": ["retain"]}) == ["b_first", "c_tail"]
+
+
+@pytest.mark.parametrize("batch", [1, 3])
+def test_batch_admission_is_separate_from_optional_readout(batch):
+    from xdsl.dialects import builtin, func
+    from xdsl.ir import Block, Region
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.interface import structured
+    from merlin.compiler.pipeline import lower_prepared
+    from merlin.oot.repository import forms
+    from merlin.oot.repository.manifest import PLACED, parse
+    from merlin.oot.repository.scaffold import manifest_for
+
+    inputs = [builtin.TensorType(builtin.i8, dims) for dims in ((batch, 3, 5), (batch, 5, 7))]
+    block = Block(arg_types=inputs)
+    value = structured.signed_dot(block, *block.args)
+    block.add_op(func.ReturnOp(value))
+    module = builtin.ModuleOp([func.FuncOp("forward", (inputs, [value.type]), Region(block))])
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
+
+    def compile_with(*accepts):
+        raw = manifest_for(DESIGN.name, "xdsl", ["tile", "isa"], input=PLACED)
+        manifest = parse({**raw, "accepts": list(accepts)})
+        return lower_prepared(prepared, [DESIGN], PLAN, outlined=True,
+                              supports_region=lambda region: forms.supports_region(manifest, region))
+
+    rejected = compile_with("dispatch")
+    assert rejected.placement["dispatches"] == 0
+    assert "backend_capability" in rejected.placement["sites"][0]["why"]
+    assert compile_with("dispatch", "dispatch_batched").placement["dispatches"] == 1
 
 
 def test_grouped_scaled_form_can_cover_epilogues_the_backend_refuses_in_isolation():
@@ -131,6 +185,10 @@ def test_overlapping_pairs_have_only_disjoint_covers_and_baseline_survives_the_b
     assert sorted(map(len, component["options"].values())) == [2, 2, 3]
     (limited,) = comparisons(names, rows, baseline, 1)
     assert not limited["complete_for_candidates"]
+    assert limited["total_covers"] == component["total_covers"] == 3
+    rows[0]["ops"].append(1)
+    conflict, = comparisons(names, rows, baseline, 1)
+    assert conflict["total_covers"] is None
     assert list(limited["options"].values()) == [baseline]
 
 
@@ -255,6 +313,12 @@ def test_device_first_prioritizes_coverage_then_consolidation_without_promoting_
     assert attempted == [["incumbent"], ["fused"]]
     assert selected == ["incumbent"]
 
+    alternatives["fused"]["signature"] = {"parameters": {"batch_products": 2}, "concat_bytes": {"lhs": 200}}
+    _, report = compare_choices(
+        [component], ["incumbent"], None, 0, 1, alternatives=alternatives, priority="device_first"
+    )
+    assert [row["option"] for row in report["trial_queue"]] == ["split", "fuse", "host-only"]
+
 
 @pytest.mark.parametrize("family", ["batch_products", "row_stack", "column_stack", "row_batches"])
 def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
@@ -285,7 +349,7 @@ def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
     (comp,) = search["components"]
     group_sizes = [len(row["sites"]) for row in search["alternatives"]
                    if family in row["signature"].get("parameters", {})]
-    expected = ([count] if family == "row_batches" else
+    expected = ([4, 6, 8] if family == "row_batches" else
                 sorted(length for length in range(2, count + 1) for _ in range(count - length + 1)))
     assert sorted(group_sizes) == expected
     # One baseline plus one joint alternative suffices to exercise a long run.
@@ -299,6 +363,21 @@ def test_eight_products_lower_to_one_dispatch_with_eight_exact_results(family):
     if family == "row_batches":
         assert [row["id"]] in comp["options"].values()
         assert row["signature"]["parameters"]["row_batches"] == [4, 4]
+        assert row["signature"]["concat_bytes"] == {"lhs": count * m * k, "rhs": 2 * k * n}
+        # A short trial budget must include the repeated-operand strategies,
+        # even when subranges of the longest batch would fill the entire queue.
+        grouped = place(text, [DESIGN], {"automatic": {"limit": 8, "priority": "device_first"}}).search
+        component, = grouped["components"]
+        trials = grouped["trial_queue"][:4]
+        assert {tuple(trial["fusion_modes"]) for trial in trials} == {
+            ("row_batches",), ("row_stack",), ("retain",), ("batch_products",),
+        }
+        by_id = {r["id"]: r for r in grouped["alternatives"]}
+        for trial in trials:
+            cover = [by_id[i] for i in component["options"][trial["option"]]]
+            assert sorted(s for r in cover for s in r["sites"]) == sorted(component["sites"])
+            assert all(trial["fusion_modes"][0] in r["signature"]["parameters"] for r in cover)
+        assert grouped["selected"] == grouped["baseline"]
     placement = place(text, [DESIGN], {"automatic": {"selections": {search["program_key"]: [row["id"]]}}})
     module = ir.parse(text)
     outline(ir.entry_function(module), placement.regions, {})
@@ -369,3 +448,45 @@ print(json.dumps(dict(schema="merlin.dispatch_measurement.v1", trial_sha256="0"*
     runner.chmod(0o755)
     with raises(ValueError, contains="mismatched or invalid"):
         lower(FIXTURE, [DESIGN], PLAN, dispatch_runner=DispatchRunner(runner, budget=1, repeats=1))
+
+
+def test_sibling_motion_preserves_early_host_read_and_requires_dominating_inputs():
+    import numpy as np
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.interface.materialize import outline, stamp
+    from merlin.compiler.pipeline import _run
+    from merlin.compiler.placement import place
+    from merlin.oot.grading.probe import _dot
+
+    a, b, c = "tensor<2x3xi8>", "tensor<3x4xi8>", "tensor<2x4xi32>"
+    head = f"module {{ func.func @forward(%lhs: {a}, %u: {b}, %v: {b}) -> ({c}, {c}) {{\n"
+    host = f"%seen = tensor.cast %result0 : {c} to {c}\n"
+    tail = f"func.return %seen, %result1 : {c}, {c}\n}} }}"
+    first = _dot(a, b, c, "%lhs", "%u", "0")
+    second = _dot(a, b, c, "%lhs", "%v", "1")
+    text = head + first + host + second + tail
+
+    def select(source, budget):
+        policy = {"prefer": ["column_stack"], "max_concat_bytes": budget}
+        return place(source, [DESIGN], {"automatic": {"fusion": policy}})
+
+    placement = select(text, 24)
+    assert len(placement.shared) == 1
+    assert placement.regions[0][1]["derivation"]["insert_before_first"]
+    module = ir.parse(text)
+    outline(ir.entry_function(module), placement.regions, {})
+    stamp(module, "forward", placement.units)
+    module.verify()
+    inputs = [np.arange(size, dtype=np.int8).reshape(shape) - shift
+              for size, shape, shift in [(6, (2, 3), 3), (12, (3, 4), 5), (12, (3, 4), 7)]]
+    outputs, _ = _run(ir.print_generic(module), inputs)
+    for result, rhs in zip(outputs, inputs[1:], strict=True):
+        np.testing.assert_array_equal(result, inputs[0].astype(np.int32) @ rhs)
+    assert not select(text, 23).shared
+    # Same shape and role, but the second operand now arrives after the host use.
+    late = f"%later = tensor.cast %v : {b} to {b}\n" + second.replace("%v :", "%later :")
+    assert not select(head + first + host + late + tail, 24).shared
+    barrier = text.replace("func.func @forward", "func.func private @barrier()\nfunc.func @forward")
+    barrier = barrier.replace(host, host + "func.call @barrier() : () -> ()\n")
+    assert not select(barrier, 24).shared

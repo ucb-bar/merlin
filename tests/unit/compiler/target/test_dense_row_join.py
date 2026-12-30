@@ -7,11 +7,12 @@ from xdsl.ir import Block, Region
 
 from merlin.compiler.interface.structured import signed_dot
 from merlin.compiler.placement import outlined
-from merlin.compiler.schedule.kernel_ir.ir import ConcretePtr, Const, concretize, instances
+from merlin.compiler.schedule.commands.ir import ConcretePtr, Const, concretize, instances
 from merlin.compiler.target.systolic.panels.epochs import DensePanelEpochLaw, EPOCH_FLAGS
 from merlin.compiler.target.systolic.panels.retained import DenseRetainedReductionAdmission
 from merlin.compiler.target.systolic.shared_operands.row_join import DenseRowTransfer, DenseRowTransfers, schedule_dense_row_join
-from merlin.contracts import load_design
+from merlin.compiler.target.common.transfers import resolve_transfer_bounds
+from merlin.contracts import hardware_facts, load_design
 from test_compact_dense import ADAPTER, fixture
 
 
@@ -53,7 +54,9 @@ def case(rows=(1, 2), *, k=19, n=29):
     identity = admitted.qualification_identity
     law = DensePanelEpochLaw(ADAPTER.configuration_identity, ADAPTER.numerical_policy_identity, identity,
                              **dict.fromkeys(EPOCH_FLAGS, True))
-    return dispatch(design, rows, k, n), design, resources, storage, ADAPTER, admitted, law, DenseRowTransfers(identity, limit, limit, limit)
+    facts = hardware_facts.derive(design)
+    bounds = (resolve_transfer_bounds(facts, "dma", direction) for direction in ("load", "store"))
+    return dispatch(design, rows, k, n), design, resources, storage, ADAPTER, admitted, law, DenseRowTransfers(identity, limit, limit, limit, *bounds)
 
 
 def schedule(args):

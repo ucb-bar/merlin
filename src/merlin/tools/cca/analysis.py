@@ -1,11 +1,15 @@
 """Recover candidate compiler optimizations from declared effects on lifted paths."""
 
-from bisect import bisect_left
-from collections import defaultdict
+import itertools
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
+from merlin.common.digest import canonical_sha256
+from merlin.tools.cca import schedule
 from merlin.tools.cca.comparison import _complete
 from merlin.tools.cca.effects import _merge
+from merlin.tools.cca.workloads import block_scaled as block_declaration
+from merlin.tools.cca.workloads import check_contract as check_contract  # noqa: PLC0414
 
 
 @dataclass
@@ -228,7 +232,7 @@ def _sliding_frontiers(copies, buffers, loops):
         if len(ordered) < 3:
             continue
         by_distance = defaultdict(list)
-        for a, b in zip(ordered, ordered[1:]):
+        for a, b in itertools.pairwise(ordered):
             if a.event < b.event:
                 by_distance[b.host_views[0]["address"] - a.host_views[0]["address"]].append((a, b))
         for distance, examples in sorted(by_distance.items()):
@@ -246,13 +250,79 @@ def _sliding_frontiers(copies, buffers, loops):
             }
 
 
-def analyze(lifted):
+def _effect_profile(events, sites, buffers):
+    """Report command requests and known footprints in logical buffer coordinates."""
+    movement = {side: {"modeled_requests": 0, "unresolved_requests": 0, "unattributed_bytes": 0,
+                       "by_buffer": {}} for side in ("read", "write")}
+    layout = defaultdict(set)
+    first_interval = defaultdict(dict)
+    roles = Counter()
+    for event in events:
+        role = sites[event["pc"]].get("role") or "unbound"
+        roles[role] += 1
+        for side, footprint in (("read", event.get("reads")),
+                                ("write", event.get("effects", {}).get("host_writes"))):
+            summary = movement[side]
+            if footprint is None:
+                summary["unresolved_requests"] += int(role == ("load" if side == "read" else "store"))
+                continue
+            if "ranges" not in footprint or footprint.get("relative_to"):
+                summary["unresolved_requests"] += 1
+                continue
+            ranges = footprint["ranges"]
+            if not ranges:
+                continue
+            summary["modeled_requests"] += 1
+            names = set()
+            for lo, hi in ranges:
+                logical = _named_ranges([(lo, hi)], buffers)
+                if not logical:
+                    summary["unattributed_bytes"] += hi - lo
+                    continue
+                (name, start, end), = logical
+                names.add(name)
+                row = summary["by_buffer"].setdefault(name, {"requests": 0, "footprint_bytes": 0})
+                row["footprint_bytes"] += end - start
+                interval = start, end
+                if side == "read" and "repeated_interval" not in row:
+                    first = first_interval[name].setdefault(interval, event["seq"])
+                    if first != event["seq"]:
+                        row["repeated_interval"] = {"range": list(interval), "requests": [first, event["seq"]]}
+                        del first_interval[name]
+                layout[side, name].add(interval)
+            for name in names:
+                summary["by_buffer"][name]["requests"] += 1
+    for (side, name), ranges in layout.items():
+        row = movement[side]["by_buffer"][name]
+        union = _merge(ranges)
+        row["unique_bytes"] = _sum_lengths(union)
+        row["unique_ranges_sha256"] = canonical_sha256(union)
+        row["repeated_footprint_bytes"] = row["footprint_bytes"] - row["unique_bytes"]
+    return {"events": len(events), "roles": dict(roles), "host_footprints": movement}
+
+
+def project_contract(lifted, result, contract, *, widths=None):
+    from .inverse import layouts, products
+
+    report = result["schedule"]
+    report["layouts"] = list(layouts(lifted, contract, widths=widths))
+    if spatial := products(lifted, contract, result["path"]):
+        report["spatial"] = spatial
+
+
+def analyze(lifted, *, schedule_only=False):
     """Find retained tiles and repeated copies on this path, with unresolved effects visible."""
     events = lifted["events"]
     buffers = lifted["program"].get("buffers", {})
     complete = _complete(lifted) and not lifted["status"].get("truncated") and len(events) == lifted["status"]["commands"]
     assumptions = lifted["status"].get("assumptions", [])
     status = {"complete": complete, "stop": lifted["status"]["reason"], "assumptions": assumptions}
+    if assumptions:
+        status["basis"] = "conditional_path"
+    elif lifted["status"].get("skipped_calls") or lifted["status"].get("external_calls"):
+        status["basis"] = "path_with_summarized_calls"
+    else:
+        status["basis"] = "scalar_interpretation"
     if derived := lifted["status"].get("derived_branches"):
         status["derived_branches"] = derived
     target = lifted["target"]
@@ -265,14 +335,32 @@ def analyze(lifted):
                                    for loop in lifted.get("hardware_loops", ())]}
     if sources := target.get("effect_sources"):
         result["effect_sources"] = sources
+    sites = {site["pc"]: site for site in lifted["sites"]}
+    result["effect_profile"] = _effect_profile(events, sites, buffers)
+    compiler = lifted.get("compiler")
+    compiler_sites = {}
+    if compiler:
+        if block_declaration(compiler.get("contract")):
+            raise ValueError("block-scaled declarations cannot establish a checked compiler schedule")
+        result["compiler"] = {key: value for key, value in compiler.items() if key != "events"}
+        compiler_sites = {row["event"]: {"isa_op": row["isa_op"], "compiler_tensors": row["tensors"],
+                                         **({"physical_op": row["physical_op"]} if "physical_op" in row else {})}
+                          for row in compiler["events"]}
+    from . import block_scaled, registers
+
+    spec = target.get("spec") or {}
+    if "register_storage" in spec:
+        result["register_dependencies"] = registers.register_dependencies(lifted)
+    if graph := block_scaled.analyze(lifted):
+        result["block_scaled"] = graph
     if not any("effects" in event for event in events):
+        result["schedule"] = schedule.project(lifted, sites, result, [])
         result["reason"] = "lift has no declared command effects"
         return result
     live, observed, repeats, barriers = {}, [], [], result["barriers"]
     adjacent, sliding = [], []
     # A transfer can keep writing after its copy ceases to be usable as evidence.
     pending_transfers = defaultdict(list)
-    sites = {site["pc"]: site for site in lifted["sites"]}
     loops = {event["seq"]: tuple(sites[event["pc"]].get("loops", ())) for event in events}
     row_owners = defaultdict(set)
 
@@ -359,6 +447,10 @@ def analyze(lifted):
             for key in row_keys(copy.regions):
                 row_owners[key].add(seq)
             observed.append(copy)
+    result["schedule"] = schedule.project(lifted, sites, result, observed)
+    if schedule_only:
+        return result
+    project_contract(lifted, result, (compiler or {}).get("contract"))
     observations = result["observations"]
     observations.extend(_observation("retained_copy", [copy], buffers) for copy in observed if len(copy.consumers) > 1)
     observations.extend(_observation("completed_transfer", [copy], buffers) for copy in observed
@@ -404,7 +496,8 @@ def analyze(lifted):
             observation["evidence"].append({"event": seq, "pc": event["pc"], "command": event["name"],
                                             "source": site.get("source"), "loops": site.get("loops", []),
                                             "operand_writes": {name: operand["write"]
-                                                               for name, operand in event["operands"].items()}})
+                                                               for name, operand in event["operands"].items()},
+                                            **compiler_sites.get(seq, {})})
     return result
 
 
@@ -429,7 +522,7 @@ def _rolling_evidence(pattern):
     stride, width = left["row_stride"], left["row_bytes"]
     shared = pattern.get("shared_logical_ranges") or ()
     if (not shared or stride <= 0 or any(name != pattern["buffer"] or hi - lo != width for name, lo, hi in shared)
-            or any(b[1] - a[1] != stride for a, b in zip(shared, shared[1:]))
+            or any(b[1] - a[1] != stride for a, b in itertools.pairwise(shared))
             or (expected := _aligned_overlap(left, right)) is None or len(shared) != expected[1]
             or pattern["window_step_bytes"] != right["address"] - left["address"]):
         return None
@@ -460,6 +553,36 @@ def _rolling_examples(patterns):
 def compare(candidate, expert):
     """Align optimization evidence by named logical buffer ranges and transfer configuration."""
     return compare_observations(analyze(candidate), analyze(expert))
+
+
+def _extra_operand_reads(candidate, expert, contract):
+    """Compare exact logical input coverage without requiring equal transfer shapes or local addresses."""
+    if contract["operation"] != "matmul":
+        return []
+    records = (candidate, expert)
+    if any(not row["path"]["complete"] or row["path"].get("assumptions")
+           or row["path"].get("basis") == "path_with_summarized_calls" for row in records):
+        return []
+    a, b = (row.get("effect_profile", {}).get("host_footprints", {}).get("read", {}) for row in records)
+    if not a or not b or any(view["unresolved_requests"] or view["unattributed_bytes"] for view in (a, b)):
+        return []
+    result = []
+    for operand, tensor in zip(("lhs", "rhs"), contract["tensors"][:2], strict=True):
+        name = tensor["name"]
+        left, right = (view["by_buffer"].get(name, {}) for view in (a, b))
+        if (tensor["access"] != "read" or not left.get("unique_ranges_sha256")
+                or left["unique_ranges_sha256"] != right.get("unique_ranges_sha256")
+                or left["footprint_bytes"] <= right["footprint_bytes"]):
+            continue
+        result.append({"family": "operand_residency", "buffer": name, "operand": operand, "unique_bytes": left["unique_bytes"],
+                       "extra_footprint_bytes": left["footprint_bytes"] - right["footprint_bytes"],
+                       "scope": "declared_host_read_footprints",
+                       "unresolved_effects": {"candidate": len(candidate["barriers"]), "expert": len(expert["barriers"])},
+                       "candidate": left, "expert": right,
+                       "requires": ["check whether the candidate can keep the operand live across consumers",
+                                    "prove capacity, indexing and completion before altering the schedule",
+                                    "compare exact outputs and matched complete-call timing"]})
+    return result
 
 
 def compare_observations(a, b):
@@ -516,22 +639,118 @@ def compare_observations(a, b):
                 break
     if same_target:
         rolling = _rolling_examples(spatial_patterns)
-        for observed_kind, family, candidate_kinds in (
-            ("retained_copy", "resident_operand", {"repeated_copy", "retained_copy"}),
-            ("multi_block_transfer", "grouped_transfer", {"adjacent_transfers", "multi_block_transfer"}),
-            ("spatial_staging", "rolling_window", {"sliding_window_reload", "spatial_staging"}),
+        for observed_kind, family, opportunity_kind, candidate_kinds in (
+            ("retained_copy", "resident_operand", "reuse_operand", {"repeated_copy", "retained_copy"}),
+            ("multi_block_transfer", "grouped_transfer", "group_transfers", {"adjacent_transfers", "multi_block_transfer"}),
+            ("spatial_staging", "rolling_window", "inspect_rolling_window", {"sliding_window_reload", "spatial_staging"}),
         ):
             expert = next((row for row in b["observations"] if row["kind"] == observed_kind), None)
             if expert is None or (family == "rolling_window" and not rolling):
                 continue
             candidate = next((row for row in a["observations"] if row["kind"] in candidate_kinds), None)
+            if candidate and candidate["kind"] == observed_kind and a.get("compiler") and b.get("compiler") and not any(
+                    row["kind"] == opportunity_kind for row in opportunities):
+                continue
             hints.append({"family": family, "expert_kind": observed_kind, "expert_loads": expert["loads"],
                           "candidate_kind": candidate["kind"] if candidate else None,
                           "candidate_loads": candidate["loads"] if candidate else [],
+                          "relation": "expert_observation",
                           "requires": ["identify the candidate's producer and consumers in placed MLIR",
                                        "recheck types, access geometry, storage, and completion on the candidate",
                                        "verify a legal implementation with independent outputs and paired timing"]})
             if family == "rolling_window":
                 hints[-1].update(expert_loads=rolling[0]["loads"], examples=rolling)
-    return {"schema": "merlin.cca_analysis", "candidate": a, "expert": b,
+            if match := next((row for row in opportunities if row["kind"] == opportunity_kind), None):
+                hints[-1].update(candidate_loads=match["candidate_loads"], expert_loads=match["expert_loads"],
+                                 candidate_kind=next(row["kind"] for row in a["observations"]
+                                                     if row["kind"] in candidate_kinds
+                                                     and row["loads"] == match["candidate_loads"]),
+                                 relation="matching_effect_witness", logical_ranges=match["logical_ranges"])
+    contracts = [report.get("compiler", {}).get("contract") or report.get("catalog_contract")
+                 or report.get("declared_contract") for report in (a, b)]
+    differences = [] if None in contracts else sorted(
+        key for key in contracts[0].keys() | contracts[1].keys() if contracts[0].get(key) != contracts[1].get(key)
+    )
+    if differences or None in contracts:
+        comparison = "different_workload_contracts" if differences else "unestablished"
+        for row in opportunities:
+            if row["status"] == "proposal":
+                row["status"] = "hypothesis"
+    else:
+        checked = all(side.get("compiler", {}).get("contract") for side in (a, b))
+        comparison = "matching_checked_schedules" if checked else "matching_declared_workloads"
+    specific = {}
+    if same_target:
+        from . import block_scaled, registers
+
+        if comparison == "matching_checked_schedules" and contracts[0]["operation"] == "conv2d":
+            from .mixed import compare_windows
+
+            compare_windows(a, b, specific, hints)
+        if comparison == "matching_checked_schedules" and contracts[0]["operation"] == "native_graph":
+            if delta := registers.compare_schedules(a, b):
+                specific["dma_schedule"] = delta
+                hints.append(delta)
+        block_scaled.compare(a, b, hints)
+    if same_target and comparison.startswith("matching") and contracts[0]["operation"] == "matmul" and all(
+            side["path"]["complete"] and side["path"].get("basis") == "scalar_interpretation"
+            and not side.get("effect_profile", {}).get("host_footprints", {}).get("read", {}).get(
+                "unresolved_requests", 1) for side in (a, b)):
+        phases = [side.get("schedule", {}).get("first_compute") for side in (a, b)]
+        if all(phase and phase.get("known_bytes") for phase in phases) and phases[0]["known_bytes"] > phases[1]["known_bytes"]:
+            hints.append({"family": "load_issue_order", "relation": "prefix_before_first_compute",
+                          "candidate": phases[0], "expert": phases[1], "candidate_loads": [], "expert_loads": [],
+                          "requires": ["check the source and destination of each moved load",
+                                       "replay all dependencies and compare whole-call timing"]})
+        hints.extend(schedule.mechanisms(a,b,contracts[0]))
+    identity_gaps = [name for name in ("spec_sha256", "facts_sha256", "binding_sha256")
+                     if not a["target"].get(name) or a["target"].get(name) != b["target"].get(name)]
+    return {"schema": "merlin.cca_analysis", "candidate": a, "expert": b, "contract_comparison": comparison,
+            **specific, "contract_differences": differences, "schedule_comparison": schedule.compare(a, b),
+            "target_identity_gaps": identity_gaps,
+            "extra_operand_reads": _extra_operand_reads(a, b, contracts[0]) if (
+                same_target and comparison.startswith("matching")
+            ) else [],
             "same_target": same_target, "opportunities": opportunities, "compiler_hints": hints}
+
+
+def attach_library_routes(result):
+    """Point from observed mechanisms to maintained transformations and their admission checks."""
+    from merlin.library import catalog, observation_routes
+
+    entries = catalog()
+    routes = observation_routes(entries)
+    compiler = result["candidate"].get("compiler")
+    for row in result.get("extra_operand_reads", ()):
+        for key in routes.get(row["family"], ()):
+            entry = entries[key]
+            row["library_route"] = {key: entry[key] for key in ("id", "when", "checker", "test")} | {
+                "status": "check_admission", "probe": entry["cca"]["probe"],
+            }
+    for hint in result.get("compiler_hints", ()):
+        hint["library_routes"] = []
+        for id_ in routes.get(hint["family"], ()):
+            op = (compiler or {}).get("contract", {}).get("operation")
+            if id_.startswith("dense.") and op not in (None, "matmul"):
+                continue
+            if id_ == "dense.stage_weights":
+                tensors = (compiler or {}).get("contract", {}).get("tensors", [])
+                if (len(tensors) < 2 or hint["buffer"] != tensors[1]["name"]
+                        or hint["candidate"]["band_sequence"]["changes"] >= hint["expert"]["band_sequence"]["changes"]):
+                    continue
+            if id_ not in entries:
+                continue
+            entry = entries[id_]
+            # An observed effect can motivate a library check even across shapes and targets.
+            route = {key: entry[key] for key in ("id", "when", "checker", "test")}
+            route["status"] = "check_admission"
+            route["probe"] = entry["cca"]["probe"]
+            if compiler and entry.get("level") == "commands":
+                matched = [row for row in compiler["passes"]
+                           if row.get("declared_library") == id_
+                           or row.get("declared_derivative", {}).get("entry") == id_]
+                route["candidate_pass_evidence"] = [
+                    {"pass": row["pass"], "changed_selected_commands": row["changed_selected_commands"]}
+                    for row in matched
+                ]
+            hint["library_routes"].append(route)

@@ -4,6 +4,7 @@ import csv
 import json
 import shutil
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -18,6 +19,83 @@ from merlin.agent.stats import quartiles, wilson
 from merlin.agent.study import arm_config, blocking, load_study, plan, progress_svg, run_study, write_results
 from merlin.common.digest import sha256_file
 from merlin.common.paths import repo_root
+
+
+def test_yaml_study_reads_an_inline_run_and_pins_it(tmp_path):
+    from merlin.agent import stages
+    from merlin.agent.config import settings_digest
+
+    path = tmp_path / "study.yaml"
+    path.write_text("""name: inline
+arms:
+  - level: 1
+run:
+  name: compiler
+  task:
+    prompt: Improve the compiler.
+    paths: {DESIGN: spec}
+  grader:
+    tiers:
+      - {name: gate, argv: ['{python}', grader.py]}
+  stages:
+    - {name: functional, tiers: [gate]}
+""")
+    study = load_study(path, out=tmp_path / "out")
+    config = arm_config(study, study.arms[0], study.out)
+    assert [(run.path, run.variant) for run in study.run_configs] == [(path, None)]
+    assert config.name == "compiler"
+    assert config.inputs["DESIGN"] == tmp_path / "spec"
+    assert stages.load(path, config).stages[0].name == "functional"
+    assert settings_digest(path) == sha256_file(path)
+
+    path.write_text(path.read_text() + "run: {}\n")
+    with pytest.raises(ConfigError, match="duplicate key"):
+        load_study(path, out=tmp_path / "out")
+
+
+def test_time_to_target_counts_only_clean_verified_rounds(tmp_path):
+    from merlin.agent.nodes.steps.grade import Verdict
+    from merlin.agent.study import _timed_objective
+
+    child = tmp_path / "stages/performance/gen-0/arm-0"
+    child.mkdir(parents=True)
+    record = RoundRecord(0, "ok", None, Verdict(True, measured={
+        "timing": {"metrics": {"cycle_reduction": 0.11}, "passed": True}
+    }).to_dict(), {"clean": False}, None, None, 10, graded_at=115)
+    state = RunState("arm", rounds=[record])
+    study = {"grading_deadline": 200, "stages": [{
+        "name": "performance", "authoring_started_at": 100,
+        "plan": {"arms": 1, "objective": {"tier": "timing", "metric": "cycle_reduction", "target": 0.1}},
+    }]}
+    state.save(child)
+    assert _timed_objective(study, tmp_path) == {
+        "metric": "cycle_reduction", "target": 0.1, "reached": False, "seconds": 15
+    }
+
+    state.rounds.append(replace(record, index=1, graded_at=123, audit={"clean": True}))
+    state.save(child)
+    assert _timed_objective(study, tmp_path)["reached"]
+    assert _timed_objective(study, tmp_path)["seconds"] == 23
+
+
+def test_objective_report_pairs_repeats_and_keeps_censored_runs():
+    from merlin.agent.study import _objective_pairs
+
+    def run(repeat, seconds, reached=True):
+        return {"repeat": repeat, "timed_objective": {
+            "metric": "cycle_reduction", "target": 0.1, "seconds": seconds, "reached": reached,
+        }}
+
+    result = _objective_pairs([
+        {"grant": "control", "runs": [run(0, 52), run(1, 60, False), run(2, 70)]},
+        {"grant": "treatment", "runs": [run(1, 31), run(0, 32)]},
+    ])
+    first, second = result["pairs"]
+    assert result["first_grant"] == "control"
+    assert result["second_grant"] == "treatment"
+    assert first["second_minus_first_seconds"] == -20
+    assert second["first"]["reached"] is False
+    assert second["second_minus_first_seconds"] is None
 
 
 def _study(tmp_path, arms, **extra):
@@ -51,6 +129,97 @@ def test_arm_run_overrides_preserve_the_study_name_and_evaluation(tmp_path):
 
     framework.write_text(json.dumps({"extends": "run.json", "codex": {"model": "different"}}))
     assert any("differs in the model" in problem for problem in blocking(plan(study)[1]))
+
+
+def test_arms_of_one_level_can_have_their_own_runs(tmp_path):
+    study = _study(tmp_path, [{"level": 2}, {"level": 2, "without": ["design"], "run": "other.json"}])
+    (tmp_path / "other.json").write_text(json.dumps({"extends": "run.json", "name": "other"}))
+    assert [study.config_for(arm).name for arm in study.arms] == ["run.json", "other.json"]
+
+
+def test_named_inline_study_runs_resolve_stages_and_preflight(tmp_path, monkeypatch):
+    from merlin.agent import doctor, stages
+    from merlin.agent.config import load_config, settings_digest
+
+    path = tmp_path / "study.yaml"
+    path.write_text("""name: inline
+repeats: 3
+full_stages: true
+preparation:
+  files: {MERLIN_TEST_FIXTURE: null}
+arms:
+  - level: 1
+  - level: 2
+    run: treatment
+run:
+  name: control
+  task: {prompt: Implement the task.}
+  codex: {model: pinned-model}
+  grader:
+    tiers:
+      - {name: public, argv: ['{python}', grade.py]}
+  stages:
+    - {name: functional, tiers: [public]}
+runs:
+  treatment:
+    extends: focused
+    name: candidate
+    task: {prompt_file: treatment.md}
+  focused:
+    stages:
+      functional:
+        focus: [A treatment-specific stage.]
+""")
+    prompt = tmp_path / "treatment.md"
+    prompt.write_text("Implement the treatment.\n")
+    input_file = tmp_path / "fixture"
+    input_file.write_text("data")
+    study = load_study(path, out=tmp_path / "out")
+    assert [config.name for config in study.run_configs] == ["study.yaml", "study.yaml#treatment"]
+    config = arm_config(study, study.arms[1], study.out)
+    assert config.task == prompt.read_text()
+    assert config.source_variant == "treatment"
+    assert stages.load(path, config).stages[0].focus == ("A treatment-specific stage.",)
+    assert not blocking(plan(study)[1])
+
+    control = load_config(path, run_dir=study.out)
+    with monkeypatch.context() as no_disk_check:
+        no_disk_check.setattr(stages.disk, "guard", lambda *args, **kwargs: None)
+        driver = stages.StageDriver(stages.load(path, config))
+        driver._open(resume=False, only=None)
+        assert driver.record["config_variant"] == "treatment"
+        assert driver.record["config_sha256"] == settings_digest(path, variant="treatment")
+        with pytest.raises(RunError, match="configuration changed"):
+            stages.StageDriver(stages.load(path, control))._open(resume=True, only=None)
+
+    checked = []
+
+    def record_checks(config, arms, parallel):
+        checked.append((config.name, tuple(arm.level for arm in arms)))
+        return []
+
+    monkeypatch.setattr(doctor, "_config_checks", record_checks)
+    doctor._config(path)
+    assert checked == [("control", (1,)), ("candidate", (2,))]
+
+    env = {"MERLIN_TEST_FIXTURE": str(input_file)}
+    receipt = prepare_receipt(path, env, doctor_exit=0, free_bytes=10, minimum=0)
+    assert receipt["run_configs"]["study.yaml"]["sha256"] == settings_digest(path)
+    assert receipt["run_configs"]["study.yaml#treatment"]["sha256"] != settings_digest(path)
+    assert receipt["run_configs"]["study.yaml#treatment"]["prompts"]["prompt_file"] == sha256_file(prompt)
+    saved = tmp_path / "prep.json"
+    saved.write_text(json.dumps(receipt))
+    assert prepared_environment(path, saved) == env
+    prompt.write_text("Changed treatment prompt.\n")
+    with pytest.raises(ConfigError, match="changed"):
+        prepared_environment(path, saved)
+
+    path.write_text(path.read_text().replace("run: treatment", "run: missing"))
+    with pytest.raises(ConfigError, match="unknown inline run"):
+        load_study(path)
+    path.write_text(path.read_text().replace("  focused:\n", "  focused:\n    extends: treatment\n"))
+    with pytest.raises(ConfigError, match="cycle in named run overlays"):
+        load_study(path)
 
 
 def test_plan_can_select_the_first_repeat_of_one_arm(tmp_path, capsys):
@@ -91,11 +260,11 @@ def test_report_retains_promoted_stage_when_held_out_grader_times_out(tmp_path):
     assert "tier model-heldout timed out" in (study.out / "results.md").read_text()
 
 
-def test_prepared_study_rejects_stale_inputs(tmp_path):
+def test_prepared_study_rejects_stale_inputs(tmp_path, monkeypatch):
     study = _study(tmp_path, [{"level": 1}])
     fixture = repo_root() / "tests/fixtures/frontend/int8"
     receipt = tmp_path / "prep.json"
-    environment = {"MERLIN_BUNDLE_RESNET50": "capture", "MERLIN_QUALIFY_BUNDLE": "qualification",
+    environment = {"MERLIN_DEVELOPMENT_BUNDLE": "capture", "MERLIN_QUALIFY_BUNDLE": "qualification",
                    "MERLIN_GEMMINI_FACTS": "facts", "MERLIN_RTL_FACTS": "facts",
                    "MERLIN_PAPER_FIXTURES": "paper"}
     absolute = {key: str(tmp_path / value) for key, value in environment.items()}
@@ -117,7 +286,9 @@ def test_prepared_study_rejects_stale_inputs(tmp_path):
     catalog = tmp_path / "paper/cases.json"
     catalog.parent.mkdir()
     catalog.write_text("{}\n")
+    monkeypatch.setenv("MERLIN_PAPER_CAPTURES", str(tmp_path / "unrequested"))
     record = check_study_inputs(study.path, absolute, facts.parent, "test", 2, 9, 8)
+    assert "MERLIN_PAPER_CAPTURES" not in record["environment"]
     assert not record["compiler_preflight_passed"]
     record = check_study_inputs(study.path, absolute, facts.parent, "test", 0, 9, 8)
     assert record["compiler_preflight_passed"]
@@ -136,22 +307,26 @@ def test_prepared_study_rejects_stale_inputs(tmp_path):
 
 
 def test_preflight_requires_an_untuned_development_catalog(tmp_path):
-    from merlin.oot.repository.dispatch_catalog import SCHEMA
+    from merlin.oot.repository.dispatch_catalog import SCHEMA, discovery_digest
 
     search = tmp_path / "dispatch-search.json"
     catalog = tmp_path / "catalog.json"
     record = {"program_key": "program", "baseline": ["raw"], "selected": ["raw"], "comparisons": [],
               "trial_queue": [], "components": []}
 
-    def write_catalog():
+    def write_catalog(digest=discovery_digest()):
         search.write_text(json.dumps(record))
-        catalog.write_text(json.dumps({"schema": SCHEMA, "bundle_sha256": "capture",
+        catalog.write_text(json.dumps({"schema": SCHEMA, "bundle_sha256": "capture", "validation": {"cpu_checked": True},
+                                      "discovery_sha256": digest,
                                       "programs": {"forward": {"program_key": "program", "search": search.name,
                                                                "sha256": {"search": sha256_file(search)}}}}))
 
     write_catalog()
     variable = "MERLIN_DEVELOPMENT_DISPATCH_CATALOG"
     assert _panel_digest(variable, catalog, "capture") == sha256_file(catalog)
+    write_catalog("0" * 64)
+    with raises(ValueError, contains="--refresh-dispatch"):
+        _panel_digest(variable, catalog, "capture")
     for changes in ({"selected": ["fused"]}, {"selected": ["raw"], "comparisons": [{"cycles": 42}]}):
         record.update(changes)
         write_catalog()
@@ -161,7 +336,7 @@ def test_preflight_requires_an_untuned_development_catalog(tmp_path):
 
 def test_declared_preflight_refuses_reused_evidence(tmp_path):
     study = _study(tmp_path, [{"level": 1}], preparation={
-        "development": "DEVELOPMENT", "qualification": "QUALIFICATION", "files": {"ENGINE_PIN": None},
+        "development": "DEVELOPMENT", "qualification": "QUALIFICATION", "files": {"ENGINE_PIN": None, "DROPPED": False},
     })
     fixture = repo_root() / "tests/fixtures/frontend/int8"
     held = shutil.copytree(fixture, tmp_path / "held")
@@ -211,6 +386,7 @@ class FakeArchitect:
         rounds = [RoundRecord(0, "completed", "T", verdict, {}, None, usage, 3.0, grade_s=1.5, tool_calls={"shell": 2})]
         final = {"passed": True, "fraction": 1.0, "seed": self.config.eval_seed}
         RunState("s", stop_reason=self.reason, rounds=rounds, usage=usage, final=final).save(run_dir)
+        (run_dir / "summary.json").write_text(json.dumps({"starts_from": self.config.starts_from}))
 
 
 def test_plan_lists_every_run_by_grant_and_repeat(tmp_path):
@@ -223,7 +399,7 @@ def test_plan_lists_every_run_by_grant_and_repeat(tmp_path):
         ("EL1-public-check", 1),
     ]
     assert all(r.status == "new" for r in runs) and runs[1].run_dir == tmp_path / "out" / "EL1" / "rep-1"
-    assert problems == ["2 repeats per arm: too few to tell arms apart (use at least 3)"]
+    assert problems == ["2 runs per configuration: exploratory results only"]
 
 
 def test_plan_reports_what_makes_a_study_invalid(tmp_path):
@@ -273,7 +449,7 @@ def test_interrupted_runs_are_resumed(tmp_path):
 
 def test_a_study_needs_arms(tmp_path):
     (tmp_path / "study.json").write_text(json.dumps({"name": "empty", "arms": []}))
-    with raises(ConfigError, contains="at least one arm"):
+    with raises(ConfigError, contains="at least one configuration"):
         load_study(tmp_path / "study.json")
 
 
@@ -334,7 +510,7 @@ def test_plan_warns_about_weak_studies_without_blocking(tmp_path):
     run["grader"]["tiers"].append({**run["grader"]["tiers"][0], "name": "final", "final": True})
     study.run_config.write_text(json.dumps(run))
     problems = plan(study)[1]
-    assert any("no eval_seed" in p for p in problems) and any("1 repeats per arm" in p for p in problems)
+    assert any("no eval_seed" in p for p in problems) and any("1 runs per configuration" in p for p in problems)
     run_study(study, architect=FakeArchitect)  # warnings only
 
 
@@ -413,8 +589,11 @@ def test_the_report_notes_feedback_levels_and_warns_when_tools_differ_too(tmp_pa
     assert results["feedback_levels"] == {"EL1": "checks", "EL1@verdict": "verdict"}
     assert results["arms"][1]["runs"][0]["settings"]["feedback_level"] == "verdict"
     md = (study.out / "results.md").read_text()
-    assert "Feedback levels differ between arms (EL1: checks; EL1@verdict: verdict)." in md
+    assert "Feedback levels differ between configurations (EL1: checks; EL1@verdict: verdict)." in md
     assert "**Warning:** Feed" not in md
+    # Both arms were handed a starter that compiles: the table says so wherever it is read.
+    assert results["arms"][0]["runs"][0]["settings"]["starts_from"] == "template"
+    assert "**Reference configurations:** these started from a compiler that already compiled programs (EL1: template; " in md
     (tmp_path / "b").mkdir()
     arms = [{"level": 1}, {"level": 1, "without": ["public-check"], "feedback_level": "verdict"}]
     both = _study(tmp_path / "b", arms)
@@ -459,3 +638,55 @@ def test_report_identifies_simulators_by_all_binary_hashes(tmp_path):
     results = write_results(study, runs)
     first, reordered, changed = [row["measurements"][0]["engine_build"] for row in results[0]["runs"]]
     assert len(first) == 12 and first == reordered and first != changed
+
+
+def test_a_tool_whose_actions_have_other_names_counts_as_called():
+    from merlin.agent.study import _names
+
+    assert "oot_compare" in _names("ablation") and _names("custom") == ("custom",)
+
+
+def test_frozen_console_reports_final_grade_instead_of_missing_state(tmp_path):
+    from merlin.agent.study import _stopped
+
+    receipt = {"commit": "0123456789abcdef", "passed": False, "checks": "2/3"}
+    (tmp_path / "stages.json").write_text(json.dumps({"status": "done", "final": receipt}))
+    assert _stopped(tmp_path / "final") == "frozen 0123456789ab failed (2/3)"
+
+
+def test_smaller_study_reuses_only_its_declared_inputs(tmp_path):
+    from merlin.agent.preflight import resolve_inputs, reusable_inputs
+
+    config = tmp_path / "child.yaml"
+    config.write_text("preparation:\n  files: {PUBLIC: null, PRIVATE: false}\n")
+    receipt = tmp_path / "prep.json"
+    receipt.write_text(json.dumps({"environment": {"PUBLIC": "visible", "PRIVATE": "grader"}}))
+    (tmp_path / "visible").touch()
+    assert reusable_inputs(config, receipt) == {"PUBLIC": str(tmp_path / "visible")}
+    with pytest.raises(ValueError, match="undeclared"):
+        resolve_inputs(config, {"PRIVATE": "grader"})
+
+
+def test_public_witnesses_require_same_capture_programs_and_backend(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from merlin.agent import preflight
+
+    timing = tmp_path / "panel.json"
+    timing.write_text(json.dumps({"bundle_sha256": "new", "families": {"scores": ["a", "b"]}}))
+    catalog = tmp_path / "catalog.json"
+    environment = {"MERLIN_DEVELOPMENT_TIMING_WITNESSES": str(timing),
+                   "MERLIN_DEVELOPMENT_WITNESS_CATALOG": str(catalog)}
+    config = SimpleNamespace(path=tmp_path, variant=None, name="compiler")
+    run = {"task": {"tool_inputs": {"development": {}}},
+           "oot": {"author_lowering": True, "accepts": ["dispatch_batched"], "dispatch_schedules": ["window"]}}
+    monkeypatch.setattr(preflight, "read_run_settings", lambda *args, **kwargs: run)
+    record = {"programs": {"a": {}, "b": {}}, "bundle_sha256": "new",
+              "scaffold_accepts": ["dispatch_batched"], "scaffold_schedules": ["window"]}
+    catalog.write_text(json.dumps(record))
+    preflight._check_public_catalogs(environment, [config])
+    for change in ({"programs": {"a": {}}}, {"bundle_sha256": "old"},
+                   {"scaffold_accepts": ["dispatch"]}, {"scaffold_schedules": []}):
+        catalog.write_text(json.dumps(record | change))
+        with pytest.raises(ValueError, match="MERLIN_DEVELOPMENT_WITNESS_CATALOG"):
+            preflight._check_public_catalogs(environment, [config])

@@ -35,7 +35,7 @@ def test_extract_can_write_facts_without_an_html_report(tmp_path, fixtures):
 def test_configured_extract_accepts_explicit_hw_and_declared_commands(tmp_path, capsys, fixtures):
     design = tmp_path / "test_accel"
     design.mkdir()
-    (design / "circt.json").write_text('{"name":"accel","top":"Top","commands":["Top:io_cmd_*"]}')
+    (design / "config.py").write_text('CIRCT = {"name":"accel","top":"Top","commands":["Top:io_cmd_*"]}')
     out = tmp_path / "out"
     status = main(["circt", "extract", "--design", str(design), "--hw", str(fixtures / "accel.generic.mlir"),
                    "--source-root", str(fixtures), "--out", str(out), "--no-html"])
@@ -48,7 +48,7 @@ def test_configured_extract_accepts_explicit_hw_and_declared_commands(tmp_path, 
 def test_configured_hw_wins_over_a_previous_firrtl_run(tmp_path, monkeypatch):
     design = tmp_path / "test_accel"
     design.mkdir()
-    (design / "circt.json").write_text('{"name":"accel","top":"Top","env_target":"test_legacy"}')
+    (design / "config.py").write_text('CIRCT = {"name":"accel","top":"Top","env_target":"test_legacy"}')
     facts = tmp_path / "facts"
     facts.mkdir()
     fir = tmp_path / "old.fir"

@@ -7,15 +7,15 @@ no-retention premises are not facts about a physical accelerator.
 
 from tests.assertions import raises
 
-from merlin.compiler.schedule.kernel_ir.codegen import emit_c_function
-from merlin.compiler.schedule.kernel_ir.ir import Ptr, instances
-from merlin.compiler.schedule.kernel_ir.ir import InstrDef, InstructionSet, Operand
+from merlin.compiler.lower.command_c import emit_c_function
+from merlin.compiler.schedule.commands.ir import Ptr, instances
+from merlin.compiler.schedule.commands.ir import InstrDef, InstructionSet, Operand
 
 CTYPES = {"i8": "int8_t", "i16": "int16_t", "i32": "int32_t"}
 
 
 def machine_source(kernel, problems, storages, symbol, bridge, *, index_bits):
-    """Emit C from the actual Kernel, with pointer-driven operand identities."""
+    """Emit C from the actual CommandSchedule, with pointer-driven operand identities."""
     members = len(problems)
     assert members in (1, 2) and len(storages) == members
     expected = ("lhs", "rhs", "output") if members == 1 else ("lhs", "rhs0", "rhs1", "output0", "output1")
@@ -436,7 +436,7 @@ class OriginalGroupBindings:
         from test_compact_dense import encode
 
         from merlin.compiler.schedule.blocks import Compute
-        from merlin.compiler.schedule.kernel_ir.ir import Const
+        from merlin.compiler.schedule.commands.ir import Const
 
         call = encode(operation)
         # Source-independent single-region pointer materialization belongs to
@@ -455,7 +455,7 @@ class OriginalGroupBindings:
         from test_compact_dense import encode
 
         from merlin.compiler.schedule.blocks import Compute, Load, Preload, Store
-        from merlin.compiler.schedule.kernel_ir.ir import Const, as_expr
+        from merlin.compiler.schedule.commands.ir import Const, as_expr
 
         call = encode(operation)
         if isinstance(operation, Compute):
@@ -478,7 +478,7 @@ class OriginalGroupBindings:
     def project_member(self, call):
         from test_compact_dense import project
 
-        from merlin.compiler.schedule.kernel_ir.ir import Const
+        from merlin.compiler.schedule.commands.ir import Const
 
         operation = project(call)
         values = dict(call.args)
@@ -500,7 +500,7 @@ class OriginalGroupBindings:
             # The original ISA exposes actual accumulator-row selectors. Its
             # closed member disambiguator is the constant term of that affine
             # selector; the verifier independently bounds the complete span.
-            from merlin.compiler.schedule.kernel_ir.ir import evaluate
+            from merlin.compiler.schedule.commands.ir import evaluate
 
             candidates = []
             for i, storage in enumerate(self.storages):
@@ -508,7 +508,7 @@ class OriginalGroupBindings:
                     value = evaluate(row, {})
                 except ValueError:
                     # Loop variables affect rows inside a fixed selected slot.
-                    from merlin.compiler.schedule.kernel_ir.ir import free_vars
+                    from merlin.compiler.schedule.commands.ir import free_vars
 
                     value = evaluate(row, {name: 0 for name in free_vars(row)})
                 if storage.accumulator.base <= value < storage.accumulator.base + storage.accumulator.capacity:
@@ -572,13 +572,33 @@ class SharedLHSProvider:
             lhs_grouping=group if self.grouped else None,
         )
 
-    def prepare(self, bindings, directory):
+    def prepare(self, regions, module):
         from merlin.common.digest import sha256_file
 
-        self.bindings = tuple(bindings)
-        assert len(bindings) == (1 if self.grouped else 2)
-        for i, binding in enumerate(bindings):
-            result = binding.compilation
+        from xdsl.rewriter import InsertPoint, Rewriter
+
+        from merlin.compiler.lower.source.model import _region_results
+        from merlin.runtime.device_calls import _native_call
+
+        # Preserve the checked source for revalidation after compilation.
+        values = {}
+        host = module.clone(values)
+        operations = dict(zip(module.walk(), host.walk(), strict=True))
+        assert len(regions) == (1 if self.grouped else 2)
+        for i, region in enumerate(regions):
+            result = region.compilation
+            result.revalidate()
+            operands = [values[arg] for arg in region.inputs]
+            outputs = [values[out] for out in _region_results(region)]
+            members = [operations[op] for op in region.operations]
+            entry = f"external_product_{i}"
+            decl, ops, results = _native_call(host, entry, operands, [out.type for out in outputs])
+            host.body.block.add_op(decl)
+            Rewriter.insert_op(ops, InsertPoint.before(members[-1]))
+            for old, new in zip(outputs, results, strict=True):
+                old.replace_all_uses_with(new)
+            for op in reversed(members):
+                Rewriter.erase_op(op)
             kernel = result.compiled.kernel
             problems = tuple(
                 self.selected.dense.problem(*kernel.args[0].shape, a.shape[1])
@@ -588,11 +608,21 @@ class SharedLHSProvider:
             storages = self.storages if self.grouped else (self.storages[0],)
             assert len(problems) == len(storages)
             source = self.work / f"provider{i}.c"
-            symbol = binding.writer.symbol + "_primitive"
-            bridge = "_mlir_ciface_" + binding.writer.borrowed_symbol
+            symbol = entry + "_primitive"
+            bridge = entry + "_descriptor"
             source.write_text(
                 machine_source(kernel, problems, storages, symbol, bridge, index_bits=result.compiled.index_bits)
             )
+            # The host emits merlin.c bare pointers. Use the same guarded bridge
+            # qualified below with non-contiguous descriptors.
+            with source.open("a") as stream:
+                params = ", ".join(f"void *p{k}" for k in range(len(kernel.args)))
+                stream.write(f"void {entry}({params}) {{\n")
+                for k, arg in enumerate(kernel.args):
+                    rows, cols = arg.shape
+                    stream.write(f"  descriptor d{k}={{p{k},p{k},0,{{{rows},{cols}}},{{{cols},1}}}};\n")
+                pointers = ", ".join(f"&d{k}" for k in range(len(kernel.args)))
+                stream.write(f"  {bridge}({pointers});\n}}\n")
             self.records.append(
                 {
                     "result": result,
@@ -605,32 +635,26 @@ class SharedLHSProvider:
                     "source_sha256": sha256_file(source),
                 }
             )
+        host.verify()
         self.qualify()
+        return host
 
     def qualify(self):
         import ctypes
         import json
 
         import numpy as np
-        from test_pointwise_source_provider import Descriptor
+        from test_logical_borrowed_abi import Descriptor
 
-        from merlin.compiler.lower.native import recipe as invocation
+        from merlin.infra.processes import run
         from merlin.common.digest import sha256_file
-        from merlin.compiler.lower.model import toolchain
+        from merlin.runtime.artifact import llvm_tool
 
         sources = tuple(item["source"] for item in self.records)
         library = self.work / "qualification.so"
-        compiler = toolchain.clang().resolve()
+        compiler = llvm_tool("clang")
         argv = [str(compiler), "-O2", "-fno-builtin", "-shared", "-fPIC", *map(str, sources), "-o", str(library)]
-        invocation.run(
-            argv,
-            directory=self.work,
-            stage="neutral-group-qualification",
-            inputs=sources,
-            outputs=(library,),
-            capture_output=True,
-            check=True,
-        )
+        run(argv, timeout=30, log=self.work / "qualify.log")
         image = ctypes.CDLL(str(library))
         observed = []
         for index, item in enumerate(self.records):
@@ -641,6 +665,7 @@ class SharedLHSProvider:
             query.argtypes = [ctypes.c_int, ctypes.c_int]
             query.restype = ctypes.c_int64
             function = getattr(image, item["bridge"])
+            function.restype = None
             function.argtypes = [ctypes.POINTER(Descriptor)] * len(item["kernel"].args)
             for epoch, inputs in enumerate(self.trace):
                 operands = inputs[:3] if self.grouped else (inputs[0], inputs[1 + index])
@@ -677,8 +702,6 @@ class SharedLHSProvider:
                         "actual_trace": rows,
                     }
                 )
-        for receipt in self.work.glob("invocations/*/invocation.json"):
-            invocation.verify(receipt)
         self.witness = self.work / "qualification.json"
         self.witness.write_text(
             json.dumps(
@@ -696,49 +719,34 @@ class SharedLHSProvider:
             )
         )
 
-    def build(self, bindings, context):
-        from dataclasses import replace
+    def build(self, host):
+        import json
+        import subprocess
         from pathlib import Path
 
         from merlin.common.digest import sha256_file
-        from merlin.runtime.host_provider import HostProviderBuild, HostProviderObject, read_host_function_abi
+        from merlin.compiler.ir.certificates import ir_text
+        from merlin.infra.processes import run
+        from merlin.runtime import host_phase
+        from merlin.runtime.abi import signature
+        from merlin.runtime.artifact import llvm_tool
 
-        assert tuple(bindings) == self.bindings
-        context = replace(context, compiler_flags=(*context.compiler_flags, "-fno-builtin"))
-        objects = []
+        compiler = llvm_tool("clang")
+        triple = subprocess.check_output([compiler, "-dumpmachine"], text=True).strip()
+        source = self.work / "host.mlir"
+        source.write_text(ir_text(host))
+        profile = host_phase.HostProfile(target_triple=triple, object_flags=("-relocation-model=pic",))
+        obj = host_phase.compile_host(source, self.work, len(signature(source.read_text())), 30,
+                                      profile=profile, destination=self.work / "host.o")
+        library = self.work / "program.so"
+        runtime = Path(host_phase.__file__).with_name("memref_copy.c")
+        sources = []
         for item in self.records:
             item["result"].revalidate()
-            source, symbol = item["source"], item["symbol"]
-            assert sha256_file(source) == item["source_sha256"]
-            llvm, obj = context.workdir / (symbol + ".ll"), context.workdir / (symbol + ".o")
-            commands = []
-            for flags, destination in ((("-S", "-emit-llvm"), llvm), (("-c",), obj)):
-                argv = tuple(map(str, (context.compiler, *context.compiler_flags, *flags, source, "-o", destination)))
-                context.compile(argv, inputs=(source,), output=destination)
-                commands.append(argv)
-            defined = (
-                item["bridge"],
-                *(symbol + suffix for suffix in ("_observe_count", "_observe_reset", "_trace_size", "_trace")),
-            )
-            objects.append(
-                HostProviderObject(
-                    obj,
-                    sha256_file(obj),
-                    llvm,
-                    sha256_file(llvm),
-                    tuple(read_host_function_abi(llvm, s) for s in defined),
-                    (),
-                    tuple((p, sha256_file(p)) for p in (source, context.compiler.resolve())),
-                    tuple(commands),
-                    Path.cwd(),
-                )
-            )
-            item.update(llvm=llvm, object=obj)
-        return HostProviderBuild(
-            sha256_file(context.prepared_path),
-            sha256_file(context.model_llvm_path),
-            sha256_file(context.model_object_path),
-            tuple(objects),
-            sha256_file(self.witness),
-            sha256_file(self.witness),
-        )
+            assert sha256_file(item["source"]) == item["source_sha256"]
+            sources.append(item["source"])
+        run([compiler, "-O2", "-fno-builtin", "-shared", "-fPIC", "-Wl,-z,defs", *sources, obj, runtime,
+             "-o", library], timeout=30, log=self.work / "link.log")
+        record = json.loads((self.work / "compile.json").read_text())
+        assert record["abi"] == "merlin.c" and record["artifact"] == obj.name
+        return library, record

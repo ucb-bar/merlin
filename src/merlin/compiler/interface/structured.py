@@ -7,7 +7,7 @@ from math import prod
 
 from xdsl.dialects import arith, math, tensor
 from xdsl.dialects.builtin import (
-    AffineMapAttr, ArrayAttr, DictionaryAttr, FloatAttr, IntegerAttr, StringAttr, TensorType, f32, i8, i32, i64,
+    AffineMapAttr, ArrayAttr, DenseIntOrFPElementsAttr, DictionaryAttr, FloatAttr, IntegerAttr, StringAttr, TensorType, f32, i8, i32, i64,
 )
 from xdsl.dialects.linalg.attrs import IteratorTypeAttr
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
@@ -17,14 +17,23 @@ from xdsl.ir.affine import AffineExpr, AffineMap
 from merlin.compiler.discovery.contraction import _CutRefused, _accumulator_consumer, _scaled_exit
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface.window import attributes, decode_geometry
+from merlin.contracts.numerics.readout import GroupedScale, scale_values
 
 
 @dataclass(frozen=True)
 class Product:
     operands: tuple[int, int]
-    scale: float | None
+    scale: float | GroupedScale | None
     relu: bool
     bias: int | None = None
+
+
+@dataclass(frozen=True)
+class WindowReadout:
+    """What a window applies between its accumulator and its result. No scale is a raw result."""
+
+    scale: float | GroupedScale | None = None
+    relu: bool = False
 
 
 def _zero(block, shape, element):
@@ -72,7 +81,7 @@ def _collapse(block, value, groups):
     return op.result
 
 
-def _window(block, conv):
+def _window(block, conv, *, rectified=False, scale=None):
     """Build a signed window reduction over the source tensors, with spatial padding."""
     image, weight, *bias = block.args
     batch, height, width, channels = conv.window.input_shape
@@ -121,9 +130,13 @@ def _window(block, conv):
     compute = _signed_reduction(block, image, weight, init, maps, parallel=4, reduction=3)
     groups = ((0,), (1, 2, 3)) if conv.transpose_output else ((0, 1, 2), (3,))
     result = _collapse(block, compute, groups)
-    if bias:
+    if bias and scale == 1.0 and not rectified:
         return _narrow_window(block, result, bias[0])
-    return result
+    if bias:
+        result = bias_add(block, result, bias[0])
+    if scale is None:
+        return result
+    return scaled_readout(block, relu(block, result) if rectified else result, scale)
 
 
 def _narrow_window(block, result, bias):
@@ -164,18 +177,33 @@ def relu(block, result):
 
 
 def scaled_readout(block, result, scale):
+    inputs, maps = [result], None
+    if isinstance(scale, GroupedScale):
+        shape = result.type.get_shape()
+        literal = arith.ConstantOp(DenseIntOrFPElementsAttr.from_list(
+            TensorType(f32, (shape[-1],)), [scale.at(column) for column in range(shape[-1])]))
+        block.add_op(literal)
+        inputs.append(literal.result)
+        maps = [AffineMap.identity(len(shape)), AffineMap(len(shape), 0, (AffineExpr.dimension(len(shape) - 1),))]
+
     def compute(body):
-        acc, _ = body.args
-        gain, lower, upper = (arith.ConstantOp(FloatAttr(value, f32)) for value in (scale, -128.0, 127.0))
+        acc, *columns, _ = body.args
+        lower, upper = (arith.ConstantOp(FloatAttr(value, f32)) for value in (-128.0, 127.0))
+        if columns:
+            gain, constants = columns[0], []
+        else:
+            constant = arith.ConstantOp(FloatAttr(scale, f32))
+            gain, constants = constant.result, [constant]
         converted = arith.SIToFPOp(acc, f32)
         scaled = arith.MulfOp(converted, gain)
         rounded = math.RoundEvenOp(scaled.result)
         bounded_below = arith.MaximumfOp(rounded.result, lower)
         bounded = arith.MinimumfOp(bounded_below, upper)
         byte = arith.FPToSIOp(bounded, i8)
-        body.add_ops([gain, lower, upper, converted, scaled, rounded, bounded_below, bounded, byte, YieldOp(byte.result)])
+        body.add_ops([*constants, lower, upper, converted, scaled, rounded, bounded_below, bounded, byte,
+                      YieldOp(byte.result)])
 
-    return _tensor_map(block, [result], i8, compute)
+    return _tensor_map(block, inputs, i8, compute, input_maps=maps)
 
 
 def _tensor_map(block, inputs, element, scalar_body, *, input_maps=None):
@@ -194,8 +222,8 @@ def _tensor_map(block, inputs, element, scalar_body, *, input_maps=None):
     return compute.results[0]
 
 
-def window_body(block, conv, end):
-    result = _window(block, conv)
+def window_body(block, conv, end, *, rectified=False, scale=None):
+    result = _window(block, conv, rectified=rectified, scale=scale)
     block.add_op(end([result]))
     return DictionaryAttr(attributes(conv))
 
@@ -207,20 +235,41 @@ def window(dispatch, *, block=None, attributes=None):
     if not isinstance(geometry, DictionaryAttr) or len(dispatch.operands) not in (2, 3) or len(dispatch.results) != 1:
         raise ValueError("structured convolution requires window metadata, image, weights and one result")
     result_type = dispatch.results[0].type
-    if len(dispatch.operands) == 3:
-        if (not isinstance(result_type, TensorType) or result_type.element_type != i8 or
-                geometry.data.get("output_layout") != StringAttr("positions_filters")):
-            raise ValueError("a biased window must return signed bytes in positions-by-filters order")
+    if not isinstance(result_type, TensorType) or result_type.element_type not in (i8, i32):
+        raise ValueError("a window returns signed bytes or 32-bit sums")
+    if len(dispatch.operands) == 3 or result_type.element_type == i8:
+        if geometry.data.get("output_layout") != StringAttr("positions_filters"):
+            raise ValueError("a biased or narrowed window returns positions by filters")
         result_type = TensorType(i32, result_type.get_shape())
     conv = decode_geometry(geometry.data, dispatch.operands, result_type)
     block = dispatch.regions[0].block if block is None else block
     expected = Block(arg_types=block.arg_types)
-    value = _window(expected, conv)
+    readout = window_readout(block)
+    value = _window(expected, conv, rectified=readout.relu, scale=readout.scale)
     terminator = block.last_op.clone({block.last_op.operands[0]: value})
     expected.add_op(terminator)
     if not ir.same_typed_graph(expected, block):
         raise ValueError("structured window body disagrees with its geometry, operand layout or yield")
     return conv
+
+
+def window_readout(block):
+    """Read the rectifier and scale a window body applies to its sums, after any bias."""
+    root = next((op for op in block.ops if op.name == "tensor.collapse_shape"
+                 and str(op.results[0].type.element_type) == "i32"), None)
+    if root is None:
+        return WindowReadout()
+    sums = _accumulator_consumer(root, block, bias=True) or root
+    if sums.results[0] in block.last_op.operands:
+        return WindowReadout()
+    rectifier = _accumulator_consumer(sums, block, bias=False)
+    try:
+        _, scale, _ = _scaled_exit(rectifier if rectifier is not None else sums, 8)
+    except _CutRefused as exc:
+        raise ValueError("a narrowed window requires an exact scaled readout") from exc
+    if rectifier is not None and min(scale_values(scale)) < 0:
+        raise ValueError("negative scaling cannot commute with the device ReLU")
+    return WindowReadout(scale, rectifier is not None)
 
 
 def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
@@ -238,6 +287,8 @@ def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
         if any(value.owner is not block for value in root.inputs):
             raise ValueError("structured projection requires external contraction operands")
         bias = _accumulator_consumer(root, block, bias=True) if not scaled_only else None
+        if bias is not None and bias.inputs[1].owner is not block:
+            raise ValueError("structured projection requires an external bias")
         start = bias if bias is not None else root
         relu = _accumulator_consumer(start, block, bias=False)
         output = start.results[0]
@@ -248,7 +299,7 @@ def projections(dispatch, *, block=None, attributes=None, scaled_only=True):
             except _CutRefused as exc:
                 raise ValueError("structured projection requires an exact scaled readout") from exc
             output = members[-1].results[0]
-        if relu is not None and (scale is None or scale < 0):
+        if relu is not None and (scale is None or min(scale_values(scale)) < 0):
             raise ValueError("negative scaling cannot commute with the device ReLU")
         element = i32 if scale is None else i8
         if output.type != TensorType(element, root.results[0].type.get_shape()):
@@ -289,10 +340,11 @@ def check_mapping(dispatch, products, design, *, attributes=None):
         lengths.add(lhs[-1])
     if not all(bounded_signed_dot(design, mapping, k) for k in lengths):
         raise InterfaceError("structured projection requires a bounded signed-dot mapping")
-    for scaled, relu in {(product.scale is not None, product.relu) for product in products}:
+    for scale, relu in {(product.scale, product.relu) for product in products}:
         if not any(
-            design.numerics["readouts"][name]["steps"] == (SCALED if scaled else [])
+            design.numerics["readouts"][name]["steps"] == ([] if scale is None else SCALED)
             and (not relu or "relu_after_narrow" in binding)
+            and (not isinstance(scale, GroupedScale) or scale.fits(binding["scale_columns"]))
             for name, binding in bindings.items()
         ):
             raise InterfaceError("structured projection requires a matching declared readout")

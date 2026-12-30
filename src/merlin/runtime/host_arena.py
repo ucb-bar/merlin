@@ -1,6 +1,6 @@
 """Plan host scratch offsets from checked bufferized MLIR uses."""
 
-from xdsl.dialects import memref
+from xdsl.dialects import func, memref
 from xdsl.dialects.linalg.ops import GenericOp
 
 from .device_calls import HOST_TEMPORARY_ALIGNMENT
@@ -31,10 +31,13 @@ def _lifetime(allocation, positions):
                 return None
             last = max(last, positions[op])
             # These operations preserve the identity of the same allocation.
-            # Reinterpret casts, raw addresses, returns and calls are excluded.
+            # Reinterpret casts, raw addresses and returns are excluded. A native call
+            # is synchronous, so one that returns nothing has finished with its buffers.
             if isinstance(op, _ALIASES) and use.index == 0:
                 pending.extend(op.results)
             elif isinstance(op, _ACCESSES) and not (isinstance(op, memref.StoreOp) and use.index == 0):
+                continue
+            elif isinstance(op, func.CallOp) and not op.results:
                 continue
             elif not (isinstance(op, GenericOp) and not op.results and op.library_call is None):
                 return None

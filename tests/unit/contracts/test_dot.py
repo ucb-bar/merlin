@@ -1,0 +1,61 @@
+"""A six-bit input, ten-bit sum and custom word names expose packing assumptions."""
+
+from dataclasses import replace
+
+import pytest
+
+from merlin.contracts.numerics.declarations import BinaryFloat, lane
+from merlin.contracts.numerics.dot import NarrowDot, Vertical, direct_lanes
+
+
+def test_dot_derives_bounds_and_preserves_rounding_boundaries():
+    dot = NarrowDot(
+        operand=BinaryFloat("tiny.raw", 3, 2, 3),
+        accumulator=BinaryFloat("sum.raw", 4, 5, 7),
+        readout=BinaryFloat("wide.raw", 4, 11, 7),
+        max_code=30,
+        scale_bits=4,
+        pack_exponents=(-2, 3),
+    )
+    tree = dot.anchored_sum(instruction_k=6, wrap_bits=20, version=1)
+    assert tree["operand_dtype"] == "tiny"
+    assert tree["encoding"]["admitted_codes"] == [[0, 0], [4, 30], [36, 62]]
+    assert tree["encoding"]["finite_max"] == 24
+    assert tree["scale"]["exponent"] == [-7, 7]
+    assert tree["scale"]["sum"] == [-11, 7]
+    assert tree["accumulation"]["overflow"] == "wrap_i20"
+    assert tree["accumulation"]["continuation"] == "seed_previous_sum"
+    assert tree["reduction_cadence"] == "per_instruction"
+    step = dot.rounded_mac(flush_subnormals=True, signed_zero=False)
+    assert step["reduction_cadence"] == "per_step"
+    exact = step["conversion_contract"]["sum_pack_exact"]
+    assert exact["sum_fraction_low_zero_bits"] == 3
+    assert exact["e4m0_max_finite_code"] == 14
+    for value in range(1024):
+        assert dot.widen(value) == value * 64
+        for scale in range(16):
+            exponent = (value // 32) % 16
+            normal = 0 < exponent < 15 and scale - 2 <= exponent <= scale + 3
+            assert dot.exact_pack(value, scale) == (scale < 15 and (value == 0 or (normal and value % 8 == 0)))
+    with pytest.raises(ValueError, match="packed exponents"):
+        replace(dot, pack_exponents=(-2, 4))
+    with pytest.raises(ValueError, match="widening"):
+        replace(dot, readout=dot.accumulator)
+    with pytest.raises(ValueError, match="biases"):
+        replace(dot, scale_bits=5)
+    with pytest.raises(ValueError, match="positive"):
+        dot.anchored_sum(instruction_k=0, wrap_bits=20, version=1)
+
+
+def test_direct_arithmetic_checks_links_and_leaves_orientation_local():
+    rules = {"blend": lane("multiply"), "flip": lane("reverse")}
+    row = lane("reduce")
+    bound = direct_lanes(rules, "flip", fused=Vertical("blend", ports="input"), down=Vertical(row))
+    assert bound["flip"] == {"rule": "flip"}
+    assert bound["fused"] == {"rule": "blend", "vertical_input": True}
+    assert bound["down"] == {**row, "vertical_input": True, "vertical_output": True}
+    assert "vertical_input" not in row
+    with pytest.raises(ValueError, match="duplicate"):
+        direct_lanes(rules, "flip", flip="blend")
+    with pytest.raises(ValueError, match="unknown"):
+        direct_lanes(rules, multiply="wrong")

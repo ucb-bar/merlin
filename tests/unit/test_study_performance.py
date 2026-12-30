@@ -91,3 +91,23 @@ def test_schedule_receipt_requires_exact_panel_and_unique_timing():
     row["arms"]["retain"]["runs"][0]["engine_build"] = {"sha256": {"simulator": "new"}}
     with raises(ValueError, contains="mix builds"):
         performance_gate(panel, receipt, engine="approx", baseline="stream")
+
+
+def test_small_module_windows_are_derived_and_accumulate_in_i32():
+    import pytest
+    from merlin.testgen.workload.study_timing import module_convolution, module_windows
+
+    torch = pytest.importorskip("torch")
+    options = {"dilation": [1, 1], "stride": [2, 2], "groups": 1, "padding": [1, 1]}
+    application = dict(options, input=[4, 3, 224, 224], weight=[64, 3, 3, 3])
+    windows = list(module_windows(application, (8, 16, 8)))
+    assert [w["input"][-1] for w in windows] == [16, 24]
+    assert windows[0]["weight"] == [32, 3, 3, 3]
+    assert not list(module_windows(application, (8, 3, 8)))
+    weight = torch.full((2, 3, 3, 3), 127, dtype=torch.int8)
+    bias = torch.tensor([42, -13], dtype=torch.int32)
+    image = torch.full((1, 3, 16, 16), -128, dtype=torch.int8)
+    model = module_convolution(options, weight, bias)
+    output = model(image)
+    assert output.dtype == torch.int32
+    assert output[0, :, 1, 1].tolist() == [27 * 127 * -128 + b for b in [42, -13]]

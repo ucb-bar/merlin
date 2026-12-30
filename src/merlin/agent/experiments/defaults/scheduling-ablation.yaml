@@ -1,0 +1,43 @@
+# Measure the scheduling interface with a shared resource-aware compiler.
+extends: scheduling.yaml
+eval_seed: 2028
+
+preparation:
+  dense_cases:
+    seed_output_tile_only: false
+    development:
+      seed: 510
+    held_out:
+      seed: 511
+run:
+  grader:
+    tiers:
+      - name: offload
+        timeout_s: 180
+        argv: ["{python}", -m, merlin.oot, offload, --families, matmul,
+               --count, "2", --max-dim, "33", --sandbox, --verdict]
+      - name: dense-development
+        measure: true
+        timeout_s: 720
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --panel-env, MERLIN_SCHEDULING_PANEL,
+               --dense-env, MERLIN_SCHEDULING_BUNDLE,
+               --baseline-from-env, --reuse-baseline, --fidelity, cycle-approx,
+               --runtime-evidence, --precheck, --verify-command-schedule,
+               --require-reusable-plan, --min-case-speedup, "0.99",
+               --keep-artifacts, --jobs, "2", --timeout, "180", --verdict]
+      - name: dense-held-out
+        final: true
+        timeout_s: 1800
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --panel-env, MERLIN_SCHEDULING_HELD_OUT_PANEL,
+               --dense-env, MERLIN_SCHEDULING_HELD_OUT_BUNDLE,
+               --baseline-from-env, --reuse-baseline, --fidelity, cycle-approx,
+               --runtime-evidence, --precheck, --verify-command-schedule,
+               --require-reusable-plan, --min-case-speedup, "0.99",
+               --keep-artifacts, --jobs, "2", --timeout, "180", --verdict]
+  stages:
+    - name: performance
+      tiers: [offload, dense-development]
+      objective: {tier: dense-development, metric: speedup}
+      repair: false

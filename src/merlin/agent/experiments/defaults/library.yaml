@@ -1,0 +1,101 @@
+# Does the transformation library help an agent write a faster compiler?
+# Shapes are MxKxN: output rows, reduction, output columns.
+parallel: 1
+balance_arms: true
+full_stages: true
+sample_seconds: 5
+defer_final: true
+eval_seed: 2027
+grading_drain_seconds: 1200
+qualify_seed_before_authoring: true
+
+# Both arms start from one generated compiler, which plans its blocks with Merlin's planner, and both can
+# edit it, read the scheduling IR and test a pass with oot_compare. Only the second can read the library's
+# passes, call them by name, query the catalog and get suggestions in its brief.
+preparation:
+  files: {}
+  dense_cases:
+    spec: &spec "@spec"
+    seed_compiler_env: MERLIN_LIBRARY_SEED
+    seed_output_tile_only: false
+    development:
+      panel_env: MERLIN_LIBRARY_PANEL
+      bundle_env: MERLIN_LIBRARY_BUNDLE
+      seed: 410
+    held_out:
+      panel_env: MERLIN_LIBRARY_HELD_OUT_PANEL
+      bundle_env: MERLIN_LIBRARY_HELD_OUT_BUNDLE
+      seed: 411
+run:
+  compiler_profile: planner
+  loop: compiler
+  seed:
+    from: $MERLIN_LIBRARY_SEED
+    ref: HEAD
+  task:
+    paths:
+      DESIGN: *spec
+    public_tests_env: MERLIN_PUBLIC_STUDY_TESTS
+    tool_inputs:
+      design: {spec: *spec}
+      transformations: {spec: *spec}
+  oot:
+    flavor: xdsl
+    input: merlin.placed
+    design_input: DESIGN
+    levels: [commands, isa]
+    accepts: [dispatch]
+    host_compilation: merlin
+  codex:
+    runner: exec
+    model: gpt-6.1-sol
+    effort: high
+    thread: continue
+    cli_version: "0.178.0"
+    ignore_user_config: true
+    helpers: 0
+  budget:
+    max_rounds: 32
+    round_timeout_s: 420
+    plateau_rounds: 0
+    accept_author_stop: false
+  grader:
+    snapshot: true
+    background: false
+    private_inputs:
+      - $MERLIN_LIBRARY_BUNDLE/..
+      - $MERLIN_LIBRARY_HELD_OUT_BUNDLE/..
+      - $MERLIN_LIBRARY_SEED
+    tiers:
+      - name: offload
+        timeout_s: 180
+        argv: ["{python}", -m, merlin.oot, offload, --families, matmul,
+               --count, "2", --max-dim, "33", --sandbox, --verdict]
+      - name: dense-development
+        measure: true
+        timeout_s: 540
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --panel-env, MERLIN_LIBRARY_PANEL, --dense-env, MERLIN_LIBRARY_BUNDLE,
+               --baseline-from-env, --reuse-baseline, --fidelity, cycle-approx,
+               --runtime-evidence, --precheck, --verify-command-schedule,
+               --require-reusable-plan, --jobs, "2", --timeout, "180", --verdict]
+      - name: dense-held-out
+        final: true
+        timeout_s: 1800
+        argv: ["{python}", -m, merlin.oot, grade-panel, --kind, dense,
+               --panel-env, MERLIN_LIBRARY_HELD_OUT_PANEL, --dense-env, MERLIN_LIBRARY_HELD_OUT_BUNDLE,
+               --baseline-from-env, --reuse-baseline, --fidelity, cycle-approx,
+               --runtime-evidence, --precheck, --verify-command-schedule,
+               --require-reusable-plan, --keep-artifacts, --jobs, "2", --timeout, "180", --verdict]
+  stages:
+    - name: performance
+      tiers: [offload, dense-development]
+      objective: {tier: dense-development}
+      budget: {max_rounds: 5}
+      repair: false
+
+runs:
+  library:
+    compiler_profile: optimized
+    task:
+      paths: {TRANSFORMATIONS: "@library"}

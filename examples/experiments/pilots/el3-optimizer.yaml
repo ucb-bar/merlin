@@ -1,0 +1,11 @@
+# Optimize from hardware facts and measurements without experts.
+experiment: levels
+start: fresh
+compiler:
+  hardware_control: forbidden
+configurations:
+  - {level: 3, run: optimized, feedback: [library], feedback_level: performance}
+cpu_budget: 15
+authoring_seconds: 1800
+repeats: 1
+output: {version: 3}

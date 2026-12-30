@@ -204,6 +204,21 @@ def test_the_engine_times_the_window_and_reports_the_estimate(fake, tmp_path):
     assert "--extension=gemmini" in argv and "-m0x80000000:0x400000000" in argv  # from the declaration's run
 
 
+def test_trace_can_reuse_archived_scope_without_overwriting_timing(fake, tmp_path):
+    tools, _ = fake
+    engine = _engine()
+    job = _job(tmp_path)
+    engine.run_one(tools, job, 30)
+    receipt = job.dest / spike_timing.REPORT
+    original = receipt.read_bytes()
+    moved = job.elf.rename(tmp_path / "archived.elf")
+    replay = tmp_path / "replay.json"
+    command = engine.command(tools, moved, scope_path=job.dest / spike_timing.SCOPE, report_path=replay)
+    subprocess.run(command, check=True, capture_output=True)
+    assert receipt.read_bytes() == original
+    assert f"--timing-scope-binding={job.dest / spike_timing.SCOPE}" in json.loads(replay.read_text())["argv"]
+
+
 def test_untimeable_code_is_still_checked_but_has_no_cycles(fake, tmp_path):
     tools, build = fake
     reasons = ["posted_target:fsm_instruction", "price:unknown.latency_cycles"]
@@ -214,6 +229,17 @@ def test_untimeable_code_is_still_checked_but_has_no_cycles(fake, tmp_path):
     assert (
         job.outcome.detail == "correct; no cycle estimate: posted_target:fsm_instruction (+1 more in spike-timing.json)"
     )
+
+
+def test_binary_console_output_without_a_result_fails_only_the_case(fake, tmp_path):
+    tools, build = fake
+    _script(build / "spike", 'import sys\nsys.stdout.buffer.write(b"\\x00\\x01\\x80\\n")\nsys.exit(1)\n')
+    job = _job(tmp_path)
+    _engine().run_one(tools, job, 30)
+
+    assert not job.outcome.passed and job.outcome.cycles is None
+    assert "exit 1 with no result" in job.outcome.detail
+    assert "\\x80" in (job.dest / "spike-timing.log").read_text()
 
 
 @pytest.mark.parametrize("complete", [False, True])
@@ -254,12 +280,13 @@ def test_timeout_keeps_partial_output_and_preserves_observer_report(fake, tmp_pa
     assert not (job.dest / spike_timing.TIMEOUT_RECEIPT).exists()
 
 
-def test_an_elf_without_a_timed_window_runs_functionally(fake, tmp_path):
+def test_an_elf_without_a_timed_window_never_starts_an_untimed_run(fake, tmp_path):
     tools, _ = fake
     _script(tools.bin / spike_timing.OBJDUMP, f"print({MAIN.replace('<forward>', '<other>')!r})\n")
     job = _job(tmp_path)
     _engine().run_one(tools, job, 30)
-    assert job.outcome.passed and job.outcome.cycles is None
+    assert not job.outcome.passed and job.outcome.cycles is None
+    assert not (job.dest / "spike-timing.log").exists()
     assert "calls <forward> 0 times" in job.outcome.detail
     assert not (job.dest / spike_timing.REPORT).exists() and job.outcome.profile["report"] is None
 
@@ -268,3 +295,11 @@ def test_no_build_is_tools_missing(monkeypatch):
     monkeypatch.setattr(designs, "env", lambda name, design: None)
     with raises(ToolsMissing, contains="MERLIN_EXT_SPIKE_TIMING"):
         _engine().command(None, Path("forward.elf"))
+
+
+def test_write_epoch_refusal_exposes_a_category_without_an_estimate():
+    reason = "typed masked-write source epoch intersects unsupported external shared-cache service before full fence"
+    profile = summarize(report(timing_complete=False, unresolved=[reason]))
+    assert profile["timing_refusal"] == "write_epoch_shared_cache"
+    assert profile["estimated_cycles"] is None
+    assert "timing_refusal" not in summarize(report(timing_complete=False, unresolved=["other"]))

@@ -1,88 +1,131 @@
 # Automatic dispatch selection
 
-A placement starts from a prepared model2MLIR program and one or more accelerator designs. Merlin discovers the regions, groups repeated choices, and writes an experiment queue. The existing deterministic placement is the incumbent. A target runner can measure substitutions in the complete program and confirm a new incumbent. No additional operator, workload or fusion list is required in the four design files.
+A matmul and its bias can run separately or in one dispatch. Either version may be faster once the host work, copies and waits count. Merlin derives the legal choices from the computation and design, then keeps the baseline until a whole-program measurement confirms a better plan.
 
 ## Run it
 
-From the Merlin checkout, this example uses a bundled small PyTorch capture. It verifies the emitted interface against the prepared program.
-
 ```sh
-merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec \
-  --auto-dispatch --out out/dispatch-example
-merlin lower tests/fixtures/frontend/int8 --design examples/designs/gemmini/spec \
+bundle=tests/fixtures/frontend/int8
+spec=examples/designs/gemmini/spec
+merlin lower "$bundle" --design "$spec" --auto-dispatch --out out/dispatch-example
+merlin lower "$bundle" --design "$spec" \
   --plan out/dispatch-example/selected-plan.json --out out/dispatch-replay
 ```
 
-Open `forward/dispatch-search.json`. Each **alternative** records the covered operations, site names, boundary tensor IDs, types, implementation parameters and design identity. Each **component** contains a baseline and compatible covers of the same sites. Each **representative** identifies a class and one occurrence to measure. `complete_for_candidates` says whether the local search exhausted that component's menu. The selected plan pins the input bundle, transformed IR, design, baseline and alternatives. Replay rechecks legality. A manually edited selection is a requested experiment.
+Inspect `out/dispatch-example/forward/dispatch-search.json`. With the bundled capture, the baseline places three calls. The first run reports `awaiting_measurements`. Replaying the choice checks the same computation again.
 
-A recipe-bound tile can use its pinned device or a verified host body when one is available. Both routes carry the same numerical contract digest, operand encodings, and rounding rules. A catalog offers the route opposite its incumbent as an exact site substitution, even when the cover queue is full. `placement.bound_tiles` sets the reusable preference.
+```text
+matmul_0    3 alternatives ─┐
+matmul_1    2 alternatives ─┼─→ 3 baseline dispatches
+matmul_2    2 alternatives ─┘   4 comparisons queued, 0 measured
+```
 
-`selected_edges` records direct SSA connections between selected alternatives. A value ID such as `op:12:1` identifies operation 12's second result. The edge also records the consuming operation and operand index. This records dataflow for backend composition. Physical residency and single-image execution require separate backend checks.
+A **component** contains compatible ways to cover the same sites. `complete_for_candidates` indicates whether local enumeration finished. Each **alternative** lists operations, sites, typed boundaries, parameters and design identity. A **representative** stands for occurrences with matching arithmetic, indexing, adjacent host work, aliasing, storage, design and exit.
 
-`placement.automatic.priority` controls the order of representative trials in the report. Set it to `"device_first"` to try covers with the largest increase in device operations first, with fewer device dispatches as the tie-breaker. Each `trial_queue` row records both changes from the incumbent. The default `"round_robin"` gives each representative class a first trial before its later choices. Both methods keep the incumbent until the measurement gates pass.
+Read the catalog counts at three levels. A site is a placement decision. A region can absorb several operations at one site, such as a dot with bias and rounding. A multi-site region groups several decisions and may contain independent products. A producer-consumer chain also needs a dataflow edge and a proof that the consuming dispatch can read the result.
 
-An exported replay plan requires an exact program match. For a plan used across a study, set `placement.automatic.unmatched` to `"default"` to use the general placement policy for new programs while still applying pinned selections to matching programs.
+```text
+packed window × filter → INT32 sum → bias → scale and narrow
+                              │        │              │
+possible device exits       raw     biased         scaled
+```
+
+A packed convolution with positions on rows and filters on columns can expose the same verified exits on a direct window. Each exit leaves later operations on the original graph. The compiler still checks the readout, output layout and backend form. A transposed output needs its own layout proof.
+
+`source_connections` records potential edges before backend filtering. For each input, inspect the producer exits, layout changes, other uses and the admission of each route. Several inputs can describe the same pair of sites. For instance, a residual add may consume both the main path and a skip connection. Compare with `backend_capability` refusals and `backend_blocked_sites` in whole-phase placement evidence to find missing lowerings.
+
+`selected_edges` links result ports to operand indices in the chosen plan. For example, `op:12:1` identifies the second result of operation 12. A use establishes dataflow. Retaining that result on a device requires a storage and completion proof.
+
+Check `host_reductions` even when every site has a device alternative. It lists top-level Linalg reductions outside the selected regions, including reductions that never became placement sites. Each entry gives the input types, axes, scalar operations and reason.
+
+For a dequantize → spatial mean → quantize chain, the optional `mean.to_dot` pass can form a signed dot with a column of ones. With input zero point −128, the centered sum is `sum(x) + 128 × window`. The pass checks whether FP32 accumulation and the proposed readout round to the same signed byte for every possible sum. It keeps the original code on an ambiguous rounding boundary. Placement still checks the dot, bias and scaling contracts. Compare whole-program time because a one-column result may leave most of the array idle.
+
+| `placement.automatic` option | Effect |
+|---|---|
+| `priority: "round_robin"` | Give each representative class one trial before trying later choices. |
+| `priority: "device_first"` | Prefer the greatest gain in device operations. At equal coverage, try distinct fusion strategies before repeated variants, favoring fewer dispatches within each group. |
+| `unmatched: "default"` | During a study, apply the general policy to programs without a matching pinned selection. |
+
+The bounded search keeps the baseline, samples each available strategy, then halves group widths to compare splits. A single large batch can require packing repeated inputs. Several smaller dispatches can retain them. Check `fusion_modes`, the two device deltas and `concat_bytes` in `trial_queue`. The last field counts logical input bytes before bufferization. Use `max_concat_bytes` in the fusion policy to limit packing per group. Verify emitted copies and measure the whole program.
+
+For contiguous candidates whose conflicts are fully described by their shared sites, Merlin counts exact covers without listing them. Give the empty suffix one cover. At site `i`, sum the counts of the suffixes immediately after each alternative starting at `i`. The count includes host choices. A capped component with other conflicts reports an unknown total. Even complete enumeration covers only the rules and backend forms admitted for this graph.
+
+Replay pins the bundle, transformed IR, design, baseline and options. Editing the selection requests a new trial. A recipe-bound tile may have both a device and verified host route with identical rounding and encodings. The catalog keeps the alternate route even when the queue fills. Use `placement.bound_tiles` for a reusable preference.
 
 ## Use an OOT catalog
 
-`merlin oot dispatch` uses the same catalog files as Notebook 02. Publish for a known bundle and selected design ahead of tuning. The catalog records the candidate regions, bounded covers and baseline under `REPO/experiment/dispatch/NAME`. Listing returns program-specific choice IDs. Replay emits the selected interface and checks it. Tuning first checks that the bundle, design, OOT manifest and regenerated baseline still agree with the catalog, then runs the paired measurement protocol.
+Publish the candidate list once per capture under `REPO/experiment/dispatch/NAME`. Substitute paths and IDs from the listing.
 
 ```sh
 merlin oot dispatch REPO NAME --design SPEC --publish BUNDLE
 merlin oot dispatch REPO NAME --design SPEC --program forward
 merlin oot dispatch REPO NAME --design SPEC --admission
-merlin oot dispatch REPO NAME --design SPEC --program forward --choice ID_A --choice ID_B --out out/replay
+merlin oot dispatch REPO NAME --design SPEC --program forward \
+  --choice ID_A --choice ID_B --out out/replay
 merlin oot dispatch REPO NAME --design SPEC --runner RUNNER --budget 4 --repeats 3 --out out/tuning
 merlin oot dispatch REPO NAME --design SPEC --rv64-runner --engine ENGINE \
   --policy REPO/global-opt/plan.json --out out/policy-qualification
 ```
 
-The list includes individual regions that can replace part of the baseline directly, even when the bounded search leaves their cover out of the trial queue. Repeat `--choice` to combine disjoint substitutions and compatible residency edges. Merlin checks the composed interface against the saved CPU golden and writes a replayable plan. A change to the program or its numerical policy requires a fresh catalog.
-
-The agent inspects the visible model's choices with `development_choices(site="matmul_0")`. Use exact choice IDs for trials. Publish production transforms and `placement.automatic.fusion` rules in `global-opt/plan.json`. The rules choose from the legal regions of each new input. `--policy` compares every changed program with the pinned baseline and exports `compiler-plan.json` when the policy qualifies. When a Gemmini policy claims shared weight residency, qualification also requires the compiled command trace to show fewer weight loads. Normal compiler promotion checks fresh functional and performance inputs and rejects input-bound overrides.
-
-`--admission` writes ATen lineage and conditional precision reports beside a saved catalog. It verifies the selected spec and the catalog's input hashes.
-
-The SmolVLA example in Notebook 02 pads a captured K113 attention reduction to four K32 instructions. It lists the three BF16 partial-residency edges, replays them together, and checks that the paired timing study promotes the same interface. The MX-Gemmini version of the tile uses four scale blocks in a single hardware loop. Its FP6 LUT encoding reserves an exact zero for the padded indices.
-
-For a source tile bound to an executable numerical contract, the report also lists `tile_reuse_candidates`. A plan can select candidate IDs with `placement.automatic.tile_reuse[program_key]`. Merlin rechecks the SSA dependencies and writes the requests as a `merlin.tile_reuse` module attribute. Each tile retains its ordered arithmetic and output. A backend still decides the physical schedule and must verify lifetimes, including packed weights and their scales. The selected interface is checked bit for bit against the saved CPU golden before timing. With a runner, the remaining comparison budget after cover trials measures retention edges against separate tiles. Results appear under `tile_reuse_search`, with a fresh confirmation of the combined requests. The adapter requires a driver acknowledgement for measured reuse.
+- `--admission` checks the spec and input hashes, then writes ATen lineage and conditional precision reports.
+- `--choice` combines disjoint replacements or compatible reuse edges, including direct substitutions outside the bounded queue. Replay checks the CPU golden and writes a plan. Regenerate the catalog after changing the program or its numerical policy.
+- `development_choices(site="matmul_0")` shows public choices to an authorized agent. IDs belong to trials. Promote reusable transforms and `placement.automatic.fusion` rules. `--policy` checks changed programs against the pinned baseline and exports `compiler-plan.json` on success. A Gemmini shared-weight claim also needs fewer traced weight loads.
+- `placement.automatic.tile_reuse[program_key]` selects IDs from `tile_reuse_candidates`. Merlin rechecks dependencies, preserves arithmetic and outputs, and records `merlin.tile_reuse`. The backend must verify packed-weight and scale lifetimes. Remaining trials compare retention against separate tiles. `tile_reuse_search` records confirmation of the combined requests.
 
 ## What the compiler proves
 
-- The contraction matcher checks signed operand types, index maps, reduction, initial value, partial-sum bounds and the declared readout. It follows observable SSA uses to match column-bias preload, the rectifier and a uniform scaled, rounded, saturated exit. Rank-two and rank-three identity-indexed epilogues are supported. Failed readout matches identify the operation and failed guard.
-- A retained-operand dispatch requires the same SSA value on a retained side, sufficient target storage and a legal position for the dispatch. Scaled projections with a common RHS can group when their shapes and exact readouts agree. Each projection keeps its own commit and result.
-- Direct convolution is an alternative schedule for a verified raw dot over image windows. Discovery checks padding, stride, dilation, and tap order against the index maps, then the backend reads the image windows directly. An interface backend declares this capability in `merlin-oot.json` under `dispatch_schedules`.
-- A row-stacked dispatch groups rank-two raw products with identical RHS. Concatenating the left operands gives one larger matrix product, and slices restore every original output in order. Left operands can have different row counts. A second rule batches independent equal-shape products, including products with different weights. It packs both inputs into rank three, emits one batched contraction and splits the result. Packing and unpacking are visible in the interface and part of the timed forward. Both rules offer every contiguous subrun of two or more compatible products. Early consumers and intervening effects restrict the span.
-- Column stacking joins weights for independent products sharing one SSA input, then splits output columns at each original width. A batched row stack combines adjacent equal-sized groups of products and uses one RHS per group. Static reshapes, slices, broadcasts and pure pointwise operations can establish equal RHS values by tracing their coordinates. When calibrated head scales repeat exactly, model2MLIR can store the shorter vector and broadcast it explicitly in the IR, so the compiler can prove equality after quantization. Independent per-head scale reads retain their original treatment.
-- A cost comparison groups alternatives by typed scalar operations, indexing, host producers and consumers, SSA aliasing, design, exit, storage and parameters. The group ID identifies a candidate for an experiment. Moving a decision to another site still requires a fresh timing of the combined program.
+| Candidate | Required evidence |
+|---|---|
+| Bias, ReLU or scaled exit | Signed operands, index maps, initial value, partial-sum range, observable uses and exact rounded saturation. Rank-two and rank-three identity-indexed epilogues qualify. |
+| Retained operand | Same operand, legal insertion point and sufficient storage. Scaled products sharing a right operand need matching shapes and readouts. Each keeps its own commit and result. |
+| Direct convolution | A raw dot over the verified image window, including stride, dilation, padding and tap order. The OOT declares `direct_convolution` in `dispatch_schedules`. |
+| Row or column stack | Shared weights allow concatenated input rows. A shared input allows concatenated weight columns. Split outputs at the original boundaries. |
+| Batch | Equal shapes permit independent weights. A batched row stack uses one weight per equal-size group. Time packing and unpacking too. |
 
-Merlin derives the legal alternatives in [core discovery](../src/merlin/compiler/discovery/). The [global transformation library](../lib/transformations/global-opt/) can materialize guarded rewrites selected by an agent. The placement and comparison logic lives in `src/merlin/compiler/placement/`. The OOT compiler implements the physical schedule and the ABI.
+For raw products, search compatible subranges of at least two products. A group normally executes at the last product. If a consumer needs a result earlier, Merlin can place the group at the first product when every input is ready and all intervening operations are free of effects. Each result keeps its own consumers. An unresolved effect or a late input rules out this motion. Batched stacks can use a subrange with uniform group sizes even if the outer run is uneven.
+
+[Discovery](../src/merlin/compiler/discovery/) · [Guarded rewrites](../lib/transformations/global-opt/) · [Placement](../src/merlin/compiler/placement/)
 
 ## Run measurements
-
-The [fusion and dispatches notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb) compiles two exact PyTorch captures with and without a reusable policy. It checks the CPU goldens on Annotated Spike and counts weight loads in a separate Spike trace. The [OOT RV64 measurement runner](../src/merlin/oot/grading/dispatch_measurement.py) uses the declared compiler and simulator with the same captured inputs and checked CPU goldens. To use another timing adapter, point the CLI at its executable.
 
 ```sh
 merlin lower BUNDLE --design SPEC --dispatch-rv64 --dispatch-oot OOT --dispatch-engine gsim \
   --dispatch-budget 16 --dispatch-repeats 3 --out out/dispatch-study
 ```
 
-The budget counts representative comparisons **per program**. Each comparison runs both arms for each repeat, alternating their order. The runner measures a complete forward, including host, packing, device, transfer and synchronization work. It compiles a host-only placed phase with the shared host LLVM pipeline and sends device phases through the OOT compiler. Both paths bind the same normalized inputs and use the whole-phase byte-comparison harness. A receipt names the executor, ELF, engine fidelity and execution context. The simulator's fidelity determines what its cycle counter establishes.
+The budget counts comparisons per program. Each repeat alternates order. The [RV64 runner](../src/merlin/oot/grading/dispatch_measurement.py) times a full forward, including packing, host work, transfers, synchronization and device execution. The host LLVM path and OOT use the same normalized inputs and byte checks. Keep the executor, ELF, timing context and engine fidelity with the result.
 
-Use `merlin oot check-interfaces OOT BUNDLE --program PROGRAM --variant NAME FILE --mode rv64 --engine verilator --out DIR` to validate saved candidate interfaces on one captured case. Repeat `--variant` for additional candidates. `--mode tile --design SPEC` checks the generated virtual tile. `--mode image --design SPEC` validates the binary and its typed MLIR call, then invokes the OOT's independent device-image checker. Timing selection and numerical checks have separate receipts.
+Merlin checks each distinct interface with the reference interpreter. It provisionally transfers winning options to equivalent sites, then measures the combined program again. A tie, regression or refused confirmation preserves the incumbent. The report retains samples, refusals and limits. This search can miss options that only improve together.
 
-Merlin first checks each distinct interface against the independent reference interpreter. It compares paired cycle ratios and provisionally transfers winning options to comparable sites. It measures the composed plan against the incumbent in fresh trials. A tie, a regression, or a refused confirmation keeps the incumbent. The report retains the samples, refusals and search limits. Representative search can miss combinations that only help together.
+<details>
+<summary>Validate a saved interface or write a runner</summary>
 
-Notebook 02b checks physical shared-RHS choices on Gemmini, Atlas and MX-Gemmini. It also measures Atlas MXU1 retaining the rounded BF16 partial across complete K64 reductions for ResNet-50 and SmolVLA output tiles. The Atlas backend's Arc adapter measures a standalone Atlas interface against its stored BF16 outputs and includes device DMA in the core timing. Set `MERLIN_ATLAS_MEASURE_SPEC`, `ATLAS_MODELIR_ROOT`, `ATLAS_ARC_MODEL` and `ATLAS_ARC_STATE`, then use the backend's `tools/measure_dispatch.py` as `--dispatch-runner`. The Gemmini and MX-Gemmini examples use the RV64 adapter with the generated native backend and `--dispatch-engine verilator` or `--dispatch-engine verilator-mx`. The MX-Gemmini cases also run FP4 and FP6 LUT over a complete K64 TinyLlama attention tile. Both mappings read one E8M0 scale per row or column per K32 group and keep the ordered BF16 accumulator in the device across all four mesh windows.
+```sh
+merlin oot check-interfaces OOT BUNDLE --program PROGRAM --variant NAME FILE \
+  --mode rv64 --engine verilator --out DIR
+```
 
-A prepared-input driver receives `MERLIN_DISPATCH_CANDIDATES` during normal OOT compilation, including a `dispatch_search` member for that exact input. During a measured trial it also receives `MERLIN_DISPATCH_SELECTION`. Apply the selected regions to the identified input and include its `trial_sha256` in `compile.json` as `dispatch_trial_sha256`. The adapter requires this acknowledgement and checks the actual outputs. An interface-input driver receives the outlined program directly. `dialect/transforms/pipeline.json` controls the target passes that run after each dialect conversion.
+Repeat `--variant` to compare candidates. Use `--mode tile --design SPEC` for a virtual tile or `--mode image --design SPEC` for a typed image call and independent image check.
 
-A custom timing executable accepts a path to a `merlin.dispatch_trial.v1` request. It identifies the bundle, program, normalized bindings, original normalized IR, outlined interface, legal selection and their digests. The executable prints one JSON object with schema `merlin.dispatch_measurement.v1`, the request's `trial_sha256`, a stable `context_sha256` identifying compiler, hardware and timing protocol, a positive integer `cycles`, and `exact: true` after checking execution. Incompatible receipts fail validation. Unavailable or numerically incorrect implementations are recorded as refusals.
+A prepared-input driver reads `MERLIN_DISPATCH_CANDIDATES` and, during a trial, `MERLIN_DISPATCH_SELECTION`. Apply the selection and copy `trial_sha256` into `compile.json` as `dispatch_trial_sha256`. The adapter checks acknowledgement and outputs. An interface driver gets the outlined program directly. `dialect/transforms/pipeline.json` orders passes after each conversion.
+
+A custom runner takes the path to a `merlin.dispatch_trial.v1` request with bundle, program, bindings, normalized IR, interface, selection and digests. Print one `merlin.dispatch_measurement.v1` object with matching `trial_sha256`, stable `context_sha256` for compiler, hardware and protocol, positive integer `cycles` and `exact: true` after checking. Record unsupported or incorrect implementations as refusals.
+
+</details>
+
+<details>
+<summary>Compare physical implementations</summary>
+
+[Notebook 04](../examples/tutorials/04-fusion-and-dispatches.ipynb) compares two PyTorch captures against CPU goldens on Annotated Spike and traces weight loads separately. [Notebook 02b](../examples/tutorials/02b-dispatch-and-native-validation.ipynb) covers shared weights and rounded BF16 partials. A K113 reduction padded to four K32 steps has three possible partial-retention edges. An FP6 lookup table needs a zero code for padding.
+
+The Atlas MXU1 examples retain BF16 partials over K64 reductions. The Arc adapter includes DMA in core timing. Set `MERLIN_ATLAS_MEASURE_SPEC`, `ATLAS_MODELIR_ROOT`, `ATLAS_ARC_MODEL` and `ATLAS_ARC_STATE` and use the backend's `tools/measure_dispatch.py` as `--dispatch-runner`. The RV64 examples select `verilator` or `verilator-mx`. MX-Gemmini's K64 FP4 and FP6 lookup examples read one E8M0 scale per row or column per K32 group and preserve ordered BF16 accumulation across four mesh windows.
+
+</details>
 
 ## Include transition costs in the search
 
-An OOT with evidence for a serial cycle model may supply `placement.automatic.cost_models[program_key]` in its plan. A model uses schema `merlin.dispatch_serial_costs.v1`, an `evidence_sha256`, optional `max_states`, and `terms`. Each term has an ordered list of component indices and entries of the form `{"options": ["<option-id>"], "cycles": [lower, upper]}`. Use a scope of two or more components to price a transition or coupled schedule, a single component for local work, and an empty scope for a fixed cost. The model provider owns the decomposition, including whether work serializes and which costs overlap.
+Use `placement.automatic.cost_models[program_key]` only with evidence that a serial decomposition applies. A `merlin.dispatch_serial_costs.v1` model carries `evidence_sha256`, optional `max_states` and ordered `terms`. Scope a term to zero components for fixed work, one for local cost or several for interactions. Each entry gives `options` and `cycles: [lower, upper]`. Account for overlap in the decomposition.
 
-Branch-and-bound prunes partial placements whose lower bound reaches the incumbent upper bound. Missing entries contribute an unknown interval with zero lower bound. The report gives explored states, pruned branches, bounds, and the remaining model gap over the enumerated covers. Physical cycles have independent evidence requirements. A model proposal also goes through whole-program measurement before promotion. With no supplied model, the representative queue and measured confirmation operate directly.
+Branch-and-bound prunes once a partial lower bound reaches the incumbent upper bound. Missing entries have lower bound zero and unknown upper bound. The report gives explored states, pruning and remaining gap over enumerated covers. Promotion still requires whole-program execution. Without a model Merlin measures the representative queue directly.
 
-The design draws on the full-model source pinned in `sources.lock.json`. Its `xdsl_dialects/lowering/output_fusion.py` records exact fusion cuts and refusals, and `perf/global_planner.py` defines evidence-backed whole-program bounds. This implementation operates on the legal placement alternatives. Its serial cost adapter is applicable when the target can justify that accounting.
+The [source lock](../sources.lock.json) pins the full-model work on fusion cuts (`output_fusion.py`) and whole-program bounds (`global_planner.py`).

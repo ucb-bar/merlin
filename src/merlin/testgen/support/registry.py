@@ -82,14 +82,6 @@ def contraction_calls(inventory, shape):
     m, k, n = shape
     batch = 3
     matrix = ((m, k), (k, n))
-    conv = ((1, 3, 9, 9), (4, 3, 3, 3))
-
-    def same_conv(x, weight):
-        return aten.conv2d.padding(x, weight, None, [1, 1], "same")
-
-    def strided_conv(x, weight):
-        return aten.convolution.default(x, weight, None, [2, 2], [1, 1], [1, 1], False, [0, 0], 1)
-
     signatures = {
         aten.addmm.default: (((m, n), *matrix), None),
         aten.baddbmm.default: (((batch, m, n), (batch, m, k), (batch, k, n)), None),
@@ -100,9 +92,6 @@ def contraction_calls(inventory, shape):
         aten.einsum.default: (matrix, lambda lhs, rhs: aten.einsum.default("mk,kn->mn", [lhs, rhs])),
         aten.linalg_multi_dot.default: (matrix, lambda lhs, rhs: aten.linalg_multi_dot.default([lhs, rhs])),
         aten.linear.default: (((m, k), (n, k), (n,)), None),
-        aten.conv2d.default: ((*conv, (4,)), None),
-        aten.conv2d.padding: (conv, same_conv),
-        aten.convolution.default: (conv, strided_conv),
     }
     return {str(op): (shapes, WidenedCall(call or op))
             for op, (shapes, call) in signatures.items() if str(op) in inventory}
@@ -160,3 +149,50 @@ class Witness(torch.nn.Module):
         rounded = scaled.floor() if self.form == "floor" else scaled.round()
         result = rounded.clamp(self.lower, self.upper).to(torch.int8)
         return (raw, result) if self.form == "live_raw" else result
+
+
+def window_calls(inventory):
+    """Schema matching proposes probes. Numerical and indexing checks establish support."""
+    from .windows import WindowProduct
+
+    common = ("input", "weight", "bias", "stride", "padding", "dilation")
+    for key in inventory:
+        _, name, overload = key.split(".")
+        if name.startswith("_"):
+            continue
+        op = getattr(getattr(torch.ops.aten, name), overload)
+        schema = op._schema
+        args = schema.arguments
+        if schema.is_mutable or tuple(a.name for a in args[:6]) != common:
+            continue
+        tail = tuple(a.name for a in args[6:])
+        generic = tail == ("transposed", "output_padding", "groups")
+        if not generic and tail != ("groups",):
+            continue
+        rank = args[3].N or 2
+        same = str(args[4].type) == "str"
+        if rank not in (1, 2, 3) or (generic and same):
+            continue
+        size = 9 if rank == 2 else 5
+        window = WindowProduct((1, 3, *((size,) * rank)), (4, 3, *((3,) * rank)),
+                               (2 if generic else 1,) * rank, (int(same or generic),) * rank, (1,) * rank)
+        yield key, window, WindowCall(op, window, same, generic)
+
+
+class WindowCall(torch.nn.Module):
+    def __init__(self, op, window, same, generic):
+        super().__init__()
+        self.op = op
+        self.stride = window.stride
+        self.padding = "same" if same else window.padding
+        self.dilation = window.dilation
+        self.groups = window.groups
+        self.generic = generic
+        self.bias = not (same or generic)
+
+    def forward(self, image, weights, bias=None):
+        args = (image.int(), weights.int(), None if bias is None else bias.int(),
+                self.stride, self.padding, self.dilation)
+        if self.generic:
+            return self.op(*args, False, (0,) * len(self.stride), self.groups)
+        return self.op(*args, self.groups)

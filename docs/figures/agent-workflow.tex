@@ -1,0 +1,40 @@
+\input{common}
+\begin{document}
+\begin{tikzpicture}[diagram,cell/.style={minimum width=4.28cm}]
+\fill[mist] (0,0) rectangle (15.5,-1.73);
+\node[input,cell] (input) at (2.5,-.86) {\textbf{Spec and experiment}\\\sub{Target facts, tools and budget}};
+\node[tool,cell] (prep) at (7.75,-.86) {\textbf{Prepare the study}\\\sub{Derive test families}};
+\node[generated,cell] (repo) at (13,-.86) {\textbf{Fresh target repository}\\\sub{Dialect, scaffold, public tests}};
+\draw[arrow] (input) -- (prep);
+\draw[arrow] (prep) -- (repo);
+\fill[blush] (0,-2.34) rectangle (15.5,-5.63);
+\node[author,cell] (lead) at (13,-3.22) {\textbf{Lead author}\\\sub{Write rules and combine edits}};
+\node[author,cell] (repair) at (2.5,-3.22) {\textbf{Repair owner}\\\sub{Resolve public failures}};
+\node[author,cell] (tune) at (7.75,-3.22) {\textbf{Family specialists}\\\sub{Tune verified families}};
+\node[tool,cell] (snap) at (13,-4.84) {\textbf{Snapshot the compiler}\\\sub{Bind grades to one revision}};
+\node[tool,cell] (gate) at (7.75,-4.84) {\textbf{Recheck combined edits}\\\sub{Independent test groups}};
+\node[box,cell] (fail) at (2.5,-4.84) {\textbf{Failed checks}\\\sub{Diagnostics for repair}};
+\draw[arrow] (repo) -- (lead);
+\draw[arrow] (lead) -- (snap);
+\draw[arrow] (snap) -- (gate);
+\draw[arrow] (gate) -- (fail);
+\draw[feedback] (fail) -- (repair);
+\draw[feedback] (repair.south east) -- (4.92,-4.03) -- (12.45,-4.03) -- (12.45,-3.73);
+\draw[feedback,preaction={draw=blush,line width=3.8pt,-}] (gate) -- (tune);
+\draw[feedback] (tune) -- (lead);
+\fill[sky] (0,-6.25) rectangle (15.5,-8.58);
+\node[tool,cell] (grade) at (7.75,-7.14) {\textbf{Measure passing edits}\\\sub{Score timing families}};
+\node[box,cell] (compare) at (2.5,-7.14) {\textbf{Compare candidates}\\\sub{Guard prior improvements}};
+\draw[arrow] (gate) -- node[note,right] {gates pass} (grade);
+\draw[arrow] (grade) -- (compare);
+\draw[feedback] (compare.south) -- (2.5,-8.12) -- (15.34,-8.12) |- (lead.east);
+\node[note,text=wine,fill=sky] at (10.85,-8.12) {feedback};
+\fill[mist] (0,-8.78) rectangle (15.5,-10.61);
+\node[tool,cell] (freeze) at (2.5,-9.68) {\textbf{Freeze the compiler}\\\sub{Select a qualified revision}};
+\node[input,cell] (eval) at (7.75,-9.68) {\textbf{Held-out evaluation}\\\sub{Private inputs and checks}};
+\node[box,cell] (report) at (13,-9.68) {\textbf{Report results}\\\sub{Coverage, cycles and cost}};
+\draw[arrow] (compare.south) -- (freeze.north);
+\draw[arrow] (freeze) -- (eval);
+\draw[arrow] (eval) -- (report);
+\end{tikzpicture}
+\end{document}

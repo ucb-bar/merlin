@@ -9,7 +9,7 @@ import pytest
 
 from merlin.cli import main
 from merlin.compiler.frontend.ir import print_custom
-from merlin.compiler.schedule.kernel_ir.ir import Call, Const, Kernel, Stage
+from merlin.compiler.schedule.commands.ir import Call, Const, CommandSchedule, Stage
 from merlin.compiler.target.common.loops.physical_storage import verify_scf_command_storage
 from merlin.compiler.target.common.loops.scf_commands import materialize_scf_commands
 from merlin.contracts import load_design
@@ -26,7 +26,7 @@ def atlas():
     facts = os.environ.get("MERLIN_ATLAS_FACTS")
     if not facts:
         pytest.skip("set MERLIN_ATLAS_FACTS to the extracted AtlasCore facts")
-    return load_design(DESIGN / "spec"), Path(facts), DESIGN / "cca.json"
+    return load_design(DESIGN / "spec"), Path(facts), DESIGN / "spec"
 
 
 def _calls():
@@ -40,7 +40,7 @@ def _calls():
 
 
 def _module(calls):
-    return materialize_scf_commands(Kernel("command_rows", (), calls))
+    return materialize_scf_commands(CommandSchedule("command_rows", (), calls))
 
 
 def test_atlas_static_storage_binds_operands_completion_and_physical_intervals(atlas, tmp_path, capsys):
@@ -104,7 +104,7 @@ def test_atlas_declared_row_or_operand_mismatch_cannot_qualify(atlas, change, re
     elif change == "early-vload":
         wait, vector = vector, wait
     elif change == "wrong-vload-immediate":
-        vector = replace(vector, args=_fields(rs1=768, destination=3, immediate=1))
+        vector = replace(vector, args=_fields(rs1=768, destination=3, immediate=8))
     with pytest.raises(ValueError, match=reason):
         verify_scf_command_storage(_module((launch, wait, vector)), *atlas)
 

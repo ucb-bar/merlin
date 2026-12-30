@@ -146,8 +146,8 @@ def test_config_validates_feedback_levels_and_advisory_tiers(tmp_path):
 
 def test_the_feedback_level_is_named_in_the_grant_id_only_when_not_the_default():
     assert resolve(3).id == "EL3" and resolve(3, feedback_level="checks").id == "EL3"
-    grant = resolve(3, drop=["cca"], feedback=["unused-tools"], feedback_level="verdict")
-    assert grant.id == "EL3-cca@verdict~unused-tools" and grant.to_dict()["feedback_level"] == "verdict"
+    grant = resolve(4, drop=["cca"], feedback=["unused-tools"], feedback_level="verdict")
+    assert grant.id == "EL4-cca@verdict~unused-tools" and grant.to_dict()["feedback_level"] == "verdict"
 
 
 def test_the_report_records_the_feedback_level_and_each_final_tiers_labelled_cycles():

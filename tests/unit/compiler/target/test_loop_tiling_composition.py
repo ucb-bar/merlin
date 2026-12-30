@@ -11,16 +11,16 @@ from test_loop_schedule import SOURCE, trace
 from test_scf_commands import record
 
 from merlin.compiler.target.systolic.dense.compact import emit_compact_dense
-from merlin.compiler.schedule.kernel_ir.counted_loops import propose_loop_transforms, tile_loop_nest_transforms
+from merlin.compiler.schedule.commands.counted_loops import propose_loop_transforms, tile_loop_nest_transforms
 from merlin.compiler.target.common.loops.scf_commands import materialize_scf_commands
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan, parse_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Kernel, Ptr, TensorArg, Var, call, loop, select
-from merlin.compiler.schedule.kernel_ir.primitives import NotApplicable
+from merlin.compiler.schedule.commands.ir import CommandSchedule, Ptr, TensorArg, Var, call, loop, select
+from merlin.compiler.schedule.commands.primitives import NotApplicable
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 
 def pointwise(extents=(6, 12)):
-    return Kernel(
+    return CommandSchedule(
         "pointwise",
         (TensorArg("x", extents, "i8", "read"),),
         (loop("i", extents[0], loop("j", extents[1],
@@ -110,7 +110,7 @@ def test_nonperfect_bounds_invalid_permutations_static_budget_refuse_and_closed_
             tile_loop_nest_transforms(original, ("i",), factors=(2, 3), outer_order=order)
     with raises(NotApplicable, contains="budget"):
         tile_loop_nest_transforms(original, ("i",), factors=(2, 3), max_static_operations=4)
-    asynchronous = Kernel("async", (), (loop("i", 4, loop("j", 6,
+    asynchronous = CommandSchedule("async", (), (loop("i", 4, loop("j", 6,
         call("launch", produces="done"), call("wait", awaits="done"))),))
     requests = tile_loop_nest_transforms(asynchronous, ("i",), factors=(2, 3))
     actual = propose_loop_transforms(asynchronous, requests)

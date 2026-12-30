@@ -62,3 +62,22 @@ def test_forged_overlapping_or_out_of_range_layout_and_index_overflow_refuse():
     for shape in ((1, 1, 1 << 62, 4), (1, 1, True, 16), (0, 1, 16, 16)):
         with raises(ValueError, contains="positive geometry"):
             plan_convolution_resident_panel(shape, GEOMETRY, private_rows_owned=True)
+
+
+def test_sweep_candidates_respect_independent_capacity_limits_and_tail_costs():
+    from merlin.compiler.target.systolic.convolution.panels import reduce_sweeps, resident_panels
+
+    for rows in (7, 39, 80):
+        for tiles in (4, 11, 30):
+            choices = resident_panels(spatial_tiles=23, filter_tiles=9, accumulator_tiles=tiles,
+                                      operand_rows=rows, input_rows_per_tile=3, weight_rows_per_tile=5,
+                                      max_spatial_tiles=7)
+            feasible = {(r, c) for r in range(1, 8) for c in range(1, 10)
+                        if 3*r + 5*c <= rows and r*c <= tiles}
+            maximal = {(r, c) for r, c in feasible if (r+1, c) not in feasible}
+            assert {(plan.rows, plan.columns) for plan in choices} == maximal
+            for base in choices:
+                best = reduce_sweeps(choices, base)
+                assert best.spatial_groups <= base.spatial_groups
+                assert best == base or best.input_sweeps < base.input_sweeps
+                assert best.unused_tiles == best.rows * best.columns * best.spatial_groups - 23 * 9

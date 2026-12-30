@@ -14,7 +14,7 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
-from merlin.compiler.schedule.kernel_ir.ir import DTYPE_BYTES, Call, Const, Expr, Kernel, Loop, Var, select
+from merlin.compiler.schedule.commands.ir import DTYPE_BYTES, Call, Const, Expr, CommandSchedule, Loop, Var, select
 
 # ---- compact_loaded_sum ------------------------------------------------------------------------
 
@@ -148,7 +148,7 @@ class LoadedSumEffect:
 
 
 def verify_compact_loaded_sum(
-    kernel: Kernel,
+    kernel: CommandSchedule,
     layout: LoadedSumLayout,
     contract: LoadedSumContract,
     project: Callable[[Call], LoadedSumEffect],
@@ -168,7 +168,7 @@ def verify_compact_loaded_sum(
     contract.validate()
     if type(scalar_proof) is not dict or _identity(scalar_proof) != contract.scalar_proof_sha256:
         raise ValueError("loaded sum scalar proof changed or differs from the original contract")
-    if type(kernel) is not Kernel or kernel.attrs or not callable(project):
+    if type(kernel) is not CommandSchedule or kernel.attrs or not callable(project):
         raise ValueError("loaded sum requires a plain current counted kernel and effect projector")
     signature = tuple((a.name, a.shape, a.dtype, a.access) for a in kernel.args)
     shape = (layout.rows, layout.columns)

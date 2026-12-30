@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from tests.assertions import raises
+from hardware_fixture import dma_bounds
 from test_compact_dense import ADAPTER
 from test_dense_segmented_pipeline import chosen, inputs
 
@@ -13,7 +14,7 @@ from merlin.compiler.target.systolic.panels.construction import DRAIN, DenseRead
 from merlin.compiler.target.systolic.panels.verification import _verify_dense_epochs
 from merlin.compiler.target.systolic.panels.readouts import propose_dense_readout_overlap, schedule_dense_readout_overlap
 from merlin.compiler.target.systolic.panels.segmented_pipeline import batch_dense_segmented_readouts
-from merlin.compiler.schedule.kernel_ir.ir import Call, Loop, evaluate, instances
+from merlin.compiler.schedule.commands.ir import Call, Loop, evaluate, instances
 
 
 def selected(shape=(3, 4, 25)):
@@ -198,7 +199,7 @@ def test_old_law_same_window_alias_and_unqualified_effects_refuse():
 
 def test_exact_checking_projection_rejects_changed_data_windows_and_unknown_expressions():
     from merlin.compiler.target.systolic.panels.readouts import DenseReadoutCheckingProjection, _affine_window_bounds
-    from merlin.compiler.schedule.kernel_ir.ir import Const
+    from merlin.compiler.schedule.commands.ir import Const
 
     p, r, storage, b, original, capability = selected()
     rows = b.m * b.n * p.tile_m
@@ -260,14 +261,15 @@ def test_wide_readout_owner_checks_every_actual_band_and_preserves_full_boundary
     from merlin.compiler.target.systolic.panels.readouts import admit_readout_overlap_tile_loads
     from merlin.compiler.target.systolic.panels.tile_loads import admit_panel_tile_loads
     from merlin.compiler.target.systolic.panels.load_coalescing import TileLoadAddressLaw, TileLoadMapping, _linear, propose_tile_load_coalescing
-    from merlin.compiler.schedule.kernel_ir.ir import Const
+    from merlin.compiler.schedule.commands.ir import Const
 
     p, r, s, b, original, capability = selected((4, 6, 24))
     paired = schedule_dense_readout_overlap(
         original, p, b, r, s, ADAPTER, capability, group_path=("outer_m", "outer_n")
     )
     laws = {
-        role: TileLoadAddressLaw(tile, rows, 4 * tile, 1, pitch, stride, "TEST-only-exact-wide-address-law")
+        role: TileLoadAddressLaw(tile, rows, 4 * tile, 1, pitch, stride, "TEST-only-exact-wide-address-law",
+                                 dma_bounds(4 * tile))
         for role, tile, rows, pitch, stride in [
             ("lhs", p.tile_k, p.tile_m, p.k, p.tile_m),
             ("weight", p.tile_n, p.tile_k, p.n, p.tile_k),

@@ -17,7 +17,7 @@ from merlin.compiler.target.systolic.panels.pipeline import schedule_dense_panel
 from merlin.compiler.target.systolic.panels.verification import verify_dense_panel_pipeline
 from merlin.compiler.target.systolic.panels.segmented_pipeline import DenseSegmentedAdmission, build_dense_segmented_pipeline, schedule_dense_segmented_pipeline
 from merlin.compiler.target.systolic.dense.plans import dense_schedule_text, make_dense_schedule_plan
-from merlin.compiler.schedule.kernel_ir.ir import Call, Loop, instances
+from merlin.compiler.schedule.commands.ir import Call, Loop, instances
 from merlin.compiler.target.systolic.planning import dense_blocks
 
 
@@ -107,7 +107,7 @@ def test_retained_owner_and_combined_segmented_large_rows_preserve_actual_effect
 def test_ragged_domains_keep_exact_source_and_real_completion_callback(shape):
     from xdsl.dialects import llvm
     from xdsl.dialects.builtin import ModuleOp
-    from merlin.compiler.schedule.kernel_ir.counted_loops import FnBuilderIndexAdapter
+    from merlin.compiler.schedule.commands.counted_loops import FnBuilderIndexAdapter
     values = retained(shape, segment=2)
     result = run(values)
     actual, expected = ordered_execution(result.kernel, ADAPTER, values[0], values[2], visibility=False)

@@ -13,10 +13,10 @@ from dataclasses import asdict, dataclass, replace
 from itertools import product
 from math import prod
 
-from merlin.compiler.schedule.kernel_ir.ir import (
+from merlin.compiler.schedule.commands.ir import (
     Call,
     Const,
-    Kernel,
+    CommandSchedule,
     Loop,
     Scaled,
     Select,
@@ -85,7 +85,7 @@ class CheckedLoadedSumView:
     """Retain the actual source, projection and scalar proof behind each view."""
 
     plan: LoadedSumEpochPlan
-    kernel: Kernel
+    kernel: CommandSchedule
     project: object
     scalar_proof: dict
 
@@ -160,7 +160,7 @@ def _compose_kernel(
 ):
     """Exact syntactic proposal; original producer/consumer proofs remain required."""
     if (
-        type(kernel) is not Kernel
+        type(kernel) is not CommandSchedule
         or check_structure(kernel)
         or not callable(project)
         or type(group_path) is not tuple
@@ -371,7 +371,7 @@ def _compose_kernel(
 class DenseLoadedSumComposition:
     source: object
     producer: object
-    kernel: Kernel
+    kernel: CommandSchedule
     problem: object
     block: object
     project: object
@@ -480,7 +480,7 @@ class DenseLoadedSumComposition:
                 raise ValueError("connected loaded sum changed the original ordered residual numerical stages")
 
     def emit(self, builder, producer_lower, consumer_lower, complete, *, tensors):
-        from merlin.compiler.schedule.kernel_ir.counted_loops import emit_index_effect_program
+        from merlin.compiler.schedule.commands.counted_loops import emit_index_effect_program
 
         self.revalidate()
         if not all(callable(v) for v in (producer_lower, consumer_lower, complete)):

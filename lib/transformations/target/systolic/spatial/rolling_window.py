@@ -805,11 +805,55 @@ def emit_grouped_rolling_window(module, plan, builder, lower, *, output_rows):
     return _emit_rolling_window(module, plan, builder, lower, output_rows)
 
 
+def rolling_effects(text, plan, *, output_rows=None, limit=100_000):
+    """Expand verified SCF into ordered abstract transfer and consumer effects."""
+    module, proof = _read_rolling_window(text, plan, output_rows)
+    if proof["dynamic_stage_rows"] + proof["consumers"] * 3 > limit:
+        raise ValueError("rolling effect replay exceeds its expansion budget")
+    effects = []
+
+    class Integers:
+        def op(self, kind, lhs, rhs):
+            if kind == "add":
+                return lhs + rhs
+            if kind == "sub":
+                return lhs - rhs
+            if kind == "mul":
+                return lhs * rhs
+            if kind == "urem" and lhs >= 0:
+                return lhs % rhs
+            raise ValueError(f"unsupported concrete rolling index operation {kind}")
+
+        def cmp(self, kind, lhs, rhs):
+            if kind != "ult":
+                raise ValueError(f"unsupported concrete rolling comparison {kind}")
+            return lhs % 2**64 < rhs % 2**64
+
+        def loop(self, lower, upper, step, body):
+            for index in range(lower, upper, step):
+                body(index)
+
+    def record(kind, fields):
+        if kind != "begin_transport":
+            payload = {key: value for key, value in fields.items() if key not in {"transfer", "resident", "consumer"}}
+            effects.append((kind, payload))
+        return len(effects)
+
+    _walk_effects(module, Integers(), record)
+    return effects
+
+
 def _emit_rolling_window(module, plan, builder, lower, output_rows):
     before = _verify_rolling_window(module, plan, output_rows)
     if not callable(lower) or any(not callable(getattr(builder, n, None)) for n in ("op", "cmp", "loop")):
         raise ValueError("rolling cache emission needs an ordinary integer builder and effect binding")
+    _walk_effects(module, builder, lower)
+    if _verify_rolling_window(module, plan, output_rows) != before:
+        raise ValueError("rolling-window source/effect IR changed during actual emission")
+    return {**before, "emission": "actual counted SCF with explicit bound transport/consumer handles"}
 
+
+def _walk_effects(module, builder, lower):
     def produced(value, operation):
         if value is None:
             raise ValueError(f"rolling cache {operation} must return its binding handle")
@@ -853,9 +897,6 @@ def _emit_rolling_window(module, plan, builder, lower, output_rows):
                 lower("complete", {"consumer": env[op.consumer]})
 
     emit(tuple(module.body.block.ops)[0].body.block, {})
-    if _verify_rolling_window(module, plan, output_rows) != before:
-        raise ValueError("rolling-window source/effect IR changed during actual emission")
-    return {**before, "emission": "actual counted SCF with explicit bound transport/consumer handles"}
 
 
 def emit_rolling_window_lookup(plan, builder, output_y, output_x, ky, kx, channel, *, image=None):

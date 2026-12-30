@@ -6,7 +6,13 @@
   "public_format": "merlin.design",
   "migration_sources": {
     "accumulator_scale_and_relu": "gemmini-refactored@9c6dfe8d, src/gemmini/conversion/from_interface.py; gemmini-rocc-tests/include/gemmini_params.h ACC_SCALE",
-    "evaluation": "merlin-full-model@e7df771e8, examples/gemmini/numerics and examples/gemmini/protocol/recipes",
+    "evaluation": {
+      "revision": "e7df771e8d21a51d4a21a6eeaa50c1baa17a0006",
+      "manifest": "examples/gemmini/numerics/MANIFEST.json",
+      "selection": "examples/gemmini/numerics/sources.yaml",
+      "recipes": "examples/gemmini/protocol/recipes",
+      "selection_note": "Historical context only. The YAML at this revision differs from the sources_sha256 recorded in the evaluation manifest."
+    },
     "status": "Executable accumulator exits and workload bindings extend the original shared description."
   }
 }

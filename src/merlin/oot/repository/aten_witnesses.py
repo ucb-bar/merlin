@@ -2,26 +2,33 @@
 
 import json
 from os.path import relpath
+from pathlib import Path
 from urllib.parse import quote
 
 from merlin.common.digest import sha256_bytes, write_pretty_json
 
 
-def registry_bundle(root, target):
-    registry = (root / "numerical/registry/operators/registry.json" if target == "gemmini"
-                else root / "numerical" / target / "source-registry/registry.json")
-    capture = registry.parent.parent if target == "gemmini" else registry.parent
-    return registry, capture / "bundle/bundle.json"
+def registry_paths(target):
+    """Registry bundles are identified after the lowering has been matched to a target."""
+    return {
+        Path("numerical/registry/bundle/bundle.json"): Path("numerical/registry/operators/registry.json"),
+        Path("numerical", target, "source-registry/bundle/bundle.json"):
+            Path("numerical", target, "source-registry/registry.json"),
+    }
 
 
 def publish_aten(root, repository, target, rows):
     directory = repository / "tests/aten"
     directory.mkdir(parents=True, exist_ok=True)
-    registry, bundle = registry_bundle(root, target)
-    programs = {program["name"]: program for program in json.loads(bundle.read_text())["programs"]} if rows else {}
+    registries = registry_paths(target)
+    bundles = {Path(row["bundle"]) for row in rows}
+    if bundles - registries.keys():
+        raise ValueError("cannot publish ATen examples without a declared registry")
+    programs = {bundle: {p["name"]: p for p in json.loads((root / bundle).read_text())["programs"]}
+                for bundle in bundles}
     cases = []
     for row in rows:
-        program = programs[row["program"]]
+        program = programs[Path(row["bundle"])][row["program"]]
         operators = sorted({site["overload"] for site in program.get("original_aten_sites", ())})
         if not operators:
             continue
@@ -49,8 +56,10 @@ def publish_aten(root, repository, target, rows):
         lines.append("| " + " | ".join([operators, *links]) + " |")
     if not cases:
         lines.extend(["", "This run contains no ATen witnesses."])
-    if registry.is_file():
-        lines.extend(["", f"[Registry screen]({quote(relpath(registry, directory))})"])
+    for bundle in sorted(bundles):
+        registry = root / registries[bundle]
+        if registry.is_file():
+            lines.extend(["", f"[Registry screen]({quote(relpath(registry, directory))})"])
     (directory / "README.md").write_text("\n".join(lines) + "\n")
 
 

@@ -4,8 +4,8 @@ An extension (``"extends"`` in ``merlin-oot.json``) vendors its base at
 ``base/<target>-mlir/``, pinned by ``commit`` and ``tree_sha256``, and declares the
 hardware ``units`` it adds and the ``operations`` it claims on them::
 
-    saturn-gemmini-mlir/              the SoC compiler: RVV cores + a Gemmini matrix unit
-      merlin-oot.json                 extends rvv; units: gemmini; operations: claims int8 matmul
+    rvv-npu-mlir/                     the SoC compiler: RVV cores + a matrix unit
+      merlin-oot.json                 extends rvv; units: npu; operations: claims int8 matmul
       base/rvv-mlir/                  the base compiler, untouched, pinned
       dialect/tile/  conversion/...   only what the extension adds
       global-opt/

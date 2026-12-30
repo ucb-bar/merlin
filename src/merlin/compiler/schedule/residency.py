@@ -15,8 +15,8 @@ class StorageEffect:
     """One read or write in a target's canonical backing address units.
 
     For a retained read, the target must bind its graph operation and SSA
-    value. For a write, completed_before is an exclusive issue boundary by
-    which the target establishes visibility. Opaque writes can omit value.
+    value. For a write, completed_before establishes visibility. For a
+    read it establishes release. Opaque writes can omit value.
     """
 
     issue: int
@@ -26,16 +26,76 @@ class StorageEffect:
     operation: int | None = None
     value: int | None = None
     completed_before: int | None = None
+    port: int | None = None
 
     def __post_init__(self):
         if (self.mode not in ("read", "write")
                 or any(type(field) is not int for field in (self.issue, self.start, self.extent))
                 or min(self.issue, self.start) < 0 or self.extent <= 0):
             raise ValueError("storage effect requires an ordered, positive physical interval")
+        for index in (self.operation, self.value, self.port):
+            if index is not None and (type(index) is not int or index < 0):
+                raise ValueError("storage effect indices must be nonnegative integers")
         if self.completed_before is not None and (
-            self.mode != "write" or type(self.completed_before) is not int or self.completed_before <= self.issue
+            type(self.completed_before) is not int or self.completed_before <= self.issue
         ):
-            raise ValueError("write visibility must follow its issue")
+            raise ValueError("completion must follow issue")
+
+
+def _check_window(window, effects):
+    issues = tuple(effect.issue for effect in effects)
+    if tuple(sorted(set(issues))) != issues:
+        raise ValueError("storage effects must be strictly ordered")
+    for effect in effects:
+        if (effect.start < window.start or effect.start % window.alignment
+                or effect.start + effect.extent > window.capacity):
+            raise ValueError("storage effect exceeds the qualified physical window")
+
+
+def verify_group_storage(schedule, group, window: StorageBank, effects: tuple[StorageEffect, ...], *, extents):
+    """Check whole-value private edges in one backing store against a projected trace.
+
+    The target supplies exhaustive physical effects and exact representation
+    sizes in the bank's units. This proves ordering and ownership only.
+    Split ranges and values spanning multiple banks need separate proofs.
+    """
+    from merlin.compiler.schedule.program import group_ports
+
+    required = group_ports(schedule, group)["required_lifetimes"]
+    if not required or set(extents) != {row["value"] for row in required}:
+        raise ValueError("each private value needs its own qualified extent")
+    _check_window(window, effects)
+    proofs = []
+    for row in required:
+        value = row["value"]
+        extent = extents[value]
+        if type(extent) is not int or extent <= 0:
+            raise ValueError("a private value needs a positive extent")
+        writes = [event for event in effects if event.value == value and event.mode == "write"]
+        reads = [event for event in effects if event.value == value and event.mode == "read"]
+        if len(writes) != 1 or [writes[0].operation, writes[0].port] != row["producer"]:
+            raise ValueError("private write must match its unique producer and result port")
+        writer, = writes
+        if (any(r.operation is None or r.port is None for r in reads)
+                or sorted([r.operation, r.port] for r in reads) != sorted(row["readers"])):
+            raise ValueError("private reads must cover every consumer operand exactly once")
+        if any((event.start, event.extent) != (writer.start, extent) for event in (writer, *reads)):
+            raise ValueError("private operands must use the complete physical interval")
+        if writer.completed_before is None or writer.completed_before > reads[0].issue:
+            raise ValueError("private result is not ready before its first read")
+        if any(r.completed_before is None for r in reads):
+            raise ValueError("private reuse requires every reader's completion")
+        release = max(r.completed_before for r in reads)
+        for event in effects:
+            if (event.value == value or event.start >= writer.start + extent
+                    or event.start + event.extent <= writer.start or event.issue >= release):
+                continue
+            if event.completed_before is None or event.completed_before > writer.issue:
+                raise ValueError("private storage aliases an outstanding access")
+        proofs.append({**row, "start": writer.start, "extent": extent,
+                       "ready": writer.completed_before, "release": release})
+    return {"schedule_sha256": schedule.sha256, "path": list(group.path),
+            "window": window.record(), "lifetimes": proofs}
 
 
 def verify_retained_reads(schedule, request_id: str, window: StorageBank, effects: tuple[StorageEffect, ...]) -> dict:
@@ -50,13 +110,7 @@ def verify_retained_reads(schedule, request_id: str, window: StorageBank, effect
     request = requests.get(request_id)
     if request is None or request["kind"] != "retain_weight":
         raise ValueError("expected an admitted immutable-weight residency request")
-    issues = tuple(effect.issue for effect in effects)
-    if tuple(sorted(set(issues))) != issues:
-        raise ValueError("storage effects must be strictly ordered")
-    for effect in effects:
-        if (effect.start < window.start or effect.start % window.alignment
-                or effect.start + effect.extent > window.capacity):
-            raise ValueError("storage effect exceeds the qualified physical window")
+    _check_window(window, effects)
     value = request["value"]
     reads = [[effect for effect in effects if effect.mode == "read" and effect.value == value
               and effect.operation == request[operation]]

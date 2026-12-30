@@ -43,7 +43,8 @@ class Bucket:
         }
         for slot, (file, log) in enumerate(logs.items()):
             run = f"{PREFIX}2026-11-29--07-55-00-elf-run/elf-run{slot}/"
-            self.objects |= {run + "sim-run.sh": f"sudo ./FireSim-f2 +slotid=0 +prog0=elf-run{slot}-{file}",
+            self.objects |= {run + "sim-run.sh": "#!/usr/bin/env bash\nscreen -S fsim0 -d -m bash -c \"script -f -c 'stty intr ^] && sudo "
+                             f"./FireSim-f2 +slotid=0 +prog0=elf-run{slot}-{file}   && stty intr ^c' uartlog\"; sleep 1\n",
                              run + "uartlog": log, run + "HW_CFG_SUMMARY": hw}  # fmt: skip
 
     def list(self, url):
@@ -286,15 +287,15 @@ def test_the_gemmini_compiler_experiment_opts_into_the_fpga_tier_with_its_own_co
     from merlin.agent import stages
     from merlin.agent.config import load_config, read_settings
 
-    experiment = Path(__file__).resolve().parents[3] / "examples/designs/gemmini/experiments/compiler"
-    base, fpga = (read_settings(experiment / name) for name in ("run.json", "run-fpga.json"))
+    experiment = Path(__file__).resolve().parents[3] / "tests/fixtures/agent/gemmini/compiler"
+    base, fpga = (read_settings(experiment / name) for name in ("run.yaml", "run-fpga.yaml"))
     tier = fpga["grader"]["tiers"].pop()
     assert fpga == base
     assert tier["final"] is True and tier["exclusive"] == "fpga" and "fpga-sim" in tier["argv"]
     assert "--whole-phase" in tier["argv"] and tier["argv"][tier["argv"].index("--max-cycles") + 1] == "none"
     assert all("fpga-sim" not in t["argv"] for t in base["grader"]["tiers"])  # opt-in: run.json never reaches the F2
-    config = load_config(experiment / "run-fpga.json", run_dir=tmp_path / "run")
-    plan = stages.load(experiment / "run-fpga.json", config)
+    config = load_config(experiment / "run-fpga.yaml", run_dir=tmp_path / "run")
+    plan = stages.load(experiment / "run-fpga.yaml", config)
     assert plan.tier(tier["name"]).final
     assert all(tier["name"] not in (*s.tiers, *s.confirm) for s in plan.stages)
 
@@ -309,3 +310,15 @@ def test_a_pinned_platform_can_require_reported_identity(tmp_path, monkeypatch):
     assert engine.engine_build()["pinned"] is False
     with raises(firesim.PinMismatch, contains="agfi"):
         engine.execute(None, jobs(tmp_path, 1), 300)
+
+
+def test_firesim_refuses_authoring_and_intermediate_confirmation(monkeypatch):
+    engine = firesim.FireSim(OPTION, which=lambda name: name, aws_check=lambda: None, s3=object())
+    monkeypatch.setenv("MERLIN_LOOP_WORKSPACE", "compiler")
+    monkeypatch.setenv("MERLIN_ALLOW_FPGA", "1")
+    monkeypatch.setenv("MERLIN_FINAL", "1")
+    monkeypatch.delenv("MERLIN_FROZEN_EVALUATION", raising=False)
+    with raises(firesim.EngineUnavailable, contains="frozen compiler"):
+        engine.command(None, Path("x.elf"))
+    monkeypatch.setenv("MERLIN_FROZEN_EVALUATION", "1")
+    assert engine.command(None, Path("x.elf"))[0] == "fpga-run-elf"

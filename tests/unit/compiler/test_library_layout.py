@@ -18,8 +18,14 @@ LIBRARY_PACKAGES = ("merlin.compiler.global_opt", "merlin.compiler.target")
 OUTSIDE_ROSTER = {
     ("merlin.compiler.schedule", "merlin.compiler.schedule.derive"):
         "the scheduling core package re-exports the design-to-Machine derivation, which no roster member uses",
-    ("merlin.compiler.lower.source.dense", "merlin.compiler.lower.host.borrowed_buffer_calls"):
-        "migrated with dense source lowering; its import closure has not been reviewed for the roster",
+}
+#: Imports in source lowering whose modules are not migrated, each with the reason; the list may only
+#: shrink.
+UNMIGRATED_SOURCE_IMPORTS = {
+    ("dense", "merlin.runtime.backends.baremetal.host_provider"):
+        "type of the prepare/build provider callbacks; the provider link transaction is not migrated",
+    ("dense", "merlin.compiler.checks.host.packing"):
+        "convolution packing-storage effects; only an explicit packing_allocation_effects selection loads it",
 }
 #: Workloads of the release studies; behavior may not depend on them.
 WORKLOADS = ("resnet", "llama", "smolvla", "bert", "mobilenet", "vit")
@@ -138,6 +144,22 @@ def test_library_roster_is_closed_under_load_time_imports():
     allowed = set(OUTSIDE_ROSTER)
     assert found <= allowed, f"roster members load modules off the roster: {sorted(found - allowed)}"
     assert allowed <= found, f"no longer outside the roster, remove: {sorted(allowed - found)}"
+
+
+def test_source_lowering_imports_only_existing_modules():
+    import importlib.util
+
+    def exists(name):
+        try:
+            return importlib.util.find_spec(name) is not None
+        except ModuleNotFoundError:
+            return False
+
+    found = {(p.stem, m) for p in python_files(ROOT / "src/merlin/compiler/lower/source")
+             for m in imported_modules(p) if m.startswith("merlin.") and not exists(m)}
+    allowed = set(UNMIGRATED_SOURCE_IMPORTS)
+    assert found <= allowed, f"source lowering imports missing modules: {sorted(found - allowed)}"
+    assert allowed <= found, f"now migrated, remove: {sorted(allowed - found)}"
 
 
 def test_library_and_core_name_no_design_or_workload():

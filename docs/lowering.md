@@ -1,129 +1,119 @@
-# Lowering from model2MLIR to placed MLIR
+# Lower a capture to placed MLIR
 
-`merlin lower` takes a captured bundle and the design descriptions of the units a target has. It produces, per program, a placed MLIR program for the target compiler. Everything up to that point belongs to Merlin. What happens after it belongs to the out-of-tree repository (`docs/oot-repository-format.md`).
+A placed program keeps host arithmetic in standard MLIR and calls private functions for device work. Try the bundled INT8 program from the repository root.
 
 ```sh
-merlin lower BUNDLE --design examples/designs/gemmini/spec [--design OTHER] [--plan plan.json] --out DIR \
-             [--check final|each|none] [--stages]
+spec=examples/designs/gemmini/spec
+merlin lower tests/fixtures/frontend/int8 --design "$spec" \
+  --check each --stages --out out/placed
+merlin schedule program out/placed/forward/interface.mlir \
+  --schedule out/placed/forward/program-schedule.mlir --out out/verified
 ```
 
-In Python: `merlin.api.lower(bundle, [load_design(spec)], plan)`, or `merlin.compiler.pipeline.lower` and `write`.
+For this fixture the first command reports three dispatches and bit-exact results against the prepared input. The second rebuilds the schedule from the placed MLIR and checks that the saved graph describes it. The [out-of-tree compiler](oot-repository-format.md) still has to implement each call.
 
 ## Phases, and who decides what
 
-The phases always run, in this order. A plan cannot add a phase, skip one, or reorder them.
+```text
+captured program + recipe
+          │
+    intake → normalize → optional passes → cleanup
+                                             │
+    designs → legal regions ─────────────→ placement
+                                             │
+                                  outline → emit → check
+```
 
-| Phase | Does | Decided by | Code |
-| --- | --- | --- | --- |
-| intake | admit and prepare the bundle (rules C01-C19, quant_ext lowering) | Merlin | `compiler/frontend` |
-| normalize | exact cleanup every program receives | Merlin | `compiler/normalize` |
-| transform | exact library passes | **plan**: which ones, in what order, with what options | `compiler/pipeline.TRANSFORMS` |
-| cleanup | unread values and duplicate work the transforms left behind | Merlin | `compiler/normalize` |
-| place | legal alternatives for each contraction site, on each unit | Merlin decides legality; **the plan** chooses among the legal alternatives | `compiler/placement` |
-| materialize | each placed region becomes a `dispatch`; residency intent is recorded | Merlin | `compiler/interface/materialize.py` |
-| emit | verify placed MLIR and derive the host/device program schedule | Merlin | `compiler/placement/outlined.py`, `compiler/schedule/program.py` |
-| check | the independent interpreter must match the prepared program bit for bit | Merlin | `compiler/pipeline.check`, `verification/interface.py` |
+The [pipeline](../src/merlin/compiler/pipeline/) fixes the order. A plan selects exact rewrites and chooses among legal placements.
 
-The split follows one rule. **Anything that decides what the program computes, or what a unit can run exactly, is fixed. Choices that only trade cost among exact alternatives are open to a plan.**
+| Phase | Rule |
+|---|---|
+| Intake | Check the bundle, recipe and frontend constraints. Lower quantization extensions. |
+| Normalize | Bind weight layouts, fuse pointwise chains and eliminate redundant work. |
+| Transform | Run requested passes in order. Verify each module. Decline a rewrite that hides a contraction. |
+| Cleanup | Remove unused and duplicate work. Hoist loop-invariant scalar integer operations. |
+| Place | Match each design's mappings, arithmetic and output conversions. Apply the plan to that menu. |
+| Materialize and emit | Outline calls and derive the whole-program schedule. |
+| Check | Compare against the original prepared computation. |
 
-- **Numerics** (quantization scope, scales, integer approximations) are decided by model2MLIR from a recipe. Merlin admits or refuses them.
-- **Normalization and cleanup** change no value, and no target would decline them, so they always run.
-- **Legality** of a region on a unit comes from the unit's design description, through shared discovery (`merlin.compiler.discovery.discover`): its mappings, numerics and readout bindings. An agent that could declare a region legal could make the program compute something else.
-- **Boundaries** are mechanical once placement is fixed. Their correctness is the outlining rules below, not a choice.
-- **Selectable:** the exact transforms and their order, each site's legal implementation, unit preference, and shared-operand dispatches. Ordinary contractions can run on the host. A recipe-bound tile has the route verified against its captured arithmetic contract.
-
-Fusion lives in two places. Fusion that never changes a value and that every target wants (pointwise chains, CSE through provenance) is normalization. A unit's fusion candidates (absorbing a bias preload, a rectifier and a scaled exit into the contraction's readout, or two products sharing a retained operand) are the alternatives legality offers at each site. The plan picks among them.
+For example, folding a transpose into the indexing maps can hide matrix multiplication from discovery. Keeping the transpose explicit lets placement consider a device layout, a vector operation or a host copy. The copy moves each element once. Losing the contraction can move all M × N × K multiply-adds to the host.
 
 ## The plan (`merlin.plan`)
 
-A plan is data that an agent experiment or a person writes:
+Save this as `plan.json` and add `--plan plan.json` to `merlin lower`. Repeat `--design` to offer more units.
 
 ```json
-{"schema": "merlin.plan",
- "transforms": [{"pass": "layout.propagate", "options": {"pointwise_only": true}}],
- "placement": {"units": ["gemmini"], "prefer": "largest", "shared_operands": false,
-               "sites": {"matmul_7": "host", "matmul_9": {"unit": "gemmini", "variant": 0}}},
- "why": "free text, recorded"}
+{
+  "schema": "merlin.plan",
+  "transforms": [
+    {"pass": "layout.propagate", "options": {"pointwise_only": true}}
+  ],
+  "placement": {"units": ["gemmini"], "prefer": "largest"}
+}
 ```
 
-- `transforms` lists passes in execution order. `layout.propagate` accepts a positive integer `maximum_added_operations`. Merlin validates the plan before lowering and verifies the module after each transform. With `--check each`, it also compares each result with the prepared program.
-- `scalar.cse` removes duplicate and unused total scalar integer operations. `scalar.licm` moves loop-invariant scalar integer operations when their operands dominate the loop and speculation is safe. Their receipts record the changed operations, implementation digest, and before and after IR identities.
-- A transform keeps every contraction recognizable. A permutation beside a contraction stays its own operation and is not folded into the contraction's indexing maps. Transforms do not see the target. A unit may read the operand permuted, a transpose or vector unit may run the permutation, or the host may run it, and discovery and placement choose among these from the design description. A folded permutation would hide the contraction from every unit. The rule rests on a cost heuristic: a permutation moves each element of one tensor once, which is less work than the M×N×K multiply-adds of the contraction it would cost. If a transform leaves fewer contractions than it found, Merlin declines it and records the reason. See `merlin.compiler.normalize.fusion.contraction`.
-- `placement.units`: the preference order among the given designs. An empty list keeps everything on the host.
-- `placement.prefer`: `largest` (the default) absorbs as many operations as a legal region allows; `smallest` takes the bare contraction.
-- `placement.shared_operands`: replaces two bare products that retain one operand with one dispatch.
-- `placement.sites`: per-site overrides, either `"host"` or `{unit, variant}`. A variant indexes that site's legal alternatives on that unit, as `placement.json` lists them.
+By default, Merlin runs no optional passes and takes the largest legal region on the first eligible unit. `layout.propagate` can bound added work with a positive `maximum_added_operations`. Cleanup runs automatically. Explicit `scalar.cse` or `scalar.licm` entries are invalid.
 
-Anything else is refused by name: an unknown pass, an option of the wrong type, an unknown site, a unit that was not given, or a variant outside the legal menu. Without a plan, no transforms run and every site takes its largest legal region on the first unit.
+| Placement field | Meaning |
+|---|---|
+| `units` | Preferred order. An empty list keeps the program on the host where legal. |
+| `prefer` | `largest` absorbs legal epilogues. `smallest` prefers the bare contraction. |
+| `shared_operands` | Group compatible products with a retained operand. |
+| `shared_tiles` | Share a function definition across equal bound tiles in a straight-line entry with no host tile. |
+| `trace_origins` | Record all merged source sites in `prov.original_sites`. Cloned setup carries none. |
+| `sites` | For replay, map a site to `"host"` or a legal `{"unit": "gemmini", "variant": 0}` from `placement.json`. |
+| `automatic.residency` | Request eligible reuse such as `retain_weight` or `retain_rounded_partial`, in order. |
+
+Unknown passes, invalid options and unavailable choices fail validation. Keep input-specific choices out of reusable [production policies](dispatch-selection.md).
 
 ## Placed MLIR
 
-A placed program uses a host entry and private computation functions. The host calls each placed function by symbol, and its typed results rejoin the host SSA graph. The compilation metadata lives in attributes on ordinary MLIR operations.
+```text
+module     merlin.units           design names and digests
+  entry    func.call              ordered operands and live results
+  private  merlin.placement       unit, mapping, source sites and contracts
+           function body          exact computation in standard MLIR
+```
 
-| Location | What Merlin records |
-| --- | --- |
-| Module `merlin.units` | Design names and their content digests |
-| Function `merlin.placement` | Unit, mapping, source sites, and any verified window or numerical contract |
-| Function signature and call site | Operand order, tensor types, and all live results |
-| Function body | Standard MLIR for the selected computation |
-| Residency metadata | Values the target may retain and any selected reuse edges |
-
-The direct convolution body reduces over kernel rows, kernel columns, and input channels. The affine indices reference the source image with stride, dilation, and spatial padding. A scaled projection retains the signed multiply–accumulate, rounding, and saturation in standard operations. A bound floating-point tile implements the selected arithmetic, including Atlas anchored accumulation or MX block scaling, in the body.
-
-The OOT manifest uses `"input": "merlin.placed"`. The backend lowers these functions to its target dialect and returns the host graph with the selected calls replaced by synchronous device calls. [Fusion and dispatch notebook](../examples/tutorials/04-fusion-and-dispatches.ipynb)
-
-For archived compiler revisions, `merlin lower --legacy-dispatches` reproduces the earlier interface. `--structured-dispatches` reproduces the intermediate pilot.
+A direct convolution indexes the image with the matched stride, dilation and padding. A scaled projection keeps its signed accumulation, rounding and saturation. A bound floating tile preserves its chosen arithmetic, including anchored accumulation or block scaling. The backend accepts `"input": "merlin.placed"` and replaces selected calls with synchronous device calls.
 
 ## Outlining rules (materialize)
 
-A placed region is replaced at the position of its last operation by one dispatch:
-
-- **Operands:** the values the region reads (activation, stored weight, bias).
-- **Results:** the values the rest of the program reads.
-- **Body:** built from the matched window geometry or contraction parameters, or cloned from checked SSA operations for a structured projection.
-
-Outlining is refused, before anything changes, if an intermediate value of the region is read outside it, or if a result is read before the region's last operation. Operations that become unread afterwards (scale splats, empty initializers) are removed.
+Each call replaces a region at its last operation. Arguments are external reads. Results are the values the rest of the program needs. Merlin builds the body from verified geometry or clones checked SSA operations. Outlining fails if it would hide an observed intermediate or move a result past a reader. Dead setup operations disappear.
 
 ## Artifacts
 
-`DIR/<program>/`:
+Inspect `out/placed/forward/`. The parent directory holds `plan.json` and the aggregate `lowering.json`.
 
-- `interface.mlir` contains the placed MLIR program.
-- `placement.json` (`merlin.placement`): for every contraction site, its kind, shape, full menu of legal alternatives (unit, variant, mapping, exit, absorbed operations, parameters), the choice and why. Float contractions are listed, with the reason they stay on the host.
-- `lowering.json` (`merlin.lowering`): the phases, the plan digest, unit design digests, normalization rewrites and weight layouts, transforms with rewrite counts, the interface census (dispatches and contractions per unit, host operations), the check, and the time per phase.
-- With `--stages`, inspect `normalized.mlir`, each `transform-NN-PASS.mlir` before cleanup, and
-  `transformed.mlir` after cleanup when the plan requests transforms. Each transform record links
-  to its snapshot. A declined transform records its reason.
+| File | Inspect |
+|---|---|
+| `normalized.mlir`, `transform-NN-PASS.mlir`, `transformed.mlir` | With `--stages`, compare normalization, each requested pass and cleanup. |
+| `placement.json` | Site shape, eligible regions, unit, selected variant and reasons for host work. |
+| `interface.mlir` | Placed program passed to the backend. |
+| `program-schedule.mlir` | Host and device dependencies bound to this program. |
+| `lowering.json` | Design and plan digests, layouts, rewrite counts, refusals, operation counts, checks and phase times. |
 
-`DIR/plan.json` holds the resolved plan and `DIR/lowering.json` the summary.
+For Python use `merlin.api.lower(bundle, [load_design(spec)], plan)` or [`pipeline.lower` and `write`](../src/merlin/compiler/pipeline/). Archived captures may require `--legacy-dispatches` or `--structured-dispatches`.
 
 ## Program schedule
 
-Each placed program has a `program-schedule.mlir` alongside its
-`interface.mlir`. A `schedule.program` binds the entry symbol and the digest of
-the placed payload. Host steps preserve operation order, effects, and captured
-SSA values. A device step has a checked unit, mapping, and ordered argument and
-result ports. Every outlined device function has one lexical call site.
+`schedule.program` identifies the entry and hashes the placed payload. Host steps preserve effects and captured values. Device steps preserve unit, mapping and ordered ports. Shared tile definitions can have multiple entry calls. Otherwise each function has one lexical call.
 
-Opt-in structured placement admits checked operations inside `scf.if` and
-eligible `scf.for` loops. New schedule artifacts use the same upstream SCF
-operations and `scf.yield`. Lexical SSA captures and native loop arguments
-carry the values. Schedule attributes record the source operation index, the
-capture order in the graph report, and any owned tensor carry. The reader
-rederives these from the placed program and verifies saved schedules in either
-encoding against that payload. Later program replays can observe zero or many
-dynamic invocations of the same lexical site. Ineligible control flow stays with
-the original host operations. [Structured scheduling checks](compiler-optimization.md#inspect-a-reusable-strategy)
+Upstream `scf.if`, `scf.for` and `scf.yield` preserve branches, captures and loop-carried values. A single call site can execute zero or many times. The verifier reconstructs operation indices, capture order and ownership. An unsupported recurrence stays on the host.
 
-Device calls complete with their results in host storage. An optional ordered `placement.automatic.residency` list chooses legal bound-tile requests such as `retain_weight` or `retain_rounded_partial`. The OOT compiler receives the checked schedule and can keep the original host-materialized route. A backend that realizes a request on the device must show where the requested state stays live.
+Calls complete with results in host storage by default. A backend that keeps a value on the device must prove its lifetime. See [structured scheduling](compiler-optimization.md#inspect-a-reusable-strategy).
 
 ## Check
 
-The final check runs two programs under the independent numpy interpreter (`merlin.verification`, which never imports the compiler):
+The independent [interpreter](../src/merlin/verification/interface.py) runs the prepared and placed programs with the same inputs and bound weight layouts. It compares every output and the contributing INT8 conversions bit for bit. `--check final` checks the end result, `each` also checks transforms, and `none` delegates comparison to another grader.
 
-- the prepared program, on the bundle's arguments;
-- the interface program, on the same arguments bound through the weight layouts.
+## Mixed-format captures
 
-Dispatches run through `verification/interface.py`, which implements the semantics above from the definition. Every output must agree bit for bit. So must every recorded int8 conversion an output depends on, including those committed inside a dispatch. `--check each` also compares after every transform. `--check none` skips the comparison, for exploration loops that grade elsewhere.
+```sh
+m2m capture "$workload" --format policy --recipe "$recipe" --out "$work/bundle"
+merlin frontend inspect "$work/bundle" --verify --native --out "$work/inspection"
+```
 
-See [the PyTorch-to-interface notebook](../examples/tutorials/01-pytorch-to-merlin-iface.ipynb) for executed artifacts and [the OOT format](oot-repository-format.md) for target compilation.
+Merlin checks the recipe digest, each operand and result format, and the integer contraction count before and after preparation. CPU verification uses the matching LLVM `libmlir_apfloat_wrappers.so`. Device placement additionally needs a compatible mapping and numerical contract.
+
+[PyTorch capture](../examples/tutorials/01-pytorch-to-merlin-iface.ipynb) · [Fusion and dispatch](../examples/tutorials/04-fusion-and-dispatches.ipynb)

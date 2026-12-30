@@ -13,7 +13,7 @@ def _design(spec, design_sha256):
     return design
 
 
-def _integer(design):
+def integer_operands(design):
     return design.numerics["formats"].get("operand", {}).get("kind") == "signed_integer"
 
 
@@ -28,7 +28,7 @@ def _floating(design, mapping, options):
 def _block_scaled(design, options):
     if "projection_formats" not in design.numerics["policy"]:
         raise ValueError("the design does not declare block-scaled operands")
-    from mx_gemmini_support.torchao_block import BlockScaledMatmul
+    from merlin.compiler.quantization.block import BlockScaledMatmul
 
     return BlockScaledMatmul(design, **options)
 
@@ -38,18 +38,18 @@ def quantization_profile(spec, mapping, *, design_sha256, **options):
     design = _design(spec, design_sha256)
     if mapping not in design.software["mappings"]:
         raise ValueError(f"unknown design mapping {mapping!r}")
-    if _integer(design):
+    if integer_operands(design):
         return recipe(design, mapping, **options)
     if "activation" in options or "weight" in options:
         adapter = _block_scaled(design, options)
         return {"scope": "logical_host_arithmetic", "activation": adapter.activation.element,
                 "weight": adapter.weight.element, "scale": "f8E8M0FNU", "block_size": adapter.activation.block_size}
     if design.reduction_policy(mapping).get("model", {}).get("engine") == "anchored_integer_dot":
-        from atlas_mlir_native.mxu1_capture import recipe as atlas_recipe
+        from merlin.compiler.quantization import anchored as calibrated
 
         if options:
             raise ValueError("anchored numerical parameters come from the spec and calibration operands")
-        return {"recipe": atlas_recipe(design), "policy": design.reduction_policy(mapping)}
+        return {"recipe": calibrated.recipe(design, mapping), "policy": design.reduction_policy(mapping)}
     adapter = _floating(design, mapping, options)
     return {"recipe": adapter.recipe, "cast": adapter.profile, "operand_scale": adapter.scale,
             "packed_format": adapter.signature.packed_format, "lane_precision": adapter.signature.lane_precision}
@@ -60,7 +60,7 @@ def build_quantizer(spec, mapping, *, design_sha256, model=None, calibration_inp
     design = _design(spec, design_sha256)
     if mapping not in design.software["mappings"]:
         raise ValueError(f"unknown design mapping {mapping!r}")
-    if _integer(design):
+    if integer_operands(design):
         if model is None:
             raise ValueError("the INT8 quantizer needs the PyTorch model")
         from m2m.quantize import load_recipe
@@ -74,10 +74,10 @@ def build_quantizer(spec, mapping, *, design_sha256, model=None, calibration_inp
         return _block_scaled(design, options).quantizer()
 
     if design.reduction_policy(mapping).get("model", {}).get("engine") == "anchored_integer_dot":
-        from atlas_mlir_native.mxu1_capture import CalibratedMatmul
+        from merlin.compiler.quantization.anchored import CalibratedMatmul
 
         if calibration_inputs is None or options:
             raise ValueError("the anchored quantizer requires a logical calibration operand pair")
-        return CalibratedMatmul(design, *calibration_inputs).quantizer()
+        return CalibratedMatmul(design, mapping, *calibration_inputs).quantizer()
 
     return _floating(design, mapping, options).quantizer()
