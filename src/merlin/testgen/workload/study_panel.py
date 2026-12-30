@@ -17,7 +17,7 @@ from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_boun
 from merlin.oot.grading.qualify import sites
 from merlin.testgen.workload.applications import declared_capture
 from merlin.testgen.workload.study_geometry import (
-    AXES, dense_probes, fits_probe, operand_obligation, rectifier, seeded_probes, shape_probes, tile_grid,
+    AXES, dense_probes, fits_probe, landmarks, operand_obligation, rectifier, seeded_probes, shape_probes, tile_grid,
 )
 from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
 from merlin.testgen.workload.study_report import fx_modules
@@ -61,6 +61,55 @@ def _shapes(anchor, tile, scratchpad, accumulator):
 def _storage(shape, tile, *, result_bytes=4):
     m, k, n = (((x + step - 1) // step) * step for x, step in zip(shape, tile, strict=True))
     return {"single_operands": k * (m + n), "double_operands": 2 * k * (m + n), "accumulator": result_bytes * m * n}
+
+
+def dense_sweep(design, report):
+    """Vary one axis at a time after selection. The center tile belongs to all three curves."""
+    if report["design_sha256"] != design.sha256:
+        raise ValueError("a sweep requires the study panel's exact design")
+    signatures = virtual_tile_signatures(design)
+    cases, omitted = {}, {}
+    for contract in report["functional_mapping_contracts"]:
+        name = contract["mapping"]
+        seeded = seeded_probes(design, name, signatures.get(name))
+        if not seeded and "tile_mkn" not in contract:
+            continue
+        tile = tuple(contract["logical_tile_mkn"] if seeded else contract["tile_mkn"])
+        m, k, n = tile
+        spec = design.software["mappings"][name]
+        rule = design.numerics["reductions"][spec["reduction"]]
+        result_bytes = design.numerics["formats"][rule["accumulator"]]["bits"] // 8
+        # Both dense exporters store one byte per operand. Keep one output live in a shared store.
+        space = design.memory(spec["operand_storage"])["bytes"]
+        if spec["operand_storage"] == spec["result_storage"]:
+            space -= result_bytes * m * n
+        limit = space // ((m + n) * k) * k
+        for i, axis in enumerate(AXES):
+            extents = set(landmarks(tile[i]))
+            if axis == "k" and limit >= k:
+                extents.update(1 << bit for bit in range(limit.bit_length() + 1))
+                extents.update((limit - 1, limit, limit + 1))
+            for extent in sorted(extents - {0}):
+                shape = (*tile[:i], extent, *tile[i + 1:])
+                grid = tile_grid(shape, tile)
+                key = f"{name}:{'x'.join(map(str, shape))}"
+                if seeded and not fits_probe(grid, tile):
+                    omitted[key] = "too many unrolled tiles or operations"
+                    continue
+                if not seeded and not bounded_signed_dot(design, name, shape[1]):
+                    omitted[key] = "no signed dot-product bound"
+                    continue
+                row = cases.setdefault(key, {
+                    "mapping": name, "shape_mkn": shape, "axes": [], "operand_limit_k": limit,
+                    "useful_macs": prod(shape), "padded_macs": prod(grid) * prod(tile),
+                    "padded_storage_bytes": _storage(shape, tile, result_bytes=result_bytes),
+                    **({"grid_mkn": grid} if seeded else {}),
+                })
+                row["axes"].append(axis)
+    if not cases:
+        raise ValueError("no supported dense sweep for this study")
+    return {"source_panel_sha256": canonical_sha256(report), "design_sha256": design.sha256, "omitted": omitted,
+            "performance_candidates": cases, "performance_cover": {"selected_cases": list(cases)}}
 
 
 def _seeded_cases(mapping, signature, probes, precision, phases, omitted, *, consumer=None):
@@ -372,6 +421,7 @@ def configure(parser):
     parser.add_argument("--emit-biased-windows", type=Path, help="fresh output for checked biased convolution probes")
     parser.add_argument("--biased-window-seed", type=int, default=1, help="input seed for biased convolution probes")
     parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
+    parser.add_argument("--emit-dense-sweep", type=Path, help="one-axis curves for a frozen compiler, separate from selection")
     parser.add_argument("--emit-operators", type=Path, help="fresh output directory for captured operator option witnesses")
     parser.add_argument("--emit-attention", type=Path, help="fresh output directory for coupled attention shape witnesses")
     parser.add_argument("--emit-quantization", type=Path, help="fresh directory for checked numerical policy probes")
@@ -415,8 +465,8 @@ def _emit_selected(design, report, destination, seed, rows):
     return receipt
 
 
-def emit_kernels(design, report, destination):
-    receipt = _emit_selected(design, report, destination, None, _selected(report))
+def emit_kernels(design, report, destination, *, seed=None):
+    receipt = _emit_selected(design, report, destination, seed, _selected(report))
     write_dense_panel(design, report, destination)
     return receipt
 
@@ -499,7 +549,7 @@ def run(args):
     from merlin.contracts import load_design
 
     if args.image_runner and not (args.emit_kernels or args.emit_timing_witnesses or args.emit_performance
-                                  or args.emit_dense_holdout):
+                                  or args.emit_dense_holdout or args.emit_dense_sweep):
         raise ValueError("--image-runner requires a timing or dense panel")
     if args.emit_fusion and not args.oot:
         raise ValueError("--emit-fusion requires --oot")
@@ -521,8 +571,8 @@ def run(args):
                   rtl_config=rtl, elements=frozenset(args.element))
     write_pretty_json(args.out, report, mkdir=True)
     print(f"{len(report['performance_cover']['selected_cases'])} selected cases in {args.out}")
-    if (args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses
-            or args.emit_biased_windows):
+    if (args.emit_kernels or args.emit_dense_holdout or args.emit_dense_sweep or args.emit_performance
+            or args.emit_timing_witnesses or args.emit_biased_windows):
         import torch
 
         torch.set_num_threads(1)
@@ -555,6 +605,15 @@ def run(args):
 
         windows = emit_biased_windows(design, report, args.emit_biased_windows, seed=args.biased_window_seed)
         print(f"{len(windows['selected'])} checked biased windows in {args.emit_biased_windows}")
+    if args.emit_dense_sweep:
+        from merlin.oot.grading.probe import eval_seed
+
+        sweep = dense_sweep(design, report)
+        sweep["seed"] = ["sweep", eval_seed(None)]
+        receipt = emit_kernels(design, sweep, args.emit_dense_sweep, seed=sweep["seed"])
+        pin_images(args.emit_dense_sweep)
+        write_pretty_json(args.emit_dense_sweep / "sweep.json", sweep)
+        print(f"{len(receipt['programs'])} checked PyTorch sweep probes in {args.emit_dense_sweep}")
     if args.emit_dense_holdout:
         from merlin.testgen.workload.study_precision import dense_holdout
 
