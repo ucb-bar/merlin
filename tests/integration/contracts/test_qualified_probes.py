@@ -20,6 +20,7 @@ def test_placed_aten_probes(design, tmp_path, monkeypatch):
     assert result["checked"] == result["programs"] > 0
     assert not result["unplaced_requests"]
     programs = json.loads((out / "qualification/programs.json").read_text())
+    _check_execution_coverage(spec, out, result, tmp_path, monkeypatch)
     if design == "atlas":
         assert programs["multiply_chain_32_32"]["chains"]["atlas->host->atlas"] == 1
         _check_rounded_chain(load_design(spec), out, programs, monkeypatch)
@@ -51,6 +52,39 @@ def _check_rounded_chain(design, out, programs, monkeypatch):
     monkeypatch.setattr("merlin.testgen.qualification.panel.accepted_device_error", lambda *_: 0.0)
     with pytest.raises(ValueError, match="declared device error"):
         _program(text, design, out, {}, data.arguments, data.goldens, pytest.fail)
+
+
+def _check_execution_coverage(spec, root, result, tmp_path, monkeypatch):
+    from merlin.common.digest import sha256_file
+    from merlin.oot.grading import image_panel
+    from merlin.testgen.qualification.device import grade_probes
+
+    runner = tmp_path / "runner"
+    runner.write_bytes(b"test")
+    monkeypatch.setenv("MERLIN_IMAGE_RUNNER", str(runner))
+    monkeypatch.setenv("MERLIN_IMAGE_RUNNER_SHA256", sha256_file(runner))
+    monkeypatch.setenv("MERLIN_IMAGE_CHECKER", "unused")
+    monkeypatch.setenv("MERLIN_RTL_FACTS", str(tmp_path))
+    (tmp_path / "facts.json").write_text("{}")
+
+    def grade(compiler, panel, spec, checker, runner, out):
+        _, cases = image_panel.load_panel(panel)
+        out.mkdir()
+        verdict = {"cases": {key: {"passed": i != 0} for i, key in enumerate(cases)}}
+        (out / "verification.json").write_text(json.dumps(verdict))
+        return verdict
+
+    monkeypatch.setattr(image_panel, "grade", grade)
+    coverage = grade_probes(spec, None, root, tmp_path / "grade")
+    assert not coverage["passed"] and len(coverage["failed_or_unmeasured"]) == 1
+    assert coverage["unplaced"] == sorted({name for name, _ in result["unplaced_requests"]})
+    assert len(coverage["executed_exact"]) + len(coverage["unplaced"]) + 1 == result["programs"]
+    _, cases = image_panel.load_panel(tmp_path / "grade/image-panel.json")
+    interface, _, _ = next(iter(cases.values()))
+    interface.unlink()
+    interface.write_text("stale interface")
+    with pytest.raises(ValueError, match="interface changed"):
+        grade_probes(spec, None, root, tmp_path / "stale")
 
 
 def test_compiler_accepting_only_raw_products_does_not_earn_bias_credit(tmp_path, monkeypatch):
