@@ -1,17 +1,33 @@
 Merlin
 Copyright 2025-2026 UC Berkeley Architecture Research (UCB-BAR)
 
-Licensed under the Apache License, Version 2.0. See LICENSE.
+Merlin is a toolkit for building and evaluating compilers for machine-learning
+accelerators. This repository holds its source, documentation, tests and
+example accelerator designs. It is licensed under the Apache License,
+Version 2.0 with LLVM Exceptions. See LICENSE, which also covers logos and
+artwork.
 
-This migration branch contains documentation, source revision records, a Git
-inspection tool, and Atlas, Gemmini and MX-Gemmini design descriptions. It does
-not vendor the implementations or data named in sources.lock.json. Those
-repositories retain their own licenses and notices. Preserve their applicable
-notices when migrating source into this branch.
+Third-party material
 
-Design specification source identities and applicable upstream license notices
-are retained in examples/designs/atlas/provenance/,
-examples/designs/gemmini/provenance/ and examples/designs/mx_gemmini/provenance/.
+The submodules under third_party/ (LLVM, model2MLIR) are separate projects
+under their own licenses and notices.
+
+The design descriptions under examples/designs/ describe hardware projects
+that keep their own licenses. Where a description is derived from upstream
+sources, provenance/sources.json in that design names them. Upstream license
+notices are kept in examples/designs/atlas/provenance/,
+examples/designs/gemmini/provenance/ and
+examples/designs/mx_gemmini/provenance/licenses/.
+
+Adapted files
 
 src/merlin/runtime/graph.py
-Adapted from atlas-mlir ba211b7d, python/atlas_mlir_native/mixed.py (Apache-2.0).
+Adapted from python/atlas_mlir_native/mixed.py of
+https://github.com/ucb-bar/atlas-mlir at ba211b7d (Apache-2.0).
+
+src/merlin/compiler/quantization/block.py
+src/merlin/testgen/quantization/block_reference.py
+src/merlin/testgen/quantization/mxquant.py
+Adapted from torchao_block.py, merlin_operands.py and mxquant_source.py under
+mx_gemmini_support/ of https://github.com/ucb-bar/mx-gemmini-mlir at
+78b9265570e8 (Apache-2.0).
