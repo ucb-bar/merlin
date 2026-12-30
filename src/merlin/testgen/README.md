@@ -71,6 +71,20 @@ merlin oot grade-images "$COMPILER" --design examples/designs/atlas/spec \
 
 Set `MERLIN_RTL_FACTS` before both commands and `MERLIN_IMAGE_CHECKER` before grading. Every program must have an exact checked interface and a dispatch. The grader groups adjacent calls, checks every device image against the reference at its output boundary, and checks the final result against the quantized PyTorch capture. It interprets host spans. The reported cycles cover device images only. Compare source accuracy separately in `report.json`.
 
+For plain ATen probes, reuse one capture and placement across image compilers.
+Use the same evaluator settings and set `MERLIN_IMAGE_RUNNER_SHA256` to the pinned runner digest.
+
+```sh
+python -m merlin.testgen.qualification.probes "$SPEC" --connected --seed 7 --out "$OUT/probes"
+python -m merlin.testgen.qualification.device "$SPEC" "$COMPILER" \
+  --probes "$OUT/probes" --out "$OUT/execution"
+```
+
+`coverage.json` counts every requested program, including host fallbacks. Only programs with every
+requested dispatch placed and executed exactly receive credit. An incomplete run exits nonzero.
+Inspect `qualification/report.json` under the capture for placement decisions and
+`execution/verification.json` under the grading directory for simulator results.
+
 The operator screen exercises a bounded domain. A support report records its shapes, dtypes, positive and negative obligations, and accepted registry calls. Capsule production combines those witnesses with the applicable numerical checks and supplied application phases. The discovery and proof rules live in [the compiler](../compiler/discovery/). Downstream graders use the published cases and workload frequencies. Historical OOT suites can use their original Python import paths through the static re-exports in [_compat](_compat). See the [capsule and replay walkthrough](../../../docs/derivation-capsules.md) for the full frontend and proof-tool setup.
 
 Use [package_cases](workload/pytorch_corpus.py) to save a PyTorch case, a checked CPU golden, and its lowered `merlin_iface` together. A case supplies its export directory, concrete inputs, and independently computed expected arrays. To capture and replay a whole phase's live section boundaries, run `python -m merlin.testgen.workload.section_replay phase BUNDLE --design SPEC --program PHASE --out DIR` in the PyTorch frontend environment. The command checks both the PyTorch section graph and the connected interfaces. [Experiment prep](../../../examples/tutorials/02-experiment-prep.ipynb) shows how to supply example cases.
