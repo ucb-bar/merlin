@@ -133,6 +133,24 @@ class BlockProduct:
 
 
 @dataclass(frozen=True, kw_only=True)
+class BlockRounding:
+    """Width before signed distance and the optional lane code for a poisoned result.
+
+    With no override, apply ordinary scalar rounding to the normalized value.
+    A poison byte is truncated to the destination precision before lookup or packing.
+    """
+
+    magnitude_bits: int
+    poison: int | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.magnitude_bits) is not int or not 1 <= self.magnitude_bits <= 31:
+            raise ValueError("expected a positive magnitude width below 32 bits")
+        if self.poison is not None and (type(self.poison) is not int or not 0 <= self.poison <= 255):
+            raise ValueError("poison must be a byte")
+
+
+@dataclass(frozen=True, kw_only=True)
 class DecoderStudy:
     """Decoder assignments and numerical comparison criteria for a routed model."""
 
@@ -177,6 +195,7 @@ class ScaledDot:
     intermediate: tuple[int, int] | None = None
     mixed_with: PackedFormat | None = None
     alternate_codecs_require: str | None = None
+    conversion: Mapping[str, BlockRounding] | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -208,6 +227,13 @@ class ScaledDot:
                 raise ValueError("invalid intermediate precision")
         if self.mixed_with is not None and self.mixed_with not in self.formats:
             raise ValueError("undeclared mixed format")
+        if self.conversion is not None and (
+            not self.conversion or any(
+                not isinstance(name, str) or not name.strip() or not isinstance(rule, BlockRounding)
+                for name, rule in self.conversion.items()
+            )
+        ):
+            raise ValueError("expected named block conversion models")
         if self.scale.nonfinite_code != 255:
             raise ValueError("expected an eight-bit exponent scale")
         if self.alternate_codecs_require is not None and not self.alternate_codecs_require.isidentifier():
@@ -234,6 +260,7 @@ class ScaledDot:
         self, target: str, mesh: int, projection: PackedFormat, *, vector: BinaryFloat,
         lane_bits: int, extra_formats: Mapping[str, BinaryFloat | Record], zero_seed: tuple[BlockProduct, ...] = (),
         study: DecoderStudy | None = None, unresolved: tuple[str, ...] = (),
+        raw_readout: str | None = None,
     ) -> Numerics:
         """Derive the public reduction names and initial conditions from the same products."""
         if len({op.name for op in zero_seed}) != len(zero_seed) or any(op not in self.products for op in zero_seed):
@@ -250,9 +277,11 @@ class ScaledDot:
         reserved = ports.keys() | {"lane_storage"}
         if len(reserved) != len(self.products) + 2 or reserved & extra_formats.keys():
             raise ValueError("a numerical format would overwrite a reduction port")
+        output = _dtype(self.accumulator)
         return numerical_contract(
             target, formats={**ports, **extra_formats, "lane_storage": storage}, functions={},
             reductions=self.reductions(), policy=policy, unresolved=unresolved,
+            readouts={raw_readout: {"input": output, "output": output, "steps": []}} if raw_readout else None,
         )
 
     def policy(
@@ -281,6 +310,8 @@ class ScaledDot:
             "vpu_format": vector.name,
             "host_packing": projection.packing.equations(),
         }
+        if self.conversion:
+            policy["block_conversion"] = {name: asdict(rule) for name, rule in self.conversion.items()}
         for op in self.pairs:
             fmt = op.format
             if fmt.tile:

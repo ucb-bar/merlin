@@ -24,6 +24,13 @@ def _record(value: object) -> object:
     return value
 
 
+def serialized(recipe: Record) -> Record:
+    """Compile the symbols in an effect into expressions for the command evaluator."""
+    result = _record(recipe)
+    assert isinstance(result, dict)
+    return result
+
+
 def binding(*, host_registers: str, roles: Record, command_effects: Record, memory_reads: Record, memory_writes: Record,
             **facts: object) -> Record:
     """Fail closed when an effect refers to an unclassified command."""
@@ -51,12 +58,35 @@ def region(name: str, address: Formula | int, row_bytes: Formula | int, *, rows:
 
 def tiled_rows(name: str, address: Formula, *, groups: Formula, columns: Formula, tile: Formula, row_stride: Formula, group_stride: Formula,
                element_bytes: Formula | int, column_tail: Formula, burst_tiles: Formula | int, offset_limit: Formula | int, when: Formula,
-               row_tail: Formula | None = None, requires: Formula | None = None) -> Iterator[Record]:
+               row_tail: Formula | None = None, requires: Formula | None = None,
+               spacing: Formula | None = None) -> Iterator[Record]:
     """Rows transferred in square tiles with an independently configured row pitch.
 
     Group stride counts tiles. The offset limit bounds the start of the
     last burst. Omitting row_tail requests complete groups, including padding.
     """
+    if spacing is not None:
+        # A burst moves contiguous elements, but the address generator may use
+        # a different unit between bursts. Only the final burst has a column tail.
+        nonfinal = (columns - 1) // burst_tiles
+        step = tile * spacing
+        pitch = group_stride * step
+        last_start = nonfinal * burst_tiles
+        fits = ((groups - 1) * group_stride + last_start) * step < offset_limit
+        guard = fits if requires is None else all_of(requires, fits)
+        for final_row in ((False,) if row_tail is None else (False, True)):
+            offset = (groups - 1) * pitch if final_row else 0
+            count = groups if row_tail is None else groups - 1
+            repeat: list[list[Formula | int]] = [] if final_row else [[count, pitch]]
+            rows = tile - row_tail if final_row and row_tail is not None else tile
+            label = name + (" last row tile" if final_row else "")
+            yield region(label, address + offset, tile * burst_tiles * element_bytes, rows=rows,
+                         row_stride=row_stride, repeat=[*repeat, [nonfinal, step * burst_tiles]],
+                         when=when, requires=guard)
+            tail = ((columns - last_start) * tile - column_tail) * element_bytes
+            yield region(label + " last burst", address + offset + last_start * step, tail, rows=rows,
+                         row_stride=row_stride, repeat=repeat or None, when=when, requires=guard)
+        return
     pitch = group_stride * tile * element_bytes
     last = (groups - 1) * group_stride + (columns - 1) // burst_tiles * burst_tiles
     fits = last * tile * element_bytes < offset_limit

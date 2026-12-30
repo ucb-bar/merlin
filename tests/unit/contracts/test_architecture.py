@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from merlin.contracts.structure import component_specs
 from merlin.contracts.architecture import Halt, Storage, Transfers
 from merlin.contracts.authored import _call_bundled
 from merlin.contracts.dataflow import (
@@ -103,12 +104,23 @@ def test_tile_ports_have_one_source_for_burst_counts_and_ranges():
         Equations(n=True)
 
 
-@pytest.mark.parametrize("spec", sorted(DESIGNS.glob("*/spec")), ids=lambda p: p.parent.name)
+@pytest.mark.parametrize("spec", component_specs(DESIGNS), ids=lambda p: p.parent.name)
 def test_derived_architecture_has_one_identity_for_every_role_and_effect(spec):
     report, sources = _call_bundled(spec, "architecture")
-    assert len(sources) == 6
+    assert set(sources) == {p.name for p in spec.glob("*.py")}
     assert report["commands"].keys() == report["effects"].keys()
-    assert report["paths"] and report["state_consumers"]
+    assert report["commands"] and report["paths"]
+    if "indexed" in report["commands"].values():
+        for key, role in report["commands"].items():
+            effect = report["effects"][key]
+            if role == "indexed":
+                assert effect["local"] == "indexed_ports"
+            elif role in {"load", "store"}:
+                assert effect["read_footprint" if role == "load" else "write_footprint"]
+        if set(report["commands"].values()) == {"indexed"}:
+            assert not report["state_consumers"]
+    else:
+        assert report["state_consumers"]
     assert all(set(path["instructions"]) <= report["commands"].keys() for path in report["paths"])
 
 

@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from merlin.common.digest import canonical_sha256, sha256_file, write_pretty_json
@@ -85,16 +86,19 @@ int main(int argc, char **argv) {{
 def _inputs(lift, pins):
     status = lift["status"]
     if (status["reason"] != "returned from the entry" or status["assumptions"] or status["truncated"]
-            or status.get("skipped_calls") or not lift["events"] or len(lift["events"]) != status["commands"]):
+            or status.get("skipped_calls") or status.get("external_calls")
+            or not lift["events"] or len(lift["events"]) != status["commands"]):
         raise ValueError("controller replay requires a complete, unconditional command stream")
     _, low, width = pins["selector"]
     if type(low) is not int or type(width) is not int or not 0 <= low < low + width <= 64:
         raise ValueError("invalid selector slice")
     sites = {site["pc"]: int(site["word"], 16) for site in lift["sites"]}
+    if len(sites) != len(lift["sites"]):
+        raise ValueError("ambiguous input instruction site")
     rows = []
     for event in lift["events"]:
         args = event["operands"]
-        if set(args) != set(pins["payload"]) or any(type(a["value"]) is not int for a in args.values()):
+        if set(args) != set(pins["payload"]) or any(type(a["value"]) is not int or a.get("relative") for a in args.values()):
             raise ValueError("controller replay requires all declared input payloads")
         values = [args[k]["value"] for k in pins["payload"]]
         if any(not 0 <= v < 1 << 64 for v in values):
@@ -126,8 +130,18 @@ def _simulate(args, pins, rows, harness_text):
                             "--public-flat-rw", "--prefix", "Vcontroller", "--top-module", top, "-DSYNTHESIS", "-Wno-fatal",
                             "-I" + str(rtl), rtl / (top + ".sv"), harness],
                            cwd=work, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
+        return run_controller(work / "obj_dir/Vcontroller", pins, rows, args.cycles, args.out)
+
+
+def run_controller(executable, pins, rows, cycles, out):
+    """Replay an input stream with fresh controller and queue state on each invocation."""
+    if not rows or type(cycles) is not int or not 8 <= cycles <= 1_000_000:
+        raise ValueError("expected controller input words and a bounded cycle limit")
+    executable = Path(executable).resolve(strict=True)
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
         data = "\n".join(" ".join(map(str, row)) for row in rows)
-        proc = subprocess.run([work / "obj_dir/Vcontroller"], input=f"{len(rows)} {args.cycles}\n{data}\n",
+        proc = subprocess.run([executable], input=f"{len(rows)} {cycles}\n{data}\n",
                               cwd=work, text=True, capture_output=True, timeout=30)
         if proc.returncode or not proc.stdout.strip():
             raise ValueError("controller failed to drain or emitted no commands under selected service policy")
@@ -137,9 +151,7 @@ def _simulate(args, pins, rows, harness_text):
             if port not in pins.get("completions", {}) or int(count) < 1:
                 raise ValueError("unrecognized completion or empty queue")
             credits.append(dict(tick=int(tick), port=port, occupancy=int(count)))
-        from shutil import copyfile
-
-        copyfile(work / "handshakes.txt", args.out / "handshakes.txt")
+        copyfile(work / "handshakes.txt", out / "handshakes.txt")
         return [list(map(int, line.split())) for line in proc.stdout.splitlines()], credits
 
 
@@ -149,10 +161,33 @@ def stream_identity(rows):
     return dict(order_sha256=canonical_sha256(commands), multiset_sha256=canonical_sha256(sorted(commands)))
 
 
-def run(args):
-    from merlin.tools.cca import api, lifting
+def projection(module, digest, commands, raw, pressure, period, ready_period, credits):
+    """Build the issue-level CCA artifact and all its derived storage evidence."""
     from merlin.tools.cca.schedule import storage_history
     from merlin.tools.cca.stages import _attrs
+
+    history = storage_history(commands)
+    unknown = sum(bool(e["effects"].get("unknown") or e["effects"].get("copy_unknown")
+                       or e.get("writes", {}).get("unbounded") or e.get("reads", {}).get("unbounded"))
+                  for e in commands)
+    stream = stream_identity(raw)
+    coverage = _attrs(scope="isolated_controller_issue", module=module, source_sha256=digest,
+                      service_period=period, ready_period=ready_period, modeled_completions=len(credits),
+                      commands=len(commands), unknown_effects=unknown, **stream)
+    lines = ["module {", f'  "cca.coverage"() {coverage} : () -> ()']
+    for port, metrics in pressure["queues"].items():
+        lines.append(f'  "cca.queue_pressure"() {_attrs(port=port, **metrics)} : () -> ()')
+    for i, event in enumerate(commands):
+        attrs = _attrs(index=i, tick=event["tick"], command=event["command"], role=event["role"],
+                       form=event["form"], fields=event["fields"], unknown=event["effects"].get("unknown"))
+        lines.append(f'  "cca.issue"() {attrs} : () -> ()')
+    for edge in history["local_dependencies"]["examples"]:
+        lines.append(f'  "cca.schedule_dependency"() {_attrs(**edge)} : () -> ()')
+    return history, unknown, stream, "\n".join([*lines, "}", ""])
+
+
+def run(args):
+    from merlin.tools.cca import api, lifting
 
     from merlin.tools.circt.configuration import rtl_declaration
     from merlin.tools.circt.pressure import summarize
@@ -183,28 +218,15 @@ def run(args):
     launch_names = {lift["events"][i]["name"] for i in launches}
     if any(e["role"] == "unsupported" or e["command"] in launch_names for e in commands):
         raise ValueError("selected controller passed through an unexpanded command")
-    if sha256_file(args.fir) != digest or lift["target"]["effect_identity"] != target.effect_identity:
+    if (sha256_file(args.fir) != digest or lift["target"]["effect_identity"] != target.effect_identity
+            or lift["target"]["spec"]["sha256"] != target.spec["sha256"] or sha256_file(args.elf) != lift["program"]["sha256"]):
         raise ValueError("controller inputs changed during replay")
-    history = storage_history(commands)
-    unknown = sum(bool(e["effects"].get("unknown") or e["effects"].get("copy_unknown")
-                       or e.get("writes", {}).get("unbounded") or e.get("reads", {}).get("unbounded"))
-                  for e in commands)
-    stream = stream_identity(raw)
-    coverage = _attrs(scope="isolated_controller_issue", module=args.module, source_sha256=digest,
-                      service_period=period, ready_period=ready_period, modeled_completions=len(credits),
-                      commands=len(commands), unknown_effects=unknown, **stream)
-    lines = ["module {", f'  "cca.coverage"() {coverage} : () -> ()']
-    for port, metrics in pressure["queues"].items():
-        lines.append(f'  "cca.queue_pressure"() {_attrs(port=port, **metrics)} : () -> ()')
-    for i, event in enumerate(commands):
-        attrs = _attrs(index=i, tick=event["tick"], command=event["command"], role=event["role"],
-                       form=event["form"], fields=event["fields"], unknown=event["effects"].get("unknown"))
-        lines.append(f'  "cca.issue"() {attrs} : () -> ()')
-    for edge in history["local_dependencies"]["examples"]:
-        lines.append(f'  "cca.schedule_dependency"() {_attrs(**edge)} : () -> ()')
+    history, unknown, stream, text = projection(args.module, digest, commands, raw, pressure,
+                                               period, ready_period, credits)
     mlir = args.out / "cca.mlir"
-    mlir.write_text("\n".join([*lines, "}", ""]))
+    mlir.write_text(text)
     report = dict(schema="merlin.controller_replay.v1", module=args.module, interface=pins,
+                  design_sha256=target.spec["sha256"], input_sha256=canonical_sha256(rows),
                   scope="isolated reset, selector and operands, undeclared inputs zero",
                   output_ready_period=ready_period, stream=stream, pressure=pressure,
                   service={"policy": "periodic_model" if period else "disabled",

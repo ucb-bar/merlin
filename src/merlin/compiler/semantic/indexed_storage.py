@@ -3,6 +3,7 @@
 from math import prod
 
 from .allocation_types import CandidateGraph, StorageBank, Value
+from .register_storage import register_assignment
 from .search.allocation import check_assignment
 from .search.allocation_schedule import interference_edges
 
@@ -31,8 +32,16 @@ def _fit(graph, order, banks):
     ]}
 
 
-def allocation(design, stages, bindings, outputs):
+def allocation(design, stages, engines, bindings, outputs, vector_mode):
     """One serial order, dense whole-address units, immutable inputs, no alias or in-place reuse."""
+    register_stages = [s for s in stages if bindings[s["mapping"]].registers]
+    if register_stages:
+        if len(register_stages) != len(stages):
+            return {"status": "unverified_bridge", "reason": "requires an explicit register-to-storage transfer"}
+        try:
+            return register_assignment(design, stages, engines, bindings, outputs, vector_mode)
+        except ValueError as error:
+            return {"scope": "serial_registers", "status": "unverified_registers", "reason": str(error)}
     facts = {"scope": "serial_dense_resident", "unit_bytes": {}}
     banks, ports, results = {}, {}, {}
     values, order = [], []

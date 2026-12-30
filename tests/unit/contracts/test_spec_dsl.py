@@ -222,3 +222,41 @@ def test_loop_transfer_binding_preserves_explicit_setup_effects():
     assert result["command_effects"] == {"configure": {"requires": "enabled"}, "dimensions": {}}
     assert result["memory_writes"]["launch"] == {"out": 2}
     assert "dimensions" not in bus.record()["command_effects"]
+
+
+@pytest.mark.parametrize(("snippet", "owner"), [
+    ("from merlin.contracts import architecture as hw\nx = hw.Transfers(())", "Transfers in sw.py"),
+    ("import merlin.contracts.dataflow as ports\nports.Engine('unit', ('operation',))", "Engine in sw.py"),
+    ("import merlin.contracts.isa.fields\nmerlin.contracts.isa.fields.bits('op', 4, 0)", "bits in isa_encoding.py"),
+    ("from merlin import contracts as d\ndef helper() -> None:\n    d.isa.pipeline.Route()", "Route in isa.py"),
+    ("from merlin.contracts import controllers\nmake = controllers.Matmul\nmake()", "Matmul in sw.py"),
+    ("from merlin.contracts import hardware as hw\nclass Extra(hw.tiles.TileControl): pass", "TileControl in sys.py"),
+    ("from merlin.contracts import numerics as n\n@n.arithmetic.word_equation\ndef f() -> int: return 0",
+     "word_equation in nums.py"),
+    ("from merlin.contracts import indexed as i\nmake = i.Tensor\nmake()", "Tensor in nums.py"),
+    ("from merlin.contracts import hardware as hw\nhw.configuration.Queue()", "Queue in config.py"),
+    ("from merlin.contracts import model\nmodel.assemble()", "Merlin assembles"),
+    ("from merlin.contracts.architecture import *", "import declarations by name"),
+])
+def test_constructor_ownership_follows_imports(renamed, snippet, owner):
+    path = renamed / "app.py"
+    content = path.read_text().replace("def application()", snippet + "\n\ndef application()")
+    path.write_text("raise RuntimeError('never import')\n" + content)
+    with pytest.raises(ValueError, match=owner):
+        check_structure(renamed)
+
+
+def test_constructors_are_qualified_and_scoped(renamed):
+    path = renamed / "app.py"
+    content = """from merlin.contracts import applications as a
+from merlin.contracts import architecture as hw
+from merlin.contracts import formulas as f
+
+def use_local(hw: object) -> None:
+    hw.Storage()
+    a.Tensor("data", "bf16", (1,))
+    f.bits(f.Formula.constant(8), 0, 4)
+
+"""
+    path.write_text(path.read_text().replace("def application()", content + "def application()"))
+    assert check_structure(renamed) == "Example"

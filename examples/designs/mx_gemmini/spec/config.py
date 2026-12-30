@@ -2,13 +2,18 @@
 
 from dataclasses import dataclass
 
-from merlin.contracts.hardware.configuration import RTL
+from merlin.contracts.hardware.configuration import DMA, RTL
 from merlin.contracts.hardware.geometry import Geometry
 from merlin.contracts.hardware.images import BlockImage
 from merlin.contracts.hardware.profile import Profile, Selection
-from merlin.contracts.hardware.qualification import ModelLimit, Resources, Sources, lines
+from merlin.contracts.hardware.qualification import (
+    ModelLimit,
+    Resources,
+    Sources,
+    lines,
+)
 from merlin.contracts.hardware.storage import SRAM, BankedMemory, KiB
-from merlin.contracts.hardware.windows import ProductWindows
+from merlin.contracts.hardware.windows import ProductWindows, ResultPanels
 from merlin.contracts.isa.ports import HostPort
 from merlin.contracts.views import Configuration, Record
 
@@ -20,9 +25,8 @@ MODEL = "tiny"
 SCALE_BLOCK = 32
 ACCUMULATOR_LANE_BYTES = 8
 SCALE_DMA_BYTES = 32
-DMA_MAX_BYTES = 64
-DMA_ALIGNED_TO = 1
-ADDRESS_BITS = 40
+HOST_DMA = DMA(max_bytes=64, address_bits=40, beat_bytes=64, aligned_to=1)
+ADDRESS_BITS = HOST_DMA.address_bits
 OFFSET_BITS = 32
 SCALE_WORD_BYTES = 8
 RESULT_BITS = 16
@@ -58,8 +62,13 @@ class MxGemminiConfig:
         return BankedMemory(capacity, banks=4, row_bytes=self.dim, rtl="storage.ScratchpadBank.mem")
 
     @property
+    def accumulator_entries(self) -> int:
+        # MxGeom.R keeps at least half a scale block of entries in a physical word.
+        return max(self.dim, SCALE_BLOCK // 2)
+
+    @property
     def accumulator(self) -> SRAM:
-        return SRAM(64 * KiB, banks=None, row_bytes=ACCUMULATOR_LANE_BYTES * self.dim,
+        return SRAM(64 * KiB, banks=None, row_bytes=ACCUMULATOR_LANE_BYTES * self.accumulator_entries,
                     rtl="storage.AsymmetricTwoPortSyncMem.banks")
 
     @property
@@ -93,24 +102,28 @@ class MxGemminiConfig:
         return ProductWindows(
             group=SCALE_BLOCK, alignment=IMAGE.scale_word_bytes, result="bf16", result_bytes=RESULT_BITS // 8,
             scale_elements_per_half=self.scale_elements_per_half, codebook_tables=self.codebook_tables,
+            # LoopMatmul and ExecuteController share four quadrants of each result panel.
+            panels=ResultPanels(rows=2 * self.dim, columns=2 * self.accumulator_entries, rows_per_word=2,
+                                full_column_groups=self.dim < self.accumulator_entries),
+            scale_count_bits=8,
         )
 
 
 CONFIG = MxGemminiConfig()
 
 
-def loop_resources(cfg: MxGemminiConfig, elements_per_byte: int) -> Record:
-    return cfg.windows.projection(cfg.dim, elements_per_byte, multiple_of_eight=True)
+def configuration(cfg: MxGemminiConfig) -> Configuration:
+    # Resolve the selected packing only after the encoding and format declarations are available.
+    from .nums import SELECTED
 
-
-def configuration(cfg: MxGemminiConfig, *, native_projection: Record) -> Configuration:
+    native_projection = cfg.windows.projection(cfg.dim, SELECTED.elements_per_byte, multiple_of_eight=True)
     geometry = Geometry(mesh_dim=cfg.dim, projection=PROJECTION, model=MODEL,
                         scale_block=SCALE_BLOCK, row_address_bits=cfg.row_bits)
     geometry.rows("scratchpad", cfg.scratchpad)
     geometry.rows("accumulator", cfg.accumulator)
     return geometry.export(
         IMAGE.namespace, platform=dict(native_projection=native_projection), domains=dict(mesh_dim=MESHES),
-        xlen=XLEN, rocc_opcode=ROCC_OPCODE, dma_max_bytes=DMA_MAX_BYTES, dma_aligned_to=DMA_ALIGNED_TO,
+        xlen=XLEN, rocc_opcode=ROCC_OPCODE, dma=HOST_DMA,
         vector_lanes=cfg.scratchpad.lanes(RESULT_BITS), bf16_results_per_row=cfg.accumulator.lanes(RESULT_BITS),
         codebook_tables=cfg.codebook_tables, codebooks_per_half=cfg.codebooks_per_half,
         mixed_products=cfg.mixed_products, significand_fragment_bits=cfg.significand_fragment_bits,

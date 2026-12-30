@@ -1,5 +1,6 @@
 """No checker knows a target: with every name in a design's spec changed, each one says the same as before."""
 
+import ast
 import copy
 import json
 import re
@@ -46,12 +47,22 @@ def renamed(design):
     def walk(node, inside=None):
         """Every value that is a name. Merlin's own words (`move`, `matmul`, `load` as a direction) stay."""
         if isinstance(node, dict):
-            names = inside in ("memories", "state", "mappings", "transfers", "formats", "readout_bindings")
-            return {old.get(k, k) if names else k: value if k in ("op", "operation", "role", "access", "register", "effect", "unordered")
+            names = inside in ("memories", "state", "mappings", "transfers", "formats", "readout_bindings", "controllers", "resets")
+            return {rename(k) if names else k: value if k in ("op", "operation", "role", "access", "register", "effect", "unordered")
                     else walk(value, k) for k, value in node.items()}
         if isinstance(node, list):
             return [walk(value, inside) for value in node]
-        return old.get(node, node) if isinstance(node, str) else node
+        return rename(node) if isinstance(node, str) else node
+
+    def rename(text):
+        """A name, or every name in an expression such as `not (a and b)`. Prose is not an expression and stays."""
+        if text in old:
+            return old[text]
+        try:
+            ast.parse(text, mode="eval")
+        except SyntaxError:
+            return text
+        return re.sub(r"[A-Za-z_]\w*", lambda found: old.get(found[0], found[0]), text)
 
     other = copy.copy(design)
     object.__setattr__(other, "isa", walk(isa))

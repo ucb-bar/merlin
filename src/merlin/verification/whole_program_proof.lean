@@ -729,7 +729,8 @@ theorem isFlag_sound (h : v.Is ρ x) (e : isFlag v = true) : x = 0 ∨ x = 1 := 
 theorem isMask_sound (h : v.Is ρ x) (e : isMask v = true) : x = 0 ∨ x = -1 := by
   simp [isMask] at e; have := h.2; omega
 
-theorem apart_sound (h : a.Is ρ x) (g : b.Is ρ y) (e : apart a b = true) (lx : -half 64 ≤ x) (ux : x < half 64) : Bits.or.on x y = x + y := by
+theorem packed_or_sound (h : a.Is ρ x) (g : b.Is ρ y) (e : apart a b = true) :
+    Bits.or.on x y = (x + y).bmod (2 ^ 64) := by
   unfold apart at e
   extract_lets k at e
   simp only [Bool.and_eq_true, decide_eq_true_eq] at e
@@ -737,7 +738,19 @@ theorem apart_sound (h : a.Is ρ x) (g : b.Is ρ y) (e : apart a b = true) (lx :
   have parts := Poly.eval_split ρ (· / 2 ^ k) (· % 2 ^ k) (2 ^ k) (fun c => (Int.mul_ediv_add_emod c _).symm) a.p
   rw [e.1.1, h.1] at parts
   have := g.2
-  exact or_apart (k := k) (by omega) (by rw [parts]; simp) (by omega) (by omega) lx ux
+  have same : BitVec.ofInt 64 (x.bmod (2 ^ 64)) = BitVec.ofInt 64 x := by
+    rw [← BitVec.toInt_ofInt, BitVec.ofInt_toInt]
+  have lo : (x.bmod (2 ^ 64)) % 2 ^ k = 0 := by
+    rw [low_mod (SameBits.wrap (show k ≤ 64 by omega) x), parts]; simp
+  have r := wrap_range 64 x
+  have eq := or_apart (k := k) (by omega) lo (y := y) (by omega) (by omega) r.1 (by omega)
+  have fixed : (Bits.or.on x y).bmod (2 ^ 64) = Bits.or.on x y := by
+    simp only [Bits.on, ← BitVec.toInt_ofInt, BitVec.ofInt_toInt]
+  have eq' : Bits.or.on x y = x.bmod (2 ^ 64) + y := by
+    simpa only [Bits.on, same] using eq
+  calc
+    _ = (Bits.or.on x y).bmod (2 ^ 64) := fixed.symm
+    _ = _ := by rw [eq']; exact ((SameBits.wrap (Nat.le_refl 64) x).add (.refl 64 y)).bmod
 
 theorem bitwise_sound (o : Bits) (h : a.Is ρ x) (g : b.Is ρ y) : Sound w fns ρ (bitwise o a b) (·.Is ρ (o.on x y)) := by
   have plain : Sound w fns ρ (atom (.bits o a.p b.p)) (·.Is ρ (o.on x y)) := atom_sound _ (by simp) (by simp [Def.eval, h.1, g.1])
@@ -768,13 +781,6 @@ theorem bitwise_sound (o : Bits) (h : a.Is ρ x) (g : b.Is ρ y) : Sound w fns �
     · exact plain
   | or =>
     dsimp only
-    split
-    · next f =>
-      simp only [Bool.or_eq_true] at f
-      refine .pure ((h.add g).of_eq ?_)
-      rcases f with f | f
-      · exact (apart_sound h g f (by omega) (by omega)).symm
-      · rw [or_comm', apart_sound g h f (by omega) (by omega)]; omega
     split
     · next f =>
       simp only [Bool.and_eq_true] at f
@@ -946,7 +952,16 @@ theorem step_sound {vals : Array Val} {env : Array Int} (op : Op) (h : ∀ a ∈
   case eq => exact equal_sound h.1 h.2
   case ite => exact choose_sound h.1 h.2.1 h.2.2
   case and => exact bitwise_sound _ h.1 h.2
-  case or => exact bitwise_sound _ h.1 h.2
+  case or =>
+    unfold wordOr
+    split
+    · next f =>
+      refine (wrap_sound 64 (h.1.add h.2)).mono fun v hv => hv.of_eq ?_
+      simp only [Bool.or_eq_true] at f
+      rcases f with e | e
+      · exact (packed_or_sound h.1 h.2 e).symm
+      · rw [or_comm', packed_or_sound h.2 h.1 e, Int.add_comm]
+    · exact bitwise_sound _ h.1 h.2
   case xor => exact bitwise_sound _ h.1 h.2
   case call n f args => exact atom_sound _ (by simp) (by simp only [Def.eval]; rw [ordered_call, calls args h])
   case test f args => exact atom_sound _ (by simp) (by simp only [Def.eval]; rw [ordered_call, calls args h])

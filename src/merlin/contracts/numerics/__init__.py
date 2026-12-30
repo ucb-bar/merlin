@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from ..views import Numerics, Record
+from ..views import Numerics, Record, requirements
 from .declarations import BinaryFloat
 
 
@@ -21,9 +21,9 @@ def numerical_contract(
     target: str,
     *,
     formats: Mapping[str, BinaryFloat | Record],
-    functions: Record,
-    reductions: Record,
-    policy: Record,
+    functions: Record | None = None,
+    reductions: Record | None = None,
+    policy: Record | None = None,
     unresolved: tuple[str, ...] | list[str],
     readouts: Record | None = None,
     elementwise: Record | None = None,
@@ -34,10 +34,10 @@ def numerical_contract(
         "schema": "merlin.design.nums",
         "target": target,
         "formats": _formats(formats),
-        "functions": functions,
-        "reductions": reductions,
-        "policy": policy,
-        "unresolved": list(unresolved),
+        "functions": {} if functions is None else functions,
+        "reductions": {} if reductions is None else reductions,
+        "policy": {} if policy is None else policy,
+        "unresolved": requirements(unresolved),
     }
     if readouts is not None:
         record["readouts"] = readouts

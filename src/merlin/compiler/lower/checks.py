@@ -98,6 +98,8 @@ def check_schedules(before: str | None, after: str, design, *, profile=False) ->
                     checked[version] = check_product(version, design, profile=traffic)
                     if traffic is not None:
                         checked[version]["tensor_payloads"] = traffic.tensors
+                if checked[version].get("arithmetic") != checked[schedule].get("arithmetic"):
+                    raise ScheduleError("the pass changed the numerical contract of an output tile")
                 if checked[version].get("readout") != checked[schedule].get("readout"):
                     raise ScheduleError("the pass changed the scaled readout")
         except ValueError as error:

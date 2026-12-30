@@ -7,7 +7,7 @@ from typing import TypeAlias
 
 from ..formulas import Formula
 from ..views import Configuration, Record
-from .configuration import Domain, configuration_record
+from .configuration import DMA, Domain, configuration_record
 from .storage import SRAM, BankedMemory
 
 Value: TypeAlias = str | int | tuple[int, ...]
@@ -106,6 +106,7 @@ class Geometry:
         platform: Mapping[str, object],
         domains: Mapping[str, Domain | tuple[int, ...]],
         unresolved: tuple[str, ...],
+        dma: DMA | None = None,
         **constants: Value,
     ) -> Configuration:
         fields = (*self._parameters, *self._constants, *platform, *constants)
@@ -120,6 +121,7 @@ class Geometry:
             export_parameters=self._parameters,
             domains=dict(domains),
             unresolved=unresolved,
+            dma=dma,
             **derived,
         )
 

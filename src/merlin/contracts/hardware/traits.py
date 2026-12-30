@@ -9,14 +9,12 @@ they require; nothing selects behavior by design name.
 Each trait comes from fields of the public design views. A trait the declarations do
 not determine is reported in ``unknown`` with the reason, never assumed. Among them:
 
-- ``systolic``: a matrix mapping keeps one operand stationary (a weight-load stage or a
-  retained input) and its reduction does not round once per instruction.
-- ``reduction_tree``: the mapping's reduction policy rounds once per instruction
-  (``reduction_cadence: per_instruction``), so one instruction sums its K step at once.
-- ``vector``: an elementwise mapping applies its function to more than one column per
-  instruction.
-- ``simt``: ``software.programming.hierarchy`` lists the parallel levels outermost first as
-  ``{"name", "extent"}`` and has a ``warp`` level of ``lane``s, more than one lane wide.
+- Matrix organization and stationary inputs use the declared engine family.
+  Mappings without that information can supply stage or reduction evidence.
+- Fixed-width and scalable vectors share lane operations. Only a scalable
+  vector with a control layout supports guidance about strip configuration.
+- A warp declaration identifies SIMT execution. A hierarchy can also
+  express a warp of lanes. Neither implies a particular physical SIMD width.
 - ``accumulator``: partial sums live in an addressable store of their own, distinct from
   operand storage. Accumulators a stage selects by register number, as slots inside a
   compute unit, are ``register_file``: an instruction field names them, not a row address.
@@ -25,10 +23,11 @@ not determine is reported in ``unknown`` with the reason, never assumed. Among t
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 #: The closed vocabulary. A prompt or family may require only these names.
 VOCABULARY = {
-    "compute": ("systolic", "reduction_tree", "outer_product", "vector", "simt", "scalar"),
+    "compute": ("systolic", "reduction_tree", "outer_product", "vector", "scalable_vector", "simt", "scalar"),
     "dataflow": ("weight_stationary", "output_stationary", "input_stationary"),
     "storage": ("scratchpad", "accumulator", "banked", "register_file", "cache"),
     "ingress": ("rocc", "mmio_csr", "kernel_launch", "self_hosted"),
@@ -67,6 +66,41 @@ def _token(value) -> str:
     return value if isinstance(value, str) else ""
 
 
+def hazard_resolution(policy: object) -> Literal["explicit", "interlocked"] | None:
+    """A description mentioning an interlock is insufficient evidence of one."""
+    match policy:
+        case "software_scheduled":
+            return "explicit"
+        case "reservation_station" | "hardware_reservation_station" | "interlocked":
+            return "interlocked"
+        case _:
+            return None
+
+
+def _families(sw: dict, present: dict[str, str]) -> dict[str, dict]:
+    """Consume validated family records without carrying the authoring DSL into an OOT library."""
+    flow = sw.get("dataflow", {})
+    matrices = {}
+    for name, family in flow.get("families", {}).items():
+        path = f"software.dataflow.families.{name}"
+        match family["family"]:
+            case "matrix":
+                if kind := family.get("organization"):
+                    present["reduction_tree" if kind == "inner_product_tree" else kind] = path + ".organization"
+                if operand := family.get("stationary"):
+                    trait = {"lhs": "input_stationary", "rhs": "weight_stationary", "out": "output_stationary"}
+                    present[trait[operand]] = path + ".stationary"
+                for mapping in flow["engines"][name]:
+                    matrices[mapping] = family
+            case "simt":
+                present["simt"] = path + ".family"
+            case "vector":
+                present["vector"] = path + ".family"
+                if family.get("control"):
+                    present["scalable_vector"] = path + ".control"
+    return matrices
+
+
 def derive(design) -> Traits:
     """Traits of ``design`` (a :class:`merlin.contracts.Design`)."""
     sw, nums = design.software, design.numerics
@@ -90,13 +124,22 @@ def derive(design) -> Traits:
     elif "queue" in order:
         present["queued_dependency"] = "software.programming.issue_order"
     hazard = _token(programming.get("hazard_policy"))
-    if "software" in hazard:
+    resolution = hazard_resolution(hazard)
+    if resolution == "explicit":
         present["software_hazards"] = "software.programming.hazard_policy"
-    elif any(word in hazard for word in ("hardware", "reservation", "interlock")):
+    elif resolution == "interlocked":
         present["hardware_hazards"] = "software.programming.hazard_policy"
     else:
         unknown["hazards"] = f"software.programming.hazard_policy {hazard or 'is absent'}"
 
+    matrices = _families(sw, present)
+    if "packet_pipeline" in programming:
+        present["queued_dependency"] = "software.programming.packet_pipeline.engines"
+        present["explicit_dma"] = "software.programming.packet_pipeline.dma"
+    for name, kernel in sw.get("indexed", {}).items():
+        if kernel.get("registers"):
+            present["register_file"] = f"software.indexed.{name}.registers"
+            break
     memories = sw.get("memories") or {}
     mappings = sw.get("mappings") or {}
     instructions = {row["id"]: row for row in design.isa["instructions"]}
@@ -137,7 +180,10 @@ def derive(design) -> Traits:
         reduction = reductions.get(mapping.get("reduction")) or {}
         policy, where = (reduction["policy"], f"numerics.reductions.{mapping.get('reduction')}.policy") \
             if "policy" in reduction else (nums.get("policy") or {}, "numerics.policy")
-        if policy.get("reduction_cadence") == "per_instruction":
+        engine = matrices.get(key, {})
+        if engine.get("organization"):
+            organized |= products
+        elif policy.get("reduction_cadence") == "per_instruction":
             # One instruction sums its whole K step before rounding once: an adder tree, not a chain of cells.
             present["reduction_tree"] = f"{where}.reduction_cadence"
             organized |= products
@@ -147,7 +193,7 @@ def derive(design) -> Traits:
             organized |= products
         elif len(mapping.get("tile") or []) == 3:
             unorganized[key] = products
-        if "load_weights" in roles or retained == ["rhs"]:
+        if not engine.get("stationary") and ("load_weights" in roles or retained == ["rhs"]):
             present["weight_stationary"] = f"software.mappings.{key}.stages" if "load_weights" in roles else \
                 f"software.mappings.{key}.retained_inputs"
         if any("scale" in (role or "") for role in roles):
@@ -163,10 +209,10 @@ def derive(design) -> Traits:
     for key, mapping in (sw.get("elementwise_mappings") or {}).items():
         if (mapping.get("columns") or 0) > 1:
             # One instruction applies the lane function to every column of a row.
-            present["vector"] = f"software.elementwise_mappings.{key}.columns"
+            present.setdefault("vector", f"software.elementwise_mappings.{key}.columns")
     levels = {level.get("name"): level.get("extent") for level in programming.get("hierarchy") or ()}
     if "warp" in levels and (levels.get("lane") or 0) > 1:
-        present["simt"] = "software.programming.hierarchy"
+        present.setdefault("simt", "software.programming.hierarchy")
 
     formats = nums.get("formats") or {}
     for key, rule in (nums.get("reductions") or {}).items():

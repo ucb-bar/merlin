@@ -5,15 +5,19 @@ from __future__ import annotations
 from dataclasses import asdict
 from math import prod
 
-from merlin.compiler.semantic.indexed import contraction, discover_indexed
+from merlin.compiler.semantic.indexed import (
+    contraction,
+    discover_indexed,
+    permutation,
+    pointwise,
+    reduction,
+)
 from merlin.compiler.semantic.saturation import Budget
 from merlin.contracts.indexed import (
     Axis,
     Equation,
     Tensor,
-    max_over,
     max_zero,
-    sum_over,
 )
 from merlin.contracts.isa.policy import forbidden, instruction_uses
 from merlin.contracts.kernels import identity
@@ -39,26 +43,15 @@ def _equation(node: Expression, inputs: tuple[Tensor, ...], result: Tensor) -> E
         if len(rest) != 1 or node.attrs["groups"] != 1 or any(node.attrs["padding"]):
             raise ValueError("direct affine form requires explicit bias, groups and padding lowered separately")
         return contraction(left, rest[0], result, stride=node.attrs["stride"], dilation=node.attrs["dilation"])
-    if op in ("add", "mul"):
+    if op in ("add", "sub", "mul", "minimum", "maximum"):
         right, = rest
-        def read(tensor: Tensor):
-            if len(tensor.shape) > len(axes):
-                raise ValueError("incompatible broadcast rank")
-            dims = tuple(0 if d == 1 and axis.extent != 1 else axis for d, axis in
-                         zip(tensor.shape, axes[len(axes) - len(tensor.shape):], strict=True))
-            return tensor[dims]
-        value = read(left) * read(right) if op == "mul" else read(left) + read(right)
+        return pointwise(op, left, right, result)
     elif op == "relu":
         value = max_zero(left[axes])
     elif op == "permute":
-        order = node.attrs["axes"]
-        value = left[tuple(axes[order.index(i)] for i in range(len(axes)))]
-    elif op in ("sum", "amax") and not node.attrs["keepdim"]:
-        reduced = node.attrs["axes"]
-        k_axes = _axes(tuple(left.shape[i] for i in reduced), "k")
-        free = iter(axes)
-        indices = tuple(k_axes[reduced.index(i)] if i in reduced else next(free) for i in range(len(left.shape)))
-        value = (sum_over if op == "sum" else max_over)(k_axes, left[indices])
+        return permutation(left, result, node.attrs["axes"])
+    elif op in ("sum", "amin", "amax") and not node.attrs["keepdim"]:
+        return reduction(left, result, node.attrs["axes"], operation=op.removeprefix("a"))
     elif op == "reshape" and left.shape == result.shape:
         value = left[axes]
     else:
@@ -74,7 +67,7 @@ def _bound(node, inputs, bounds):
         return prod(maximum) * depth
     if node.op == "sum":
         return maximum[0] * prod(inputs[0].shape[i] for i in node.attrs["axes"])
-    if node.op == "add":
+    if node.op in ("add", "sub"):
         return sum(maximum)
     if node.op == "mul":
         return prod(maximum)
@@ -88,6 +81,15 @@ def _lower(graph):
     widened = {}
     for i, node in enumerate(graph.nodes):
         try:
+            if node.dtype == "float32":
+                result = Tensor(f"v{i}", node.shape, node.dtype)
+                if node.op != "input":
+                    if node.op not in ("add", "sub", "mul") or any(values[x].dtype != node.dtype for x in node.inputs):
+                        raise ValueError("requires same-type FP32 pointwise operands")
+                    equations.append(_equation(node, tuple(values[x] for x in node.inputs), result))
+                    sites[result.name] = node
+                values[node.id] = result
+                continue
             if node.dtype not in {"int8", "int16", "int32", "int64"}:
                 raise ValueError("requires an explicit floating or packed numerical contract")
             limit = 1 << (int(node.dtype[3:]) - 1)
@@ -101,11 +103,13 @@ def _lower(graph):
                 widened[node.id] = source
                 continue
             else:
-                args = tuple(widened[x] if x in widened and node.op in ("matmul", "conv2d", "add", "mul", "sum")
+                args = tuple(widened[x] if x in widened and node.op in ("matmul", "conv2d", "add", "sub", "mul", "sum")
                              else values[x] for x in node.inputs)
                 eq = _equation(node, args, result)
                 bound = _bound(node, args, bounds)
-                if bound >= limit and node.op in ("matmul", "conv2d", "mul", "sum", "add"):
+                if eq.numerical_policy == "wrap":
+                    bound = limit  # Maximum magnitude after modular arithmetic.
+                elif bound >= limit and node.op in ("matmul", "conv2d", "mul", "sum", "add", "sub"):
                     raise ValueError("unproved signed intermediate or result range")
                 equations.append(eq)
                 bounds[result.name] = bound

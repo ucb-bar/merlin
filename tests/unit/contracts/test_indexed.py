@@ -78,8 +78,16 @@ def test_pointwise_permutation_and_reduction() -> None:
         assert Equation.from_record(eq.record()) == eq
     scalar = Equation(Tensor("total", (), "i16")[()], sum_over((m, n), x), "wrap")
     assert scalar.node().type.shape == ()
-    with pytest.raises(ValueError, match="positive-rank"):
-        scalar.descriptor("total", input_storages=("src",), output_storage="dst")
+    desc = scalar.descriptor("total", input_storages=("src",), output_storage="dst")
+    assert desc.ranks == (0,) and desc.index_maps[-1].apply((1, 3)) == ()
+    assert InstructionDescriptor.from_record(desc.record()).accepts(scalar.node(), scalar.input_nodes())
+    assert not desc.accepts(replace(scalar.node(), type=replace(scalar.node().type, shape=(1,))), scalar.input_nodes())
+    with pytest.raises(ValueError, match="scalar result"):
+        replace(desc, index_maps=())
+    with pytest.raises(ValueError, match="scalar result"):
+        replace(desc, index_maps=(desc.index_maps[0],) * 2)
+    with pytest.raises(ValueError, match="scalar result"):
+        replace(desc, shape_contract="equal")
 
 
 def test_invalid_domains_and_tampered_records_are_rejected() -> None:

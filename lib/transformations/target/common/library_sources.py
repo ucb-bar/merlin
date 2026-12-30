@@ -165,6 +165,7 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.contracts.hardware.facts",
     "merlin.contracts.hardware.partials",
     "merlin.contracts.hardware.traits",   # with isa.operands: a design's own description of its commands,
+    "merlin.contracts.index_map",         # affine access relations in the semantic model
     "merlin.contracts.views",             # shared record types used by instruction operands
     "merlin.contracts.isa.operands",      # from which the configuration passes build their adapter
     "merlin.compiler.target.common.transfers",

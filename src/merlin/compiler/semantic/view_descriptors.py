@@ -1,5 +1,4 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/semantic/view_descriptors.py
-"""Declared physical view contracts admitted by generated selection rules."""
+"""Reshapes, slices and concatenations that a target declares need no copy, with the storage layout that makes it true."""
 
 from __future__ import annotations
 
@@ -11,8 +10,6 @@ from typing import Any
 
 from merlin.compiler.semantic.instruction import AddressConstraint
 from merlin.compiler.semantic.model import IndexMap, KernelRequest, SemanticNode, TensorType
-
-# ---- view_descriptors --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

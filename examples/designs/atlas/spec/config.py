@@ -10,6 +10,7 @@ from merlin.contracts.hardware.geometry import Geometry, PhysicalStorage
 from merlin.contracts.hardware.images import ImageLayout, WordImage
 from merlin.contracts.hardware.storage import BankedMemory, KiB
 from merlin.contracts.isa.ports import WordPort
+from merlin.contracts.isa.rv32 import XLEN
 from merlin.contracts.views import Configuration, Record
 
 REVISION = "0079c0541111197741a231c002e3843fa6f545b2"
@@ -109,7 +110,7 @@ CONFIG = AtlasConfig()
 
 def configuration(cfg: AtlasConfig) -> Configuration:
     return cfg.geometry().export(
-        IMAGE.namespace, platform=asdict(PLATFORM), revision=REVISION, profile=PROFILE,
+        IMAGE.namespace, platform=asdict(PLATFORM), revision=REVISION, profile=PROFILE, xlen=XLEN,
         domains=dict(
             tile=TILE_WIDTHS,
             mreg_banks=Domain("microarchitectural", REGISTER_BANKS),

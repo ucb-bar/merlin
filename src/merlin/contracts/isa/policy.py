@@ -67,7 +67,7 @@ def validate(instructions: Iterable[Record]) -> None:
         if type(row.get("hw_ctrl", False)) is not bool:
             raise ValueError(f"isa.{row['id']}.hw_ctrl must be a boolean")
         for form in row.get("payloads") or [row]:
-            if form.get("availability") not in (None, "available", "disabled", "reserved"):
+            if form.get("availability", "available") not in ("available", "disabled", "reserved"):
                 raise ValueError(f"{row['id']}: unknown availability")
         if KEY not in row:
             continue
@@ -208,6 +208,7 @@ def control_summary(design: Design) -> Record:
     tagged = [row["id"] for row in instructions if row.get("hw_ctrl")]
     policies: dict[tuple[str, str], list[str]] = {}
     effects = {}
+    ports = {}
     unavailable = {}
     for row in instructions:
         if use := row.get(KEY):
@@ -215,6 +216,8 @@ def control_summary(design: Design) -> Record:
         forms = row.get("payloads") or [row]
         for form in forms:
             key = row["id"] if len(forms) == 1 else f"{row['id']}.{form['name']}"
+            if port := form.get("load_port"):
+                ports[key] = port
             if effect := form.get("issue_effect"):
                 effects[key] = effect
             if form.get("availability") in ("disabled", "reserved") or form.get("unavailable_drivers"):
@@ -222,6 +225,7 @@ def control_summary(design: Design) -> Record:
     return {
         "controllers": design.isa.get("controllers", {}),
         "issue_effects": effects,
+        "load_ports": ports,
         "hw_ctrl": tagged,
         "compiler_use": [{"policy": policy, "reason": reason, "commands": keys}
                          for (policy, reason), keys in policies.items()],

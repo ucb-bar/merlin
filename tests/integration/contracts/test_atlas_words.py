@@ -11,14 +11,14 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa import decode
-from merlin.contracts.machine import generate_machine
+from merlin.contracts.dialects.machine import generate_machine
 
 
 def test_handwritten_atlas(tmp_path):
     if not all(
         os.environ.get(key) for key in ("ATLAS_HAND_REPO", "ATLAS_EMIT", "MACHINE_OPT")
     ):
-        pytest.skip("requires pinned Atlas test sources and both built native tools")
+        pytest.skip("set ATLAS_HAND_REPO to an atlas-mlir checkout, ATLAS_EMIT to its atlas-emit and MACHINE_OPT to machine-opt built from the generated Atlas dialect")
     repo = Path(os.environ["ATLAS_HAND_REPO"])
     spec = importlib.util.spec_from_file_location(
         "atlas_cases", repo / "test/test_dialect.py"
@@ -78,8 +78,8 @@ def test_handwritten_atlas(tmp_path):
 
 def test_virtual_signature_against_handwritten():
     if not all(os.environ.get(key) for key in ("ATLAS_OPT", "TILE_OPT")):
-        pytest.skip("requires handwritten and generated native dialect verifiers")
-    # The donor represents a complete tile with an opaque type. The derived op
+        pytest.skip("set ATLAS_OPT to the atlas-opt of atlas-mlir and TILE_OPT to tile-opt built from the generated Atlas dialect")
+    # atlas-mlir represents a complete tile with an opaque type. The derived op
     # specializes its unit and expresses the same value using a ranked tensor.
     signatures = [
         (os.environ["ATLAS_OPT"], '"atlas.virtual_mxu_matmul"', '{unit = 0 : i32}',
@@ -101,8 +101,8 @@ def test_virtual_signature_against_handwritten():
 
 def test_virtual_execution_against_handwritten_oracle(tmp_path, monkeypatch):
     if not os.environ.get("ATLAS_HAND_REPO"):
-        pytest.skip("requires pinned exact-rational Atlas test oracle")
-    from merlin.contracts.tile_runner import run
+        pytest.skip("set ATLAS_HAND_REPO to an atlas-mlir checkout: its test/test_mxu_numerics.py is the exact-rational reference")
+    from merlin.contracts.dialects.tile_runner import run
 
     tests = Path(os.environ["ATLAS_HAND_REPO"]) / "test"
     monkeypatch.syspath_prepend(str(tests))

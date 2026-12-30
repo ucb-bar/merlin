@@ -1,11 +1,38 @@
 """Evaluate controller and storage equations from concrete commands or a symbolic lifting environment."""
 
+from typing import Protocol
+
 from .command_binding import HardwareLoop, Target
+from .launch_rows import reused_rows
+from .plane_history import PlaneHistory
 from .transitions import Controllers
+from .visits import Visits
 
 
-def remember(target: Target, latest: dict, relative_keys: set, name: str, fields: dict, relative: set) -> None:
+class Settings(Protocol):
+    @property
+    def banks(self) -> dict[str, str]: ...
+
+    @property
+    def partial_updates(self) -> dict[str, dict[str, tuple[str, frozenset[str]]]]: ...
+
+
+def remember(target: Settings, latest: dict, relative_keys: set, name: str, fields: dict, relative: set) -> None:
     """Keep a command's field values as the latest, and a banked form's also under its selector value."""
+    for flag, (prefix, updates) in target.partial_updates.get(name, {}).items():
+        if flag not in fields:
+            continue
+        value = fields[flag] if flag not in relative else None
+        if value != 0:
+            selector = target.banks.get(name + "." + prefix.rstrip("."))
+            fields = fields.copy()
+            for key in tuple(fields):
+                if key in updates or key.removeprefix(prefix) == selector:
+                    continue
+                if value is None or not key.startswith(prefix):
+                    fields[key] = None
+                else:
+                    del fields[key]
     keys = {f"{name}.{k}": k for k in fields}  # latest key -> field
     for prefix, selector in target.banks.items():
         command, _, form = prefix.partition(".")
@@ -45,6 +72,27 @@ def _inputs(hl: HardwareLoop, key: str) -> set[str]:
     return out
 
 
+def resolve_product(loop: dict, target: Target, env: dict, relative: set) -> None:
+    """Resolve the declared mode only for a proved sequence. This does not observe execution."""
+    modes = target.reductions.get(loop["command"])
+    if not modes:
+        return
+    values = [None if name in relative else env.get(name) for name in modes["fields"]]
+    product = loop["reduction"] = {"scope": modes["scope"], "values": values}
+    if "product_sequence" not in loop:
+        product["status"] = "unproved_sequence"
+    elif None in values:
+        product["status"] = "unknown_selector"
+    else:
+        case = next((case for case in modes["cases"] if case["values"] == values), None)
+        if case is None:
+            product["status"] = "unsupported_mode"
+        else:
+            product.update(status="selected", **case)
+            if case["readout"]:
+                product["scope"] = "product_and_readout"
+
+
 def loop_operation(hl: HardwareLoop, index: int, pc: int, seq, slot: int, bank: dict, env: dict, relative: set,
                     fields: dict, writes: dict | None, reads: dict | None) -> dict:
     """One launch of a hardware loop, built from the configuration its bank held."""
@@ -60,19 +108,36 @@ def loop_operation(hl: HardwareLoop, index: int, pc: int, seq, slot: int, bank: 
     def show(keys):
         return {k: None if k in unknown else env[k] for k in keys}
 
-    exact = 1 if hl.unrolls_when is None else hl.unrolls_when(env)
-    counts = {k: None if not exact or expr.names & relative else expr(env) for k, expr in hl.unrolls_to}
-    if hl.unrolls_to and not exact:
-        unknown["unrolls_to"] = f"{hl.unrolls_when.text} {'is unknown' if exact is None else 'does not hold'}"
+    guard = hl.unrolls_when
+    exact = 1 if guard is None else guard(env) if not guard.names & relative else None
+    visits = Visits.resolve(hl.visit_axes, env, relative) if hl.visit_axes else None
+    if hl.unrolls_to and guard is not None and not exact:
+        unknown["unrolls_to"] = f"{guard.text} {'is unknown' if exact is None else 'does not hold'}"
+    elif hl.visit_axes and visits is None:
+        unknown["unrolls_to"] = "unknown or invalid visit axis"
+        exact = None
+    counts = {}
+    for key, expr in hl.unrolls_to:
+        count = expr(env) if exact and not expr.names & relative else None
+        if exact and (count is None or count < 0):
+            unknown[f"unrolls_to.{key}"] = "unknown or negative issue count"
+            count = None
+        counts[key] = count
 
     order = {}
     if hl.product_order:
         setup, first, reuse = (counts[k] for k in hl.product_order)
-        if None not in (setup, first, reuse) and first > 0 and reuse >= 0 and setup == first + reuse and not reuse % first:
-            order["product_sequence"] = {"commands": list(hl.product_order), "groups": first, "uses": setup // first}
-        else:
-            unknown["product_sequence"] = "missing counts or nonuniform weight reuse"
+        if setup is not None and first and reuse is not None and setup == first + reuse:
+            if not hl.visit_axes and not reuse % first:
+                visits = Visits(((first, setup // first),))
+            if visits and (visits.groups, visits.products) == (first, setup):
+                order["product_sequence"] = visits.sequence(hl.product_order)
+        if not order:
+            unknown["product_sequence"] = "missing or inconsistent product visit counts"
 
+    if hl.local_rows:
+        projected = [use.evaluate(env, relative) for use in hl.local_rows]
+        order.update(local_rows=projected, reused_rows=reused_rows(projected))
     return {**order, "index": index, "command": hl.name, "pc": pc, "event": seq, "slot": slot,
             "configured_by": {c: bank["pcs"].get(c) for c in hl.configured_by}, "missing": missing,
             "shape": show(hl.shape), "addresses": show(hl.addresses), "strides": show(hl.strides),
@@ -90,6 +155,7 @@ class Execution:
         self.target = target
         self.controllers = Controllers(design.isa)
         self.latest = {}
+        self.planes = PlaneHistory(target.plane_program) if target.plane_program else None
         self.launches = 0
         self.opaque = False
 
@@ -139,6 +205,9 @@ class Execution:
         if loop:
             row["loop"] = loop_operation(loop, self.launches, pc, step, transition["slot"], bank, env, set(),
                                          transition["arguments"], write, read)
+            if "rotation" in transition:
+                row["loop"]["rotation"] = transition["rotation"]
+            resolve_product(row["loop"], target, env, set())
             self.launches += 1
             for prefix, condition in loop.overwrites:
                 if condition(env) != 0:
@@ -147,5 +216,9 @@ class Execution:
                             self.latest[k] = None
         elif transition and transition["action"] == "launch":
             row["unknown"] = "no execution equations for this launch"
+        if self.planes:
+            issued = self.planes.observe(name, step, env, set(), read, write, row.get("loop"))
+            if issued:
+                row["plane_write"] = issued
         remember(target, self.latest, set(), name, fields, set())
         return row

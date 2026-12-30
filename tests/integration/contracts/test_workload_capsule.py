@@ -6,7 +6,7 @@ import pytest
 from tests.assertions import raises
 
 from merlin.contracts import load_design
-from merlin.testgen.workload_capsule import workload_sections
+from merlin.testgen.workload.sections import workload_sections
 
 ROOT = Path(__file__).resolve().parents[3]
 

@@ -22,9 +22,6 @@ Semantics:
 
 Only the operations these programs use are implemented; any other raises, naming
 the operation. Nothing here names a target or a model.
-
-Derived from Merlin ``mlsys27/full-model-optimization`` e7df771e8,
-src/merlin/runtime/linalg_numpy.py and dispatch_runtime.py (``_eval_view``).
 """
 
 from __future__ import annotations
@@ -33,9 +30,13 @@ import math
 from collections import ChainMap, Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from xdsl.dialects.builtin import ModuleOp
+    from xdsl.ir import Dialect
 
 QUANTIZE = "quant_ext.quantize_per_tensor"
 
@@ -43,8 +44,6 @@ QUANTIZE = "quant_ext.quantize_per_tensor"
 class ReferenceError(RuntimeError):
     """An operation this interpreter cannot evaluate, named."""
 
-
-LinalgNumpyError = ReferenceError
 
 _DYN = -9223372036854775808  # xDSL's dynamic-extent sentinel
 
@@ -99,9 +98,6 @@ def storage_dtype(element: str):
     return _STORAGE[element]
 
 
-_compute_dtype = storage_dtype
-
-
 def _shape(t) -> tuple[int, ...]:
     get = getattr(t, "get_shape", None)
     return tuple(int(d) for d in get()) if get is not None else ()
@@ -119,6 +115,9 @@ def _signed(value, element: str) -> np.ndarray:
     """Signless integers read as signed. A true i1 is -1, and an i4 or i6 is sign-extended in its int8 storage."""
     value = np.asarray(value)
     if element not in ("i1", "i4", "i6"):
+        # Signless arguments may arrive as unsigned host buffers. The operation chooses the interpretation.
+        if value.dtype.kind == "u" and element in ("i8", "i16", "i32", "i64", "index"):
+            return value.astype(storage_dtype(element), copy=False)
         return value
     sign = 1 << (int(element[1:]) - 1)
     return ((value.astype(np.int8) & (2 * sign - 1)) ^ sign) - sign
@@ -186,7 +185,7 @@ def _cmpf(predicate: int, a, b):
         15: lambda: np.ones(np.broadcast(a, b).shape, np.bool_),
     }
     if predicate not in table:
-        raise LinalgNumpyError(f"arith.cmpf predicate {predicate} is not defined")
+        raise ReferenceError(f"arith.cmpf predicate {predicate} is not defined")
     return table[predicate]()
 
 
@@ -218,7 +217,7 @@ def _predicate(op) -> int:
     if attr is None:
         attr = op.attributes.get("predicate")
     if attr is None:
-        raise LinalgNumpyError(f"{op.name} has no predicate")
+        raise ReferenceError(f"{op.name} has no predicate")
     return int(attr.value.data)
 
 
@@ -241,21 +240,21 @@ def _constant(op):
             # xDSL's scalar unpack format also specifies signedness and byte order.
             # Copy into native storage so the array is writable.
             values = np.frombuffer(value.data.data, dtype=np.dtype(value.get_element_type().format)).astype(
-                _compute_dtype(element), copy=True
+                storage_dtype(element), copy=True
             )
         else:
             values = list(value.get_values()) if hasattr(value, "get_values") else None
         if values is None:
-            raise LinalgNumpyError(f"tensor constant {value} has no readable elements")
+            raise ReferenceError(f"tensor constant {value} has no readable elements")
         if len(values) == 1 and int(np.prod(shape, dtype=np.int64)) != 1:
-            array = np.full(shape, values[0], dtype=_compute_dtype(element))
+            array = np.full(shape, values[0], dtype=storage_dtype(element))
         else:
-            array = np.asarray(values, dtype=_compute_dtype(element)).reshape(shape)
+            array = np.asarray(values, dtype=storage_dtype(element)).reshape(shape)
         return _store(array, element)
     data = getattr(value, "value", None)
     raw = data.data if data is not None and hasattr(data, "data") else value
     if element in {"f32", "f16", "f64"} or element in _REDUCED_FLOATS:
-        return np.asarray(float(raw), dtype=_compute_dtype(element))[()]
+        return np.asarray(float(raw), dtype=storage_dtype(element))[()]
     return _wrap(int(raw), element)[()]
 
 
@@ -298,7 +297,7 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         return _constant(op)
     if name == "linalg.index":
         if index_of is None:
-            raise LinalgNumpyError("linalg.index outside a structured op")
+            raise ReferenceError("linalg.index outside a structured op")
         return index_of(int(op.properties["dim"].value.data))
     if name in ("arith.addf", "arith.subf", "arith.mulf", "arith.divf", "arith.maximumf", "arith.minimumf"):
         a, b = fl(args[0]), fl(args[1])
@@ -335,9 +334,9 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         # Integer arithmetic throughout: a float quotient loses the low bits of any operand past 2**53.
         a, b = (_signed(v, element).astype(np.int64) for v in args)
         if np.any(b == 0):
-            raise LinalgNumpyError(f"{name} by zero is undefined")
+            raise ReferenceError(f"{name} by zero is undefined")
         if name != "arith.remsi" and np.any((a == -1 << (_bits(element) - 1)) & (b == -1)):
-            raise LinalgNumpyError(f"{name} of the least value by -1 is undefined")
+            raise ReferenceError(f"{name} of the least value by -1 is undefined")
         with np.errstate(over="ignore"):
             floor = np.floor_divide(a, b)  # rounds toward -inf, as arith.floordivsi does
             quotient = floor + (((a - b * floor) != 0) & ((a < 0) != (b < 0)))  # round toward zero
@@ -346,20 +345,20 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
     if name in ("arith.divui", "arith.remui"):
         ua, ub = _unsigned(args[0], element), _unsigned(args[1], element)
         if np.any(ub == 0):
-            raise LinalgNumpyError(f"{name} by zero is undefined")
+            raise ReferenceError(f"{name} by zero is undefined")
         return _wrap(ua // ub if name == "arith.divui" else ua % ub, element)
     if name in ("arith.minui", "arith.maxui"):
         a, b = fl(args[0]), fl(args[1])
         ua, ub = _unsigned(a, element), _unsigned(b, element)
         keep_a = ua <= ub if name == "arith.minui" else ua >= ub
-        return np.where(keep_a, a, b).astype(_compute_dtype(element))
+        return np.where(keep_a, a, b).astype(storage_dtype(element))
     if name in ("arith.shrsi", "arith.shrui", "arith.shli"):
         # An amount outside [0, width) is poison in the IR, so it is refused rather
         # than given whatever value numpy's shift would produce.
         width = _bits(element)
         a, s = _signed(args[0], element), fl(args[1]).astype(np.int64)
         if np.any((s < 0) | (s >= width)):
-            raise LinalgNumpyError(f"{name} by an amount outside [0, {width}) is poison")
+            raise ReferenceError(f"{name} by an amount outside [0, {width}) is poison")
         a = _unsigned(a, element) if name == "arith.shrui" else a
         shift = np.left_shift if name == "arith.shli" else np.right_shift
         return _wrap(shift(a, s.astype(a.dtype)), element)
@@ -370,7 +369,11 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
     if name == "arith.cmpf":
         return _cmpf(_predicate(op), args[0], args[1])
     if name == "arith.select":
-        return np.where(fl(args[0]).astype(np.bool_), args[1], args[2])
+        yes, no = args[1], args[2]
+        if element in ("i8", "i16", "i32", "i64", "index"):
+            # Mixing uint64 and int64 in np.where promotes both to float64, losing low bits.
+            yes, no = _signed(yes, element), _signed(no, element)
+        return np.where(fl(args[0]).astype(np.bool_), yes, no)
     if name in ("arith.extsi", "arith.trunci", "arith.index_cast"):
         return _wrap(_signed(args[0], _elem(op.operands[0].type)), element)
     if name in ("arith.extui", "arith.index_castui"):
@@ -383,7 +386,7 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
     if name == "arith.fptosi":
         value = np.trunc(fl(args[0]))
         if element in ("i1", "i4", "i6") and not np.all(np.abs(value + 0.5) < 1 << (_bits(element) - 1)):
-            raise LinalgNumpyError(f"{name} of a value outside {element} is poison")
+            raise ReferenceError(f"{name} of a value outside {element} is poison")
         with np.errstate(all="ignore"):
             return _wrap(value.astype(np.int64), element)
     if name in ("arith.extf", "arith.truncf"):
@@ -395,7 +398,7 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         value = np.asarray(args[0], dtype=storage_dtype(source))
         if (value.dtype.itemsize != target_dtype.itemsize or source == "index" or element == "index"
                 or source == "i1" or element == "i1"):
-            raise LinalgNumpyError(f"unsupported scalar bitcast from {source} to {element}")
+            raise ReferenceError(f"unsupported scalar bitcast from {source} to {element}")
         if source in {"i4", "i6"}:
             value = _unsigned(value, source)
         return _cast_to(value.view(target_dtype), element)
@@ -405,8 +408,8 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
         value = _unsigned(args[0], element)
         # frexp gives the exact bit length for a 32-bit word, including powers of two.
         if int(element[1:]) <= 32:
-            return (int(element[1:]) - np.frexp(value)[1]).astype(_compute_dtype(element))
-        raise LinalgNumpyError(f"unsupported count-leading-zeros type {element}")
+            return (int(element[1:]) - np.frexp(value)[1]).astype(storage_dtype(element))
+        raise ReferenceError(f"unsupported count-leading-zeros type {element}")
     if name.startswith("math."):
         x = fl(args[0])
         with np.errstate(all="ignore"):
@@ -454,9 +457,9 @@ def _body_op(op, env: dict[int, Any], *, index_of: Callable[[int], np.ndarray] |
             elif name == "math.powf":
                 y = np.power(x, fl(args[1]))
             else:
-                raise LinalgNumpyError(f"no numpy evaluation for {name}")
+                raise ReferenceError(f"no numpy evaluation for {name}")
         return _cast_to(y, element)
-    raise LinalgNumpyError(f"no numpy evaluation for body op {name}")
+    raise ReferenceError(f"no numpy evaluation for body op {name}")
 
 
 # ------------------------------------------------------------------------------ structured ops
@@ -473,7 +476,12 @@ def _bind_extents(value_shape: Sequence[int], amap, extents: list[int | None]) -
 
 def _affine(expr, index_of: Callable[[int], np.ndarray]):
     """An affine expression over the iteration space, as a broadcastable integer array."""
-    from xdsl.ir.affine import AffineBinaryOpExpr, AffineBinaryOpKind, AffineConstantExpr, AffineDimExpr
+    from xdsl.ir.affine import (
+        AffineBinaryOpExpr,
+        AffineBinaryOpKind,
+        AffineConstantExpr,
+        AffineDimExpr,
+    )
 
     if isinstance(expr, AffineDimExpr):
         return index_of(int(expr.position))
@@ -492,7 +500,7 @@ def _affine(expr, index_of: Callable[[int], np.ndarray]):
             return -np.floor_divide(-lhs, rhs)
         if kind == AffineBinaryOpKind.Mod:
             return np.mod(lhs, rhs)
-    raise LinalgNumpyError(f"affine expression {expr} is not evaluated")
+    raise ReferenceError(f"affine expression {expr} is not evaluated")
 
 
 def _index_of(space: Sequence[int]) -> Callable[[int], np.ndarray]:
@@ -511,7 +519,7 @@ def _map_view(value: np.ndarray, amap, extents: list[int | None]) -> np.ndarray:
     array = np.asarray(value)
     if any(not isinstance(e, (AffineDimExpr, AffineConstantExpr)) for e in amap.results):
         if any(e is None for e in extents):
-            raise LinalgNumpyError(f"a gathering map {amap} reads dims no other operand bounds")
+            raise ReferenceError(f"a gathering map {amap} reads dims no other operand bounds")
         index = tuple(np.asarray(_inside(_affine(e, _index_of(extents)), size))
                       for e, size in zip(amap.results, array.shape, strict=True))
         return array[index] if index else array
@@ -521,7 +529,7 @@ def _map_view(value: np.ndarray, amap, extents: list[int | None]) -> np.ndarray:
         if isinstance(expr, AffineDimExpr):
             d = int(expr.position)
             if d in dims:
-                raise LinalgNumpyError("an indexing map that names one dim twice is not evaluated")
+                raise ReferenceError("an indexing map that names one dim twice is not evaluated")
             dims.append(d)
             size = array.shape[axis] if array.ndim else 1
             if extents[d] is None:
@@ -545,14 +553,14 @@ def _output_from_space(value: np.ndarray, amap, shape: Sequence[int]) -> np.ndar
     dims = [int(e.position) for e in amap.results if isinstance(e, AffineDimExpr)]
     fixed = [axis for axis, e in enumerate(amap.results) if not isinstance(e, AffineDimExpr)]
     if any(shape[axis] != 1 for axis in fixed):
-        raise LinalgNumpyError("an output map with a constant result needs an axis of extent one")
+        raise ReferenceError("an output map with a constant result needs an axis of extent one")
     array = np.asarray(value)
     keep = sorted(dims)
     # One axis per iteration dim; a dim the output does not name was reduced to extent one.
     dropped = tuple(d for d in range(array.ndim) if d not in keep)
     if dropped:
         if any(array.shape[d] != 1 for d in dropped):
-            raise LinalgNumpyError("an output map drops a dim that was not reduced")
+            raise ReferenceError("an output map drops a dim that was not reduced")
         array = np.squeeze(array, axis=dropped)
     order = [keep.index(d) for d in dims]
     array = np.transpose(array, order) if array.ndim > 1 else array
@@ -676,7 +684,7 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
     block = op.body.blocks[0]
     reduced = [d for d, kind in enumerate(iterators) if kind == "reduction"]
     if any(e is None for e in extents):
-        raise LinalgNumpyError(f"iteration extents {extents} are not all bound by an operand")
+        raise ReferenceError(f"iteration extents {extents} are not all bound by an operand")
     shapes = [_shape(v.type) for v in outputs]
 
     if reduced:
@@ -684,7 +692,7 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
         if (contraction is not None and len(outputs) == 1
                 and not _REDUCED_FLOATS.keys() & set(elements)
                 and all(isinstance(e, AffineDimExpr) for e in maps[-1].results)):
-            (li, lchain), (ri, rchain), product = contraction
+            (li, lchain), (ri, rchain), _ = contraction
             benv: dict[int, Any] = {}
             letters = _einsum_letters(n)
 
@@ -759,7 +767,7 @@ def _generic(op, env: dict[int, Any]) -> list[np.ndarray]:
         if any(body is s[0] for s in split):
             continue
         if any(_depends_on(r, acc_ids, block) for r in body.results):
-            raise LinalgNumpyError("a reduction body that reads its accumulator before combining is not evaluated")
+            raise ReferenceError("a reduction body that reads its accumulator before combining is not evaluated")
         _eval_body(body, body_env, index_of=index_of)
     results = []
     for (combiner, x), acc_view, amap, shape, element in zip(
@@ -784,7 +792,7 @@ def _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, e
     arg-min's value/index pair included), and bounded, because it is a loop in Python."""
     steps = int(np.prod([space[d] for d in reduced], dtype=np.int64))
     if steps > SEQUENTIAL_REDUCTION_LIMIT:
-        raise LinalgNumpyError(
+        raise ReferenceError(
             f"a source-ordered reduction runs {steps} steps, over the "
             f"{SEQUENTIAL_REDUCTION_LIMIT} this evaluator steps through"
         )
@@ -821,7 +829,7 @@ def _sequential_reduction(op, block, env, views, space, reduced, maps, shapes, e
 def _ordered_matmul(op, env):
     """Run the named operation's scalar region in K order, including the seed and each rounding.
 
-    Adapted from Graham Anderson's compiler-from-spec reference at 14cb00f0ff.
+    Adapted from the reference of ucb-bar/merlin at 14cb00f0ff (branch feat/compiler-from-spec).
     """
     from xdsl.ir.affine import AffineDimExpr, AffineMap
 
@@ -830,7 +838,7 @@ def _ordered_matmul(op, env):
     raw = [env[id(v)] for v in op.operands]
     (m, k), (depth, n), seed = map(np.shape, raw)
     if depth != k or seed != (m, n):
-        raise LinalgNumpyError("inconsistent matrix or seed shape")
+        raise ReferenceError("inconsistent matrix or seed shape")
     space = [m, n, k]
     views = [_map_view(_load(value, element), amap, space)
              for value, element, amap in zip(raw, elements, maps, strict=True)]
@@ -872,13 +880,13 @@ def evaluate_lanes(block, inputs: Sequence[np.ndarray]) -> list[np.ndarray]:
             identity = AffineMap.identity(len(op.iterator_types))
             if (any(i.data.value != "parallel" for i in op.iterator_types) or len(op.results) != 1
                     or maps[-1] != identity or any(m.results and m != identity for m in maps)):
-                raise LinalgNumpyError("a generic that is not pointwise")
+                raise ReferenceError("a generic that is not pointwise")
             lanes = {id(arg): env[id(value)] for arg, value in zip(op.body.block.args, op.inputs)}
             for inner in op.body.block.ops:
                 if inner.name == "linalg.yield":
                     env[id(op.results[0])] = lanes[id(inner.operands[0])]
                 elif not set(map(id, inner.operands)) <= lanes.keys():
-                    raise LinalgNumpyError("a body that reads its output or a value from outside")
+                    raise ReferenceError("a body that reads its output or a value from outside")
                 else:
                     _eval_body(inner, lanes)
         elif op.name == "tensor.splat":
@@ -888,8 +896,8 @@ def evaluate_lanes(block, inputs: Sequence[np.ndarray]) -> list[np.ndarray]:
         elif op.name == "func.return":
             return [np.broadcast_to(env[id(value)], np.shape(inputs[0])) for value in op.operands]
         elif op.name != "tensor.empty":
-            raise LinalgNumpyError(f"{op.name} is not pointwise")
-    raise LinalgNumpyError("the function returns nothing")
+            raise ReferenceError(f"{op.name} is not pointwise")
+    raise ReferenceError("the function returns nothing")
 
 
 def _reduce(op, env) -> list[np.ndarray]:
@@ -899,7 +907,7 @@ def _reduce(op, env) -> list[np.ndarray]:
     block = op.regions[0].blocks[0]
     split = _split_reduction(block, list(block.args[count:]))
     if split is None or any(x is not arg for (_c, x), arg in zip(split, block.args[:count], strict=True)):
-        raise LinalgNumpyError("a linalg.reduce whose body is not combiner(input, acc) is not evaluated")
+        raise ReferenceError("a linalg.reduce whose body is not combiner(input, acc) is not evaluated")
     if _ordered_float_reduction(split):
         return _ordered_reduce(op, env, dims)
     out = []
@@ -923,7 +931,7 @@ def _ordered_reduce(op, env, dims) -> list[np.ndarray]:
     shape = values[0].shape
     steps = math.prod(shape[dim] for dim in dims)
     if steps > SEQUENTIAL_REDUCTION_LIMIT:
-        raise LinalgNumpyError(
+        raise ReferenceError(
             f"a source-ordered reduction runs {steps} steps, over the "
             f"{SEQUENTIAL_REDUCTION_LIMIT} this evaluator steps through"
         )
@@ -948,13 +956,13 @@ def _scf_for(op, env, *, index_of=None, evaluate=None) -> list[Any]:
     operands = list(op.operands)
     bounds = [np.asarray(env[id(o)]) for o in operands[:3]]
     if any(bound.ndim for bound in bounds):
-        raise LinalgNumpyError("scf.for bounds must be invariant across the parallel linalg body")
+        raise ReferenceError("scf.for bounds must be invariant across the parallel linalg body")
     lower, upper, step = map(int, bounds)
     if step <= 0:
-        raise LinalgNumpyError("scf.for requires a positive step")
+        raise ReferenceError("scf.for requires a positive step")
     iterations = range(lower, upper, step)
     if len(iterations) > SEQUENTIAL_REDUCTION_LIMIT:
-        raise LinalgNumpyError(f"scf.for exceeds the {SEQUENTIAL_REDUCTION_LIMIT} iteration limit")
+        raise ReferenceError(f"scf.for exceeds the {SEQUENTIAL_REDUCTION_LIMIT} iteration limit")
     carried = [env[id(o)] for o in operands[3:]]
     block = op.regions[0].blocks[0]
     for i in iterations:
@@ -1086,7 +1094,7 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
         a, b, c = (env[id(o)] for o in op.operands)
         element = _elem(op.results[0].type)
         if "unsigned" in str(op.properties.get("cast")):
-            raise LinalgNumpyError("linalg.matmul with an unsigned cast is not evaluated")
+            raise ReferenceError("linalg.matmul with an unsigned cast is not evaluated")
         if maps is not None:
             identity = [str(m.data) for m in maps.data] == [
                 "(d0, d1, d2) -> (d0, d2)",
@@ -1094,9 +1102,9 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
                 "(d0, d1, d2) -> (d0, d1)",
             ]
             if not identity:
-                raise LinalgNumpyError(f"linalg.matmul with maps {[str(m.data) for m in maps.data]} is not evaluated")
+                raise ReferenceError(f"linalg.matmul with maps {[str(m.data) for m in maps.data]} is not evaluated")
         if element == "i1":
-            raise LinalgNumpyError("a matmul with an i1 result is not evaluated")
+            raise ReferenceError("a matmul with an i1 result is not evaluated")
         if any(_elem(v.type) in _REDUCED_FLOATS for v in op.operands):
             return _ordered_matmul(op, env)
         # An integer operand widens to the result's type before the product.
@@ -1118,7 +1126,7 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
     if name == "tensor.splat":
         element = _elem(op.results[0].type)
         value = env[id(op.operands[0])]
-        return [_contiguous(_store(np.full(_shape(op.results[0].type), value, _compute_dtype(element)), element))]
+        return [_contiguous(_store(np.full(_shape(op.results[0].type), value, storage_dtype(element)), element))]
     if name == "arith.constant":
         return [_constant(op)]
     if name == "tensor.empty":
@@ -1136,20 +1144,20 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
                       for o, extent in zip(op.operands[2:], destination.shape, strict=True))
         destination[index] = _store(np.asarray(scalar), element)
         return [destination]
-    if name.startswith("arith.") or name.startswith("math."):
+    if name.startswith(("arith.", "math.")):
         return [_body_op(op, env)]
     if name == "cf.assert":
         # The program's own runtime check: evaluated, never skipped, so a violated bound stops the oracle
         # exactly where the compiled program would trap.
         if not np.all(np.asarray(env[id(op.operands[0])]).astype(np.bool_)):
             message = op.properties.get("msg") or op.attributes.get("msg")
-            raise LinalgNumpyError(f"cf.assert failed: {getattr(message, 'data', message)}")
+            raise ReferenceError(f"cf.assert failed: {getattr(message, 'data', message)}")
         return []
     if name == "tensor.dim":
         source = np.asarray(env[id(op.operands[0])])
         axis = int(env[id(op.operands[1])])
         if not 0 <= axis < source.ndim:
-            raise LinalgNumpyError(f"tensor.dim index {axis} is outside rank {source.ndim}")
+            raise ReferenceError(f"tensor.dim index {axis} is outside rank {source.ndim}")
         return [np.int64(source.shape[axis])]
     if name in (
         "tensor.collapse_shape",
@@ -1165,7 +1173,7 @@ def evaluate_op(op, env: Mapping[int, Any], *, evaluate_branch=None) -> list[Any
         if name in ("tensor.cast",):
             return [env[id(op.operands[0])]]
         return [_view(op, env)]
-    raise LinalgNumpyError(f"no numpy evaluation for {name}")
+    raise ReferenceError(f"no numpy evaluation for {name}")
 
 
 # ------------------------------------------------------------------------------- tensor views
@@ -1345,7 +1353,7 @@ def _evaluate_block(block, arguments, observe, substitute, evaluate_bound, place
     raise ReferenceError("the function has no func.return")
 
 
-def parse(text: str, *, dialects=()):
+def parse(text: str, *, dialects: tuple[Dialect, ...] = ()) -> ModuleOp:
     """Parse with the evaluator's upstream context under the common xDSL lock."""
     from xdsl.context import Context
     from xdsl.dialects.arith import Arith

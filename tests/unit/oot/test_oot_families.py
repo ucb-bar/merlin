@@ -146,6 +146,9 @@ def test_layer_tier_counts_only_declared_readouts(monkeypatch):
     design = load_design(GEMMINI)
     sw = design.software
     sw["mappings"]["product"] = sw["mappings"].pop("matmul")
+    engines = sw["dataflow"]["engines"]
+    for unit, bindings in engines.items():
+        engines[unit] = ["product" if name == "matmul" else name for name in bindings]
     for case in design.application["matmuls"]:
         case["mapping"] = "product"
     bindings = sw["readout_bindings"].pop("matmul")

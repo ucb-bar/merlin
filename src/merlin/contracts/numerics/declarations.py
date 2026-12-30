@@ -7,7 +7,6 @@ from typing import TypeVar
 
 from ..formulas import Formula
 from ..views import Record
-from .arithmetic import floating
 
 Word = TypeVar("Word", int, Formula)
 
@@ -21,7 +20,10 @@ class BinaryFloat:
     bias: int
 
     def __post_init__(self) -> None:
-        if self.exponent_bits < 1 or self.fraction_bits < 0:
+        if not isinstance(self.name, str) or not self.name.strip() or type(self.bias) is not int:
+            raise ValueError("a floating-point layout requires a name and an integer bias")
+        if (type(self.exponent_bits) is not int or type(self.fraction_bits) is not int
+                or self.exponent_bits < 1 or self.fraction_bits < 0 or self.bits > 64):
             raise ValueError("invalid floating-point field widths")
 
     @property
@@ -34,7 +36,33 @@ class BinaryFloat:
         return f"E{self.exponent_bits}M{self.fraction_bits}"
 
     def record(self) -> Record:
-        return floating(self.name, self.bits)
+        return {"kind": "floating", "name": self.name, "bits": self.bits,
+                "binary": {"exponent_bits": self.exponent_bits, "fraction_bits": self.fraction_bits, "bias": self.bias}}
+
+    @classmethod
+    def from_record(cls, row: Record) -> BinaryFloat:
+        """Read an explicit layout. Never infer one from the name."""
+        if (not isinstance(row, dict) or row.get("kind") != "floating" or not isinstance(row.get("name"), str)
+                or type(row.get("bits")) is not int):
+            raise ValueError("expected a floating-point format")
+        if "binary" not in row:
+            raise ValueError("missing binary floating-point layout")
+        binary = row["binary"]
+        if not isinstance(binary, dict) or set(binary) != {"exponent_bits", "fraction_bits", "bias"}:
+            raise ValueError("invalid binary floating-point layout")
+        layout = cls(row["name"], **binary)
+        if layout.bits != row["bits"]:
+            raise ValueError("binary fields disagree with the declared storage width")
+        return layout
+
+    def matches(self, row: Record | BinaryFloat) -> bool:
+        """Compare bit layouts independently of display names. Policies still govern exceptional codes."""
+        try:
+            other = row if isinstance(row, BinaryFloat) else BinaryFloat.from_record(row)
+        except ValueError:
+            return False
+        return (self.exponent_bits, self.fraction_bits, self.bias) == (
+            other.exponent_bits, other.fraction_bits, other.bias)
 
     def exponent(self, word: Word) -> Word:
         """Encoded field, before bias correction or exceptional-value handling."""
@@ -54,6 +82,14 @@ class BinaryFloat:
             return kept
         sticky_or_odd = ((fraction & ((1 << (drop - 1)) - 1)) | (kept & 1)) != 0
         return kept + ((fraction >> (drop - 1)) & sticky_or_odd)
+
+
+# Layouts of the executable reference ABIs.
+E4M3 = BinaryFloat("fp8.e4m3.raw", 4, 3, 7)
+BF16 = BinaryFloat("bf16.raw", 8, 7, 127)
+E3M2 = BinaryFloat("e3m2", 3, 2, 3)
+E2M1 = BinaryFloat("e2m1", 2, 1, 1)
+STANDARD_FLOATS = {fmt.name: fmt for fmt in (E4M3, BF16, E3M2, E2M1, BinaryFloat("fp32.raw", 8, 23, 127))}
 
 
 @dataclass(frozen=True)

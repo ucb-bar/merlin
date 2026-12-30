@@ -1,0 +1,61 @@
+{
+  "public_format": "merlin.design",
+  "status": "Functional kernel replay uses the BME family decoder and reconstructed ABI. Deployed ea373800 revision unverified.",
+  "sources": {
+    "kodiak-mlir": {
+      "url": "https://github.com/ucb-bar/kodiak-mlir",
+      "revision": "927a733b9141c4fb734c095860c02027ef19ff11",
+      "sha256": {
+        "README.md": "50f069c88ad964436d500315d100fa534c29fb7a674fe1e12169042c412cd77b",
+        "contracts/overlay.yaml": "da3c082348736ad684de5b5eae8a5912384b5091491b59cc2dd4a53b4110d9e3",
+        "contracts/matrix_units.yaml": "cf7f6584d221a0edb10d6d622c20d210204991cf130de270c497dcabfe12b9d1",
+        "spike/opu_ext.cc": "c7427ced1205fd09dbc52e4cd94bb6d619d78fce109fba812c8cbfd9fff98e60",
+        "kernels/opu_tile_loop.c": "c32797e7eafe698f81f01dc2b12feab48db6ed717677ad04275597a7e786c4bd",
+        "src/kodiak/lower/opu_kernel.py": "a1bdd3fd1c3cd9d60db51707a745a5b664de9e4260df17d5582bc67e776c9430"
+      }
+    },
+    "saturn-vectors": {
+      "url": "https://github.com/ucb-ee194-tapeout/saturn-vectors",
+      "revision": "629592003b7df3917aeeb17813a8ed12b42145ba",
+      "sha256": {
+        "benchmarks/common/bme.h": "5aad9df38a40cdee7645183c13ad0ed97cc32f3da677a6c441f073fe87e278f4",
+        "src/main/scala/backend/OuterProductSequencer.scala": "ef7d325d2ac957878eba1d7fb37ac34a38e6b00603b5c0fc64b6a225834a28e0",
+        "src/main/scala/common/Consts.scala": "aa53425eec1492d5ac2514c9c132ff96df1d2e9f6ce897fc48dba95d9060a1fe",
+        "src/main/scala/common/Parameters.scala": "70e5881efdcf17473902fc57119fbfdb61e1e41ad2123e32585ed7386ad8a2e5",
+        "src/main/scala/exu/OuterProductUnit.scala": "7d782ff91e99653ff4c774edf2862bb02b65aa75f8c259454462404da4130a95",
+        "src/main/scala/insns/Instructions.scala": "b8b2c6e9c2a598cc64025eb58fcf85fb850622915ddb3c1fa783c323f24cc083"
+      },
+      "repository": "ucb-ee194-tapeout/saturn-vectors"
+    }
+  },
+  "reference_replay": {
+    "merlin": {
+      "revision": "c7beec8ad0fe95c2f4239a0727d8c6ff80de2f44",
+      "sha256": {
+        "examples/kodiak/SPECTFORMER_R5_SOURCE.md": "86d72101416e31968b3c89b6c4e493f9334a0735c6d17b0f070edb1675e6e18b",
+        "merlin/contract/hardware_pins.yaml": "a9436e5ef549fdcda11714467f18dc294025cabec6f80c7b3bc59a79fd599628",
+        "merlin/runtime/baremetal/spike/crt.S": "a437e507cdb0e02f11f2e4ae4e08cfbc83a41c4ccbec12c26574ff687da2ba46",
+        "merlin/runtime/baremetal/spike/link.ld": "cd14824290a6fa73f51160edc19353e3feb08d619cffa78fc41e8ef7685dd1ca",
+        "merlin/runtime/baremetal/spike/htif.c": "2f08e9fdd08f346026cbefb897b7496d862ad02ec26d753b065e71f9ff5337a4",
+        "merlin/runtime/baremetal/spike/htif.h": "b65661ffa2c7f5857b5d3513d05bf4078c809d3141e6c1bdb51d2680908d6f82",
+        "merlin/runtime/baremetal/spike/printf_min.c": "0fb576f9e21f0934f775e121e99886dd40ddfcd15d263a5babb660e230adfc67"
+      }
+    },
+    "kodiak-mlir": {
+      "revision": "927a733b9141c4fb734c095860c02027ef19ff11",
+      "sha256": {
+        "spike/selftest.c": "c3fbf3275961b41ccac0b51c01ad8aca6921420ac528be0c749977165bfcb7b5",
+        "spike/model.yaml": "181971da18d39f366d13b655a145d43f8899aa2262e652d0fa07b11f5b3ce71b",
+        "firesim/01-saturn-OPUConfigs.patch": "fa9e355f4879b3acc721ce79718a7ce06d792255a7794cf460496bfc54e15777"
+      }
+    },
+    "saturn-vectors": {
+      "revision": "629592003b7df3917aeeb17813a8ed12b42145ba",
+      "sha256": {
+        "src/main/scala/backend/Backend.scala": "fdd2209ca45f37124dd0169e36cd7c5fa8ce7777368d4f87f167ae2e5b5b5176",
+        "src/main/scala/backend/LoadSequencer.scala": "33f8d4d84ae86fbd739a8bda37761d625946fe4e78a4468ed7b6f408b48274a7",
+        "src/main/scala/backend/RegisterFile.scala": "ccdf5f555c7f5bbf36e28d56a781fda08bad7a22047d356ef68a5c1d840dacf5"
+      }
+    }
+  }
+}

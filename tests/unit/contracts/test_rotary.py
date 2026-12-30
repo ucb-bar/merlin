@@ -8,7 +8,7 @@ from merlin.contracts.applications import RotaryScaling, validate_workloads
 
 
 def test_rotary_bands_follow_the_declared_wavelengths():
-    import torch
+    torch = pytest.importorskip("torch")
 
     from merlin.testgen.workload.fixtures import decoder_application, rotary_frequencies, verify_decoder
 

@@ -20,6 +20,19 @@ def register(subparsers):
         study_readiness,
     )
 
+    system = subparsers.add_parser("system", help="inspect system profiles and check optional compiler roots")
+    system.add_argument("spec", type=Path)
+    system.add_argument("--profile")
+    system.add_argument("--qualify", action="store_true", help="replay declared component equations on CPU")
+    system.add_argument("--gateway-packets", type=Path, help="screen decoded [header, payload, ...] JSON arrays")
+    system.add_argument("--gateway-order", type=Path, help="check row reuse in one launch of --gateway-packets")
+    system.add_argument("--gateway-writes", type=Path, help="check posted row times against --gateway-packets")
+    system.add_argument("--warp-elf", type=Path, help="replay a linked warp entry with --warp-call")
+    system.add_argument("--warp-call", type=Path, help="JSON register, memory and entry state for --warp-elf")
+    system.add_argument("--handoff-mlir", type=Path, help="check collective handoffs across control flow in profiled MLIR")
+    system.add_argument("--oot", action="append", default=[], metavar="TARGET=PATH")
+    system.add_argument("--out", type=Path)
+    system.set_defaults(func=_checked(_system))
     references = subparsers.add_parser("import-numerics", help="check and cache pinned unary data by digest")
     references.add_argument("spec", type=Path)
     references.add_argument("directory", type=Path)
@@ -27,6 +40,7 @@ def register(subparsers):
     references.set_defaults(func=_checked(_import_numerics))
     lint = subparsers.add_parser("lint", help="check the structure of an authored design without executing it")
     lint.add_argument("spec", type=Path)
+    lint.add_argument("--all", action="store_true", help="check every */spec package under the given directory")
     lint.add_argument("--python", action="store_true", help="also run Ruff and mypy (requires merlin[spec])")
     lint.add_argument("--effects", action="store_true", help="load a trusted bundled design and check controller and DMA equations")
     lint.set_defaults(func=_checked(_lint))
@@ -74,7 +88,7 @@ def register(subparsers):
     dispatch = subparsers.add_parser("dispatch", help="enumerate dispatch partitions, boundaries and host operations")
     dispatch.add_argument("spec", type=Path)
     dispatch.add_argument("bundles", nargs="+", type=Path)
-    dispatch.add_argument("--execution", type=Path, action="append", default=[], help="trusted evaluator receipt")
+    dispatch.add_argument("--execution", type=Path, action="append", default=[], help="execution record written by the grader")
     dispatch.add_argument("--limit", type=int, default=256)
     dispatch.add_argument("--out", required=True, type=Path)
     dispatch.set_defaults(func=_checked(_dispatch))
@@ -121,7 +135,7 @@ def register(subparsers):
     match.add_argument("--checks", type=int, default=16384)
     match.add_argument("--milliseconds", type=int, default=1000)
     match.set_defaults(func=_checked(_match))
-    replay = subparsers.add_parser("qualify-dispatch", help="recheck paired compiler artifacts and counter receipts")
+    replay = subparsers.add_parser("qualify-dispatch", help="recheck a dispatch measurement: its compiled programs and counter readings")
     replay.add_argument("spec", type=Path)
     replay.add_argument("measurement", type=Path)
     replay.add_argument("--out", type=Path, required=True)
@@ -149,7 +163,7 @@ def register(subparsers):
     coverage.add_argument("spec", type=Path)
     coverage.add_argument("inventory", type=Path)
     coverage.add_argument("bundles", nargs="+", type=Path)
-    coverage.add_argument("--execution", type=Path, action="append", default=[], help="trusted evaluator receipt")
+    coverage.add_argument("--execution", type=Path, action="append", default=[], help="execution record written by the grader")
     coverage.set_defaults(func=_checked(_coverage))
     regress = subparsers.add_parser("regress", help="score pinned complete-session outputs")
     regress.add_argument("spec", type=Path)
@@ -422,22 +436,38 @@ def _support(args):
     satisfied = sum(o["status"] == "satisfied" for o in obligations)
     count = f"{satisfied}/{len(obligations)}" if obligations else "no applicable"
     print(f"{args.out / 'support.json'}: {count} signed product obligations")
+    direct = report.get("fused_equations", []) + report.get("stateful_equations", [])
+    for row in direct:
+        print(f"Direct equation {row['mapping']}: {row['status']}")
     floating = [m["virtual_tile"] for m in report["mappings"] if "virtual_tile" in m]
     if floating:
         print(f"{floating.count('sampled')}/{len(floating)} sampled virtual tiles matched independent CPU arithmetic")
+        sources = [r for r in report["cases"] if r.get("source") == "mixed_product"]
+        checks = sum(r["status"] == "checked" for r in sources)
+        differences = sum(r.get("tile_comparison", {}).get("verdict") == "counterexample" for r in sources)
+        print(f"{checks}/{len(sources)} floating source products checked, {differences} rounding counterexamples")
+        patches = [r for r in report["cases"] if r.get("source") == "mixed_window"]
+        matched = sum(r["status"] == "checked" for r in patches)
+        print(f"{matched}/{len(patches)} floating convolution layouts checked on CPU and MLIR")
     windows = [row for row in report["cases"] if "window" in row]
     if windows:
         exact = sum(bool(row.get("eager_exact")) for row in windows)
         placed = sum(bool(row.get("window_dispatches")) for row in windows)
-        print(f"{len(windows)} window probes, {exact} exact eager checks, {placed} checked placements")
+        if planes := [r["signed_planes"] for r in windows if "signed_planes" in r]:
+            print(f"{len(planes)} spatial references matched {sum(p['tiles'] for p in planes)} signed digit tiles "
+                  "with host recombination")
+        print(f"{len(windows)} signed window probes, {exact} exact eager checks, {placed} checked placements")
     indexed = [r for r in report["cases"] if r.get("source") == "indexed"]
     checked = sum(r["status"] == "checked" for r in indexed)
     if indexed:
         print(f"{checked}/{len(indexed)} indexed CPU and MLIR checks, device execution unverified")
     products_ok = satisfied == len(obligations) and all(m["status"] == "probed" for m in report["mappings"])
     if not products_ok and floating:
-        print("Operator-level coverage remains incomplete. See mixed.json for tile evidence.")
-    return 0 if (obligations or indexed) and products_ok and checked == len(indexed) else 1
+        print("Mapping coverage remains incomplete. See support.json for source and tile evidence.")
+    direct_ok = all(row["status"] in {"checked_cpu", "checked_mlir"} or (
+        row["status"] == "requires_live_rounding" and row.get("sampled_modes") == list(range(5))
+    ) for row in direct)
+    return 0 if (obligations or indexed or direct) and products_ok and checked == len(indexed) and direct_ok else 1
 
 
 def _capture(args):
@@ -548,19 +578,107 @@ def _editor(args):
     print(write_workspace(args.spec, args.output))
 
 
+def _system(args):
+    from merlin.oot.repository.systems import bind
+
+    from .authored import load_systems
+
+    definitions = []
+    profiles, hashes = load_systems(args.spec, components=definitions)
+    selected = [s for s in profiles if args.profile is None or s.name == args.profile]
+    if not selected or (args.oot and len(selected) != 1):
+        raise ValueError(f"select one --profile from {[s.name for s in profiles]}")
+    roots = {}
+    for item in args.oot:
+        target, _, path = item.partition("=")
+        if not target or target in roots or not path:
+            raise ValueError("expected a distinct --oot TARGET=PATH")
+        roots[target] = Path(path)
+    report = {"schema": "merlin.systems.v1", "sources": hashes, "systems": {
+        s.name: {**s.record(), "bindings": bind(s, roots)} for s in selected
+    }}
+    if args.qualify:
+        from merlin.testgen.qualification.systems import qualify_system
+
+        for profile in selected:
+            report["systems"][profile.name]["qualification"] = qualify_system(profile, definitions)
+    if args.gateway_order and not args.gateway_packets:
+        raise ValueError("--gateway-order requires --gateway-packets")
+    if args.gateway_writes and not args.gateway_packets:
+        raise ValueError("--gateway-writes requires --gateway-packets")
+    if args.gateway_packets:
+        from merlin.verification.mailbox import packet_bounds
+
+        if len(selected) != 1:
+            raise ValueError("select one --profile to check a gateway stream")
+        trace = None
+        if args.gateway_writes:
+            trace = json.loads(args.gateway_writes.read_bytes())
+            if not isinstance(trace, dict):
+                raise ValueError("expected a posted row trace object")
+        order = json.loads(args.gateway_order.read_bytes()) if args.gateway_order else None
+        if args.gateway_order and not isinstance(order, dict):
+            raise ValueError("expected a row order trace object")
+        report["gateway"] = packet_bounds(selected[0], definitions, json.loads(args.gateway_packets.read_bytes()),
+                                           write_trace=trace, order_trace=order)
+    if args.warp_elf or args.warp_call:
+        from merlin.verification.warp_program import replay
+
+        if len(selected) != 1 or not (args.warp_elf and args.warp_call):
+            raise ValueError("expected one system profile, --warp-elf and --warp-call")
+        report["warp_call"] = replay(selected[0], definitions, args.warp_elf, json.loads(args.warp_call.read_bytes()))
+    if args.handoff_mlir:
+        from merlin.verification.handoffs import check_collectives
+
+        if len(selected) != 1:
+            raise ValueError("select one --profile to check handoffs")
+        report["handoffs"] = check_collectives(selected[0], args.handoff_mlir.read_text())
+    text = json.dumps(report, indent=2, sort_keys=True)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with args.out.open("x") as output:
+            print(text, file=output)
+    else:
+        print(text)
+
+
 def _lint(args):
+    if not args.all:
+        return _lint_package(args.spec, args.python, args.effects)
+    roots = sorted(args.spec.glob("*/spec"))
+    if not roots:
+        raise ValueError(f"{args.spec}: no */spec packages")
+    failures = []
+    count = 0
+    for root in roots:
+        try:
+            _lint_package(root, args.python, args.effects)
+            count += len(list(root.glob("*.py")))
+        except (ValueError, OSError, NotImplementedError) as error:
+            failures.append(f"{root}: {error}")
+    if failures:
+        raise ValueError("\n".join(failures))
+    print(f"Checked {count} files across {len(roots)} packages")
+
+
+def _lint_package(spec: Path, python: bool, effects: bool) -> None:
     from .structure import check_structure
 
-    name = check_structure(args.spec)
-    if args.python:
+    name = check_structure(spec)
+    if python:
         from .lint import check_python
-        check_python(args.spec)
+        check_python(spec)
         print(f"{name}: Ruff and mypy passed")
-    if args.effects:
-        from .authored import _call_bundled, bundled
-        if not bundled(args.spec):
+    if effects:
+        from .authored import _call_bundled, bundled, load_systems
+        if (spec / "sys.py").is_file():
+            profiles, _ = load_systems(spec)
+            print(f"{name}: {len(profiles)} system profiles checked")
+            if not bundled(spec):
+                return
+        if not bundled(spec):
             raise ValueError("effect checks require a trusted bundled design")
-        _call_bundled(args.spec, "check_equations")
+        _call_bundled(spec, "check_equations")
         print(f"{name}: controller and DMA equations passed")
     print(f"{name}: authored views conform to the design layout")
 
@@ -595,6 +713,11 @@ def _inspect(args):
                       **details,
                       **({"control": control_summary(design)} if args.control else {}),
                       "memories": {name: design.memory(name) for name in design.software["memories"]},
+                      "transfers": design.software.get("transfers", {}),
+                      "elementwise_mappings": {
+                          name: design.numerics["elementwise"][mapping["semantics"]]["operations"]
+                          for name, mapping in design.software.get("elementwise_mappings", {}).items()
+                      },
                       **({"storage_resources": design.software["storage_resources"]}
                          if "storage_resources" in design.software else {}),
                       "mappings": list(design.software["mappings"]),

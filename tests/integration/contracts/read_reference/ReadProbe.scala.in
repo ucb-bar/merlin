@@ -1,0 +1,30 @@
+package probe
+
+import chisel3._
+import chisel3.util._
+
+class ReadProbe extends Module {
+  val vaddrBits = 40
+  val maxBytes = 64
+  val aligned_to = 1
+  val vaddr = IO(Input(UInt(vaddrBits.W)))
+  val bytesLeft = IO(Input(UInt(7.W)))
+  val start = IO(Output(Vec(2, UInt(vaddrBits.W))))
+  val size = IO(Output(Vec(2, UInt(7.W))))
+  val offset = IO(Output(Vec(2, UInt(6.W))))
+  val payload = IO(Output(Vec(2, UInt(7.W))))
+
+// include Util 108-110
+  for ((beatBytes, index) <- Seq(16, 64).zipWithIndex) {
+// include DMA 169-203
+    start(index) := read_vaddr
+    size(index) := read_packet.size
+    offset(index) := read_shift
+    payload(index) := read_bytes_read
+  }
+}
+
+object Emit extends App {
+  val fir = _root_.circt.stage.ChiselStage.emitCHIRRTL(new ReadProbe)
+  java.nio.file.Files.writeString(java.nio.file.Paths.get("ReadProbe.fir"), fir)
+}

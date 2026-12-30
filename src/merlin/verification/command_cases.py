@@ -11,11 +11,22 @@ import copy
 import random
 import struct
 from collections import Counter, deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from math import gcd, lcm
 
 from merlin.contracts.hardware.placement import RowLayout
-from merlin.contracts.isa.operands import commands, is_setting, pool_inputs, references, results, satisfy, tiles
+from merlin.contracts.isa.operands import (
+    commands,
+    is_setting,
+    pool_inputs,
+    references,
+    results,
+    satisfy,
+    tiles,
+)
+from merlin.contracts.isa.stream import read_conflict, stream_rules
+from merlin.contracts.numerics.declarations import BF16, E4M3
 from merlin.contracts.numerics.readout import rescale, scale_value
 from merlin.verification.command_stream import Abstained, Machine, Place, Refuted
 
@@ -132,12 +143,12 @@ class Memory(Machine):
         args = [self._words(src) if isinstance(src, Place) else src for src in sources]
         if block := case.get("block"):
             formats = self.numerics["formats"]
-            if (formats[sources[0].format].get("name") != "bf16.raw"
+            if (not BF16.matches(formats[sources[0].format])
                     or formats[case["writes"][0]["format"]]["bits"] != 8):
                 raise Abstained("unsupported block quantization formats")
             if op == "block_codes":
                 self.block_results = quantize_blocks(args[0], self.numerics["policy"], self.block_shape,
-                                                     block["elements"], block, self.codebook, self.number)
+                                                     block["elements"], block, self.codebook, self.number, driver=self.driver)
                 if mirror := block.get("mirror"):
                     values = self.block_results[1].tobytes()
                     self.planes.setdefault(mirror, {}).update({i: ("constant", x) for i, x in enumerate(values)})
@@ -161,6 +172,8 @@ class Draft:
 
     def __init__(self, isa, key, case):
         self.isa, self.key, self.case, self.values = isa, key, case, {(): {}}
+        self.extents: dict[tuple, int] = {}
+        self.axes: dict[tuple, tuple] = {}
         satisfy(case, self.values)
         for node in references(case if "block" in case else isa.forms[key]["cases"]):
             if node[0] == "last":
@@ -176,10 +189,9 @@ class Draft:
         if not isinstance(node, list):
             return
         op, *rest = node
-        if op == "last" and len(rest) == 3 and isinstance(rest[1], str):
-            rest[1] = self.values[()][rest[1]]
         if op in ("this", "last"):
-            self.values.setdefault(tuple(rest[:-1]) if op == "last" else (), {})[rest[-1]] = value
+            field = self._field(node)
+            self.values.setdefault(field[1:-1], {})[field[-1]] = value
         elif op == "low":
             self.assign(rest[0], value)
         elif op == "==":
@@ -200,9 +212,75 @@ class Draft:
         key = self.key if node[0] == "this" else self.isa.settings[node[1]]
         return min(most, self.isa.limits[key][node[-1]], self.most.get(node[-1], most))
 
+    def _field(self, node: list) -> tuple:
+        """Resolve a bank selector before identifying equal fields across operands."""
+        if node[0] == "last" and len(node) == 4 and isinstance(node[2], str):
+            return node[0], node[1], self.values[()][node[2]], node[3]
+        return tuple(node)
+
+    def product_axes(self) -> None:
+        """Choose a conforming (M, K) @ (K, N) -> (M, N) probe when both fields are explicit."""
+        lhs, rhs = self.case["reads"]
+        out, = self.case["writes"]
+        for a, b in ((lhs["rows"], out["rows"]), (lhs["columns"], rhs["rows"]),
+                     (rhs["columns"], out["columns"])):
+            if not all(isinstance(node, list) and node[0] in ("this", "last") for node in (a, b)):
+                continue  # A resident register product can have implicit or padded extents.
+            x, y = self._field(a), self._field(b)
+            left, right = self.axes.get(x, x), self.axes.get(y, y)
+            self.axes = {key: left if group == right else group for key, group in self.axes.items()}
+            self.axes[x] = self.axes[y] = left
+
+    def requested(self, node: object, extra, default: int) -> int:
+        """Apply a direct field override before reserving the physical rows it selects."""
+        if not isinstance(node, list) or node[0] not in ("this", "last"):
+            return default
+        _, *scope, field = self._field(node)
+        owner = self.owner(tuple(scope))
+        request = extra[1] if extra and extra[0] == owner else {}
+        return request.get(field, default)
+
+    def transposed(self, tile, extra) -> bool:
+        node = tile["transposed"]
+        if type(node) is bool:
+            return node
+        if not isinstance(node, list) or node[0] not in ("this", "last"):
+            raise Abstained("transpose mode is not a direct field")
+        _, *scope, field = self._field(node)
+        values = self.values.setdefault(tuple(scope), {})
+        return bool(values.setdefault(field, self.requested(node, extra, 0)))
+
+    def extent(self, node: object, proposed: int) -> int:
+        """Bind a shared command or setting field once, before reserving any dependent rows."""
+        if type(node) is int:
+            return node
+        if not isinstance(node, list) or node[0] not in ("this", "last"):
+            return proposed
+        key = self._field(node)
+        value = self.extents.setdefault(self.axes.get(key, key), proposed)
+        if value > self.limit(node, value):
+            raise Abstained("shared tile extent exceeds the operand range")
+        return value
+
+    def adds_to_destination(self) -> bool:
+        """A null (zero) source cannot witness addition into an existing destination."""
+        add = self.case["writes"][0]["accumulate"]
+        if isinstance(add, list) and add[0] == "this":
+            return bool(self.values[()].get(add[1]))
+        return bool(add)
+
     def place(self, tile, row):
         store = self.isa.stores[tile["memory"]]
         self.assign(tile["at"], row * store["unit"][1] // store["unit"][0])
+
+    def placement_filter(self, tile: dict) -> Callable[[int], bool] | None:
+        """Check physical read banks against already assigned source operands."""
+        rule = self.isa.stream.get(self.key.partition(".")[0], {})
+        at = tile["at"]
+        if not rule.get("read_pairs") or not isinstance(at, list) or at[0] != "this":
+            return None
+        unit, step = self.isa.stores[tile["memory"]]["unit"]
+        return lambda row: not read_conflict(rule, {**self.values[()], at[1]: row * step // unit})
 
     def commands(self, extra=None):
         """The settings, then the command. `extra` = (command, {field: value}) changes some of its fields."""
@@ -232,6 +310,7 @@ class Commands:
     def __init__(self, design):
         rows = {key: (name, own, form) for key, name, own, form in commands(design.isa) if form.get("cases")}
         words = {row["id"]: row for row in design.isa["instructions"]}
+        self.stream = stream_rules(design.isa)
         self.forms = {key: form for key, (_, _, form) in rows.items()}
         self.fixed = {key: words[key.partition(".")[0]].get("fixed", {}) for key in rows}
         self.fields = {key: own - set(self.fixed[key]) for key, (_, own, _) in rows.items()}
@@ -254,8 +333,10 @@ class Commands:
     def complete(self, key, values, extra=None):
         """Every field of a command: `values`, else what the first case that allows them needs, else zero."""
         form = self.forms[key]
-        filled = ({(): dict(values)} for _ in form["cases"])
-        found = next((v[()] for case, v in zip(form["cases"], filled) if satisfy(case, v)), values)
+        # Standalone commands cannot rely on a previously initialized bank.
+        cases = [case for case in form["cases"] if "updates" not in case]
+        filled = ({(): dict(values)} for _ in cases)
+        found = next((v[()] for case, v in zip(cases, filled) if satisfy(case, v)), values)
         row, selector = {**dict.fromkeys(self.fields[key], 0), **found}, form.get("selector")
         if selector:
             row[selector["field"]] = selector["value"]
@@ -298,11 +379,13 @@ class Commands:
 class Generator:
     def __init__(self, design, *, seed, inputs, input_at, output_at, output_size, driver=None):
         self.driver = driver
+        self.witness = False
         self.input_cursor = None
         self.design, self.isa, self.random = design, Commands(design), random.Random(seed)
         self.inputs, self.input_at, self.output = inputs, input_at, range(output_at, output_at + output_size)
+        nums = design.numerics
         self.float_probes = {stage["instruction"] for mapping in design.software.get("mappings", {}).values()
-                             if design.numerics["formats"][design.numerics["reductions"][mapping["reduction"]]["operand"]].get("name") == "fp8.e4m3.raw"
+                             if E4M3.matches(nums["formats"][nums["reductions"][mapping["reduction"]]["operand"]])
                              for stage in mapping["stages"] if stage["role"] in ("load_weights", "first_product", "next_product")}
         if self.float_probes:
             # A finite normal input pool for both E4M3 lanes and BF16 seeds. Keep random raw bytes for other probes.
@@ -327,7 +410,9 @@ class Generator:
                     except (Abstained, Refuted):
                         pass  # the spec says that these values are not described, or not allowed
 
-    def case(self, key, case=None, extra=None):
+    def case(self, key, case=None, extra=None, *, witness=False):
+        """Witness programs aim for fully observable results. Fuzzing also samples padded windows and no-ops."""
+        self.witness = witness
         self.steps, self.used, self.next_output, self.tested = [], {}, self.output.start, key
         case = case or self.random.choice(self.isa.forms[key]["cases"])
         self.readbacks = ()
@@ -425,6 +510,8 @@ class Generator:
         into = case["writes"][0]
         parallel = len(case["writes"]) > 1
         draft, local, shape, windows = Draft(self.isa, key, case), [], None, {}
+        if self.witness and case["op"] == "matmul":
+            draft.product_axes()
         transfers = case["reads"] if parallel else [*case["reads"], into]
         host = next((t for t in transfers if isinstance(t, dict) and t["memory"] == "host"), None)
         if parallel and host:
@@ -447,7 +534,7 @@ class Generator:
                 if loader := self.isa.loader(tile["memory"]):
                     self.program(*loader)
                 else:
-                    *span, shape = self.tile(draft, tile, host, out=host is into, **windows)
+                    *span, shape = self.tile(draft, tile, host, out=host is into, extra=extra, **windows)
                     local.append(span)
         if windows:
             shape = written, shape[1]
@@ -463,7 +550,7 @@ class Generator:
                 self.host(draft, destination, None, rows, columns, out=True)
                 outputs.append((start - self.output.start, self.next_output - self.output.start))
             elif destination is not host:
-                *span, shape = self.tile(draft, destination, host, out=False)
+                *span, shape = self.tile(draft, destination, host, out=False, extra=extra)
                 local.append(span)
                 outputs.append(span)
         if host:
@@ -553,7 +640,7 @@ class Generator:
         if not parts or remainder:
             raise Abstained("unknown register packing")
         count = store["registers"] * parts
-        first = self.free(memory, count, 0, alignment=parts)
+        first = self.free(memory, count, 0, alignment=parts, allowed=draft.placement_filter(tile))
         draft.place(tile, first)
         return first, count
 
@@ -561,10 +648,20 @@ class Generator:
         """Choose the smallest legal multi-group shape and observe both local codes and host scales."""
         draft = Draft(self.isa, key, case)
         block = case["block"]
-        m = lcm(block["row_step"], (block.get("tile") or 1) * block.get("packing", 1))
-        groups = block["multiple"] // gcd(block["multiple"], m)
+        from merlin.contracts.isa.access import RowBands
+
+        default = lcm(block["row_step"], (block.get("tile") or 1) * block.get("packing", 1))
+        m = draft.requested(block["rows"], extra, default)
+        if m <= 0 or m % block["row_step"] or m % block["packing"]:
+            raise Refuted("illegal block geometry")
+        beat = block.get("column_step", block["elements"]) // block["elements"]
+        groups = lcm(block["multiple"] // gcd(block["multiple"], m), beat)
         if block.get("tile") and groups == 1:
             groups = 2
+        n = draft.requested(block["columns"], extra, groups * block["elements"])
+        groups = n // block["elements"]
+        if n <= 0 or n % (block["elements"] * beat) or m * groups % block["multiple"]:
+            raise Refuted("illegal block geometry")
         if table := block.get("codebook"):
             draft.assign(table["base"], self.input_at)
             draft.assign(table["bits"], table["entry_width"])
@@ -572,7 +669,6 @@ class Generator:
             draft.assign(table["log_rows"], (m - 1).bit_length() - 1)
         if m * groups > block["limit"] or m > self.isa.mover["store"]["max_row_bytes"]:
             raise Abstained("no bounded scale tile fits")
-        n = groups * block["elements"]
         draft.assign(block["rows"], m)
         draft.assign(block["columns"], n)
         src = case["reads"][0]
@@ -580,7 +676,10 @@ class Generator:
         spans = []
         for tile in (src, codes):
             memory = tile["memory"]
-            rows = m * n // tile["columns"] // (block["packing"] if tile is codes else 1)
+            rows = m * n // tile["columns"]
+            if tile is codes:
+                # Initialize and read the reserved holes too, so stray writes are observable.
+                rows = RowBands(m // block["packing"], n // tile["columns"], block.get("tile") or 1).capacity
             first = self.free(memory, rows, 0)
             draft.place(tile, first)
             self.transfer(memory, first, rows, out=False)
@@ -612,7 +711,7 @@ class Generator:
             draft.assign(node, value)
         return {"pixels": image[0] * image[1], "bank": bank}, (out[0] - 1) * line + out[1]
 
-    def tile(self, draft, tile, host, *, out, pixels=None, bank=None):
+    def tile(self, draft, tile, host, *, out, pixels=None, bank=None, extra=None):
         """Choose where a local tile sits, or an image of so many ``pixels`` in one bank. Returns the rows around it and
         its shape."""
         memory = tile["memory"]
@@ -633,11 +732,17 @@ class Generator:
         if store["registers"]:
             rows, columns, touched = store["registers"], lanes // parts, store["registers"] * parts
         else:
-            stride = self.random.randint(1, 3) if isinstance(tile["stride"], list) else tile["stride"] or 1
-            block = rows + self.random.randint(0, 3) if isinstance(tile["block_stride"], list) else tile["block_stride"] or 1
+            if not pixels:
+                rows = draft.extent(tile["rows"], rows)
+            columns = draft.extent(tile["columns"], columns)
+            stride = (draft.extent(tile["stride"], draft.requested(tile["stride"], extra, self.random.randint(1, 3)))
+                      if isinstance(tile["stride"], list) else tile["stride"] or 1)
+            block = (draft.extent(tile["block_stride"], rows + self.random.randint(0, 3))
+                     if isinstance(tile["block_stride"], list) else tile["block_stride"] or 1)
             draft.assign(tile["stride"], stride)
             draft.assign(tile["block_stride"], block)
-            touched = (rows - 1) * stride + 1 + (columns * parts - 1) // lanes * block
+            physical = (columns, rows) if draft.transposed(tile, extra) else (rows, columns)
+            touched = (physical[0] - 1) * stride + 1 + (physical[1] * parts - 1) // lanes * block
         alignment = parts if store["registers"] else 1
         if not store["registers"] and not host and tile["rows"] is None and tile["columns"] is None:
             peers = [self.isa.stores[p["memory"]] for p in tiles({"cases": [draft.case]})
@@ -646,14 +751,14 @@ class Generator:
                 alignment = touched = rows = peers[0]["registers"]
                 columns = peers[0]["lanes"]
         guard = 0 if store["registers"] else GUARD
-        first = self.free(memory, touched, guard, bank, alignment=alignment)
+        first = self.free(memory, touched, guard, bank, alignment=alignment, allowed=draft.placement_filter(tile))
         draft.place(tile, first)
         draft.assign(tile["rows"], 1 if pixels else rows)
         draft.assign(tile["columns"], columns)
         draft.assign(tile["accumulate"], self.random.randint(0, 1))
         return memory, first - guard, touched + 2 * guard, (rows, columns)
 
-    def free(self, memory, rows, guard, bank=None, *, alignment=1):
+    def free(self, memory, rows, guard, bank=None, *, alignment=1, allowed=None):
         """The first of `rows` rows that this case has not used yet."""
         store = self.isa.stores[memory]
         unit = (store["registers"] or 1) * alignment
@@ -662,7 +767,7 @@ class Generator:
         for _ in range(100):
             first = -(-self.random.randint(guard, store["rows"] - rows - guard) // unit) * unit
             span = range(first - guard, first + rows + guard)
-            if bank and first % bank + rows > bank:
+            if (bank and first % bank + rows > bank) or (allowed and not allowed(first)):
                 continue
             if span.stop <= store["rows"] and all(span.stop <= u.start or u.stop <= span.start for u in self.used.get(memory, ())):
                 self.used.setdefault(memory, []).append(span)
@@ -670,9 +775,10 @@ class Generator:
         # A random miss is not a capacity proof. Check the remaining aligned holes.
         candidates = RowLayout(store["rows"], bank).starts(
             rows, live=self.used.get(memory, ()), alignment=unit, guard=guard)
-        first = next(candidates, None)
+        first = next((start for start in candidates if allowed is None or allowed(start)), None)
         if first is None:
-            raise Abstained(f"{memory} has no contiguous span of {rows} rows with alignment {unit}")
+            detail = " satisfying the read ports" if allowed else ""
+            raise Abstained(f"{memory} has no contiguous span of {rows} rows with alignment {unit}{detail}")
         self.used.setdefault(memory, []).append(range(first - guard, first + rows + guard))
         return first
 
@@ -697,8 +803,9 @@ class Generator:
         else:
             size = len(self.inputs) // 2 if self.float_probe else len(self.inputs)
             at = self.input_at + self.random.randint(0, (size - rows * stride) // align) * align
-            if null and tile["at"][-1] not in draft.values[()] and self.random.random() < 0.2:  # else the case needs an address
-                at = 0
+            if null and tile["at"][-1] not in draft.values[()] and self.random.random() < 0.2:
+                if not (self.witness and draft.case["op"] == "move" and draft.adds_to_destination()):
+                    at = 0
         draft.assign(tile["at"], at)
 
     def _initialize_register(self, memory, first, count):

@@ -25,8 +25,8 @@ def test_units_share_one_vocabulary(name, unit, stores, slots, product):
     assert product is None and found.loop or found.first_product.instruction is target.isa[product]
 
 
-def test_atlas_timing_matches_the_specir_trackers():
-    # Read from SpecIR's build(tile=32) at the same RTL revision.
+def test_atlas_timing_matches_the_upstream_design_trackers():
+    # Read from the upstream design description's build(tile=32) at the same RTL revision.
     timing = load_design(DESIGNS / "atlas/spec").software["timing"]
     fields = ("first_result_cycles", "last_result_cycles", "weight_read_cycles", "tracker_depth")
     assert {name: tuple(unit[field] for field in fields) for name, unit in timing["mappings"].items()} == {

@@ -62,3 +62,21 @@ def test_finite_operand_witness_follows_the_declared_domain(tmp_path, high, maxi
         a, b = data["lhs_fp8"], data["rhs_fp8"]
         assert any(((x & 0x78) == 0x78).any() for x in (a, b)) == (high == 15)
         finite_tile_certificate(floating_recipe(design, "mxu0_matmul"), a, b, data["result_bf16"])
+
+
+@pytest.mark.parametrize("high,last", [(14, 0x77), (15, 0x7e)])
+def test_raw_operand_domain(high, last):
+    from merlin.contracts.dialects.virtual import virtual_tile_signatures
+
+    design = load_design(ATLAS)
+    design.numerics["policy"]["internal_arithmetic"]["operand_domain"]["exponent_range"] = [1, high]
+    signatures = virtual_tile_signatures(design)
+    tile = signatures["mxu0_matmul"]
+    for code in range(256):
+        if (code & 127) <= last:
+            tile.check_finite_operand(bytes([code]))
+        else:
+            with raises(ValueError, contains="operand domain"):
+                tile.check_finite_operand(bytes([0, code]))
+    with raises(ValueError, contains="no proved"):
+        signatures["mxu1_matmul"].check_finite_operand(b"\0")

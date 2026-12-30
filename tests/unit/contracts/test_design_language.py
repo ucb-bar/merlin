@@ -13,7 +13,14 @@ from merlin.contracts.hardware.placement import RowLayout
 from merlin.contracts.hardware.schedule import Buffer, Issue, Resource, place
 from merlin.contracts.isa.command_binding import _spec_layout
 from merlin.contracts.isa.effect_memory import footprints
-from merlin.contracts.isa.equations import Address, Axes, Bytes, Controller, Rows, Transfer
+from merlin.contracts.isa.equations import (
+    Address,
+    Axes,
+    Bytes,
+    Controller,
+    Rows,
+    Transfer,
+)
 from merlin.contracts.lint import check_python
 from merlin.contracts.structure import ENTRY_POINTS, check_structure
 
@@ -24,8 +31,8 @@ ROOT = Path(__file__).parents[3]
 def independent(tmp_path):
     folder = tmp_path / "examples/designs/span/spec"
     folder.mkdir(parents=True)
-    guide = (ROOT / "docs/design-walkthrough.md").read_text()
-    for name, code in re.findall(r"### (\w+\.py)\n\n```python\n(.*?)```", guide, re.S):
+    guide = (ROOT / "docs/01-describe-a-design/example-design-with-one-transfer.md").read_text()
+    for name, code in re.findall(r"### (\w+\.py)\n\n```python\n(.*?)```", guide, re.DOTALL):
         (folder / name).write_text(code)
     assert check_structure(folder) == "Span"
     return folder
@@ -57,7 +64,13 @@ def test_field_typo_precedes_rtl_binding(independent):
 
 @pytest.mark.parametrize("folder", sorted((ROOT / "examples/designs").glob("*/spec")), ids=lambda p: p.parent.name)
 def test_design_equations_and_signatures(folder):
-    _call_bundled(folder, "check_equations")
+    from merlin.contracts.structure import system_only
+
+    if not system_only(folder):
+        _call_bundled(folder, "check_equations")
+    if (folder / "sys.py").exists():
+        systems, _ = _call_bundled(folder, "systems")
+        assert all(system.record()["compilers"]["roots"] for system in systems)
     for path in folder.glob("*.py"):
         for fn in ast.walk(ast.parse(path.read_text())):
             if isinstance(fn, ast.FunctionDef):
@@ -96,7 +109,7 @@ def test_joint_placement_and_issue_order():
     buffers = tuple(Buffer(n, "local", 4) for n in "abc")
     result = place(memories, units, [reads, work, done], buffers)
     assert result.bases == {"a": 0, "b": 4, "c": 0}
-    assert result.lifetimes["a"] == range(0, 5)
+    assert result.lifetimes["a"] == range(5)
     with pytest.raises(ValueError, match="busy"):
         place(memories, units, [reads, Issue("again", "send", 1, 1, 3)], buffers[:1])
     with pytest.raises(ValueError, match="completion"):
@@ -142,3 +155,30 @@ def test_editor_exports_fields_and_source_locations(tmp_path):
     assert "--effects" in json.loads(project.read_text())["tasks"]["tasks"][0]["args"]
     with pytest.raises(ValueError, match="outside"):
         write_workspace(root, root)
+
+
+def test_fixed_placements_match_search_and_do_not_spend_its_budget():
+    layout = RowLayout(24, bank_rows=8)
+    for live in ([], [range(1, 3), range(11, 17)], [range(8, 14), range(9, 11)]):
+        for count, alignment, guard in ((1, 4, 2), (4, 1, 0), (7, 2, 1), (9, 1, 0)):
+            options = {"live": live, "alignment": alignment, "guard": guard}
+            free = list(layout.starts(count, **options))
+            assert [r for base in range(-1, 26) for r in layout.starts(count, base=base, **options)] == free
+
+    # Repeated generations at a high address should require neither search nor recursion.
+    high = 1 << 32
+    fixed = [Buffer(str(i), "m", 16, base=high) for i in range(1500)]
+    phases = [Issue(str(i), "p", i, 1, i + 1, uses=(str(i),)) for i in range(len(fixed))]
+    result = place({"m": RowLayout(high + 16)}, [Resource("p")], phases, fixed, budget=1)
+    assert set(result.bases.values()) == {high} and len(result.bases) == len(fixed)
+
+
+def test_fixed_alias_reports_rows_and_completion_boundary():
+    memory = {"m": RowLayout(12)}
+    buffers = [Buffer("x", "m", 4, base=2, guard=1), Buffer("y", "m", 2, base=6)]
+    producer = Issue("load", "p", 2, 1, 5, uses=("x",))
+    overlap = Issue("next", "p", 4, 1, 6, uses=("y",))
+    with pytest.raises(ValueError, match=r"x and y overlap m rows \[6, 7\) at 4"):
+        place(memory, [Resource("p")], [overlap, producer], buffers)
+    after = Issue("next", "p", 5, 1, 6, uses=("y",))
+    assert place(memory, [Resource("p")], [producer, after], buffers).bases == {"x": 2, "y": 6}

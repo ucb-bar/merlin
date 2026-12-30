@@ -16,7 +16,7 @@ def array(dtype, name, rows):
     return f"static const {dtype} {name}[{len(rows)}][{len(rows[0])}] __attribute__((aligned(64))) = {{{values}}};\n"
 
 
-@pytest.mark.skipif(not os.getenv("MERLIN_TEST_MX_CHAIN"), reason="needs a pinned independent chain template")
+@pytest.mark.skipif(not os.getenv("MERLIN_TEST_MX_CHAIN"), reason="set MERLIN_TEST_MX_CHAIN to a gemmini-rocc-tests checkout with mx/templates/chain_vpu_spad_requant.c; also needs MERLIN_EXT_CHIPYARD and the spike-mx engine")
 def test_consume_resident_scales(tmp_path):
     root = Path(os.environ["MERLIN_TEST_MX_CHAIN"]).resolve()
     headers = Path(os.environ["MERLIN_EXT_CHIPYARD"]) / "generators/gemmini/software/gemmini-rocc-tests"
@@ -54,7 +54,7 @@ def test_consume_resident_scales(tmp_path):
         assert f"C1 codes 0, C1 scales 0, C2 codes 0, C2 scales {wrong} mismatches (0 clamped" in result.stdout
 
 
-@pytest.mark.skipif(not os.getenv("MERLIN_TEST_MX_CHAIN"), reason="needs a pinned independent product template")
+@pytest.mark.skipif(not os.getenv("MERLIN_TEST_MX_CHAIN"), reason="set MERLIN_TEST_MX_CHAIN to a gemmini-rocc-tests checkout with mx/templates/fp8_dramloop_nc.c; also needs MERLIN_EXT_CHIPYARD and the spike-mx engine")
 @pytest.mark.parametrize("launches,reverse", [(1, False), (2, False), (1, True)])
 def test_application_reduction(tmp_path, launches, reverse):
     import numpy as np
@@ -103,7 +103,7 @@ def test_application_reduction(tmp_path, launches, reverse):
         assert result.returncode == 0 and "PASSED (no mismatches)" in result.stdout, result.stdout + result.stderr
 
 
-@pytest.mark.skipif(not os.getenv("MERLIN_TEST_MX_CHAIN"), reason="needs pinned headers and timed simulator")
+@pytest.mark.skipif(not os.getenv("MERLIN_TEST_MX_CHAIN"), reason="set MERLIN_TEST_MX_CHAIN to a gemmini-rocc-tests checkout with the MX headers in mx/; also needs MERLIN_EXT_CHIPYARD and the spike-mx-timed engine")
 @pytest.mark.parametrize("activation,weight,resident", [(1, 1, 0), (0, 1, 1), (1, 0, 0), (0, 1, 0)])
 def test_managed_load_progress(tmp_path, activation, weight, resident):
     """A waiting configuration can deadlock even when the simulator exits successfully."""

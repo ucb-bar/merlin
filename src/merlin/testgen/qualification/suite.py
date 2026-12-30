@@ -209,8 +209,11 @@ def _exercise(design, name, entry, operation, folder, rng, backend, producer=Non
     return evidence
 
 
-def generate(design, out, *, seed=0, compiler=None, command_programs=False, target=None, engine=None):
+def generate(design, out, *, seed=0, compiler=None, command_programs=False, target=None, engine=None,
+             check_omissions=False, sims=None):
     """Produce one executable interface per mathematical operation and expose every gap."""
+    if check_omissions and not engine:
+        raise ValueError("checking omissions requires a simulator")
     out = Path(out)
     out.mkdir(parents=True)
     table = catalog(design)
@@ -285,10 +288,12 @@ def generate(design, out, *, seed=0, compiler=None, command_programs=False, targ
     if command_programs or engine:
         from merlin.testgen.qualification import streams
 
-        programs = streams.generate(design, out / "commands", seed=seed, engine=engine)
+        programs = streams.generate(design, out / "commands", seed=seed, engine=engine, sims=sims,
+                                    check_omissions=check_omissions)
     coverage = obligations.evaluate(design, table["forms"], words, controllers, predicates, target, programs)
     write_pretty_json(out / "obligations.json", coverage)
     missing = [key for key, row in coverage["forms"].items() if row["gaps"]]
+    absent = sorted({fact for row in coverage["forms"].values() for fact in row.get("missing_storage_facts", ())})
     examples = application.generate(design, out)
     for row in rows:
         if row["status"] == "blocked" and table["mappings"][row["mapping"]]["family"] == "product":
@@ -302,6 +307,7 @@ def generate(design, out, *, seed=0, compiler=None, command_programs=False, targ
               "compiler": backend.identity if backend else None, "compiler_refusal": refusal,
               "encodings": words, "guards": predicates, "padding": dict(padding), "controllers": controllers,
               "unresolved": unresolved, "missing_effects": missing,
+              "missing_storage_facts": absent,
               "obligations": coverage["totals"], "obligations_sha256": sha256_file(out / "obligations.json"),
               "applications": dict(Counter(row["status"] for row in examples)),
               "applications_sha256": sha256_file(out / "applications.json"),
@@ -311,6 +317,9 @@ def generate(design, out, *, seed=0, compiler=None, command_programs=False, targ
     if programs:
         result["commands"] = {"predictions": programs["predictions"], "execution": programs["execution"],
                               "sha256": sha256_file(out / "commands/streams.json")}
+        if check_omissions:
+            result["commands"]["omissions"] = programs["omissions"]
+            result["commands"]["stride_updates"] = programs["stride_updates"]
     write_pretty_json(out / "suite.json", result)
     return result
 
@@ -324,26 +333,39 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--commands", action="store_true", help="also check output predictions for ISA case programs")
     parser.add_argument("--engine", help="run observable command programs on this simulator")
+    parser.add_argument("--check-omissions", action="store_true", help="execute programs without each tested step")
     args = parser.parse_args()
+    if args.check_omissions and not args.engine:
+        parser.error("--check-omissions requires --engine")
     args.commands = args.commands or bool(args.engine)
     target = None
     if args.facts:
         from merlin.contracts.isa.command_binding import load_command_binding
         target = load_command_binding(Path(args.spec), args.facts)
     report = generate(load_design(args.spec), args.out, seed=args.seed, compiler=args.compiler,
-                      command_programs=args.commands, target=target, engine=args.engine)
+                      command_programs=args.commands, target=target, engine=args.engine,
+                      check_omissions=args.check_omissions, sims=Path(args.spec).parent / "sims")
     if args.commands:
         print(report["commands"]["predictions"], "ISA program predictions")
         if args.engine:
             print(report["commands"]["execution"], "simulator results")
+        if args.check_omissions:
+            print(report["commands"]["omissions"], "omission controls")
+            print(report["commands"]["stride_updates"], "partial stride updates")
     print(report["counts"], report["obligations"])
     print(report["applications"], "application reference cases")
     print(dict(Counter(row["status"] for row in report["guards"])), "ISA predicates")
     if args.compiler:
         print(dict(Counter(row.get("compiler_form", "blocked") for row in report["cases"])), "compiler forms")
     print(report["padding"], "padding bits", {k: v["status"] for k, v in report["controllers"].items()}, "controllers")
+    if report["missing_storage_facts"]:
+        print("Missing storage facts", ", ".join(report["missing_storage_facts"]))
+        print("Re-extract the selected hardware IR with this spec and check the register selectors.")
     print(sum(map(len, report["unresolved"].values())), "unresolved declarations")
     incomplete = args.commands and set(report["commands"]["predictions"]) != {"complete"}
+    if args.check_omissions and (set(report["commands"]["omissions"]) != {"matched"}
+                                 or set(report["commands"]["stride_updates"]) - {"matched"}):
+        return 1
     if report["padding"].get("unclassified") or any(r["status"] != "checked" for r in report["controllers"].values()):
         return 1
     return int(incomplete or bool(report["applications"].get("blocked"))

@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from merlin.contracts import load_design
-from merlin.contracts.quant_proof import quantization_evidence, quantization_certificate
+from merlin.contracts.numerics.proof import quantization_evidence, quantization_certificate
 
 ROOT = Path(__file__).resolve().parents[3]
 

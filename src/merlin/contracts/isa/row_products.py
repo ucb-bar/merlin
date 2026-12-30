@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cached_property
 
-from ..formulas import Formula, all_of, negate
+from ..formulas import Formula, all_of, any_of, negate
 from ..programming import (
     PRODUCT_INDEXING,
     MatrixCapability,
@@ -16,6 +16,7 @@ from ..programming import (
     Step,
 )
 from ..views import Record
+from .access import WindowCopies
 from .operands import Registers
 from .projections import load_context
 from .rocc import Form, InstructionCatalog
@@ -50,6 +51,30 @@ def _previous(reference: object, form: str) -> str:
         case ["last", str(owner), str(field)] if owner == form:
             return field
     raise ValueError(f"expected a persistent field from {form}")
+
+
+def _enabled(form: Form, settings: Fields) -> Formula:
+    """Translate the complete configuration cases from the ISA to physical field predicates."""
+    alternatives = []
+    for case in form.behavior["cases"]:
+        if case["op"] != "config" or "updates" in case:
+            continue
+        terms: list[Formula] = []
+        for test, truth in case["when"]:
+            match test:
+                case ["this", str(name)]:
+                    flag: Formula = getattr(settings, name)
+                case ["==", ["this", str(name)], int(expected)]:
+                    flag = getattr(settings, name) == expected
+                case _:
+                    raise ValueError(f"unsupported product setting predicate {test}")
+            terms.append(flag if truth else negate(flag))
+        if not terms:
+            return Formula.constant(1)
+        alternatives.append(terms[0] if len(terms) == 1 else all_of(*terms))
+    if not alternatives:
+        raise ValueError("expected a complete product setting")
+    return alternatives[0] if len(alternatives) == 1 else any_of(*alternatives)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -156,24 +181,27 @@ class PreloadedRows:
         physical = next((key for key, name in self.isa.aliases.items() if name == self.config), self.config)
         return f"{physical}.{form}"
 
-    def port(self, *, preload: str, mode: tuple[str, int], require_clear: tuple[str, ...]) -> ProductPort:
-        """A contiguous projection applies only to a full configuration with unit output pitch."""
+    def port(self, *, preload: str, mode: tuple[str, int] | None = None,
+             require_clear: tuple[str, ...] = ()) -> ProductPort:
+        """The ISA provides both row strides and the condition for reading the previous result."""
         setup = self._form(self.stages.setup)
         config = self._form(self.config, self.execute)
         settings = Fields(config.registers, scope=self._config_scope(config.name))
-        (dest,) = self.product["writes"]
-        unit = getattr(settings, _previous(dest["stride"], self.execute)) == 1
-        active = getattr(settings, mode[0]) == mode[1]
+        active = _enabled(config, settings) if mode is None else getattr(settings, mode[0]) == mode[1]
+        transpose = self.product["reads"][1].get("transposed")
+        orientation: Formula | None = None
+        if transpose:
+            orientation = Formula.constant(1) if transpose is True else getattr(settings, _previous(transpose, self.execute))
         current = getattr(Fields(setup.registers), self.destination_flag)
         prior = getattr(Fields(setup.registers, scope=self.stages.setup), self.destination_flag)
         return ProductPort(
             stages=self.stages,
             preload=preload,
-            preload_requires=all_of(active, unit, current),
+            transpose=orientation,
+            preload_requires=all_of(active, current),
             product_requires=all_of(
                 active,
                 *(negate(getattr(settings, key)) for key in require_clear),
-                unit,
                 prior,
             ),
         )
@@ -248,6 +276,9 @@ class ScaledRows(PreloadedRows):
         return Fields(form.registers, scope=self._config_scope(form.name))[self._readout[3]]
 
     def load_pitch(self, command: str) -> Formula:
+        return self.load_settings(command)[self._readout[3]]
+
+    def load_settings(self, command: str) -> Fields:
         """A controller samples the same bank as the corresponding explicit load."""
         config = self._form(self.config, self.load[1])
         bank = config.behavior.get("bank")
@@ -257,7 +288,7 @@ class ScaledRows(PreloadedRows):
         if form != config.name or field != self._readout[3]:
             raise ValueError("expected the shared host pitch in a load context")
         scope = f"{self._config_scope(config.name)}.{bank}{slot}"
-        return Fields(config.registers, scope=scope)[self._readout[3]]
+        return Fields(config.registers, scope=scope)
 
     def dma(
         self,
@@ -267,6 +298,7 @@ class ScaledRows(PreloadedRows):
         copy_fields: tuple[str, ...],
         broadcast_zero_stride: bool,
         zero_is_period: bool,
+        window: WindowCopies | None = None,
     ) -> BankedDMA:
         return BankedDMA(
             config=self.isa[self.config],
@@ -278,5 +310,5 @@ class ScaledRows(PreloadedRows):
             width=width,
             address_bits=address_bits,
             broadcast_zero_stride=broadcast_zero_stride,
-            zero_is_period=zero_is_period,
+            zero_is_period=zero_is_period, window=window,
         )

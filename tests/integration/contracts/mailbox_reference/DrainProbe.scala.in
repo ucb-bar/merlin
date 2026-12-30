@@ -1,0 +1,174 @@
+package probe
+
+import chisel3._
+import chisel3.util._
+import gemmini.DMACommandTracker
+
+// The adapter supplies the final 16-byte response and the arbitration
+// decisions. Only a single external bank and no other ROB users are present.
+class DrainProbe extends Module {
+  val alloc = IO(Input(Bool()))
+  val rows = IO(Input(UInt(7.W)))
+  val send = IO(Input(Bool()))
+  val grant = IO(Input(Bool()))
+  val admit = IO(Input(Bool()))
+  val sink = IO(Input(Bool()))
+  val marker = IO(Input(UInt(16.W)))
+  val accepted = IO(Output(Bool()))
+  val returned = IO(Output(Bool()))
+  val retired = IO(Output(Bool()))
+  val issued = IO(Output(Bool()))
+  val committed = IO(Output(Bool()))
+  val value = IO(Output(UInt(16.W)))
+  val queued = IO(Output(UInt(2.W)))
+  val busy = IO(Output(Bool()))
+  val loops = IO(Output(UInt(4.W)))
+
+  class Row extends Bundle {
+    val addr = UInt(11.W)
+    val data = UInt(128.W)
+    val mask = UInt(16.W)
+  }
+  object ext_mem { val write_req = Wire(Decoupled(new Row)) }
+  val aligned_to = 1
+  val w = 128
+  val mask_len = 16
+  object bank {
+    object io {
+      object write {
+        val ready = Wire(Bool())
+        val valid = send && ready
+        val addr = 0.U
+        val data = marker
+        val mask = "hffff".U
+      }
+    }
+// include Scratchpad 278-289
+  }
+  queued := bank.wq.io.count
+  accepted := bank.io.write.valid
+
+  // Bank interface, an elastic stage and the registered SRAM write port.
+  object w_node {
+    val a = Wire(Decoupled(new Row))
+    val d = Wire(Decoupled(Bool()))
+  }
+// include Controller 209-209 213-213 219-219
+  w_node.a.bits := ext_mem.write_req.bits
+  val link = Module(new Queue(new Row, 1, pipe = true))
+  link.io.enq.valid := w_node.a.valid && admit
+  link.io.enq.bits := w_node.a.bits
+  w_node.a.ready := link.io.enq.ready && admit
+  issued := w_node.a.fire
+  object port {
+    val wen = Wire(Bool())
+    val data = Wire(UInt(128.W))
+    val mask = Wire(UInt(16.W))
+  }
+  object wNode { val a = Wire(Decoupled(new Row)) }
+  wNode.a.valid := link.io.deq.valid && sink
+  wNode.a.bits := link.io.deq.bits
+  wNode.a.ready := true.B
+  link.io.deq.ready := sink
+  w_node.d.valid := RegNext(wNode.a.fire)
+  w_node.d.bits := true.B
+// include RadianceSharedMem 285-287
+  committed := port.wen
+  value := port.data(15, 0)
+
+  val cmd_tracker = Module(new DMACommandTracker(2, 1024, UInt(4.W)))
+  cmd_tracker.io.alloc.valid := alloc
+  cmd_tracker.io.alloc.bits.bytes_to_read := rows << 4
+  cmd_tracker.io.alloc.bits.tag := 0.U
+  val current = RegEnable(cmd_tracker.io.alloc.bits.cmd_id, cmd_tracker.io.alloc.fire())
+  when (alloc) { assert(cmd_tracker.io.alloc.ready) }
+  object load {
+    object io {
+      object dma { def read = this; object resp {
+        val valid = Wire(Bool())
+        def fire = valid
+        object bits { val bytesRead = 16.U; val cmd_id = current }
+      }}
+      object completed { val ready = grant; val valid = Wire(Bool()) }
+    }
+    object mvin_scale_pixel_repeater { object io { object resp {
+      def fire = bank.io.write.valid && bank.io.write.ready
+      object bits { val last = true.B }
+    }}}
+    val mvin_scale_acc_finished = false.B
+    val zero_writer_finished = false.B
+// include Scratchpad 726-726 735-735
+// include LoadController 121-124 129-129
+  }
+  returned := load.io.dma.resp.valid
+  retired := load.io.completed.valid && grant
+
+  // Separate store path with real allocation and response masks.
+  val put = IO(Input(Bool()))
+  val ack = IO(Input(Bool()))
+  val source = IO(Input(UInt(4.W)))
+  val outstanding = IO(Output(UInt(16.W)))
+  val direct = IO(Output(Bool()))
+  object writer {
+    val nXacts = 16
+    val state = 0.U
+    val s_idle = 0.U
+    object tl { object d { def fire = ack; object bits { val source = DrainProbe.this.source } } }
+    object io { val busy = Wire(Bool()) }
+    def module = this
+// include DMA 397-404 408-408
+    xactBusy_fire := put
+  }
+  outstanding := writer.xactBusy
+
+  // No pending stores, commands, loops, or functional units unless injected.
+  class Status(val busy: Bool) {
+    def module = this
+    def io = this
+    def valid = busy
+    val vpu_busy = false.B
+    def deq = this
+  }
+  val inactive = new Status(false.B)
+  val spad_writer = Some(inactive)
+  val reader = inactive
+  val write_issue_q, write_norm_q, write_scale_q, write_dispatch_q = inactive
+  val spad = new Status(Wire(Bool()))
+  def spadBusy(): Unit = {
+    val io = spad
+// include Scratchpad 761-762
+  }
+  spadBusy()
+  // For ordinary loads alone the live command tags stand in for ROB occupancy.
+  val reservation_station = new Status(cmd_tracker.io.busy)
+  val raw_cmd, unrolled_cmd, loop_cmd, conv_cmd = inactive
+  val loop_conv_unroller_busy, loop_matmul_unroller_busy = false.B
+  val scale_loader_busy, lut_loader_busy, vec_run = false.B
+  val sfout_outstanding = 0.U
+  val sr = Some(inactive)
+  val io = new Status(Wire(Bool()))
+// include Controller 1609-1610
+
+  // RegMapper callbacks sampled with externally supplied valid and unroll pulses.
+  val loopValid = IO(Input(Bool()))
+  val unrolled = IO(Input(Bool()))
+  object outer { object gemmini { object module {
+    val io = DrainProbe.this.io
+    object completion_io { val completed = Cat(false.B, unrolled) }
+  }}}
+  object cisc { val startsLoop = false.B }
+  object GemminiISA {
+// include GemminiISA 17-17
+  }
+  val regValid = loopValid
+  object regCommand { val funct = GemminiISA.LOOP_WS }
+// include GemminiTile 334-349
+  busy := gemminiBusyReg(true.B)._2
+  loops := gemminiRunningLoopsReg(true.B)._2
+  direct := writer.io.busy
+}
+
+object Emit extends App {
+  val fir = _root_.circt.stage.ChiselStage.emitCHIRRTL(new DrainProbe)
+  java.nio.file.Files.writeString(java.nio.file.Paths.get("DrainProbe.fir"), fir)
+}

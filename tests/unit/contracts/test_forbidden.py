@@ -9,8 +9,8 @@ import pytest
 from tests.assertions import raises
 
 from merlin.contracts import load_design
-from merlin.contracts.forbidden import ForbiddenInstruction, forbidden, instruction_uses, refuse, violations
-from merlin.contracts.machine import isa_digest, machine_files, operations
+from merlin.contracts.isa.policy import ForbiddenInstruction, forbidden, instruction_uses, refuse, violations
+from merlin.contracts.dialects.machine import isa_digest, machine_files, operations
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
 LOOPS = {"LOOP_WS", "LOOP_WS_CONFIG_BOUNDS", "LOOP_WS_CONFIG_ADDRS_AB", "LOOP_WS_CONFIG_ADDRS_DC",
@@ -78,8 +78,8 @@ def test_uses_say_where_each_instruction_is_named():
 
 
 def test_refusal_names_the_instruction_where_it_is_used_and_its_compiler_use():
-    policy = forbidden(with_use(design(), "LOOP_WS", {"policy": "forbidden", "reason": "legacy"}))
-    with raises(ForbiddenInstruction, contains="LOOP_WS at here is forbidden by isa.LOOP_WS.compiler_use: legacy"):
+    policy = forbidden(with_use(design(), "LOOP_WS", {"policy": "forbidden", "reason": "superseded"}))
+    with raises(ForbiddenInstruction, contains="LOOP_WS at here is forbidden by isa.LOOP_WS.compiler_use: superseded"):
         refuse(policy, {"LOOP_WS": ["here"], "MVIN": ["there"]}, "a test")
     assert violations(policy, ["MVIN", "PRELOAD"]) == []
     refuse(policy, ["MVIN"], "a test")
@@ -100,14 +100,14 @@ def test_an_invalid_compiler_use_is_refused_when_the_design_is_read(use, message
 
 def test_the_generated_machine_carries_the_policy_and_its_hash_covers_it():
     gemmini, mx = design(), design("mx_gemmini")
-    gemmini = with_use(gemmini, "LOOP_WS", {"policy": "forbidden", "reason": "legacy"})
-    mx = with_use(mx, "LOOP_WS", {"policy": "allowed", "reason": "legacy"})
+    gemmini = with_use(gemmini, "LOOP_WS", {"policy": "forbidden", "reason": "superseded"})
+    mx = with_use(mx, "LOOP_WS", {"policy": "allowed", "reason": "superseded"})
     ops = operations(gemmini)
     assert ops["loop_ws"]["compiler_use"]["policy"] == "forbidden" and "compiler_use" not in ops["mvin"]
     assert operations(mx)["loop_ws"]["compiler_use"]["policy"] == "allowed"
     files = machine_files(gemmini)
     assert 'let summary = "Forbidden to compilers by isa.LOOP_WS.compiler_use";' in files["dialect/isa/Machine.td"]
-    assert "Forbidden to compilers by isa.LOOP_WS.compiler_use: legacy" in files["dialect/isa/machine.py"]
+    assert "Forbidden to compilers by isa.LOOP_WS.compiler_use: superseded" in files["dialect/isa/machine.py"]
     assert "Forbidden to compilers" not in machine_files(mx)["dialect/isa/Machine.td"]
     assert isa_digest(with_use(gemmini, "LOOP_WS", {"policy": "allowed", "reason": "x"})) != isa_digest(gemmini)
 

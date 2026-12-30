@@ -1,0 +1,156 @@
+// SimX source ranges are included from the pinned Apache-2.0 checkout.
+#include "Vdual.h"
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+Vdual d;
+int cycle, notified, unlocked, lastwrite, open_at;
+void tick() {
+  d.service = cycle >= open_at ? 3 : 2;
+  d.clk = 0;
+  d.eval();
+  notified |= d.notified;
+  unlocked |= d.granted;
+  if (d.writeout)
+    lastwrite = cycle;
+  d.clk = 1;
+  d.eval();
+  d.clk = 0;
+  d.eval();
+  cycle++;
+}
+void send(int core, bool write) {
+  d.req = 1 << core;
+  d.write = write ? d.req : 0;
+  for (int i = 0; i < 200; i++) {
+    d.eval();
+    bool ok = d.accept;
+    tick();
+    if (ok) {
+      d.req = 0;
+      return;
+    }
+  }
+  abort();
+}
+uint32_t load() {
+  send(1, false);
+  for (int i = 0; i < 200; i++) {
+    if (d.responded == 2) {
+      uint32_t value = d.second;
+      tick();
+      return value;
+    }
+    tick();
+  }
+  abort();
+}
+uint32_t flags[2] = {0x0310000f, 0x0230000f};
+void fence(int c) {
+  d.instr = flags[c];
+  d.fence = 1 << c;
+  send(c, false);
+  d.fence = 0;
+  int ack = 0;
+  for (int i = 0; i < 5000; i++) {
+    ack |= (d.replies >> (4 * c)) & 15;
+    if ((d.done & (1 << c)) && ack == 15 && i > 10) {
+      tick();
+      return;
+    }
+    tick();
+  }
+  printf("fence timeout %d\n", c);
+  abort();
+}
+void run(int warm, int lag, int fences) {
+  cycle = 0;
+  open_at = 0;
+  d.reset = 1;
+  d.req = d.write = d.barrier = d.fence = 0;
+  d.service = 3;
+  tick();
+  tick();
+  tick();
+  d.reset = 0;
+  for (int i = 0; i < 512; i++)
+    tick();
+  if (warm) {
+    assert(load() == 0xdead0102u);
+    for (int i = 0; i < 30; i++)
+      tick();
+  }
+  cycle = notified = unlocked = 0;
+  lastwrite = -1;
+  open_at = lag;
+  send(0, true);
+  tick();
+  while (d.done != 3 && cycle < 128)
+    tick();
+  assert(d.done == 3);
+  int elig = cycle;
+  if (fences & 1)
+    fence(0);
+  tick();
+  tick();
+  d.barrier = 3;
+  tick();
+  d.barrier = 0;
+  while (unlocked != 3 && cycle < 2500)
+    tick();
+  assert(unlocked == 3 && notified == 3);
+  int grant = cycle;
+  if (fences & 2)
+    fence(1);
+  uint32_t observed = load();
+  printf("writer=%08x reader=%08x warm=%d lag=%d fences=%d elig=%d unlock=%d "
+         "write=%d backing=%08x read=%08x\n",
+         flags[0], flags[1], warm, lag, fences, elig, grant, lastwrite,
+         d.backing, observed);
+
+  open_at = 0;
+  for (int i = 0; i < 64; i++)
+    tick();
+  assert(d.backing == 0x1234beefu);
+}
+#define VX_FENCE_ACQ 1
+#define VX_FENCE_REL 2
+#define VX_FENCE_IO 8
+uint32_t simx(uint32_t code) {
+  const uint32_t funct3 = (code >> 12) & 7;
+// include decode 867-877
+  return fence_op;
+}
+int main(int argc, char **argv) {
+  assert(argc == 3);
+  int counts[16] = {};
+  for (int b = 0; b < 256; b++) {
+    d.instr = (b << 20) | 0xf;
+    d.eval();
+    assert(d.decoded == simx(d.instr));
+    counts[d.decoded]++;
+    printf("decode %08x %d\n", d.instr, d.decoded);
+  }
+  printf("decode 256 ACQ=%d REL=%d BOTH=%d IO=%d\n", counts[1], counts[2],
+         counts[3], counts[8]);
+
+  setbuf(stdout, NULL);
+  for (int warm : {0, 1})
+    for (int lag : {0, 900})
+      for (int fences = 0; fences < 4; fences++)
+        run(warm, lag, fences);
+  // Retest the complete matrix with the two words chosen by test generation.
+  flags[0] = std::strtoul(argv[1], nullptr, 0);
+  flags[1] = std::strtoul(argv[2], nullptr, 0);
+  for (int warm : {0, 1})
+    for (int lag : {0, 900})
+      for (int fences = 0; fences < 4; fences++)
+        run(warm, lag, fences);
+  flags[0] = flags[1] = 0x0ff0000f;
+  puts("vx_fence both controls");
+  run(1, 900, 3);
+  flags[0] = flags[1] = 0x0330000f;
+  puts("fence rw,rw both controls");
+  run(1, 900, 3);
+  d.final();
+}

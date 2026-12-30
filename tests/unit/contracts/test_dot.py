@@ -24,6 +24,12 @@ def test_dot_derives_bounds_and_preserves_rounding_boundaries():
     assert tree["scale"]["exponent"] == [-7, 7]
     assert tree["scale"]["sum"] == [-11, 7]
     assert tree["accumulation"]["overflow"] == "wrap_i20"
+    assert tree["accumulation"]["headroom_bits"] == 4
+    assert tree["accumulation"]["aligned_fraction_bits"] == 19
+    custom = dot.anchored_sum(instruction_k=6, wrap_bits=20, version=1, headroom_bits=2)
+    assert custom["accumulation"]["headroom_bits"] == 2
+    with pytest.raises(ValueError, match="headroom"):
+        dot.anchored_sum(instruction_k=6, wrap_bits=20, version=1, headroom_bits=20)
     assert tree["accumulation"]["continuation"] == "seed_previous_sum"
     assert tree["reduction_cadence"] == "per_instruction"
     step = dot.rounded_mac(flush_subnormals=True, signed_zero=False)

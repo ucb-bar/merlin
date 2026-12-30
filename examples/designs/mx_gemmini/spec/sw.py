@@ -4,21 +4,25 @@ from merlin.contracts.architecture import (
     Architecture, Compute, Execution, Interface, IssueSelectors, MatrixEngine, Option, Storage, StoreUpdates, Transfers, result,
 )
 from merlin.contracts.controllers import (
-    BlockConversion, BlockStream, Bytes, Controls, DualReadout, Equations, FilterSweep, FilterTile,
-    HostInterface, InterleavedRows, invalidates, LocalAddress, LoopInputs, PackedTable, Matmul,
-    PanelFormat, PanelRead, PitchedPlane, PlaneLoad, ProductStages, Raster, RasterProduct, requires,
-    ResidentProduct, Retained, RowBuffer, Rows, RowStore, ScalarPort, Sequencer, Sideband, SpatialTile, Stage,
+    BlockConversion, BlockDrain, BlockStream, Bytes, Controls, DualReadout, Equations, FilterSweep, FilterTile,
+    HostInterface, InterleavedRows, invalidates, LoopInputs, PackedTable, Matmul,
+    PanelFormat, PanelRead, PitchedPlane, PlaneLayout, PlaneLoad, PlaneMirror, ProductStages, Raster, RasterProduct,
+    requires,
+    ResidentProduct, Retained, RowBuffer, Rows, RowStore, RowUse, ScalarPort, Sequencer, Sideband, SpatialTile, Stage,
     ScalePlane, TableLoad, TileLoad,
 )
+from merlin.contracts.dataflow import Dataflow, dataflow
 from merlin.contracts.formulas import UNKNOWN, Formula, Symbols, all_of, any_of, bits, implies, maximum, negate
-from merlin.contracts.programming import MatrixOperands, Memory, Mover, TransferLimit
+from merlin.contracts.hardware.families import Matrix
+from merlin.contracts.hardware.read_packets import GreedyReads
+from merlin.contracts.programming import MatrixOperands, Memory, Mover
 from merlin.contracts.views import Record
 
 from . import config, nums
-from .config import DMA_ALIGNED_TO, DMA_MAX_BYTES, SCALE_BLOCK, SCALE_WORD_BYTES, MxGemminiConfig
+from .config import HOST_DMA, SCALE_BLOCK, SCALE_WORD_BYTES, MxGemminiConfig
 from .isa import MxGemminiISA
 from .isa_encoding import FULL_PRECISION, LUT_GROUP_BITS, SKIP, MxGemminiEncoding
-from .nums import BF16, FP6_LUT, FP8_SINGLE, FP32, Packing, SCALAR_VPU_ARITHMETIC, SELECTED
+from .nums import BF16, FP6_LUT, FP8_SINGLE, FP32, Packing, SCALAR_VPU_ARITHMETIC
 
 
 PRODUCT = ProductStages("PRELOAD_CMD", "COMPUTE_AND_FLIP_CMD", "COMPUTE_AND_STAY_CMD")
@@ -39,11 +43,6 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
         accumulator = Memory.view("accumulator", cfg.accumulator, format="bf16", bits=BF16.bits)
         return Storage((scratchpad, accumulator), managed={"scale_memory": config.SCALE_MEMORY})
 
-    def transfers(self) -> Transfers:
-        # The reservation station compares local rows only. Overlapping host bytes require a fence.
-        limit = TransferLimit(DMA_MAX_BYTES, DMA_ALIGNED_TO, DMA_ALIGNED_TO)
-        return Transfers((Mover("dma", limit, limit, unordered=("load", "store")),))
-
     def compute(self) -> Compute:
         isa, dim = self.isa, self.cfg.dim
         array = MatrixEngine(
@@ -61,6 +60,15 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
                        state={"load_activation_codebooks": isa["MX_LOAD_LUT"]},
                        settings=isa.matrix.settings("bind_weight_codebooks")),
         ))
+
+    def dataflow(self) -> Dataflow:
+        return dataflow(Matrix().engine("array", *self.engines.matrix))
+
+    def transfers(self) -> Transfers:
+        # The reservation station compares local rows only. Overlapping host bytes require a fence.
+        dma = Mover.symmetric("dma", HOST_DMA, unordered=("load", "store"),
+                              read_packets=GreedyReads.from_dma(HOST_DMA))
+        return Transfers((dma,))
 
     def execution(self) -> Execution:
         step = self.isa.step
@@ -81,13 +89,15 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
         return BlockStream(
             bus=self.host(), host=config.HOST, image=config.IMAGE,
             other_controllers=(ConvolutionLoop,), vector=self.vector(),
-            local=LocalAddress(row="_row", select="_is_accumulator", garbage="_garbage"),
+            local=self.isa.local,
             memories={"scratchpad": self.cfg.scratchpad.rtl, "accumulator": self.cfg.accumulator.rtl},
             conversion=BlockConversion(
+                drain=BlockDrain(read_slots=8, delay=3),
                 instruction=self.isa["SPAD_REQUANT"], group=sw.scale_block,
                 width=sw.mesh_dim, input_bytes=size.bf16, tiled="tiled", resident="resident",
             ),
             product=ResidentProduct(
+                planes=MatrixLoop.resident,
                 controller=MatrixLoop, settings=("local", "bounds"), when=direct,
                 accumulate="accumulate", destination="c_spad_row", advance="inc_acc_address", tiled="reuse_tiled",
                 format=FP8_SINGLE, scale=nums.E8M0_SCALE, dma_alignment=config.SCALE_DMA_BYTES,
@@ -98,9 +108,6 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
             ),
             profile="mx.e4m3_spad.v1", limits=config.MODEL_LIMITS, sources=config.EFFECT_SOURCES,
         )
-
-    def configuration_inputs(self) -> Record:
-        return {"native_projection": config.loop_resources(self.cfg, SELECTED.elements_per_byte)}
 
     def profile(self, profile: Record) -> Option:
         selected = config.select_vpu(self.cfg, profile)
@@ -142,9 +149,9 @@ class MxGemminiSoftware(Architecture[MxGemminiConfig, MxGemminiISA]):
                 "out_format", c_stride=1, lut=0, alt_format=0, weight_alt_xor=0,
                 a_format=0, b_format=0, transpose_a=0, transpose_b=0,
             ),
-            controls=Controls(reset=isa["FLUSH"], wait=isa["QUEUE_FREE"],
+            controls=Controls(reset=isa["FLUSH"],
                               settings=(isa["MX_SCALE_FMT"], isa["MX_LUT_DISABLE"]),
-                              other=(isa["CLKGATE_EN"], isa["COUNTER_OP"])),
+                              other=(isa["CLKGATE_EN"], isa["COUNTER_OP"], isa["QUEUE_FREE"])),
             loads=(
                 tile,
                 PlaneLoad(isa["MX_LOAD_SCALES"], "E8M0 scale DMA", direct=("i", "j", "k", "resident")),
@@ -165,7 +172,7 @@ load, store, scales = v.CONFIG_CMD.load, v.CONFIG_CMD.store, v.CONFIG_SCALE_MEM
 TABLES = PackedTable(entries=FP6_LUT.codebook_entries, beat_bytes=SCALE_WORD_BYTES, count_bits=7, null_disables=True)
 FULL_TABLES = TABLES.buffer(tables=v.config.CODEBOOK_TABLES, entry_bits=FP6_LUT.operand.bits)
 HALF_TABLES = TABLES.buffer(tables=v.config.CODEBOOKS_PER_HALF, entry_bits=FP6_LUT.operand.bits)
-GEOMETRY = Equations(DIM=dim, dma_bytes=Formula.constant(DMA_MAX_BYTES),
+GEOMETRY = Equations(DIM=dim, dma_bytes=Formula.constant(HOST_DMA.max_bytes),
                      addr_bits=Formula.constant(config.ADDRESS_BITS), acc_bytes=v.config.ACCUMULATOR_ROW_BYTES // D)
 BLOCKS = Equations(block_len=maximum(v.dma_bytes // (D * size.operand), 1),
                    block_len_acc=maximum(v.dma_bytes // (D * v.acc_bytes), 1))
@@ -204,6 +211,23 @@ class MatrixLoop(Sequencer):
     overwrites = invalidates((v.CONFIG_SCALE_MEM, all_of(v.executes, v.scale_managed)),
                              (v.CONFIG_CMD.norm, all_of(v.stores_C, v.layernorm)))
 
+    # Resident panels occupy one row per mesh lane. Each packed axis doubles the BF16 output.
+    bounds = v.LOOP_WS_CONFIG_BOUNDS
+    local_product = all_of(*active, v.spad_only, v.skip_A, v.skip_B, v.skip_D, v.executes,
+                           bounds.pad_i == 0, bounds.pad_j == 0, bounds.pad_k == 0)
+    full_groups = all_of(D == 16, v.fmt_a == v.fmt_w, negate(v.alt), negate(v.alt_w), negate(v.uselut),
+                         v.A_lut == 0, v.B_lut == 0, negate(v.reuse_tiled), negate(v.layernorm),
+                         any_of(v.fmt_w == nums.FP4_QUAD.config_code,
+                                all_of(v.fmt_w == FP8_SINGLE.config_code, v.I % v.T == 0, v.J % 4 == 0)))
+    rhs = domain.rows("rhs")
+    result = domain.rows("out", per_tile=D * size.bf16 * (1 + v.narrow_act) * (1 + v.narrow_type))
+    local_rows = (
+        RowUse("lhs", "read", LOCAL.backing, Rows(v.A_spad), domain.rows("lhs"), visits=v.J, requires=local_product),
+        RowUse("rhs", "read", LOCAL.backing, Rows(v.B_spad_end - rhs.value), rhs, visits=1, requires=local_product),
+        RowUse("out", "write", LOCAL.backing, Rows(v.c_spad_row), result, visits=1, when=v.stores_spad,
+               requires=all_of(local_product, full_groups, v.bf16, negate(v.full_c))),
+    )
+
     def inputs(self) -> LoopInputs:
         r = self.registers
         b, ab, dc = r.bounds, r.operand_strides, r.result_stride
@@ -236,6 +260,23 @@ class MatrixLoop(Sequencer):
         scale_base=(1 - managed) * scales.dram,
         scale_tiles_i=managed * scale_config["i"].truncate(v.I) + (1 - managed) * scales.i,
         scale_tiles_j=managed * scale_config["j"].truncate(v.J) + (1 - managed) * scales.j,
+    )
+
+    # Explicit writes use the live operand widths. A managed load carries
+    # its own layout and may replace both banks during the launch.
+    resident = PlaneLayout(
+        formats=FORMATS, tags=(v.act_quad, v.weight_quad), reset=(0, 0),
+        sizes=(v.scale_rows * v.A_scale_row, v.scale_rows * v.B_scale_row),
+        when=all_of(*active, v.executes, negate(v.scale_managed), v.B_scale == 0,
+                    v.A_lut == 0, v.B_lut == 0, negate(v.uselut), v.K % v.T == 0,
+                    v.scale_rows == blocks.complete, v.I == scales.i, v.J == scales.j, v.K == scales.k,
+                    v.pad_I == 0, v.pad_J == 0, v.pad_K == 0),
+        preserves=all_of(negate(v.scale_managed), any_of(v.bf16, negate(scales.resident))),
+        writeback=PlaneMirror(
+            when=all_of(v.stores_spad, v.reuse_tiled, scales.resident, v.shared,
+                        Packing.output.primary_fp8(negate(v.uselut))),
+            bank=1 - scales.act_half, size=v.I * D * v.J * D // sw.scale_block,
+        ),
     )
 
     def fetch(self) -> Stage:

@@ -2,11 +2,29 @@
 
 from merlin.contracts.isa.fields import Flags
 from merlin.contracts.isa.rocc import (
-    Command, ConfiguredEncoding, OperandField, SourceRegisters, bits, flags, halfwords, limit, packed, prefixed,
-    whole, word, words,
+    Command,
+    ConfiguredEncoding,
+    OperandField,
+    SourceRegisters,
+    bits,
+    flags,
+    halfwords,
+    limit,
+    packed,
+    prefixed,
+    whole,
+    word,
+    words,
 )
 
-from .config import ADDRESS_BITS, MxGemminiConfig, ROCC_OPCODE, SCALE_BLOCK, SCALE_WORD_BYTES, XLEN
+from .config import (
+    ADDRESS_BITS,
+    ROCC_OPCODE,
+    SCALE_BLOCK,
+    SCALE_WORD_BYTES,
+    XLEN,
+    MxGemminiConfig,
+)
 
 SKIP = Flags(bits("skip_stages", 7, 3), ("A", "B", "D", "ex", "store"))
 
@@ -181,8 +199,8 @@ class MxGemminiEncoding(ConfiguredEncoding):
             self.bounds = SourceRegisters(prefixed("pad", loop_bounds), loop_bounds)
             # A names the first row. B names the exclusive end row.
             self.scratchpad_bounds = SourceRegisters(
-                (OperandField("a", 0, XLEN, maximum=scratchpad_rows - 1),),
-                (OperandField("b", 0, XLEN, maximum=scratchpad_rows),),
+                (OperandField.row("a", XLEN, "scratchpad", scratchpad_rows),),
+                (OperandField.row("b", XLEN, "scratchpad", scratchpad_rows, exclusive_end=True),),
             )
 
     class ConvolutionLoop:
@@ -253,5 +271,5 @@ class MxGemminiEncoding(ConfiguredEncoding):
                  OperandField("row_length", 5, VECTOR_ROW_LENGTH_BITS), OperandField("immediate", 16, BF16_BITS)))
             self.requantize = SourceRegisters(
                 packed(src=row_bits, dst=row_bits, tiled=1, resident=1, scale_dram=min(33, 62 - 2 * row_bits)),
-                limit(limit(packed(m=16, n=16, fp4=1, lut=1, fp6=1, alt=1, lut_log2_rows=LUT_GROUP_BITS), "m", step=8),
+                limit(limit(packed(m=16, n=16, fp4=1, lut=1, fp6=1, alt=1, lut_log2_rows=LUT_GROUP_BITS), "m", step=SCALE_WORD_BYTES),
                       "n", step=lanes_per_beat))

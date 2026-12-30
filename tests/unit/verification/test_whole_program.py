@@ -199,3 +199,66 @@ def test_two_placed_calls_bind_arguments_and_multiple_results_locally():
         func.return %p, %q""")
     with pytest.raises(Abstained, match="unsupported source call"):
         Source(reference.parse(recursive), Graph()).run()
+
+
+@lean
+@pytest.mark.parametrize("width", [8, 16, 32])
+def test_packed_word_preserves_all_signed_lanes(width):
+    g = Graph()
+    lanes = [g.input(width, f"lane{i}") for i in range(64 // width)]
+    low, high = 0, 0
+    for i, lane in enumerate(lanes):
+        term = g.mul(1 << (width * i), g.low(width, lane))
+        if i * width < 32:
+            low = g.add(low, term)
+        else:
+            high = g.add(high, term)
+    for a, b in [(low, high), (high, low)]:
+        word = g.or_(a, b)
+        pairs = [Pair(g.wrap(width, g.shr(width * i, word)), lane, width, str(i))
+                 for i, lane in enumerate(lanes)]
+        assert judge(g, pairs)[0] == len(pairs)
+        swapped = Pair(pairs[-1].found, lanes[0], width, "wrong lane")
+        assert judge(g, [swapped])[0] == 0
+    collision = g.or_(low, g.low(width, lanes[-1]))
+    assert judge(g, [Pair(collision, g.add(low, g.low(width, lanes[-1])), 64, "overlap")])[0] == 0
+
+
+@lean
+def test_equivalent_sums_with_different_bounds_before_float_conversion():
+    g = Graph()
+    a, b = g.input(8, "a"), g.input(8, "b")
+    total = g.add(a, b)
+    wider = g.add(total, g.sub(a, a))
+
+    def scaled(value):
+        return g.call("mul", g.call("from", value), binary32(0.125))
+
+    left, right = scaled(total), scaled(wider)
+    _, summaries = Functions().cut(g, [left, right])
+    assert len({(lo, hi) for _, lo, hi, _, _ in summaries}) == 2
+    assert judge(g, [Pair(left, right, 32, "same sum")], Functions())[0] == 1
+    wrong = scaled(g.add(total, g.sub(a, b)))
+    assert judge(g, [Pair(left, wrong, 32, "changed sum")], Functions())[0] == 0
+
+
+def test_binary_rounding_mode_must_preserve_the_entry_contract():
+    from types import SimpleNamespace
+
+    from merlin.contracts.isa.host import HostMachine
+    from merlin.tools.cca.riscv import decode
+    from merlin.verification.binary import Host
+    from merlin.verification.command_stream import Abstained
+
+    host = Host(None, SimpleNamespace(software={}), Graph(), None, device=lambda *_: None)
+    for rd in (0, 10):
+        host.do_csr(decode(0x00205073 | (rd << 7), host.machine), 0)
+        assert host.x[rd] == 0
+
+    for word in (0x0020D073, 0x00305073, 0x00201073):  # RTZ, whole fcsr, register source
+        with pytest.raises(Abstained, match="control register"):
+            host.do_csr(decode(word, host.machine), 0)
+
+    host.machine = HostMachine(extensions="imac")
+    with pytest.raises(Abstained, match="control register"):
+        host.do_csr(decode(0x00205073, host.machine), 0)

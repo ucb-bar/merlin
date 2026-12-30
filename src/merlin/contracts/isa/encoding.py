@@ -111,6 +111,11 @@ def validate_fields(fields: Iterable[Record], width: int, *, fixed_mask: int = 0
             raise ValueError(f"{name}: overlapping instruction fields")
         used |= mask
         names.add(name)
+        if "row_store" in field or "exclusive_end" in field:
+            store = field.get("row_store")
+            if (not isinstance(store, str) or not store.isidentifier()
+                    or type(field.get("exclusive_end")) is not bool or type(field.get("maximum")) is not int):
+                raise ValueError(f"{name}: invalid local row binding")
         lower, upper = field.get("minimum", 0), field.get("maximum", (1 << bits) - 1)
         if not 0 <= lower <= upper < 1 << bits or type(field.get("step", 1)) is not int or field.get("step", 1) < 1:
             raise ValueError(f"{name}: invalid field bounds")
@@ -122,12 +127,44 @@ def validate_modes(modes: Iterable[Record]) -> None:
         name, width, mask, match = mode["id"], mode["width"], mode["mask"], mode["match"]
         if (name in names or not isinstance(name, str) or not name or type(mode["priority"]) is not int
                 or mode["priority"] != index or mode.get("encoding") != "word"
-                or type(width) is not int or not 1 <= width <= 64 or type(mask) is not int
+                or type(width) is not int or not 1 <= width <= 128 or type(mask) is not int
                 or type(match) is not int or not 0 <= match <= mask < 1 << width or match & mask != match):
             raise ValueError("invalid instruction name, priority, width, mask or match")
         names.add(name)
         validate_fields(mode.get("operands", ()), width, fixed_mask=mask)
         _validate_padding(mode)
+        if "local_barrier" in mode:
+            from .collective import LocalBarrier
+
+            LocalBarrier.read(mode)
+        if "lane_fence" in mode:
+            from .lane_memory import LaneFence
+
+            LaneFence.read(mode)
+        if "lane_transfer" in mode:
+            from .lane_memory import AccessBinding
+
+            AccessBinding.read(mode)
+        if "warp_operation" in mode:
+            from .lane_ops import WarpOp
+
+            WarpOp.read(mode)
+        if "mask_control" in mode:
+            from .lane_ops import MaskOp
+
+            MaskOp.read(mode)
+        if "vector_transfer" in mode:
+            from .vector_memory import TransferBinding
+
+            TransferBinding.read(mode)
+        if "vector_operation" in mode:
+            from .vector_ops import VectorBinding
+
+            VectorBinding.read(mode)
+        if "lane_operation" in mode:
+            from .lane_ops import LaneBinding
+
+            LaneBinding.read(mode)
         forms = set()
         for form in mode.get("payloads", ()):
             if form["name"] in forms:

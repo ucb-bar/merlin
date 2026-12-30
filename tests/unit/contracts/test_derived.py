@@ -6,13 +6,14 @@ import pytest
 
 from tests.assertions import raises
 
+from merlin.contracts.structure import component_specs
 from merlin.compiler.discovery import discover
 from merlin.contracts import load_design
-from merlin.contracts.machine import generate_machine
-from merlin.contracts.machine_check import check
-from merlin.contracts.readout import evaluate, recipe
+from merlin.contracts.dialects.machine import generate_machine
+from merlin.contracts.dialects.machine_check import check
+from merlin.contracts.numerics.readout import evaluate, recipe
 from merlin.testgen import generate_matmul
-from merlin.testgen.dispatch import placement_space
+from merlin.testgen.support.dispatch import placement_space
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 
@@ -22,7 +23,7 @@ def design():
     return load_design(DESIGNS / "gemmini/spec")
 
 
-@pytest.mark.parametrize("spec", sorted(DESIGNS.glob("*/spec")), ids=lambda p: p.parent.name)
+@pytest.mark.parametrize("spec", component_specs(DESIGNS), ids=lambda p: p.parent.name)
 def test_machine_floor(tmp_path, spec):
     design = load_design(spec)
     count = len(design.isa["instructions"])
@@ -30,11 +31,28 @@ def test_machine_floor(tmp_path, spec):
     generate_machine(design, dest)
     summary = check(dest)
     assert summary["modes"] == count
-    assert summary["accepted_boundaries"] > count
-    assert summary["rejected_boundaries"] > count
+    modes = design.isa["instructions"]
+    if all(m["mask"] == (1 << m["width"]) - 1 and not m.get("payloads") for m in modes):
+        from merlin.contracts.isa import decode
+
+        assert summary["operations"] == count
+        assert summary["accepted_boundaries"] == summary["rejected_boundaries"] == 0
+        words = {m["match"]: m["id"] for m in modes}
+        for mode in modes:
+            assert decode(modes, mode["match"]) == (mode["id"], {})
+            for bit in range(mode["width"]):
+                changed = mode["match"] ^ (1 << bit)
+                if changed in words:
+                    assert decode(modes, changed) == (words[changed], {})
+                else:
+                    with pytest.raises(ValueError, match="no instruction"):
+                        decode(modes, changed)
+    else:
+        assert summary["accepted_boundaries"] > count
+        assert summary["rejected_boundaries"] > count
 
 
-def test_readouts(design):
+def test_readouts_round_scaled_values_and_derive_the_matmul_recipe(design):
     assert [
         evaluate(design, "scaled", v, scale=0.5) for v in (-259, -3, -1, 1, 3, 255)
     ] == [-128, -2, 0, 0, 2, 127]
@@ -69,8 +87,8 @@ def test_legal_partitions(design):
 
 
 def test_raw_integer_tile_uses_the_same_arithmetic_guard_as_discovery(design, tmp_path):
-    from merlin.contracts.tile_runner import run
-    from merlin.contracts.virtual import virtual_files
+    from merlin.contracts.dialects.tile_runner import run
+    from merlin.contracts.dialects.virtual import virtual_files
 
     root = tmp_path / "oot"
     generate_machine(design, root)

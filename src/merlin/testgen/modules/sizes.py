@@ -1,6 +1,6 @@
 """One input shape per module or a sweep over the three axes of a product.
 
-Adapted from Graham Anderson, feat/compiler-from-spec at 14cb00f0ff.
+Adapted from ucb-bar/merlin at 14cb00f0ff (branch feat/compiler-from-spec).
 """
 
 from __future__ import annotations

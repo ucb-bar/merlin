@@ -4,9 +4,13 @@ Expose geometry and effect primitives together so authors do not need to
 know which internal projection implements each declaration.
 """
 
+from .isa.access import WindowCopies
 from .isa.block_stream import (
     BlockConversion,
+    BlockDrain,
     BlockStream,
+    PlaneLayout,
+    PlaneMirror,
     ResidentProduct,
 )
 from .isa.contraction import ElementWidths, Panel, PanelLoads, TiledProduct
@@ -22,6 +26,7 @@ from .isa.host_interface import (
     TableLoad,
     TileLoad,
 )
+from .isa.launch_rows import RowUse
 from .isa.matrix import Matmul, PanelRead, ScalePlane
 from .isa.packing import (
     DualReadout,
@@ -41,11 +46,14 @@ from .isa.sequence import Sequence, Sequencer, Stage, invalidates
 from .isa.spatial import FilterTile, PoolWindow, SpatialTile
 from .isa.stencil import Bias, FilterPlane, ImagePlane, Pooling, Sampling, Stencil
 from .isa.traversal import ProductLoop, ProductStages, TileGrid
+from .isa.visits import VisitAxis
 
 __all__ = [
+    "WindowCopies",
     "Axis",
     "Bias",
     "BlockConversion",
+    "BlockDrain",
     "BlockPort",
     "BlockStream",
     "Bytes",
@@ -70,6 +78,8 @@ __all__ = [
     "PanelLoads",
     "PanelRead",
     "PitchedPlane",
+    "PlaneLayout",
+    "PlaneMirror",
     "PlaneLoad",
     "PoolWindow",
     "Pooling",
@@ -82,6 +92,7 @@ __all__ = [
     "RowBuffer",
     "RowInterface",
     "RowStore",
+    "RowUse",
     "Rows",
     "Sampling",
     "ScalarPort",
@@ -97,6 +108,7 @@ __all__ = [
     "TileGrid",
     "TileLoad",
     "TiledProduct",
+    "VisitAxis",
     "action",
     "axis_fields",
     "footprint",

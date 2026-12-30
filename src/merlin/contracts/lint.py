@@ -13,7 +13,7 @@ def check_python(directory: Path) -> None:
     checks = (
         ("ruff", "check", "--isolated", "--no-cache", "--select", "E4,E7,E9,F,B006,B008,B023,RUF012"),
         ("mypy", "--config-file", os.devnull, "--cache-dir", os.devnull, "--explicit-package-bases", "--follow-imports=silent",
-         "--strict", "--show-error-codes"),
+         "--strict", "--disallow-any-explicit", "--disallow-any-decorated", "--show-error-codes"),
     )
     errors = []
     for command in checks:

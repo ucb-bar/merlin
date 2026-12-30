@@ -310,6 +310,43 @@ def project_contract(lifted, result, contract, *, widths=None):
         report["spatial"] = spatial
 
 
+def _controller_evidence(lifted, result):
+    """Preserve conditional stage links once per controller, outside the dynamic issue stream."""
+    launches = result["hardware_loop_launches"]
+    spec = lifted["target"].get("spec") or {}
+    forms = spec.get("semantics", {}).get("instructions", {})
+    owners = defaultdict(list)
+    for key, form in forms.items():
+        if "expansion" in form:
+            owners[form["storage"]["command"]].append(key)
+    equations = {}
+    for loop in lifted.get("hardware_loops", ()):
+        launch = {key: loop[key] for key in (
+            "event", "pc", "command", "slot", "configured_by", "shape", "flags", "unknown", "unrolls_to", "derived_from",
+        )}
+        launch["internal_effect_scope"] = "derived from the binding; not observed as hardware command retirement"
+        launches.append(launch)
+        for key in ("reduction", "product_sequence", "rotation"):
+            if key in loop:
+                launch[key] = loop[key]
+        candidates = owners[loop["command"]]
+        if len(candidates) != 1:
+            continue
+        key, = candidates
+        launch["controller_form"] = key
+        if key in equations:
+            continue
+        expansion = forms[key]["expansion"]
+        children = {child for stage in expansion["stages"].values() for child in stage["forms"]}
+        equations[key] = {**expansion, "children": {
+            child: {k: forms[child][k] for k in ("equations", "numerical_candidates", "persistent_reads", "issue_effect", "reduction_modes")
+                    if k in forms[child]}
+            for child in sorted(children)
+        }}
+    if equations:
+        result["controller_equations"] = equations
+
+
 def analyze(lifted, *, schedule_only=False):
     """Find retained tiles and repeated copies on this path, with unresolved effects visible."""
     events = lifted["events"]
@@ -329,10 +366,10 @@ def analyze(lifted, *, schedule_only=False):
     result = {"program_sha256": lifted["program"]["sha256"], "target": {
         "spec_sha256": (target.get("spec") or {}).get("sha256"), **target.get("effect_identity", {}),
     }, "path": status, "observations": [], "barriers": [],
-        "hardware_loop_launches": [{key: loop[key] for key in (
-            "event", "pc", "command", "slot", "configured_by", "shape", "flags", "unknown", "unrolls_to", "derived_from",
-        )} | {"internal_effect_scope": "derived from the binding; not observed as hardware command retirement"}
-                                   for loop in lifted.get("hardware_loops", ())]}
+        "hardware_loop_launches": []}
+    _controller_evidence(lifted, result)
+    if "bank_timing" in lifted:
+        result["bank_timing"] = lifted["bank_timing"]
     if sources := target.get("effect_sources"):
         result["effect_sources"] = sources
     sites = {site["pc"]: site for site in lifted["sites"]}
@@ -361,6 +398,10 @@ def analyze(lifted, *, schedule_only=False):
     adjacent, sliding = [], []
     # A transfer can keep writing after its copy ceases to be usable as evidence.
     pending_transfers = defaultdict(list)
+    # A tagged store can still be reading its source after its command issued.
+    drains = defaultdict(list)
+    stores = {}
+    replaced = {}
     loops = {event["seq"]: tuple(sites[event["pc"]].get("loops", ())) for event in events}
     row_owners = defaultdict(set)
 
@@ -401,11 +442,14 @@ def analyze(lifted, *, schedule_only=False):
             live.clear()
             row_owners.clear()
             barrier = {"event": seq, "pc": event["pc"], "reason": "operand-only effect lacks a complete effect model"}
-            if missing := effects.get("unmodeled_register_files"):
-                barrier["unmodeled_register_files"] = missing
+            for key in ("unmodeled_register_files", "missing_storage_facts"):
+                if missing := effects.get(key):
+                    barrier[key] = missing
             barriers.append(barrier)
             continue
         if (channel := effects.get("completes")) is not None:
+            for issued, _ in drains.pop(channel, ()):
+                stores[issued]["completion"] = seq
             for copy in pending_transfers.pop(channel, ()):
                 copy.completion = seq
         for producer in sorted(owners(effects["local_reads"])):
@@ -421,7 +465,18 @@ def analyze(lifted, *, schedule_only=False):
             invalidate(list(live) if host_writes.get("relative_to")
                        else [copy.event for copy in live.values() if copy.overlaps_host(ranges)])
         overwritten = [live[i] for i in sorted(owners(effects["local_writes"]))]
-        written_rows = set(row_keys(effects["local_writes"])) if pending_transfers else set()
+        written_rows = set(row_keys(effects["local_writes"])) if pending_transfers or drains else set()
+        for channel, outstanding in drains.items():
+            for issued, sources in outstanding:
+                if not written_rows.isdisjoint(row_keys(sources)):
+                    barriers.append({"event": seq, "pc": event["pc"], "reader": issued, "channel": channel,
+                                     "reason": "local overwrite before outgoing transfer completion"})
+        if (channel := effects.get("issues")) is not None and effects["local_reads"]:
+            stores[seq] = {"event": seq, "channel": channel, "completion": None}
+            drains[channel].append((seq, effects["local_reads"]))
+        for old in overwritten:
+            if old.completion is not None and not old.consumers:
+                replaced[old.event] = seq
         conflicts = [old for group in pending_transfers.values() for old in group
                      if not written_rows.isdisjoint(row_keys(old.regions))]
         for old in conflicts:
@@ -447,6 +502,20 @@ def analyze(lifted, *, schedule_only=False):
             for key in row_keys(copy.regions):
                 row_owners[key].add(seq)
             observed.append(copy)
+    if pending_transfers or stores or any(copy.channel is not None for copy in observed):
+        result["transfer_history"] = {
+            "scope": "local row ownership in observed issue order",
+            "loads": [
+                {"event": copy.event, "channel": copy.channel, "completion": copy.completion,
+                 "host_ranges": copy.host_ranges, "logical_ranges": _named_ranges(copy.host_ranges, buffers),
+                 "consumers": copy.consumers,
+                 **({"overwritten_before_bound_read": replaced[copy.event]} if copy.event in replaced else {})}
+                for copy in observed if copy.channel is not None
+            ],
+            "stores": list(stores.values()),
+            "pending_loads": sorted(copy.event for group in pending_transfers.values() for copy in group),
+            "pending_stores": sorted(issued for group in drains.values() for issued, _ in group),
+        }
     result["schedule"] = schedule.project(lifted, sites, result, observed)
     if schedule_only:
         return result

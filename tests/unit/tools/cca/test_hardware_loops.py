@@ -185,6 +185,7 @@ def test_mvout_writes_exactly_the_bytes_its_store_controller_writes(gemmini, st,
     _, writes, _, consts = gemmini
     env = {**consts, "host_address": 0x9000, "source_rows": rows, "source_columns": cols,
            "source_is_accumulator": acc, "source_read_full": full,
+           "source_norm_command": 0, "CONFIG_CMD.store.activation": 0,
            **{f"CONFIG_CMD.store.{STORE_CONFIG[k]}": v for k, v in st.items()}}
     written = writes["STORE_CMD"].evaluate(env, MASK)
     rtl, counters = rtl_mvout(0x9000, rows, cols, acc, full, st)

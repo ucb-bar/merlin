@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from math import prod
 from typing import Any
@@ -58,7 +59,8 @@ class WindowProduct:
                     reduction=design.software["mappings"][mapping]["reduction"], signed_dot=proof)
 
     def evaluate(self, design: Design, mapping: str, image: np.ndarray, weights: np.ndarray,
-                 bias: np.ndarray | None = None) -> list[np.ndarray]:
+                 bias: np.ndarray | None = None, *,
+                 dot: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None) -> list[np.ndarray]:
         """Apply the actual MAC, tile accumulation and readout equations to gathered patches."""
         if image.shape != self.image or weights.shape != self.weights:
             raise ValueError("window operands do not match the declared geometry")
@@ -74,7 +76,7 @@ class WindowProduct:
         for inputs, filters in zip(np.split(patches, self.groups, axis=1), np.split(weights, self.groups), strict=True):
             lhs = np.moveaxis(inputs, 1, 1 + len(axes)).reshape(m, k)
             rhs = filters.reshape(n, k).T
-            product = matmul(design, mapping, lhs.tolist(), rhs.tolist())
+            product = dot(lhs, rhs) if dot else matmul(design, mapping, lhs.tolist(), rhs.tolist())
             outputs.append(np.asarray(product, dtype=np.int32).reshape(self.image[0], *self.spatial, n))
         result = np.concatenate(outputs, axis=-1)
         # Bias is a separate source operation. Its placement must be checked on the emitted interface.

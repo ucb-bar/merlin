@@ -7,8 +7,21 @@ Source pins are in the design's provenance. Host packing, resource
 allocation and hardware-loop scheduling are backend responsibilities.
 """
 
+from __future__ import annotations
 
-def _e4m3(code):
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+_Dyadic = tuple[int, int]
+_Lanes = Sequence[tuple[int, int]]
+_Panels = Iterable[tuple[bytes, bytes]]
+
+
+def _e4m3(code: int) -> _Dyadic:
     sign = -1 if code & 128 else 1
     exponent, fraction = (code >> 3) & 15, code & 7
     if exponent == 15 and fraction == 7:
@@ -17,7 +30,7 @@ def _e4m3(code):
     return sign * magnitude, power
 
 
-def _finite_code(code, exponent_bits, fraction_bits):
+def _finite_code(code: int, exponent_bits: int, fraction_bits: int) -> _Dyadic:
     """Decode finite E2M1 or E3M2 into a signed dyadic, including subnormals."""
     sign = -1 if code >> (exponent_bits + fraction_bits) else 1
     exponent = (code >> fraction_bits) & ((1 << exponent_bits) - 1)
@@ -27,15 +40,16 @@ def _finite_code(code, exponent_bits, fraction_bits):
     return sign * magnitude, max(1, exponent) - bias - fraction_bits
 
 
-def _unpack(raw, extent, depth, block, fmt, *, activation):
+def _unpack(raw: bytes, extent: int, depth: int, block: int, fmt: str, *,
+            activation: bool) -> tuple[list[list[_Dyadic]], bytes]:
     data_bytes = extent // 2 * depth
     scale_end = data_bytes + extent * (depth // block)
     lut = fmt == "fp6_lut"
     if len(raw) != scale_end + (extent // 2 * 12 if lut else 0):
         raise ValueError("packed MX operand differs from its data, scale and codebook extents")
-    vectors = [[None] * depth for _ in range(extent)]
+    vectors = [[(0, 0)] * depth for _ in range(extent)]
     for pair in range(extent // 2):
-        codebook = int.from_bytes(raw[scale_end + pair * 12:scale_end + (pair + 1) * 12], "little") if lut else None
+        codebook = int.from_bytes(raw[scale_end + pair * 12:scale_end + (pair + 1) * 12], "little") if lut else 0
         for k in range(depth):
             byte = raw[pair * depth + k if activation else k * (extent // 2) + pair]
             for lane in range(2):
@@ -45,7 +59,7 @@ def _unpack(raw, extent, depth, block, fmt, *, activation):
     return vectors, raw[data_bytes:scale_end]
 
 
-def _rne(significand, exponent, exponent_bits, fraction_bits):
+def _rne(significand: int, exponent: int, exponent_bits: int, fraction_bits: int) -> _Dyadic:
     if significand == 0:
         return 0, 0
     magnitude = abs(significand)
@@ -65,7 +79,7 @@ def _rne(significand, exponent, exponent_bits, fraction_bits):
     return (-magnitude if significand < 0 else magnitude, quantum) if magnitude else (0, 0)
 
 
-def _mx_product(left, right):
+def _mx_product(left: _Dyadic, right: _Dyadic) -> _Dyadic:
     # Every operand format shares one product format, whose largest finite value is 448.
     product = left[0] * right[0]
     exponent = left[1] + right[1]
@@ -82,13 +96,13 @@ def _mx_product(left, right):
     return (-magnitude if product < 0 else magnitude), exponent
 
 
-def _add_rne(left, right, exponent_bits, fraction_bits):
+def _add_rne(left: _Dyadic, right: _Dyadic, exponent_bits: int, fraction_bits: int) -> _Dyadic:
     exponent = min(left[1], right[1])
     total = (left[0] << (left[1] - exponent)) + (right[0] << (right[1] - exponent))
     return _rne(total, exponent, exponent_bits, fraction_bits)
 
 
-def _bf16_bits(value):
+def _bf16_bits(value: _Dyadic) -> int:
     significand, exponent = value
     if significand == 0:
         return 0
@@ -101,7 +115,7 @@ def _bf16_bits(value):
     return ((significand < 0) << 15) | (biased_exponent << 7) | fraction
 
 
-def mx_fp8_block_product(left, right, m, n, lane_precision):
+def mx_fp8_block_product(left: bytes, right: bytes, m: int, n: int, lane_precision: _Lanes) -> bytes:
     """Raw bytes for one scale block to row-major BF16 words.
 
     A is [M, K+1] (last column E8M0), B [K+1, N] (last row E8M0).
@@ -112,7 +126,7 @@ def mx_fp8_block_product(left, right, m, n, lane_precision):
     """
     window = len(lane_precision)
     block = 2 * window
-    if not isinstance(left, bytes) or not isinstance(right, bytes):
+    if not all(isinstance(x, bytes) for x in (left, right)):
         raise ValueError("expected two byte tensors with explicit E8M0 scales")
     if len(left) != m * (block + 1) or len(right) != (block + 1) * n:
         raise ValueError("operand byte counts differ from the declared scale block")
@@ -122,21 +136,39 @@ def mx_fp8_block_product(left, right, m, n, lane_precision):
     return _dot(a, b, left[block::block + 1], right[block * n:], lane_precision)
 
 
-def mx_packed_block_product(left, right, m, n, lane_precision, fmt, depth=None):
+def mx_packed_block_product(left: bytes, right: bytes, m: int, n: int, lane_precision: _Lanes,
+                            fmt: str, depth: int | None = None) -> bytes:
     """Packed codes, block-major E8M0 scales, and optional codebooks shared over K."""
-    if fmt not in {"fp4", "fp6_lut"} or (m % 2 or n % 2) or not all(isinstance(x, bytes) for x in (left, right)):
+    return mx_packed_panels([(left, right)], m, n, lane_precision, fmt, depth)
+
+
+def mx_packed_panels(panels: _Panels, m: int, n: int, lane_precision: _Lanes,
+                     fmt: str, depth: int | None = None) -> bytes:
+    """Join decoded panels. Each panel owns its scale array and any lookup tables."""
+    if fmt not in {"fp4", "fp6_lut"} or (m % 2 or n % 2):
         raise ValueError("expected FP4 or FP6 LUT byte operands containing tile pairs")
     block = 2 * len(lane_precision)
     if depth is None:
         depth = block
     if depth < block or depth % block:
         raise ValueError("packed MX depth must cover whole scale blocks")
-    a, scales_a = _unpack(left, m, depth, block, fmt, activation=True)
-    b, scales_b = _unpack(right, n, depth, block, fmt, activation=False)
+    a: list[list[_Dyadic]] = [[] for _ in range(m)]
+    b: list[list[_Dyadic]] = [[] for _ in range(n)]
+    scales_a, scales_b = bytearray(), bytearray()
+    for left, right in panels:
+        if not all(isinstance(x, bytes) for x in (left, right)):
+            raise ValueError("expected byte operands")
+        for raw, rows, scales, activation in ((left, a, scales_a, True), (right, b, scales_b, False)):
+            vectors, factors = _unpack(raw, len(rows), depth, block, fmt, activation=activation)
+            for row, values in zip(rows, vectors, strict=True):
+                row.extend(values)
+            scales.extend(factors)
+    if not scales_a:
+        raise ValueError("no reduction panels")
     return _dot(a, b, scales_a, scales_b, lane_precision)
 
 
-def _operand_limit(lane_precision):
+def _operand_limit(lane_precision: _Lanes) -> int:
     """The largest ``limit`` for which a full window of products of operands below ``2**limit`` stays finite in
     the narrowest lane: a lane of e exponent bits holds magnitudes below ``2**2**(e-1)``, products are below
     ``2**(2*limit)``, and a window of them sums below ``window * 2**(2*limit)``."""
@@ -144,14 +176,15 @@ def _operand_limit(lane_precision):
     return (min(1 << (bits - 1) for bits, _ in lane_precision) - 1 - (window - 1).bit_length()) // 2
 
 
-def _scale_codes(rng, count, bias):
+def _scale_codes(rng: np.random.Generator, count: int, bias: int) -> NDArray[np.uint8]:
     """E8M0 codes within 4 of the bias: finite, and any pair of them stays in the normal exponent range."""
     import numpy as np
 
     return rng.integers(bias - 4, bias + 4, size=count, endpoint=True, dtype=np.uint8)
 
 
-def _float_codes(rng, shape, exponent_bits, fraction_bits, top):
+def _float_codes(rng: np.random.Generator, shape: tuple[int, int], exponent_bits: int,
+                 fraction_bits: int, top: int) -> NDArray[np.uint8]:
     """Sign, exponent field in ``[0, top]`` and fraction bits of a small float code, with a share of signed zeros."""
     import numpy as np
 
@@ -159,10 +192,11 @@ def _float_codes(rng, shape, exponent_bits, fraction_bits, top):
     exponent = rng.integers(0, top + 1, size=shape, dtype=np.uint8) << fraction_bits
     codes = sign | exponent | rng.integers(0, 1 << fraction_bits, size=shape, dtype=np.uint8)
     codes[rng.random(size=shape) < 0.05] &= 1 << (exponent_bits + fraction_bits)
-    return codes
+    return np.asarray(codes, dtype=np.uint8)
 
 
-def mx_fp8_block_operands(rng, m, n, lane_precision, scale_bias):
+def mx_fp8_block_operands(rng: np.random.Generator, m: int, n: int, lane_precision: _Lanes,
+                          scale_bias: int) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
     """Operands inside the domain of :func:`mx_fp8_block_product`: uint8 arrays A ``[M, K+1]`` and B ``[K+1, N]``.
 
     Uniform bytes are almost never in that domain: they hold nonfinite codes, scale pairs outside the normal
@@ -180,7 +214,8 @@ def mx_fp8_block_operands(rng, m, n, lane_precision, scale_bias):
     return left, right
 
 
-def mx_packed_block_operands(rng, m, n, lane_precision, fmt, depth, scale_bias):
+def mx_packed_block_operands(rng: np.random.Generator, m: int, n: int, lane_precision: _Lanes,
+                             fmt: str, depth: int, scale_bias: int) -> list[NDArray[np.uint8]]:
     """Operands inside the domain of :func:`mx_packed_block_product`: flat uint8 arrays, in its packed layout.
 
     Every 4-bit code is finite, so the bounds are on magnitude and scale. FP4 codes are drawn as E2M1 codes
@@ -197,7 +232,7 @@ def mx_packed_block_operands(rng, m, n, lane_precision, fmt, depth, scale_bias):
         if fmt == "fp4":
             # An E2M1 exponent field e >= 1 holds magnitudes below 2**e; field 0 holds 0 and 1/2.
             low, high = (_float_codes(rng, (pairs, depth), 2, 1, min(max(limit, 0), 3)) for _ in range(2))
-            parts = [low | (high << 4)]
+            parts = [np.asarray(low | (high << 4), dtype=np.uint8)]
         else:
             parts = [rng.integers(0, 256, size=(pairs, depth), dtype=np.uint8)]
         if not activation:
@@ -209,11 +244,12 @@ def mx_packed_block_operands(rng, m, n, lane_precision, fmt, depth, scale_bias):
             books = b"".join(sum(int(entry) << (6 * slot) for slot, entry in enumerate(book)).to_bytes(12, "little")
                              for book in entries)
             parts.append(np.frombuffer(books, dtype=np.uint8))
-        operands.append(np.concatenate([part.reshape(-1) for part in parts]))
+        operands.append(np.concatenate([part.reshape(-1) for part in parts], dtype=np.uint8))
     return operands
 
 
-def _dot(a, b, scales_a, scales_b, lane_precision):
+def _dot(a: list[list[_Dyadic]], b: list[list[_Dyadic]], scales_a: Sequence[int],
+         scales_b: Sequence[int], lane_precision: _Lanes) -> bytes:
     if 255 in scales_a or 255 in scales_b:
         raise ValueError("nonfinite E8M0 scale")
     window = len(lane_precision)
@@ -240,10 +276,11 @@ def _dot(a, b, scales_a, scales_b, lane_precision):
     return bytes(output)
 
 
-def mx_fp8_panels(panels, m, n, lane_precision):
+def mx_fp8_panels(panels: _Panels, m: int, n: int, lane_precision: _Lanes) -> bytes:
     """Reduce successive physical blocks without restarting the BF16 accumulator between blocks."""
     block = 2 * len(lane_precision)
-    a, b = [[] for _ in range(m)], [[] for _ in range(n)]
+    a: list[list[_Dyadic]] = [[] for _ in range(m)]
+    b: list[list[_Dyadic]] = [[] for _ in range(n)]
     scales_a, scales_b = bytearray(), bytearray()
     for left, right in panels:
         if len(left) != m * (block + 1) or len(right) != (block + 1) * n:

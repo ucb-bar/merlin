@@ -1,9 +1,33 @@
 """Product controllers that halve local storage and group scales along the reduction."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from ..formulas import Symbols
 from ..views import Record
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResultPanels:
+    """Row-major output panels. Every physical word holds several consecutive panel rows."""
+
+    rows: int
+    columns: int
+    rows_per_word: int
+    full_column_groups: bool = False
+
+    def __post_init__(self) -> None:
+        if (any(type(n) is not int or n < 1 for n in (self.rows, self.columns, self.rows_per_word))
+                or self.rows % self.rows_per_word or type(self.full_column_groups) is not bool):
+            raise ValueError("expected integral result panels with complete words")
+
+    def words(self, m: int, n: int) -> int:
+        """One past the highest written word, including gaps before the final panel."""
+        if any(type(v) is not int or v < 1 for v in (m, n)):
+            raise ValueError("expected positive result dimensions")
+        row, tail = divmod(m - 1, self.rows)
+        columns = (n + self.columns - 1) // self.columns
+        last = (row + 1) * columns - 1
+        return last * (self.rows // self.rows_per_word) + tail // self.rows_per_word + 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -20,8 +44,15 @@ class ProductWindows:
     alignment: int
     result: str
     result_bytes: int
+    panels: ResultPanels | None = None
+    scale_count_bits: int | None = None
 
     def __post_init__(self) -> None:
+        if self.panels is not None and not isinstance(self.panels, ResultPanels):
+            raise TypeError("expected a result panel layout")
+        if self.scale_count_bits is not None and (type(self.scale_count_bits) is not int
+                                                  or not 1 <= self.scale_count_bits <= 64):
+            raise ValueError("expected a positive scale count width")
         if not self.result.isidentifier():
             raise ValueError("expected a named result format")
         if any(
@@ -59,6 +90,8 @@ class ProductWindows:
                 f"{self.result}_output_bytes": self.result_bytes,
             },
             "loop_storage": {
+                **({"result_panels": asdict(self.panels)} if self.panels else {}),
+                **({"scale_count_bits": self.scale_count_bits} if self.scale_count_bits else {}),
                 "scratchpad_halves": 2,
                 "accumulator_halves": 2,
                 "scale_elements_per_half": self.scale_elements_per_half,

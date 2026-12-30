@@ -1,6 +1,6 @@
 """Numerical probes and model captures independent of the selected tile size."""
 
-from merlin.contracts.applications import Capture, Matmul, Phase, Tensor, attention, workloads
+from merlin.contracts.applications import Capture, Matmul, Phase, Tensor, attention, pending_accuracy, workloads
 from merlin.contracts.views import Application, Record
 
 
@@ -10,10 +10,7 @@ def dot_relu_add() -> Record:
         return tuple(Tensor(name, "bf16", (32, 32)) for name in names)
 
     phase = Phase("model", inputs=tensors("activation", "weight", "residual"), outputs=tensors("sum", "relu"))
-    return dict(
-        id="dot_relu_add_fanout", kind="dot_relu_add", seed=1, role="qualification", frontend="model2mlir",
-        phases=[phase.id], observed_phases=[phase.record()],
-    )
+    return Capture.observe("dot_relu_add_fanout", "dot_relu_add", phase, seed=1)
 
 
 def application() -> Application:
@@ -27,11 +24,11 @@ def application() -> Application:
         "atlas",
         matmuls=(matrix,),
         probes=(
-            Capture.resnet50(), Capture.tiny_llama(), Capture.smolvla(),
+            *Capture.standard(),
             probe,
             dot_relu_add(),
         ),
-        acceptance=dict(kind="unresolved", scope="Supply output-quality limits before application admission."),
+        acceptance=pending_accuracy("Supply output-quality limits before application admission."),
         unresolved=(("Model checkpoint revisions, evaluation datasets and whole-model qualification remain "
                      "separate from these matrix test cases."),),
     )

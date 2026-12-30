@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from json import dumps
 
-from ..views import Configuration
+from ..views import Configuration, requirements
 from .storage import BankedMemory as BankedMemory  # noqa: PLC0414 - public re-export
+
+
+@dataclass(frozen=True)
+class Dimensions:
+    """Base for profiles where every parameter counts physical units."""
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            size = getattr(self, field.name)
+            if type(size) is not int or size <= 0:
+                raise ValueError(f"{field.name} must be a positive integer")
 
 
 @dataclass(frozen=True)
@@ -45,34 +57,77 @@ class Domain:
             raise ValueError("derived parameters cannot declare independent choices")
 
 
-def configuration_record(target: str, *, parameters: dict, domains: dict, unresolved: tuple[str, ...], memories: dict | None = None, queues: dict | None = None,
+def _key(value: object) -> str:
+    # Match the snapshot's JSON types. In particular, True is not one lane.
+    return dumps(value, sort_keys=True, allow_nan=False)
+
+
+def check_selection(name: str, selected: object, role: str, options: object) -> None:
+    if not isinstance(options, (list, tuple)):
+        raise ValueError(f"{name}: expected a sequence of parameter choices")
+    if role == "derived" and options:
+        raise ValueError(f"{name}: derived parameters cannot declare independent choices")
+    keys = {_key(value) for value in options}
+    if len(keys) != len(options):
+        raise ValueError(f"{name}: duplicate parameter choices")
+    if options and _key(selected) not in keys:
+        raise ValueError(f"{name}: selected configuration is outside its declared domain")
+
+
+def _merge(fields: dict, extra: dict) -> None:
+    for key, value in extra.items():
+        if key in fields and _key(value) != _key(fields[key]):
+            raise ValueError(f"{key}: conflicting configuration values")
+        fields[key] = value
+
+
+def check_constants(parameters: dict, constants: dict) -> None:
+    """Names become uppercase hardware constants, so check every collision before exporting."""
+    for group in (parameters, constants):
+        if any(not isinstance(name, str) or not name for name in group):
+            raise ValueError("expected named configuration fields")
+        if len({name.upper() for name in group}) != len(group):
+            raise ValueError("configuration names collide after uppercasing")
+    exported = {name.upper(): value for name, value in constants.items()}
+    _merge(exported, {name.upper(): value for name, value in parameters.items()})
+
+
+def configuration_record(target: str, *, parameters: dict, unresolved: tuple[str, ...],
+                         domains: dict | None = None, memories: dict | None = None, queues: dict | None = None,
                          dma: DMA | None = None, export_parameters: dict | None = None, **constants: object) -> Configuration:
     """Expand architectural choices and derived bank geometry into a data-only snapshot."""
     if dma is not None:
-        constants.update(
-            dma_max_bytes=dma.max_bytes,
-            dma_address_bits=dma.address_bits,
-            dma_beat_bytes=dma.beat_bytes,
-            dma_aligned_to=dma.aligned_to,
-        )
+        _merge(constants, {
+            "dma_max_bytes": dma.max_bytes,
+            "dma_address_bits": dma.address_bits,
+            "dma_beat_bytes": dma.beat_bytes,
+            "dma_aligned_to": dma.aligned_to,
+        })
     parameters = dict(parameters)
     choices = {}
-    for name, domain in domains.items():
+    for name, domain in (domains or {}).items():
         if not isinstance(domain, Domain):
             domain = Domain("architectural", domain)
-        if name not in parameters or domain.values and parameters[name] not in domain.values:
+        if name not in parameters:
             raise ValueError(f"{name} must select a declared parameter value")
+        check_selection(name, parameters[name], domain.role, domain.values)
         choices[name] = dict(role=domain.role, values=list(domain.values))
     for name, memory in (memories or {}).items():
-        parameters[name + "_banks"] = memory.banks
-        parameters[name + "_bank_rows"] = memory.bank_rows
-        choices[name + "_bank_rows"] = dict(role="derived", values=[])
-        constants[name + "_bytes"] = memory.size
-        constants[name + "_rows"] = memory.rows
-        constants[name + "_address_bits"] = (memory.rows - 1).bit_length()
+        _merge(parameters, {name + "_banks": memory.banks, name + "_bank_rows": memory.bank_rows})
+        _merge(choices, {name + "_bank_rows": {"role": "derived", "values": []}})
+        _merge(constants, {
+            name + "_bytes": memory.size,
+            name + "_rows": memory.rows,
+            name + "_address_bits": (memory.rows - 1).bit_length(),
+        })
     for name, queue in (queues or {}).items():
-        constants[name + "_queue_depth"] = queue.depth
-        constants[name + "_reservation_entries"] = queue.reservations
+        _merge(constants, {
+            name + "_queue_depth": queue.depth,
+            name + "_reservation_entries": queue.reservations,
+        })
+    check_constants(parameters, constants)
+    if export_parameters is not None and set(export_parameters) - parameters.keys():
+        raise ValueError("cannot export an unknown configuration parameter")
     exported = parameters if export_parameters is None else {k: parameters[k] for k in export_parameters}
     return dict(
         schema="merlin.design.config",
@@ -80,7 +135,7 @@ def configuration_record(target: str, *, parameters: dict, domains: dict, unreso
         parameters=parameters,
         constants={k.upper(): v for k, v in (constants | exported).items()},
         domains=choices,
-        unresolved=list(unresolved),
+        unresolved=requirements(unresolved),
     )
 
 

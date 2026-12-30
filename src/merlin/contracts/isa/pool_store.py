@@ -18,6 +18,13 @@ def _guard(tests, resolve, config=None):
     return " and ".join(f"({term(t)})" if truth else f"not ({term(t)})" for t, truth in tests) or "1"
 
 
+def required(tests, resolve):
+    """Preserve predicates common to every readout, including full-width and pooled writes."""
+    first, *others = tests
+    common = [term for term in first if all(term in case for case in others)]
+    return _guard(common, resolve)
+
+
 def complete(recipe, cases, linked, resolve):
     """Complete a single guarded ordinary-store region. Keep full controller models intact."""
     pooled = [c for c in cases if c["op"] == "pool"]

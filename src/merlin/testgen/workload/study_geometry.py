@@ -6,6 +6,26 @@ from math import prod
 AXES = ("m", "k", "n")
 
 
+def stripe_probes(tile, capacity, width):
+    """Probe repeated activation loads when the RHS spills past one local stripe.
+
+    Units are INT8 elements. Keep two full transfers' worth of columns in B
+    and choose K so that B alone fills the operand store. A complete tile
+    of A then forces a second stripe. The row transition changes whether
+    one bank of A rows suffices. These are input geometries, not a schedule.
+    """
+    m, k, n = tile
+    if width < n or width % n:
+        return ()
+    columns = 2 * width
+    depth = capacity // (columns * k) * k
+    if depth <= width or depth * (columns + m) <= capacity:
+        return ()
+    if depth * (width + 2 * m) > capacity:
+        return ()
+    return tuple((rows, depth, columns) for rows in sorted({1, m, m + 1}))
+
+
 def dense_probes(design, mapping):
     """Cross one output tile with row-sized inputs, then stream a long, narrow reduction."""
     from merlin.contracts.numerics.arithmetic import bounded_signed_dot
@@ -24,9 +44,9 @@ def dense_probes(design, mapping):
     shapes = [(rows, width, width) for rows in (m - 1, m, m + 1) if rows > 0]
     if depth > width:
         shapes.append((1, depth, n + 1))
-    if not all(bounded_signed_dot(design, mapping, length) for length in {s[1] for s in shapes}):
-        return {}
-    return {f"{mapping}:{'x'.join(map(str, shape))}": shape for shape in shapes}
+    shapes.extend(stripe_probes((m, k, n), capacity, width))
+    legal = {length for length in {s[1] for s in shapes} if bounded_signed_dot(design, mapping, length)}
+    return {f"{mapping}:{'x'.join(map(str, shape))}": shape for shape in shapes if shape[1] in legal}
 
 
 def readout_name(mapping, shape):

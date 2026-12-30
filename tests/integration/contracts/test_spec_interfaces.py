@@ -1,5 +1,7 @@
 """The same generator exercises the declared products, lane operations and static moves."""
 
+import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -99,3 +101,32 @@ def test_unavailable_unary_data_blocks_only_its_consumers(tmp_path, monkeypatch)
     assert required and {row["mapping"] for row in blocked} == required
     assert all("missing unary reference" in row["reason"] for row in blocked)
     assert report["counts"]["evaluated"] + len(required) == len(report["cases"])
+
+
+@pytest.mark.skipif(not os.getenv("MERLIN_TEST_HOST_PROBES"), reason="set MERLIN_TEST_HOST_PROBES=1 once the RISC-V toolchain and the spike and spike-mx engines of examples/designs/*/sims are installed")
+@pytest.mark.parametrize("target, engine, count, seed", [
+    ("gemmini", "spike", 19, 1),
+    ("mx_gemmini", "spike-mx", 24, 48),
+])
+def test_host_command_and_omission_pairs(tmp_path, target, engine, count, seed):
+    design = DESIGNS / target
+    out = tmp_path / "qualification"
+    result = generate(load_design(design / "spec"), out, seed=seed, engine=engine,
+                      sims=design / "sims", check_omissions=True)
+    pending = {"COMPUTE_PRELOADED.compute_preloaded", "COMPUTE_ACCUMULATE.compute_accumulate",
+               "STORE_SPAD.store_spad"} if target == "mx_gemmini" else set()
+    assert result["commands"]["execution"] == {"matched": count, **({"unmeasured": 3} if pending else {})}
+    assert result["commands"]["omissions"] == {"matched": count, **({"blocked": 3} if pending else {})}
+    probes = json.loads((out / "commands/streams.json").read_text())
+    assert probes["engine_build"]["pinned"] and len(probes["cases"]) == count + len(pending)
+    assert {p["form"] for p in probes["cases"] if p["device"] == "unmeasured"} == pending
+    obligations = json.loads((out / "obligations.json").read_text())
+    for probe in probes["cases"]:
+        if probe["form"] in pending:
+            assert probe["prediction"] == probe["omission"] == "blocked"
+            assert "prediction" in obligations["forms"][probe["form"]]["gaps"]
+            continue
+        assert probe["canonical"]["elf_sha256"] != probe["omitted"]["elf_sha256"]
+        witness = probe["attempts"][probe["selected"]]["witness"]
+        assert witness["expected"] != witness["without_step"]
+        assert obligations["forms"][probe["form"]]["status"]["omission"] == "matched"

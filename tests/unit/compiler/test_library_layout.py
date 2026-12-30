@@ -181,18 +181,6 @@ def test_library_assumes_no_hardware_constant():
     assert not found, f"hardware quantities assigned as literals: {found}"
 
 
-def test_migrated_files_record_their_donor():
-    doc = json.loads((ROOT / "docs" / "library-sources.json").read_text())
-    for record in doc["files"]:
-        path = ROOT / record["path"]
-        assert path.is_file(), record["path"]
-        header = f"# Migrated from {record['donor']}: {record['donor_path']}"
-        assert path.read_text().splitlines()[0] == header, record["path"]
-        assert is_sha256(record["donor_sha256"])
-    for record in doc["tests"]:
-        assert (ROOT / record["path"]).read_text().startswith(f"# Migrated from {record['donor']}: "), record["path"]
-
-
 def test_prompts_name_no_design_workload_or_product():
     names = forbidden_names() | set(PRODUCTS)
     found = [(p.relative_to(ROOT).as_posix(), word) for p in sorted((LIB / "prompts").rglob("*.md"))

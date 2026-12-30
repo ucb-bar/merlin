@@ -54,7 +54,7 @@ def _index(bundle):
 
 
 def _tile_error(actual, expected, tile):
-    """Graham Anderson's local error check (7bd429faba), generalized to rectangular tiles.
+    """The local error check of ucb-bar/merlin commit 7bd429faba, generalized to rectangular tiles.
 
     Compare against both local and average energy. Overlap the final tile with its
     predecessor so a short tail cannot dominate the score.

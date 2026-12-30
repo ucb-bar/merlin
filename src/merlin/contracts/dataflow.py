@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from itertools import combinations, product
 
+from .hardware.families import Family, describe, read_family
 from .views import Record
 
 
@@ -13,6 +14,7 @@ from .views import Record
 class Engine:
     name: str
     mappings: tuple[str, ...]
+    family: Family | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.isidentifier():
@@ -23,6 +25,12 @@ class Engine:
             raise TypeError("expected a tuple of mapping names")
         if not self.mappings or len(set(self.mappings)) != len(self.mappings):
             raise ValueError("expected distinct mappings for the engine")
+
+    def on(self, family: Family) -> Engine:
+        """Attach the issue model without changing arithmetic or handoffs."""
+        if self.family is not None:
+            raise ValueError("engine already has an execution family")
+        return Engine(self.name, self.mappings, family)
 
     def requires(self, producer: Engine) -> Dataflow:
         """A mandatory producer completion precedes this consumer."""
@@ -54,31 +62,35 @@ class Dataflow:
 
     exclusive: tuple[tuple[Engine, ...], ...] = ()
     prerequisites: tuple[tuple[Engine, Engine], ...] = ()
+    standalone: tuple[Engine, ...] = ()
 
     def record(self) -> Record:
-        units: dict[str, list[str]] = {}
+        units: dict[str, Engine] = {}
         for group in (
+            self.standalone,
             *self.edges,
             *self.parallel,
             *self.exclusive,
             *self.prerequisites,
         ):
             for engine in group:
-                names = list(engine.mappings)
-                if units.setdefault(engine.name, names) != names:
+                if units.setdefault(engine.name, engine) != engine:
                     raise ValueError(f"conflicting definitions of engine {engine.name}")
         result: Record = {
-            "engines": units,
+            "engines": {name: list(e.mappings) for name, e in units.items()},
             "edges": [[a.name, b.name] for a, b in self.edges],
             "parallel": [[unit.name for unit in group] for group in self.parallel],
         }
+        families = {name: describe(e.family) for name, e in units.items() if e.family is not None}
+        if families:
+            result["families"] = families
         if self.exclusive:
             result["exclusive"] = [
                 [unit.name for unit in group] for group in self.exclusive
             ]
         if self.prerequisites:
             result["prerequisites"] = [[a.name, b.name] for a, b in self.prerequisites]
-        validate(result, {name for names in units.values() for name in names})
+        validate(result, {name for e in units.values() for name in e.mappings})
         return result
 
 
@@ -96,6 +108,7 @@ class Route(Dataflow):
             parallel=self.parallel,
             exclusive=self.exclusive,
             prerequisites=self.prerequisites,
+            standalone=self.standalone,
         )
 
 
@@ -110,14 +123,19 @@ def exclusive(*units: Engine) -> Dataflow:
 
 
 def dataflow(
-    *paths: Dataflow, parallel: tuple[tuple[Engine, ...], ...] = ()
+    *parts: Dataflow | Engine, parallel: tuple[tuple[Engine, ...], ...] = ()
 ) -> Dataflow:
-    """Compose paths. Parallel groups allow independent work subject to resource constraints."""
+    """Compose paths and engines. A bare engine declares no handoffs or concurrency."""
+    paths = tuple(
+        Dataflow(standalone=(part,)) if isinstance(part, Engine) else part
+        for part in parts
+    )
     return Dataflow(
-        tuple(edge for path in paths for edge in path.edges),
-        (*parallel, *(group for path in paths for group in path.parallel)),
-        tuple(group for path in paths for group in path.exclusive),
-        tuple(edge for path in paths for edge in path.prerequisites),
+        edges=tuple(edge for path in paths for edge in path.edges),
+        parallel=(*parallel, *(group for path in paths for group in path.parallel)),
+        exclusive=tuple(group for path in paths for group in path.exclusive),
+        prerequisites=tuple(edge for path in paths for edge in path.prerequisites),
+        standalone=tuple(unit for path in paths for unit in path.standalone),
     )
 
 
@@ -126,6 +144,7 @@ def validate(flow: Record, mappings: set[str]) -> None:
     if not isinstance(flow, dict) or not required <= set(flow) <= required | {
         "exclusive",
         "prerequisites",
+        "families",
     }:
         raise ValueError("expected edges, engines and parallel groups")
     engines, edges, groups = flow["engines"], flow["edges"], flow["parallel"]
@@ -146,6 +165,11 @@ def validate(flow: Record, mappings: set[str]) -> None:
             or len(set(names)) != len(names)
         ):
             raise ValueError(f"invalid or unknown mappings for engine {unit}: {names}")
+    families = flow.get("families", {})
+    if not isinstance(families, dict) or not families.keys() <= engines.keys():
+        raise ValueError("expected families of declared engines")
+    for row in families.values():
+        read_family(row)
     blocked, deps = flow.get("exclusive", []), flow.get("prerequisites", [])
     if not isinstance(blocked, list) or not isinstance(deps, list):
         raise TypeError("expected lists of resource exclusions and prerequisites")
@@ -169,8 +193,8 @@ def validate(flow: Record, mappings: set[str]) -> None:
         ):
             raise ValueError("expected distinct engines in a parallel group")
     used = {unit for group in (*edges, *groups, *blocked, *deps) for unit in group}
-    if used != engines.keys():
-        raise ValueError(f"unknown or unused engines: {sorted(used ^ engines.keys())}")
+    if unknown := used - engines.keys():
+        raise ValueError(f"unknown engines: {sorted(unknown)}")
 
     allowed = {frozenset(pair) for group in groups for pair in combinations(group, 2)}
     if any(

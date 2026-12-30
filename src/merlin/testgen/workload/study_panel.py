@@ -312,6 +312,8 @@ def configure(parser):
     parser.add_argument("--discovery-only", action="store_true", help="verify catalog interfaces without CPU replay")
     parser.add_argument("--dispatch-limit", type=int, default=64, help="enumeration limit per dispatch component")
     parser.add_argument("--timing-engine", help="declared RV64 engine for paired dispatch tuning")
+    parser.add_argument("--timing-invocation", choices=("first", "warm"),
+                        help="measure the first call or the call after one complete warmup")
     parser.add_argument("--timing-runner", type=Path, help="target-provided dispatch measurement executable")
     parser.add_argument("--timing-budget", type=int, default=0, help="paired timing trials per program")
     parser.add_argument("--schedule-results", type=Path, help="checked schedule arms to summarize on the selected engine")
@@ -415,6 +417,8 @@ def run(args):
         raise ValueError("--discovery-only requires --emit-fusion without replay or timing")
     if args.timing_budget < 0:
         raise ValueError("timing budget must be nonnegative")
+    if args.timing_invocation and (not args.timing_budget or not args.timing_engine or args.timing_runner):
+        raise ValueError("--timing-invocation requires --timing-engine and a positive built-in timing budget")
     if args.timing_budget and not (args.emit_fusion and (args.timing_engine or args.timing_runner)):
         raise ValueError("paired timing requires --emit-fusion and a timing engine or runner")
     if args.schedule_results and not (args.timing_engine and args.baseline_schedule and args.report_dir):
@@ -486,7 +490,8 @@ def run(args):
         runner = None
         if args.timing_budget:
             runner = (DispatchRunner(args.timing_runner, budget=args.timing_budget) if args.timing_runner else
-                      DispatchRunner.rv64(repository=args.oot, engine=args.timing_engine, budget=args.timing_budget))
+                      DispatchRunner.rv64(repository=args.oot, engine=args.timing_engine, budget=args.timing_budget,
+                                          invocation=args.timing_invocation))
         emit_fusion(design, report, args.oot, args.emit_fusion, bundles=quantization_bundles,
                     elements=frozenset(args.element), limit=args.dispatch_limit, replay_budget=args.replay_budget,
                     runner=runner, verify_cpu=not args.discovery_only)

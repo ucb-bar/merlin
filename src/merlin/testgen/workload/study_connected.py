@@ -96,6 +96,12 @@ def connected_sources(report):
                 )
 
 
+def dense_softmax_witness(length, bounds):
+    """Can a uniform row and every partial weighted INT8 sum be exact in FP32?"""
+    return (length > 1 and length.bit_count() == 1
+            and length * max(map(abs, bounds)) <= 1 << 24)
+
+
 def capture_blocks(design, report, mapping, tile, bounds, capture, development):
     import torch
 
@@ -154,9 +160,21 @@ def capture_blocks(design, report, mapping, tile, bounds, capture, development):
             else rows + int(development)
         )
         suffix = f"{mapping}_{m}x{k}x{s}x{n}_{source['source_sha256'][:10]}"
-        name = "attention_" + suffix
-        capture("attention", name, Attention(scale), [(m, k), (s, k), (s, n)], bounds)
-        sources[name] = source | {"kind": "mixed_attention", "scale": scale}
+        def attention(name, model, shapes, keys, metadata):
+            # Full-range integer dots can underflow almost every softmax entry.
+            # Repeating each head's key rows gives equal logits for every query.
+            # Keep queries and values independent and the exported graph unchanged.
+            capture("attention", name, model, shapes, bounds)
+            sources[name] = source | metadata | {"scale": scale, "inputs": "full_range"}
+            if dense_softmax_witness(s, bounds):
+                dense = name + "_uniform"
+                capture("attention", dense, model, shapes, bounds, repeated_rows=keys, paired_with=name)
+                sources[dense] = source | metadata | {
+                    "scale": scale, "inputs": "equal_key_rows", "nonzeros_per_row": s, "paired_with": name,
+                }
+
+        attention("attention_" + suffix, Attention(scale), [(m, k), (s, k), (s, n)],
+                  (1,), {"kind": "mixed_attention"})
         # A derived stress test. Two distinct keys and two readers per key
         # are the minimum that distinguish row stacking from batched stacks.
         # Change both query length and fan-out on the evaluation panel.
@@ -164,11 +182,10 @@ def capture_blocks(design, report, mapping, tile, bounds, capture, development):
         if "rhs" in design.software["mappings"][mapping].get("retained_inputs", ()):
             name = f"grouped_attention_{groups}x{fanout}_{suffix}"
             shapes = [(s, k)] * groups + [(s, n)] * groups + [(m, k)] * (groups * fanout)
-            capture("attention", name, GroupedAttention(scale, groups, fanout), shapes, bounds)
-            sources[name] = source | {
-                "kind": "derived_grouped_attention", "scale": scale,
+            attention(name, GroupedAttention(scale, groups, fanout), shapes, range(groups), {
+                "kind": "derived_grouped_attention",
                 "groups": groups, "queries_per_group": fanout,
-            }
+            })
         if not bounded_signed_dot(design, mapping, s):
             continue
         # A separate numerical contract, never a substitution for float softmax.

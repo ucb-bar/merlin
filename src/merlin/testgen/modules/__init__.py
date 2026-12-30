@@ -1,1 +1,1 @@
-"""Graham Anderson's PyTorch test modules, adapted to Merlin's six-view design contracts."""
+"""PyTorch test modules, adapted from ucb-bar/merlin at 14cb00f0ff to Merlin's six-view design contracts."""

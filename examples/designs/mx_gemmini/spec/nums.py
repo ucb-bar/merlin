@@ -8,7 +8,7 @@ from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.rocc_binding import Fields
 from merlin.contracts.numerics.blocks import BlockScale, PackedFormat, PackedLayout
 from merlin.contracts.numerics.declarations import BinaryFloat, Codebook, ScalarArithmetic
-from merlin.contracts.numerics.scaled import BlockProduct, LaneSchedule, ScaledDot, Truncate
+from merlin.contracts.numerics.scaled import BlockProduct, BlockRounding, LaneSchedule, ScaledDot, Truncate
 from merlin.contracts.views import Numerics
 
 from .app import decoder_study
@@ -134,6 +134,7 @@ E8M0_SCALE = BlockScale(
 SCALAR_VPU_ARITHMETIC = ScalarArithmetic(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
 
 
+RAW = "raw"
 FP8_PRODUCT = "mx_fp8"
 FP4_PRODUCT = "mx_fp4"
 LUT_PRODUCT = "mx_fp6_lut"
@@ -159,6 +160,12 @@ DOT = ScaledDot(
         BlockProduct(FP4_PRODUCT, FP4_QUAD, Truncate(3), PACKED, TILE_REFERENCE),
     ),
     intermediate=(3, 1),  # Round to E3M1 before packing FP4.
+    # mx_fp_math.h truncates bit 8. NearestFinder keeps it. The hardware
+    # converter also emits 0x7f before slicing a poisoned lane to its width.
+    conversion={
+        "spike": BlockRounding(magnitude_bits=8),
+        "verilator": BlockRounding(magnitude_bits=9, poison=0x7F),
+    },
     mixed_with=FP6_LUT,
     alternate_codecs_require="mx_flex_scales",
 )
@@ -168,7 +175,7 @@ SELECTED = DOT.select(PROJECTION)
 def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Numerics:
     return DOT.contract(
         "mx_gemmini", dim, projection, vector=BF16, zero_seed=(DOT.direct,),
-        study=decoder_study(FP8_SINGLE, FP4_QUAD),
+        study=decoder_study(FP8_SINGLE, FP4_QUAD), raw_readout=RAW,
         lane_bits=16, extra_formats={"reference": FP32, "packed_byte": unsigned(8), "scale_byte": unsigned(8)},
         unresolved=(
             "Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",

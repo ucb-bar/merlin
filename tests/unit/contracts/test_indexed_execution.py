@@ -13,6 +13,7 @@ from merlin.contracts.indexed import (
     Tensor,
     max_over,
     max_zero,
+    min_over,
     sum_over,
 )
 from merlin.testgen.qualification.indexed import evaluate, exercise
@@ -51,8 +52,10 @@ def test_pointwise_permutations_and_reductions() -> None:
         (sum_over(k, a[i, k] * b[k, j]), x @ y),
     ):
         np.testing.assert_array_equal(evaluate(Equation(out[i, j], op, "exact"), (x, y)), gold)
+    minimum = Equation(row[i], min_over(j, a[i, j]), "exact")
     maximum = Equation(row[i], max_over(j, a[i, j]), "exact")
     total = Equation(row[i], sum_over(j, a[i, j]), "exact")
+    np.testing.assert_array_equal(evaluate(minimum, (x,)), [-5, 2])
     np.testing.assert_array_equal(evaluate(maximum, (x,)), [-1, 3])
     np.testing.assert_array_equal(evaluate(total, (x,)), [-6, 5])
 

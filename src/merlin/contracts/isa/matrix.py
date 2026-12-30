@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from ..formulas import Formula, all_of, maximum
 from ..iteration import MATMUL, Operand
 from .contraction import Panel, PanelLoads
-from .equations import Bytes, ConditionalTransfer, Equations, LoopInputs, Scalar
+from .equations import Bytes, ConditionalTransfer, Equations, LoopInputs, Rows, Scalar
 from .fields import OperandField
 from .packing import PairAxis, PitchedPlane
 from .paired import PairedTiles, PanelFormat
@@ -76,6 +76,10 @@ class Matmul:
             raise ValueError("expected three bounds and three tails")
         shape = dict(zip(map(str, (self.m, self.n, self.k, *self.tails)), (*bounds, *tails), strict=True))
         return LoopInputs.panels(shape, **ports)
+
+    def rows(self, operand: Operand, *, per_tile: Formula | None = None) -> Rows:
+        """Dense panels project their own tile axes. A wider result can override the row count per tile."""
+        return Rows(self.grid.domain.volume(operand, scale=self.tile if per_tile is None else per_tile))
 
     def fits(self, m: OperandField, n: OperandField, k: OperandField) -> Formula:
         """Can a controller copy the tile counts into this bounded instruction?"""

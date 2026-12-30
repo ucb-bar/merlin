@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
@@ -10,6 +11,7 @@ from merlin.agent.experiments import recipes
 from merlin.agent.preflight import require_timing_baselines
 from merlin.common.paths import repo_root
 from merlin.contracts.io import load_design, write_design
+from merlin.contracts.isa.operands import commands
 from merlin.testgen.workload.study_panel import plan
 from merlin.tools.circt.facts import FactSet
 
@@ -25,17 +27,23 @@ def changed():
     for group in ("mappings", "readout_bindings"):
         entries = design.software[group]
         entries["blockdot"] = entries.pop("matmul")
+    for names in design.software["dataflow"]["engines"].values():
+        if "matmul" in names:
+            names[names.index("matmul")] = "blockdot"
     for case in design.application["matmuls"]:
         case["mapping"] = "blockdot"
     for paths in (design.software["readout_bindings"]["blockdot"], design.numerics["readouts"]):
         paths["narrow"] = paths.pop("scaled")
+    for _, _, _, form in commands(design.isa):
+        for mode in form.get("reductions", {}).get("cases", ()):
+            if mode["readout"] == "scaled":
+                mode["readout"] = "narrow"
     mapping = design.software["mappings"]["blockdot"]
     mapping["tile"] = [8, 6, 4]
     design.software["memories"][mapping["operand_storage"]]["bytes"] = 32768
     mover, = design.software["transfers"].values()
     mover["load"]["max_row_bytes"] = 32
-    design.validate()
-    return design
+    return replace(design, rtl=(design.name, "test"))
 
 
 def test_coordination_on_changed_geometry(changed, tmp_path, monkeypatch):
@@ -54,7 +62,7 @@ def test_coordination_on_changed_geometry(changed, tmp_path, monkeypatch):
             cases[argv[argv.index("--kind") + 1]] = [argv[i + 1] for i, flag in enumerate(argv) if flag == "--case"]
     assert cases["dense"] == ["blockdot:7x32x32", "blockdot:8x32x32", "blockdot:9x32x32", "blockdot:1x512x7"]
     assert cases["performance"] == ["int8_blockdot_8x4x6", "int8_blockdot_7x3x5"]
-    FactSet(changed.name, "test", {}).write(tmp_path / "facts.json")
+    FactSet(*changed.rtl, {}).write(tmp_path / "facts.json")
     report = plan(changed, tmp_path, [])
     assert set(cases["dense"]) <= set(report["performance_cover"]["selected_cases"])
 

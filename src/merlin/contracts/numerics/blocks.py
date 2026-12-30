@@ -93,6 +93,13 @@ class PackedLayout:
             raise ValueError("column outside the host row")
         return y * pitch + x, lane * (8 // density)
 
+    def storage(self, role: str, rows: int, columns: int, density: int) -> int:
+        """Round the packed axis independently for each row or column."""
+        if any(type(v) is not int or v < 1 for v in (rows, columns, density)) or 8 % density:
+            raise ValueError("expected positive extents and whole codes per byte")
+        y, x, _ = self._parts(role, rows - 1, columns - 1, density)
+        return (y + 1) * (x + 1)
+
     def equations(self) -> dict[str, str]:
         result = {}
         for role in ("activation", "weight"):
@@ -120,6 +127,16 @@ class PackedFormat:
     alternate: BinaryFloat | None = None  # Reserved until the decoder supports it.
 
     def __post_init__(self) -> None:
+        if (not isinstance(self.name, str) or not self.name.isidentifier()
+                or type(self.config_code) is not int or self.config_code < 0
+                or not isinstance(self.operand, BinaryFloat) or not isinstance(self.packing, PackedLayout)
+                or any(book is not None and not isinstance(book, Codebook) for book in (self.native, self.tile))
+                or (self.alternate is not None and not isinstance(self.alternate, BinaryFloat))):
+            raise ValueError("expected a named packed format, nonnegative selector and typed layout")
+        if (not isinstance(self.decoder_meshes, tuple) or not self.decoder_meshes
+                or any(type(m) is not int or m < 1 for m in self.decoder_meshes)
+                or len(set(self.decoder_meshes)) != len(self.decoder_meshes)):
+            raise ValueError("expected distinct positive decoder meshes")
         if type(self.elements_per_byte) is not int or self.elements_per_byte < 1 or 8 % self.elements_per_byte:
             raise ValueError("packing density must divide one byte")
         if self.native is None and self.operand.bits != 8 // self.elements_per_byte:

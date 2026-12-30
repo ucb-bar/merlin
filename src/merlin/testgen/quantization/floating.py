@@ -146,7 +146,7 @@ def capture(design, mapping, directory, *, logical_inputs=None):
     report = replay(directory)
     (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     (directory / "test_replay.py").write_text(
-        "from pathlib import Path\nfrom merlin.testgen.float_quant import replay, verify_frontend_roundtrip\n\n\n"
+        "from pathlib import Path\nfrom merlin.testgen.quantization.floating import replay, verify_frontend_roundtrip\n\n\n"
         "def test_quantized_tile():\n    replay(Path(__file__).parent)\n\n\n"
         "def test_frontend_roundtrip():\n    verify_frontend_roundtrip(Path(__file__).parent)\n")
     return report

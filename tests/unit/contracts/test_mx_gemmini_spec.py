@@ -92,6 +92,7 @@ def test_requantization_uses_complete_beats(dim, beat):
     catalog = MxGemminiISA(MxGemminiConfig(dim=dim))
     mode = next(op for op in catalog.build() if op["id"] == "SPAD_REQUANT")
     form, = mode["payloads"]
+    assert {(c["block"]["row_step"], c["block"]["column_step"]) for c in form["cases"]} == {(8, beat)}
     operands = {r["register"]: {f["name"]: 0 for f in r["fields"]} for r in form["registers"]}
     operands["rs2"].update(m=32, n=beat)
     assert encode_payload(mode, form["name"], operands)["rs2"] == (beat << 16) | 32

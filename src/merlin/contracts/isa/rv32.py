@@ -6,13 +6,20 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from typing import overload
 
+from ..numerics.words import WordOp
 from ..views import Record
+from .collective import LocalBarrier
 from .encoding import Padding, validate_modes
 from .fields import OperandField, bits
 from .issue_rules import IssueRules
+from .lane_memory import LaneFence, LaneTransfer
+from .lane_ops import LaneEquation, MaskOp, WarpOp
 from .operands import Registers, behavior
+from .vector_memory import StripTransfer
+from .vector_ops import MapLanes, Operation, SetLength
 
 XLEN = 32
+ParallelEffect = SetLength | MapLanes | StripTransfer | LaneTransfer | LaneFence | LocalBarrier | WarpOp
 
 
 @dataclass(frozen=True)
@@ -81,6 +88,11 @@ class RegisterBankEncoding:
     name: str | None = None
     hardwired_zero: bool = False
     holds: Registers | None = None
+    count: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.count is not None and (type(self.count) is not int or self.count < 1):
+            raise ValueError("expected a positive architectural register count")
 
     @property
     def storage(self) -> Registers:
@@ -88,8 +100,17 @@ class RegisterBankEncoding:
             raise ValueError(f"{self.register_file} has no declared storage")
         return self.holds
 
+    def lockstep_reads(self, commands: Commands, *, banks: int, broadcast: bool = False) -> Record:
+        """One read per interleaved bank per beat. Each source advances one register per beat."""
+        return {"file": self.register_file, "commands": list(commands.selectors),
+                "banks": banks, "broadcast": broadcast}
+
     def _operand(self, access: str, high: int, low: int | None, name: str | None) -> RegisterOperand:
         field = bits(name or self.name or self.register_file, high, low, unit=self.register_file)
+        if self.count is not None:
+            if self.count > 1 << field.bit_width:
+                raise ValueError(f"{field.name}: register bank exceeds the index field")
+            field = replace(field, maximum=self.count - 1)
         return RegisterOperand(field, self.register_file, access, hardwired_zero=self.hardwired_zero)
 
     def read(self, high: int, low: int | None = None, *, name: str | None = None) -> RegisterOperand:
@@ -107,11 +128,16 @@ Operand = OperandField | SignedOperand | RegisterOperand
 
 @dataclass(frozen=True)
 class InstructionForm:
-    """A 32-bit instruction with a seven-bit opcode, selector fields and operands."""
+    """A RISC-V opcode and operand layout. Instruction width is independent of register width."""
     opcode: int
     operands: tuple[Operand, ...] = ()
     selectors: tuple[OperandField, ...] = ()
     fixed: tuple[tuple[str, int], ...] = ()
+    width: int = XLEN
+
+    def __post_init__(self) -> None:
+        if type(self.width) is not int or not 8 <= self.width <= 128 or self.width % 8:
+            raise ValueError("expected a byte-aligned instruction width")
 
     def with_operands(self, *operands: Operand) -> InstructionForm:
         return replace(self, operands=operands)
@@ -119,13 +145,13 @@ class InstructionForm:
     def word(self, values: dict[str, int]) -> tuple[int, int]:
         """Mask and match for the given selector values, plus the opcode and fixed selectors.
 
-        `word` fixes all 32 bits. `opcode` replaces the form's opcode for one instruction.
+        `word` fixes the entire encoding. `opcode` replaces the form's opcode for one instruction.
         """
         values = dict(values)
         if "word" in values:
             if len(values) != 1 or self.fixed or self.operands:
                 raise ValueError("a complete word cannot also specify fields")
-            return 0xFFFFFFFF, values["word"]
+            return (1 << self.width) - 1, values["word"]
         known = {field.name: field for field in self.selectors}
         mask, match = 0x7F, values.pop("opcode", self.opcode)
         if not 0 <= match <= mask:
@@ -199,7 +225,7 @@ class Commands:
         words: list[tuple[int, int]] = []
         for name, case in commands.items():
             mask, word = form.word(case.values)
-            if word < 0 or word >= 1 << XLEN or not name.isidentifier():
+            if word < 0 or word >= 1 << form.width or not name.isidentifier():
                 raise ValueError(f"invalid instruction {name}")
             if any((word ^ other) & mask & bits == 0 for bits, other in words):
                 raise ValueError(f"overlapping instruction {name}")
@@ -258,15 +284,31 @@ class Instruction:
     operands: tuple[Operand, ...]
     selectors: dict[str, int]
     body: Callable[..., None] | None = None  # the function that says what it does
+    mask_op: MaskOp | None = None
+    parallel: ParallelEffect | None = None
 
     def record(self, priority: int, bypass: Collection[str] = ()) -> Record:
         mask, match = self.form.word(self.selectors)
         row: Record = {
-            "id": self.name, "priority": priority, "encoding": "word", "width": XLEN, "mask": mask, "match": match,
+            "id": self.name, "priority": priority, "encoding": "word", "width": self.form.width, "mask": mask, "match": match,
             "operands": [field for operand in self.operands for field in operand.fields()],
             "operand_domains": [domain for operand in self.operands for domain in operand.domains()],
             "effect": self.effect,
         }
+        if self.mask_op is not None:
+            row["mask_control"] = self.mask_op.name.lower()
+        if isinstance(self.parallel, LocalBarrier):
+            row["local_barrier"] = self.parallel.record()
+        elif isinstance(self.parallel, WarpOp):
+            row["warp_operation"] = self.parallel.name.lower()
+        elif isinstance(self.parallel, LaneFence):
+            row["lane_fence"] = self.parallel.record()
+        elif isinstance(self.parallel, LaneTransfer):
+            row["lane_transfer"] = self.parallel.record()
+        elif isinstance(self.parallel, StripTransfer):
+            row["vector_transfer"] = self.parallel.record()
+        elif self.parallel is not None:
+            row["vector_operation"] = self.parallel.record()
         row |= behavior(self.body)
         row["fixed"] = self.selectors
         parts = [part for operand in self.operands for part in getattr(operand, "parts", (operand,))]
@@ -291,10 +333,10 @@ class InstructionFamily:
                  ) -> Callable[[Callable[..., None]], Instruction]: ...
 
     @overload
-    def __call__(self, mnemonic: str, effect: str, *, body: Callable[..., None] | None = None,
+    def __call__(self, mnemonic: str, effect: str | MaskOp | ParallelEffect, *, body: Callable[..., None] | None = None,
                  operands: tuple[Operand, ...] | None = None) -> Instruction: ...
 
-    def __call__(self, mnemonic: str, effect: str | None = None, *, body: Callable[..., None] | None = None,
+    def __call__(self, mnemonic: str, effect: str | MaskOp | ParallelEffect | None = None, *, body: Callable[..., None] | None = None,
                  operands: tuple[Operand, ...] | None = None) -> Instruction | Callable[[Callable[..., None]], Instruction]:
         """Declare an instruction. Without an effect, the function below it says what it does."""
         if effect is None:
@@ -303,10 +345,17 @@ class InstructionFamily:
                     raise ValueError(f"{mnemonic}: describe the instruction effect")
                 return self(mnemonic, function.__doc__, body=function, operands=operands)
             return declare
-        effect = f"{effect} {self.note}" if self.note else effect
+        mask_op = effect if isinstance(effect, MaskOp) else None
+        if isinstance(effect, ParallelEffect):
+            parallel = effect
+            description = effect.description
+        else:
+            parallel = None
+            description = effect.value if isinstance(effect, MaskOp) else effect
+        description = f"{description} {self.note}" if self.note else description
         form = self.encoding.form
-        instruction = Instruction(mnemonic, effect, form, form.operands if operands is None else operands,
-                                  self.encoding.selectors[mnemonic].copy(), body)
+        instruction = Instruction(mnemonic, description, form, form.operands if operands is None else operands,
+                                  self.encoding.selectors[mnemonic].copy(), body, mask_op, parallel)
         self.instructions.append(instruction)
         if self.catalog is not None:
             self.catalog.append(instruction)
@@ -323,6 +372,15 @@ class InstructionCatalog:
 
     def family(self, encoding: Commands, *, note: str | None = None) -> InstructionFamily:
         return InstructionFamily(encoding, note=note, catalog=self.instructions)
+
+    def vector_arithmetic(self, encoding: Commands, *, bypass: OperandField, **functions: Operation) -> None:
+        """Require one explicit function per encoded vector operation."""
+        if functions.keys() != encoding.selectors.keys():
+            missing = sorted(functions.keys() ^ encoding.selectors.keys())
+            raise ValueError(f"unmatched vector functions or encodings: {missing}")
+        family = self.family(encoding)
+        for name, operation in functions.items():
+            family(name, MapLanes(operation, bypass.name))
 
     def integer_arithmetic(self, encoding: type[RV32Arithmetic]) -> None:
         """Expand the standard arithmetic subset without assuming a PC or a memory model."""
@@ -342,6 +400,19 @@ class InstructionCatalog:
         self.immediate_arithmetic = self.derive(encoding.immediate, alu)
         self.immediate_shifts = self.derive(encoding.shift, alu)
 
+    def lane_arithmetic(self, encoding: type[RV32Arithmetic], *, multiply: Commands | None = None) -> None:
+        """Use the RV32 equations on each active thread, even in a wider instruction word."""
+        self.integer_arithmetic(encoding)
+        base = list(self.register_arithmetic)
+        if multiply is not None:
+            base.append(self.family(multiply)("MUL", "Low word of the integer product."))
+        for family, names in ((base, {}), (self.immediate_arithmetic, encoding.immediate[1]),
+                              (self.immediate_shifts, encoding.shift[1])):
+            for inst in family:
+                dst, lhs, rhs = (operand.name for operand in inst.operands)
+                operation = WordOp(names.get(inst.name, inst.name).lower())
+                self.issue.lanes(inst.name, LaneEquation(operation, dst, lhs, rhs))
+
     def derive(self, encoding: tuple[Commands, dict[str, str]], family: InstructionFamily) -> list[Instruction]:
         """Immediate forms reuse their register form's effect."""
         commands, names = encoding
@@ -356,9 +427,8 @@ class InstructionCatalog:
         declared = []
         for suffix, value in suffixes.items():
             for instruction in family.instructions:
-                variant = Instruction(instruction.name + suffix, instruction.effect, instruction.form,
-                                      instruction.operands, {**instruction.selectors, selector.name: value},
-                                      instruction.body)
+                variant = replace(instruction, name=instruction.name + suffix,
+                                  selectors={**instruction.selectors, selector.name: value})
                 self.instructions.append(variant)
                 declared.append(variant)
         return declared

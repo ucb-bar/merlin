@@ -73,8 +73,8 @@ class AtlasMath:
     def mxu1(self) -> Record:
         """npu-model b97b2f5 rtl_math.ipt_row, anchored integer sum with a rounded seed.
 
-        H = 7 + max(product exponents, nonzero seed exponent). Truncate each
-        magnitude sig * 2^(24 + e - H) before the wrapping sum. Restore
+        Use the default guard bit above the K products and seed. For K = 32,
+        the anchor is seven bits above the largest nonzero exponent. Restore
         the scale only after the last readout.
         """
         return DOT.anchored_sum(instruction_k=self.tile, wrap_bits=32, version=47)

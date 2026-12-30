@@ -1,10 +1,13 @@
 """Synthesize and replay ISA case predicates. These are decoder tests, never host memory accesses."""
 
+from collections.abc import Sequence
+
 from merlin.contracts.isa.encoding import decode, decode_payload, encode, encode_payload
 from merlin.contracts.isa.operands import commands, references, satisfy
+from merlin.contracts.views import Record
 
 
-def _fields(layout, wanted):
+def _fields(layout: Sequence[Record], wanted: dict[str, int]) -> dict[str, int]:
     result = {}
     for field in layout:
         name = field["name"]
@@ -14,19 +17,21 @@ def _fields(layout, wanted):
     return result
 
 
-def _event(modes, key, form, wanted):
+def wire_event(
+    modes: Sequence[Record], key: str, form: Record, wanted: dict[str, int],
+) -> tuple[Record, dict[str, int]]:
     """Return only values reconstructed from the wire, including fixed fields."""
     instruction = key.split(".")[0]
     mode = next(m for m in modes if m["id"] == instruction)
     args = _fields(mode["operands"], {} if "registers" in form else wanted)
     word = encode(modes, instruction, args)
     _, values = decode(modes, word)
-    event = {"form": key, "word": word}
+    event: Record = {"form": key, "word": word}
     if "registers" in form:
-        args = {reg["register"]: _fields(reg["fields"], wanted) for reg in form["registers"]}
+        payload = {reg["register"]: _fields(reg["fields"], wanted) for reg in form["registers"]}
         if selector := form.get("selector"):
-            args[selector["register"]][selector["field"]] = selector["value"]
-        event["registers"] = encode_payload(mode, form["name"], args)
+            payload[selector["register"]][selector["field"]] = selector["value"]
+        event["registers"] = encode_payload(mode, form["name"], payload)
         _, registers = decode_payload(mode, event["registers"])
         values = {k: v for fields in registers.values() for k, v in fields.items()}
     else:
@@ -64,16 +69,16 @@ def _witness(modes, settings, key, form, case, negative):
             fields[setting["bank"]] = requested[()].get(ref[1], 0) if isinstance(ref[1], str) else ref[1]
         for rule in setting["cases"]:
             candidate = {(): fields.copy()}
-            if rule["op"] != "config" or not satisfy(rule, candidate) or len(candidate) != 1:
+            if rule["op"] != "config" or "updates" in rule or not satisfy(rule, candidate) or len(candidate) != 1:
                 continue
-            event, values = _event(modes, writer, setting, candidate[()])
+            event, values = wire_event(modes, writer, setting, candidate[()])
             if _matches(rule, {(): values}):
                 decoded[ref] = values
                 events.append(event)
                 break
         else:
             raise ValueError(f"no simple setting for {ref}")
-    event, decoded[()] = _event(modes, key, form, requested[()])
+    event, decoded[()] = wire_event(modes, key, form, requested[()])
     if not _matches(case, decoded):
         raise ValueError("decoded fields missed the requested predicate")
     if not negative and any(_matches(other, decoded) for other in form.get("forbidden", ())):

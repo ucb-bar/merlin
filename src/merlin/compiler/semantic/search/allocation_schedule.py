@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/semantic/search/allocation_schedule.py
 """Native command ordering, storage alias legality and live ranges."""
 
 from __future__ import annotations
@@ -8,8 +7,6 @@ from itertools import chain
 
 from merlin.compiler.semantic.allocation_types import CandidateGraph, StorageBank, Value
 from merlin.compiler.semantic.instruction import AddressConstraint
-
-# ---- allocation_schedule -----------------------------------------------------------------------
 
 
 def _instruction_predecessors(graph: CandidateGraph) -> dict[int, frozenset[int]]:

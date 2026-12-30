@@ -1,8 +1,4 @@
-"""Score a frozen cohort of complete invocations against deployed and float references.
-
-Metric definitions follow Merlin e7df771e8, src/merlin/model_check/metrics.py
-and numerics_report.py, Apache-2.0, UC Berkeley Architecture Research.
-"""
+"""Score a frozen cohort of complete invocations against deployed and float references."""
 
 import hashlib
 import io

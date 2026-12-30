@@ -65,12 +65,14 @@ def catalog(design):
         if name in rows:
             raise ValueError(f"ambiguous mapping name {name}")
         rows[name] = asdict(op)
-        for instruction in set(op.instructions):
-            by_instruction.setdefault(instruction, []).append(name)
+        if op.family != "indexed":
+            for instruction in set(op.instructions):
+                by_instruction.setdefault(instruction, []).append(name)
     forms = describe(design)
     for key, form in forms.items():
         name = key.partition(".")[0]
-        form["mappings"] = sorted(by_instruction.get(name, ()))
+        indexed = {r["mapping"] for r in form["numerical_candidates"] if "instruction_form" in r}
+        form["mappings"] = sorted(indexed.union(by_instruction.get(name, ())))
         form["effects"] = sorted({out["operation"] or "unknown"
                                   for eq in form["equations"] for out in eq["outputs"]})
         if controller := design.isa.get("controllers", {}).get(name):

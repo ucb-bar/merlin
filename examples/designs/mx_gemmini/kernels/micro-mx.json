@@ -23,5 +23,5 @@
       "rocc-software": "fddb795a0b52e82f8f4ce9ead9b1428440a62ab0"
     }
   },
-  "availability": "Requires read access to the pinned repositories. Build outputs are generated locally by Tutorial 07."
+  "availability": "The pinned repositories are public. chloe-wong/microscaling-quant is the MXQuant library in its author's account. Rakanic/gemmini-rocc-tests is a fork of ucb-bar/gemmini-rocc-tests with the headers and the reference arithmetic the kernel generator imports. Tutorial 07 builds the outputs locally."
 }

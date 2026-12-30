@@ -72,6 +72,33 @@ def captured_contraction(bundle: Bundle | str | Path, program, **selector):
     return CapturedContraction(*source_operands(admitted, program, **selector))
 
 
+def check_exported_product(path, identity, inputs, operands, expected):
+    """Check both packed arguments at the actual tile call in a saved TorchAO graph."""
+    import torch
+    from merlin.common.digest import sha256_file
+
+    class CheckTile(torch.fx.Interpreter):
+        calls = 0
+
+        def call_function(self, target, args, kwargs):
+            if target == torch.ops.merlin_contract.tile.default:
+                if args[2:] != identity or kwargs:
+                    raise ValueError("exported product uses a different tile contract")
+                for actual, reference in zip(args[:2], operands, strict=True):
+                    if actual.dtype != reference.dtype or not torch.equal(actual, reference):
+                        raise ValueError("exported product changed the packed operands")
+                self.calls += 1
+            return super().call_function(target, args, kwargs)
+
+    check = CheckTile(torch.export.load(path).module())
+    actual = check.run(*inputs)
+    if check.calls != 1:
+        raise ValueError("expected one exported tile call")
+    if actual.dtype != torch.bfloat16 or not np.array_equal(actual.view(torch.uint16).numpy(), expected):
+        raise ValueError("exported product differs from the BF16 reference")
+    return {"program_sha256": sha256_file(path), "operand_bytes": sum(arg.nbytes for arg in operands)}
+
+
 def export_tile_case(name, folder, identity, inputs, goldens, *, calls):
     """Export explicit tile calls using ordinal pairs into the physical input tuple.
 

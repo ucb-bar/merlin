@@ -33,7 +33,7 @@ class HostPort:
         return RoCCBinding(word, self.port, self.extensions, self.base, self.logging, self.exits)
 
     def traffic(self, word: InstructionForm, *, memories: Mapping[str, str], row: str, select: str,
-                garbage: str, roles: Record, effects: Record, reads: Record, writes: Record, **facts: object) -> Record:
+                garbage: str | dict[str, int], roles: Record, effects: Record, reads: Record, writes: Record, **facts: object) -> Record:
         port = self.connect(word)
         return binding(host_registers="host_gpr", roles=roles, command_effects=effects, memory_reads=reads,
                        memory_writes=writes, local_addresses={"row": row, "select": select, "garbage": garbage,

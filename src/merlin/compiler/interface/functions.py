@@ -1,8 +1,8 @@
 """Lanes whose arithmetic is a scalar record of the design."""
 
+import json
 from dataclasses import dataclass
 from functools import lru_cache
-import json
 
 from xdsl.dialects import arith, builtin, func, tensor
 from xdsl.dialects.builtin import AffineMapAttr, TensorType, i8, i32, i64
@@ -17,7 +17,7 @@ from merlin.compiler.interface.tiles import _element
 from merlin.compiler.lower.quant.anchored import Scalar
 
 _BINARY = {"addi": arith.AddiOp, "subi": arith.SubiOp, "muli": arith.MuliOp, "andi": arith.AndIOp,
-           "ori": arith.OrIOp, "xori": arith.XOrIOp, "shrsi": arith.ShRSIOp}
+           "ori": arith.OrIOp, "xori": arith.XOrIOp, "shli": arith.ShLIOp, "shrsi": arith.ShRSIOp}
 _PURE = (*_BINARY.values(), arith.MaxSIOp, arith.ConstantOp, arith.CmpiOp, arith.SelectOp, arith.BitcastOp,
          arith.ExtSIOp, arith.ExtUIOp, arith.TruncIOp, YieldOp)
 LEAST = -1 << 31  # a maximum over no lane

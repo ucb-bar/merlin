@@ -332,6 +332,40 @@ def same_convolution(original, broken, given):
 # ---- mistakes in MLIR text and modules ----------------------------------------------------------------
 
 
+def break_coefficients(text, rng):
+    """Perturb signed arithmetic without changing shapes or the function signature."""
+    from xdsl.dialects import arith, builtin
+
+    from merlin.compiler.frontend import ir
+
+    module = ir.parse(text)
+    for index, op in enumerate(module.walk()):
+        if not isinstance(op, arith.ConstantOp) or op.result.type not in (builtin.i8, builtin.i32):
+            continue
+        # Change the sign, magnitude or presence of a weight, bias or initial sum.
+        values = [-7, -1, 0, 1, 7]
+        rng.shuffle(values)
+        old = op.value
+        for value in [v for v in values if v != old.value.data][:EACH]:
+            op.properties["value"] = builtin.IntegerAttr(value, op.result.type)
+            yield "change coefficient", (index, old.value.data, value), ir.print_generic(module)
+        op.properties["value"] = old
+
+
+def same_outputs(original, broken, given):
+    """Run both programs on the same inputs without consulting the checker's verdict."""
+    from merlin.compiler.normalize.check import _arguments
+    from merlin.verification import reference
+
+    prepared = given["prepared"]
+    args = given["normalized"].bind(_arguments(given["bundle_dir"], prepared.name))
+
+    def evaluate(text):
+        return reference.evaluate(reference.parse(text, dialects=prepared.dialects), args)
+
+    return all(np.array_equal(a, b) for a, b in zip(evaluate(original), evaluate(broken), strict=True))
+
+
 def break_module(module, rng):
     """Drop, repeat or swap operations without results, and move integer constants by one."""
     from xdsl.dialects import arith, builtin
@@ -490,6 +524,7 @@ def _text():
 
 #: checker -> (the argument that is the pass's result, how to break it, how to judge a broken one)
 CHECKERS = {
+    "merlin.compiler.pipeline:check": ("text", break_coefficients, same_outputs),
     T + "systolic.dense.verification:verify_compact_dense": ("kernel", break_schedule, same_dense),
     T + "systolic.panels.verification:verify_dense_panel_pipeline": ("kernel", break_schedule, same_dense),
     T + "systolic.panels.verification:_verify_dense_epochs": ("kernel", break_schedule, same_dense),
@@ -547,7 +582,9 @@ def _plant(name, checker, slot, mistakes, same, given, test):
             passed = {**given, slot: replace(held, kernel=broken) if slot == "proposal" else broken}
             try:
                 if not os.environ.get("PLANTED_BLIND"):
-                    checker(**passed)
+                    result = checker(**passed)
+                    if name == "merlin.compiler.pipeline:check" and not result["ok"]:
+                        raise ValueError("pipeline output or conversions differ")
             except Exception as error:
                 verdict, note = "refused" if isinstance(error, ValueError) else "crashed", f"{type(error).__name__}: {error}"
             else:

@@ -4,7 +4,45 @@ from random import Random
 
 from merlin.contracts.isa.encoding import decode_payload
 from merlin.contracts.isa.issue import Data, issues, registers
-from merlin.contracts.isa.operands import is_setting, references, satisfy
+from merlin.contracts.isa.operands import (
+    is_setting,
+    references,
+    satisfy,
+    updated_fields,
+)
+from merlin.verification.command_stream import Abstained, Machine
+
+
+def trace(design, program):
+    """Resolve the selected predicate and its input settings from the issued commands."""
+    machine = Machine(design)
+    writers = {}
+    for step, group in enumerate(program.steps):
+        for position, (key, fields) in enumerate(group):
+            name, form = machine.commands[key]
+            if step == program.target_step and position == len(group) - 1:
+                values = {**machine.fixed[key.partition(".")[0]], **fields}
+                for index, case in enumerate(form["cases"]):
+                    if all(bool(machine.value(expr, values)) == expected for expr, expected in case["when"]):
+                        break
+                else:
+                    raise Abstained("no described predicate selected")
+                reads = []
+                for ref in dict.fromkeys(tuple(r) for r in references(case) if r[0] == "last"):
+                    scope = ref[1:-1]
+                    if len(scope) == 2 and isinstance(scope[1], str):
+                        scope = (scope[0], values[scope[1]])
+                    value = machine.value(list(ref), values)
+                    writer_step, writer_pos = writer = writers[scope, ref[-1]]
+                    reads.append({"setting": list(scope), "field": ref[-1], "value": value,
+                                  "writer": writer, "writer_form": program.steps[writer_step][writer_pos][0]})
+                return key, index, reads
+            if is_setting(form):
+                machine.operands(key, fields)
+                bank = (fields[form["bank"]],) if form.get("bank") else ()
+                for field in updated_fields(form, fields):
+                    writers[(name, *bank), field] = [step, position]
+    raise Abstained("no tested command")
 
 
 def _encode(instructions, command):
@@ -27,14 +65,17 @@ def replay(isa, stream):
             if not any(satisfy(c, {(): values.copy()}) for c in form["cases"] if c["op"] == "config"):
                 raise ValueError(f"{index}: setting outside its declared domain")
             bank = (values[form["bank"]],) if form.get("bank") else ()
-            state[(name, *bank)] = (index, values)
+            writers, saved = state.setdefault((name, *bank), ({}, {}))
+            for field in updated_fields(form, values):
+                writers[field], saved[field] = index, values[field]
             continue
         matches = []
         for case in form.get("cases", ()):
             if case["op"] != "move":
                 continue
             refs = {tuple(r[1:-1]) for r in references(case) if r[0] == "last"}
-            if not refs.issubset(state):
+            if not refs.issubset(state) or any(r[-1] not in state[tuple(r[1:-1])][1] for r in references(case)
+                                                 if r[0] == "last"):
                 continue
             context = {(): values.copy(), **{ref: state[ref][1].copy() for ref in refs}}
             if satisfy(case, context):
@@ -45,7 +86,8 @@ def replay(isa, stream):
         stride = case["reads"][0]["stride"]
         if not isinstance(stride, list) or stride[0] != "last":
             raise ValueError("no persistent source stride")
-        reads.append({"step": index, "writers": sorted(state[ref][0] for ref in refs),
+        writers = {state[tuple(r[1:-1])][0][r[-1]] for r in references(case) if r[0] == "last"}
+        reads.append({"step": index, "writers": sorted(writers),
                       "stride": state[tuple(stride[1:-1])][1][stride[-1]]})
     return reads
 

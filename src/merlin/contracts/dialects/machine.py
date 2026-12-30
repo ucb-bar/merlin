@@ -163,6 +163,7 @@ def machine_files(design) -> dict[str, str]:
             "class Start(IRDLOperation):",
             f'    name = "{target}.start"',
             "    state = result_def(State)",
+            inspect.getsource(stream.read_conflict),
             inspect.getsource(stream.verify_stream),
         ])
     catalog_modes = design.isa["instructions"]

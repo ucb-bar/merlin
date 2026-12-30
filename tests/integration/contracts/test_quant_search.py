@@ -8,8 +8,8 @@ import pytest
 from tests.assertions import raises
 
 from merlin.contracts import load_design
-from merlin.testgen.dispatch import report_bundles
-from merlin.testgen.quant_search import compare_profiles
+from merlin.testgen.support.dispatch import report_bundles
+from merlin.testgen.quantization.search import compare_profiles
 from merlin.testgen.workload import write_workload
 
 

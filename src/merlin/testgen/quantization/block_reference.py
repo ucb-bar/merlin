@@ -1,6 +1,6 @@
 """Independent OCP-grid quantization and packing with MXQuant.
 
-Adapted from merlin_operands.py at 98abac5f0ee5 (Apache-2.0).
+Adapted from upstream merlin_operands.py (Apache-2.0). See NOTICE for source and revision.
 """
 
 def quantize(value, fmt, *, axis, block_size, rounding_mode, scale_floor):

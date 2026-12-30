@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from ..formulas import Formula
 from ..hardware.images import BlockImage
@@ -10,7 +10,8 @@ from ..numerics.blocks import BlockScale, PackedFormat
 from ..programming import SoftwareTarget
 from ..views import Record
 from .effects import action
-from .host_interface import BlockPort, HostInterface, Retained, constrained
+from .equations import Equations
+from .host_interface import BlockPort, HostInterface, PlaneLoad, Retained, constrained
 from .ports import HostPort
 from .projections import BlockOutputs
 from .rocc import Instruction, InstructionCatalog
@@ -20,7 +21,19 @@ from .sequence import Sequencer
 from .traffic import Traffic
 from .traversal import Launches, ProductStages
 
-__all__ = ["BlockConversion", "BlockPort", "BlockStream", "ResidentProduct", "Retained"]
+__all__ = ["BlockConversion", "BlockDrain", "BlockPort", "BlockStream", "PlaneLayout", "PlaneMirror", "ResidentProduct", "Retained"]
+
+
+@dataclass(frozen=True, kw_only=True)
+class BlockDrain:
+    """Reads return in order. After the last code write, wait for scale visibility."""
+
+    read_slots: int
+    delay: int
+
+    def __post_init__(self) -> None:
+        if type(self.read_slots) is not int or self.read_slots <= 0 or type(self.delay) is not int or self.delay < 0:
+            raise ValueError("expected a positive read queue depth and nonnegative drain delay")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -31,6 +44,7 @@ class BlockConversion:
     input_bytes: Formula
     tiled: str
     resident: str
+    drain: BlockDrain | None = None
 
     def bind(self, instructions: list[Record], port: Traffic, memory: str, beat: int, scale: BlockScale) -> BlockOutputs:
         name = self.instruction.name
@@ -45,6 +59,62 @@ class BlockConversion:
             ),
         )
         return data
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlaneMirror:
+    """A product can write its scale output back to the conversion plane."""
+
+    when: Formula
+    bank: Formula
+    size: Formula
+
+    def __post_init__(self) -> None:
+        if not all(isinstance(x, Formula) for x in (self.when, self.bank, self.size)):
+            raise TypeError("expected symbolic writeback equations")
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlaneLayout:
+    """A side plane is filed in the layout selected when each byte is written.
+
+    The same tag equations apply at issue and at use. Sizes are valid only
+    inside the stated launch domain. A producer name alone cannot prove reuse.
+    """
+
+    formats: Equations
+    tags: tuple[Formula, ...]
+    sizes: tuple[Formula, ...]
+    when: Formula
+    preserves: Formula
+    reset: tuple[int, ...] = ()
+    writeback: PlaneMirror | None = None
+
+    def bind(self, bus: BlockPort, interface: HostInterface, consumer: str, ports: BlockOutputs) -> Record:
+        load, = (item for item in interface.loads if isinstance(item, PlaneLoad))
+        rule = load.rule(bus)
+        acquire = rule["acquire"]
+        setting, = (op for op in bus.isa.instructions
+                    if len(op.payloads) == 1 and op.payloads[0].name == acquire["setting"])
+        planes = rule["planes"]
+        if not (len(planes) == len(self.sizes) == len(self.tags) == len(acquire["selectors"])):
+            raise ValueError("each plane needs one layout, size and selector")
+        if self.reset and (len(self.reset) != len(planes) or any(type(x) is not int for x in self.reset)):
+            raise ValueError("expected one initial layout per plane")
+        mirrors = {case["block"]["mirror"] for case in ports.variants if case["block"]["mirror"]}
+        if len(mirrors) != 1 or not mirrors.issubset(planes):
+            raise ValueError("conversion must mirror one of the loaded planes")
+        if not all(isinstance(x, Formula) for x in (*self.tags, *self.sizes, self.when, self.preserves)):
+            raise TypeError("expected symbolic plane equations")
+        return {
+            "consumer": consumer, "load": bus.command(load.instruction), "setting": bus.command(setting),
+            "formats": {k: str(v) for k, v in self.formats.items()},
+            "reset": list(self.reset),
+            "writeback": [str(x) for x in (self.writeback.when, self.writeback.bank, self.writeback.size)]
+            if self.writeback else [],
+            "tags": list(map(str, self.tags)), "sizes": list(map(str, self.sizes)),
+            "when": str(self.when), "preserves": str(self.preserves), "mirror": next(iter(mirrors)),
+        }
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -67,6 +137,7 @@ class ResidentProduct:
     left_base: str
     right_end: str
     unused_addresses: tuple[str, ...]
+    planes: PlaneLayout | None = None
 
     def bind(
         self, bus: BlockPort, traffic: Traffic, others: tuple[type[Sequencer], ...]
@@ -142,6 +213,19 @@ class BlockStream:
         ports = self.conversion.bind(bus.instructions, traffic, bus.buffer.name, self.image.host_word_bytes, self.product.scale)
         commands = traffic.operations
         traffic.check_operations()
+        protocol = self.product.record(bus.stages, commands)
+        if self.product.planes is not None:
+            protocol["planes"] = {
+                **self.product.planes.bind(bus, self.bus, self.product.controller.command, ports),
+                "convert": self.conversion.instruction.name,
+            }
+        if self.conversion.drain is not None:
+            protocol["conversion"] = {
+                "instruction": self.conversion.instruction.name,
+                "host_bytes": self.image.host_word_bytes,
+                "mirror_bytes": self.image.scale_word_bytes,
+                **asdict(self.conversion.drain),
+            }
         return self.host.traffic(
             isa.encoding.rocc,
             row=self.local.row,
@@ -149,11 +233,7 @@ class BlockStream:
             garbage=self.local.garbage,
             memories=self.memories,
             block_object=self.image.bind(ports),
-            dataflow={
-                "protocol": self.product.record(bus.stages, commands),
-                "profile": self.profile,
-                "model_limits": self.limits,
-            },
+            dataflow={"protocol": protocol, "profile": self.profile, "model_limits": self.limits},
             effect_sources=self.sources,
             effect_memories=bus.buffer.bind(self.memories),
             config_banks=bus.banks,

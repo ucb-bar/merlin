@@ -9,16 +9,26 @@ from merlin.contracts import load_design
 from merlin.contracts.isa.encoding import decode, decode_payload
 from merlin.contracts.isa.operands import is_setting
 from merlin.oot import spec_test
-from merlin.verification.command_cases import Generator, altered
-from merlin.verification.command_stream import Abstained, Machine
+from merlin.verification.command_cases import Draft, Generator, altered
+from merlin.verification.command_stream import Abstained, Machine, Refuted
+from merlin.verification.tile_numerics import ConversionDisagreement
 
 ROOT = Path(__file__).resolve().parents[3]
 DESIGNS = {name: load_design(ROOT / "examples/designs" / name / "spec") for name in ("gemmini", "atlas", "mx_gemmini")}
 INPUTS = random.Random(0).randbytes(16384)
 
 
-def generator(target, seed=0):
-    return Generator(DESIGNS[target], seed=seed, inputs=INPUTS, input_at=0x88000000, output_at=0x88100000, output_size=65536)
+def generator(target, seed=0, *, driver=None):
+    return Generator(DESIGNS[target], seed=seed, inputs=INPUTS, driver=driver, input_at=0x88000000, output_at=0x88100000, output_size=65536)
+
+
+# These forms now describe physical dependencies. The raw instruction probe
+# still lacks an independent accumulator input and numerical readback path.
+UNOBSERVED = {
+    ("mx_gemmini", "COMPUTE_PRELOADED.compute_preloaded"),
+    ("mx_gemmini", "COMPUTE_ACCUMULATE.compute_accumulate"),
+    ("mx_gemmini", "STORE_SPAD.store_spad"),
+}
 
 
 def described(target):
@@ -26,10 +36,21 @@ def described(target):
 
 
 @pytest.mark.parametrize("target, key", [(t, k) for t in DESIGNS for k in described(t)])
-def test_every_described_command_gets_a_case_that_ends_in_its_effect(target, key):
+def test_command_witness_or_explicit_missing_accumulator_path(target, key):
+    if (target, key) in UNOBSERVED:
+        with pytest.raises(Abstained, match="no described command moves accumulator from the host"):
+            generator(target).case(key)
+        return
     for seed in range(5):
         try:
             case = generator(target, seed).case(key)
+        except ConversionDisagreement as error:
+            drivers = DESIGNS[target].numerics["policy"]["block_conversion"]
+            assert error.report["first"]["values"].keys() == drivers.keys()
+            variants = [generator(target, seed, driver=d).case(key) for d in drivers]
+            assert all(v.steps == variants[0].steps and v.expected for v in variants)
+            assert any(v.expected != variants[0].expected for v in variants)
+            continue
         except ValueError as error:
             if "missing unary reference" not in str(error):
                 raise
@@ -100,3 +121,71 @@ def test_loading_no_weights_is_undecided():
         for step in case.steps:
             for at, (command, fields) in enumerate(step):
                 machine.issue(at, command.replace("COMPUTE_ACCUMULATE.compute_accumulate", "COMPUTE_PRELOADED.compute"), fields)
+
+
+@pytest.mark.parametrize("name, lhs, rhs", [("VADD_BF16", 12, 44), ("VMIN_BF16", 62, 30)])
+def test_read_port_conflicts_cannot_be_interlocked(name, lhs, rhs):
+    from merlin.contracts.isa.setting_effects import schedule
+
+    design = DESIGNS["atlas"]
+    operands = {"destination": 0, "lhs": lhs, "rhs": rhs}
+    with pytest.raises(Refuted, match="contend for read bank"):
+        Machine(design).issue(0, name, operands)
+    with pytest.raises(ValueError, match="contend for read bank"):
+        list(schedule(design.isa, [(name, operands)], interlocked=True))
+    operands["rhs"] = lhs
+    assert list(schedule(design.isa, [(name, operands)]))[0]["stalls"] == 0
+
+
+@pytest.mark.parametrize("target, seed", [("gemmini", 1), ("mx_gemmini", 48)])
+def test_probes_match_input_extents_before_storage_allocation(tmp_path, target, seed):
+    from merlin.testgen.qualification.streams import generate
+
+    report = generate(DESIGNS[target], tmp_path / "commands", seed=seed, attempts=1)
+    missing = {key for design, key in UNOBSERVED if design == target}
+    blocked = [row for row in report["cases"] if row["prediction"] == "blocked"]
+    disputed = [row for row in blocked if "conversion_disagreement" in row["attempts"][0]]
+    assert {row["form"] for row in blocked if row not in disputed} == missing
+    expected = {"complete": len(report["cases"]) - len(blocked)}
+    if blocked:
+        expected["blocked"] = len(blocked)
+    assert report["cases"] and report["predictions"] == expected
+    for row in report["cases"]:
+        if row in disputed:
+            case = generator(target).isa.forms[row["form"]]["cases"][row["case"]]
+            assert any(result["op"] == "block_codes" for result in case["results"])
+            delta = row["attempts"][0]["conversion_disagreement"]
+            assert delta["different_bytes"] > 0 and len(set(delta["first"]["values"].values())) > 1
+            assert "selected" not in row and row["device"] == "unmeasured"
+            continue
+        if row in blocked:
+            assert row["attempts"] == [
+                {"refusal": f"{row['operation']}: dependencies declared without a standalone numerical evaluator"}
+            ]
+            continue
+        attempt, = row["attempts"]
+        assert attempt["unknown_bytes"] == 0 and attempt["distinguishing_bytes"] > 0
+
+
+def test_product_witness_links_axes_across_configuration_and_issue():
+    shapes = set()
+    for seed in range(5):
+        case = generator("gemmini", seed).case("COMPUTE_PRELOADED.compute", witness=True)
+        step = dict(case.steps[case.target_step])
+        left, other = step["COMPUTE_PRELOADED.compute"], step["PRELOAD.preload"]
+        assert left["a_rows"] == other["destination_rows"]
+        assert left["a_columns"] == other["preload_rows"]
+        assert other["preload_columns"] == other["destination_columns"]
+        shapes.add((left["a_rows"], left["a_columns"], other["destination_columns"]))
+    assert len(shapes) > 1 and any(m != k != n for m, k, n in shapes)
+
+
+def test_shape_fields_use_the_resolved_bank_and_preserve_other_slots():
+    from types import SimpleNamespace
+
+    isa = SimpleNamespace(forms={"EXEC": {"cases": []}}, settings={"cfg": "SET"}, limits={"SET": {"count": 15}})
+    draft = Draft(isa, "EXEC", {"when": []})
+    draft.assign(["this", "select"], 1)
+    assert draft.extent(["last", "cfg", "select", "count"], 7) == 7
+    assert draft.extent(["last", "cfg", 1, "count"], 12) == 7
+    assert draft.extent(["last", "cfg", 0, "count"], 3) == 3

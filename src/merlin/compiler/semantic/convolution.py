@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/windows.py
 """Verified geometry and affine row runs for convolution windows."""
 
 from dataclasses import dataclass

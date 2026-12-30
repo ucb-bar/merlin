@@ -54,9 +54,10 @@ def test_spec_rejects_extra_evaluator_files(tmp_path, entry):
         ("isa.py", "def transfers(command: InstructionFamily, tiles: type[GemminiEncoding.Tiles])", "def transfers(tiles)", "registrar"),
         ("isa.py", "encoding = GemminiEncoding", "encoding = object", "bind encoding"),
         ("isa.py", "from .isa_encoding", "from .config", "import GemminiEncoding"),
-        ("isa.py", "ISA = gemmini.build()", "ISA = []", "export ISA"),
+        ("isa.py", "ISA = CATALOG.build()", "ISA = []", "export ISA"),
+        ("isa.py", "UNRESOLVED = (", "UNRESOLVED = 'missing comma'\nOTHER = (", "tuple of nonempty strings"),
         ("isa.py", "@command.behavior(tiles.MVOUT)", "@command.behavior(tiles.MVOUT, funct=3)", "function codes"),
-        ("isa.py", "ISA = gemmini.build()", "ISA = gemmini.build()\nISA.reverse()", "final catalog"),
+        ("isa.py", "ISA = CATALOG.build()", "ISA = CATALOG.build()\nISA.reverse()", "final catalog"),
         ("app.py", "def application()", "def other()", "application"),
         ("isa_encoding.py", "class GemminiEncoding", "class Other", "GemminiEncoding"),
         ("sw.py", "self.cfg.mesh_dim", "self.isa.build()", "assembles catalogs"),
@@ -99,8 +100,8 @@ def test_banks_ports_and_controller_match_the_authored_config():
         replace(cfg, accumulator_bytes=cfg.accumulator_bytes + 1)
     with pytest.raises(ValueError, match="positive"):
         Queue(depth=0, reservations=1)
-    load = Step(isa.gemmini["CONFIG"], "load")
-    store = Step(isa.gemmini["CONFIG"], "store")
+    load = Step(isa.CATALOG["CONFIG"], "load")
+    store = Step(isa.CATALOG["CONFIG"], "store")
     assert load.field("host_stride_bytes", store) == "host_stride_bytes"
     with pytest.raises(ValueError, match="pixel_repeats"):
         load.field("pixel_repeats", store)
@@ -371,3 +372,24 @@ def test_mixed_word_selectors_reject_ambiguity_at_declaration():
         Commands.cases(word, OUTSIDE=Match(funct3=8))
     with pytest.raises(ValueError, match="unknown selector"):
         Commands.cases(word, WRONG=Match(absent=2))
+
+
+def test_type_lint_rejects_unchecked_helpers(tmp_path):
+    from merlin.contracts.lint import check_python
+
+    pytest.importorskip("mypy")
+    pytest.importorskip("ruff")
+    (tmp_path / "app.py").write_text(
+        "from typing import Any\n\n"
+        "def capture(value: Any) -> Any:\n    return value\n"
+    )
+    with pytest.raises(ValueError, match="explicit-any"):
+        check_python(tmp_path)
+
+
+@pytest.mark.parametrize("items", ["one", ("",), (1,), ("  ",), None])
+def test_exporter_rejects_invalid_unresolved_declarations(items):
+    from merlin.contracts.views import requirements
+
+    with pytest.raises(ValueError, match="unresolved requirements"):
+        requirements(items)

@@ -28,7 +28,7 @@ def _reference(numerics: dict, row: dict) -> np.ndarray:
             or list(function["result"]) != [16, False]):
         raise ValueError("requires one BF16 input and one BF16 result without a reduction")
     evaluate = ScalarEvaluator(function)
-    return np.fromiter(map(evaluate, range(_WORDS)), dtype="<u2", count=_WORDS)
+    return evaluate.batch(np.arange(_WORDS, dtype=np.uint16)).astype("<u2")
 
 
 def _compare(expected: np.ndarray, actual: np.ndarray, guards: dict) -> dict:
@@ -41,6 +41,51 @@ def _compare(expected: np.ndarray, actual: np.ndarray, guards: dict) -> dict:
     return {"mismatches": count, "guard": guard, "counterexample": {
         "input": first, "reference": int(expected[first]), "source": int(actual[first]),
     }}
+
+
+def register_handoffs(design, mapping, sample, folder, lanes) -> list[dict]:
+    """Probe a declared handoff using the exact BF16 results of the physical product."""
+    from merlin.contracts.dataflow import handoffs
+    from merlin.testgen.qualification.application import register_program
+    from merlin.verification.command_stream import Abstained, Refuted
+
+    sw = design.software
+    flow = sw.get("dataflow")
+    if not flow or lanes.get("design_sha256") != design.sha256:
+        return []
+    exact = {r["lane"]: r for r in lanes["rows"] if r["status"] == "exact" and "reference_sha256" in r}
+    results = []
+    for name, binding in sorted(sw.get("elementwise_mappings", {}).items()):
+        edges = handoffs(flow, {mapping}, {name})
+        rule = binding["semantics"]
+        if not edges or rule not in exact:
+            continue
+        row = exact[rule]
+        table = _reference(design.numerics, design.numerics["elementwise"][rule])
+        digest = sha256(table.tobytes()).hexdigest()
+        match = next((m for m in row["matches"] if m["guard"] == "all" and m["mismatches"] == 0
+                      and m["source_sha256"] == digest), None)
+        if match is None or digest != row["reference_sha256"]:
+            raise ValueError("lane evidence disagrees with the complete BF16 table")
+        output = table[sample.expected]
+        changed = int(np.count_nonzero(output != sample.expected))
+        item = {"consumer": name, "edges": edges, "source": match["source"], "table_sha256": digest,
+                "changed_words": changed, "device_executed": False}
+        results.append(item)
+        if not changed:
+            item.update(status="indistinguishable")
+            continue
+        directory = folder / f"handoff-{len(results) - 1:03d}"
+        directory.mkdir(parents=True)
+        lhs, rhs, initial = sample.packed
+        try:
+            probe = register_program(design, mapping, [(lhs, rhs)], sample.expected.tobytes(), directory,
+                                     initial=initial, follow=(name, output.tobytes()))
+        except (ValueError, Abstained, Refuted) as error:
+            item.update(status="blocked", reason=str(error))
+        else:
+            item.update(status="predicted", directory=directory.name, probe=probe)
+    return results
 
 
 def qualify_lanes(design, *, max_candidates: int = 128, max_compositions: int = 8192) -> dict:

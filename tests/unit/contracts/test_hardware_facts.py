@@ -10,8 +10,9 @@ import pytest
 from tests.assertions import raises
 
 from merlin.compiler.hardware.isa.spec import IsaSpecError, resolve_fact_integer
-from merlin.contracts import hardware_facts, load_design
-from merlin.contracts.hardware_facts import FactDisagreement, Source
+from merlin.contracts.hardware import facts as hardware_facts
+from merlin.contracts import load_design
+from merlin.contracts.hardware.facts import FactDisagreement, Source
 from merlin.tools.circt.configuration import rtl_declaration
 from merlin.tools.circt.facts import Evidence, Fact, FactSet, SourceRef
 
@@ -27,7 +28,7 @@ def _evidence(module, file, line):
 
 
 def _storage(depth=4096, width=128, instances=4):
-    return Fact("storage.Bank.mem", "storage", "operand store",
+    return Fact("storage.ScratchpadBank.mem", "storage", "operand store",
                 {"module": "Bank", "memory": "mem", "instances": instances, "banks": 1, "depth": depth,
                  "width": width, "total_bytes": instances * depth * width // 8, "authored": True},
                 _evidence("Bank", "src/Bank.scala", 12))
@@ -70,7 +71,15 @@ def _command(accepted, names=None):
 
 
 def _factset(*facts):
-    return FactSet("synthetic", "Top", {}, list(facts))
+    return FactSet("gemmini", "Gemmini", {}, list(facts))
+
+
+def _scaled_facts(*facts):
+    return FactSet("gemmini-mx", "Gemmini", {}, list(facts))
+
+
+def _vector_facts(*facts):
+    return FactSet("atlas", "AtlasCore", {}, list(facts))
 
 
 def _scales(*, name="storage.ScalingFactorMem.subs", width=128, depth=128, banks=8):
@@ -101,7 +110,7 @@ def test_agreeing_rtl_facts_are_recorded_with_their_citation():
     command = _command(range(0, 128))
     facts = hardware_facts.derive(_design(), _factset(_storage(), _array(), command))
     source = facts.source(("facts", "memories", "scratchpad", "row_bytes"))
-    assert source == Source("sw.memories.scratchpad.row_elements*format.bits", "storage.Bank.mem",
+    assert source == Source("sw.memories.scratchpad.row_elements*format.bits", "storage.ScratchpadBank.mem",
                             "src/Bank.scala:12:7")
     assert facts.source(("facts", "mappings", "matmul", "tile", "n")).fact == "compute.Mac.mesh"
     assert facts.source(("facts", "mappings", "matmul", "element_bits", "lhs")).fact == "compute.Mac.mesh"
@@ -130,7 +139,7 @@ def test_disagreement_names_both_values(fact, quantity, design_value, rtl_value)
 @pytest.mark.parametrize("vpu", [(), (_vpu(),)], ids=["no_vpu", "vpu"])
 def test_block_scaled_stationary_block_joins_the_mesh_of_pes(vpu):
     # the vector unit's multipliers come first: the mesh is found by its rows and columns
-    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), *vpu, _mx_mesh()))
+    facts = hardware_facts.derive(_design("mx_gemmini"), _scaled_facts(_scales(), *vpu, _mx_mesh()))
     tile = ("facts", "mappings", "projection", "tile")
     assert _value(facts, *tile[1:], "k") == _value(facts, *tile[1:], "n") == 16
     for dim, index in (("k", 2), ("n", 1)):
@@ -150,7 +159,7 @@ def test_block_scaled_stationary_block_joins_the_mesh_of_pes(vpu):
 ], ids=["wrong_mesh", "no_mesh", "flat_units"])
 def test_compute_facts_without_the_stationary_block_disagree(computes, shapes):
     with pytest.raises(FactDisagreement) as error:
-        hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), *computes))
+        hardware_facts.derive(_design("mx_gemmini"), _scaled_facts(_scales(), *computes))
     message = str(error.value)
     assert message.startswith("mappings/projection/tile") and "16x16" in message and shapes in message
     assert all(fact.id in message for fact in computes)
@@ -166,7 +175,7 @@ def test_an_array_of_exactly_the_block_comes_before_an_array_of_pes():
 def test_mappings_that_retain_no_input_join_no_array():
     arrays = [_units(f"compute.E4M3Mul.AtlasCore.{c}", "E4M3Mul", (32, 32), 8, 20)
               for c in ("mxu0.core.peMesh", "mxu1.core")]
-    facts = hardware_facts.derive(_design("atlas"), _factset(*arrays, _units(
+    facts = hardware_facts.derive(_design("atlas"), _vector_facts(*arrays, _units(
         "compute.BF16Mul.AtlasCore.vpu.core.mul", "BF16Mul", (16,), 16, 30)))
     assert not any(source.fact for path, source in facts.provenance.items() if path[1] == "mappings")
 
@@ -184,24 +193,24 @@ def test_described_instruction_rtl_never_decodes_is_absent_not_refused():
         hardware_facts.check(stale)
 
 
-def test_undeclared_banks_join_the_only_store_of_the_declared_bytes():
+def test_undeclared_banks_join_the_named_store():
     def accumulator(banks, slices, width):
-        return Fact("storage.Acc.banks", "storage", "accumulator",
+        return Fact("storage.AsymmetricTwoPortSyncMem.banks", "storage", "accumulator",
                     {"module": "Acc", "memory": "banks", "instances": 2, "banks": banks, "slices": slices,
                      "depth": 256, "width": width, "total_bytes": 65536, "authored": True},
                     _evidence("Acc", "src/Acc.scala", 82))
 
     # a 128-byte row held by two 64-byte memories written together is one RTL word
-    facts = hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), accumulator(1, 2, 1024)))
-    assert facts.source(("facts", "memories", "accumulator", "row_bytes")).fact == "storage.Acc.banks"
+    facts = hardware_facts.derive(_design("mx_gemmini"), _scaled_facts(_scales(), accumulator(1, 2, 1024)))
+    assert facts.source(("facts", "memories", "accumulator", "row_bytes")).fact == "storage.AsymmetricTwoPortSyncMem.banks"
     assert _value(facts, "memories", "accumulator", "element_bits") == 16
     with raises(FactDisagreement, contains="memories/accumulator/row_bytes: the design states 128"):
-        hardware_facts.derive(_design("mx_gemmini"), _factset(_scales(), accumulator(2, 1, 512)))
+        hardware_facts.derive(_design("mx_gemmini"), _scaled_facts(_scales(), accumulator(2, 1, 512)))
 
 
 def test_not_decoded_reason_quotes_the_design_when_it_marks_the_instruction_disabled():
     facts = hardware_facts.derive(_design("mx_gemmini"),
-                                  _factset(_scales(), _command([v for v in range(128) if v != 28])))
+                                  _scaled_facts(_scales(), _command([v for v in range(128) if v != 28])))
     assert list(facts.not_decoded) == ["MX_READ_SMEM"]
     assert "never accepts" in facts.not_decoded["MX_READ_SMEM"]
     assert "the design marks it disabled: The pinned RTL neither names nor decodes funct 28" in facts.not_decoded["MX_READ_SMEM"]
@@ -210,7 +219,7 @@ def test_not_decoded_reason_quotes_the_design_when_it_marks_the_instruction_disa
 def test_storage_resources_use_the_named_identity_even_with_equal_capacity():
     design = _design("mx_gemmini")
     path = ("storage_resources", "scale_memory")
-    facts = hardware_facts.derive(design, _factset(_scales(name="storage.Other.same_geometry"), _scales()))
+    facts = hardware_facts.derive(design, _scaled_facts(_scales(name="storage.Other.same_geometry"), _scales()))
     assert facts.facts["storage_resources"]["scale_memory"] == {
         "bytes": 16384, "banks": 8, "row_bytes": 16, "rows_per_bank": 128,
     }
@@ -228,7 +237,7 @@ def test_storage_resources_use_the_named_identity_even_with_equal_capacity():
 ])
 def test_storage_resources_reject_wrong_or_missing_selected_rtl(fact, diagnostic):
     with raises(FactDisagreement, contains=diagnostic):
-        hardware_facts.derive(_design("mx_gemmini"), _factset(fact))
+        hardware_facts.derive(_design("mx_gemmini"), _scaled_facts(fact))
 
 
 def test_a_quantity_neither_source_establishes_is_absent_and_refused():
@@ -258,26 +267,28 @@ def test_documents_without_complete_sources_are_refused():
 
 
 def test_fact_set_written_by_circt_round_trips_through_load(tmp_path):
-    (tmp_path / "facts.json").write_text(json.dumps(_factset(_storage(), _array()).to_json()))
+    extracted = _factset(_storage(), _array())
+    (tmp_path / "facts.json").write_text(json.dumps(extracted.to_json()))
     facts = hardware_facts.load(DESIGNS / "gemmini" / "spec", tmp_path)
+    assert facts.origin["rtl_sha256"] == extracted.digest()
     assert facts.origin["facts_dir"] == str(tmp_path.resolve())
-    assert facts.source(("facts", "memories", "scratchpad", "bytes")).fact == "storage.Bank.mem"
+    assert facts.source(("facts", "memories", "scratchpad", "bytes")).fact == "storage.ScratchpadBank.mem"
     assert facts.bytes == hardware_facts.load(DESIGNS / "gemmini" / "spec", tmp_path).bytes
 
 
 CIRCT = os.environ.get("MERLIN_CIRCT_FACTS")
-DONOR = os.environ.get("MERLIN_GEMMINI_DONOR_FACTS")
+INTROSPECTION = os.environ.get("MERLIN_GEMMINI_DONOR_FACTS")
 
 
-@pytest.mark.skipif(not (CIRCT and DONOR), reason="set MERLIN_CIRCT_FACTS (merlin circt output root) and "
-                    "MERLIN_GEMMINI_DONOR_FACTS (the donor introspection facts.json)")
-def test_gemmini_values_equal_the_donor_introspection_at_the_same_quantities():
+@pytest.mark.skipif(not (CIRCT and INTROSPECTION), reason="set MERLIN_CIRCT_FACTS to the merlin circt output root and "
+                    "MERLIN_GEMMINI_DONOR_FACTS to a facts.json that another introspection tool wrote for the same Gemmini build")
+def test_gemmini_values_equal_an_independent_introspection_at_the_same_quantities():
     facts = hardware_facts.load(DESIGNS / "gemmini" / "spec", Path(CIRCT) / "gemmini").facts
-    donor = json.loads(Path(DONOR).read_text())["facts"]
-    memories = {row["name"]: row for row in donor["memories"]}
-    accumulator, array = donor["memory_address_spaces"][0], donor["arrays"][0]
-    datapaths = {row["name"]: int(row["dtype"][1:]) for row in donor["datapaths"]}
-    interfaces = {row["name"]: row for row in donor["interfaces"]}
+    other = json.loads(Path(INTROSPECTION).read_text())["facts"]
+    memories = {row["name"]: row for row in other["memories"]}
+    accumulator, array = other["memory_address_spaces"][0], other["arrays"][0]
+    datapaths = {row["name"]: int(row["dtype"][1:]) for row in other["datapaths"]}
+    interfaces = {row["name"]: row for row in other["interfaces"]}
     mvin = interfaces["register_bundle_layouts"]["bundles"]["MvinRs2"]["fields"]
     mvin_spec = facts["instructions"]["MVIN"]["payloads"]["move_in"]["rs2"]["fields"]
     pairs = [
@@ -302,7 +313,7 @@ def test_gemmini_values_equal_the_donor_introspection_at_the_same_quantities():
     instructions = facts["instructions"].values()
     assert {row["fixed"][0]["value"] for row in instructions} == {table["custom_opcode"]}
     functs = {name: row["fixed"][1]["value"] for name, row in facts["instructions"].items()}
-    # The donor parsed the funct block of the ISA header and missed the counter command that
+    # The other tool parses the funct block of the ISA header, which lacks the counter command that
     # the design declares and the RTL decodes (CIRCT accepts 126 in the funct field).
     assert {name: value for name, value in functs.items() if value not in table["legal_funct"]} == {"COUNTER_OP": 126}
     assert set(table["legal_funct"]) <= set(functs.values())
@@ -331,3 +342,102 @@ def test_block_scaled_design_lists_the_funct_its_rtl_never_decodes():
                                                                             "row_bytes") == 128
     # the stationary block joins the 16 x 16 mesh of PEs, with or without the VPU's multipliers
     assert facts.source(("facts", "mappings", "projection", "tile", "n")).fact == MX_MESH
+
+
+def test_addressed_memory_retains_identity_without_source_labels():
+    design = _design()
+    store = _storage()
+    unnamed = replace(store, value={**store.value, "authored": False})
+    unrelated = replace(store, id="storage.Another.mem")
+    path = ("facts", "memories", "scratchpad", "bytes")
+    assert design.memory("scratchpad")["rtl_fact"] == store.id
+    facts = hardware_facts.derive(design, _factset(unrelated, unnamed))
+    assert facts.source(path).fact == store.id
+    assert hardware_facts.derive(design, _factset(unrelated)).source(path).fact is None
+    with raises(FactDisagreement, contains="expected one RTL storage fact"):
+        hardware_facts.derive(design, _factset(unnamed, store))
+    with raises(FactDisagreement, contains="scratchpad/banks"):
+        hardware_facts.derive(design, _factset(_storage(instances=2, depth=8192)))
+    with raises(FactDisagreement, contains="scratchpad/bytes"):
+        hardware_facts.derive(design, _factset(_storage(depth=2048)))
+    with raises(FactDisagreement, contains="inconsistent row and bank geometry"):
+        hardware_facts.derive(design, _factset(replace(store, value={**store.value, "depth": 64})))
+
+
+def test_unbound_memory_requires_a_unique_authored_geometry():
+    from copy import deepcopy
+
+    design = deepcopy(_design())
+    design.software["memories"]["scratchpad"].pop("rtl_fact")
+    store = _storage()
+    path = ("facts", "memories", "scratchpad", "bytes")
+    assert hardware_facts.derive(design, _factset(store)).source(path).fact == store.id
+    ambiguous = _factset(store, replace(store, id="storage.Other.mem"))
+    assert hardware_facts.derive(design, ambiguous).source(path).fact is None
+
+
+@pytest.mark.parametrize(("target", "name", "top", "reason"), [
+    ("gemmini", "gemmini-mx", "Gemmini", "expected RTL"),
+    ("gemmini", "gemmini", "DifferentTop", "expected RTL"),
+    ("rvv", "gemmini", "Gemmini", "no CIRCT declaration"),
+])
+def test_external_facts_require_the_declared_design_and_top(tmp_path, target, name, top, reason):
+    extracted = replace(_factset(_storage(), _array()), design=name, top=top)
+    (tmp_path / "facts.json").write_text(json.dumps(extracted.to_json()))
+    with pytest.raises(hardware_facts.FactDisagreement, match=reason):
+        hardware_facts.load(DESIGNS / target / "spec", tmp_path)
+    with pytest.raises(hardware_facts.FactDisagreement, match=reason):
+        hardware_facts.derive(_design(target), extracted)
+
+
+def test_ambiguous_array_evidence_is_independent_of_enumeration_order():
+    first = _array()
+    second = replace(_array(operand_bits=4), id="compute.second")
+    for order in ((first, second), (second, first)):
+        with pytest.raises(hardware_facts.FactDisagreement, match="ambiguous stationary array"):
+            hardware_facts.derive(_design(), _factset(*order))
+
+
+@pytest.mark.skipif(not CIRCT, reason="set MERLIN_CIRCT_FACTS to the merlin circt output root")
+def test_cross_product_of_real_rtl_and_component_designs():
+    from merlin.compiler.schedule import DecodeDisagreement, from_design
+    from merlin.contracts.structure import component_specs
+
+    for source in ("gemmini", "mx_gemmini", "atlas"):
+        _, declaration = rtl_declaration(source, DESIGNS / source)
+        root = Path(CIRCT) / declaration["name"]
+        evidence = FactSet.read(root / "facts.json")
+        for path in component_specs(DESIGNS):
+            design = load_design(path)
+            if path.parent.name == source:
+                assert hardware_facts.load(path, root).origin["rtl_sha256"] == evidence.digest()
+                assert from_design(design, evidence).provenance["rtl_sha256"] == evidence.digest()
+            else:
+                with pytest.raises(hardware_facts.FactDisagreement):
+                    hardware_facts.load(path, root)
+                with pytest.raises(DecodeDisagreement):
+                    from_design(design, evidence)
+
+
+def test_alias_cannot_double_allocatable_memory():
+    design = _design()
+    stores = design.software["memories"]
+    stores["second"] = dict(stores["scratchpad"])
+    with pytest.raises(ValueError, match="both claim"):
+        design.validate()
+    stores["second"].pop("rtl_fact")
+    design.validate()  # Equal sizes alone do not establish aliasing.
+    with pytest.raises(hardware_facts.FactDisagreement, match="both claim"):
+        hardware_facts.derive(design, _factset(_storage()))
+
+
+def test_managed_storage_cannot_duplicate_a_local_store_or_isa_bank():
+    design = _design("mx_gemmini")
+    managed = design.software["storage_resources"]
+    key, = managed
+    managed[key]["rtl_fact"] = design.memory("scratchpad")["rtl_fact"]
+    with pytest.raises(ValueError, match="both claim"):
+        design.validate()
+    managed["mesh"] = managed.pop(key)
+    with pytest.raises(ValueError, match="invalid physical"):
+        design.validate()

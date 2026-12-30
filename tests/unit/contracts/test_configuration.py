@@ -28,14 +28,14 @@ def test_configuration_owns_selected_parameters_and_survives_export(target, tmp_
     assert load_design(exported).record() == design.record()
 
 
-def test_old_four_file_descriptions_still_work(tmp_path):
+def test_a_description_without_configuration_has_four_files(tmp_path):
     original = load_design(DESIGNS / "gemmini/spec")
     isa = {key: value for key, value in original.isa.items() if key != "configuration_sha256"}
-    legacy = Design(original.software, original.numerics, isa, original.application, {})
-    path = write_design(legacy, tmp_path / "spec")
+    plain = Design(original.software, original.numerics, isa, original.application, {})
+    path = write_design(plain, tmp_path / "spec")
     assert len(list(path.glob("*.py"))) == 4
     assert load_design(path).configuration is None
-    assert load_design(path).record() == legacy.record()
+    assert load_design(path).record() == plain.record()
 
 
 @pytest.mark.parametrize("field", ["constants", "parameters", "domains"])
@@ -87,3 +87,33 @@ def test_configuration_does_not_execute_arbitrary_python(source, tmp_path):
     with pytest.raises(ValueError):
         load_design(path)
     assert not (tmp_path / "SENTINEL").exists()
+
+
+@pytest.mark.parametrize("parameters,options,error", [
+    ({"lanes": 16, "LANES": 8}, {}, "collide"),
+    ({"count": 8}, {"count": 9}, "conflicting"),
+    ({"banks": True}, {"domains": {"banks": (1, 2)}}, "outside"),
+    ({"lanes": 1}, {"domains": {"lanes": (1, 1)}}, "duplicate"),
+    ({"tile_rows": 512}, {}, "conflicting"),
+    ({"tile_banks": 2}, {}, "conflicting"),
+    ({"tile_bank_rows": 64}, {"domains": {"tile_bank_rows": (64, 128)}}, "conflicting"),
+    ({"port_queue_depth": 1}, {}, "conflicting"),
+    ({"dma_beat_bytes": True}, {}, "conflicting"),
+])
+def test_configuration_must_not_shadow_geometry(parameters, options, error):
+    from merlin.contracts.hardware.configuration import DMA, BankedMemory, Queue, configuration_record
+
+    with pytest.raises(ValueError, match=error):
+        configuration_record(
+            "example", parameters=parameters, unresolved=(), **options,
+            dma=DMA(64, 32, 1, 1), queues={"port": Queue(2, 4)},
+            memories={"tile": BankedMemory(4096, 4, 16, "storage.Example.mem")},
+        )
+
+
+@pytest.mark.parametrize("path", sorted(DESIGNS.glob("*/spec/config.py")), ids=lambda p: p.parent.parent.name)
+def test_isa_must_preserve_selected_word_width(path):
+    design = load_design(path.parent)
+    design.isa["xlen"] = 32 if design.isa["xlen"] == 64 else 64
+    with pytest.raises(ValueError, match="XLEN"):
+        design.validate()

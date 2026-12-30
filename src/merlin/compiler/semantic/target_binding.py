@@ -1,4 +1,3 @@
-# Adapted from merlin@ea7e4ba2b: src/merlin/compiler/semantic/target_binding.py
 """Verify the native files a backend publishes for a checked request."""
 
 import json

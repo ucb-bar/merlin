@@ -13,9 +13,9 @@ from xdsl.parser import Parser
 from xdsl.utils.exceptions import VerifyException
 
 from merlin.contracts import load_design
-from merlin.contracts.machine import generate_machine
-from merlin.contracts.tile_runner import run
-from merlin.contracts.virtual import virtual_files
+from merlin.contracts.dialects.machine import generate_machine
+from merlin.contracts.dialects.tile_runner import run
+from merlin.contracts.dialects.virtual import virtual_files
 
 SPEC = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
 RTL_CHAIN = SPEC.parents[3] / "tests/fixtures/atlas/mxu0-rtl-chain.json"
@@ -42,8 +42,16 @@ def test_checked_stream(generated):
         ctx.load_dialect(dialect)
     program = (generated / "tests/machine/stream.mlir").read_text()
     lines = program.splitlines()
+    add = """module {
+  %s0 = "atlas_isa.start"() : () -> !atlas_isa.state
+  %s1 = "atlas_isa.vadd_bf16"(%s0) {word_destination = 0 : ui64, word_lhs = 12 : ui64, word_rhs = 14 : ui64}
+      : (!atlas_isa.state) -> !atlas_isa.state
+}"""
     variants = [
         (program, True),
+        (add, True),
+        (add.replace("14 :", "12 :"), True),  # broadcast
+        (add.replace("14 :", "44 :"), False),  # same bank, different register
         ("\n".join(lines[:3] + ["}"]), False),  # redirect at end
         (program.replace("(%s1)", "(%s0)"), False),  # stale state
         (program.replace(lines[3], lines[2].replace("%s1 =", "%s2 =").replace("(%s0)", "(%s1)")), False),
@@ -94,7 +102,12 @@ def test_virtual_derivation_requires_the_numeric_contract():
     design.numerics["policy"]["reduction_cadence"] = "end"
     assert "tests/tile/mxu0_matmul.mlir" not in virtual_files(design)
     assert "tests/tile/mxu1_matmul.mlir" in virtual_files(design)
-    design.numerics["reductions"]["anchored_dot"]["policy"]["accumulation"]["alignment"] = "rne"
+    alignment = design.numerics["reductions"]["anchored_dot"]["policy"]["accumulation"]
+    for field in ("headroom_bits", "aligned_fraction_bits"):
+        alignment[field] -= 1
+        assert not virtual_files(design)
+        alignment[field] += 1
+    alignment["alignment"] = "rne"
     assert not virtual_files(design)
 
 

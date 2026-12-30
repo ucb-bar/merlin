@@ -505,7 +505,7 @@ def test_local_memories_must_agree_with_the_rtl_storage(setup):
 def test_register_array_effects_use_rtl_geometry_and_refuse_drift():
     from types import SimpleNamespace
 
-    from merlin.tools.cca.command_effects import effect_memories
+    from merlin.contracts.isa.command_effects import effect_memories
     from merlin.tools.cca.effects import EffectError
     from merlin.tools.circt.facts import Fact, FactSet
 
@@ -602,7 +602,7 @@ def test_a_banked_form_keeps_its_latest_values_per_selector_value():
     from types import SimpleNamespace
 
     from merlin.tools.cca.lifting import _remember
-    target, latest, relative = SimpleNamespace(banks={"CFG.load": "state"}), {}, set()
+    target, latest, relative = SimpleNamespace(banks={"CFG.load": "state"}, partial_updates={}), {}, set()
     _remember(target, latest, relative, "CFG", {"load.state": 1, "load.stride": 64}, set())
     _remember(target, latest, relative, "CFG", {"load.state": 2, "load.stride": 8}, {"load.stride"})
     assert latest == {"CFG.load.state": 2, "CFG.load.stride": 8, "CFG.load.state1.state": 1,

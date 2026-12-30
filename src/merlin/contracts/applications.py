@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from math import isfinite
 from string import ascii_letters, digits, hexdigits
 
-from .views import Application, Record
+from .views import Acceptance, Application, Record, requirements
 
 
 @dataclass(frozen=True)
@@ -175,6 +175,17 @@ def unqualified_model(name: str, phases: tuple[str, ...], *, capture: str | None
 class Capture:
     """Common phase names for models without a pinned evaluation roster."""
 
+    @classmethod
+    def standard(cls) -> tuple[Record, ...]:
+        """Fresh unqualified model captures. A measured application supplies its own Model instead."""
+        return cls.resnet50(), cls.tiny_llama(), cls.smolvla()
+
+    @staticmethod
+    def observe(name: str, kind: str, phase: Phase, *, seed: int) -> Record:
+        """Observe every declared output of a single qualification phase."""
+        return dict(id=name, kind=kind, seed=seed, role="qualification", frontend="model2mlir",
+                    phases=[phase.id], observed_phases=[phase.record()])
+
     @staticmethod
     def resnet50() -> Record:
         return unqualified_model("resnet50", ("forward",), capture="resnet50_v1_5")
@@ -274,12 +285,33 @@ def attention(*, queries: int, keys: int, head_dim: int, operand: tuple, score: 
     )
 
 
-def workloads(target: str, *, matmuls: tuple[Matmul, ...], probes: tuple[dict, ...], acceptance: dict,
+def exact_integer(scope: str) -> Acceptance:
+    """Require bit equality on a named integer result."""
+    return Acceptance(kind="exact_integer", scope=scope)
+
+
+def pending_accuracy(scope: str = "Set whole-model accuracy bounds before admission.") -> Acceptance:
+    """Record the missing acceptance criteria without admitting a workload."""
+    return Acceptance(kind="unresolved", scope=scope)
+
+
+def validate_acceptance(criteria: object, *, required: bool) -> None:
+    if not required and criteria == {}:
+        return
+    if (not isinstance(criteria, dict) or criteria.get("kind") not in ("exact_integer", "unresolved")
+            or not _named(criteria.get("scope"))):
+        raise ValueError("app: acceptance requires an exact_integer or unresolved kind and a nonempty scope")
+
+
+def workloads(target: str, *, matmuls: tuple[Matmul, ...] = (), probes: tuple[Record, ...] = (),
+              acceptance: Acceptance | None = None,
               unresolved: tuple[str, ...], dataset: Dataset | None = None,
               models: tuple[Model, ...] = ()) -> Application:
     names = [*(m.id for m in models), *(m.name for m in matmuls), *(probe["id"] for probe in probes)]
     if len(names) != len(set(names)):
         raise ValueError("model, case and probe names must be unique")
+    criteria = {} if acceptance is None else dict(acceptance)
+    validate_acceptance(criteria, required=bool(names))
     references = {m.name: dict(algorithm=m.generator, inputs=list(m.inputs)) for m in matmuls if m.generator}
     cases = [{k: v for k, v in asdict(m).items() if k not in ("inputs", "generator")} for m in matmuls]
     result: Application = dict(
@@ -287,8 +319,8 @@ def workloads(target: str, *, matmuls: tuple[Matmul, ...], probes: tuple[dict, .
         target=target,
         matmuls=cases,
         workloads=[*(model.record(dataset) for model in models), *probes],
-        acceptance=acceptance,
-        unresolved=list(unresolved),
+        acceptance=criteria,
+        unresolved=requirements(unresolved),
     )
     if references:
         result["reference_kernels"] = references

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from ..formulas import Formula
 from ..hardware.configuration import BankedMemory
 from ..views import Record
+from .access import WindowCopies
 from .effects import _record
 from .rocc import Command, InstructionCatalog, InstructionForm, SourceRegisters
 from .traversal import Launches, ProductLoop, ProductStages
@@ -80,7 +81,7 @@ class RoCCBinding:
     _limits: Record = field(init=False, default_factory=dict)
     _writes: Record = field(init=False, default_factory=dict)
 
-    def local_addresses(self, memories: dict[str, BankedMemory], *, row: str, select: str, garbage: str) -> None:
+    def local_addresses(self, memories: dict[str, BankedMemory], *, row: str, select: str, garbage: str | dict[str, int]) -> None:
         self._addresses = dict(
             row=row,
             select=select,
@@ -94,7 +95,7 @@ class RoCCBinding:
                 raise ValueError(f"{role} requires a sequence of command names")
             self._roles[role] = list(names)
 
-    def command(self, name: str, *, requires: Formula, reads: tuple[str, ...] = ()) -> None:
+    def command(self, name: str, *, requires: Formula, reads: tuple[str | Record, ...] = ()) -> None:
         if name in self._commands:
             raise ValueError(f"duplicate command effect for {name}")
         self._commands[name] = dict(requires=str(requires))
@@ -107,16 +108,22 @@ class RoCCBinding:
         self._operations[name] = dict(requires=str(requires), extra_reads=list(extra_reads))
 
     def transfer(self, name: str, *, requires: Formula, address_bits: Formula, broadcast_zero_stride: bool,
-                 copy_when: Formula, copy_fields: tuple[Formula, ...]) -> None:
+                 accumulate_when: Formula, copy_when: Formula, copy_fields: tuple[Formula, ...],
+                 host_requires: Formula | None = None, window: tuple[WindowCopies, Formula] | None = None) -> None:
         if name in self._limits:
             raise ValueError(f"duplicate transfer limit for {name}")
         self._limits[name] = dict(
             requires=str(requires),
+            host_requires=str(requires if host_requires is None else host_requires),
             address_bits=str(address_bits),
             broadcast_zero_stride=broadcast_zero_stride,
-            copy_when=str(copy_when),
+            accumulate_when=str(accumulate_when), copy_when=str(copy_when),
             copy_fields=[str(item) for item in copy_fields],
         )
+
+        if window is not None:
+            shape, count = window
+            self._limits[name]["window"] = {"partitions": shape.partitions, "count": str(count)}
 
     def write_rows(self, name: str, *, when: Formula, requires: Formula, rows: Formula, row_bytes: Formula,
                    formats: tuple[tuple[Formula | None, str], ...]) -> None:
