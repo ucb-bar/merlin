@@ -33,11 +33,32 @@ def test_round_brief_reports_live_stage_deadline_and_agent_cap(monkeypatch):
     state = RunState("x", active_wall_s=45)
     monkeypatch.setattr(brief, "time", lambda: 100)
     lines = brief._budget_lines(state, config, 0)
+    assert "at most 12 s" in lines[0]
     assert any("Submit a coherent compiler change" in line for line in lines)
     assert "- About 12 seconds remain on the stage authoring wall clock." in lines
     assert "- About 14,355 seconds remain under the agent-active time cap." in lines
     monkeypatch.setattr(brief, "time", lambda: 114)
     assert "- About 0 seconds remain on the stage authoring wall clock." in brief._budget_lines(state, config, 0)
+
+
+def test_regular_tuning_brief_reports_the_individual_turn_limit():
+    config = SimpleNamespace(early_tuning=False, authoring_deadline=None, budget=Budget(round_timeout_s=420))
+    assert "at most 420 s" in brief._budget_lines(RunState("x"), config, 0)[0]
+
+
+def test_no_attempt_when_the_brief_exhausts_the_authoring_window(monkeypatch, tmp_path):
+    from merlin.agent.nodes.steps import turn
+    from merlin.agent.nodes.steps.decide import StopReason
+
+    config = SimpleNamespace(early_tuning=False, authoring_deadline=110, budget=Budget(max_wall_s=60))
+    state = RunState("x", active_wall_s=56)
+    monkeypatch.setattr(brief, "time", lambda: 100)
+    assert "at most 4 s" in brief._budget_lines(state, config, 0)[0]
+    monkeypatch.setattr(turn, "time", lambda: 109.2)
+    ctx = SimpleNamespace(config=config, state=state, round_dir=tmp_path)
+    assert turn.run_turn(ctx, None, "unused") == StopReason.WALL_BUDGET
+    assert not list(tmp_path.iterdir())
+    assert state.active_wall_s == 56 and state.usage_complete
 
 
 def test_every_defined_loop_is_valid():

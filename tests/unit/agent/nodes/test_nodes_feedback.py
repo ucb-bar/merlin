@@ -95,6 +95,29 @@ def test_the_performance_level_labels_every_number_with_fidelity_and_engine():
     assert "`rtl/mm_16x16`: 3 elements wrong" in text  # every lower level's content stays
 
 
+def test_fusion_feedback_reports_unselected_modes_on_timed_programs():
+    route = dict(unit="unit", mode="column_stack", preferred=False, selected=0, offered=3, example="dot")
+    used = dict(route, mode="batch_products", selected=1)
+    profile = {"activity": {"placement": {"fusion": [route, used]}}}
+    probe = {**PROBE, "profile_by_program": {"mm_8x8": profile, "unscored": profile}}
+    state = _state(_verdict(by_tier={"speed": probe}))
+    text = build(state, "performance")
+    assert "`unit.column_stack` outside the preference list, 0 of 3 selected" in text
+    assert "unscored" not in text and "batch_products" not in text
+    assert "column_stack" not in build(state, "checks")
+
+
+def test_transfer_feedback_uses_traced_directions_on_timed_programs_only():
+    profile = {"transfers": {"load": {"commands": 23, "max_row_bytes": 32},
+                             "store": {"commands": 0, "max_row_bytes": 64}}}
+    probe = {**PROBE, "profile_by_program": {"mm_8x8": profile, "unscored": profile}}
+    state = _state(_verdict(by_tier={"boundary": probe}))
+    text = build(state, "performance")
+    assert "`mm_8x8` executed transfers — 23 loads up to 32 B/row" in text
+    assert "64 B/row" not in text and "unscored" not in text
+    assert "executed transfers" not in build(state, "checks")
+
+
 def test_a_change_of_engine_or_fidelity_is_stated_and_never_compared():
     gsim = {**RTL, "engine": "gsim", "cycles": 4000}
     state = _state(_verdict(by_tier={"rtl": RTL}), _verdict(by_tier={"rtl": gsim}))
@@ -105,6 +128,22 @@ def test_a_change_of_engine_or_fidelity_is_stated_and_never_compared():
     unpinned = {**RTL, "engine_build": {"pinned": False, "sha256": "f" * 64}}
     text = build(_state(_verdict(by_tier={"rtl": unpinned})), "performance")
     assert "5,100 cycles (rtl, verilator, unpinned build)" in text
+
+
+def test_performance_comparison_requires_identical_timed_cases_and_invocation():
+    from merlin.oot.grading.measurement import FIRST_PROTOCOL, WARM_PROTOCOL
+
+    first = _verdict(by_tier={"probe": PROBE})
+    partial = dict(PROBE, cycles=2000, cycles_by_program={"mm_8x8": 2000, "mm_16x16": None},
+                   untimed=["mm_16x16"])
+    text = build(_state(first, _verdict(by_tier={"probe": partial})), "performance")
+    assert "over 1 correct program" in text
+    assert "timed programs changed" in text and "same fidelity and engine" not in text
+    initial = dict(PROBE, invocation_protocol=FIRST_PROTOCOL)
+    other = dict(PROBE, invocation_protocol=WARM_PROTOCOL)
+    text = build(_state(_verdict(by_tier={"probe": initial}), _verdict(by_tier={"probe": other})), "performance")
+    assert "Invocation protocol changed" in text and "same fidelity and engine" not in text
+    assert "first call from round 0" in text and "after one warmup from round 1" in text
 
 
 def test_the_performance_level_says_when_nothing_was_measured():
@@ -120,7 +159,7 @@ def test_the_profile_level_summarises_the_engine_profile_with_caps():
     assert "## Engine profile after round 0" in text and "### `probe` (approximate, spike-timing)" in text
     line = "- `mm_8x8`: busy_cycles {mesh 1,200, dma 300}, utilization {mesh 0.42}, trace /runs/r/mm_8x8.trace"
     assert line in text
-    assert "- `p1` (output not correct): instructions {compute 2, mvin 1}" in text
+    assert "- `p1` (output not verified): instructions {compute 2, mvin 1}" in text
     assert "... and 3 more programs" in text and "`p8`" not in text
     assert "- geomean: 4,627 cycles (approximate, spike-timing)" in text  # performance stays
     assert "No engine reported profile measurements" in build(_state(_verdict(by_tier={"rtl": RTL})), "profile")
@@ -250,6 +289,76 @@ def test_each_program_shows_its_share_of_the_hardware_peak():
     assert "`a` 1,000 (2x, 25% of peak); `b` 490" in text and "share of peak: " in text
 
 
+def test_service_diagnosis_needs_a_correct_scored_window_but_no_reservation_counters(tmp_path):
+    from pathlib import Path
+
+    from merlin.agent.config import Objective
+    from merlin.agent.nodes.steps.brief import diagnosis_brief
+
+    def profile(demand):
+        return {"activity": {
+            "service": {"limit": "dram.read", "service_cycles": {"dram.read": demand}},
+            "intensity_macs_per_byte": {"dram": 3},
+            "streams": {f"{level}.read": {"unit": "B", "amount": amount}
+                        for level, amount in [("dma", 80), ("device", 96), ("dram", 128)]},
+        }}
+
+    timed = {**PROBE, "cycles_by_program": {"small": 20, "large": 100, "inconsistent": 10},
+             "profile_by_program": {"small": profile(8), "large": profile(76),
+                                    "wrong": profile(80), "inconsistent": profile(125)}}
+    other = {**PROBE, "cycles_by_program": {"unscored": 200}, "profile_by_program": {"unscored": profile(150)}}
+    state = _state(_verdict(by_tier={"perf": timed, "check": other}))
+    design = Path(__file__).resolve().parents[4] / "examples/designs/gemmini/spec"
+    text = diagnosis_brief(state, design, tmp_path, objective=Objective("perf"))
+    assert "`large` — dram.read 76 of 100 cycles (76%)" in text
+    assert "3 MAC/DRAM byte" in text and "dma 80, device 96, dram 128" in text
+    assert "Check 1 timing window" in text
+    assert all(f"`{case}`" not in text for case in ("small", "wrong", "unscored", "inconsistent"))
+
+
+def test_measured_routes_use_the_selected_cover_and_only_timed_programs():
+    from merlin.agent.nodes.steps.brief import Measure, _host_gap_lines
+    from merlin.oot.repository.forms import host_gaps
+
+    search = {
+        "selected": ["fallback"], "baseline": ["other"],
+        "alternatives": [dict(id="fallback", unit="host", sites=["add", "tail"]), dict(id="other", unit="host", sites=["x"])],
+        "refusals": [dict(code="backend_capability", unit="vpu", mapping="sum",
+                          parameters={"elementwise": {"operation": "add", "shape": list(shape)}}, sites=[site])
+                     for site, shape in (("add", (4, 9)), ("x", (64,)), ("tail", (2, 1)), ("add", (4, 9)))],
+    }
+    placement = {"host_gaps": host_gaps(search, cover="selected")}
+    profile = {"activity": {"placement": placement}}
+    measure = Measure("speed", dict(cycles_by_program={"correct": 110},
+                                    profile_by_program={"incorrect": profile, "correct": profile}))
+    report = "\n".join(_host_gap_lines([measure]))
+    assert "`correct`" in report and "incorrect" not in report
+    assert "`vpu.sum` via `dispatch_elementwise / add`, including `add`" in report
+    assert "4×9" in report and "38 static output elements" in report
+    search["refusals"].append(dict(search["refusals"][-1], sites=["tail"]))
+    assert "static_output_elements" not in host_gaps(search, cover="selected")[0]
+
+
+def test_route_feedback_separates_activations_and_reports_the_largest_timed_example():
+    from merlin.agent.nodes.steps.brief import Measure, _host_gap_lines
+    from merlin.oot.repository.forms import host_gaps
+
+    profiles = {}
+    for name, size, relu in (("a", 32, False), ("b", 512, True), ("c", 256, False)):
+        search = {
+            "selected": ["host"],
+            "alternatives": [dict(id="host", unit="host", sites=[name])],
+            "refusals": [dict(code="backend_capability", unit="array", mapping="sum", sites=[name],
+                              parameters={"elementwise": dict(operation="add", shape=[size], relu=relu)})],
+        }
+        gaps = host_gaps(search, cover="selected")
+        profiles[name] = {"activity": {"placement": {"host_gaps": gaps}}}
+    measure = Measure("speed", dict(cycles_by_program={name: 100 for name in profiles}, profile_by_program=profiles))
+    common, activated = _host_gap_lines([measure, measure])[-2:]
+    assert "2 timed programs" in common and "`c`" in common and "256 static output elements" in common
+    assert "1 timed program" in activated and "`b`" in activated and "add / ReLU" in activated
+
+
 def test_the_library_treatment_names_what_the_time_goes_to_and_the_passes_that_fit(tmp_path):
     from pathlib import Path
 
@@ -292,12 +401,24 @@ def test_the_library_treatment_names_what_the_time_goes_to_and_the_passes_that_f
 
 def test_refused_timing_keeps_correctness_and_does_not_leak_simulator_text():
     metrics = dict(PROBE, cycles=None, cycles_by_program={}, untimed=["conv"], lost_timing=["conv"],
-                   profile_by_program={"conv": {"timing_refusal": "write_epoch_shared_cache",
+                   profile_by_program={"dot": {"timeout_s": 60},
+                                       "conv": {"timing_refusal": "write_epoch_shared_cache",
                                                 "unresolved": ["/private/simulator/input"]}})
-    text = build(_state(_verdict(by_tier={"probe": metrics})), "performance")
+    text = build(_state(_verdict(by_tier={"probe": metrics})), "profile")
+    assert "`conv` (correct, timing unavailable)" in text
+    assert "`dot` (simulation timed out)" in text
     assert "1 correct program" in text and "no correct program" not in text
     assert "paired speedup unavailable" in text and "store ranges" in text
     assert "/private" not in text
+
+    metrics["profile_by_program"]["conv"]["timing_refusal"] = "load_packet_mapping"
+    text = build(_state(_verdict(by_tier={"probe": metrics})), "profile")
+    assert "load width" in text and "store ranges" not in text and "/private" not in text
+
+    paired = dict(PROBE, untimed=["mm_8x8"], baseline_cycles_by_program={"mm_8x8": None, "mm_16x16": 400})
+    text = build(_state(_verdict(by_tier={"probe": paired})), "profile")
+    assert "candidate timed but baseline timing unavailable" in text
+    assert "no cycle estimate" not in text and "correct, timing unavailable" not in text
 
 
 def test_unavailable_checks_do_not_hide_compiler_errors_or_count_as_regressions():

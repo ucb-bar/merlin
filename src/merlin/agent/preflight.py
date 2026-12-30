@@ -30,11 +30,11 @@ PANEL_VARIABLES = {
     "MERLIN_DEVELOPMENT_DISPATCH_CATALOG": None,
     "MERLIN_DEVELOPMENT_WITNESS_CATALOG": None,
 }
-# Legacy receipts may explicitly pin these inputs. Never discover them from the environment.
+# A receipt may explicitly pin these inputs. Never discover them from the environment.
 HISTORICAL_VARIABLES = {
-    "MERLIN_PAPER_FIXTURES": "cases.json",
-    "MERLIN_PAPER_TIMING_REFERENCE": None,
-    "MERLIN_PAPER_CAPTURES": "summary.json",
+    "MERLIN_HISTORICAL_FIXTURES": "cases.json",
+    "MERLIN_HISTORICAL_TIMING_REFERENCE": None,
+    "MERLIN_HISTORICAL_CAPTURES": "summary.json",
 }
 PREPARATION_SCHEMA = "merlin.study_preflight.v2"
 
@@ -437,15 +437,15 @@ def require_timing_baselines(run_config, environment, *, variant=None):
     settings = read_run_settings(run_config, variant=variant)
     for tier in settings["grader"].get("tiers", ()):
         argv = tier.get("argv", ())
-        if name := option(argv, "--paper-reference-env"):
-            from merlin.oot.grading import paper
+        if name := option(argv, "--historical-reference-env"):
+            from merlin.oot.grading import historical_cases
 
-            for key in (name, panel.PANEL_ENV["paper"], panel.CAPTURES_ENV):
+            for key in (name, panel.PANEL_ENV["historical"], panel.CAPTURES_ENV):
                 if not environment.get(key):
-                    raise ConfigError(f"prepare and pin {key} with the paper panel")
+                    raise ConfigError(f"prepare and pin {key} with the historical panel")
             target = settings.get("oot", {}).get("target") or settings["design"]
             engine = run.select(target, fidelity="cycle-approx").engine_build
-            paper.timed_reference(Path(environment[name]), Path(environment[panel.PANEL_ENV["paper"]]) / "cases.json", engine)
+            historical_cases.timed_reference(Path(environment[name]), Path(environment[panel.PANEL_ENV["historical"]]) / "cases.json", engine)
         kind = option(argv, "--kind")
         if "grade-panel" in argv and "--case" in argv and kind in {"dense", "performance"}:
             role = option(argv, "--panel-env", panel.PANEL_ENV[kind])
@@ -491,7 +491,7 @@ def require_timing_baselines(run_config, environment, *, variant=None):
                 blocks.check_qualified_baseline(cwd / bundle, Path(environment[name]), design=design,
                                                 count=None if count == "all" else int(count),
                                                 seed=int(option(argv, "--seed")), program=option(argv, "--program"), target=target,
-                                                max_macs=int(limit) if limit is not None else None)
+                                                max_macs=int(limit) if limit is not None else None, protocol=protocol)
             else:
                 phase.check_qualified_baseline(cwd / bundle, Path(environment[name]), target=target, design=design,
                                                protocol=protocol)
@@ -522,7 +522,7 @@ def _prepared_environment(study, receipt):
         if not checked["compiler_preflight_passed"] or checked != (record | {"environment": environment}):
             raise ValueError("prepared study inputs or study configuration changed")
         return environment
-    if record.get("schema") not in (None, "merlin.study_preflight.v1") or not (
+    if record.get("schema") != "merlin.study_preflight.v1" or not (
         record.get("compiler_preflight_passed") is True
         and record.get("distinct_development_and_held_out_captures") is True
     ):

@@ -439,6 +439,25 @@ def test_the_stages_advance_from_functional_to_performance_to_full_model(tmp_pat
     assert "confirmed once by `fpga`" in full_brief and "speedup: 1.4." in full_brief
 
 
+def test_stage_brief_distinguishes_scored_tiers_and_minimums(tmp_path):
+    p = plan(tmp_path, [dict(PERFORMANCE, tiers=["public", "perf", "estimate"])])
+    stage = p.stages[0]
+    run = driver(p)
+
+    def brief(**kw):
+        configured = replace(stage, objective=replace(stage.objective, **kw))
+        return run._brief(configured, {"gates": ["public"], "regression_gates": []}, None, generation=0, arm=0)
+
+    combined = brief(also=("estimate",))
+    assert "geometric mean of tiers `perf`, `estimate`" in combined
+    assert "Required for a score: `perf`, `estimate`" in combined
+    assert "never gating" not in combined
+    constrained = brief(minimums={"estimate": 0.95})
+    assert "as measured by tier `perf`" in constrained
+    assert "geometric mean" not in constrained
+    assert "`estimate` ≥ 0.95" in constrained
+
+
 def test_stages_json_records_every_step(tmp_path):
     p = plan(tmp_path, [FUNCTIONAL])
     script(tmp_path, {"functional/gen-0/arm-0": [RIGHT]})

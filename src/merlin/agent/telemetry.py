@@ -146,7 +146,7 @@ def phase_totals(root: Path) -> dict:
                             group["max_wait_s"] = max(group["max_wait_s"], wait)
                             group["held_cpu_s"] += held
                             continue
-                        if phase not in ("compile", "link", "simulate"):
+                        if phase not in ("compile", "link", "simulate", "verify"):
                             continue
                         cpu = float(row["user_s"]) + float(row["system_s"])
                         elapsed = float(row["elapsed_s"])
@@ -161,6 +161,33 @@ def phase_totals(root: Path) -> dict:
         except (OSError, UnicodeError):
             continue
     return totals
+
+
+def _measurement_summary(result: dict) -> dict:
+    """Separate partial timing coverage from the metrics of a passing grade."""
+    metrics = result.get("metrics") or {}
+    profiles = metrics.get("profile_by_program") or {}
+    row = {
+        "passed": result.get("passed"),
+        "wall_s": result.get("wall_seconds"),
+        "timed": sum(value is not None for value in (metrics.get("cycles_by_program") or {}).values()),
+        "executions": dict(Counter(
+            event["status"] for profile in profiles.values()
+            if isinstance(profile, dict) and isinstance(event := profile.get("execution"), dict)
+            and isinstance(event.get("status"), str)
+        )),
+    }
+    proofs = Counter(
+        "reused" if proof.get("reused") is True else proof["status"]
+        for profile in profiles.values()
+        if isinstance(profile, dict) and isinstance(proof := profile.get("program_result"), dict)
+        and isinstance(proof.get("status"), str)
+    )
+    if proofs:
+        row["proofs"] = dict(proofs)
+    if result.get("passed") and not result.get("error"):
+        row.update({k: metrics[k] for k in ("cycles", "peak_percent", "speedup") if k in metrics})
+    return row
 
 
 def summarize(root: Path, *, session_home: Path | None = None, state_file: str = STATE_FILE) -> dict:
@@ -225,9 +252,7 @@ def summarize(root: Path, *, session_home: Path | None = None, state_file: str =
                     "queued_s": row.get("queued_s"),
                     "same_as": row.get("same_as"),
                     "measured": {
-                        k: v["metrics"].get("speedup")
-                        for k, v in verdict.get("measured", {}).items()
-                        if v.get("passed") and v.get("metrics")
+                        k: _measurement_summary(v) for k, v in verdict.get("measured", {}).items()
                     },
                 }
             )

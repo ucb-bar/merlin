@@ -1,8 +1,10 @@
 # Compiler experiments
 
-Choose one YAML and one design. Each entry in `configurations` runs once per repeat. Use `with` and `without` to change agent tools. Check the compiler profile and feedback separately. Removing the library tool alone leaves the optimized profile’s source files accessible. [Which tools does each author get?](../../docs/experiments.md)
+Choose one YAML and one design. Each entry in `configurations` runs once per repeat. Use `with` and `without` to change agent tools. Check the compiler profile and feedback separately. Removing the library tool alone leaves the optimized profile’s source files accessible. [Which tools does each author get?](../../docs/11-run-experiments/README.md)
 
 ## Compare compiler levels
+
+The experiment levels EL1 to EL4 are [defined in the experiments guide](../../docs/11-run-experiments/README.md#experiment-levels).
 
 | From scratch | 30 minutes, once | 4 hours, three repeats |
 |---|---|---|
@@ -11,7 +13,7 @@ Choose one YAML and one design. Each entry in `configurations` runs once per rep
 | EL3 · RTL facts, replay, scheduling and transformations | [Pilot](pilots/el3-optimizer.yaml) | [Full](full/el3-optimizer.yaml) |
 | EL4 · EL3 plus expert analysis | [Pilot](pilots/el4-experts.yaml) | [Full](full/el4-experts.yaml) |
 
-Each author has 15 CPUs. Compare the same repeat across levels before starting the next repeat. The four levels share a grader and score performance as a share of hardware peak. The pilots run each configuration once for quick feedback. Use the full runs to measure repeatability.
+`cpu_budget: 15` in each file gives an author 15 CPUs. Compare the same repeat across levels before starting the next repeat. The four levels share a grader and score performance as a share of hardware peak. The pilots run each configuration once for quick feedback. Use the full runs to measure repeatability.
 
 ## Focused pilots
 
@@ -49,15 +51,17 @@ merlin agent study "$study" --design gemmini --prepared-inputs "$prep" --plan
 
 Remove `--plan` to launch. Use `--evaluate-frozen` after authoring for deferred final grades. The [agent reference](../../src/merlin/agent/README.md) covers continuation and grading.
 
-## Optional historical comparison
+## Replay of an earlier study
 
-To replay the archived paper cases after freezing the compiler, add this top-level setting to a copy of a `compiler`, `team` or `levels` recipe for the archive’s design.
+Merlin can run the cases of an earlier Gemmini study against a compiler after it is frozen. The input archive of that study is not distributed with the repository, so this section only works for someone who has the archive.
+
+Add this top-level setting to a copy of a `compiler`, `team` or `levels` recipe.
 
 ```yaml
-historical_comparison: paper
+historical_comparison: reference
 ```
 
-Prepare the new study with the original inputs plus `MERLIN_PAPER_FIXTURES` (directory containing `cases.json`), `MERLIN_PAPER_CAPTURES` (directory containing `summary.json`) and the [pinned timing reference](../../tests/integration/designs/gemmini/replay/README.md#rebuild-the-no-reference-timing-comparison) in `MERLIN_PAPER_TIMING_REFERENCE`. These inputs are private to the evaluator. The `paper` tier runs only during frozen evaluation. Without this setting the study requires no paper archive or reference.
+Prepare the study with its usual inputs plus `MERLIN_HISTORICAL_FIXTURES` (the directory with `cases.json`), `MERLIN_HISTORICAL_CAPTURES` (the directory with `summary.json`) and the [pinned timing reference](../../tests/integration/designs/gemmini/replay/README.md#rebuild-the-no-reference-timing-comparison) in `MERLIN_HISTORICAL_TIMING_REFERENCE`. The `historical` tier runs only during frozen evaluation. Without the setting a study needs none of these inputs.
 
 ## Hardware control
 
@@ -68,6 +72,14 @@ compiler:
   hardware_control: forbidden
 ```
 
-The default is `allowed`. The preview shows affected IDs under `compiler_use`. Both setup and launch instructions are covered. Neither policy enables reserved or disabled forms. Legacy `exclude_hw_ctrl` booleans remain readable. Specifying both settings is an error.
+The default is `allowed`. The preview shows affected IDs under `compiler_use`. Both setup and launch instructions are covered. Neither policy enables reserved or disabled forms.
 
-Copy one recipe to create a study. Its filename supplies the name. Set `output: {root: out/my-study, version: 3}` to choose a location. Runs use a UTC timestamp and version. The [smoke pilot](pilots/compiler-smoke.yaml) also supports Atlas and MX-Gemmini through their own evaluators.
+## A study of your own
+
+Copy one recipe. Its file name supplies the name of the study.
+
+Set `output: {root: out/my-study, version: 3}` to choose where the runs go. A run directory carries a UTC timestamp and the version.
+
+## Other designs
+
+The [smoke pilot](pilots/compiler-smoke.yaml) also supports Atlas and MX-Gemmini through their own evaluators.

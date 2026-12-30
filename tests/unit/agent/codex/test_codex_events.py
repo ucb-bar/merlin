@@ -72,6 +72,24 @@ def test_classify_order():
     )
 
 
+def test_nested_run_does_not_grant_launcher_or_grader_directories(tmp_path, monkeypatch):
+    checkout = tmp_path / "launcher"
+    root = checkout / "out" / "snapshot"
+    design = root / "examples" / "design"
+    toolchain = tmp_path / "tools"
+    for directory in (design, toolchain, root / "src"):
+        directory.mkdir(parents=True)
+    monkeypatch.chdir(checkout)
+    monkeypatch.syspath_prepend(str(checkout))
+    monkeypatch.setenv("PYTHONPATH", str(root.parent))
+    monkeypatch.setenv("MERLIN_REPO_ROOT", str(root))
+    monkeypatch.setenv("MERLIN_BASELINE", str(root / "examples"))
+    monkeypatch.setenv("MERLIN_MLIR_INSTALL", str(toolchain))
+    files = permission_profile(CodexSettings(read=(design,)))["filesystem"]
+    assert files[str(design)] == files[str(toolchain)] == "read"
+    assert all(str(parent) not in files for parent in design.parents)
+
+
 def test_permission_profile_reads_only_what_it_is_given(tmp_path, monkeypatch):
     home, run, grader = tmp_path / "home", tmp_path / "run", tmp_path / "grader"
     for folder in (home / "tmp", home / "sessions", run / "scratch", grader / "inputs"):

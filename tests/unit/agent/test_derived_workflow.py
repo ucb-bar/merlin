@@ -20,7 +20,7 @@ DESIGNS = Path(__file__).resolve().parents[3] / "examples/designs"
 
 
 @pytest.mark.parametrize("name", ["gemmini", "mx_gemmini", "atlas"])
-def test_inventory(name):
+def test_inventory_lists_each_design_mapping_and_application(name):
     design = load_design(DESIGNS / name / "spec")
     r = workflow.inventory(design)
     assert set(r["mappings"]) == design.software["mappings"].keys()
@@ -102,6 +102,7 @@ def test_fresh_levels_score_the_same_prepared_families(timing, monkeypatch):
         cfg = load_config(source)
         plan = stages.load(source, cfg)
         stage, = plan.stages
+        assert stage.reuse_executions
         assert stage.objective.tiers == ("model-development", "dense-speed", "new-family-speed", "projection-speed")
         assert all(plan.tier(t).measure and t in stage.tiers for t in stage.objective.tiers)
         assert plan.base.tool_inputs == cfg.tool_inputs

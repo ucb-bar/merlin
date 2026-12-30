@@ -159,22 +159,17 @@ class PlannedRun:
 
 
 def default_study_dir(path: Path, name: str, *, design: str | None = None, latest: bool = False) -> Path:
-    """Where a study goes when neither ``--out`` nor the file's ``"out"`` says (docs/out-layout.md).
+    """Where a study goes when neither ``--out`` nor the file's ``"out"`` says (docs/12-output-directories-and-cache/README.md).
 
     A study is one run of its experiment, ``<out>/experiments/<design>/<name>/runs/<UTC time>-<file stem>``
     (the design and name from the study file's folder, else ``misc/<study name>``). Starting it again
     resumes the newest such run that is not ``done``; once it is, the next start is a new run. With
-    ``latest`` (``--plan``, ``--report``) it is the newest run whatever its status. A study started before
-    ``experiments/`` (``<out>/agent/studies/<name>``) is used while the new layout holds none.
+    ``latest`` (``--plan``, ``--report``) it is the newest run whatever its status.
     """
     exp_design, exp_name = experiment_record.identify(path, name, design=design)
     found = experiment_record.latest(exp_design, exp_name, path.stem, unfinished=not latest)
     if found is not None:
         return found
-    if experiment_record.latest(exp_design, exp_name, path.stem) is None:
-        for legacy in (paths.legacy_agent_dir() / "studies" / name, Path.cwd() / "out" / "agent" / "studies" / name):
-            if legacy.is_dir():
-                return legacy
     return paths.run_dir(exp_design, exp_name, path.stem, create=False)
 
 

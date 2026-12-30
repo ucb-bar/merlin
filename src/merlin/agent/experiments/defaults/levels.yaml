@@ -29,6 +29,7 @@ run:
       layer-forms: {gate_group: correctness}
   stages:
     - name: construction
+      reuse_executions: true
       timing_families: prepared
       tiers: [functional-panel, offload, rtl-checks, layer-forms, dense-speed, model-development]
       objective:

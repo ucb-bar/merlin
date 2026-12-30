@@ -242,7 +242,7 @@ def test_schedule_broker_applies_a_native_transform_sequence(tmp_path):
     try:
         llvm_tool("mlir-opt")
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     broker = _broker(tmp_path, "schedule")
     source = broker.workspace / "source.mlir"
     sequence = broker.workspace / "schedule.mlir"

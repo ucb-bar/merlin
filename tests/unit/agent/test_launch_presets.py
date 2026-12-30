@@ -245,9 +245,8 @@ def test_compiler_policy_has_one_owner(value, expected):
 
     policy = {"compiler": {"hardware_control": value}}
     assert excludes_hardware_control(policy) is expected
-    assert excludes_hardware_control({"exclude_hw_ctrl": expected}) is expected
-    with pytest.raises(ConfigError, match="not both"):
-        excludes_hardware_control({**policy, "exclude_hw_ctrl": expected})
+    with pytest.raises(ConfigError, match="not a setting"):
+        excludes_hardware_control({"exclude_hw_ctrl": expected})
     with pytest.raises(ConfigError, match="compiler.hardware_control"):
         excludes_hardware_control({"compiler": {"hardware_control": expected}})
     with pytest.raises(ConfigError, match="compiler"):

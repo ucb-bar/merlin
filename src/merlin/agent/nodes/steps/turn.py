@@ -17,7 +17,7 @@ from merlin.agent.codex.sandbox import codex_home
 from merlin.agent.codex.session import find_session_file, observe
 from merlin.agent.codex.transcript import write_json
 from merlin.agent.nodes.steps.base import RETRY, RoundContext, StepResult, log
-from merlin.agent.nodes.steps.decide import StopReason
+from merlin.agent.nodes.steps.decide import StopReason, turn_seconds
 from merlin.agent.subagents import Session
 
 
@@ -37,15 +37,15 @@ def turn_prompt(task: str, brief: str | None, *, first_in_thread: bool) -> str:
 
 def run_turn(ctx: RoundContext, session: Session, prompt: str) -> TurnOutcome | StepResult:
     """Run a turn for ``session``; return the outcome, or a step result that ends the round."""
+    budget = ctx.config.budget
+    deadline = ctx.config.authoring_deadline
+    timeout = turn_seconds(ctx.state, budget, deadline - time() if deadline is not None else None)
+    if not timeout:
+        return StopReason.WALL_BUDGET
     role_dir = ctx.round_dir / session.subagent.role
     turn_dir = role_dir / f"attempt-{len(list(role_dir.glob('attempt-*')))}"
     turn_dir.mkdir(parents=True)  # claims the attempt number even if the turn writes nothing
     log.info("round %d: %s (%s thread)", ctx.index, session.subagent.role, "continued" if session.thread_id else "new")
-    timeout = ctx.config.budget.round_timeout_s
-    if ctx.config.authoring_deadline is not None:
-        timeout = min(timeout, ctx.config.authoring_deadline - time())
-        if timeout <= 0:
-            return StopReason.WALL_BUDGET
     outcome = session.turn(prompt, turn_dir, timeout)
     ctx.state.active_wall_s += outcome.duration_s
     ctx.state.add_usage(outcome.usage)
@@ -53,7 +53,6 @@ def run_turn(ctx: RoundContext, session: Session, prompt: str) -> TurnOutcome | 
         # A lead or helper may have stopped before reporting all of its usage.
         ctx.state.usage_complete = False
         log.warning("round %d: incomplete usage, token totals are a lower bound", ctx.index)
-    budget = ctx.config.budget
     if outcome.status is TurnStatus.RATE_LIMITED:
         if ctx.state.rate_limit_waits >= budget.max_rate_limit_waits:
             return StopReason.RATE_LIMITED

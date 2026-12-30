@@ -64,6 +64,23 @@ def test_summary_weights_resumes_and_keeps_pending_out_of_promotions(tmp_path):
     assert summary["attempts"][0]["passed"] is None and summary["promotions"] == []
 
 
+def test_summary_separates_partial_measurements_from_passing_scores(tmp_path):
+    (tmp_path / "stages.json").write_text(json.dumps({"status": "running", "stages": []}))
+    worker = tmp_path / "stages/tuning/gen-0/arm-0/checkpoint"
+    worker.mkdir(parents=True)
+    metrics = {"cycles": 50, "peak_percent": 20, "cycles_by_program": {"a": 50},
+               "profile_by_program": {"a": {"execution": {"status": "reused"},
+                                            "program_result": {"status": "proved", "reused": False}}}}
+    measured = {"complete": {"passed": True, "metrics": metrics, "wall_seconds": 3},
+                "partial": {"passed": False, "metrics": metrics}}
+    record = {"index": 0, "verdict": {"measured": measured}}
+    (worker / "state.json").write_text(json.dumps({"rounds": [record]}))
+    rows = telemetry.summarize(tmp_path)["attempts"][0]["measured"]
+    assert rows["complete"] == dict(passed=True, wall_s=3, timed=1, cycles=50, peak_percent=20,
+                                    executions={"reused": 1}, proofs={"proved": 1})
+    assert rows["partial"] == dict(passed=False, wall_s=None, timed=1, executions={"reused": 1}, proofs={"proved": 1})
+
+
 def _continuation(run, cycles, *, engine="same"):
     root = run / "EL3" / "rep-0"
     grades = root / "stages" / "tuning" / "grades"

@@ -90,7 +90,7 @@ from merlin.agent.config import (
     settings_digest,
 )
 from merlin.agent.nodes import cpu
-from merlin.agent.nodes.steps.brief import timing_gaps
+from merlin.agent.nodes.steps.brief import objective_measurement, timing_gaps
 from merlin.agent.nodes.steps.decide import StopReason, improves, incorrect, missed, objective_value, shortfall_key
 from merlin.agent.nodes.steps.grade import Ladder, Verdict, ladder_from_tiers
 from merlin.agent.state import STATE_FILE, RunState
@@ -1608,11 +1608,11 @@ class StageDriver:
         if stage.goal:
             goal = stage.goal
         elif o is not None:
-            goal = prompts.render("turns/stage/goal-objective", metric=o.metric, tier=o.tier)
+            goal = prompts.render("turns/stage/goal-objective", metric=o.metric, measurement=objective_measurement(o))
         else:
             goal = prompts.render("turns/stage/goal-pass")
         if repair is not None:  # a functional-style run: the stage's objective stays visible, not deciding
-            kept = (prompts.render("turns/stage/keep-objective", metric=o.metric, tier=o.tier) if o else "")
+            kept = prompts.render("turns/stage/keep-objective", metric=o.metric, measurement=objective_measurement(o)) if o else ""
             goal = prompts.render("turns/stage/goal-repair", objective=kept).rstrip()
             position = prompts.render("turns/stage/repair", regressed=self._regressed(repair, level))
         elif integration is not None:
@@ -1693,7 +1693,10 @@ class StageDriver:
                 lines.append(f"- New in this stage: {_ticks(new)}.")
         else:
             lines.append("- This is the first stage: there are no regression gates yet.")
-        measures = [n for n in stage.tiers if self.plan.tier(n).measure]
+        required = stage.objective.tiers if stage.objective else ()
+        if required:
+            lines.append(f"- Required for a score: {_ticks(required)}.")
+        measures = [n for n in stage.tiers if self.plan.tier(n).measure and n not in required]
         if measures:
             lines.append(f"- Measured, never gating: {_ticks(measures)}.")
         if stage.objective and stage.objective.minimums:

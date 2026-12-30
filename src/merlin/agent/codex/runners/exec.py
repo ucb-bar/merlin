@@ -50,7 +50,7 @@ class CodexExecRunner:
             args.append("--ignore-user-config")
         if s.effort:
             args += ["-c", f"model_reasoning_effort={toml_value(s.effort)}"]
-        # A permission profile (in config_entries), not --sandbox: the legacy sandbox flag overrides profiles.
+        # A permission profile (in config_entries), not --sandbox: that flag overrides profiles.
         args += cli_flags([("approval_policy", "never"), ("developer_instructions", self.instructions)])
         args += cli_flags(config_entries(s))
         for override in s.config_overrides:

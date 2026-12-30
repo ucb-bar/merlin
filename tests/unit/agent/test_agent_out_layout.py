@@ -48,13 +48,10 @@ def test_a_run_goes_to_its_experiment_and_resume_finds_it(root, tmp_path):
     assert load_config(config_path, latest=True).run_dir == started
 
 
-def test_a_config_elsewhere_is_misc_and_an_old_run_still_resumes(root, tmp_path):
+def test_a_config_elsewhere_is_misc(root, tmp_path):
     config_path, _ = _configs(tmp_path / "loose")
     config = load_config(config_path)
     assert config.run_dir.parent == root / f"experiments/misc/{config.name}/runs"
-    legacy = root / "agent" / config.name
-    legacy.mkdir(parents=True)
-    assert load_config(config_path, latest=True).run_dir == legacy
     assert load_config(config_path, run_dir=tmp_path / "mine").run_dir == tmp_path / "mine"
 
 

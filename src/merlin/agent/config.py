@@ -633,11 +633,10 @@ def _tier(data: dict) -> dict:
 def default_run_dir(path: Path, name: str, *, design: str | None = None, latest: bool = False) -> Path:
     """Where a run of the config at ``path`` goes when neither the caller nor the file names a directory.
 
-    ``<out>/experiments/<design>/<experiment>/runs/<UTC time>-<config stem>`` (docs/out-layout.md): the
+    ``<out>/experiments/<design>/<experiment>/runs/<UTC time>-<config stem>`` (docs/12-output-directories-and-cache/README.md): the
     catalog studies use the selected design and the filename,
     else ``misc/<name>``. A new path is proposed, not created. With ``latest`` (``--resume``, ``final``)
-    it is the newest run of this config instead, or, for a run started before ``experiments/``,
-    ``<out>/agent/<name>``; a new path when neither exists.
+    it is the newest run of this config instead; a new path when there is none.
     """
     from merlin.common import experiment, paths
 
@@ -646,9 +645,6 @@ def default_run_dir(path: Path, name: str, *, design: str | None = None, latest:
         found = experiment.latest(exp_design, exp_name, path.stem)
         if found is not None:
             return found
-        for legacy in (paths.legacy_agent_dir() / name, Path.cwd() / "out" / "agent" / name):
-            if legacy.is_dir():
-                return legacy
     return paths.run_dir(exp_design, exp_name, path.stem, create=False)
 
 
@@ -712,20 +708,17 @@ def _merge_settings(base: dict, patch: dict) -> dict:
 
 def excludes_hardware_control(raw: dict) -> bool:
     """Resolve a study or standalone run to the broker and grader policy."""
-    if "compiler" in raw:
-        if "exclude_hw_ctrl" in raw:
-            raise ConfigError("choose compiler.hardware_control or legacy exclude_hw_ctrl, not both")
-        compiler = raw["compiler"]
-        if not isinstance(compiler, dict) or set(compiler) != {"hardware_control"}:
-            raise ConfigError("compiler expects a hardware_control setting")
-        policy = compiler["hardware_control"]
-        if policy not in ("allowed", "forbidden"):
-            raise ConfigError("compiler.hardware_control must be allowed or forbidden")
-        return policy == "forbidden"
-    legacy = raw.get("exclude_hw_ctrl", False)
-    if type(legacy) is not bool:
-        raise ConfigError("exclude_hw_ctrl must be true or false")
-    return legacy
+    if "exclude_hw_ctrl" in raw:  # never ignore a restriction the file asks for under another name
+        raise ConfigError("exclude_hw_ctrl is not a setting; use compiler.hardware_control: forbidden or allowed")
+    if "compiler" not in raw:
+        return False
+    compiler = raw["compiler"]
+    if not isinstance(compiler, dict) or set(compiler) != {"hardware_control"}:
+        raise ConfigError("compiler expects a hardware_control setting")
+    policy = compiler["hardware_control"]
+    if policy not in ("allowed", "forbidden"):
+        raise ConfigError("compiler.hardware_control must be allowed or forbidden")
+    return policy == "forbidden"
 
 
 def read_settings(path: Path) -> dict:
@@ -875,7 +868,7 @@ def load_config(path: Path, *, run_dir: Path | None = None, latest: bool = False
             private_inputs.append(resolved)
     for tier in grader.get("tiers", ()):
         argv = tier.get("argv", ())
-        for option in ("--qualified-baseline-env", "--paper-reference-env", "--bundle-env", "--panel-env"):
+        for option in ("--qualified-baseline-env", "--historical-reference-env", "--bundle-env", "--panel-env"):
             if option in argv:
                 binding = argv[argv.index(option) + 1]
                 if value := config_env(binding):

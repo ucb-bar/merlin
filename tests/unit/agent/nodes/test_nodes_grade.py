@@ -1,3 +1,5 @@
+import os
+import subprocess
 import sys
 from dataclasses import replace
 
@@ -120,6 +122,33 @@ print(json.dumps({{"passed": True}}))
     assert verdict.passed
     assert all(row["passed"] and row["wall_seconds"] > 0 for row in verdict.measured.values())
     assert (tree / "input.txt").read_text() == "source"
+
+
+def test_parallel_grader_keeps_cpu_receipts_after_pruning_builds(tmp_path):
+    from merlin.agent import telemetry
+    from merlin.agent.nodes.steps.snapshot import prune
+
+    tree = tmp_path / "candidate"
+    tree.mkdir()
+    script = """
+import sys
+from merlin.infra import phase_usage
+phase_usage.run("simulate", [sys.executable, "-c", "print(42)"], check=True)
+""" + PASS
+    if not hasattr(os, "wait4") or not hasattr(subprocess.Popen, "_try_wait"):
+        pytest.skip("per-child wait4 unavailable")
+    gates = [_tier(tmp_path, name, script) for name in ("first", "second")]
+    for gate in gates:
+        gate.tier = replace(gate.tier, gate_group="checks")
+    run = tmp_path / "run"
+    ladder = Ladder(gates, measure=[_tier(tmp_path, name, script) for name in ("third", "fourth")],
+                    parallel_gates=2, parallel_measures=2)
+    assert ladder.grade(tree, 3, run).passed
+    before = telemetry.phase_totals(run)
+    assert before["simulate"]["count"] == 4
+    prune(run / "rounds/003", run, 3)
+    assert not any((run / kind / "round-003").exists() for kind in ("gates", "measure"))
+    assert telemetry.phase_totals(run) == before
 
 
 def test_parallel_gates_overlap_but_cannot_promote_a_partial_result(tmp_path):

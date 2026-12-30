@@ -134,7 +134,7 @@ def _choices(args):
     from collections import Counter
 
     from merlin.oot.repository.dispatch_catalog import choices
-    from merlin.oot.repository.forms import DIRECT_CONVOLUTION, region_form
+    from merlin.oot.repository.forms import DIRECT_CONVOLUTION, host_gaps, required_form
 
     page = getattr(args, "page", 0)
     if page < 0 or (page and not (args.site or args.program)):
@@ -166,9 +166,6 @@ def _choices(args):
         blocked = [row for row in search["refusals"] if row["code"] == "backend_capability"]
         routes = [row["signature"] for row in rows if row["unit"] != "host"] + blocked
 
-        def required_form(row):
-            return "dispatch_tile" if row.get("kind") == "bound_tile" else region_form(row)
-
         edges = [row for row in options if row["kind"] == "residency"]
         report = {
             "blocked_forms": Counter(map(required_form, blocked)),
@@ -187,6 +184,9 @@ def _choices(args):
             "tile_residency_count": len(edges),
             "page": page,
         }
+        gaps = host_gaps(search, cover="baseline") if not args.site else []
+        if gaps:
+            report["host_gaps"] = gaps[routes_page]
         paths = [edge for edge in search.get("source_connections", ())
                  if not args.site or any(r["site"] == args.site for r in edge["producers"] + edge["consumers"])]
         report["source_connections"] = len(paths)
@@ -198,7 +198,7 @@ def _choices(args):
             report["connections_to_check"] = paths[routes_page]
         if not args.site:
             report["tile_residency"] = edges[routes_page]
-            report["has_next_page"] = len(edges) > routes_page.stop
+            report["has_next_page"] = max(len(edges), len(gaps)) > routes_page.stop
         if args.site:
             component = next((row for row in search["components"] if args.site in row["sites"]), None)
             region_choices = {row["region"]: row["choice"] for row in options if row["kind"] == "region"}

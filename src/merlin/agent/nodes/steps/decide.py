@@ -109,6 +109,16 @@ def repeated_failures(records):
     return count
 
 
+def turn_seconds(state: RunState, budget: Budget, remaining: float | None) -> float:
+    """Apply both clocks. A stage with no whole second left goes straight to draining grades."""
+    timeout = budget.round_timeout_s
+    if remaining is not None:
+        timeout = min(timeout, math.floor(remaining))
+    if budget.max_wall_s is not None:
+        timeout = min(timeout, budget.max_wall_s - state.active_wall_s)
+    return max(0, timeout)
+
+
 def before_round(state: RunState, budget: Budget, price: Price | None = None) -> StopReason | None:
     """Budgets checked before paying for another turn."""
     if budget.max_rounds is not None and state.next_round >= budget.max_rounds:
@@ -176,9 +186,7 @@ def missed(verdict, objective: Objective) -> list[str]:
         row = verdict.measured.get(tier) or {}
         if row.get("error") or (row.get("metrics") or {}).get("incorrect"):
             return True
-        # Peak scoring penalizes timeouts explicitly. A partial speedup cannot win.
-        penalty = objective.metric == "peak_percent" and not objective.minimums and _timing_only(row)
-        if row.get("passed") is not True and not penalty:
+        if row.get("passed") is not True:
             return True
         value = _figure(verdict, tier, objective.metric)
         return value is None or value < minimum or (bool(objective.also) and value <= 0)
@@ -191,7 +199,7 @@ def objective_value(verdict, objective: Objective) -> float | None:
         return None
     if not objective.also:
         return _figure(verdict, objective.tier, objective.metric)
-    return round(statistics.geometric_mean(_figure(verdict, t, objective.metric) for t in (objective.tier, *objective.also)), 6)
+    return statistics.geometric_mean(_figure(verdict, t, objective.metric) for t in (objective.tier, *objective.also))
 
 
 def incorrect(verdict) -> bool:

@@ -203,6 +203,7 @@ class CommandGrader:
     tier: GradeTier
     env: dict[str, str] = field(default_factory=dict)
     deadline: float | None = None
+    phase_log: Path | None = None
 
     def grade(self, workspace: Path, round_index: int, run_dir: Path) -> Verdict:
         if self.tier.exclusive is None:
@@ -249,7 +250,7 @@ class CommandGrader:
             env["MERLIN_FROZEN_EVALUATION"] = "1"
         if not self.tier.final:
             env.pop("MERLIN_FINAL", None)
-            env[LOG_ENV] = str(run_dir.resolve() / "phase-usage.jsonl")
+            env[LOG_ENV] = str(self.phase_log or run_dir.resolve() / "phase-usage.jsonl")
         try:
             proc = subprocess.Popen(
                 [sys.executable if a == "{python}" else a for a in self.tier.argv],
@@ -431,9 +432,15 @@ class Ladder:
         # All isolated tiers of one grade share a queue identity, including across processes.
         env[cpu_pool.CANDIDATE_ENV] = str(directory.parent.resolve())
         env["MERLIN_LOOP_DENY"] = os.pathsep.join(filter(None, [env.get("MERLIN_LOOP_DENY"), *siblings]))
+        # Isolated build directories disappear after selection. Keep the small
+        # counters beside the worker's other records for the lifetime of the run.
+        log = run_dir.resolve() / "telemetry" / directory.relative_to(run_dir) / "phase-usage.jsonl"
+        if not grader.tier.final:
+            with contextlib.suppress(OSError):
+                log.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=directory, prefix="tree-") as tmp:
             candidate = shutil.copytree(workspace, Path(tmp) / "candidate", ignore=SNAPSHOT_IGNORE, symlinks=True)
-            isolated = replace(grader, env=env)
+            isolated = replace(grader, env=env, phase_log=log)
             return isolated.grade(candidate, round_index, directory)
 
     def _gate_results(self, workspace, round_index, run_dir):

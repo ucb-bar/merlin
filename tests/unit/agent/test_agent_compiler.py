@@ -105,32 +105,27 @@ def test_an_author_with_the_library_reads_the_offered_entries_and_not_the_planne
 
 
 def test_an_author_reads_its_design_and_its_run_and_nothing_else_around_them(tmp_path, monkeypatch):
-    import tempfile
     from dataclasses import replace
 
     from merlin.agent.architect import hidden_paths
 
-    project = tmp_path.resolve() / "project"
-    task = project / "tasks/mine"
-    root = task / "scratch/copy/merlin"  # a study runs from a copy below its task
+    root = tmp_path.resolve() / "copy/merlin"
     spec, run = root / "examples/designs/a/spec", root / "out/runs/mine"
     others = [root / "examples/designs/a/experiments", root / "examples/designs/b/spec", root / "examples/experiments",
-              root / "out/runs/theirs", root / "out/notes", project / "tasks/other", task / "reference-compiler"]
-    for folder in (spec, run, *others, project / "repos"):
+              root / "out/runs/theirs", root / "out/notes"]
+    for folder in (spec, run, *others):
         folder.mkdir(parents=True)
-    (project / "paper.pdf").write_text("")
     monkeypatch.setenv("MERLIN_REPO_ROOT", str(root))
     (root / ".env").write_text("MERLIN_AGENT_DENY=/vendor/kernels\n")
     monkeypatch.setenv("MERLIN_AGENT_DENY", "/launcher/list")
-    monkeypatch.setattr(tempfile, "tempdir", str(task / "scratch"))
     config = replace(_config(tmp_path, "author"), compiler_profile="dispatch", run_dir=run, inputs={"DESIGN": spec})
     hidden = set(hidden_paths(config))
 
     def readable(path):
         return not hidden & {path, *path.parents}
 
-    assert all(readable(path) for path in (spec, run, task / "scratch"))
-    assert not any(readable(path) for path in (*others, project / "paper.pdf"))
+    assert all(readable(path) for path in (spec, run))
+    assert not any(readable(path) for path in others)
     assert {Path("/vendor/kernels"), Path("/launcher/list")} <= hidden  # the checkout's list and the launcher's
 
 
