@@ -121,8 +121,11 @@ def test_module_uses_the_bound_quantizer_and_cached_interface(tmp_path, monkeypa
             assert row["recipe"] == variant
             outputs = row["fp32_comparison"][name]
             assert len(outputs) == (2 if name == "dot_relu_add" else 1)
-            assert all(metric["rel_l2"] > 0 for metric in outputs)
-            source, = load_workload(folder / name / "workload").build()
+            assert all(metric["rel_l2"] > 0 and metric["tile_rel_l2"] > 0 for metric in outputs)
+            workload = load_workload(folder / name / "workload")
+            source, = workload.build()
+            calibration, = workload.build(seed=row["calibration_seed"])
+            assert not torch.equal(calibration.inputs[0], source.inputs[0])
             assert all(x.dtype == torch.float32 for x in source.inputs)
             if name == "relu_feed_forward":
                 assert source.inputs[0].ndim == 3

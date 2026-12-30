@@ -90,7 +90,8 @@ def _tile_error(actual, expected, tile):
     return float(np.sqrt(ratio.max()))
 
 
-def _output(actual, golden, policy, tile=None):
+def compare_output(actual, golden, policy, tile=None):
+    """Measure bit equality and global and local errors without deciding admission."""
     actual, golden = np.asarray(actual), np.asarray(golden)
     if actual.dtype != golden.dtype or actual.shape != golden.shape:
         return {"words_equal": False, **compare(actual, golden, policy)}
@@ -155,7 +156,7 @@ def _source(single, program, elements, row, design):
     # Before placement use the smallest declared product extents along each output axis.
     shapes = [sig.mnk[:2] for sig in virtual_tile_signatures(design).values()]
     tile = tuple(map(min, zip(*shapes))) if shapes else None
-    checks = [_output(a, b, policy, tile) for a, b in zip(outputs, data.goldens, strict=True)]
+    checks = [compare_output(a, b, policy, tile) for a, b in zip(outputs, data.goldens, strict=True)]
     row.update(rewrite=rewrite, outputs=checks, exact=all(c["words_equal"] for c in checks))
 
 
@@ -194,7 +195,7 @@ def _device_arithmetic(design, result, data, dialects):
         if not found:
             return
         (words, tile), wanted, limit = found, results[0], accepted_device_error(design, call.mapping)
-        error = _output(words.astype("<u2").view(wanted.dtype).reshape(wanted.shape), wanted, FloatPolicy(), tile)
+        error = compare_output(words.astype("<u2").view(wanted.dtype).reshape(wanted.shape), wanted, FloatPolicy(), tile)
         rows.append({"mapping": call.mapping, "sites": list(call.sites), "maximum": limit, **error,
                      "ok": error["same_nonfinite"] and error.get("tile_rel_l2", 0.0) <= limit})
 

@@ -46,6 +46,8 @@ A device rounds in other places than PyTorch. The suite computes every placed fl
 
 Use `--recipe` to bind floating products to a single mapping and quantify the error against the original PyTorch module. Without a recipe, the source uses the formats of the selected product directly.
 
+Module tests that use a calibrated product keep the exported weights and draw calibration inputs with a separate seed. The report records that seed and the whole-output and local errors against the original FP32 module. These metrics describe quantization loss. Bound products still require exact agreement with the quantized program.
+
 For a complete module on a device-image target, use an evaluator-owned image checker, runner and RTL facts directory. The runner pins the panel at preparation time. This example uses an outlined compiler.
 
 ```sh
