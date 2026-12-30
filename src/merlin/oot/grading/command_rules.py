@@ -111,7 +111,7 @@ def accumulator_adder(design, events: list[dict], commands) -> Check:
         if not into.accumulate:
             continue
         added = _local_rows(touch, into)
-        depth = into.store["rows"] // design.software["memories"][into.name]["banks"]
+        depth = into.store["rows"] // (design.software["memories"][into.name]["banks"] or 1)
         banks = {(name, row // depth) for name, row in added}
         if earlier := next((other for other, _, used in adding[not load] if len(banks | used) > 1), None):
             hazards.append((earlier, command))

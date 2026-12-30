@@ -115,6 +115,15 @@ def test_a_load_and_a_product_do_not_add_into_two_banks_at_once(design):
     assert loaded(narrow, move(MVIN, ADD | bank - 32, cols=32), *product(ADD | bank - 112)) is None
 
 
+def test_a_memory_without_declared_banks_has_one_adder_to_wait_for():
+    mx = command_rules.declared("mx_gemmini", designs.root() / "mx_gemmini")
+    assert mx.software["memories"]["accumulator"]["banks"] is None
+    configure = {**move(CONFIG, 0), "rs1": 0x3F800000 << 32 | 1 << 16 | 4, "rs2": 1 << 48}
+    preload = move(PRELOAD, 16 | ADD, rs1=16 << 48 | 16 << 32)
+    compute = move(COMPUTE, 0xFFFFFFFF, rs1=16 << 48 | 16 << 32 | 16)
+    assert "adds into another" not in (problem([configure, preload, compute, WAIT], mx) or "")
+
+
 @pytest.mark.parametrize("activation,scale,safe", [(1, 0xBF800000, False), (1, 0x3F800000, True), (0, 0xBF800000, True)])
 def test_a_store_does_not_rectify_with_a_negative_scale(activation, scale, safe):
     config = move(CONFIG, 0) | {"rs1": activation << 2 | 2, "rs2": scale << 32 | 16}
