@@ -58,6 +58,9 @@ def test_source_collection_reads_pinned_files_and_license(tmp_path):
     (repo / "src").mkdir()
     kernel = repo / "src/example.S"
     kernel.write_text("ret")
+    (repo / "src/tiled").mkdir()
+    (repo / "src/tiled/example.S").write_text("tiled")
+    (repo / "src/tiled/compute-2.c").write_text("body")
     git("add", "src", "LICENSE")
     git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "snapshot")
     kernel.write_text("uncommitted edit")
@@ -72,4 +75,16 @@ def test_source_collection_reads_pinned_files_and_license(tmp_path):
     assert (out / "LICENSE").read_bytes() == b"license"
     manifest.write_text(json.dumps(dict(pins, license_sha256="0" * 64)))
     with pytest.raises(ValueError, match="license differs"):
+        export_sources(manifest, repo, tmp_path / "invalid")
+
+    pins.pop("pattern")
+    pins.update(recursive=True, patterns=["*.S", "*.c"])
+    manifest.write_text(json.dumps(pins))
+    out = tmp_path / "nested"
+    export_sources(manifest, repo, out)
+    assert (out / "example.S").read_text() == "ret"
+    assert (out / "tiled/example.S").read_text() == "tiled"
+    assert (out / "tiled/compute-2.c").read_text() == "body"
+    manifest.write_text(json.dumps({**pins, "patterns": ["../*.c"]}))
+    with pytest.raises(ValueError, match="local file pattern"):
         export_sources(manifest, repo, tmp_path / "invalid")

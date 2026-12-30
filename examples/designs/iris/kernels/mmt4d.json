@@ -1,0 +1,16 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/ucb-bar/saturn-vectors",
+  "branch": "vme-systolic-iris",
+  "revision": "536774bd4c5e3bcd7813a4a0dc72fc87e5818532",
+  "license": "BSD-3-Clause",
+  "license_file": "LICENSE",
+  "license_sha256": "c7c1021235a057bbe7d64702163cfe626c9fca2be6612d003072f4dd5f8be2ec",
+  "source_directory": "benchmarks/mmt4d",
+  "patterns": [
+    "*.c",
+    "*.h"
+  ],
+  "recursive": true,
+  "availability": "The packed-panel benchmark compares RVV FP32 and signed Zvt INT8 kernels with their respective scalar references. Both support accumulation into an existing output tile."
+}

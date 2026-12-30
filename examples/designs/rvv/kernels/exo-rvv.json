@@ -1,0 +1,16 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/adcastel/RVV_ukernels_Exo",
+  "branch": "main",
+  "revision": "232e1e3543f2e23f8d12771cadc682cc77896adc",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "source_directory": "kernels/RVV_128_LDX/fp32/4x4/loadAB/macc",
+  "patterns": [
+    "kernels_RVV_4x4_fp32.c",
+    "kernels_RVV_4x4_fp32.h"
+  ],
+  "recursive": true,
+  "availability": "Exo-generated FP32 GEMM for 1 to 4 rows and columns. The kernels use column-major output and explicit leading dimensions."
+}

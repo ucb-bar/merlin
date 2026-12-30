@@ -1,0 +1,16 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/vortexgpgpu/vortex",
+  "revision": "2e1427813ed263cd945c7b245ca159377741296d",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "source_directory": "tests/raytracing",
+  "recursive": true,
+  "patterns": [
+    "kernel.cpp",
+    "*.h",
+    "Makefile"
+  ],
+  "availability": "Ray traversal and intersection kernels. The rt_smoke_numctx build selects rt_smoke sources with a different context configuration."
+}

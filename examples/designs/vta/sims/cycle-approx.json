@@ -1,0 +1,48 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "vta",
+  "fidelity": "cycle-approx",
+  "about": "EPFL's labelled Petri net estimates cycles for the Chisel VTA pipeline.",
+  "options": [
+    {
+      "name": "lpn",
+      "driver": null,
+      "about": "FSIM checks integer outputs. LPN uses transfer sizes, loops and queue dependencies from the same TVM launch. The estimate excludes host time and does not model Xilinx RTL.",
+      "sources": [
+        {
+          "name": "tvm",
+          "repo": "https://github.com/apache/tvm.git",
+          "commit": "51bdaec6e35cddb8256f19a5cd2184b0bb7cb824"
+        },
+        {
+          "name": "tvm-vta",
+          "repo": "https://github.com/apache/tvm-vta.git",
+          "commit": "d4a15f627d5cc9762a82270d1be60a136e6af9c2",
+          "note": "Use the design revision at 3rdparty/vta-hw in place of TVM's gitlink 36a91576edf633479c78649e050f18dd2ddc8103."
+        },
+        {
+          "name": "lpn",
+          "repo": "https://github.com/dslab-epfl/lpn.git",
+          "commit": "c55ef8de0b1dc1e86c2464f2ebc0780a51d86b88"
+        }
+      ],
+      "build": {
+        "configuration": "3rdparty/vta-hw/config/vta_config.json",
+        "TARGET": "sim",
+        "USE_VTA_FSIM": "ON",
+        "target": "vta_fsim + lpnsim",
+        "wheel": "tlcpack_nightly-0.15.dev118+g51bdaec6e-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        "wheel_sha256": "ec43509e19df6b3319c5e2d4cedc6e5a66bc33d135cdb58a41910b663d624905",
+        "network": "lpn_examples/vta",
+        "ticks_per_cycle": 8
+      },
+      "run": {
+        "profile": {
+          "interface": "jsonl",
+          "runner": "targets/vta/run/run_lpn.py",
+          "model": "lpn"
+        }
+      }
+    }
+  ]
+}

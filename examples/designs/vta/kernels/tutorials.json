@@ -1,0 +1,25 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/apache/tvm",
+  "revision": "51bdaec6e35cddb8256f19a5cd2184b0bb7cb824",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "bfe0d3ad8eaa540e59e561fd41df066a1924566d05620a0ba5b81ba30b23c57c",
+  "notice_file": "NOTICE",
+  "notice_sha256": "967cd2fb97712c43271e2b1c4f636c4d8823898869f0f76f65bf8a3232584f0f",
+  "source_directory": "vta/tutorials",
+  "recursive": true,
+  "patterns": [
+    "vta_get_started.py",
+    "matrix_multiply.py",
+    "tune_*.py",
+    "deploy_*.py"
+  ],
+  "build": {
+    "dependency": {
+      "repository": "https://github.com/apache/tvm-vta",
+      "revision": "d4a15f627d5cc9762a82270d1be60a136e6af9c2"
+    }
+  },
+  "availability": "Unoptimized matrix multiplication, introductory vector addition, AutoTVM tuning and deployment examples. The optimize collection holds the blocked schedules."
+}

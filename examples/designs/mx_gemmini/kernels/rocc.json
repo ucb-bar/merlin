@@ -1,0 +1,13 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/ucb-bar/gemmini-rocc-tests",
+  "revision": "a8e1f335b223085c8438c61d2f5b7351068df7c2",
+  "license_file": "LICENSE",
+  "license_sha256": "c3b204bde93ad5054b0797fdbbb23a36e68d25672dc2d5ed39c3f69299457fac",
+  "source_directory": "mx",
+  "patterns": [
+    "*.c"
+  ],
+  "recursive": true,
+  "availability": "Instruction checks and templates. Consult mx/tests.txt for the arguments and hardware requirements."
+}

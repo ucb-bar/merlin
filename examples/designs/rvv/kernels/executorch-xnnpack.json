@@ -1,0 +1,12 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/google/XNNPACK",
+  "revision": "cf40768b61443f27cd1eed5807e2f6c0b0c7c7df",
+  "license": "BSD-3-Clause",
+  "license_file": "LICENSE",
+  "license_sha256": "63f519e15726f4c4f830bd958f694c84fecb4e0a4cacc527d2696bb71ef95ada",
+  "source_directory": "src/f32-gemm/gen",
+  "pattern": "f32-gemm-7x4v-rvv.c",
+  "recursive": true,
+  "availability": "FP32 GEMM used in the RVV comparison. ExecuTorch 33295317436cbc1b356071ed73843b0c4775c051 pins this revision under backends/xnnpack/third-party/XNNPACK."
+}

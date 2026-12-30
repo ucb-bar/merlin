@@ -1,0 +1,26 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "iris",
+  "fidelity": "functional",
+  "about": "RVV and Zvt instruction checks for the Iris compute harts.",
+  "options": [
+    {
+      "name": "spike-zvt",
+      "driver": null,
+      "about": "Spike exercises vector and tile instructions in isolation. The benchmark uses identical test harts. The Iris system has two compute harts and a vector-only hart.",
+      "sources": [
+        {
+          "name": "riscv-isa-sim",
+          "repo": "https://github.com/riscv-software-src/riscv-isa-sim.git",
+          "commit": "f90d5af53f50b0feec7a7cbcb4411e1e0410c465"
+        },
+        {
+          "name": "berkeley-softfloat-3",
+          "repo": "https://github.com/ucb-bar/berkeley-softfloat-3.git",
+          "commit": "07ebd29db0cfb55723a79fbbffe99103ef38e305"
+        }
+      ],
+      "unavailable": "The standalone instruction checks do not implement Iris system grading."
+    }
+  ]
+}

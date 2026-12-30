@@ -17,7 +17,9 @@ for that level in preference order (``merlin.oot.sims``)::
        ...]}
 
 An option is one simulator: ``name`` is what ``--engine`` names, ``driver`` the generic code
-in :mod:`merlin.oot.engines.drivers` that runs it (``null``: declared, not runnable yet).
+in :mod:`merlin.oot.engines.drivers` that runs it for grading. A null driver excludes an option
+from grading. A separate ``run.profile`` can name a benchmark runner or an LLVM MCA model for
+advisory analysis with ``merlin oot profile``.
 ``binaries`` maps each role the driver asks for to where the file is on a host: ``env`` names
 a config variable (:func:`merlin.oot.designs.env`: the environment, else the design's ``.env``,
 else the root ``.env``) and ``path`` is relative to it (``""`` when the variable names the file;
@@ -64,7 +66,14 @@ from typing import Any
 
 from merlin.common import cache
 from merlin.oot import designs
-from merlin.oot.engines.base import FIDELITIES, Engine, ToolsMissing, build, driver_names, run_limits
+from merlin.oot.engines.base import (
+    FIDELITIES,
+    Engine,
+    ToolsMissing,
+    build,
+    driver_names,
+    run_limits,
+)
 
 SCHEMA = "merlin.oot.sims"
 #: What a hardware unit's busy cycles are spent on: commands from the host core, data movement, arithmetic.
@@ -72,6 +81,38 @@ WORK = ("issue", "movement", "compute")
 SIMS = "sims"
 CACHE_ENV = cache.SHA256_ENV
 OPTION_KEYS = ("name", "driver", "about", "sources", "build", "binaries", "run", "remote", "unavailable")
+
+
+def _check_profile(profile, where):
+    """A profile describes a direct LLVM invocation or one external JSONL runner."""
+    interface = profile.get("interface") if isinstance(profile, dict) else None
+    optional: tuple[str, ...]
+    if interface == "jsonl":
+        required, optional = ("runner", "model"), ()
+    elif interface == "llvm-mca":
+        required, optional = ("triple", "cpu"), ("features", "instruments")
+    else:
+        raise ValueError(f"{where}: expected a jsonl or llvm-mca profiling interface")
+    if unknown := profile.keys() - {"interface", *required, *optional}:
+        raise ValueError(f"{where}: unknown profile fields {sorted(unknown)}")
+    strings = set(required)
+    if "features" in profile:
+        strings.add("features")
+    for key in sorted(strings):
+        value = profile.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{where}: expected a nonempty profile {key}")
+    if interface == "jsonl":
+        runner = Path(profile["runner"])
+        if not runner.parts or runner.is_absolute() or ".." in runner.parts:
+            raise ValueError(f"{where}: expected a relative benchmark runner")
+    instruments = profile.get("instruments", {})
+    if not isinstance(instruments, dict) or any(
+        not key or not isinstance(values, list) or not values
+        or any(not isinstance(value, str) or not value.strip() for value in values)
+        for key, values in instruments.items()
+    ):
+        raise ValueError(f"{where}: expected instrument names and allowed values")
 
 
 class PinMismatch(ToolsMissing):
@@ -103,6 +144,8 @@ class Option:
             raise ValueError(f"{file}: option {rank} has {'no name' if not raw.get('name') else sorted(unknown)}")
         run = dict(raw.get("run") or {})
         run_limits(run, f"{file}#{raw['name']}")  # malformed limits fail the declaration
+        if "profile" in run:
+            _check_profile(run["profile"], f"{file}#{raw['name']}")
         failures = run.get("failure_markers", [])
         if not isinstance(failures, list) or any(not isinstance(x, str) or not x.strip() for x in failures):
             raise ValueError(f"{file}#{raw['name']}: expected nonempty run.failure_markers strings")
@@ -277,7 +320,7 @@ def checkout(source: dict[str, Any], design: Path | None) -> Path | None:
 def _git(path: Path, *args: str) -> str | None:
     try:
         proc = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, timeout=120,
-                              stdin=subprocess.DEVNULL)  # fmt: skip
+                              stdin=subprocess.DEVNULL, check=False)  # fmt: skip
     except (OSError, subprocess.TimeoutExpired):
         return None
     return proc.stdout if proc.returncode == 0 else None
@@ -424,6 +467,7 @@ def choose(target: str, *, fidelity: str | None = None, engine: str | None = Non
         runner = build(picked)
         record = usable(runner, tools, unpinned=unpinned)
         return Choice(runner, record, {"by": "engine", "preferred": engine, "rank": picked.rank, "skipped": []})
+    assert fidelity is not None  # Exactly one selector was supplied.
     declared = level(directory, fidelity)
     _same_target(declared.target, target, declared.path)
     skipped = []
@@ -462,8 +506,16 @@ def survey(tools, directories: list[Path]) -> list[dict[str, Any]]:
                        "chosen": False, "bindings": bindings(candidate),
                        "limits": dict(zip(("concurrency", "cpus"), run_limits(candidate.run), strict=True))}  # fmt: skip
                 rows.append(row)
+                if profile := candidate.run.get("profile"):
+                    row["profile"] = profile["interface"]
                 if candidate.driver is None:  # listed with its pin state, never chosen
                     runner, row["detail"] = Engine(candidate), "no driver yet: declared, Merlin cannot run it"
+                    if profile:
+                        row["detail"] = "profiling only, no grading driver"
+                    elif candidate.unavailable:
+                        row["detail"] = candidate.unavailable
+                    if not candidate.binaries and not candidate.variables() and not candidate.remote:
+                        continue
                 elif candidate.unavailable:
                     runner, row["detail"] = Engine(candidate), f"not available yet: {candidate.unavailable}"
                 else:

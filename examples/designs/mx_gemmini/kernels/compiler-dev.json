@@ -1,0 +1,13 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/ucb-bar/npu-exploration",
+  "revision": "881a89fa724242de9cbc85d029a6ee0d04a16e7b",
+  "license_file": "LICENSE",
+  "license_sha256": "0977f68cadd20b51b5059e0e3712596b2bea0cef369ed1a8e683ea8355dbc5ed",
+  "source_directory": "baremetal/mxgemmini/src",
+  "patterns": [
+    "*.c"
+  ],
+  "recursive": true,
+  "availability": "Handwritten programs from compiler-dev. Each needs its matching geometry, headers and generated data. The mx_fp4_dramloop benchmark uses a DIM 16 profile."
+}

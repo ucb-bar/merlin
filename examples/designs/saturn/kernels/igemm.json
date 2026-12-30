@@ -1,0 +1,16 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/ucb-bar/saturn-vectors",
+  "branch": "master",
+  "revision": "f90cc5bf73b401822d6361690d2f8272b1d799e9",
+  "license": "BSD-3-Clause AND Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "c7c1021235a057bbe7d64702163cfe626c9fca2be6612d003072f4dd5f8be2ec",
+  "source_directory": "benchmarks/vec-igemm",
+  "patterns": [
+    "imatmul.c",
+    "imatmul.h"
+  ],
+  "recursive": true,
+  "availability": "Ara integer GEMM with 64-bit elements. Both source files carry Apache-2.0 notices from ETH Zurich and the University of Bologna. The repository license covers Saturn."
+}

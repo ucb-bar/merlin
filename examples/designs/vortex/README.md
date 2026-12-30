@@ -21,6 +21,8 @@ merlin design system "$spec" --out "$OUT/vortex.json"
 python -m pytest -q tests/unit/contracts/test_divergence.py
 ```
 
+The [kernel manifests](kernels/) cover the design revision and a newer source inventory. Start with `sgemm2` for a tiled product or `dotproduct` for a reduction. [Profile the same image](../../../docs/10-run-programs/run-one-binary-on-several-simulators.md#profile-an-upstream-workload) on [SimX and RTLsim](sims/) to check where cycles go. Graphics, HIP and MPI examples can require separate toolchains.
+
 Still open: only canonical operands, structured branches and distinct local blocking arrivals are declared. Spawning groups, nonblocking and global synchronization, IO, floating point and tensor instructions are not. Register banking and cache capacities need evidence from a build.
 
 | To check | Page |

@@ -1,0 +1,13 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/google/XNNPACK",
+  "branch": "master",
+  "revision": "ff05d7cc488b13904f3ba88e170b062d8e4d8b50",
+  "license": "BSD-3-Clause",
+  "license_file": "LICENSE",
+  "license_sha256": "63f519e15726f4c4f830bd958f694c84fecb4e0a4cacc527d2696bb71ef95ada",
+  "source_directory": "src/f32-gemm/gen",
+  "pattern": "f32-gemm-*-rvv.c",
+  "recursive": true,
+  "availability": "SiFive FP32 GEMM with packed bias and weights. This XNNPACK revision includes 1x4v and 7x4v kernels with and without output clamping. ExecuTorch pins a different revision in the comparison suite."
+}

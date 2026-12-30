@@ -886,6 +886,8 @@ def _sims(args) -> int:
                   f"{'yes' if r['available'] else 'no':<10} {r['pin']:<9} {'<-' if r['chosen'] else ''}")  # fmt: skip
             for line in ([r["detail"]] if r["detail"] else []) + (r["reasons"] if r["pin"] == "mismatch" else []):
                 print(f"    {line}")
+            if "profile" in r:
+                print(f"    profile with merlin oot profile --target {r['target']} --engine {r['engine']}")
             if r["bindings"]:
                 print("    from: " + ", ".join(f"{k} ({v})" for k, v in r["bindings"].items()))
             if r["limits"]["concurrency"] or r["limits"]["cpus"] > 1:
@@ -1478,6 +1480,9 @@ def register(commands) -> None:
     si.add_argument("--dry-run", action="store_true", help="with --setup: print what would be written")
     si.add_argument("--clone", type=Path, metavar="DIR", help="with --setup: clone missing sources into DIR")
     si.set_defaults(func=_sims)
+    from merlin.oot.engines import profiling
+
+    profiling.register(commands)
     st = commands.add_parser("spec-test", help="run each described command on a design's simulator and compare memory with the spec")
     st.add_argument("--target", required=True)
     st.add_argument("--out", type=Path, required=True, help="where the generated programs and logs go")

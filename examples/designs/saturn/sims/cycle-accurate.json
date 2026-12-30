@@ -1,0 +1,46 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "saturn",
+  "fidelity": "cycle-accurate",
+  "about": "Chipyard EE290SimConfig RTL.",
+  "options": [
+    {
+      "name": "ee290-rtl",
+      "driver": null,
+      "about": "The native vector probes use 256-bit vector registers and a 128-bit datapath. The 512-bit comparison profile has no matching RTL execution record.",
+      "sources": [
+        {
+          "name": "chipyard",
+          "repo": "https://github.com/ucb-bar/chipyard.git",
+          "commit": "245f2a9d203be685176cc01e26e28029c5593202"
+        },
+        {
+          "name": "saturn",
+          "repo": "https://github.com/ucb-bar/saturn-vectors.git",
+          "commit": "de04946ac1ce878c79a4d6e74e493c5f440908e2"
+        },
+        {
+          "name": "shuttle",
+          "repo": "https://github.com/ucb-bar/shuttle.git",
+          "commit": "a535c02dafa2cb33110873ea79265eae43931570"
+        },
+        {
+          "name": "rocket-chip",
+          "repo": "https://github.com/chipsalliance/rocket-chip.git",
+          "commit": "d4796e78d26acd169e07e55bc96a44b51a954818"
+        }
+      ],
+      "build": {
+        "config": "EE290SimConfig"
+      },
+      "binaries": {
+        "simulator": {
+          "env": "MERLIN_TEST_VECTOR_SIM",
+          "path": "",
+          "sha256": "8975ed805953a55c1b0696487a88c38509c037ebb8fee4fb929b0504d5e37175"
+        }
+      },
+      "unavailable": "The recorded RTL binary is scoped to EE290 vector probes. Merlin has no grading driver for this configuration."
+    }
+  ]
+}

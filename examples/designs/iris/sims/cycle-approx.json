@@ -1,0 +1,21 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "iris",
+  "fidelity": "cycle-approx",
+  "about": "Isolated issue and completion estimates for the Iris compute unit.",
+  "options": [
+    {
+      "name": "compute128",
+      "driver": null,
+      "about": "The Compute128 schedulers accept a stream of vector adds or outer products. The model assumes ready ports and omits CPU issue, memory, fences and competing units.",
+      "sources": [
+        {
+          "name": "iris-timing",
+          "repo": "https://github.com/copparihollmann/riscv-isa-sim-gemmini.git",
+          "commit": "036a9d835dd4bdc0ac2063c8e43ff40692b1c372"
+        }
+      ],
+      "unavailable": "The scheduler accepts an instruction stream. It cannot run a program image."
+    }
+  ]
+}

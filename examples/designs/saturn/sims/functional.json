@@ -1,0 +1,26 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "saturn",
+  "fidelity": "functional",
+  "about": "RVV instruction semantics for the Saturn kernels.",
+  "options": [
+    {
+      "name": "spike-saturn",
+      "driver": null,
+      "about": "Spike checks the vector instructions in the integer and FP32 matrix benchmarks. It does not model the Saturn pipeline.",
+      "sources": [
+        {
+          "name": "riscv-isa-sim",
+          "repo": "https://github.com/riscv-software-src/riscv-isa-sim.git",
+          "commit": "f90d5af53f50b0feec7a7cbcb4411e1e0410c465"
+        },
+        {
+          "name": "berkeley-softfloat-3",
+          "repo": "https://github.com/ucb-bar/berkeley-softfloat-3.git",
+          "commit": "07ebd29db0cfb55723a79fbbffe99103ef38e305"
+        }
+      ],
+      "unavailable": "The standalone Saturn benchmarks use a bare-metal harness outside the grading driver."
+    }
+  ]
+}

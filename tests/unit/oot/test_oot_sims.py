@@ -11,7 +11,7 @@ from tests.assertions import raises
 
 from merlin.common import cache
 from merlin.oot import cli, engines
-from merlin.oot.engines import base, declarations
+from merlin.oot.engines import base, declarations, profiling
 from merlin.oot.engines.drivers import gsim
 from merlin.oot.grading import run as execution
 
@@ -477,3 +477,30 @@ def test_busy_units_are_read_from_a_text_report_and_classified_by_the_declaratio
                          ({"busy": {"mesh": "busy"}}, "needs one group")):
         with raises(ValueError, contains=message):
             declarations.Option.parse({**raw, "run": run}, **where)
+
+
+def test_advisory_runner_only_accepts_checked_results_for_the_declared_engine(tmp_path, monkeypatch):
+    sims = tmp_path / "renamed" / "sims"
+    profile = {"interface": "jsonl", "model": "sample", "runner": "measure"}
+    option = {"name": "estimate", "driver": None, "run": {"profile": profile}}
+    _level(sims, "functional", option, target="independent")
+    row, = declarations.survey(None, [sims])
+    assert not row["chosen"] and row["pin"] == "declared" and row["profile"] == "jsonl"
+    with pytest.raises(engines.ToolsMissing):
+        declarations.choose("independent", engine="estimate", unpinned=True, sims=sims)
+
+    monkeypatch.setenv("MERLIN_BENCHMARKS", str(tmp_path))
+    (tmp_path / "measure").write_text("runner")
+    receipt = {"model": "sample", "model_sha256": "a" * 64, "workload": "dot", "checked": True}
+    monkeypatch.setattr(profiling, "execute", lambda argv: json.dumps(receipt))
+    assert profiling.benchmarks(profile, tmp_path, "dot")["records"] == [receipt]
+    for key, wrong in (("model", "other"), ("checked", False), ("workload", "copy"), ("model_sha256", "")):
+        original = receipt[key]
+        receipt[key] = wrong
+        with pytest.raises(ValueError, match="mismatched"):
+            profiling.benchmarks(profile, tmp_path, "dot")
+        receipt[key] = original
+    profile["runner"] = "../measure"
+    _level(sims, "functional", option, target="independent")
+    with pytest.raises(ValueError, match="relative benchmark runner"):
+        declarations.option(sims, "estimate")

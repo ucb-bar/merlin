@@ -1,0 +1,43 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "vortex",
+  "fidelity": "cycle-approx",
+  "about": "Timed SimX estimates cycles for the single-core RV32 configuration. The functional build disables timing.",
+  "options": [
+    {
+      "name": "simx",
+      "driver": null,
+      "about": "The core cycle counter advances while the core has work. The PC profile reports elapsed launch cycles across the simulator. Neither counter measures RTL.",
+      "sources": [
+        {
+          "name": "vortex",
+          "repo": "https://github.com/vortexgpgpu/vortex.git",
+          "commit": "8fe341a36ec1b58c81cd0f256fe91bde43282093"
+        },
+        {
+          "name": "softfloat",
+          "repo": "https://github.com/ucb-bar/berkeley-softfloat-3.git",
+          "commit": "b51ef8f3201669b2288104c28546fc72532a1ea4"
+        },
+        {
+          "name": "ramulator",
+          "repo": "https://github.com/CMU-SAFARI/ramulator2.git",
+          "commit": "e62c84a6f0e06566ba6e182d308434b4532068a5"
+        }
+      ],
+      "build": {
+        "configure": "--xlen=32",
+        "configuration": "VX_config.toml defaults",
+        "target": "sw/runtime/simx",
+        "SIMX_OPT": "-O1"
+      },
+      "run": {
+        "profile": {
+          "interface": "jsonl",
+          "runner": "targets/vortex/run/run_upstream.py",
+          "model": "simx-rv32"
+        }
+      }
+    }
+  ]
+}

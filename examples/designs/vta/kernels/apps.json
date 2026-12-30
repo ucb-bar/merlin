@@ -1,0 +1,21 @@
+{
+  "schema": "merlin.cca_sources.v1",
+  "repository": "https://github.com/apache/tvm-vta",
+  "revision": "d4a15f627d5cc9762a82270d1be60a136e6af9c2",
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "license_sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+  "notice_file": "NOTICE",
+  "notice_sha256": "4d4d849dd2f6c9a9de0985badad34b4b462551dd2c7923e928097055b659c2d0",
+  "source_directory": "apps",
+  "recursive": true,
+  "patterns": [
+    "cpp_deploy.cc",
+    "python_deploy.py",
+    "resnet_export.py",
+    "chisel_accel.py",
+    "verilog_accel.py",
+    "kernel.cc"
+  ],
+  "availability": "ResNet export and deployment, Chisel and Verilog test programs, and a Verilator add example. These exercise the application and simulator interfaces separately from the VTA functional tests."
+}
