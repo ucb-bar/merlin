@@ -5,7 +5,7 @@
 - :mod:`.derive` -- a :class:`~.machine.Machine` from a design description and RTL facts.
 - :mod:`.nests` and :mod:`.blocks` -- the block schedule over a square array with operand and
   accumulator rows. These modules import nothing from Merlin so a backend may vendor them
-  (:func:`.standalone.block_schedule_source`).
+  (``block_schedule_source`` in ``merlin.compiler.target.common.export``).
 - ``merlin.compiler.dialects.schedule`` records selected decisions as IR.
 
 Schedule families that apply these mechanisms to one architecture class live in
@@ -53,7 +53,6 @@ from merlin.compiler.schedule.blocks import (
 from merlin.compiler.schedule.derive import DecodeDisagreement, from_design, load_facts
 
 
-# Adapted from merlin-refactored@2451b8134: src/merlin/compiler/schedule/__init__.py (geometry_from_machine)
 def geometry_from_machine(machine: Any) -> Geometry:
     """Project a :class:`~merlin.compiler.schedule.machine.Machine` onto :class:`Geometry`, or refuse.
 

@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_loop_tiling_composition.py
 """Executed user-level split/interchange compositions through normal consumers."""
 
 from dataclasses import replace

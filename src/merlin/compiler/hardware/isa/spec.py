@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/target/isa/spec.py
 """Minimal instruction declarations resolved against one explicitly selected facts document.
 
 This module does not discover hardware, infer instruction meaning from names, or
@@ -13,7 +12,6 @@ import json
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
-# ---- isa_spec ----------------------------------------------------------------------------------
 
 SCHEMA = "merlin.isa_spec"
 RESOLVED_SCHEMA = "merlin.resolved_isa"

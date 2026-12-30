@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_spatial_producer.py
 """Source quantization, halo lifetimes, tails and real compact LLVM emission."""
 
 import operator

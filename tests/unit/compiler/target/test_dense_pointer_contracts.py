@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_pointer_contracts.py
 """Declared pointer transport; these tests issue no implementation qualification."""
 
 from dataclasses import replace

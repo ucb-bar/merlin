@@ -1,6 +1,6 @@
 """Every transfer-emitting pass bounds its rows by the design's DMA fact.
 
-The paper's Fig. 11 FireSim run hung on 112-byte int8 move-in rows; Gemmini's DMA
+An earlier FireSim run hung on 112-byte int8 move-in rows; Gemmini's DMA
 moves at most 64 bytes per row. Each emitter must refuse (or split) that row.
 """
 
@@ -39,7 +39,8 @@ from merlin.compiler.target.systolic.panels.transfers import (
     plan_packed_panels,
     resolve_panel_transfer_limits,
 )
-from merlin.contracts import hardware_facts, load_design
+from merlin.contracts.hardware import facts as hardware_facts
+from merlin.contracts import load_design
 
 DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
 ROW = "112 B exceeds the dma load bound of 64 B"
@@ -77,7 +78,7 @@ def test_a_design_must_state_its_transfers_and_an_absent_mover_is_refused():
         resolve_transfer_bounds(hardware_facts.load(DESIGNS / "gemmini" / "spec"), "scatter", "load")
 
 
-def test_checker_refuses_the_fig11_row_and_admits_a_64_byte_row():
+def test_checker_refuses_the_wide_row_and_admits_a_64_byte_row():
     with raises(TransferBoundsError, contains="move-in row of 112 B exceeds the dma load bound of 64 B per row"):
         GEMMINI.check_row(112, what="move-in row")
     assert GEMMINI.check_row(64) == 64
@@ -108,19 +109,19 @@ def test_load_coalescing_refuses_112_byte_rows_and_splits_at_64():
 @pytest.mark.parametrize("law_type", [TileLoadAddressLaw, TileLoadLaw])
 def test_tile_load_laws_refuse_112_byte_rows_by_name(law_type):
     with raises(TransferBoundsError, contains="tile load row of 112 columns of " + ROW):
-        law_type(16, 16, 112, 1, 224, 16, "fig11-replay", GEMMINI)
-    assert law_type(16, 16, 64, 1, 224, 16, "fig11-fixed", GEMMINI).max_columns == 64
+        law_type(16, 16, 112, 1, 224, 16, "wide-row-replay", GEMMINI)
+    assert law_type(16, 16, 64, 1, 224, 16, "wide-row-fixed", GEMMINI).max_columns == 64
 
 
 def test_tile_store_law_refuses_112_byte_rows():
     with raises(TransferBoundsError, contains=ROW.replace("load", "store")):
-        TileStoreAddressLaw(16, 16, 112, 1, 224, 16, "scaled-readout", "fig11-store", GEMMINI_STORE)
+        TileStoreAddressLaw(16, 16, 112, 1, 224, 16, "scaled-readout", "wide-row-store", GEMMINI_STORE)
     with raises(ValueError, contains="tile store addressing"):
         TileStoreAddressLaw(16, 16, 64, 1, 224, 16, "scaled-readout", "load-bounds", GEMMINI)
 
 
 def _wide_load(columns):
-    law = TileLoadAddressLaw(16, 16, 64, 1, 224, 16, "fig11-tile-loads", GEMMINI)
+    law = TileLoadAddressLaw(16, 16, 64, 1, 224, 16, "wide-row-tile-loads", GEMMINI)
     # A law whose column choice drifted past the fact after construction.
     object.__setattr__(law, "max_columns", columns)
     call = Call("load", (("src", Var("i") * 16), ("dst", Var("i") * 16), ("rows", Const(16)), ("cols", Const(columns))))
@@ -129,7 +130,7 @@ def _wide_load(columns):
         a = dict(call.args)
         return TileLoadMapping("source", "local", a["src"], a["dst"], a["rows"], a["cols"], law)
 
-    return CommandSchedule("fig11", (), (Loop("i", 2, (call,)),)), project
+    return CommandSchedule("wide-row", (), (Loop("i", 2, (call,)),)), project
 
 
 def test_tile_loads_check_every_actual_wide_row():

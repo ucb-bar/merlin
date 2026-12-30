@@ -1,12 +1,8 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/ir/mlir_query.py
 """Structured reads over model2MLIR (linalg-on-tensors) modules via xDSL — no regex on IR text.
 
-Several subsystems used to scrape facts out of MLIR *text* — ``func.func @forward(...)`` signatures,
-``tensor<...>`` shapes, op names, ``prov.*`` attributes — with regex. That is brittle and drifts from
-the IR's real structure. This module is the one grounded query surface: it parses through
-:func:`merlin.compiler.linalg.linalg_mlir.parse_mlir_text` (the same xDSL path proven on real
-model captures — Builtin/Func/Arith/Linalg/Tensor/Scf/Math/Cf, ``allow_unregistered``, plus the
-``} -> (T1,T2)`` normalizer) and exposes small typed accessors over the parsed module.
+Function signatures, tensor shapes, operation names and ``prov.*`` attributes are read from the
+parsed module, never from its text. Parsing goes through
+:func:`merlin.compiler.linalg.linalg_mlir.parse_mlir_text`; small typed accessors expose the result.
 
 Custom-dialect ops (``quant_ext.*``, a target's own dialect, anything model2MLIR emits) round-trip as xDSL
 ``UnregisteredOp`` — :func:`op_name` recovers their real name, and attribute reads work unchanged.
@@ -90,14 +86,8 @@ def parse(src: Any, *, source_text: str | None = None):
                 if source_text is None and hashlib.sha256(p.read_bytes()).hexdigest() != digest:
                     raise ValueError(f"MLIR source changed during cached parse read: {p}")
                 return hit
-            # Through the FILE door, which falls back to a generic re-print when MLIR printed the
-            # module in custom form. Reading the bytes here and handing them to the TEXT parser
-            # skipped that fallback, and this is the consumer where skipping it is silent: the
-            # caller (`perop_blocks._observe_conv_contractions`) turns any parse failure into "no
-            # contractions observed" and drops the register block, so `perop_register_block` was
-            # reported as applied and did nothing on every model whose prepared module had been
-            # round-tripped by `prov_cse` / `perop_blocks` -- measured: all three of lstmnetvit,
-            # resnet50_v1_5 and tiny_llama.
+            # Parse through the file reader, not the text parser: only the file reader falls back to
+            # a generic re-print when MLIR printed the module in custom form.
             module = parse_mlir_file(p, source_text=payload.decode("utf-8"))
             if source_text is None and hashlib.sha256(p.read_bytes()).hexdigest() != digest:
                 raise ValueError(f"MLIR source changed during parsing: {p}")

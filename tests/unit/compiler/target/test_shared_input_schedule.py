@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_shared_input_schedule.py
 """Typed source custody, independent arithmetic and corrupted actual effects."""
 
 from dataclasses import replace

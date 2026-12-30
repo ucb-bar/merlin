@@ -64,7 +64,7 @@ def test_compile_host_uses_wide_exponential_at_rounding_boundary(tmp_path, cc):
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
     source = tmp_path / "source.mlir"
     source.write_text("""
@@ -141,7 +141,7 @@ def test_a_quantized_value_keeps_its_code_when_it_is_clamped_first(zero, tmp_pat
     try:
         artifact = compile_host(source, tmp_path, None, 30, profile=HostProfile(target_triple=triple))
     except (ToolNotFound, ValueError) as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds, with a backend for this host: {error}")
     values = [sign * (whole + part) for sign in (-1, 1) for whole in (0, 1, 2, 122, 123, 126, 127, 128, 255, 256, 2**24, 2**40)
               for part in (0, 0.25, 0.5, 0.75)]
     codes = [max(-128, min(127, round(value) + zero)) for value in values]
@@ -166,7 +166,7 @@ def test_outlined_host_phase_preserves_borrowed_destination(tmp_path, cc):
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     block = Block(arg_types=[TensorType(i32, (1,)), TensorType(i32, (3,))])
     update, original = block.args
     insert = InsertSliceOp.from_static_parameters(update, original, [1], [1])
@@ -196,7 +196,7 @@ def _tools(*names):
         for name in names:
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
 
 
 def _buffers(source, *, join_in_place=False):
@@ -471,7 +471,7 @@ module {
         symbols = llvm_tool("llvm-nm")
         artifact = compile_host(source, compiled, 2, 30, profile=HostProfile(expand_bf16=True, optimize_host_ir=True))
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     assert "bf16" not in (compiled / "host.llvm.mlir").read_text()
     # LLVM 23 called __truncsfbf2 for the filled value. Other versions may not, so the line above checks the cause.
     assert "bf" not in subprocess.check_output([symbols, "-u", artifact], text=True)
@@ -512,7 +512,7 @@ def test_bf16_host_phase_uses_injected_allocator(tmp_path, cc):
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
     source = tmp_path / "source.mlir"
     source.write_text("""
@@ -588,7 +588,7 @@ def test_compile_and_link_scalar_program_cli(tmp_path, cc):
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     objcopy = shutil.which("objcopy")
     if objcopy is None:
         pytest.skip("objcopy required to load a native toolchain")
@@ -730,7 +730,7 @@ def test_bare_metal_linker_accepts_clang_normalization_only_for_its_abi(tmp_path
         llvm_tool("mlir-translate")
         llvm_tool("llc")
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     triple = subprocess.check_output([clang, "--target=riscv64-unknown-elf", "-print-target-triple"],
                                      text=True).strip()
     source = tmp_path / "final.mlir"

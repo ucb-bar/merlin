@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_sched_primitives.py
 """Each scheduling primitive does what it claims, and refuses what it cannot justify.
 
 Two tests per primitive, not one. The legality half is cheap and would pass for a primitive that never

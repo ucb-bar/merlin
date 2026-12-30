@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/host/borrowed_effects.py
 """Pure original borrowed-call effects; no checker, discovery or runtime access.
 
 Callers qualify these premises separately. Types and identities cannot establish
@@ -8,8 +7,6 @@ that an implementation obeys them.
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-# ---- borrowed_effects --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

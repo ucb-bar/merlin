@@ -33,7 +33,7 @@ _VECTORS = {"kernel": 2, "stride": 2, "dilation": 2, "padding": 4, "tails": 4,
 
 def _label(value):
     return (isinstance(value, str) and identifier(value, extra="._-")
-            and not any(is_sha256(part, allow_upper=True) for part in value.split(".")))
+            and not any(is_sha256(part.lower()) for part in value.split(".")))
 
 
 def _vector(values, length, minimum=1):

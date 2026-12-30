@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/source/dense_group.py
 """Bind independent source contractions to the shared counted-loop group path.
 
 This optional original-host selection supplies qualified implementations and

@@ -47,7 +47,7 @@ def test_every_area_lives_under_the_out_root(root):
     assert helpers == [root / n for n in ("models", "tools", "experiments", "archive", "scratch")]
     assert paths.experiment_dir("gemmini", "compiler") == root / "experiments/gemmini/compiler"
     assert paths.model_dir("tiny_llama", "int8") == root / "models/tiny_llama/int8"
-    assert paths.runs_dir() == root / "runs" and paths.build_dir() == root / "build"
+    assert paths.build_dir() == root / "build"
     for bad in ("..", "", "a/b", "."):
         with pytest.raises(ValueError):
             paths.experiment_dir(bad, "x")

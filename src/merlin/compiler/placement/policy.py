@@ -3,6 +3,27 @@
 FEATURES = ("direct_convolution", "retain", "row_stack", "column_stack", "batch_products", "row_batches")
 
 
+def fusion_activity(search):
+    """Count overlapping region proposals and the subset in the compiled cover."""
+    selected = set(search["selected"])
+    requested = search.get("fusion_policy", {}).get("prefer", ())
+    groups = {}
+    for row in search["alternatives"]:
+        if row["unit"] == "host":
+            continue
+        parameters = row["signature"].get("parameters", {})
+        for mode in FEATURES:
+            if mode not in parameters:
+                continue
+            group = groups.setdefault((row["unit"], mode), {
+                "unit": row["unit"], "mode": mode, "offered": 0, "selected": 0,
+                "preferred": mode in requested, "example": row["sites"][0],
+            })
+            group["offered"] += 1
+            group["selected"] += int(row["id"] in selected)
+    return list(groups.values())
+
+
 def validate(policy):
     from . import PlacementError
 

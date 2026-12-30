@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_panel_epochs_composition.py
 """Generic checked-owner composition: actual retained storage, effects and emission."""
 from dataclasses import asdict, dataclass, replace
 

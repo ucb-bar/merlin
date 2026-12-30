@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/transforms/dense/ir.py
 """Portable scheduling decision IR shared with standalone target compilers."""
 
 from __future__ import annotations
@@ -10,8 +9,6 @@ from xdsl.dialects.builtin import ArrayAttr, DenseArrayBase, IntegerAttr, String
 from xdsl.irdl import IRDLOperation, attr_def, irdl_op_definition, opt_attr_def, traits_def
 from xdsl.traits import NoMemoryEffect
 from xdsl.utils.exceptions import VerifyException
-
-# ---- dense_ir ----------------------------------------------------------------------------------
 
 
 @irdl_op_definition

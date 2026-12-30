@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_rolling_spatial.py
 """Source conv Q1 and pool Q2 remain distinct through two circular lifetimes."""
 
 import operator

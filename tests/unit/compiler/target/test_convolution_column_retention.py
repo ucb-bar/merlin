@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_convolution_column_retention.py
 """Source input hoisting keeps independent ACC liveouts and exact K order."""
 from dataclasses import replace
 

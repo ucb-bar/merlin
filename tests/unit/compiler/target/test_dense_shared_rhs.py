@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_shared_rhs.py
 """Actual grouped memory effects, source arithmetic, schedule consumption and refusals."""
 
 from dataclasses import replace

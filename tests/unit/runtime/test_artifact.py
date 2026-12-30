@@ -34,7 +34,7 @@ def tools_present():
         for name in ("mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
 
 
 def test_rv64_final_mlir_executes(tmp_path):
@@ -42,7 +42,7 @@ def test_rv64_final_mlir_executes(tmp_path):
     try:
         tools = Tools.find()
     except ToolsMissing as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the RISC-V toolchain and riscv-tests of a chipyard checkout (set MERLIN_EXT_CHIPYARD): {error}")
     spike = tools.bin / "spike"
     if not spike.is_file():
         pytest.skip("Spike is required for RV64 object execution")

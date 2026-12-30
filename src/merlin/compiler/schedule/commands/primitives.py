@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/kernel_ir/primitives.py
 """The scheduling language: semantics-preserving rewrites of a kernel, each with a proof obligation.
 
 :mod:`merlin.compiler.schedule.commands.ir` says what a kernel does and :mod:`merlin.compiler.schedule.machine` says what the hardware is.
@@ -113,12 +112,12 @@ def _one_loop(here: tuple, var: str) -> Loop:
     """The single loop named ``var`` at this level, or raise.
 
     AMBIGUITY IS REFUSED, and that is the point. Two sibling loops may legally share a variable name --
-    `check_structure` only rejects shadowing of an ENCLOSING name -- and the read path used to take the
-    first match while the write path rewrote EVERY match. `specialize` on the first of two `for i` loops
-    therefore rewrote both, destroying the second's operands, and `peel` replaced the second loop with a
-    copy of the first. Neither was caught: `specialize` is a bounded check that is ALLOWED to change
+    `check_structure` only rejects shadowing of an ENCLOSING name. Taking the first match here while a
+    rewrite replaces EVERY match would let `specialize` on the first of two `for i` loops rewrite both,
+    and `peel` replace the second loop with a copy of the first. No later check catches that:
+    `specialize` is a bounded check that is ALLOWED to change
     instances, and `_require_same_instances` compares instruction and operand values only, so a
-    difference confined to `sets`, `unit` or `stages` passed silently.
+    difference confined to `sets`, `unit` or `stages` passes silently.
     """
     found = [s for s in here if isinstance(s, Loop) and s.var == var]
     if not found:
@@ -675,8 +674,8 @@ def _require_well_formed(out: CommandSchedule, what: str) -> None:
 
     Needed by every primitive that DUPLICATES a body. A call producing a completion token becomes two
     static producers of one token, which `_require_same_instances` cannot see -- it compares instruction
-    and operand values only, by design, since order is what a transformation changes. Measured on both
-    `unroll` and `peel`: each returned a kernel whose own structural check rejected it, without a word.
+    and operand values only, by design, since order is what a transformation changes. `unroll` and
+    `peel` both duplicate a body, so both call this.
     """
     from merlin.compiler.schedule.commands.ir import check_structure
 
@@ -1053,27 +1052,12 @@ def _same_up_to_loop_names(here: tuple, there: tuple, bind: dict[str, str]) -> s
 
 @_obligation("bounded_check")
 def replace(kernel: CommandSchedule, cursor: Cursor, *, expansion, call: Call) -> CommandSchedule:
-    """Substitute the statements the cursor names with ONE macro-instruction call.
+    """Substitute the statements the cursor names with one macro-instruction call.
 
-    THE POINT. A target's FSM macro -- a single instruction that runs a whole tiled loop nest in
-    hardware -- is otherwise a thing a recipe has to emit by hand, which is how a per-target recipe gets
-    written. Defining the macro as the nest it is equivalent to, and substituting that nest wherever it
-    appears, is what lets one generic recipe target a machine that has the macro and a machine that does
-    not: the fine-grained nest is the only level at which a schedule can beat a vendor library, and the
-    macro is what buys offload completeness. The vocabulary stays fine-grained and the macro arrives by
-    substitution, rather than the macro being the vocabulary.
-
-    THE OBLIGATION, and why it is bounded rather than by construction. Whether a hardware macro computes
-    what a loop nest computes is a claim about the SILICON, and nothing here can discharge it -- the
-    kernel IR has no semantics for an instruction, only its operands. So this does not attempt to prove
-    the equivalence. It checks the weaker thing it can: that the nest actually present is the one the
-    caller declared the macro to be equal to, up to loop-variable renaming. The equivalence itself rides
-    on `expansion`, which is the caller's assertion and belongs with the target's own definition of its
-    instruction -- where an RTL gate can eventually check it.
-
-    That is a real division of labour rather than a dodge. Getting the substitution wrong silently
-    (matching a nest that differs from the declared one in a stride, a configuration, or one statement
-    of the body) is a compiler bug this level CAN catch, and it is the likelier of the two failures.
+    ``expansion`` is the loop nest the caller declares the macro equal to. The nest present must
+    match that expansion up to loop-variable renaming, or the substitution is refused. Whether
+    the hardware macro computes what the nest computes is not checked here: that claim belongs
+    with the target's definition of its instruction.
     """
     expected = tuple(expansion) if isinstance(expansion, (tuple, list)) else (expansion,)
     if not expected:

@@ -23,14 +23,16 @@ def configure(parser) -> None:
                             help="emit standard MLIR bodies for supported convolution and scaled projections")
     boundaries.add_argument("--outlined-dispatches", action="store_true",
                             help="emit placed functions and calls (the default)")
-    boundaries.add_argument("--legacy-dispatches", action="store_true",
-                            help="emit the original merlin_iface format for replaying a historical compiler")
+    boundaries.add_argument("--interface-dispatches", action="store_true",
+                            help="emit merlin_iface dispatch regions, for a compiler that reads that format")
     parser.add_argument("--auto-dispatch", action="store_true", help="discover representative dispatch comparisons")
     runners = parser.add_mutually_exclusive_group()
     runners.add_argument("--dispatch-runner", type=Path, help="time checked complete programs using this executable")
     runners.add_argument("--dispatch-rv64", action="store_true", help="time programs with the built-in OOT RV64 runner")
     parser.add_argument("--dispatch-oot", type=Path, help="OOT repository for the built-in RV64 runner")
     parser.add_argument("--dispatch-engine", help="simulator for the built-in RV64 runner")
+    parser.add_argument("--dispatch-invocation", choices=("first", "warm"),
+                        help="measure the first call or the call after one complete warmup")
     parser.add_argument("--dispatch-budget", type=int, default=16, help="maximum representative comparisons per program")
     parser.add_argument("--dispatch-repeats", type=int, default=3, help="paired measurements per comparison")
     parser.add_argument("--dispatch-timeout", type=float, default=300, help="seconds allowed for one runner invocation")
@@ -44,17 +46,18 @@ def _main(args) -> int:
     plan = load_plan(args.plan)
     options = {"budget": args.dispatch_budget, "repeats": args.dispatch_repeats, "timeout": args.dispatch_timeout}
     runner = None
-    if not args.dispatch_rv64 and (args.dispatch_oot is not None or args.dispatch_engine is not None):
-        raise ValueError("--dispatch-oot and --dispatch-engine require --dispatch-rv64")
+    if not args.dispatch_rv64 and any((args.dispatch_oot, args.dispatch_engine, args.dispatch_invocation)):
+        raise ValueError("--dispatch-oot, --dispatch-engine and --dispatch-invocation require --dispatch-rv64")
     if args.dispatch_rv64:
-        runner = DispatchRunner.rv64(repository=args.dispatch_oot, engine=args.dispatch_engine, **options)
+        runner = DispatchRunner.rv64(repository=args.dispatch_oot, engine=args.dispatch_engine,
+                                     invocation=args.dispatch_invocation, **options)
     elif args.dispatch_runner:
         runner = DispatchRunner(args.dispatch_runner, **options)
     if args.auto_dispatch or runner is not None:
         plan["placement"].setdefault("automatic", {})
-    outlined = not (args.legacy_dispatches or args.structured_dispatches)
+    outlined = not (args.interface_dispatches or args.structured_dispatches)
     if args.dispatch_oot is not None and not (args.structured_dispatches or args.outlined_dispatches
-                                               or args.legacy_dispatches):
+                                               or args.interface_dispatches):
         from merlin.oot.repository.manifest import load
 
         outlined = load(args.dispatch_oot).outlined_dispatches

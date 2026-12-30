@@ -231,7 +231,7 @@ def test_far_arguments_link_into_separate_read_only_load_segment(tmp_path):
     try:
         tools = Tools.find()
     except ToolsMissing as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the RISC-V toolchain and riscv-tests of a chipyard checkout (set MERLIN_EXT_CHIPYARD): {error}")
     spike, readelf, nm = (tools.bin / name for name in ("spike", "riscv64-unknown-elf-readelf", "riscv64-unknown-elf-nm"))
     if not all(tool.is_file() for tool in (spike, readelf, nm)):
         pytest.skip("Spike and GNU binutils are required for the RV64 executable check")

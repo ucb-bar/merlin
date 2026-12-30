@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_selected_dense_contracts.py
 """Two selected inputs drive existing looped tiling and native execution.
 
 Synthetic RTL and independent byte-memory arithmetic qualify this mechanism's

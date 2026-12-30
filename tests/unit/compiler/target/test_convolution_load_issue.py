@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_convolution_load_issue.py
 """Actual source effects preserve padded/tail arithmetic with finite issue queues."""
 
 from dataclasses import replace

@@ -11,7 +11,7 @@ from merlin.compiler.pipeline import lower, write
 from merlin.compiler.placement import PlacementError
 from merlin.compiler.placement.bounds import bounded_plan
 from merlin.compiler.placement.experiment import DispatchRunner, compare_choices
-from merlin.compiler.placement.policy import choose
+from merlin.compiler.placement.policy import choose, fusion_activity
 from merlin.compiler.placement.selection import comparisons
 from merlin.contracts import load_design
 
@@ -129,6 +129,54 @@ def test_grouped_scaled_form_can_cover_epilogues_the_backend_refuses_in_isolatio
     inputs = [rng.integers(-4, 5, size=shape, dtype=np.int8) for shape in ((3, 5), (3, 5), (5, 7))]
     for got, want in zip(reference.evaluate(ir.parse(retained.text), inputs),
                          reference.evaluate(module, inputs), strict=True):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("case", ["scale", "relu", "different_scale", "different_relu", "anchor", "host_use"])
+def test_stacked_readout_preserves_each_observable_product(case):
+    import numpy as np
+    from xdsl.dialects import builtin, func
+    from xdsl.ir import Block, Region
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.interface import structured
+    from merlin.compiler.pipeline import lower_prepared
+    from merlin.compiler.placement.outlined import dispatches
+    from merlin.verification import reference
+
+    lhs, rhs = builtin.TensorType(builtin.i8, (3, 5)), builtin.TensorType(builtin.i8, (5, 7))
+    block = Block(arg_types=[lhs, lhs, rhs])
+    results = []
+    for i, a in enumerate(block.args[:2]):
+        dot = structured.signed_dot(block, a, block.args[2])
+        if i and case == "host_use":
+            results.append(dot)
+        value = structured.relu(block, dot) if case == "relu" or (i and case == "different_relu") else dot
+        output = structured.scaled_readout(block, value, 0.125 if i and case == "different_scale" else 0.5)
+        if i and case == "anchor":
+            output.owner.attributes["prov.int8_conversion"] = builtin.IntegerAttr(0, builtin.i64)
+        results.append(output)
+    block.add_op(func.ReturnOp(*results))
+    module = builtin.ModuleOp([func.FuncOp("forward", ([lhs, lhs, rhs], [v.type for v in results]), Region(block))])
+    prepared = FrontendProgram.from_prepared_ir("forward", ir.print_generic(module))
+    plan = {"schema": "merlin.plan", "placement": {"automatic": {"fusion": {"prefer": ["row_stack"]}}}}
+    result = lower_prepared(prepared, [DESIGN], plan, outlined=True)
+    packed = case in {"scale", "relu"}
+    rows = [r["signature"] for r in result.dispatch_search["alternatives"]
+            if {"row_stack", "scale"} <= r["signature"].get("parameters", {}).keys()]
+    assert len(rows) == int(packed)
+    lowered = ir.parse(result.text)
+    if packed:
+        assert rows[0]["concat_bytes"] == {"lhs": 30, "rhs": 0}
+        device, = dispatches(lowered)
+        product, = device.projections()
+        assert product.scale == 0.5 and product.relu == (case == "relu")
+        assert device.call.results[0].type.get_shape() == (6, 7)
+    # Include ties, both saturation limits, and different rows on each side of the split.
+    inputs = [np.array([[1, 0, 0, 0, 0], [3, 0, 0, 0, 0], [127] * 5], dtype=np.int8)]
+    inputs.extend([-inputs[0], np.tile(np.array([1, 3, -1, -3, 127, -128, 0], dtype=np.int8), (5, 1))])
+    for got, want in zip(reference.evaluate(lowered, inputs), reference.evaluate(module, inputs), strict=True):
         np.testing.assert_array_equal(got, want)
 
 
@@ -473,6 +521,12 @@ def test_sibling_motion_preserves_early_host_read_and_requires_dominating_inputs
 
     placement = select(text, 24)
     assert len(placement.shared) == 1
+
+    def stack_counts(result):
+        stack, = [row for row in fusion_activity(result.search) if row["mode"] == "column_stack"]
+        return stack["preferred"], stack["offered"], stack["selected"]
+
+    assert stack_counts(placement) == (True, 1, 1)
     assert placement.regions[0][1]["derivation"]["insert_before_first"]
     module = ir.parse(text)
     outline(ir.entry_function(module), placement.regions, {})
@@ -483,7 +537,10 @@ def test_sibling_motion_preserves_early_host_read_and_requires_dominating_inputs
     outputs, _ = _run(ir.print_generic(module), inputs)
     for result, rhs in zip(outputs, inputs[1:], strict=True):
         np.testing.assert_array_equal(result, inputs[0].astype(np.int32) @ rhs)
-    assert not select(text, 23).shared
+    smaller = select(text, 23)
+    assert not smaller.shared
+    assert stack_counts(smaller) == (True, 1, 0)
+    assert stack_counts(place(text, [DESIGN], {"automatic": {}})) == (False, 1, 0)
     # Same shape and role, but the second operand now arrives after the host use.
     late = f"%later = tensor.cast %v : {b} to {b}\n" + second.replace("%v :", "%later :")
     assert not select(head + first + host + late + tail, 24).shared

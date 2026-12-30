@@ -5,8 +5,9 @@ mapping accumulates into, the square tile a stationary mapping addresses, the ha
 policy, the wait instructions and any declared parallel hierarchy. RTL facts from
 ``merlin circt`` are compared with them wherever both speak:
 
-- A declared memory joins the one authored RTL memory of equal capacity. An RTL word is what one
-  write addresses: memories written together at one address are slices of one word, side by side.
+- A memory binds its named RTL storage, or a unique authored geometry for an unnamed port.
+  An RTL word is what one write addresses. Memories written together at one address are
+  slices of one word, side by side.
   When one RTL word is one declared row, the word width fixes the row's element width, the RTL
   arrays are the banks and their depth the rows per bank: a declared bank count must equal it, and
   an undeclared one is taken from it. When a row spans several RTL words, the facts do not say
@@ -42,13 +43,24 @@ from merlin.compiler.schedule.machine import (
     Unit,
     Unknown,
 )
-from merlin.contracts.hardware.facts import FactDisagreement, storage_resource_provenance
+from merlin.contracts.hardware.facts import (
+    FactDisagreement,
+    check_identity,
+    check_storage_ids,
+    register_views,
+    storage_fact,
+    storage_resource_provenance,
+)
 from merlin.contracts.hardware.traits import derive as derive_traits
+from merlin.contracts.hardware.traits import hazard_resolution
 from merlin.contracts.isa.command_binding import Target, load_command_binding
 from merlin.contracts.isa.policy import ForbiddenInstruction, forbidden, instruction_uses, refuse
 from merlin.tools.circt.facts import FactSet
 
-_COMPUTE_KINDS = (("systolic", "systolic"), ("vector", "vector"), ("simt", "simt"), ("scalar", "scalar"))
+_COMPUTE_KINDS = (
+    ("systolic", "systolic"), ("outer_product", "spatial"), ("reduction_tree", "spatial"),
+    ("vector", "vector"), ("simt", "simt"), ("scalar", "scalar"),
+)
 
 
 class DecodeDisagreement(GeometryDisagreement):
@@ -65,10 +77,9 @@ def load_facts(source) -> FactSet | None:
 
 def _hazard(programming: dict) -> tuple[str | None, tuple[Unknown, ...]]:
     policy = programming.get("hazard_policy") or ""
-    if "software" in policy:
-        return "explicit", ()
-    if any(word in policy for word in ("hardware", "reservation", "interlock")):
-        return "interlocked", ()
+    resolution = hazard_resolution(policy)
+    if resolution:
+        return resolution, ()
     return None, (Unknown("hazard_resolution", f"software.programming.hazard_policy is {policy or 'absent'}"),)
 
 
@@ -93,27 +104,34 @@ def _array_edge(design, traits) -> tuple[int | None, tuple[Unknown, ...], str]:
 
 
 def _banks(name: str, memory: Memory, record: dict, facts: FactSet | None) -> tuple[int | None, list[Unknown], dict]:
-    """The bank count of ``memory``, checked against the authored RTL memory of equal capacity."""
+    """Resolve the same physical storage as the public hardware facts."""
     declared, key = memory.banks, f"memory.{name}"
     if facts is None:
         unresolved = [Unknown("memory.banks", "the design leaves the bank partition unresolved", name)]
         return declared, unresolved if declared is None else [], {}
-    stores = [f for f in facts.of_kind("storage")
-              if f.value.get("authored", True) and memory.nbytes is not None and f.value.get("total_bytes") == memory.nbytes]
-    if len(stores) != 1:
-        note = (f"rtl: authored storage facts {[f.id for f in stores]} all hold {memory.nbytes} bytes" if stores
-                else f"rtl: no authored storage fact holds {memory.nbytes} bytes")
+    try:
+        fact = storage_fact(record, facts)
+    except FactDisagreement as error:
+        raise GeometryDisagreement(str(error)) from error
+    if fact is None:
+        note = (f"rtl: missing storage fact {record['rtl_fact']}" if record.get("rtl_fact")
+                else f"rtl: no unique authored storage geometry for {memory.nbytes} bytes")
         unresolved = [Unknown("memory.banks", f"the design leaves the bank partition unresolved; {note}", name)]
         return declared, unresolved if declared is None else [], {key: note}
-    fact = stores[0]
     value = fact.value
     arrays = value["instances"] * value["banks"]
+    if (memory.nbytes is None or value["total_bytes"] != memory.nbytes
+            or arrays * value["depth"] * value["width"] != memory.nbytes * 8):
+        raise GeometryDisagreement(f"memory {name!r}: expected {memory.nbytes} bytes, inconsistent geometry in {fact.id}")
     shape = f"{value['instances']} instance(s) x {value['banks']} bank(s) x {value['depth']} x {value['width']} bits"
     if value["slices"] > 1:
         shape += f", each word {value['slices']} memories side by side"
     provenance = {key: f"rtl:{fact.id} ({memory.nbytes} bytes)"}
     row_bits = memory.row_bytes * 8 if memory.row_bytes is not None else None
     if value["width"] != row_bits:
+        if record.get("rtl_fact"):
+            raise GeometryDisagreement(
+                f"memory {name!r}: a declared row is {row_bits} bits but {fact.id} has {value['width']} bits")
         note = (f"a declared row is {row_bits} bits and rtl:{fact.id} is {shape}; which of its arrays a row "
                 "spans is not in the facts")
         if declared is None:
@@ -195,9 +213,18 @@ def from_design(design, facts=None, commands=None) -> Machine:
     :class:`merlin.contracts.isa.command_binding.Target`; it needs ``facts``.
     """
     facts = load_facts(facts)
+    if facts is not None:
+        try:
+            check_identity(design, facts)
+        except FactDisagreement as error:
+            raise DecodeDisagreement(str(error)) from error
     if commands is not None and facts is None:
         raise ValueError("a command binding is checked against RTL facts; pass facts as well")
     sw = design.software
+    try:
+        check_storage_ids(sw, facts)
+    except FactDisagreement as error:
+        raise GeometryDisagreement(str(error)) from error
     policy = forbidden(design)
     refuse(policy, instruction_uses(design), f"design {design.name}")
     traits = derive_traits(design)
@@ -208,7 +235,12 @@ def from_design(design, facts=None, commands=None) -> Machine:
 
     accumulating = _accumulating(sw)
     memories = []
+    views = register_views(sw)
+    if views:
+        unknowns.append(Unknown("register.capacity", "register ports do not declare allocatable physical capacity"))
     for name in sw.get("memories") or {}:
+        if name in views:
+            continue
         record = design.memory(name)
         memory = Memory(name=name, rows=record.get("rows"), row_bytes=record.get("row_bytes"),
                         banks=record.get("banks"), accumulates=name in accumulating,
@@ -243,6 +275,7 @@ def from_design(design, facts=None, commands=None) -> Machine:
     decoded: dict[str, str | None] = {}
     if facts is not None:
         provenance["facts"] = f"{facts.design}:{facts.top}"
+        provenance["rtl_sha256"] = facts.digest()
         if commands is None:
             unknowns.append(Unknown("instructions.decoded", "RTL facts came without a command binding, "
                                     "so instruction encodings were not joined with RTL commands"))

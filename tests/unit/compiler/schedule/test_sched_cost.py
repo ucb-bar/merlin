@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_sched_cost.py
 """Pricing a schedule, and refusing to price one that cannot be priced.
 
 The failure this file exists against is not a wrong number. It is a number of the wrong KIND: a partial

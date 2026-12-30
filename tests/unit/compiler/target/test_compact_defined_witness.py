@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_compact_defined_witness.py
 """Exact Presburger writer witnesses; no skipped lifetime obligations."""
 
 import pytest

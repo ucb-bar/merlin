@@ -77,7 +77,7 @@ def _retile(call):
     lambda a, b, c, d: (a, b, c, replace(d, instr="consume")),
 ])  # fmt: skip
 def test_the_checker_compares_the_commands_with_the_original(change):
-    """Every one of these keeps the waits valid, which is all the checker used to look at."""
+    """Every one of these keeps the waits valid, so a checker that looks only at the waits accepts it."""
     source = _source()
     kernel = fuse_completion_streams(source, ("i",), ADAPTER).kernel
     assert verify_stream_fusion(source, kernel, ADAPTER)["commands"] == 16

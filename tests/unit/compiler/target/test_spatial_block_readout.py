@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_spatial_block_readout.py
 """Spatial drains preserve complete retained source values and output coverage."""
 from dataclasses import replace
 import numpy as np

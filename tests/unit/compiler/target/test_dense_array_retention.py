@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_array_retention.py
 """Counted fresh/STAY transport, independent products and conservative proofs."""
 
 from dataclasses import replace

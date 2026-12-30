@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_schedule_lifetime.py
 """Shared schedule verification must catch live-state faults before execution."""
 
 from dataclasses import replace

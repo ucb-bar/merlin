@@ -1,7 +1,7 @@
 """Inspect what Merlin's frontend received, validated and prepared, as plain files.
 
 ``inspect_bundle`` writes one directory per bundle (default ``out/models/<workload>/<format>/inspect``,
-see docs/out-layout.md):
+see docs/12-output-directories-and-cache/README.md):
 
     REPORT.md                      everything below as tables, with links
     inspect.json                   machine-readable summary

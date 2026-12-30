@@ -22,5 +22,5 @@ def check_capture(directory, selected, *, workload, phases=None):
     if digest != reference.get("sha256") or digest != stored.get("recipe_sha256"):
         raise ValueError("captured recipe digest differs from its numerical policy")
     if phases is not None and [p["name"] for p in manifest["programs"]] != list(phases):
-        raise ValueError("captured program roster differs from the application")
+        raise ValueError("the captured programs are not the phases the application lists, in the same order")
     return manifest

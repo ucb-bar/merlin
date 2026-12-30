@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_sched_ir.py
 """The target-neutral kernel IR, its static checker and its C emitter, on a toy instruction set."""
 
 import pytest
@@ -29,8 +28,11 @@ from merlin.compiler.schedule.commands.parse import ParseError, parse_command_sc
 
 
 def test_command_schedule_text_accepts_the_current_header():
-    schedule = CommandSchedule("dispatch", (), ())
-    assert parse_command_schedule(schedule.text()) == schedule
+    for options in ({}, {"offset": 0}, {"offset": -9, "sum_relu": True}, {"window": (3, 2, 1), "offset": 0}):
+        schedule = CommandSchedule("dispatch", (), (), **options)
+        assert parse_command_schedule(schedule.text()) == schedule
+    with raises(ParseError, contains="invalid schedule readout"):
+        parse_command_schedule("schedule dispatch() window [3, 2, 1] offset 0 relu\n")
     with raises(ParseError, contains="expected `schedule <name>(<args>)`"):
         parse_command_schedule("kernel dispatch()\n")
 

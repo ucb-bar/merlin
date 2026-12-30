@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_scf_commands.py
 """Real SCF transformations feed actual index/target command callbacks."""
 
 from dataclasses import replace

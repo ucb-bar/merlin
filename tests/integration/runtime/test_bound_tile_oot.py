@@ -37,7 +37,7 @@ def test_bound_tile_host_phase_uses_the_placed_program(tmp_path, target, mapping
     pytest.importorskip("m2m")
     torch = pytest.importorskip("torch")
     if target == "mx_gemmini" and not os.environ.get("MERLIN_EXT_MX_GEMMINI_SPIKE"):
-        pytest.skip("set MERLIN_EXT_MX_GEMMINI_SPIKE to the pinned MX library directory")
+        pytest.skip("set MERLIN_EXT_MX_GEMMINI_SPIKE to the directory of the MX-Gemmini libgemmini.so (examples/designs/mx_gemmini/.env.example)")
     from m2m.api import Argument
     from m2m.bundle import write_manifest, write_program
 

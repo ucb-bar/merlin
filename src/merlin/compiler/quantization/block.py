@@ -1,6 +1,6 @@
 """TorchAO rules for block-scaled operands with an explicit scale plane.
 
-Adapted from torchao_block.py at 98abac5f0ee5 (Apache-2.0).
+Adapted from upstream torchao_block.py (Apache-2.0). See NOTICE for source and revision.
 """
 
 import torch

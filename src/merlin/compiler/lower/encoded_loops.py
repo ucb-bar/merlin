@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/kernel_ir/codegen.py
 """Recover counted loops in encoded command streams."""
 
 from __future__ import annotations
@@ -6,46 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-# ---- reroll ------------------------------------------------------------------------------------
 # Reroll periodic runs of encoded accelerator commands into counted loops.
 #
-# WHY THIS EXISTS. A scheduler that materialises a tile nest as one command per tile hands codegen a
-# flat list thousands of entries long, and emitting one host instruction sequence per entry makes the
-# kernel's own code the bottleneck: it overruns the host's instruction cache, and every line is then a
-# compulsory miss with no reuse and no prefetcher. The cost is not the commands -- the device sees the
-# same ones either way -- it is the *encoding* of the commands. An expert writes the same work as a small
-# loop, and this pass recovers that spelling from the flat list.
-#
-# Measured on the first target to hit it, an accelerator whose host has a 16 KiB L1 instruction cache: a
-# matmul emitted flat was 755 KB - 1.30 MB of ``.text``, 46x to 79x over, against ~1.3 KB for the expert
-# kernel. Those numbers are one instance, not a constant -- nothing in this module is fitted to them.
-#
-# WHAT THIS IS, AND WHAT IT IS NOT. This is an ENCODING decision, not a scheduling one. The scheduler
-# chooses which commands to issue, in which order, against which buffers; this pass does not change that
-# sequence, its order, or its operands by even one bit. It only chooses whether a stretch is spelled as
-# N copies or as a counted loop -- exactly what a backend loop-reroller does. The emitted command stream
-# is identical either way, which is what makes the transform safe to apply unconditionally and what keeps
-# it out of the schedule's decision space.
-#
-# WHY PERIODIC AND NOT MERELY CONSECUTIVE. The first version of this pass merged runs of the SAME
-# command and recovered 11% of a real stream, because an inner nest typically ALTERNATES: a scheduler
-# emits a small fixed group per tile -- stage an operand, then consume it -- so no two neighbours share
-# a funct and a same-command reroller finds nothing. The repeating unit is the GROUP, not the command. A
-# run here is therefore ``trips`` iterations of a body of ``period`` commands, where each SLOT of the
-# body is separately affine across iterations, which turns ``A B A B A B ...`` into one loop of two
-# statements rather than into nothing at all.
-#
-# HOW IT STAYS TARGET-AGNOSTIC. Nothing here knows a field layout, an opcode, or a bit position. A
-# command is reduced to the triple its encoder already produces -- ``(funct, rs1, rs2)`` -- and the pass
-# asks one question of the numbers themselves: do they advance in an exact arithmetic progression? The
-# ENCODER is the oracle. If a field packs non-linearly, or a carry crosses a field boundary, the
-# progression simply is not exact and the run is refused. There is no encoding assumption to get wrong,
-# because there is no encoding knowledge here at all.
-#
-# FAIL CLOSED. A run is accepted only when every member is reproduced EXACTLY by the affine form, over
-# the whole run rather than a sampled prefix. Anything else is left unrolled. A wrong reroll would be
-# silent -- the kernel stays well-formed and only the digest changes -- so the check is exhaustive and
-# the default is to decline.
+# A flat list of one command per tile costs host code size, not device work. This pass spells a
+# periodic stretch as a counted loop and leaves the command sequence, its order and its operands
+# unchanged. A run is ``trips`` iterations of a body of ``period`` commands in which each slot
+# advances by an exact arithmetic progression of its encoded ``(funct, rs1, rs2)``. No field
+# layout is known here: a run is accepted only when the affine form reproduces every member
+# exactly, and anything else stays unrolled.
 
 #: Shortest body worth a loop, in iterations. Below this the loop's own bookkeeping (index, compare,
 #: branch, the operand arithmetic) costs more instructions than the copies it replaces, so rerolling
@@ -53,13 +20,9 @@ from dataclasses import dataclass
 #: target or shape.
 MIN_TRIPS = 4
 
-#: How far apart two commands may be and still be tried as one repeating body. This is NOT a tuned
-#: bound: it is derived from the stream itself. The search starts at the smallest period that repeats
-#: and then climbs, and the only cap is arithmetic -- a body longer than ``available // MIN_TRIPS``
-#: cannot repeat often enough to be worth a loop, whatever the target. Nothing here encodes a tile
-#: size, a block shape, or any other fact about one accelerator; an earlier version carried a literal
-#: fitted to one target's inner nest, which read as a tuning knob and would have silently under-rolled
-#: any target whose groups were shaped differently.
+#: The longest body tried is derived from the stream: the search starts at the smallest period that
+#: repeats and climbs, and a body longer than ``available // MIN_TRIPS`` cannot repeat often enough
+#: to be worth a loop.
 
 
 @dataclass(frozen=True)
@@ -76,9 +39,8 @@ class Encoded:
     rs1: int
     rs2: int
     rs1_origin: str | None = None
-    #: The scheduler task this command belongs to. Every emitted op carries it back as
-    #: ``merlin.global_task``, so a run may not span two tasks: one loop cannot be attributed to two
-    #: owners, and silently widening attribution is how a per-task cost model starts lying.
+    #: The scheduler task this command belongs to. A run may not span two tasks: one loop cannot be
+    #: attributed to two owners, and a per-task cost model needs each command to have exactly one.
     task: int | None = None
 
 
@@ -375,12 +337,11 @@ def savings(runs: list[Run | Nest]) -> int:
 #
 # WHY A SECOND LEVEL AT ALL. `find_runs` emits ONE counted loop per periodic stretch, so the code it
 # leaves behind is as long as the BODY of the innermost repeating group -- and a real nest has more
-# than one level. Measured on a convolution whose device work is one [M,N,K] tile walk per OUTPUT
-# ROW: each row's walk rerolled to about 133 statements, but the row loop itself was not recovered
-# and those 133 statements were emitted once per row, so `.text` scaled with the output height (27 KB
-# at 14 rows, 56 KB at 28) instead of staying flat. Nothing about that is specific to a convolution:
-# any schedule whose outer loop body is itself a nest has the same shape, and a single-level reroller
-# recovers only its innermost level.
+# than one level. Example: a convolution whose device work is one [M,N,K] tile walk per OUTPUT ROW.
+# Each row's walk rerolls to one loop, but without a second level the row loop itself is not recovered
+# and that loop is emitted once per row, so `.text` grows with the output height instead of staying
+# flat. Nothing about that is specific to a convolution: any schedule whose outer loop body is itself
+# a nest has the same shape, and a single-level reroller recovers only its innermost level.
 #
 # WHY IT IS A SEPARATE PASS RATHER THAN A DEEPER SEARCH. The level-one search asks whether COMMANDS
 # repeat; this one asks whether LOOPS repeat, which is a different question over a different alphabet

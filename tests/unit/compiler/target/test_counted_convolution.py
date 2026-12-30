@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_counted_convolution.py
 """Counted convolution partitions execute original windows, tails and reductions."""
 from dataclasses import replace
 import operator

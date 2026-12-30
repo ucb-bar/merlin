@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_packed_spatial_producer.py
 """Synthetic source semantics and actual compact host-control emission."""
 
 import json

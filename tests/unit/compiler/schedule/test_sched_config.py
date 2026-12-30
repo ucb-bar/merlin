@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_sched_config.py
 """Configuration as state: the misconfiguration that returns wrong data, and the config that is wasted.
 
 The failure this exists against is not exotic -- it is what one target's binding already checks by hand,
@@ -355,10 +354,10 @@ def test_a_semantics_preserving_primitive_leaves_the_configuration_valid(name):
 def test_a_rewrite_that_would_move_a_call_past_its_configuration_is_refused(build, prim, expect):
     """The two shapes where interleaving statements would change which value is live at a read.
 
-    Both are refused today, and for reasons that are not about configuration at all -- fuse wants the
+    Both are refused, for reasons that are not about configuration at all -- fuse wants the
     cursor on the first of the two loops, reorder wants a perfect nest. That is worth pinning precisely
-    BECAUSE it is incidental: the safety is currently a consequence of those structural preconditions,
-    so a later relaxation of either would silently take this with it.
+    BECAUSE it is incidental: the safety is a consequence of those structural preconditions,
+    so relaxing either would silently take this with it.
     """
     from merlin.compiler.schedule.commands.primitives import fuse, reorder
 
@@ -375,9 +374,9 @@ def test_a_rewrite_that_would_move_a_call_past_its_configuration_is_refused(buil
 def test_a_loop_whose_tail_overwrites_what_its_head_assumes_is_caught():
     """Correct on iteration 0 and wrong on every later one, which is the hard shape.
 
-    An earlier version walked each loop body once and justified it by claiming a second pass would
-    report nothing new. That was false, and this is the case it missed: iteration 0 sees what the
-    statements before the loop left, every later iteration sees what the loop's own TAIL left."""
+    Walking each loop body once is not enough, and this is the case a single pass misses: iteration 0
+    sees what the statements before the loop left, every later iteration sees what the loop's own
+    TAIL left."""
     k = CommandSchedule(
         "k",
         ARG,

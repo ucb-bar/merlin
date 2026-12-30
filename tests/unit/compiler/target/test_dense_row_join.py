@@ -12,7 +12,8 @@ from merlin.compiler.target.systolic.panels.epochs import DensePanelEpochLaw, EP
 from merlin.compiler.target.systolic.panels.retained import DenseRetainedReductionAdmission
 from merlin.compiler.target.systolic.shared_operands.row_join import DenseRowTransfer, DenseRowTransfers, schedule_dense_row_join
 from merlin.compiler.target.common.transfers import resolve_transfer_bounds
-from merlin.contracts import hardware_facts, load_design
+from merlin.contracts.hardware import facts as hardware_facts
+from merlin.contracts import load_design
 from test_compact_dense import ADAPTER, fixture
 
 

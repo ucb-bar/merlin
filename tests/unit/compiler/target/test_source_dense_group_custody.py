@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_source_dense_group_custody.py
 """Source-only issuance checks using three independently verified dense groups.
 
 The neutral declarations exercise provenance custody, not target qualification.

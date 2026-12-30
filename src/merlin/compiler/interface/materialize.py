@@ -14,13 +14,14 @@ region that fails this is refused before anything is changed.
 from __future__ import annotations
 
 from dataclasses import replace
-from math import prod
+from math import isfinite, prod
 from typing import Any
 
-from xdsl.dialects import func
+from xdsl.dialects import arith, func, tensor
 from xdsl.dialects.builtin import (
     ArrayAttr,
     DenseArrayBase,
+    DenseIntOrFPElementsAttr,
     DictionaryAttr,
     Float32Type,
     FloatAttr,
@@ -143,7 +144,6 @@ def _dispatch(unit: str, region: dict[str, Any], sites: list[str], products, out
 
 def _window_view(result, output, convolution, point):
     """View positions by filters as the NHWC or NCHW image that ``output`` was."""
-    from xdsl.dialects import tensor
     from xdsl.dialects.builtin import IntegerAttr
     from xdsl.dialects.linalg.ops import TransposeOp
 
@@ -158,6 +158,22 @@ def _window_view(result, output, convolution, point):
     channels_first = TransposeOp(view.result, empty.tensor, DenseArrayBase.from_list(i64, [0, 3, 1, 2]), output.type)
     Rewriter.insert_op([empty, channels_first], point)
     return channels_first.results[0]
+
+
+def _column_constant(value):
+    """Use one dense literal for joined FP32 columns proved constant by discovery."""
+    from merlin.compiler.discovery.contraction import literal_columns
+
+    if (not isinstance(value.owner, tensor.ConcatOp)
+            or not isinstance(value.type.element_type, Float32Type)
+            or not value.type.has_static_shape()):
+        return None
+    columns = literal_columns(value)
+    if columns is None or not all(map(isfinite, columns)):
+        return None
+    constant = arith.ConstantOp(DenseIntOrFPElementsAttr.from_list(value.type, columns))
+    constant.attributes.update(value.owner.attributes)
+    return constant
 
 
 def _structured_dispatch(unit, region, sites, products, outputs, result_types, members, kinds, convolution, *,
@@ -188,6 +204,10 @@ def _structured_dispatch(unit, region, sites, products, outputs, result_types, m
                     if value in mapper or op.is_ancestor(value.owner):
                         continue
                     owner = value.owner
+                    if owner not in selected and (literal := _column_constant(value)) is not None:
+                        block.add_op(literal)
+                        mapper[value] = literal.result
+                        continue
                     if owner in selected or getattr(owner, "name", None) in {
                         "arith.constant", "tensor.concat", "tensor.empty", "tensor.splat", "linalg.fill",
                     }:
@@ -210,7 +230,6 @@ def _structured_dispatch(unit, region, sites, products, outputs, result_types, m
 
 
 def _group_products(unit, region, sites, products, outputs, kinds, point, *, module=None, names=None):
-    from xdsl.dialects import tensor
     from xdsl.dialects.builtin import IntegerAttr
 
     def insert(op):
@@ -218,6 +237,13 @@ def _group_products(unit, region, sites, products, outputs, kinds, point, *, mod
         return op.results[0]
 
     parameters = region["parameters"]
+    # Concatenation changes the row domain only. A single pointwise
+    # readout can serve every slice iff the epilogues agree exactly.
+    _, _, _, epilogue, scale, _ = products[0]
+    for _, _, bias, steps, factor, anchor in products:
+        if (bias is not None or anchor is not None or steps != epilogue or factor != scale
+                or (scale is not None and ("row_stack" not in parameters or not isinstance(scale, float)))):
+            raise OutlineError(f"{sites}: packed projections require a common, unanchored row readout")
     row_batches = parameters.get("row_batches")
     batch = len(row_batches) if row_batches else len(products)
     batched = "batch_products" in parameters or row_batches is not None
@@ -243,16 +269,21 @@ def _group_products(unit, region, sites, products, outputs, kinds, point, *, mod
     output_shape = (*lhs.type.get_shape()[:-1], rhs.type.get_shape()[-1])
     output_type = TensorType(outputs[0].type.element_type, output_shape)
     if module is None:
-        dispatch = _dispatch(unit, region, sites, [[lhs, rhs, None, [], None, None]], [output_type], kinds)
+        dispatch = _dispatch(unit, region, sites, [[lhs, rhs, None, epilogue, scale, None]], [output_type], kinds)
     else:
         from xdsl.dialects.func import ReturnOp
 
-        from merlin.compiler.interface.structured import signed_dot
+        from merlin.compiler.interface.structured import relu, scaled_readout, signed_dot
         from merlin.compiler.placement.outlined import insert as define_dispatch
 
         operands = [lhs, rhs]
         block = Block(arg_types=[value.type for value in operands])
-        block.add_op(ReturnOp(signed_dot(block, *block.args)))
+        result = signed_dot(block, *block.args)
+        if "relu" in epilogue:
+            result = relu(block, result)
+        if scale is not None:
+            result = scaled_readout(block, result, scale)
+        block.add_op(ReturnOp(result))
         dispatch = define_dispatch(module, operands, [output_type], Region(block),
                                    _attributes(unit, region, sites, operands, kinds), names=names)
     flat = insert(dispatch)

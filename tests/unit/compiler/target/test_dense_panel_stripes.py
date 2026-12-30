@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_panel_stripes.py
 """Executable split/fission proposals expose RHS stripes without crossing drains."""
 
 from collections import Counter

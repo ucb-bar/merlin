@@ -21,7 +21,7 @@ def _const(value):
     return None
 
 
-def _literal_columns(value):
+def literal_columns(value):
     """The elements of a rank-one literal: a dense constant, a splat, or splats joined end to end."""
     owner = value.owner
     name = getattr(owner, "name", None)
@@ -33,7 +33,7 @@ def _literal_columns(value):
     if name == "tensor.splat" and (element := _const(owner.operands[0])) is not None:
         return (element,) * value.type.get_shape()[0]
     if name == "tensor.concat":
-        parts = [_literal_columns(part) for part in owner.operands]
+        parts = [literal_columns(part) for part in owner.operands]
         return None if None in parts else tuple(element for part in parts for element in part)
     return None
 
@@ -66,7 +66,7 @@ def _elementwise_term(op, value, term):
             and (c := _const(v.owner.operands[0])) is not None
         ):
             env[arg] = ("const", str(arg.type), c)
-        elif _channel_axis(indexing.data) and (columns := _literal_columns(v)) is not None:
+        elif _channel_axis(indexing.data) and (columns := literal_columns(v)) is not None:
             scale = column_scale(columns)
             env[arg] = ("columns" if isinstance(scale, GroupedScale) else "const", str(arg.type), scale)
         else:

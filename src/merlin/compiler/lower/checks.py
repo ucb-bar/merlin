@@ -10,11 +10,21 @@ from __future__ import annotations
 from math import prod
 
 from merlin.compiler.lower.device_commands import WAIT, select
-from merlin.compiler.schedule.commands.ir import ConcretePtr, Loop, concretize, instances
+from merlin.compiler.schedule.commands.ir import (
+    ConcretePtr,
+    Loop,
+    concretize,
+    instances,
+)
 from merlin.compiler.target.common.loops.scf_commands import read_schedules
 from merlin.contracts.isa.encoding import decode_payload
 from merlin.verification import rewrite, slots
-from merlin.verification.schedule import COMMAND_LIMIT, ScheduleError, TransferProfile, check_schedule
+from merlin.verification.schedule import (
+    COMMAND_LIMIT,
+    ScheduleError,
+    TransferProfile,
+    check_schedule,
+)
 
 #: Tensors lie this far apart in the host memory the commands address, so none reaches into another.
 APART = 1 << 40
@@ -40,7 +50,7 @@ def _instances(schedule):
 
 def computes(schedule):
     """What a routine has to compute: on which tensors, the window of a convolution or a pool, and the constant of a sum."""
-    return schedule.args, schedule.window, schedule.offset
+    return schedule.args, schedule.window, schedule.offset, schedule.sum_relu
 
 
 def issued(schedule, design):
@@ -81,7 +91,7 @@ def check_product(schedule, design, *, profile=None) -> dict:
                for at, tensor in enumerate(selected.args, 1)]
     tensors.append(tensors.pop(count - 1))  # the constant that the lowering adds is an input
     return check_schedule(design, _issued(selected, design), *tensors, window=schedule.window,
-                          offset=schedule.offset, profile=profile)
+                          offset=schedule.offset, sum_relu=schedule.sum_relu, profile=profile)
 
 
 def check_schedules(before: str | None, after: str, design, *, profile=False) -> dict:

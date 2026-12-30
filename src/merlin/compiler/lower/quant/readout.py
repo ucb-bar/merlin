@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/quant/readout.py
 """Source-exact CPU readout from signed-i32 accumulators to signed-i8.
 
 Positive ordered binary32 scales and nearest-even saturation form monotone step
@@ -655,10 +654,6 @@ def verify_quantization_rewrite(before, after, *, bounded_intrinsics=False):
 
 # ---- quant_round_chain -------------------------------------------------------------------------
 # Pure matcher and bound helpers of the ``roundeven -> clamp -> fptosi`` quantize chain.
-#
-# Split out of :mod:`merlin.compiler.lower.options.quant_round` so independent checks (``quant_round_check``) can
-# read the chain without importing the rewrite's feature registry. Behaviour is unchanged: the
-# rewrite re-exports these names.
 
 
 #: Largest magnitude a clamp bound may have for the inline round to be exact. At or above 2^23 an f32
@@ -866,13 +861,11 @@ def _match_chain(fptosi_op):
         if name == "math.roundeven":
             if not _single_use(cur):
                 return "round_result_shared"
-            # A dynamic quantization scale may be zero.  The real whole-model form is
+            # A dynamic quantization scale may be zero.  The whole-model form is
             # ``roundeven(x / (amax / 127))``; for an all-zero activation ``amax == 0`` and the
-            # zero lanes evaluate ``0 / 0``.  Both the old and new LLVM IR then contain
-            # ``fptosi(NaN)``, which is poison, but the old scalar libm call happens to inhibit
-            # vectorization while the inline form lets LLVM exploit that poison.  On K1 the latter
-            # made TinyLlama's complete output canonical NaNs.  Preserve the observed program until
-            # Scale construction defines the zero-amax case with a positive floor. Only rewrite
+            # zero lanes evaluate ``0 / 0``.  The LLVM IR then contains ``fptosi(NaN)``, which is
+            # poison either way, but a scalar libm call inhibits vectorization while the inline
+            # form lets LLVM exploit that poison and turn the whole output into NaNs.  Only rewrite
             # when the divisor is a finite nonzero constant or comes from that exact producer.
             rounded = owner.operands[0]
             divisor_value = _dynamic_scale_of_quant_input(rounded)

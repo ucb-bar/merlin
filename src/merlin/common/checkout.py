@@ -5,8 +5,8 @@ Setup is idempotent and never creates git worktrees or clones; it prepares the c
 
 1. **Host bindings.** The root ``.env`` and each design's ``examples/designs/<design>/.env`` are
    copied from a configured checkout of Merlin: ``$MERLIN_ENV_FROM`` (or ``--from``), else the
-   nearest one around this checkout (``<ancestor>/merlin`` or ``<ancestor>/main/merlin``: the task
-   checkout a sub-agent's worktree sits in, or the ``main/`` checkout beside a task; the walk up
+   nearest one around this checkout (``<ancestor>/merlin`` or ``<ancestor>/main/merlin``, for
+   example the checkout a git worktree was made from; the walk up
    stops at the first directory in ``$MERLIN_ENV_CEILING``), else one under ``$MERLIN_EXT_SEARCH``.
    A copy starts with a comment naming its source. A path inside the source checkout moves to this
    one when this one has it (tracked files, its own ``.venv``); a generated file only the source

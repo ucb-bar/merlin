@@ -61,6 +61,7 @@ class _Selector:
         self.rescales = len({value for call in _calls(schedule.body) if call.instr == "store_scaled"
                              for value in _values(dict(call.args)["scale_bits"])}) > 1
         self.window, self.offset = schedule.window, schedule.offset
+        self.sum_relu = schedule.sum_relu
         # Settings that differ between stores are issued with each of them.
         self.rescales |= any(call.instr == "pool_store" for call in _calls(schedule.body))
 
@@ -178,7 +179,8 @@ class _Selector:
                                      Data("host", args["host"], None, cols, stride=_number(args["stride"])),
                                      (self.window[0], self.window[2], *pool, None))
         if name == "sum_store":
-            return self.scaled_store(scale_bits(1.0), 0, inside, Data("host", args["host"], rows, cols, stride=_number(args["stride"])))
+            outside = Data("host", args["host"], rows, cols, stride=_number(args["stride"]))
+            return self.scaled_store(scale_bits(1.0), int(self.sum_relu), inside, outside)
         if name == "sum_fill":  # every row reads the same values
             if _number(args["value"]) != self.offset:
                 raise NoCommand(f"fills rows with {_number(args['value'])}, not {self.offset}")

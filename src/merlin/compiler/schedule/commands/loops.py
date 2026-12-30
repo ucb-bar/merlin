@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/kernel_ir/loops.py
 """Counted loop rewrites with lexical completion ownership, and digest-bound loop handles."""
 
 from __future__ import annotations

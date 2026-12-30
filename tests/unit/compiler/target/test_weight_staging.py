@@ -9,7 +9,6 @@ from merlin import library
 from merlin.compiler.schedule.commands.ir import Const, Loop, concretize, instances
 from merlin.compiler.target.common.loops.scf_commands import print_schedules, read_schedules
 from merlin.compiler.target.systolic.dense.passes import overlap_loads, widen_loads
-from merlin.compiler.target.systolic.dense.products import resolve
 from merlin.compiler.target.systolic.dense.weight_staging import stage_weights
 from merlin.tools.cca import advice, feedback
 from merlin.verification.schedule import ScheduleError
@@ -82,7 +81,7 @@ def test_checker_rejects_consumer_left_in_another_bank():
 
 def test_probe_requires_equal_traffic_and_product_order():
     before = panel(70)
-    plan = advice._summary_for(before, "p", resolve(GEMMINI), 1000, bank_rows=4096)
+    plan = advice._summary_for(before, "p", GEMMINI, 1000, bank_rows=4096)
     probe, = [r for r in advice._probes(before, "p", GEMMINI, plan, 1000) if r["id"] == "dense.stage_weights"]
     assert probe["status"] == "checked" and probe["effect"] == "observed"
     assert probe["benefit"] == "unmeasured"

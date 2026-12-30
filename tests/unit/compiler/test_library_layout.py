@@ -1,13 +1,10 @@
 """Rules for the library (``lib/``) and the scheduling core, checked over the source tree."""
 
 import ast
-import json
 from pathlib import Path
 import subprocess
 import sys
 from itertools import groupby
-
-from merlin.common.digest import is_sha256
 
 ROOT = Path(__file__).resolve().parents[3]
 LIB = ROOT / "lib"
@@ -21,12 +18,7 @@ OUTSIDE_ROSTER = {
 }
 #: Imports in source lowering whose modules are not migrated, each with the reason; the list may only
 #: shrink.
-UNMIGRATED_SOURCE_IMPORTS = {
-    ("dense", "merlin.runtime.backends.baremetal.host_provider"):
-        "type of the prepare/build provider callbacks; the provider link transaction is not migrated",
-    ("dense", "merlin.compiler.checks.host.packing"):
-        "convolution packing-storage effects; only an explicit packing_allocation_effects selection loads it",
-}
+UNMIGRATED_SOURCE_IMPORTS = {}
 #: Workloads of the release studies; behavior may not depend on them.
 WORKLOADS = ("resnet", "llama", "smolvla", "bert", "mobilenet", "vit")
 #: Products and vendor interfaces the hardware-class prompts must describe generically.
@@ -189,7 +181,7 @@ def test_prompts_name_no_design_workload_or_product():
 
 
 def test_each_architecture_class_states_the_traits_it_requires():
-    from merlin.contracts.traits import TRAITS
+    from merlin.contracts.hardware.traits import TRAITS
     from merlin.oot.repository.hooks import family_requirements
 
     declared = family_requirements()

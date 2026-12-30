@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_panel_pipeline.py
 """Actual two-window issue with independent source and in-flight hazards."""
 
 from dataclasses import replace

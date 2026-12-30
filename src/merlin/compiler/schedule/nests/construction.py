@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/nests/construction.py
 """Construct checked contraction nests, storage placements and ordered block commands."""
 
 from __future__ import annotations

@@ -5,9 +5,6 @@ means ``clamp(round_half_even(x * f32(1 / scale)) + zero_point, quant_min, quant
 TorchAO's operation order, reciprocal first. It lowers to two ``linalg.generic`` ops,
 the rank-0 reciprocal and the elementwise quantization; a NaN input becomes 0, as
 PyTorch's integer cast does, instead of LLVM's poison ``fptosi``.
-
-Lowering derived from Merlin ``refactor/repository-layout`` 2451b8134,
-src/merlin/compiler/quantization/linalg.py (``lower_quant_ext``, per-tensor quantize).
 """
 
 from __future__ import annotations

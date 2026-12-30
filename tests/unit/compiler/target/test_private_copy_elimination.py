@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_private_copy_elimination.py
 """Realized copy removal, overwrite barriers and allocation fallback."""
 
 from dataclasses import replace

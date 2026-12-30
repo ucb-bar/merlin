@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_pointwise_convolution.py
 """Pointwise views use the existing dense scheduler and actual LLVM emitter."""
 from dataclasses import replace
 

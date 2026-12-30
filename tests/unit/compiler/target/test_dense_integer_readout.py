@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_integer_readout.py
 """Exact integer readouts retain i32 reductions and verify actual store modes."""
 
 from copy import deepcopy

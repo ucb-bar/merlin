@@ -194,16 +194,19 @@ class DispatchRunner:
         self.identity = sha256_file(self.path)
         self.budget, self.repeats, self.timeout = budget, repeats, timeout
         self.context = None
+        self.invocation = None
         self.environment = environment
 
     @classmethod
-    def rv64(cls, *, repository=None, engine=None, **options):
+    def rv64(cls, *, repository=None, engine=None, invocation=None, **options):
         """Run the built-in OOT RV64 harness through the adapter protocol."""
         import os
         import sys
 
         from merlin.oot.grading import dispatch_measurement
 
+        if invocation not in (None, "first", "warm"):
+            raise ValueError("expected first or warm invocation")
         environment = os.environ.copy()
         if repository is not None:
             environment["MERLIN_DISPATCH_OOT"] = str(Path(repository).resolve(strict=True))
@@ -211,6 +214,7 @@ class DispatchRunner:
             environment["MERLIN_DISPATCH_ENGINE"] = engine
         runner = cls(dispatch_measurement.__file__, environment=environment, **options)
         runner.command = [sys.executable, "-m", dispatch_measurement.__name__]
+        runner.invocation = invocation
         return runner
 
     def measure(self, bundle, program, units, text, normalized, prepared_text, regions, *, tile_reuse=None,
@@ -237,6 +241,8 @@ class DispatchRunner:
                 "prepared_sha256": sha256_text(prepared_text),
                 "regions": selected,
             }
+            if self.invocation is not None:
+                request["invocation"] = self.invocation
             if tile_reuse is not None:
                 request["tile_reuse"] = tile_reuse
             if trace_weights:
@@ -271,7 +277,13 @@ class DispatchRunner:
             or not is_sha256(receipt.get("context_sha256"))
         ):
             raise ValueError("dispatch runner returned a mismatched or invalid whole-program measurement")
-        context = receipt["context_sha256"]
+        if self.invocation is not None:
+            from merlin.oot.grading.measurement import invocation_protocol
+
+            expected = invocation_protocol(self.invocation, default_warm=False)
+            if receipt.get("protocol") != expected:
+                raise ValueError("dispatch benchmark used a different invocation protocol")
+        context = (receipt["context_sha256"], receipt.get("protocol"))
         if self.context is not None and self.context != context:
             raise ValueError("dispatch benchmark execution context changed between measurements")
         self.context = context

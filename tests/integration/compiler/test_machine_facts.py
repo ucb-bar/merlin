@@ -99,6 +99,8 @@ def test_experiment_prep_inventory_keeps_rtl_evidence_and_rejects_wrong_banks(ta
     assert set(report["isa"]["decoded"]) == {name for name in selected.decoded if selected.decodes(name)}
     row = next(item for item in report["observations"] if item["fact"] == fact_id)
     assert row["spec"]["path"] == f"sw.memories.{memory}"
+    assert row["source_resolved"] == rtl.get(fact_id).value["authored"]
+    assert fact_id in row["spec"]["binding"]
     assert row["value"]["ports_per_bank"] and row["locations"]
     assert row["promotion_checks"]
 

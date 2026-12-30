@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_ready_input_bias.py
 """Biased full-K input overlap keeps original initialization completions."""
 
 from dataclasses import replace

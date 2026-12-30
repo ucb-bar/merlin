@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/semantic/allocation_types.py
 """Shared explicit allocation geometry and graph records, without solver imports."""
 
 from __future__ import annotations
@@ -6,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from merlin.compiler.semantic.rules import AddressConstraint
-
-# ---- allocation_types --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

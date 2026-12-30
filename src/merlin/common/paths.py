@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/common/paths.py
 """Repo-root and well-known directory resolution.
 
 Small, dependency-light helpers so the rest of the package never hard-codes layout
@@ -55,57 +54,6 @@ def module_source_path(module: str) -> Path:
     if spec is None or not spec.origin or spec.origin in {"built-in", "frozen"}:
         raise FileNotFoundError(f"Python source module is unavailable: {module}")
     return Path(spec.origin)
-
-
-def python_import_roots() -> tuple[Path, ...]:
-    """Core and optional checkout source roots for isolated child interpreters.
-
-    A child using another Python environment does not inherit editable installs.
-    Deduplicate compatibility symlinks and retain canonical core precedence.
-    """
-    roots = [python_source_dir()]
-    checkout = checkout_root()
-    if checkout is not None:
-        from merlin.common.access import PYTHON_SOURCE_ROOTS
-
-        for source in PYTHON_SOURCE_ROOTS:
-            package = checkout / source.path
-            if package.is_dir():
-                parent = package.resolve().parent
-                if parent not in roots:
-                    roots.append(parent)
-    return tuple(roots)
-
-
-def compat_lib_dir() -> Path:
-    """Shared compatibility libraries supplied to compiler builds and agent sandboxes."""
-    return repo_root() / ".compat_lib"
-
-
-def runs_root(target: str, suite: str) -> Path:
-    """Canonical suite run root: out/runs/<target>/<suite>, honoring MERLIN_OUT_ROOT."""
-    return runs_dir() / target / suite
-
-
-def phase_suite(phase: int | str) -> str:
-    """The run suite of a phase: ``phase0``, ``phase1`` or ``phase2`` (the suite IS the phase)."""
-    name = str(phase)
-    if name not in ("0", "1", "2"):
-        raise ValueError(f"phase must be 0, 1 or 2, got {phase!r}")
-    return f"phase{name}"
-
-
-def phase_runs_root(target: str, phase: int | str) -> Path:
-    """Canonical phase run root: out/runs/<target>/phase<N>, honoring MERLIN_OUT_ROOT."""
-    return runs_root(target, phase_suite(phase))
-
-
-GENERATION_SUITES = {"0": "test-generation", "1": "backend-generation", "2": "backend-generation/optimization"}
-
-
-def generation_run_roots(target: str, engine: int | str) -> tuple[Path, Path]:
-    """Named run root, followed by the historical root retained for record discovery."""
-    return runs_root(target, GENERATION_SUITES[str(engine)]), phase_runs_root(target, engine)
 
 
 def _package_dir() -> Path:
@@ -194,9 +142,9 @@ def runtime_dir() -> Path:
 
 
 # --- Generated-output roots. All generated products live under a single top-level ``out/``
-#     (docs/out-layout.md): ``cached/`` the shared store (merlin.common.cache), ``models/`` captured
+#     (docs/12-output-directories-and-cache/README.md): ``cached/`` the shared store (merlin.common.cache), ``models/`` captured
 #     model bundles, ``tools/`` derived tool outputs (circt facts, cca banks), ``experiments/`` one
-#     folder per experiment with its runs, ``build/``, ``artifacts/``, legacy ``runs/``, ``archive/``
+#     folder per experiment with its runs, ``build/``, ``artifacts/``, ``archive/``
 #     and ``scratch/``. These helpers are the SINGLE source of truth for the area names; callers never
 #     hard-code the literal strings. Honors ``MERLIN_OUT_ROOT`` for relocated/installed checkouts
 #     (mirrors ``MERLIN_REPO_ROOT``). ---
@@ -242,11 +190,6 @@ def tracked_out_dir() -> Path:
     return repo_root() / _OUT_ROOT_NAME
 
 
-def runs_dir() -> Path:
-    """Return ``<repo>/out/runs``: legacy aet-managed suite runs. New experiments use :func:`run_dir`."""
-    return out_dir() / "runs"
-
-
 def models_dir() -> Path:
     """``<out>/models``: captured model bundles, ``<workload>/<format>/`` (``bundle/``, ``inspect/``, ``native/``)."""
     return out_dir() / "models"
@@ -276,11 +219,6 @@ def archive_dir() -> Path:
 def scratch_dir() -> Path:
     """``<out>/scratch``: ephemeral output; ``merlin out gc`` removes entries older than a few days."""
     return out_dir() / "scratch"
-
-
-def legacy_agent_dir() -> Path:
-    """``<out>/agent``: where agent runs and studies went before ``experiments/``. Read only, to resume them."""
-    return out_dir() / "agent"
 
 
 def _component(text: str, what: str) -> str:
@@ -345,10 +283,9 @@ def tracked_build_dir() -> Path:
 
     :func:`build_dir` is right for anything a run BUILDS. It is wrong for a tool a run merely USES:
     a simulator binary is a machine asset, installed once, not a per-run artifact. Resolving one
-    through the redirectable root means a run whose ``project_root`` is a per-invocation temp
-    directory looks for it under that temp directory, where it can never be — measured: 0 of 2295
-    such roots on this host held an engine home, so an elaborated-RTL cert silently took the slow
-    engine every time, and installing the fast one could not change that.
+    through the redirectable root means a run whose ``MERLIN_OUT_ROOT`` is a per-invocation temp
+    directory looks for it under that temp directory, where it can never be, and silently takes a
+    slower engine instead.
 
     Use :func:`build_dir` for build output. Use this to FIND an installed tool.
     """
@@ -388,26 +325,31 @@ def read_dotenv(p: Path) -> dict[str, str]:
 def env(key: str, default: str | None = None) -> str | None:
     """Resolve a machine-specific environment var, honoring the gitignored ``.env`` as a real config
     source (not only ``ext_path``). Precedence: the process environment WINS, then ``<repo>/.env``,
-    then ``default``. This mirrors how ``llvmlower.toolchain`` already resolves the m2m/clang vars — now
-    shared so the spike / Zephyr / board guards honor ``.env`` too, instead of only reading
-    ``os.environ`` (the reason those capabilities looked unavailable unless the caller exported the vars
-    by hand). Per-process and read-only: it NEVER mutates ``os.environ`` (safe on a shared host)."""
+    then ``default``. Every tool lookup goes through here, so a tool configured in ``.env`` is found
+    without exporting the variable by hand.
+    Per-process and read-only: it NEVER mutates ``os.environ`` (safe on a shared host)."""
     return os.environ.get(key) or _dotenv().get(key) or default
 
 
-def readable_roots(environment: Mapping[str, str] | None = None) -> tuple[Path, ...]:
-    """What a confined command may read besides the folders it is handed.
+_TOOL_PATHS = (
+    "RISCV", "LLVM_BIN", "MERLIN_MLIR_INSTALL", "MERLIN_CLANG_INSTALL",
+    "MERLIN_MLIR_OPT", "MERLIN_MLIR_TRANSLATE", "MERLIN_LLC", "MERLIN_CLANG",
+    "MERLIN_LLVM_OBJDUMP", "MERLIN_OBJDUMP",
+)
 
-    This checkout, the Python that runs it with its import path, and each path a machine setting names:
-    this checkout's ``.env`` and the environment's ``MERLIN_*`` and ``RISCV``. A setting that lists
-    several paths names none, so a search path grants nothing.
+
+def readable_roots(environment: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+    """Runtime dependencies for a confined command, subject to the experiment's exclusions.
+
+    A launcher can run above a nested source snapshot. Its working directory,
+    Python search path and grader settings can all name directories where future
+    evaluations will appear. Only grant the interpreter, modules and toolchain.
     """
-    environment = os.environ if environment is None else environment
-    named = {**read_dotenv(repo_root() / ".env"),
-             **{key: value for key, value in environment.items() if key.startswith("MERLIN_") or key == "RISCV"}}
-    imports = (*sys.path, *environment.get("PYTHONPATH", "").split(os.pathsep))
-    paths = [repo_root(), sys.executable, sys.prefix, sys.base_prefix, *imports, *named.values()]
-    return tuple(dict.fromkeys(Path(path) for path in map(str, paths) if os.path.isabs(path) and os.path.exists(path)))
+    root = repo_root()
+    settings = {**read_dotenv(root / ".env"), **(os.environ if environment is None else environment)}
+    paths = [root / "src", root / "lib/transformations", Path(sys.prefix), Path(sys.base_prefix), Path(sys.executable)]
+    paths.extend(Path(settings[key]) for key in _TOOL_PATHS if settings.get(key))
+    return tuple(dict.fromkeys(path for path in paths if path.is_absolute() and path.exists()))
 
 
 def mlir_dir() -> Path | None:
@@ -472,8 +414,8 @@ def ext_path(name: str) -> Path:
 def is_external_path_unset(exc: BaseException | None) -> bool:
     """Whether ``exc`` is, or was explicitly raised FROM, an unconfigured external checkout.
 
-    The lookup's error used to escape from deep inside an extractor, crashing readers documented to
-    report "unavailable" -- only on a host without the checkout. Only explicit ``raise ... from`` causes
+    Readers documented to report "unavailable" use this to tell a missing checkout from a defect.
+    Only explicit ``raise ... from`` causes
     are followed: a declaration naming a checkout this host lacks wraps the lookup that way, whereas an
     error a defect raises merely *while* handling one is implicit context and is not absence.
     """

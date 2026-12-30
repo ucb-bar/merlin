@@ -125,7 +125,7 @@ def encode_issues(text: str, machine):
 
 
 def to_llvm(text: str, machine) -> str:
-    """Compatibility entry for generated compilers. LLVM handles the scalar program."""
+    """The LLVM dialect text of a machine-level program. Compilers outside this tree call this entry."""
     return lower_scalar(*encode_issues(text, machine))
 
 

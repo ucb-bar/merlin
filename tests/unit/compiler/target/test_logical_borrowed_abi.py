@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_logical_borrowed_abi.py
 """Execute actual shared bridges under explicit neutral logical-pointer premises."""
 
 import ctypes
@@ -99,7 +98,7 @@ void invoke_bad(int mode){
 def compiled(request, tmp_path_factory):
     compiler = shutil.which("cc")
     if compiler is None or ctypes.sizeof(ctypes.c_void_p) != ctypes.sizeof(ctypes.c_int64):
-        pytest.skip("selected native compiler and 64-bit ranked caller required")
+        pytest.skip("needs cc on PATH and a 64-bit host")
     width, borrow = request.param
     root = tmp_path_factory.mktemp("logical-abi")
     unit = emit_borrowed_dense_translation_unit(
@@ -301,7 +300,7 @@ def test_default_unobserved_bridge_executes_without_callback(tmp_path, borrow):
 
     compiler = shutil.which("cc")
     if compiler is None or ctypes.sizeof(ctypes.c_void_p) != ctypes.sizeof(ctypes.c_int64):
-        pytest.skip("selected native compiler and 64-bit ranked caller required")
+        pytest.skip("needs cc on PATH and a 64-bit host")
     cap = replace(capability(), observe_transfers=False, observer_effects=None, observer_preserves_logical_state=False)
     unit = emit_borrowed_dense_translation_unit(
         cap, buffers(2), symbol="bridge", kernel="kernel", borrow_contiguous=borrow

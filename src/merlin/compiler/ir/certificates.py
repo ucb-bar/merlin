@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/transforms/certificates.py
 """Structural change identities, not proof receipts or candidate assertions."""
 
 from __future__ import annotations
@@ -14,8 +13,6 @@ from xdsl.dialects import arith, builtin, func, memref, scf
 from xdsl.ir import Operation
 
 from merlin.compiler.ir.xdsl_io import DenseFloatParser, DenseFloatPrinter
-
-# ---- certificates ------------------------------------------------------------------------------
 
 
 def ir_text(op: Operation) -> str:

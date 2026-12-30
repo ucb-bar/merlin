@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/loops/counted_loops.py
 """Composable counted loop proposals for source-verified scheduling.
 
 Split/unroll/ordered partitions preserve command order. Reorder/fuse/fission need final independent

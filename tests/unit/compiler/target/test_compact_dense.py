@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_compact_dense.py
 """Actual counted-loop programs, independent arithmetic and corrupted effects."""
 
 from dataclasses import replace

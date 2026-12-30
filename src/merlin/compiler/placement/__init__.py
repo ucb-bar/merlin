@@ -52,9 +52,11 @@ class Site:
     unit: str = HOST
     variant: int | None = None
     why: str = ""
+    output_shape: list[int] | None = None
 
     def record(self) -> dict[str, Any]:
         return {"site": self.site, "op": self.op, "kind": self.kind, "shape": self.shape, "placed": self.unit,
+                **({"output_shape": self.output_shape} if self.output_shape is not None else {}),
                 "variant": self.variant, "why": self.why, "alternatives": self.alternatives}
 
 
@@ -197,6 +199,9 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
             kind = "bound_tile" if i in bound else "integer" if i in integer else "float"
             inputs = op.operands if i in bound else op.inputs
             sites[i] = Site(site_name[i], i, kind, [d for v in inputs for d in v.type.get_shape()])
+            if kind == "integer" and len(op.iterator_types) == 7:
+                # A window's output domain carries the effect of stride, dilation and padding.
+                sites[i].output_shape = list(op.results[0].type.get_shape())
         if i in bound:
             attrs = bound[i]
             region = {
@@ -308,7 +313,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     if plan["shared_operands"]:
         for unit, pair in pairs:
             if len(pair["ops"]) != 2 or "products" in pair:
-                continue  # The legacy flag applies only to pairs of bare products.
+                continue  # The flag applies only to pairs of bare products.
             first, second = pair["ops"]
             if plan["automatic"] is not None and any(sites[i].site in plan["sites"] for i in (first, second)):
                 continue

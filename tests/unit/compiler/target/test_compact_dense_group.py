@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_compact_dense_group.py
 """Actual multi-buffer loop effects and independent ordered integer arithmetic."""
 
 from dataclasses import replace

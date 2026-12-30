@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_convolution_resident_panel.py
 """Complete-reduction residency has disjoint bounded rows, including panel tails."""
 
 from dataclasses import replace

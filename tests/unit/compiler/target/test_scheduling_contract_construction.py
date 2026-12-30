@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_scheduling_contract_construction.py
 """Drafts expose missing semantics without manufacturing selection or qualification."""
 import copy
 import hashlib

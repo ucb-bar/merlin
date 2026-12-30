@@ -248,31 +248,57 @@ def test_outlined_pipeline_keeps_fused_and_duplicate_host_sites():
     assert len(fused.attributes["prov.original_sites"]) < 3
 
 
-def test_pointwise_fusion_keeps_broadcast_producers_materialized():
-    body = """
-    %rows = tensor.empty() : tensor<4xf32>
-    %a = linalg.generic {indexing_maps = [affine_map<(i) -> (i)>, affine_map<(i) -> (i)>],
-        iterator_types = ["parallel"]}
-        ins(%x : tensor<4xf32>) outs(%rows : tensor<4xf32>) {
+def test_channel_broadcast_composes_with_a_permuted_use():
+    body = f"""
+    %e = tensor.empty() : tensor<4x4xf32>
+    %a = linalg.generic {{indexing_maps = [{ID}, affine_map<(i, j) -> (i, 0)>, {ID}],
+        iterator_types = ["parallel", "parallel"]}}
+        ins(%x, %bias : tensor<4x4xf32>, tensor<4x1xf32>) outs(%e : tensor<4x4xf32>) {{
+    ^bb0(%v: f32, %b: f32, %out: f32):
+        %sum = arith.addf %v, %b : f32
+        linalg.yield %sum : f32
+    }} -> tensor<4x4xf32>"""
+    body += _pointwise("%b", "%a", "arith.negf", "neg", in_map=T)
+    source = _program(body + "\n  return %b : tensor<4x4xf32>", "%x: tensor<4x4xf32>, %bias: tensor<4x1xf32>",
+                      "tensor<4x4xf32>", ["input", "input"])
+    result = normalize(source)
+    assert result.rewrites["fuse-pointwise"] == 1
+    x = np.arange(16, dtype=np.float32).reshape(4, 4)
+    bias = np.array([[3], [-7], [1], [4]], dtype=np.float32)
+    value, = reference.evaluate(reference.parse(result.text), result.bind([x, bias]))
+    np.testing.assert_array_equal(value, -(x + bias).T)
+
+
+@pytest.mark.parametrize(("shape", "read"), [((4,), "i"), ((4, 1), "i, 0")])
+def test_pointwise_fusion_keeps_broadcast_producers_materialized(shape, read):
+    rows = "tensor<" + "x".join(map(str, shape)) + "xf32>"
+    axes = "i" if len(shape) == 1 else "i, j"
+    identity = f"affine_map<({axes}) -> ({axes})>"
+    loops = ', '.join(['"parallel"'] * len(shape))
+    body = f"""
+    %rows = tensor.empty() : {rows}
+    %a = linalg.generic {{indexing_maps = [{identity}, {identity}],
+        iterator_types = [{loops}]}}
+        ins(%x : {rows}) outs(%rows : {rows}) {{
     ^bb0(%input: f32, %out: f32):
         %value = math.exp %input : f32
         linalg.yield %value : f32
-    } -> tensor<4xf32>
+    }} -> {rows}
     %e = tensor.empty() : tensor<4x4xf32>
-    %b = linalg.generic {indexing_maps = [affine_map<(i, j) -> (i)>, affine_map<(i, j) -> (i, j)>],
-        iterator_types = ["parallel", "parallel"]}
-        ins(%a : tensor<4xf32>) outs(%e : tensor<4x4xf32>) {
+    %b = linalg.generic {{indexing_maps = [affine_map<(i, j) -> ({read})>, {ID}],
+        iterator_types = ["parallel", "parallel"]}}
+        ins(%a : {rows}) outs(%e : tensor<4x4xf32>) {{
     ^bb0(%input: f32, %out: f32):
         %value = arith.negf %input : f32
         linalg.yield %value : f32
-    } -> tensor<4x4xf32>
+    }} -> tensor<4x4xf32>
     return %b : tensor<4x4xf32>
     """
-    prepared = _program(body, "%x: tensor<4xf32>", "tensor<4x4xf32>", ["input"])
+    prepared = _program(body, f"%x: {rows}", "tensor<4x4xf32>", ["input"])
     normalized = normalize(prepared)
     assert normalized.rewrites["fuse-pointwise"] == 0
     assert len(_ops(normalized, "linalg.generic")) == 2
-    assert _same_values(prepared, normalized, [np.arange(4, dtype=np.float32)])
+    assert _same_values(prepared, normalized, [np.arange(4, dtype=np.float32).reshape(shape)])
 
 
 @pytest.mark.parametrize(("source_map", "consumer_map", "fused"), [(ID, ID, True), (T, ID, False), (T, T, True)])
@@ -331,7 +357,7 @@ def test_fixture_programs_are_bit_exact(name):
 
 
 def test_contraction_discovery_is_unchanged():
-    from merlin.compiler.global_opt import discover
+    from merlin.compiler.discovery import discover
     from merlin.contracts import load_design
 
     design = load_design(Path(__file__).resolve().parents[4] / "examples" / "designs" / "gemmini" / "spec")

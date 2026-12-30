@@ -1,19 +1,13 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/blocks.py
-"""Public shared block-scheduling API; implementations have responsibility-specific owners."""
+"""The public names of the block schedule in one module, for compilers that import them from here.
+
+The definitions live in :mod:`merlin.compiler.schedule.nests`.
+"""
 
 from __future__ import annotations
 
 from merlin.compiler.schedule.nests.construction import (
     ConvolutionPanel,
     TiledConvolutionSchedule,
-    _conv_command,
-    _emit,
-    _ordered,
-    _regions,
-    _schedule_nest,
-    _schedule_ops,
-    _shape,
-    _shape_nd,
     schedule_contraction,
     schedule_convolution,
     schedule_interface_program,
@@ -24,7 +18,6 @@ from merlin.compiler.schedule.nests.execution import (
     SpatialMaxReadout,
     SpatialReadoutSchedule,
     SpatialStore,
-    _spatial_stores,
     check_spatial_max_readout,
     execute,
     execute_spatial_max_readout,
@@ -61,8 +54,6 @@ from merlin.compiler.schedule.nests.model import (
     Op,
     Preload,
     Store,
-    _ceil_div,
-    _check_reduction_lifetimes,
     check_residency,
     gather_runs,
 )

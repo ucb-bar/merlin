@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_initializer_batch.py
 """Disjoint ACC initialization batches preserve original data and drain before consumers."""
 from dataclasses import replace
 

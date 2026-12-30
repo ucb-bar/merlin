@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_panel_transfers.py
 """Execute actual packed addresses against an independent matrix/panel oracle."""
 
 from copy import deepcopy

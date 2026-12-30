@@ -61,7 +61,7 @@ def test_verified_tile_host_body_matches_independent_words(tmp_path, target, map
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     target_path = Path(__file__).resolve().parents[3] / "examples/designs" / target / "spec"
     design = load_design(target_path)
     signature = virtual_tile_signatures(design)[mapping]

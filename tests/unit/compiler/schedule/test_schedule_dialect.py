@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_xdsl_schedule.py
 """schedule dialect: metadata, build+verify, invalid cases, round-trip."""
 
 from __future__ import annotations
@@ -10,17 +9,15 @@ from tests.assertions import raises
 from merlin.compiler.dialects import xdsl_context as _common
 from merlin.compiler.dialects import schedule as s
 
-pytestmark = pytest.mark.skipif(not _common.HAS_XDSL, reason="xDSL not installed")
 
-
-def test_metadata():
+def test_schedule_dialect_registers_exactly_its_declared_operations():
     assert s.DIALECT_NAME == "schedule"
     d = s.get_dialect()
     names = {op.name for op in d.operations}
     assert names == {"schedule." + o for o in s.OPS}
 
 
-def test_dense_plan_parser_rejects_retired_and_legacy_operations():
+def test_dense_plan_parser_rejects_removed_operations():
     from xdsl.parser import Parser
     from xdsl.utils.exceptions import ParseError
 

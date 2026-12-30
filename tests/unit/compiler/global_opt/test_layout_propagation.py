@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_layout_propagation.py
 """Permutation propagation preserves broadcast coordinates and scalar order."""
 
 from xdsl.ir.affine import AffineExpr, AffineMap

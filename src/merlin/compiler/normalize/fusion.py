@@ -7,8 +7,8 @@ when
 
 * its single result has exactly one use, an input of the consumer indexed
   one-to-one, so producer iterations are never duplicated by broadcasting;
-* its output indexing map is a permutation and every map involved is a projected
-  permutation, so the composed maps index the same elements;
+* its output indexing map is a permutation. Side inputs can use projections
+  and constant zeros for singleton axes;
 * a body that reads its producer coordinates with `linalg.index` stays
   materialized when fusion would change those coordinates;
 * its body does not read its output (a pure map over its inputs);
@@ -30,7 +30,7 @@ from xdsl.dialects.builtin import AffineMapAttr, ArrayAttr, StringAttr
 from xdsl.dialects.linalg.attrs import IteratorType, IteratorTypeAttr
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir import Block, Operation, Region
-from xdsl.ir.affine import AffineExpr, AffineMap
+from xdsl.ir.affine import AffineConstantExpr, AffineExpr, AffineMap
 from xdsl.rewriter import InsertPoint, Rewriter
 
 from merlin.compiler.frontend import ir
@@ -115,6 +115,16 @@ def _maps(op) -> list[AffineMap]:
     return [m.data for m in op.indexing_maps]
 
 
+def _pointwise_read(mapping: AffineMap, value) -> bool:
+    """Allow singleton axes kept by a broadcast, e.g. a channel bias at (0, c, 0, 0)."""
+    if mapping.is_projected_permutation():
+        return True
+    if not mapping.is_projected_permutation(allow_zero_in_results=True):
+        return False
+    shape = value.type.get_shape()
+    return all(shape[i] == 1 for i, expr in enumerate(mapping.results) if isinstance(expr, AffineConstantExpr))
+
+
 def _fusable(producer: Operation, consumer: Operation, protected: set[int]) -> int | None:
     """The consumer input index the producer feeds, when the pair may be fused."""
     if not (parallel(producer) and parallel(consumer)) or len(producer.results) != 1 or len(producer.outputs) != 1:
@@ -130,10 +140,15 @@ def _fusable(producer: Operation, consumer: Operation, protected: set[int]) -> i
     if len(positions) != 1 or any(v is result for v in consumer.outputs):
         return None
     p_maps, c_maps = _maps(producer), _maps(consumer)
-    if any(len(mapping.results) != mapping.num_dims for mapping in (p_maps[-1], c_maps[positions[0]])):
+    # Only side inputs may broadcast. The edge we remove must stay bijective.
+    if any(len(m.results) != m.num_dims or not m.is_projected_permutation()
+           for m in (p_maps[-1], c_maps[positions[0]])):
         return None
-    if not all(m.is_projected_permutation() and not m.num_symbols for m in (*p_maps, *c_maps)):
-        return None
+    for op, maps in ((producer, p_maps), (consumer, c_maps)):
+        if not all(_pointwise_read(m, v) for m, v in zip(maps, op.inputs)):
+            return None
+        if not all(m.is_projected_permutation() for m in maps[len(op.inputs):]):
+            return None
     if any(ir.op_name(op) == "linalg.index" for op in producer.body.walk()):
         producer_coordinates = p_maps[-1].inverse_permutation().compose(c_maps[positions[0]])
         if producer_coordinates != AffineMap.identity(producer_coordinates.num_dims):

@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_panel_epochs.py
 """Fact-backed dense panel epochs: fewer drains, the same data calls, numerics under the ordering law.
 
 The ordering model below executes a counted dense program the way a target with the law's premises

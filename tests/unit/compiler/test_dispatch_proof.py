@@ -115,3 +115,42 @@ def test_prefix_certificate_preserves_panel_and_accumulator_domains():
         prefix_certificate(design, "matmul", smaller_k=64, larger_k=15)
     with raises(ValueError, contains="no bounded signed dot derivation"):
         prefix_certificate(design, "matmul", smaller_k=15, larger_k=131072)
+
+
+def test_outlining_keeps_the_exact_column_scales_across_literal_forms():
+    from xdsl.dialects import arith, tensor
+    from xdsl.dialects.builtin import FloatAttr, StringAttr, TensorType, f32, i8
+    from xdsl.ir import Block
+    from xdsl.rewriter import InsertPoint
+
+    from merlin.compiler.interface.materialize import _column_constant, _structured_dispatch
+    from merlin.compiler.interface.structured import projections, scaled_readout, signed_dot
+    from merlin.contracts.numerics.readout import GroupedScale
+
+    block = Block(arg_types=[TensorType(i8, (3, 5)), TensorType(i8, (5, 6)), TensorType(f32, (2,))])
+    lhs, rhs, dynamic = block.args
+    scales = GroupedScale(2, (0.25, 0.5, 0.125))
+    result = signed_dot(block, lhs, rhs)
+    scaled = scaled_readout(block, result, scales)
+    original = scaled.owner.inputs[1].owner
+    parts = []
+    for gain in scales.values:
+        literal = arith.ConstantOp(FloatAttr(gain, f32))
+        part = tensor.SplatOp(literal.result, [], dynamic.type)
+        Rewriter.insert_op([literal, part], InsertPoint.before(original))
+        parts.append(part.result)
+    joined = tensor.ConcatOp(parts, 0, original.result.type)
+    joined.attributes["prov.op"] = StringAttr("cat")
+    Rewriter.replace_op(original, joined)
+    region = {"parameters": {}, "mapping": "dot", "original_sites": ["projection"]}
+    dispatch = _structured_dispatch("unit", region, ["projection"], [(lhs, rhs, None, ["scale"], scales, None)],
+                                    [scaled], [scaled.type], [result.owner, scaled.owner], {}, None)
+    dispatch.verify()
+    assert projections(dispatch)[0].scale == scales
+    assert not any(isinstance(op, tensor.ConcatOp) for op in dispatch.walk())
+    field = next(op for op in dispatch.walk() if "prov.op" in op.attributes)
+    assert isinstance(field, arith.ConstantOp)
+    assert tuple(field.value.get_values()) == tuple(scales.at(i) for i in range(6))
+    # A partially dynamic column vector must stay a runtime value.
+    mixed = tensor.ConcatOp([parts[0], dynamic, parts[2]], 0, joined.result.type)
+    assert _column_constant(mixed.result) is None

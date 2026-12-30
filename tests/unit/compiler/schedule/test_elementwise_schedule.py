@@ -1159,7 +1159,7 @@ def test_a_sum_is_outlined_before_fusion_and_bound_in_the_layout_its_operands_sh
                              supports_region=lambda region: True, outlined=True)
     placed = PlacedProgram(lowered.text, design)
     contract, = placed.contracts()
-    assert contract["elementwise"] == {"operation": "saturating_sum", "offset": 0, "shape": (1, 3, 4, 5)}
+    assert contract["elementwise"] == {"operation": "saturating_sum", "offset": 0, "shape": (1, 3, 4, 5), "relu": False}
     inputs = [np.random.default_rng(seed).integers(-128, 128, (1, 4, 5, 3), dtype=np.int8) for seed in (0, 1)]
     want = np.clip(inputs[0].astype(int) + inputs[1], -128, 127).transpose(0, 3, 1, 2)
     np.testing.assert_array_equal(evaluate(placed.module, inputs)[0], want)
@@ -1168,6 +1168,24 @@ def test_a_sum_is_outlined_before_fusion_and_bound_in_the_layout_its_operands_sh
     host = ir.entry_function(ir.parse(placed.host_graph()[0]))
     call = next(op for op in host.walk() if isinstance(op, func.CallOp))
     assert [tuple(value.type.get_shape()) for value in call.operands] == [(1, 4, 5, 3)] * 3
+
+
+def test_rectified_sum_needs_a_matching_accumulator_exit():
+    from copy import deepcopy
+
+    body = "%t = arith.addi %p, %q : i16\n%s = arith.subi %t, %c : i16\n%zero = arith.constant 0 : i16\n"
+    found = recognize(_byte_sum(body + CLAMP.replace("%lo", "%zero")))
+    assert found == Sum("saturating_sum", -9, (2, 3), relu=True)
+    design = deepcopy(load_design(GEMMINI))
+    assert mapping(design, "byte_sum", found)
+    for bindings in design.software["readout_bindings"].values():
+        for binding in bindings.values():
+            binding.pop("relu_after_narrow", None)
+    with pytest.raises(InterfaceError, match="activation"):
+        mapping(design, "byte_sum", found)
+    assert mapping(design, "byte_sum", replace(found, relu=False))
+    with pytest.raises(InterfaceError, match="saturating sum"):
+        recognize(_byte_sum(body + CLAMP.replace("%lo", "%c")))
 
 
 def test_a_saturating_sum_needs_room_for_the_exact_sum():

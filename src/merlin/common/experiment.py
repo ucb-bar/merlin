@@ -2,7 +2,7 @@
 
 A study selects a design at launch and uses its filename for the experiment name.
 The default location is ``<out>/experiments/<design>/<name>/``. Each launch is one run, ``runs/<run id>/`` (``paths.run_dir``: UTC time plus a
-short label). Two small JSON files say what is there (docs/out-layout.md):
+short label). Two small JSON files say what is there (docs/12-output-directories-and-cache/README.md):
 
 ``experiment.json``  design, name, the source config (repository-relative when it is in the checkout),
                      git rev when created, inputs (paths, sizes and sha256 where cheap), owner and
@@ -154,9 +154,8 @@ def _owner() -> dict[str, Any]:
         user = getpass.getuser()
     except (KeyError, OSError):
         user = str(os.getuid())
-    task = os.environ.get("TASK_DIR")
-    return {"user": user, "host": socket.gethostname(),
-            "session": os.environ.get("MERLIN_SESSION") or (Path(task).name if task else None)}  # fmt: skip
+    # ``MERLIN_SESSION`` is a free label for whoever started the run; unset, the record holds none.
+    return {"user": user, "host": socket.gethostname(), "session": os.environ.get("MERLIN_SESSION") or None}
 
 
 def start(design: str, name: str, config_path: Path | None = None, inputs: Mapping[str, Path] | None = None, *,

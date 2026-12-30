@@ -12,7 +12,7 @@ from xdsl.ir import Region
 from merlin.common.digest import sha256_bytes, sha256_file, write_pretty_json
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import verify
-from merlin.contracts.machine import isa_digest
+from merlin.contracts.dialects.machine import isa_digest
 
 from .graph import link_regions
 from .ownership import AsyncQueue, AsyncRegion

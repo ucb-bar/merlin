@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_projection_dense.py
 """Counted member partitions retain original pointers, products and scalar exits."""
 
 from dataclasses import replace

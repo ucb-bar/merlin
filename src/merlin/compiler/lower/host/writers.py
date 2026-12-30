@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/host/writers.py
 """Fresh tensor results for explicitly contracted full-writing external calls.
 
 The caller proves each selected adapter fully writes its designated arguments
